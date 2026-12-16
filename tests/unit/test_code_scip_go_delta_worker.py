@@ -1463,29 +1463,60 @@ async def test_the_files_a_removed_module_hands_to_the_module_above_it_run_with_
     assert state["scip_commit_go"] == c
 
 
-@pytest.mark.parametrize("dirs", [["", "svc", "svc/internal/tool", "lib"], ["svc", "svc/sub"]])
-def test_files_by_module_follow_the_module_index_rule(dirs: list[str]) -> None:
-    """`_by_module` walks each file's directories up against the module dirs: it places a
-    Go file in the module `module_files` names, and one under no module under None."""
-    paths = [
-        "main.go",
-        "svc/main.go",
-        "svc/internal/tool/x.go",
-        "svc/internal/y.Go",
-        "svc/sub/z.go",
-        "svc/subx/w.go",
-        "lib/a.go",
-        "libx/b.go",
-        "svc/README.md",
-        "docs/go.mod",
-    ]
-    grouped = w._by_module(paths, dirs)
-    for module in {d or "." for d in dirs}:
-        assert sorted(grouped.get(module, ())) == w.module_files(paths, dirs, {module})
-    owned = {p for d in dirs for p in w.module_files(paths, dirs, {d or "."})}
-    go = {p for p in paths if p.lower().endswith(".go")}
-    assert grouped.get(None, set()) == go - owned
-    assert set().union(*grouped.values()) == go
+_GROUPED_PATHS = [
+    "main.go",
+    "svc/main.go",
+    "svc/internal/tool/x.go",
+    "svc/internal/y.Go",
+    "svc/sub/z.go",
+    "svc/subx/w.go",
+    "lib/a.go",
+    "libx/b.go",
+    "svc/README.md",
+    "docs/go.mod",
+]
+
+
+@pytest.mark.parametrize(
+    ("dirs", "grouped"),
+    [
+        (
+            ["", "svc", "svc/internal/tool", "lib"],
+            {
+                ".": {"main.go", "libx/b.go"},
+                "svc": {"svc/main.go", "svc/internal/y.Go", "svc/sub/z.go", "svc/subx/w.go"},
+                "svc/internal/tool": {"svc/internal/tool/x.go"},
+                "lib": {"lib/a.go"},
+            },
+        ),
+        (
+            ["svc", "svc/sub/"],
+            {
+                None: {"main.go", "lib/a.go", "libx/b.go"},
+                "svc": {
+                    *("svc/main.go", "svc/internal/tool/x.go", "svc/internal/y.Go"),
+                    "svc/subx/w.go",
+                },
+                "svc/sub": {"svc/sub/z.go"},
+            },
+        ),
+    ],
+    ids=["root module", "no root module"],
+)
+def test_files_by_module_follow_the_module_index_rule(
+    dirs: list[str], grouped: dict[str | None, set[str]]
+) -> None:
+    """`_by_module` walks each Go file's directories up against the module dirs: the
+    nearest above it holds it (`svc/subx/w.go` is not `svc/sub`'s, nor `libx/b.go`
+    `lib`'s), one under no module is under None, and a file that is no Go file is in none.
+    `module_files` and `modules_for_window` read it by the same rule."""
+    assert w._by_module(_GROUPED_PATHS, dirs) == grouped
+    for module, files in grouped.items():
+        if module is not None:
+            assert w.module_files(_GROUPED_PATHS, dirs, {module}) == sorted(files)
+    assert w.modules_for_window(_GROUPED_PATHS, dirs) == sorted(
+        {*(m for m in grouped if m is not None), *(["."] if "" in dirs else [])}
+    )
 
 
 def test_removed_modules_are_the_go_mod_dirs_the_target_lacks() -> None:

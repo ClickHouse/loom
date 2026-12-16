@@ -191,23 +191,24 @@ def _which(name: str, extra_dir: str) -> bool:
 
 def modules_for_window(changed: list[str], module_dirs: list[str]) -> list[str]:
     """The module directories a window's changed paths fall under: the
-    nearest `go.mod` directory above each path (the module index rule), '.'
+    nearest `go.mod` directory above each path (the module index rule, `_nearest`), '.'
     for the root module; pure, sorted, deduplicated."""
-    dirs = _longest_first(module_dirs)
+    dirs = {d.strip("/") for d in module_dirs}
     out: set[str] = set()
     for path in changed:
         # the suffix in upper or lower case, as the freshness read assigns a file its tier
         if owns_path("go", path) or posixpath.basename(path) in _MODULE_FILES:
-            if module := _module_of(path, dirs):
+            if module := _nearest(path, dirs):
                 out.add(module)
     return sorted(out)
 
 
 def module_files(paths: Iterable[str], module_dirs: list[str], modules: set[str]) -> list[str]:
     """The Go files among `paths` whose module (`modules_for_window`'s rule) is one of
-    `modules`; pure, sorted, deduplicated."""
-    dirs = _longest_first(module_dirs)
-    return sorted({p for p in paths if owns_path("go", p) and _module_of(p, dirs) in modules})
+    `modules`; pure, sorted, deduplicated. Each path costs its depth (`_by_module`): a
+    caller with a pass's every path, or a module's, calls it in a thread."""
+    grouped = _by_module(paths, module_dirs)
+    return sorted({p for m in modules for p in grouped.get(m, ())})
 
 
 def removed_modules(changed: Iterable[str], module_dirs: list[str]) -> set[str]:
@@ -219,23 +220,26 @@ def removed_modules(changed: Iterable[str], module_dirs: list[str]) -> set[str]:
 
 
 def _by_module(paths: Iterable[str], module_dirs: list[str]) -> dict[str | None, set[str]]:
-    """The Go files among `paths` by their module (`modules_for_window`'s rule: the nearest
-    of `module_dirs` above the file, '.' for the root), under None those no module holds.
-    Each file's directories are walked up against the set of module dirs, so a full run's
-    every path costs its depth, not the number of modules."""
+    """The Go files among `paths` by their module (`modules_for_window`'s rule), under None
+    those no module holds."""
     dirs = {d.strip("/") for d in module_dirs}
     out: dict[str | None, set[str]] = {}
     for p in paths:
-        if not owns_path("go", p):
-            continue
-        d, module = p, None
-        while d:
-            d = posixpath.dirname(d)
-            if d in dirs:
-                module = d or "."
-                break
-        out.setdefault(module, set()).add(p)
+        if owns_path("go", p):
+            out.setdefault(_nearest(p, dirs), set()).add(p)
     return out
+
+
+def _nearest(path: str, dirs: set[str]) -> str | None:
+    """The nearest of the module `dirs` ('' for the root) above `path`, '.' for the root
+    module: the path's directories walked up against the set, so a path costs its depth,
+    not the number of modules."""
+    d = path
+    while d:
+        d = posixpath.dirname(d)
+        if d in dirs:
+            return d or "."
+    return None
 
 
 def _module_file_changed(module: str, changed: set[str]) -> bool:
@@ -243,18 +247,6 @@ def _module_file_changed(module: str, changed: set[str]) -> bool:
     edge of it: `run_go_monorepo_delta.sh` then indexes every file of the module."""
     prefix = "" if module == "." else f"{module}/"
     return any(prefix + name in changed for name in _MODULE_FILES)
-
-
-def _longest_first(module_dirs: list[str]) -> list[str]:
-    return sorted({d.strip("/") for d in module_dirs}, key=len, reverse=True)
-
-
-def _module_of(path: str, dirs: list[str]) -> str | None:
-    """The nearest of `dirs` (longest first) above `path`, '.' for the root module."""
-    for d in dirs:
-        if d == "" or path.startswith(d + "/"):
-            return d or "."
-    return None
 
 
 async def _module_dirs(checkout: Path) -> list[str]:
@@ -311,15 +303,17 @@ async def _tracked_files(checkout: Path, modules: set[str]) -> list[str]:
 
 
 async def _handed_on(checkout: Path, changed: Iterable[str], module_dirs: list[str]) -> list[str]:
-    """The files the checkout tracks that a module the window removed held
+    """The Go files the checkout tracks that a module the window removed held
     (`removed_modules`: of the target's modules and the removed ones, the nearest above the
     file is a removed one). The nearest module of the target above that one holds each
     now, and its run indexes it (`run_go_monorepo_delta.sh`), or no module does. A git
     failure raises."""
     if not (gone := removed_modules(changed, module_dirs)):
         return []
-    either = _longest_first([*module_dirs, *("" if d == "." else d for d in gone)])
-    return [p for p in await _tracked_files(checkout, gone) if _module_of(p, either) in gone]
+    either = [*module_dirs, *("" if d == "." else d for d in gone)]
+    # a removed root module's directory is the whole tree
+    tracked = await _tracked_files(checkout, gone)
+    return await asyncio.to_thread(module_files, tracked, either, gone)
 
 
 async def _answered(
@@ -809,7 +803,7 @@ async def _runs(
     if touched := [m for m in modules_for_window(changed, dirs) if m not in retry]:
         runs.setdefault(scip_commit, []).extend(touched)
     reached = {*changed, *await _handed_on(checkout, changed, dirs)}
-    return runs, _by_module(reached, dirs).get(None, set())
+    return runs, (await asyncio.to_thread(_by_module, reached, dirs)).get(None, set())
 
 
 async def _record_pass(
@@ -982,9 +976,9 @@ async def _apply_run(
     dirs = await _module_dirs(checkout)
     reached = await _answered(repo, cfg, checkout, base, target, dirs)
     answered = await asyncio.to_thread(_by_module, reached, dirs)  # a full run's every path
-    del reached
     # only a module this run selected answers for its files, whatever the output names
     asked = {m: answered.get(m, set()) for m in selected}
+    del reached
     built: set[str] = set()
     for path in deltas:
         module = _output_module(path, selected)
@@ -1028,13 +1022,15 @@ async def _mark_unbuilt(
     dirs = await _module_dirs(checkout)
     if base:
         changed = await _answered(repo, cfg, checkout, base, target, dirs)
-        paths = module_files(changed, dirs, modules)
+        paths = await asyncio.to_thread(module_files, changed, dirs, modules)
         if whole := {m for m in modules if _module_file_changed(m, changed)}:
-            paths += module_files(await _tracked_files(checkout, whole), dirs, whole)
+            tracked = await _tracked_files(checkout, whole)
+            paths += await asyncio.to_thread(module_files, tracked, dirs, whole)
         to_mark = set(await repo.scip_rowed_paths(cfg.org, cfg.namespace, sorted(set(paths))))
     else:
         live = await repo.live_scip_paths(cfg.org, cfg.namespace)
-        to_mark = set(module_files(live, dirs, modules))
+        # off the event loop: the rows lease this pass holds renews on it
+        to_mark = set(await asyncio.to_thread(module_files, live, dirs, modules))
     if to_mark:
         # a skipped document's mark this read missed would be overwritten with an unbuilt
         # one, which the module's next build ends before any delta applies the file
@@ -1074,7 +1070,11 @@ async def _end_unbuilt(
         marked = await repo.scip_stale_marks(
             cfg.org, cfg.namespace, PRODUCER, value=_UNBUILT + base
         )
-    if marked and (ended := module_files(marked, await _module_dirs(checkout), built)):
+    if not marked:
+        return
+    # a full run's marks can hold every file of the module: off the event loop
+    ended = await asyncio.to_thread(module_files, marked, await _module_dirs(checkout), built)
+    if ended:
         untied = await scip_delta.uncovered_of(repo, cfg.org, cfg.namespace, target, ended)
         marks = {
             f"{SCIP_STALE_PREFIX}{PRODUCER}:{p}": REVISION_MARK + target if p in untied else ""
