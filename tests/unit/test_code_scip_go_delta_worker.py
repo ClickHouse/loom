@@ -6,6 +6,7 @@ harness over those only, an unbuildable module is named, not fatal."""
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import tempfile
 import urllib.parse
@@ -76,12 +77,19 @@ def _host(monkeypatch, tmp_path: Path) -> tuple[Path, Path]:
 
 
 def _built(out_dir: Path, head: str, modules: list[str], log: str) -> Unmasked:
-    """`log` as the harness prints it over `modules` (every module when empty), with the
-    delta of each of them it prints as `done <dir>` written first, as the harness writes it."""
+    """`log` as the harness prints it over `modules` (every module when empty), with what
+    it writes beside it first: the delta of each of them it prints as `done <dir>`, and the
+    marker of each it skips with nothing to build (`skip <dir> (...)`)."""
     for line in log.splitlines():
-        module = line.removeprefix("done ")
-        if module != line and (not modules or module in modules):
-            name = "" if module == "." else urllib.parse.quote(module, safe="")
+        if not (found := re.fullmatch(r"(done|skip) (\S+)( \(.*\))?", line)):
+            continue
+        kind, module, why = found.groups()
+        if (kind == "skip") != bool(why) or (modules and module not in modules):
+            continue
+        name = "" if module == "." else urllib.parse.quote(module, safe="")
+        if kind == "skip":
+            (out_dir / f"{name}.skip").touch()
+        else:
             delta = {"delta_version": 1, "commit": head, "files": []}
             (out_dir / f"{name}.json").write_text(json.dumps(delta))
     return Unmasked(log.encode())
@@ -1144,6 +1152,7 @@ async def test_a_retry_ends_the_marks_and_the_retry_only_of_the_modules_whose_ou
         files = [{"path": "a__b/main.go", "symbols": [], "edges": []}]
         delta = {"delta_version": 1, "commit": head, "files": files}
         (out_dir / "a__b.json").write_text(json.dumps(delta))
+        (out_dir / "c.skip").touch()
         return Unmasked(b"done a/b\ndone a__b\nskip c (no Go change in window)\n")
 
     _host(monkeypatch, tmp_path)
@@ -1169,6 +1178,44 @@ async def test_a_retry_ends_the_marks_and_the_retry_only_of_the_modules_whose_ou
     assert json.loads(state["scip_commit_go_retry"]) == {"a/b": base}
     record = tier_health.parse("go", state["tier_health:go"])
     assert record.failing and record.kind == "module" and "a/b" in record.error
+
+
+@pytest.mark.asyncio
+async def test_a_module_the_harness_marks_as_having_nothing_to_build_is_accounted_for(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """The harness marks a module it had nothing to build in with an empty `<name>.skip`
+    beside the deltas. The output the worker reads holds only the job's last MiB, which can
+    cut the module's `skip` line: read from the marker, the retry ends the module's mark and
+    its retry entry and fails nothing."""
+    from server.code.app.index import scip_delta
+    from server.code.domain.index import tier_health
+
+    base = "a" * 40
+    state = {
+        "git_head": "c" * 40,
+        "scip_commit_go": "c" * 40,
+        "scip_commit_go_retry": json.dumps({"svc": base}),
+        "scip_stale:go:svc/a.go": f"unbuilt:{base}",
+    }
+
+    async def fake_harness(co, base_, head, out_dir, modules, cfg):
+        (out_dir / "svc.skip").touch()
+        return Unmasked(b"")  # its line was cut with the head of the output
+
+    _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", fake_harness)
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["svc"]))
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=[]))
+    monkeypatch.setattr(scip_delta, "uncovered_of", AsyncMock(return_value=set()))
+    p1, p2 = _patched(_marked_repo(state), [_Cfg()])
+    with p1, p2:
+        res = await w.run_pass()
+    assert not res.modules_skipped and res.modules_indexed == 0
+    assert _marks(state) == {"scip_stale:go:svc/a.go": ""}
+    assert state["scip_commit_go_retry"] == ""
+    assert tier_health.parse("go", state["tier_health:go"]).state == "ok"
 
 
 @pytest.mark.asyncio

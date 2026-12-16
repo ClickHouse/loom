@@ -782,15 +782,16 @@ async def _build(
                     foreign,
                 )
             paths = await asyncio.to_thread(_deltas, out_dir, len(expected))
-            # A module is built once its delta is read, or once the harness had nothing to
-            # build in it: a harness that exits 0 has not shown that each delta is there.
-            built = set(log.nothing_to_build())
+            # A module is built once its delta is read, or once the harness marked it as
+            # having nothing to build: a harness that exits 0 has not shown that each delta
+            # is there, and its output here holds only the job's last MiB.
+            built = await asyncio.to_thread(_nothing_to_build, out_dir, selected)
             for path in paths:
                 delta = await open_tier_delta(repo, cfg, WATERMARK, base, target, path, shape)
                 stats = await apply_delta(repo, cfg.org, cfg.namespace, delta, tier=PRODUCER)
                 del delta  # free this module's paths before the next one is read
                 result.modules_indexed += 1
-                built.add(module := _delta_module(path, selected))
+                built.add(module := _output_module(path, selected))
                 logger.info(
                     "code_scip_go_delta: %s module %s applied %s",
                     cfg.namespace,
@@ -979,12 +980,20 @@ def _dir_token(module: str) -> str:
     return urllib.parse.quote(module, safe="/+@", errors="surrogateescape")
 
 
-def _delta_module(path: Path, modules: Iterable[str]) -> str:
-    """The module dir whose delta `path` is: `run_go_monorepo_delta.sh` names it `<dir>.json`
-    with each byte of the dir outside `A-Za-z0-9._+@~-` written `%XX`, '.' for the root
-    module's `.json`; a name too long for a file is `=<the dir's SHA-256>.json`, read back
-    against the run's `modules` ("" for none of them)."""
-    stem = path.name.removesuffix(".json")
+def _nothing_to_build(out_dir: Path, modules: set[str]) -> set[str]:
+    """The modules the harness skipped with nothing to build: it leaves an empty
+    `<name>.skip` for each, named as the module's delta would be (`_output_module`)."""
+    with os.scandir(out_dir) as entries:
+        marked = [Path(e.name) for e in entries if e.name.endswith(".skip")]
+    return {_output_module(path, modules) for path in marked}
+
+
+def _output_module(path: Path, modules: Iterable[str]) -> str:
+    """The module dir whose delta (`<name>.json`) or skip marker (`<name>.skip`) `path` is:
+    `run_go_monorepo_delta.sh` names it by the dir with each byte outside
+    `A-Za-z0-9._+@~-` written `%XX`, the root module ('.') by no byte; a name too long for a
+    file is `=<the dir's SHA-256>`, read back against the run's `modules` ("" for none)."""
+    stem = path.name.rpartition(".")[0]
     if stem.startswith("="):
         return next(
             (m for m in modules if hashlib.sha256(os.fsencode(m)).hexdigest() == stem[1:]), ""

@@ -192,6 +192,7 @@ async def _go_partial_run(
         for m in modules:
             files = [_go_file(p).model_dump() for p in _WINDOWS[base, head] if p[0] == m]
             if not files:
+                (out / f"{m}.skip").touch()
                 log += f"skip {m} (no Go change in window)\n"
             elif not builds[m]:
                 log += f"skip {m}: scip-go failed: x\n"

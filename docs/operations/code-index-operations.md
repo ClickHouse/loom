@@ -2125,7 +2125,7 @@ from a retried module's base holds that module's run only: the window's modules 
 and the watermark moves on. Each refused run is held at its target; a pass with several
 holds runs the rest. A held module is still owed, and the unreachable modules of its pass
 stay owed with it, running again on every pass until it builds. A module counts as built
-once the pass read its delta, or the harness's line that it had nothing to build. One the
+once the pass read its delta, or the harness's marker that it had nothing to build. One the
 pass ran by name that the output accounts for neither way fails the tier and runs again
 as a failed one does; in a full run, whose harness lists the modules itself, such a module
 only keeps its marks. The watermark moves past the changes of a module the pass did not

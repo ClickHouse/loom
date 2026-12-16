@@ -148,9 +148,11 @@ of `<dir>` outside `A-Za-z0-9._+@~-` written `%XX` (`a/b` is `a%2Fb.json`,
 `a__b` is `a__b.json`), so the name reads back as the one directory that wrote
 it. A name past 241 bytes, which would not fit a file name beside the
 converter's `.<name>.json.partial`, is `=` and the SHA-256 of `<dir>` instead,
-which the worker reads back against the run's modules. The worker takes a
-module as built only once it read that delta, or a `skip <dir> (…)` line for a
-module with nothing to build.
+which the worker reads back against the run's modules. A module skipped with
+nothing to build leaves an empty `<name>.skip` in `DELTA_OUT_DIR` instead. The
+worker takes a module as built only once it read that delta or that marker,
+not the output's `skip <dir> (…)` line: the output it reads holds only the
+job's last MiB.
 
 ```bash
 go install github.com/scip-code/scip-go/cmd/scip-go@v0.2.7   # the image's version; the module moved from sourcegraph/

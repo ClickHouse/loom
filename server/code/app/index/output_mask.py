@@ -207,12 +207,6 @@ class Unmasked:
                 split.append(tier_health.failed_dir(text[5:]))
         return sorted(broken), sorted(unreachable)
 
-    def nothing_to_build(self) -> list[str]:
-        """The module dirs the Go harness had nothing to build in
-        (`tier_health.nothing_to_build_dir`), as printed: never shown, as `module_dirs`."""
-        lines = (line.decode("utf-8", "replace") for line in self.__printed.splitlines())
-        return sorted(d for line in lines if (d := tier_health.nothing_to_build_dir(line)))
-
     def __shown(self, begin: int, end: int) -> str:
         """Bytes `begin` to `end` of the output, masked, widened to the whole of each
         span they cut."""

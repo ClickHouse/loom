@@ -4,7 +4,8 @@
 # delta's paths are repository-relative (the parser tier's), then uploaded as
 # its own batch (or written to DELTA_OUT_DIR/<dir>.json, each byte of <dir> outside
 # `A-Za-z0-9._+@~-` written `%XX`, so `a/b` is `a%2Fb.json`, or past 241 bytes to
-# `=<SHA-256 of <dir>>.json`; the root module, prefix "", to DELTA_OUT_DIR/.json).
+# `=<SHA-256 of <dir>>.json`; the root module, prefix "", to DELTA_OUT_DIR/.json). A
+# module skipped with nothing to build leaves an empty `<name>.skip` there instead.
 #
 #   upload mode    run_go_monorepo_delta.sh <checkout> <loom_url> <org> <namespace>
 #   DELTA_OUT_DIR  DELTA_OUT_DIR=/path run_go_monorepo_delta.sh <checkout> --full <head>
@@ -122,6 +123,31 @@ literal_pathspec() {
   printf -v "$1" '%s' "$out"
 }
 
+# output_name <var> <prefix>: set <var> to the name, without its suffix, of the module's
+# files in DELTA_OUT_DIR: its token with `/` as `%2F` too, which reads back as this
+# directory alone. Past 241 bytes the converter's `.<name>.json.partial` would not fit a
+# file name (255): then `=` and the directory's SHA-256, which no token spells, and which
+# the worker reads back against the run's modules.
+output_name() {
+  local token
+  token=$(dir_token "$2")
+  token=${token//\//%2F}
+  if ((${#token} > 241)); then
+    token="=$(printf '%s' "$2" | sha256sum | cut -c1-64)" || return 1
+  fi
+  printf -v "$1" '%s' "$token"
+}
+
+# nothing_to_build <dir> <prefix> <why>: say the module is skipped with nothing to build,
+# and in DELTA_OUT_DIR leave an empty `<name>.skip`, from which the worker reads it as
+# accounted for: the output it reads holds only the job's last MiB.
+nothing_to_build() {
+  echo "skip $(dir_token "$1") ($3)"
+  [[ -n "${DELTA_OUT_DIR:-}" ]] || return 0
+  local name
+  output_name name "$2" && : >"$DELTA_OUT_DIR/$name.skip"
+}
+
 run_module() {
   # an xargs child: without these a failed conversion would pass as `tail`'s exit
   set -o pipefail
@@ -172,8 +198,8 @@ run_module() {
       echo "$(dir_token "$dir"): git diff of its module files failed (exit $rc)" >&2
       return 1
     elif [[ ! -s "$work/changed.txt" && ! -s "$work/deleted.txt" ]]; then
-      echo "skip $(dir_token "$dir") (no Go change in window)"
-      return 0
+      nothing_to_build "$dir" "$prefix" "no Go change in window"
+      return
     fi
     args+=(--base "$BASE" --deleted-files "$work/deleted.txt")
     ((every)) || args+=(--changed-files "$work/changed.txt")
@@ -181,8 +207,8 @@ run_module() {
   # Too few Go files to build, but a window still tombstones the ones it deleted, the
   # module's last among them: only a module with none deleted is skipped.
   if ((n < MIN_GO_FILES)) && [[ ! -s "$work/deleted.txt" ]]; then
-    echo "skip $(dir_token "$dir") ($n go files)"
-    return 0
+    nothing_to_build "$dir" "$prefix" "$n go files"
+    return
   fi
   if ((n < MIN_GO_FILES)) || { ((window && !every)) && [[ ! -s "$work/changed.txt" ]]; }; then
     : >"$work/index.scip" # only deletions to deliver: an empty Index, no scip-go run
@@ -194,23 +220,16 @@ run_module() {
     return 0
   fi
   if [[ -n "${DELTA_OUT_DIR:-}" ]]; then
-    # The module's token with `/` as `%2F` too, which reads back as this directory alone.
-    # Past 241 bytes the converter's `.<name>.json.partial` would not fit a file name (255):
-    # then `=` and the directory's SHA-256, which no token spells, and which the worker
-    # reads back against the run's modules.
     local name
-    name=$(dir_token "$prefix")
-    name=${name//\//%2F}
-    if ((${#name} > 241)); then
-      name="=$(printf '%s' "$prefix" | sha256sum | cut -c1-64)" || return 1
-    fi
+    output_name name "$prefix" || return 1
     DELTA_OUT="$DELTA_OUT_DIR/$name.json" convert_delta "${args[@]}" | tail -1 || return 1
   else
     convert_delta "${args[@]}" | tail -1 || return 1
   fi
   echo "done $(dir_token "$dir")"
 }
-export -f run_module dir_token literal_pathspec git_paths path_count window_files convert_delta
+export -f run_module dir_token literal_pathspec output_name nothing_to_build git_paths path_count \
+  window_files convert_delta
 export CHECKOUT SCIP_GO PYTHON HARNESS_DIR HEAD_SHA BASE LOOM_BASE_URL ORG NS MIN_GO_FILES DELTA_OUT_DIR LOOM_API_KEY EXCLUDE_GENERATED
 # no module: printf would hand xargs one empty name, which runs the checkout as the root
 ((${#DIRS[@]})) || exit 0

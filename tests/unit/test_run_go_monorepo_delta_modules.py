@@ -171,7 +171,7 @@ def test_each_module_writes_its_delta_under_a_name_no_other_directory_has(
         "a%252Fb.json": "a%2Fb",
         "a%20b.json": "a b",
     }
-    assert {w._delta_module(Path(name), modules) for name in deltas} == set(modules)
+    assert {w._output_module(Path(name), modules) for name in deltas} == set(modules)
 
 
 @pytest.mark.parametrize(
@@ -193,8 +193,28 @@ def test_a_module_whose_name_is_too_long_for_a_file_writes_its_delta_by_digest(
     deltas = {p.name: p.read_text() for p in (tmp_path / "deltas").glob("*.json")}
     digest = hashlib.sha256(long_dir.encode()).hexdigest()
     assert deltas == {"svc.json": "svc", f"={digest}.json": long_dir}
-    assert {w._delta_module(Path(name), modules) for name in deltas} == set(modules)
-    assert w._delta_module(Path(f"={digest}.json"), ["svc"]) == ""
+    assert {w._output_module(Path(name), modules) for name in deltas} == set(modules)
+    assert w._output_module(Path(f"={digest}.json"), ["svc"]) == ""
+
+
+def test_a_module_with_nothing_to_build_is_marked_beside_the_deltas(tmp_path: Path) -> None:
+    """A module the window did not change gets an empty `<name>.skip` beside the deltas,
+    named as its delta would be, a token or a digest. The worker reads the module as
+    accounted for from it: the output it reads holds only the job's last MiB, which can cut
+    an early `skip` line."""
+    long_dir = "/".join(["module"] * 40)
+    modules = ["lib", "svc", long_dir]
+    repo = _repo(tmp_path, modules)
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "lib" / "main.go").write_text("package main\n\nfunc main() { println() }\n")
+    _commit(repo, "edit lib")
+    proc, _ = _run(tmp_path, repo, base=base)
+    assert proc.returncode == 0, proc.stderr
+    assert "skip svc (no Go change in window)" in proc.stdout
+    out = tmp_path / "deltas"
+    digest = hashlib.sha256(long_dir.encode()).hexdigest()
+    assert sorted(os.listdir(out)) == sorted(["lib.json", "svc.skip", f"={digest}.skip"])
+    assert {w._output_module(Path(name), modules) for name in os.listdir(out)} == set(modules)
 
 
 def test_selected_modules_reach_the_harness_nul_separated(tmp_path: Path) -> None:
@@ -288,7 +308,7 @@ def test_a_failed_go_file_listing_fails_the_run_where_an_empty_one_skips(
         assert proc.returncode == 0, proc.stderr
         assert "skip svc/api (0 go files)" in proc.stdout
         # the worker reads the module as accounted for, with nothing to build
-        assert Unmasked(os.fsencode(proc.stdout)).nothing_to_build() == ["svc/api"]
+        assert os.listdir(tmp_path / "deltas") == ["svc%2Fapi.skip"]
     else:
         assert proc.returncode != 0
         assert "svc/api: git ls-files of its Go files failed" in proc.stderr, proc.stderr
