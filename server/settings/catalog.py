@@ -8235,6 +8235,15 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "run.revision_runs": 500,
     # The tracker leg is bounded at 3 s; the memory legs run beside it.
     "search.query": 3500,
+    # A close or reopen: a point read of the brief, the fleet's schema versions (`fleet_at`
+    # reads `instances.read_live` over every deployment, which is never cached) and one
+    # committed insert. namespace.register's `review_policy` shape prices the same fleet
+    # read and waited insert at 150. On a machine shared with other load (load average 20
+    # to 37 on 32 cores), runs of 200 calls measured p50 52-58 ms and p99 95-253 ms under
+    # the ClickHouse authority, p50 46-52 ms and p99 76-447 ms under Postgres, the three
+    # statements' own p99 32, 48 and 74 ms. The tail moved with the load, so the priced
+    # 150 stays until a run on an idle machine re-prices it.
+    "session.brief_close": 150,
     # One read and one insert + the tombstone row's wait.
     "session.brief_delete": 250,
     "session.brief_get": 200,
@@ -8504,6 +8513,14 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "publish": the draft text embedded and written through knowledge.upsert's path, with
     # its anchors and marks; skill.decide's figure. Not measured.
     "knowledge.draft_decide": {"publish": 600},
+    # "org_wide": an org admin's rollup under the Postgres authority: one aggregate over
+    # the org's candidates of the kinds it counts, an index-only scan (of
+    # `learning_candidates_org_kind` for one kind, `learning_candidates_by_kind` for
+    # every kind), then the filter of the names it grouped. 20 warm calls on an org of
+    # 1,000,000 candidates in 10,000 namespaces measured p50 6 ms, max 7 ms for the
+    # Health panel's kind; for every kind p50 327 ms, max 354 ms, and p50 356 ms, max
+    # 365 ms after 10,000 counter updates and decisions with autovacuum off.
+    "learnings.quality": {"org_wide": 400},
     # "rewrite": a curator draft's rewrite, which holds one `memory.set` of the reviewer's
     # text: that op's 250 ms on the review's 150 ms. Not measured.
     "learnings.review": {"rewrite": 400},

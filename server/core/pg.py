@@ -42,7 +42,7 @@ from server.core import (
     write_stamps,
 )
 from server.core.error_summary import error_summary
-from server.core.errors import LoomServerError, OverloadedError
+from server.core.errors import LoomServerError, OverloadedError, ValidationError
 from server.core.tenant_pool import TenantPool, no_reserve
 from server.settings import settings
 
@@ -377,6 +377,16 @@ def unstorable(val: Any) -> bool:
     if isinstance(val, dict):
         return any(unstorable(k) or unstorable(v) for k, v in val.items())
     return False
+
+
+def refuse_unstorable(values: Mapping[str, Any]) -> None:
+    """ValidationError (422) naming the first field of `values` that holds text Postgres
+    cannot store, before any statement."""
+    for name, val in values.items():
+        if unstorable(val):
+            raise ValidationError(
+                f"{name} holds a NUL character or a lone surrogate, which Postgres cannot store"
+            )
 
 
 async def init_connection(conn: Any) -> None:
@@ -1709,16 +1719,20 @@ async def wait_out(leases_left_s: list[float]) -> None:
         await asyncio.sleep(wait)
 
 
-async def retry_lock_waits[T](what: str, attempt: Callable[[], Awaitable[T]]) -> T:
-    """Await `attempt`, trying again after a lock wait past `lock_timeout`, five tries in
-    all; the last one's error is raised."""
+async def retry_lock_waits[T](
+    what: str, attempt: Callable[[], Awaitable[T]], *, busy: tuple[type[Exception], ...] = ()
+) -> T:
+    """Await `attempt`, trying again after a lock wait past `lock_timeout`, or one of
+    `busy`, the error the attempt answers such a wait with, five tries in all; the last
+    one's error is raised."""
     import asyncpg
 
+    waits = (asyncpg.exceptions.LockNotAvailableError, *busy)
     attempts = 5
     for n in range(1, attempts):
         try:
             return await attempt()
-        except asyncpg.exceptions.LockNotAvailableError:
+        except waits:
             log.warning("%s waited too long for a lock; retrying", what)
             await sleep(n)
     return await attempt()

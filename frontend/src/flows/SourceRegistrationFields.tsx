@@ -19,6 +19,8 @@ import {
   MINE_DECISIONS_HELP,
   MINE_DECISIONS_LABEL,
   MAX_SLACK_CHANNELS,
+  RECORDING_LINKS_HELP,
+  RECORDING_LINKS_LABEL,
   sharedOnlyKind,
   toggleInclude,
   type PlaceNoun,
@@ -100,14 +102,27 @@ function SourceFields({ form, set }: { form: SourceForm; set: SetField }) {
       );
     case "recording":
       return (
-        <TextAreaField
-          id="ksrc-meetings"
-          label="Meetings (meeting ids, one per line)"
-          rows={3}
-          className="font-mono"
-          value={form.meetings}
-          onChange={(v) => set("meetings", v)}
-        />
+        <>
+          <TextAreaField
+            id="ksrc-meetings"
+            label="Meetings (meeting ids, one per line)"
+            rows={3}
+            className="font-mono"
+            value={form.meetings}
+            onChange={(v) => set("meetings", v)}
+          />
+          <div>
+            <Switch
+              label={RECORDING_LINKS_LABEL}
+              checked={form.recordingLinks}
+              onCheckedChange={(on) => set("recordingLinks", on === true)}
+              aria-describedby="ksrc-recording-links-help"
+            />
+            <p id="ksrc-recording-links-help" className="mt-1 text-xs text-text-muted">
+              {RECORDING_LINKS_HELP}
+            </p>
+          </div>
+        </>
       );
     case "slack":
       return <SlackFields form={form} set={set} />;

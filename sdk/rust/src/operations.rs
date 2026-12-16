@@ -6436,6 +6436,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::SessionBriefDeleteOutput>, crate::CallFailure> {
         self.call("session.brief_delete", &request, options).await
     }
+    /// Call `session.brief_close`.
+    pub async fn session_brief_close(
+        &self,
+        request: crate::SessionBriefCloseInput,
+    ) -> Result<crate::SessionBriefCloseOutput, crate::Error> {
+        self.session_brief_close_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `session.brief_close` with per-request options and metadata.
+    pub async fn session_brief_close_with_options(
+        &self,
+        request: crate::SessionBriefCloseInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::SessionBriefCloseOutput>, crate::CallFailure> {
+        self.call("session.brief_close", &request, options).await
+    }
     /// Call `procedure.add`.
     pub async fn procedure_add(
         &self,

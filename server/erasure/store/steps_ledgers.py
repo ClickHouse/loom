@@ -70,6 +70,7 @@ from server.knowledge.domain.schema_checks import (
 )
 from server.knowledge.domain.source_push import writer_lease_name as push_writer_lease_name
 from server.knowledge.domain.suites import PG_TABLES
+from server.memory.domain.definitions import writer_fence
 from server.observability import events_stream
 from server.observability.budget_notifications import writer_lease_name
 from server.settings import settings
@@ -164,11 +165,16 @@ async def delete_context_blobs_by_user(
 
 
 # A session brief condenses a session's work — its goal, decisions, errors
-# and file paths — so it is memory content. The current
-# revision (RMT) and the append-only history (MergeTree, filled by a view)
-# both carry the user axis; erasure deletes both outright rather than
-# tombstoning, because the history table has no tombstone to hide behind.
-_SESSION_BRIEF_TABLES = ("loom.session_briefs", "loom.session_brief_revisions")
+# and file paths — so it is memory content. The current revision (RMT), the
+# append-only history (MergeTree, filled by a view) and a person's close or
+# reopen marks (RMT) all carry the user axis; erasure deletes them outright
+# rather than tombstoning, because the history table has no tombstone to hide
+# behind.
+_SESSION_BRIEF_TABLES = (
+    "loom.session_briefs",
+    "loom.session_brief_revisions",
+    "loom.session_brief_marks",
+)
 
 
 async def _session_briefs_scoped(
@@ -1173,8 +1179,13 @@ _LEARNINGS_TABLES = ("loom.learnings_supporters", "loom.learnings_queue")
 async def delete_learnings_queue_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    """Promotion candidates quote the proposed value; their supporters name users."""
-    async with lease_writes.fenced(f"definition.writer/{org}", ch=ch) as uncertain:
+    """Promotion candidates quote the proposed value; their supporters name users. Under
+    the Postgres authority no build writes these tables, so no writer fence is taken:
+    the rows are what a ClickHouse-only build left, and `pg_learnings.delete` waits out
+    each namespace's private review."""
+    if pg.enabled():
+        return await _delete_many(_LEARNINGS_TABLES, org, NS_EQ, {"ns": namespace}, ch)
+    async with lease_writes.fenced(writer_fence(org), ch=ch) as uncertain:
         uncertain(True)
         count = await _delete_many(_LEARNINGS_TABLES, org, NS_EQ, {"ns": namespace}, ch)
         uncertain(False)
@@ -1273,7 +1284,12 @@ async def _delete_run_claims(
     org: str, scope_where: str, params: dict[str, Any], ch: _CHClient | None
 ) -> None:
     """agent_run_claims: the run ids and user ids of runs not yet closed. KeeperMap,
-    so a key drop rather than a part mutation (never in system.mutations)."""
+    so a key drop rather than a part mutation (never in system.mutations). Under the
+    Postgres authority, nothing: the first boot emptied the KeeperMap before its step
+    `run_claims_copied` passed, and the claims are Postgres rows
+    (`pg_run_claims.delete`)."""
+    if pg.enabled():
+        return
     ch = ch or _default_client()
     await erasure_mutations.run_keeper_delete(
         "loom.agent_run_claims",

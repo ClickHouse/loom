@@ -4312,6 +4312,15 @@ class SessionOps:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
+    async def brief_close(
+        self, body: _ops.SessionBriefCloseBody | None = None, /, **options: Any
+    ) -> _ops.SessionBriefCloseOutput:
+        """`session.brief_close`."""
+        return cast(
+            "_ops.SessionBriefCloseOutput",
+            await self._agent.call("session.brief_close", body, **options),
+        )
+
     async def brief_delete(
         self, body: _ops.SessionBriefDeleteBody | None = None, /, **options: Any
     ) -> _ops.SessionBriefDeleteOutput:

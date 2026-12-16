@@ -98,7 +98,11 @@ from server.transport.mcp_config import (
     _err,
     _ok,
 )
-from server.transport.mcp_defaults import coerce_search_arguments, mcp_default_arguments
+from server.transport.mcp_defaults import (
+    coerce_read_arguments,
+    coerce_search_arguments,
+    mcp_default_arguments,
+)
 from server.transport.mcp_identity import (
     _caller_defaults,
     acting_org,
@@ -205,6 +209,8 @@ def _scope_arguments(
         arguments.setdefault("newest_first", True)
     if op_name == SEARCH_OP:
         coerce_search_arguments(arguments)
+    if op_name == "code.read":
+        coerce_read_arguments(arguments)
     apply_code_scope(op_name, arguments, current_code_scope())
 
 

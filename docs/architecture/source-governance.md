@@ -18,7 +18,7 @@ source does. The documents a removal leaves and how they are purged is
 
 | Table                         | Key                                                                 | Holds                                                                                                                                                                 |
 | ----------------------------- | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `knowledge_source_controls`   | `(org, namespace, source_name)`, RMT(version)                       | a served source's retention, its scope, the explicit scope the person sent, and the source id it was written for                                                      |
+| `knowledge_source_controls`   | `(org, namespace, source_name)`, RMT(version)                       | a served source's retention, its scope, the explicit scope the person sent, a recording source's `recording_links` switch, and the source id it was written for       |
 | `knowledge_source_changes`    | `(org, namespace, source_name, change_id)`, RMT(version)            | each confirmed change: its cause, state (`pending`, `cancelled`, `applied`), when it applies, the values it sets and keeps, its counts by item type, who confirmed it |
 | `knowledge_source_kept_items` | `(org, namespace, source_name, item_id)`, RMT(version), TTL 90 days | items a gdrive source fetched once, recognized as past retention and kept out, with their item time, so the next full listing does not fetch them again               |
 
@@ -50,6 +50,25 @@ org's (counted from when Loom stored the copy).
 Only a source whose copies live in the namespace takes retention (a shared-credential
 source). A connected, crawl or worker source keeps its copies elsewhere: `set_retention`
 and an add with `retention` refuse it with `BAD_CONFIG` (`not_governable`).
+
+## Recording links
+
+A recording source's controls row also holds its `recording_links` switch: whether a
+citation of its transcripts carries the meeting's Zoom share link, kept with no
+passcode. `knowledge.source.add` writes it with `recording_links` in the controls row it
+writes before the source row, and `knowledge.source.update` changes it under the sources
+lease, from the row as it is then and after every other refusal of the update, so a
+refused update leaves it as it was; turning it on needs `confirm` equal to the source's
+name (`CONFIRM_REQUIRED` with the number of transcripts otherwise), turning it off needs
+nothing. Another kind refuses the field with `BAD_CONFIG`, and an update whose controls
+row does not decode answers 409 `PRECONDITION_FAILED` with `reason`
+`retention_unreadable`. Every discussion read checks the switch
+(`discussion_hits.links_allowed`): search hits, `knowledge.get`, citation checks,
+synthesized answers, `context.pack` and decision quotes serve a stored link only while a
+live recording source of that name has a controls row of its own source id with the
+switch on. No row, a row of another source id, a row that does not decode or a failed
+read serves none. The source's sync turn then makes storage follow
+([knowledge](../features/knowledge.md)).
 
 ## Preview, confirm and the pending hour
 
@@ -168,6 +187,33 @@ A hold's answers carry `conflicts.past_retention`: how many documents the hold k
 that their source's retention would delete. The dashboard and the CLI warn with it
 before a hold is placed.
 
+### Audit rows and pass ids
+
+Each document a pass removes or defers leaves one `knowledge.document.removed` or
+`knowledge.document.deferred` audit row with the sha256 of its address
+(`address_sha256`), its item time and type, the cause, the source's name and the pass id;
+the purge worker's `knowledge.document.purged` row carries `address_sha256`,
+`purge_cause` and the purge's own pass id. No row holds a title, an address or an
+upstream id. The release leg's `knowledge.delete` row names its documents by their hashes
+in `address_sha256s`, with reason `legal_hold_released` and its pass id, and so do a
+source retirement's `knowledge.delete` row and a `knowledge.source.exclude` row
+(`address_sha256s` for the addresses excluded, `released_sha256s` for those let back in).
+
+The Events tab of the audit log draws the rows of one pass as one line, grouped by
+namespace, event type and pass id, and for a removal or a deferral by cause too: one pass
+id covers one `govern_source` call, whose retention, follow-the-store and rule legs each
+remove, and one line names one cause. The client builds the groups from the rows it has
+loaded and reads a pass back when it is expanded; nothing is stored for a group.
+
+`audit.list` with `document` (an address, or a Drive or Slack link) matches the address's
+forms against these hashes and the clear addresses of person deletes, moves and restores,
+on the `(org, namespace, event_type)` prefix for ten event types; with `document_source`
+and `document_day` it first reads the hashes of that source's `.removed` and `.deferred`
+rows whose item time falls on the day, from the day's start less an hour, since no such
+row is older than its meeting
+([checking a document](../features/memory/retention-and-erasure.md#checking-whether-a-document-was-deleted)).
+Both need a namespace admin.
+
 ## Blocked sources
 
 A served source whose governed state cannot be read is `blocked`: its sync state's
@@ -190,9 +236,10 @@ at the first turn or pass that reads the state.
 Migration 254 adds the three tables. A build a release behind reads neither and never
 rewrites them, so it cannot drop a retention set here, and it never fetches by them. So
 that no such build syncs an item past a retention it does not read, every write of
-source controls (`set_retention` that writes, an add with `retention`) answers
-`OVERLOADED` (`retry_after_s` 30) until every live replica runs migration 254; a dry run
-is answered. The governance worker runs on the leader only. The rule is
+source controls (`set_retention` that writes, an add with `retention` or
+`recording_links`, an update of `recording_links`) answers `OVERLOADED` with
+`retry_after_s` 30 until every live replica runs migration 254; a dry run is answered.
+The governance worker runs on the leader only. The rule is
 [rolling upgrades](rolling-upgrades.md) rule 334.
 
 ## Memory authorities
@@ -217,13 +264,15 @@ turn and governance visit of its sources has ended.
 
 ## Every action on every surface
 
-| Action                                        | Op                                                        | MCP | Python SDK                                    | TypeScript SDK                                   | CLI                                                          | Dashboard                                                                    |
-| --------------------------------------------- | --------------------------------------------------------- | --- | --------------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------ | ---------------------------------------------------------------------------- |
-| Read retention, pending changes, counts       | `knowledge.source.list`, `knowledge.source.inspect`       | yes | `agent.client.knowledge.source_inspect`       | `loom.call("knowledge.source.inspect", …)`       | `loom sources show`; `loom knowledge source list`, `inspect` | the source's row                                                             |
-| Preview, confirm, cancel                      | `knowledge.source.set_retention`                          | no  | `agent.client.knowledge.source_set_retention` | `loom.call("knowledge.source.set_retention", …)` | `loom sources retention`                                     | the row's **Cancel**; **Save the retention settings again** on a blocked row |
-| Set retention when adding                     | `knowledge.source.add` `retention`                        | yes | `agent.client.knowledge.source_add`           | `loom.call("knowledge.source.add", …)`           | —                                                            | —                                                                            |
-| Warn of documents a hold keeps past retention | `knowledge.legal_hold.place`, `get`, `list` (`conflicts`) | yes | `agent.client.knowledge.legal_hold_place`     | `loom.call("knowledge.legal_hold.place", …)`     | `loom holds`                                                 | the hold dialog and the hold page                                            |
-| Recently deleted past retention               | `knowledge.list` `deleted_only` (`past_retention`)        | yes | `agent.client.knowledge.list`                 | `loom.call("knowledge.list", …)`                 | `loom docs deleted`                                          | Recently deleted (Restore unavailable)                                       |
+| Action                                        | Op                                                        | MCP | Python SDK                                    | TypeScript SDK                                   | CLI                                                                 | Dashboard                                                                    |
+| --------------------------------------------- | --------------------------------------------------------- | --- | --------------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| Read retention, pending changes, counts       | `knowledge.source.list`, `knowledge.source.inspect`       | yes | `agent.client.knowledge.source_inspect`       | `loom.call("knowledge.source.inspect", …)`       | `loom sources show`; `loom knowledge source list`, `inspect`        | the source's row                                                             |
+| Preview, confirm, cancel                      | `knowledge.source.set_retention`                          | no  | `agent.client.knowledge.source_set_retention` | `loom.call("knowledge.source.set_retention", …)` | `loom sources retention`                                            | the row's **Cancel**; **Save the retention settings again** on a blocked row |
+| Set retention when adding                     | `knowledge.source.add` `retention`                        | yes | `agent.client.knowledge.source_add`           | `loom.call("knowledge.source.add", …)`           | —                                                                   | —                                                                            |
+| Turn recording links on or off                | `knowledge.source.add`, `update` `recording_links`        | yes | `agent.client.knowledge.source_update`        | `loom.call("knowledge.source.update", …)`        | `loom sources links`; `loom knowledge source add --recording-links` | the Zoom add form's **Recording links** switch                               |
+| Warn of documents a hold keeps past retention | `knowledge.legal_hold.place`, `get`, `list` (`conflicts`) | yes | `agent.client.knowledge.legal_hold_place`     | `loom.call("knowledge.legal_hold.place", …)`     | `loom holds`                                                        | the hold dialog and the hold page                                            |
+| Recently deleted past retention               | `knowledge.list` `deleted_only` (`past_retention`)        | yes | `agent.client.knowledge.list`                 | `loom.call("knowledge.list", …)`                 | `loom docs deleted`                                                 | Recently deleted (Restore unavailable)                                       |
+| Check whether a document was deleted          | `audit.list` `document` or `document_day`                 | yes | `agent.audit.list(document=…)`                | `loom.call("audit.list", …)`                     | `loom audit document`                                               | Audit log, **Check a document**                                              |
 
 `set_retention` is not served on MCP: it deletes documents for good, and only a person
 decides that, at a surface that shows the counts and asks for the source's name. An agent
