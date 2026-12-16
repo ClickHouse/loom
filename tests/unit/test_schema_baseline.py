@@ -313,6 +313,7 @@ def test_the_journal_files() -> None:
         "255_decision_mark_cause.sql",
         "256_session_brief_workstreams.sql",
         "257_operator_edges_declared_at.sql",
+        "258_control_state.sql",
     ]
 
 
