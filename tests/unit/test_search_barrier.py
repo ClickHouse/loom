@@ -1,9 +1,9 @@
-"""A read's one read-your-writes decision under the Postgres authority: the barrier's
-single statement reads, from one snapshot, the deliveries still owed and, on a replicated
+"""A read's one read-your-writes decision under the Postgres authority: the barrier's single
+statement reads, from one snapshot, the deliveries still owed and, on a replicated
 ClickHouse, the unconfirmed markers of each namespace the barrier captures, and the read
-goes sequentially when either says so (`pg_validation.admit`, `pg_memory.barrier`). A
-search reads its namespaces' gap and their markers instead (tests/unit/test_search_overlay.py)
-and waits only for a namespace past the gap's cap and for the markers self-managed replicas
+goes sequentially when either says so (`pg_validation.admit`, `pg_memory.barrier`). A search
+reads its namespaces' gap and their markers instead (tests/unit/test_search_overlay.py) and
+waits only for a namespace past the gap's cap and for the markers self-managed replicas
 confirm."""
 
 from __future__ import annotations

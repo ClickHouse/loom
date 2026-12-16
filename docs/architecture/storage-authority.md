@@ -1214,53 +1214,64 @@ judged at commit, on the head as it is then.
 ClickHouse retrieves and ranks; Postgres says what is current
 (`server/memory/app/search/pg_validation.py`).
 
-- **Overlay.** Before any leg, a `memory.search` reads, in one statement, the gap of each
-  namespace it reads: the revisions through the namespace's generation whose delivery
-  still owes a searched target, owed or parked, each with the journal row a lane would send
-  for it, its key's head and the vectors its writer staged (`pg_memory.gap`). The statement
-  merges two legs by `seq`, the owed deliveries through `memory_deliveries_owed` and the
-  parked ones through `memory_deliveries_parked`: the two predicates are disjoint and
-  together are every delivery not settled, so the read needs no index of its own. For
-  each key, the newest revision of the gap owing a search document, or the retirement of
-  the vectors below it, replaces the key's documents below its version. One owing its
-  search document also adds the document a lane will build for it
-  (`pg_delivery.search_document`), from the row its key's head still serves, as the lane
-  chooses it (`pg_delivery.served_row`: its own, or a newer copy of it such as a pin or a
-  status), when that row is live and embedded and its writer staged vectors under the
-  embedder's model; that document replaces the key's documents through its version
-  (`server/memory/app/search/overlay.py`). A revision whose head serves no document, or
-  whose document the lane sends as a stub for the embedding worker to fill, adds nothing,
-  and ClickHouse's row at its version stays: a writer with follow-ups (a restore, a merge,
-  a summary's copy) inserts that document itself. The fact leg scores the documents in a
-  statement of its own beside its read of `loom.memory_embeddings`: the same select list,
-  filters and order over the documents, which travel as external tables in the request's
-  body, their vectors as the table's BFloat16, so a document ranks as it will once
-  published and none of its content is written into the statement's text, which
-  ClickHouse keeps in `system.query_log` (`server/memory/app/retrieval/gap_leg.py`). The
-  tables are encoded once for every leg of the pass. The leg's rows of a key the overlay
-  replaces are dropped, an overlaid row of a key ClickHouse holds newer is dropped, and
-  validation (below) judges the overlaid rows as any other. The other legs read ClickHouse
-  alone. Nothing waits for a parked delivery. A parked revision that is still its key's
-  live head and gets no document from the overlay (no staged vectors, as for a hold of a
-  restore's reconcile, or vectors of another model) is named in `degraded` as
-  `memory.search: writes_parked`, as the barrier names it. On a replicated ClickHouse the
-  same statement captures the newest unconfirmed marker of the namespaces it reads, as the
-  barrier's does ([confirmed publication](#confirmed-publication)): a marker makes the
-  search read ClickHouse sequentially, and on self-managed replicas the search first
-  confirms the markers up to it, as the barrier does (`pg_validation.admit_seen`). A
-  namespace whose gap holds more than `LOOM_PG_SEARCH_OVERLAY_ROWS` deliveries, the parked
-  ones and those with nothing to send counted, is not overlaid. While one of them is owed
-  and not parked, which the statement reads past its bound, the search waits for the
-  namespace through the generation the statement read, as the barrier waits, a re-entrant
-  pass no longer than its parent's time left, then reads sequentially and probes the
-  namespace for a parked write, which it names. When all of them are parked, nothing is
-  waited for: the search probes the namespace for a parked live head, which it names, a
-  statement only such a namespace sends. A `memory.search` with `namespace_scope: taken_up`
-  overlays the addressed namespace alone: a revision of a taken-up namespace that is not yet
-  published is not found, and a marker of one does not make the search read sequentially. A
-  taken-up hit is judged by the validation rule below, and one that fails it is dropped with
-  no refill and no count in `stale_dropped`. Under ClickHouse alone the search sends no
-  Postgres statement (`tests/unit/test_search_overlay.py`).
+- **Overlay.** Before any leg, a `memory.search` reads the gap of each namespace it reads:
+  the revisions through the namespace's generation whose delivery still owes a searched
+  target, owed or parked, each with the journal row a lane would send for it, its key's head
+  and the vectors its writer staged (`pg_memory.gap`). The gap statement reads the
+  deliveries, merging two legs by `seq`, the owed deliveries through
+  `memory_deliveries_owed` and the parked ones through `memory_deliveries_parked`: the two
+  predicates are disjoint and together are every delivery not settled, so the read needs no
+  index of its own. It reads no journal row, since a statement on the journal plans and
+  locks every partition of it. Only when a namespace within the cap below has a gap does the
+  search send a second statement, for the journal rows, heads and staged vectors of that
+  gap, by the commit times the first read, which prune the journal to their partitions when
+  the statement is planned. Its snapshot is later, which drops nothing the search must
+  serve. A journal row changes only by a redaction and leaves only by an erasure or the drop
+  of its partition, and validation reads the heads later still. A delivery cleared in
+  between took its staged vectors with it, so ClickHouse serves its row, under the marker
+  its clear left, which the second statement reads again and the search confirms as the
+  first's. One the drop carried forward in between points at a copy of its row in the
+  current hour, and the search reads the journal once more there. For each key, the newest
+  revision of the gap owing a search document, or the retirement of the vectors below it,
+  replaces the key's documents below its version. One owing its search document also adds
+  the document a lane will build for it (`pg_delivery.search_document`), from the row its
+  key's head still serves, as the lane chooses it (`pg_delivery.served_row`: its own, or a
+  newer copy of it such as a pin or a status), when that row is live and embedded and its
+  writer staged vectors under the embedder's model; that document replaces the key's
+  documents through its version (`server/memory/app/search/overlay.py`). A revision whose
+  head serves no document, or whose document the lane sends as a stub for the embedding
+  worker to fill, adds nothing, and ClickHouse's row at its version stays: a writer with
+  follow-ups (a restore, a merge, a summary's copy) inserts that document itself. The fact
+  leg scores the documents in a statement of its own beside its read of
+  `loom.memory_embeddings`: the same select list, filters and order over the documents,
+  which travel as external tables in the request's body, their vectors as the table's
+  BFloat16, so a document ranks as it will once published and none of its content is written
+  into the statement's text, which ClickHouse keeps in `system.query_log`
+  (`server/memory/app/retrieval/gap_leg.py`). The tables are encoded once for every leg of
+  the pass. The leg's rows of a key the overlay replaces are dropped, an overlaid row of a
+  key ClickHouse holds newer is dropped, and validation (below) judges the overlaid rows as
+  any other. The other legs read ClickHouse alone. Nothing waits for a parked delivery. A
+  parked revision that is still its key's live head and gets no document from the overlay
+  (no staged vectors, as for a hold of a restore's reconcile, or vectors of another model)
+  is named in `degraded` as `memory.search: writes_parked`, as the barrier names it. On a
+  replicated ClickHouse the gap statement captures the newest unconfirmed marker of the
+  namespaces it reads, as the barrier's does ([confirmed
+  publication](#confirmed-publication)): a marker makes the search read ClickHouse
+  sequentially, and on self-managed replicas the search first confirms the markers up to it,
+  as the barrier does (`pg_validation.admit_seen`). A namespace whose gap holds more than
+  `LOOM_PG_SEARCH_OVERLAY_ROWS` deliveries, the parked ones and those with nothing to send
+  counted, is not overlaid. While one of them is owed and not parked, which the gap
+  statement reads past its bound, the search waits for the namespace through the generation
+  it read, as the barrier waits, a re-entrant pass no longer than its parent's time left,
+  then reads sequentially and probes the namespace for a parked write, which it names. When
+  all of them are parked, nothing is waited for: the search probes the namespace for a
+  parked live head, which it names, a statement only such a namespace sends. A
+  `memory.search` with `namespace_scope: taken_up` overlays the addressed namespace alone: a
+  revision of a taken-up namespace that is not yet published is not found, and a marker of
+  one does not make the search read sequentially. A taken-up hit is judged by the validation
+  rule below, and one that fails it is dropped with no refill and no count in
+  `stale_dropped`. Under ClickHouse alone the search sends no Postgres statement
+  (`tests/unit/test_search_overlay.py`).
 - **Barrier.** The other reads of a namespace's rows, `memory.search_trace` among them,
   capture, for each namespace they read, the namespace's current generation, and retrieve
   once every revision through it is published. Usually none is pending, since the lanes send
@@ -1305,21 +1316,21 @@ ClickHouse retrieves and ranks; Postgres says what is current
   the namespace's owed deliveries through the same index, each matched to its revision by
   primary key, lists the key's owed revisions; the wait then reads and claims only those, by
   primary key.
-- **Read-your-writes.** The overlay's statement is a search's only check that its reads see
-  the writes answered before it, as the barrier's is another read's. A write's rows are owed
+- **Read-your-writes.** A search's gap read is its only check that its reads see the writes
+  answered before it, as the barrier's statement is another read's. A write's rows are owed
   until a clear, which a confirm on every replica lets go with no marker and any other clear
   leaves marked; a direct write (a ClickHouse insert no memory delivery publishes) leaves
   its markers before it answers; on one server an insert is visible at its acknowledgement.
   So a write sets no KeeperMap write key and a search reads none
   (`loom.namespace_write_keys`, which ClickHouse alone keeps); a search does not re-run a
-  pass whose newest hit is recent. One re-read stays: a pass whose pool is empty re-runs
-  the search once under sequential consistency while the wall budget has time left
+  pass whose newest hit is recent. One re-read stays: a pass whose pool is empty re-runs the
+  search once under sequential consistency while the wall budget has time left
   (`LOOM_CH_READ_YOUR_WRITES`). Two reads fall outside the check, since both come before
-  that statement and read plain: the scope reads and the entity lookup on
-  `entity_canonical_map`, which filters every leg. So a replica that lags an entity map
-  insert can filter the legs without its row. A user erasure needs no key either: its
-  Postgres step deletes the user's heads before any ClickHouse step, so validation (below)
-  drops an erased hit a lagging replica still returns.
+  that read and read plain: the scope reads and the entity lookup on `entity_canonical_map`,
+  which filters every leg. So a replica that lags an entity map insert can filter the legs
+  without its row. A user erasure needs no key either: its Postgres step deletes the user's
+  heads before any ClickHouse step, so validation (below) drops an erased hit a lagging
+  replica still returns.
 - **Validation.** A memory hit is served only when the head of its own key (org,
   namespace, agent, user_id, session_id, memory_key) is live, of the hit's type, neither
   rejected, `high` nor redacted, and the revision its document was built from, the
@@ -1574,14 +1585,16 @@ confirm is sent and no marker is written.
 - **The barrier and a search's gap statement** ([search](#search)) each capture, in their
   one statement, the newest marker of the namespaces they read: one backward probe of the
   primary key for each namespace, or of `(org, id)` for a barrier over all its org's
-  namespaces. On SharedMergeTree a marker makes the read sequential, which sees every
-  acknowledged insert. On self-managed replicas the read confirms itself, up to 1,000 at a
-  time, the markers up to that one, and those of a revision through the generation it
-  captured of a namespace it waited on, which its own publication of what was owed may
-  leave. Reads of one scope in a process share one confirm at a time: one that finds a
-  confirm running waits for its answer, then reads its markers again. It deletes what every
-  replica shows and waits for the rest within `LOOM_PG_PROJECTION_WAIT_MS`, then answers 503
-  `PROJECTION_BEHIND`. Any other marker written after the capture is not waited for.
+  namespaces. A search's second statement, on the journal, captures the newest marker of its
+  namespaces again, and the read waits on the newer of the two. On SharedMergeTree a marker
+  makes the read sequential, which sees every acknowledged insert. On self-managed replicas
+  the read confirms itself, up to 1,000 at a time, the markers up to that one, and those of
+  a revision through the generation it captured of a namespace it waited on, which its own
+  publication of what was owed may leave. Reads of one scope in a process share one confirm
+  at a time: one that finds a confirm running waits for its answer, then reads its markers
+  again. It deletes what every replica shows and waits for the rest within
+  `LOOM_PG_PROJECTION_WAIT_MS`, then answers 503 `PROJECTION_BEHIND`. Any other marker
+  written after the capture is not waited for.
 - **A replica that does not answer** fails the confirm (`skip_unavailable_shards = 0`), and
   counts as one that shows none of the rows: back in service it serves reads while it
   fetches the parts it missed, so a confirm without it would let a search miss a row there.

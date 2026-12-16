@@ -9,17 +9,20 @@ other. A publication lane claims an owed delivery and sends it, then either conf
 an unconfirmed marker in the same statement. A sweep deletes a marker once a confirm shows
 its version on both replicas. An eraser, in one transaction that waits out a lane's pass,
 deletes the head, the revisions, the deliveries and the markers, then the rows on both
-replicas. A search, started at any step: the gap read (one statement: the revisions of
-owed deliveries, and whether a marker stands), then a read of ClickHouse, then the merge
-(the newest version of both) and the validation against the head, which drops a version
-that is not the head. The read is of either replica, or, when the gap read saw a marker,
-one that shows every acknowledged insert: a sequential read on SharedMergeTree, or a read
-once a confirm shows the marked rows on every replica.
+replicas. A search, started at any step: the gap read (a statement on the owed deliveries
+and whether a marker stands, then, when there were any, one on their revisions, of which it
+overlays those still owed, since a clear takes the staged vectors with it, and whether a
+marker stands again), then a read of ClickHouse, then the merge (the newest version of both)
+and the validation against the head, which drops a version that is not the head. The read is
+of either replica, or, when the gap read saw a marker, one that shows every acknowledged
+insert: a sequential read on SharedMergeTree, or a read once a confirm shows the marked rows
+on every replica.
 
 Guarantees: a search started after a write answered serves that version or a newer one,
 validation dropping it only for a revision committed during the search (`MISSED`); a
 search started after an erasure finished serves nothing of the key (`ERASED`). Variants
-that must fail: a gap read that captures no marker (`gap_skips_markers`), a sweep that
+that must fail: a gap read that captures no marker (`gap_skips_markers`), a revisions'
+statement that does not read the markers again (`journal_skips_markers`), a sweep that
 deletes a marker before both replicas show its version (`early_sweep`), a settle past the
 budget with no marker (`settle_without_marker`), a confirm that asks the insert's replica
 only (`confirm_one_replica`), and the replica read before the gap read (`replica_first`).
@@ -37,6 +40,7 @@ ERASED = "a key erased before the search started was served"
 # Each broken variant, and the guarantee it must break.
 BROKEN = {
     "gap_skips_markers": MISSED,
+    "journal_skips_markers": MISSED,
     "early_sweep": MISSED,
     "settle_without_marker": MISSED,
     "confirm_one_replica": MISSED,
@@ -47,22 +51,23 @@ NONE: frozenset[int] = frozenset()
 
 
 class State(NamedTuple):
-    written: int  # versions committed so far
-    head: int | None
-    revisions: frozenset[int]
-    owed: frozenset[int]  # deliveries not settled
-    marked: frozenset[int]  # unconfirmed markers
-    replica_a: frozenset[int]
-    replica_b: frozenset[int]
-    lane: tuple[int, str] | None  # the version a lane sent, and the replica it landed on
-    erasure: int  # 0 none, 1 Postgres done, 2 ClickHouse done
-    step: int  # the search's: 0 not started, 1-2 reading, 3 merging, 4 done
-    must: int | None  # the version answered when the search started
-    after_erasure: bool  # the search started after an erasure finished
-    gap: frozenset[int]
-    marker_seen: bool  # the gap read saw a marker
-    read: frozenset[int]
-    served: int | str | None
+    written: int = 0  # versions committed so far
+    head: int | None = None
+    revisions: frozenset[int] = NONE
+    owed: frozenset[int] = NONE  # deliveries not settled
+    marked: frozenset[int] = NONE  # unconfirmed markers
+    replica_a: frozenset[int] = NONE
+    replica_b: frozenset[int] = NONE
+    lane: tuple[int, str] | None = None  # the version a lane sent, and the replica it landed on
+    erasure: int = 0  # 0 none, 1 Postgres done, 2 ClickHouse done
+    step: int = 0  # the search's: 0 not started, 1-3 reading, 4 merging, 5 done
+    must: int | None = None  # the version answered when the search started
+    after_erasure: bool = False  # the search started after an erasure finished
+    due: frozenset[int] = NONE  # the owed deliveries the gap read saw
+    gap: frozenset[int] = NONE
+    marker_seen: bool = False  # the gap read saw a marker
+    read: frozenset[int] = NONE
+    served: int | str | None = None
 
 
 def _on_both(s: State, version: int) -> bool:
@@ -128,25 +133,33 @@ def _eraser(s: State, variant: str | None) -> list[State]:
 def _search(s: State, variant: str | None) -> list[State]:
     if s.step == 0:
         return [s._replace(step=1, must=s.written or None, after_erasure=s.erasure == 2)]
-    if s.step in (1, 2):
-        first = "replica" if variant == "replica_first" else "gap"
-        reads_gap = (s.step == 1) == (first == "gap")
-        if reads_gap:
+    if s.step in (1, 2, 3):
+        reads = ("deliveries", "journal", "replica")
+        if variant == "replica_first":
+            reads = ("replica", "deliveries", "journal")
+        read = reads[s.step - 1]
+        if read == "deliveries":
             seen = bool(s.marked) and variant != "gap_skips_markers"
-            return [s._replace(step=s.step + 1, gap=s.owed & s.revisions, marker_seen=seen)]
+            return [s._replace(step=s.step + 1, due=s.owed, marker_seen=seen)]
+        if read == "journal":
+            if not s.due:  # sent only for a gap
+                return [s._replace(step=s.step + 1)]
+            again = bool(s.marked) and variant != "journal_skips_markers"
+            gap = s.due & s.revisions & s.owed
+            return [s._replace(step=s.step + 1, gap=gap, marker_seen=s.marker_seen or again)]
         if s.marker_seen:
             return [s._replace(step=s.step + 1, read=s.replica_a | s.replica_b)]
         return [
             s._replace(step=s.step + 1, read=s.replica_a),
             s._replace(step=s.step + 1, read=s.replica_b),
         ]
-    if s.step == 3:
+    if s.step == 4:
         candidates = s.gap | s.read
         served: int | str | None = max(candidates) if candidates else None
         if served is not None and served != s.head:
             newer = s.head is not None and s.head > served and (s.must is None or s.head > s.must)
             served = "dropped for a newer revision" if newer else None
-        return [s._replace(step=4, served=served)]
+        return [s._replace(step=5, served=served)]
     return []
 
 
@@ -172,15 +185,13 @@ def explore(variant: str | None) -> set[str]:
     """Every guarantee some interleaving breaks, with and without an eraser."""
     broken: set[str] = set()
     for with_eraser in (False, True):
-        start = State(
-            0, None, NONE, NONE, NONE, NONE, NONE, None, 0, 0, None, False, NONE, False, NONE, None
-        )
+        start = State()
         seen = {start}
         stack = [start]
         while stack:
             s = stack.pop()
             steps = _steps(s, variant, with_eraser)
-            if not steps and s.step == 4 and (bad := _broken(s)):
+            if not steps and s.step == 5 and (bad := _broken(s)):
                 broken.add(bad)
             for nxt in steps:
                 if nxt not in seen:

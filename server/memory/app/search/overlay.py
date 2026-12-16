@@ -1,6 +1,6 @@
 """The search overlay: under the Postgres authority, memory.search reads its namespaces'
-gap, the revisions ClickHouse may not hold yet, from Postgres in one statement before any
-leg (`pg_memory.gap`), and the fact leg scores their search documents beside its own rows
+gap, the revisions ClickHouse may not hold yet, from Postgres before any leg
+(`pg_memory.gap`), and the fact leg scores their search documents beside its own rows
 (`server.memory.app.retrieval.gap_leg`) instead of waiting for the publication lanes.
 docs/architecture/storage-authority.md, "Search".
 """

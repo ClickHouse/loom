@@ -1,7 +1,7 @@
 """Under the Postgres authority a search reads its namespaces' gap, every revision
-ClickHouse may not hold yet, in one statement before any leg (`pg_memory.gap`), and scores
-the search documents the lanes will send for it beside the fact leg instead of waiting for
-them (`server.memory.app.search.overlay`)."""
+ClickHouse may not hold yet, before any leg (`pg_memory.gap`), and scores the search
+documents the lanes will send for it beside the fact leg instead of waiting for them
+(`server.memory.app.search.overlay`)."""
 
 from __future__ import annotations
 
@@ -169,7 +169,7 @@ def test_a_republished_tombstone_replaces_the_documents_below_it() -> None:
 
 
 class _PG:
-    """Answers the gap statement with `records`, a probe with `value`, and records each
+    """Answers the gap's statements from `records`, a probe with `value`, and records each
     statement."""
 
     def __init__(self, records: list[dict[str, Any]]) -> None:
@@ -179,7 +179,11 @@ class _PG:
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         self.calls.append((sql, args))
-        return self.records
+        if "memory_journal" not in sql:
+            return self.records
+        # The journal's statement: a row for each delivery asked for.
+        asked = set(zip(args[1], args[2], strict=True))
+        return [r for r in self.records if (r["namespace"], r["seq"]) in asked]
 
     async def fetchval(self, sql: str, *args: Any) -> Any:
         self.calls.append((sql, args))
@@ -194,6 +198,7 @@ def _record(namespace: str, seq: int | None, row: dict[str, Any] | None, **over:
         "namespace": namespace,
         "generation": 7,
         "seq": seq,
+        "committed_at": _NOW if seq is not None else None,
         "targets": SET if seq is not None else None,
         "parked": False if seq is not None else None,
         "owing": True if seq is not None else None,
@@ -229,26 +234,90 @@ def postgres(monkeypatch: pytest.MonkeyPatch) -> _PG:
     return store
 
 
-async def test_the_gap_and_the_markers_are_read_in_one_statement(
+async def test_the_deliveries_and_the_markers_are_read_in_one_statement(
     postgres: _PG, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The owed and the parked deliveries, each through its own index, and the newest
     unconfirmed marker of the namespaces, from one snapshot: a marker read on its own could
     miss a delivery cleared, and marked, between the two. A namespace with nothing owed
-    still answers. On SharedMergeTree a marker makes the pass read sequentially."""
+    still answers. The journal rows of the gap come from a second statement, by the commit
+    times the first read, with the markers of their namespaces read again. On
+    SharedMergeTree a marker makes the pass read sequentially."""
     monkeypatch.setattr(unconfirmed, "_listing", unconfirmed.Listing("c", True, {}))
     postgres.records = [
         _record("n", 3, _row("k", 10), marked=7),
         _record("m", None, None, marked=7),
     ]
     overlays, sequential = await overlay.admit("o", ["n", "m"], None)
-    ((sql, args),) = postgres.calls
+    (sql, args), (journal, sent) = postgres.calls
     assert pg_memory._OWED_DELIVERY in sql and pg_memory._PARKED_DELIVERY in sql
     assert unconfirmed.TABLE in sql and "u.namespace = mn.namespace" in sql
+    assert "memory_journal" not in sql and "memory_vector_stage" not in sql
     assert args == ("o", ["n", "m"], pg_memory.SEARCHED, 3)
+    assert "j.committed_at = ANY($4::timestamptz[])" in journal and unconfirmed.TABLE in journal
+    assert sent == ("o", ["n"], [3], [_NOW])
     assert sequential is True and list(overlays) == ["n"]
     (document,) = overlays["n"].documents
     assert document["embedding"] == pg_memory.bfloat16_floats(pg_memory.bfloat16_bytes(_vector(5)))
+
+
+async def test_a_marker_only_the_journals_statement_saw_makes_the_pass_sequential(
+    postgres: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A delivery cleared between the two statements took its staged vectors with it, so
+    ClickHouse serves its row: the marker its clear left counts as the first statement's."""
+    monkeypatch.setattr(unconfirmed, "_listing", unconfirmed.Listing("c", True, {}))
+    first = _record("n", 3, _row("k", 10))
+    postgres.records = [first]
+    fetch = postgres.fetch
+
+    async def _cleared_between(sql: str, *args: Any) -> list[dict[str, Any]]:
+        if "memory_journal" in sql:
+            postgres.records = [{**first, "embedding": None, "key_embedding": None, "marked": 8}]
+        return await fetch(sql, *args)
+
+    monkeypatch.setattr(pg, "fetch", _cleared_between)
+    overlays, sequential = await overlay.admit("o", ["n"], None)
+    assert sequential is True and overlays["n"].documents == ()
+
+
+async def test_a_delivery_carried_forward_between_the_statements_is_read_at_its_copy(
+    postgres: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The journal's drop copied its row to the current hour and dropped the partition the
+    first statement saw it in: the journal is read once more at the copy, and the gap keeps
+    seq order."""
+    copied = _NOW + timedelta(hours=49)
+    postgres.records = [_record("n", 3, _row("k3", 10)), _record("n", 4, _row("k4", 11))]
+    answers = [
+        [
+            {**postgres.records[0], "row": None, "committed_at": copied},
+            postgres.records[1],
+        ],
+        [{**postgres.records[0], "committed_at": copied}],
+    ]
+    fetch = postgres.fetch
+
+    async def _carried(sql: str, *args: Any) -> list[dict[str, Any]]:
+        if "memory_journal" not in sql:
+            return await fetch(sql, *args)
+        postgres.calls.append((sql, args))
+        return answers.pop(0)
+
+    monkeypatch.setattr(pg, "fetch", _carried)
+    gap = await pg_memory.gap("o", ["n"], 2)
+    assert [g.seq for g in gap.rows["n"]] == [3, 4]
+    _, (_, first), (_, again) = postgres.calls
+    assert first[1:] == (["n", "n"], [3, 4], [_NOW, _NOW]) and again[1:] == (["n"], [3], [copied])
+
+
+async def test_a_search_of_a_namespace_with_no_gap_reads_no_journal(postgres: _PG) -> None:
+    """One statement, on the deliveries alone: a statement on the journal plans every
+    partition of it, so only a gap within the cap sends one."""
+    postgres.records = [_record("m", None, None)]
+    assert await overlay.admit("o", ["m"], None) == ({}, False)
+    ((sql, _),) = postgres.calls
+    assert "memory_journal" not in sql
 
 
 async def test_on_one_server_the_gap_reads_no_marker(postgres: _PG) -> None:
@@ -256,8 +325,8 @@ async def test_on_one_server_the_gap_reads_no_marker(postgres: _PG) -> None:
     reads plain."""
     postgres.records = [_record("n", 3, _row("k", 10))]
     overlays, sequential = await overlay.admit("o", ["n"], None)
-    ((sql, args),) = postgres.calls
-    assert unconfirmed.TABLE not in sql and len(args) == 4
+    (sql, args), (journal, _) = postgres.calls
+    assert unconfirmed.TABLE not in sql + journal and len(args) == 4
     assert sequential is False and list(overlays) == ["n"]
 
 
@@ -307,7 +376,8 @@ async def test_a_namespace_past_the_cap_is_waited_for_instead(
     ]
     overlays, sequential = await overlay.admit("o", ["n", "m"], 0.5)
     assert waited == [("m", 5)] and sequential is True and list(overlays) == ["n"]
-    _, (probe, args) = postgres.calls
+    _, (journal, sent), (probe, args) = postgres.calls
+    assert "memory_journal" in journal and sent[1:3] == (["n"], [4])
     assert probe.startswith("SELECT EXISTS") and args == ("o", pg_memory.SEARCHED, ["m"])
 
 

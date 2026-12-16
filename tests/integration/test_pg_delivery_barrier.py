@@ -649,6 +649,15 @@ def _delivery_scans(plan: Any) -> list[str]:
     return found
 
 
+def _journal_partitions(plan: Any) -> set[str]:
+    """The partitions of memory_journal a plan reads."""
+    name = plan.get("Relation Name", "")
+    found = {name} if name.removeprefix("memory_journal_").isdigit() else set()
+    for child in plan.get("Plans", []):
+        found |= _journal_partitions(child)
+    return found
+
+
 def _reads_the_gap_through_its_indexes(scans: list[str]) -> bool:
     """Each leg through its own partial index and nothing else of memory_deliveries."""
     indexes = {scan.rsplit(" ", 1)[-1] for scan in scans if scan.startswith(("Index", "Bitmap I"))}
@@ -666,10 +675,13 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
     # own, takes the newest marker of a namespace or org it does not read, or reads
     # memory_deliveries other than through memory_deliveries_owed and
     # memory_deliveries_parked (without the parked index the parked leg reads the queue's
-    # memory_deliveries_due).
+    # memory_deliveries_due), reads the journal in the statement on the deliveries, sends
+    # its statement on the journal without a gap within the cap, or reads a journal
+    # partition no commit time of the gap names.
     import asyncpg
 
     from server.memory.domain.content_keys import seal_row
+    from server.memory.store import pg_journal
     from server.memory.store.rows import MemoryRow, build_memory_version_row
 
     async with own_database() as dsn:
@@ -826,6 +838,13 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
             monkeypatch.setattr(pg, "fetch", fetch)
             gap = await pg_memory.gap(ORG, ["n1", "n3"], 10)
             assert gap.over == {} and gap.marked == 0 and list(gap.rows) == ["n1"]
+            # The deliveries' statement reads no journal. The journal's plan reads only the
+            # partitions of the commit times the first read.
+            (deliveries, _, _), (journal, args, _) = sent
+            assert "memory_journal" not in deliveries and "memory_journal" in journal
+            plan = await conn.fetchval(f"EXPLAIN (FORMAT JSON) {journal}", *args)
+            committed = {pg_journal.partition_name(t) for t in args[3]}
+            assert _journal_partitions(plan[0]["Plan"]) == committed
             assert [g.seq for g in gap.rows["n1"]] == [21, 22, 25, 26, 27]
             assert [
                 g.head and (g.head["memory_key"], g.head["version"]) for g in gap.rows["n1"]
@@ -856,18 +875,19 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
             newest = max(r["id"] for r in marks if (r["org"], r["namespace"]) == (ORG, "n1"))
             marked = await pg_memory.gap(ORG, ["n1", "n3"], 10, marked=True)
             assert marked.marked == newest and marked.rows.keys() == gap.rows.keys()
-            # Past the cap: the read stops at its bound, in seq order.
+            # Past the cap: the read stops at its bound, in seq order, and the journal's
+            # statement reads the namespace within it alone.
             gap = await pg_memory.gap(ORG, ["n1", "n2"], 2)
             assert gap.over == {"n1": 39} and [g.seq for g in gap.rows["n2"]] == [21]
             assert gap.parked == []
-            _, _, rows = sent[-1]
+            (sql, args, rows), (_, sent_args, _) = sent[-2:]
             assert [(r["namespace"], r["seq"]) for r in rows] == [
                 ("n1", 21),
                 ("n1", 22),
                 ("n1", 25),
                 ("n2", 21),
             ]
-            sql, args, _ = sent[-1]
+            assert sent_args[1:3] == (["n2"], [21])
             await conn.execute(f"PREPARE gap AS {sql}")
             execute = f"EXECUTE gap('{ORG}', ARRAY['n1', 'n2'], {args[2]}, {args[3]})"
             for mode in ("force_custom_plan", "force_generic_plan"):
@@ -877,8 +897,44 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
                 assert _reads_the_gap_through_its_indexes(scans), (mode, scans)
             # A namespace past the cap is waited for only while it holds an owed delivery,
             # which the read sees past its bound: n4's is its third, n5 has none.
+            sent.clear()
             spread = await pg_memory.gap(ORG, ["n4", "n5"], 1)
             assert (spread.over, spread.parked, spread.rows) == ({"n4": 39}, ["n5"], {})
+            # No gap within the cap, so no statement on the journal; nor for a namespace
+            # with no gap at all.
+            await pg_memory.gap(ORG, ["n3"], 10)
+            assert ["memory_journal" in statement for statement, _, _ in sent] == [False, False]
+            # A delivery the journal's drop carries forward between the two statements
+            # points at a copy of its row in the current hour, its old partition gone: the
+            # journal is read once more there.
+            copied = ", ".join(
+                "clock_timestamp()" if col == "committed_at" else col
+                for col in pg_memory.JOURNAL_COLUMNS.split(", ")
+            )
+            carry = (
+                "WITH old AS (DELETE FROM loom.memory_journal "
+                "WHERE (org, namespace, seq) = ($1, 'n2', 21) RETURNING *), "
+                f"copy AS (INSERT INTO loom.memory_journal ({pg_memory.JOURNAL_COLUMNS}) "
+                f"SELECT {copied} FROM old RETURNING committed_at) "
+                "UPDATE loom.memory_deliveries d SET committed_at = copy.committed_at FROM copy "
+                "WHERE (d.org, d.namespace, d.seq) = ($1, 'n2', 21)"
+            )
+
+            async def carried(sql: str, *args: Any) -> list[Any]:
+                if "memory_journal" in sql and len(sent) == 1:
+                    await conn.execute(carry, ORG)
+                return await fetch(sql, *args)
+
+            sent.clear()
+            monkeypatch.setattr(pg, "fetch", carried)
+            moved = await pg_memory.gap(ORG, ["n2"], 10)
+            assert [(g.seq, g.row["memory_key"]) for g in moved.rows["n2"]] == [(21, "k21")]
+            assert ["memory_journal" in statement for statement, _, _ in sent] == [
+                False,
+                True,
+                True,
+            ]
+            monkeypatch.setattr(pg, "fetch", fetch)
             # The check catches a parked leg read another way.
             await conn.execute("DEALLOCATE gap")
             await conn.execute("DROP INDEX loom.memory_deliveries_parked")
