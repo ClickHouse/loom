@@ -20,13 +20,14 @@ from typing import Any
 
 import pytest
 
-from server.core import pg
+from server.core import pg, pg_cursors
 from server.core.ch import get_client
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.erasure.app import replay, saga_steps
 from server.erasure.app.saga_steps import NAMESPACE_STEPS
 from server.knowledge.app import restore_reconcile
+from server.knowledge.domain.sources import SYNC_STATE_COPY
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.settings import settings
 from tests.integration import _vector_index
@@ -52,7 +53,16 @@ async def dsn(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
     async with own_database() as target:
         monkeypatch.setattr(settings, "pg_dsn", target)
         monkeypatch.setattr(settings, "storage_authority", "postgres")
+        monkeypatch.setattr(pg_cursors, "_done", set())
         try:
+            # The sync states' copy has ended, as a boot leaves it: a namespace erasure's
+            # knowledge step waits for it.
+            await pg.execute(
+                "INSERT INTO loom.cursors (org, consumer, namespace, scope, value) "
+                "VALUES ('', $1, '', '', $2)",
+                SYNC_STATE_COPY,
+                pg_cursors.DONE,
+            )
             yield target
         finally:
             await pg.close_pool()
