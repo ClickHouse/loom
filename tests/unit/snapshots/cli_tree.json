@@ -3973,7 +3973,7 @@
         },
         {
          "dest": "extract-pr",
-         "help": "Read one merged pull request's description into decision records, as read-back would: its title and description without the Loom decisions block, HTML comments, checkbox lines and CI blocks, at most 5 decisions a PR, counting those an earlier read wrote that the description still states, each with an exact quote of its outcome and reason, written undecided into the repository's trunk code namespace citing pr:<host>/<owner>/<name>#<n>. A description under LOOM_CODE_PR_DECISIONS_MIN_CHARS calls no model and leaves the decisions an earlier read wrote as they are. Dry run by default (still calls the model); --apply writes. Runs whether read-back is on or off, for any merged PR. Exits 1 when it could not run (not a trunk code namespace, a repository whose PRs are on neither GitHub nor a Forgejo host, the PR not merged or not readable on the forge, no usable model), 2 when a write or a read it needed was refused or failed.",
+         "help": "Read one merged pull request's description into decision records, as read-back would: its title and description without the Loom decisions block, HTML comments, checkbox lines and CI blocks, at most 5 decisions a PR, counting those an earlier read wrote that the description still states, each with an exact quote of its outcome and reason, written undecided into the repository's trunk code namespace citing pr:<host>/<owner>/<name>#<n>. A description under LOOM_CODE_PR_DECISIONS_MIN_CHARS calls no model and leaves the decisions an earlier read wrote as they are, unless read-back read an earlier text of the PR: then it is read, as read-back reads it. Dry run by default (still calls the model); --apply writes. Runs whether read-back is on or off, for any merged PR. Exits 1 when it could not run (not a trunk code namespace, a repository whose PRs are on neither GitHub nor a Forgejo host, the PR not merged or not readable on the forge, no usable model), 2 when a write or a read it needed was refused or failed.",
          "metavar": "extract-pr"
         }
        ]
@@ -16354,7 +16354,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Organization ID",
        "metavar": null
       },
       {
@@ -16399,7 +16399,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Loom server base URL (defaults to LOOM_BASE_URL or http://127.0.0.1:7777)",
        "metavar": null
       },
       {
@@ -16447,7 +16447,7 @@
        "nargs": null,
        "type": "builtins:int",
        "required": false,
-       "help": null,
+       "help": "Maximum number of concurrent replay requests",
        "metavar": null
       },
       {
@@ -17465,7 +17465,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Organization ID",
        "metavar": null
       },
       {
@@ -17540,7 +17540,7 @@
        "nargs": null,
        "type": "builtins:int",
        "required": false,
-       "help": null,
+       "help": "Max divergent identity rows per namespace (and max namespaces selected with --all-namespaces)",
        "metavar": null
       },
       {
@@ -17648,7 +17648,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Organization ID",
        "metavar": null
       },
       {
@@ -17663,7 +17663,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Target namespace",
        "metavar": null
       },
       {
@@ -17693,7 +17693,7 @@
        "nargs": null,
        "type": "builtins:int",
        "required": false,
-       "help": null,
+       "help": "Maximum number of identities to process",
        "metavar": null
       },
       {
@@ -17708,7 +17708,7 @@
        "nargs": null,
        "type": "builtins:int",
        "required": false,
-       "help": null,
+       "help": "Maximum number of periods per identity",
        "metavar": null
       },
       {
@@ -17831,7 +17831,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Organization ID",
        "metavar": null
       },
       {
@@ -17846,7 +17846,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Target namespace",
        "metavar": null
       },
       {
@@ -17864,7 +17864,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Action to apply to matched rows (demote or label)",
        "metavar": null
       },
       {

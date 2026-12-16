@@ -1528,6 +1528,11 @@ class CodeSettings(BaseModel):
     # deadline) the commit phase leaves to the walk (reconcile heal,
     # extractor re-chunk). 0 = commits may take it all.
     code_ingest_walk_budget_share: float = 0.3
+    # CPU-bound extraction jobs (call names, edge resolution, call guards, chunking) running in
+    # threads at once on one running event loop (one gate per loop; workers multiply that
+    # number across processes). More threads do not make a file faster, they only queue the
+    # event loop's own steps behind more of them for the interpreter lock.
+    code_ingest_cpu_threads: int = Field(default=2, ge=1, le=32)
     # Files per round in the walk, the bootstrap slice and a commit's file
     # list; a round prefetches its per-file resolution reads in two
     # statements. 0 = per-file reads.
@@ -1727,8 +1732,15 @@ class CodeSettings(BaseModel):
     # Seconds between PR-history sync passes.
     code_pr_history_interval_seconds: int = 900
     # Characters of a merged PR's title and description, stripped of the Loom block,
-    # HTML comments, checkbox lines and CI blocks, below which read-back calls no model.
+    # HTML comments, checkbox lines and CI blocks, below which read-back calls no model,
+    # unless it read an earlier text of the PR.
     code_pr_decisions_min_chars: int = Field(default=280, ge=0)
+    # Merged PRs whose descriptions read-back reads per repository per UTC day; the rest
+    # wait for a later day, for at most 7 days after they were queued.
+    code_pr_decisions_max_per_day: int = Field(default=200, ge=1)
+    # Seconds between passes of the code_pr_decisions worker, which reads the merged PR
+    # descriptions the PR history pass queued; it runs while PR history is on.
+    code_pr_decisions_interval_seconds: int = Field(default=300, ge=30)
 
     # --- the set-wide backport report ----------------------------------------
     # Nightly pass: runs `code.backport_gap(exact, history)` for every trunk PR of the
@@ -6760,8 +6772,10 @@ class StorageSettings(BaseModel):
     pg_publish_lease_seconds: int = Field(default=5, ge=5)
     # Seconds the knowledge delivery worker holds a knowledge document's delivery before
     # another may take it; also the lease of each publish job the delivery worker's publish
-    # loop claims, and half of it bounds that loop's pass; also how long the conflict
-    # resolver sets aside a row whose flagged peer is not yet in ClickHouse.
+    # loop claims, and half of it bounds that loop's pass; also the lease of a content
+    # send's delivery row (evidence, chunks, user corrections), which an erasure waits out
+    # when its sender stopped; also how long the conflict resolver sets aside a row whose
+    # flagged peer is not yet in ClickHouse.
     pg_delivery_lease_seconds: int = Field(default=30, ge=5)
     # Publication of committed memory revisions (the publication lanes, which every
     # serving process runs) and knowledge documents a request did not publish (the

@@ -61,7 +61,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
-import fcntl
 import logging
 import os
 import time
@@ -73,6 +72,7 @@ from urllib.parse import quote
 from server.code.app.index.repo_modes import prepare_lock_file
 from server.code.store.index.base import write_fence
 from server.core import leases
+from server.core.file_lock import lock_exclusive
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -172,7 +172,7 @@ async def _acquire(path: Path, *, wait: bool) -> int | None:
     try:
         while True:
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                lock_exclusive(fd)
                 return fd
             except BlockingIOError:
                 if not wait:

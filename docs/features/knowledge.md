@@ -1980,7 +1980,7 @@ of the first.
 | `active`                   | Verified notifications ask for the source's turn.                                       | None.                                                                                                         |
 | `expired`                  | A `gdrive` channel passed its expiry without a renewal.                                 | Call `push_configure` again, and check in the worker status that `knowledge_source_push` runs.                |
 | `obsolete`                 | The source's credential or items changed after the setup.                               | Call `push_configure` again; for `linear` and `notion`, give the provider the new address.                    |
-| any, with `enabled: false` | The deployment's switch is off: no callback is answered.                                | An operator sets `LOOM_KNOWLEDGE_SOURCE_PUSH_ENABLED=true`. A setup can still be read and disabled meanwhile. |
+| any, with `enabled: false` | The deployment's switch is off: every callback is refused (403).                        | An operator sets `LOOM_KNOWLEDGE_SOURCE_PUSH_ENABLED=true`. A setup can still be read and disabled meanwhile. |
 
 Three bounds limit the turns and the documents that notifications cost, however many a
 provider sends:
@@ -3112,11 +3112,12 @@ A rerank is one more model call per search: `builtin:openai` adds about two seco
 it is off unless asked for.
 
 **Fan-out and private-first.** Under `all_mine` the namespaces are the caller's
-memory-kind namespaces (`LOOM_MEMORY_SEARCH_FANOUT_KINDS`; code and tracker indexes are
-reached by name or their own tools), up to `LOOM_MEMORY_SEARCH_FANOUT_MAX_NAMESPACES`
-besides the addressed one. The addressed namespace and the private ones are searched
-first, whatever the addressed one's visibility; public team namespaces are searched only
-when no hit in that first pass reaches a similarity of 0.30.
+namespaces of the kinds in `LOOM_KNOWLEDGE_SEARCH_FANOUT_KINDS` (default
+`memory,collection,personal`; code and tracker indexes are reached by name or their own
+tools), up to `LOOM_KNOWLEDGE_SEARCH_MAX_NAMESPACES` (default 10,000) besides the
+addressed one; the rest come back in `namespaces_skipped`. The addressed namespace and
+the private ones are searched first, whatever the addressed one's visibility; public team
+namespaces are searched only when no hit in that first pass reaches a similarity of 0.30.
 
 **Noise sections.** Each section is labelled at ingest, with no model call. A section
 that records a decision ("Agreed: drop the cache, its memory cost is too high") is
@@ -4246,9 +4247,10 @@ default 20) bounds the listed documents and every finding's samples.
   `extractor_configured` are this server's settings (`LOOM_KNOWLEDGE_INGEST_ENABLED`,
   `LOOM_DOCUMENT_EXTRACTOR_URL` or `LOOM_DOCUMENT_EXTRACTORS_JSON`); the jobs show what
   the deployment did. Under the Postgres authority these counts and the listed jobs read
-  ClickHouse's copy of each job, and `skipped` counts the compared jobs whose latest
-  state that copy does not hold yet
-  ([storage authority](../architecture/storage-authority.md#ingestion-jobs)).
+  ClickHouse's copy of each job, with the cancels Postgres holds, and `skipped` counts the
+  compared jobs whose latest state that copy does not hold; a job that ended before its last
+  state reached that copy shows its earlier state until it expires ([storage
+  authority](../architecture/storage-authority.md#ingestion-jobs)).
 - **`extraction`**: the live documents an extraction published, how many are incomplete,
   and per capability the artifact's `coverage.lost` names (`sql_structure`, `exact_keys`,
   ...), the documents that lost it.
@@ -4283,15 +4285,11 @@ default 20) bounds the listed documents and every finding's samples.
   - `ingest_missing_access` (`system_state`): the stored original could not be read
     (`original_gone`), or the extractor refused the server's credential (401, 403 or
     407).
-  - `ingest_content_rejected` (`contract_violation`): the extractor refused the file, or
-    the server refused what it made of it (`incomplete_extraction` without
-    `allow_partial`, `no_text`, `too_large`, or `unstorable_text`: under the Postgres
-    authority, a source URI or writer's id holding a NUL character or a lone surrogate,
-    in a job an older build queued; `knowledge.ingest` refuses such a key with 422
-    `VALIDATION_FAILED` before queueing it).
-    `resource_limit`: the extractor passed its own memory or output limit, or its
-    artifact was over `LOOM_DOCUMENT_EXTRACTOR_MAX_ARTIFACT_BYTES`. The earlier
-    revision, if any, still serves.
+  - `ingest_content_rejected` (`contract_violation`): the extractor refused the file, or the
+    server refused what it made of it (`incomplete_extraction` without `allow_partial`,
+    `no_text` or `too_large`). `resource_limit`: the extractor passed its own memory or
+    output limit, or its artifact was over `LOOM_DOCUMENT_EXTRACTOR_MAX_ARTIFACT_BYTES`. The
+    earlier revision, if any, still serves.
   - `ingest_failed_on_server` (`system_state`): the job failed on the server's side,
     neither the file's nor the extractor's fault: a store or embedder outage that used up
     `knowledge_ingest_max_attempts`, runs cut off before they finished (both
@@ -5547,8 +5545,8 @@ reports, facts or documents records the investigation as a
 | Setting                                                                                                                                                                            | Effect                                                                                                                                                                                                                                                                                |
 | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `LOOM_KNOWLEDGE_CHUNK_SIZE`, `…_CHUNK_STRIDE`                                                                                                                                      | How documents are split ([Knowledge → Chunking](../reference/configuration.md#chunking)). `loom rechunk --org O --namespace N --apply` re-chunks existing documents after a change.                                                                                                   |
-| `LOOM_MEMORY_SEARCH_FANOUT_KINDS`                                                                                                                                                  | Which namespace kinds an `all_mine` search spans ([MemorySearch](../reference/configuration.md#memorysearch)).                                                                                                                                                                        |
-| `LOOM_MEMORY_SEARCH_FANOUT_MAX_NAMESPACES`                                                                                                                                         | How many of the caller's namespaces an `all_mine` search reads besides the addressed one ([MemorySearch](../reference/configuration.md#memorysearch)).                                                                                                                                |
+| `LOOM_KNOWLEDGE_SEARCH_FANOUT_KINDS`                                                                                                                                               | Which namespace kinds an `all_mine` search spans ([Knowledge → Search](../reference/configuration.md#search)).                                                                                                                                                                        |
+| `LOOM_KNOWLEDGE_SEARCH_MAX_NAMESPACES`                                                                                                                                             | How many of the caller's namespaces an `all_mine` search reads besides the addressed one ([Knowledge → Search](../reference/configuration.md#search)).                                                                                                                                |
 | `LOOM_KNOWLEDGE_NOISE_FILTER`                                                                                                                                                      | Whether [noise sections](#searching) rank below the hits close to the query and stay out of `context.pack` and `memory.stack` ([Knowledge](../reference/configuration.md#knowledge)).                                                                                                 |
 | `LOOM_MCP_LOOM_SEARCH_KNOWLEDGE_MIN_SIMILARITY`                                                                                                                                    | The floor for knowledge hits in `loom_search` ([Mcp](../reference/configuration.md#mcp)).                                                                                                                                                                                             |
 | `LOOM_MEMORY_ASK_KNOWLEDGE_TOP_K`, `LOOM_MEMORY_ASK_SYNTHESIZE_ROUTE_MAX_DOCS`                                                                                                     | Whether and how `memory.ask` reads knowledge ([MemoryAsk](../reference/configuration.md#memoryask)).                                                                                                                                                                                  |

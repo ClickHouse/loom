@@ -43,7 +43,7 @@ def _fake_completion(
 ) -> list[tuple[float, dict[str, str]]]:
     from contextlib import asynccontextmanager
 
-    from server.core import pg, write_stamps
+    from server.core import pg
     from server.memory.store import pg_memory
 
     lag = _Instrument()
@@ -59,8 +59,7 @@ def _fake_completion(
 
     @asynccontextmanager
     async def transaction() -> Any:
-        with write_stamps.collecting():  # a clear notes its namespaces' stamps
-            yield _Conn()
+        yield _Conn()
         if not commits:
             raise pg.PostgresUnavailableError("the commit failed")
 

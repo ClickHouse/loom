@@ -1789,7 +1789,7 @@ A maintainer turns a repository's Markdown files into documents, or off again.
 
 ## `code.repo.set_pr_decisions`
 
-A maintainer turns decision offers on or off for one repository.
+A maintainer turns decision offers or read-back on or off for one repository.
 
 `POST /v1/code.repo.set_pr_decisions` · MCP `loom_code_repo_set_pr_decisions` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset
 
@@ -1798,6 +1798,7 @@ A maintainer turns decision offers on or off for one repository.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `offers` | `bool \| None` | `None` | True offers decisions blocks for this repository's PRs; false stops; null keeps the stored value. |
+| `read_back` | `bool \| None` | `None` | True reads the description of each PR merged from now on for decisions; false stops; null keeps the stored value. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1805,7 +1806,12 @@ A maintainer turns decision offers on or off for one repository.
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `offers` | `bool` | Whether offers are on, as stored. |
 | `previous_offers` | `bool` | Whether offers were on before this call. |
+| `read_back` | `bool` | Whether read-back is on, as stored. |
+| `previous_read_back` | `bool` | Whether read-back was on before this call. |
+| `read_back_since` | `str` | When read-back was last turned on, ISO-8601 UTC to the millisecond; empty while it is off. |
 | `effects` | `CodeRepoPrDecisionsEffects` | Each switch's effect sentence. |
+| `inactive_because` | `list[Literal['forge_unsupported', 'pr_history_off', 'awaiting_first_index', 'no_model']]` | Why read-back cannot take effect while it is on; empty while it is off. |
+| `inactive_lines` | `list[str]` | The sentence for each of `inactive_because`, index for index. |
 | `set_at` | `str` | When the switches were last set, ISO-8601 UTC to the millisecond: this call's time when it changed them, else the stored one (empty before the first set). |
 
 ## `code.repo.set_source`
