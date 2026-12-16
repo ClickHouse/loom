@@ -8,6 +8,7 @@ import argparse
 import asyncio
 import contextlib
 import math
+import re
 import signal
 import sys
 import time
@@ -21,6 +22,10 @@ from server.cli.code_run import _identity, _local_entry, _note, _repo_cfg
 
 if TYPE_CHECKING:
     from server.code.app.index.delta_file import DeltaFile
+
+# The line a tier harness ends an upload run with when the tier's in-process worker owns
+# the entry (run_jvm_delta.sh, run_python_delta.sh): the worker's record stands.
+YIELD_RE = re.compile(r"^>> \S+: the code_scip_\w+ worker owns the \w+ tier — skipping$")
 
 
 async def _scip_apply_only(
@@ -282,7 +287,9 @@ async def _record_tier(
     the end of the command's output. The Go harness exits 0 when a module would not
     build: the module lines in the kept tail fail the record as the worker's do, and
     those whose dependency cannot be fetched from here are noted, as the worker notes
-    them. A clean exit with neither clears the record, as a run that builds does."""
+    them. A clean exit with neither clears the record, as a run that builds does. A run
+    that yields to the tier's worker (its last line says so) records nothing: the
+    worker's record stands."""
     from server.code.app.index import tier_health
     from server.code.app.index.compiler_tier import BASE_UNKNOWN_EXIT
     from server.code.domain.index.tier_health import (
@@ -294,23 +301,22 @@ async def _record_tier(
 
     if rc == BASE_UNKNOWN_EXIT:
         return  # the window's base is gone: the next run indexes in full, as in run_tier
+    text = tail.decode("utf-8", "replace").strip()
+    if rc == 0 and YIELD_RE.match(text.rpartition("\n")[2]):
+        return
     error = None
     if stopped and rc != 0:  # the caller's time limit (`timeout`) stopped it
         error = f"harness exit {rc}: stopped by signal (the caller's time limit)"
+    elif rc != 0:
+        text = without_module_failures(text)
+        error = f"harness exit {rc}: {text}" if text else f"harness exit {rc}"
     else:
-        text = tail.decode("utf-8", "replace").strip()
-        if rc != 0:
-            text = without_module_failures(text)
-            error = f"harness exit {rc}: {text}" if text else f"harness exit {rc}"
-        else:
-            broken, unreachable = split_module_failures(module_failures(text))
-            if broken:
-                error = "; ".join(unreachable + broken)
-            elif unreachable:
-                await tier_health.note_unavailable(
-                    CodeRepo(), org, ns, tier, "; ".join(unreachable)
-                )
-                return
+        broken, unreachable = split_module_failures(module_failures(text))
+        if broken:
+            error = "; ".join(unreachable + broken)
+        elif unreachable:
+            await tier_health.note_unavailable(CodeRepo(), org, ns, tier, "; ".join(unreachable))
+            return
     await tier_health.record(CodeRepo(), org, ns, tier, error)
 
 

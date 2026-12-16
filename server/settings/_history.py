@@ -255,4 +255,17 @@ DEFAULT_CHANGES: tuple[DefaultChange, ...] = (
             "100 ms still send at most 20 inserts a second into each memory table."
         ),
     ),
+    DefaultChange(
+        version="1.5.0",
+        name="code_scip_jvm_delta_enabled",
+        old=False,
+        new=True,
+        why=(
+            "The JVM compiler-tier worker runs the repository's Maven build once per touched "
+            "root, names a failed build's cause and owner, and keeps each entry's dependency "
+            "caches across passes, so it is on wherever the other compiler tiers are; Loom "
+            "Lite keeps it off. Stop host runs of the JVM upload harness before the upgrade: "
+            "an upload now yields to the worker where it runs."
+        ),
+    ),
 )
