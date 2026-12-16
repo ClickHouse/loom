@@ -453,3 +453,17 @@ def test_edge_user(owner: _Owner, user: str) -> None:
     """Fails when a user's erasure could delete another writer's link to a live team
     decision, or miss the link to its own departed one."""
     assert rules.edge_user(owner) == user
+
+
+def test_stored_link_warnings_read_back_and_a_later_builds_code_is_left_out() -> None:
+    text = (
+        '[{"code":"replaces_unknown","key":"replaces","declared":"a.md","detail":"unverified"},'
+        '{"code":"not_live","key":"decisions","declared":"decision:3f9a0c2e7b1d4a55",'
+        '"detail":"retired"},{"code":"later_code","key":"decisions","declared":"x"},'
+        '{"code":"bad_syntax","key":"later_key","declared":"y"}]'
+    )
+    assert rules.decode_link_warnings(text) == [
+        rules.LinkWarning("replaces_unknown", "replaces", "a.md", "unverified"),
+        rules.LinkWarning("not_live", "decisions", "decision:3f9a0c2e7b1d4a55", "retired"),
+    ]
+    assert rules.decode_link_warnings("") == []

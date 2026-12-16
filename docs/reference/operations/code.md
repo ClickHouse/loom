@@ -1215,7 +1215,7 @@ Health of the code index: indexed head commit, compiler-tier commit, row counts,
 | `scip_producer` | `str` | The primary compiler tier's producer (clang \| typescript \| go \| python \| jvm); '' when no tier has a watermark. |
 | `compiler_tiers` | `list[CodeCompilerTier]` | The entry's configured tier and every other tier it runs over its current tree, the primary first; a tier before its first run has no commit. |
 | `tier_health` | `list[CodeTierHealth]` | The last recorded outcome of each tier that has one (fetch, ingest, the compiler tiers and the weekly C++ full run): a failing tier names its error kind, since when, and the fix. |
-| `pr_cursor` | `str` | The PR-history poller's cursor: the newest `updated_at` (ISO-8601) of the merged PRs it fetched; '' before its first pass. |
+| `pr_cursor` | `str` | The PR-history poller's cursor, the newest `updated_at` (ISO-8601) of the merged PRs it fetched from GitHub or a Forgejo host ('' before its first pass), which an entry read from its git history (`forge: git`) never moves. |
 | `commit_coverage` | `CodeCommitCoverage \| None` | Set when the request named a `commit`. |
 | `clone_head` | `str` | Freshness. clone_head is the bare clone's branch tip as of the last poller fetch (<= interval old); *_lag = first-parent commits between a watermark and that tip, -1 when a watermark is unset or the clone is unreadable. 0 everywhere ==… |
 | `clone_fetched_at` | `str` | When the ingest pass last fetched this entry's mirror (the `clone_head` row's updated_at, ISO-8601 UTC; '' with no fetch on record). |

@@ -56,6 +56,9 @@ the standing rule it sets aside, nor the other way round. Each write is judged:
 A `decision` row is identified by its key (category and scenario), not its text: in the
 write-time conflict check, a peer under another key is never a merge, a duplicate, a
 refinement or a pinned refusal, only a conflict ([decisions](../tasks-and-decisions.md#decisions)).
+`memory.consolidate` takes a decision as it takes any fact, unless the decision has an
+active typed record (`decision.record` wrote one) or a kind status or set-aside tag: a
+merge would retire the key that record is stored under, and its state with it.
 A `definition` row is identified by its key too, and is judged against no row under
 another key: no write-time verdict, no supersession by the value-update pass, the
 `newest_wins` named-fact path or a templated pair inside one batch, and no conflict mark.

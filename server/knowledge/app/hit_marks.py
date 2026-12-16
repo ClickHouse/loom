@@ -1,8 +1,9 @@
 """What a page of knowledge hits says of the code its sections describe, of the
-documents it was built from and of the document that replaces it: each hit's code state,
-the anchors that left fresh, its changed sources, its replacer, where its text is fixed
-and the note that words it, and stale or replaced hits ranked below their fresh peers by
-the memory rule (`code_change.rank_down`)."""
+documents it was built from, of the decisions it rests on and of the document that
+replaces it: each hit's code state, the anchors that left fresh, its changed sources and
+decisions, its replacer, where its text is fixed and the note that words it, and stale or
+replaced hits ranked below their fresh peers by the memory rule
+(`code_change.rank_down`)."""
 
 from __future__ import annotations
 
@@ -13,7 +14,7 @@ from typing import cast
 
 from server.core import request_work
 from server.core.error_summary import error_summary
-from server.knowledge.api.models_knowledge import _SearchHit
+from server.knowledge.api.models_knowledge import DecisionChangeOut, _SearchHit
 from server.knowledge.app import (
     discussion_hits,
     document_rules,
@@ -26,14 +27,21 @@ from server.knowledge.app.document_rules import ReaderDoc
 from server.knowledge.app.hit_documents import page_rows, stored_at
 from server.knowledge.app.marks_read import EMPTY_VIEW, Key, SectionView, ServedDocumentMarks
 from server.knowledge.domain import mark_notes
+from server.knowledge.domain.decision_links import join_address
 from server.knowledge.domain.document_review import ReviewRules
-from server.knowledge.domain.mark_notes import ReaderVerdict, ServedPart, ServedReplacer, WriteMode
+from server.knowledge.domain.mark_notes import (
+    ReaderVerdict,
+    ServedDecision,
+    ServedPart,
+    ServedReplacer,
+    WriteMode,
+)
 from server.knowledge.domain.sources import json_object
 from server.knowledge.domain.text_owner import LOOM_OWNER, TextOwner, text_owner
 from server.knowledge.store.documents import PageDocument
 from server.memory.api.models_crud import CodeLink
 from server.memory.domain import code_change
-from server.memory.domain.use_guidance import document_guidance
+from server.memory.domain.use_guidance import DecisionFreshness, document_guidance
 from server.observability import degradations
 from server.settings import settings
 
@@ -152,6 +160,33 @@ def _verdicts(
     return document_rules.verdicts_under(readers, rules, actor=document_rules.review_actor())
 
 
+def _decision_change(d: ServedDecision | None) -> DecisionChangeOut:
+    """An open decision part as a hit names it: nothing but `readable` when the reader
+    cannot read its decision."""
+    if d is None or not d.readable:
+        return DecisionChangeOut(readable=False)
+    return DecisionChangeOut(
+        key=join_address(d.namespace, d.key),
+        kind=d.change_kind,
+        successor=d.successor,
+        readable=True,
+    )
+
+
+def _decision_freshness(view: SectionView) -> DecisionFreshness:
+    """How the decisions under `view` changed, as their reader may know of it:
+    `outcome_recorded` when every open decision part is one they can read and records an
+    outcome that worked, else `changed`, which names no change kind."""
+    parts = [p.decision for m in view.marks if m.cause == "decision" for p in m.open_parts]
+    if not parts:
+        return "not_applicable"
+    worked = all(
+        d is not None and d.readable and d.change_kind == "outcome_recorded" and d.worked is True
+        for d in parts
+    )
+    return "outcome_recorded" if worked else "changed"
+
+
 def _set_fields(
     hit: _SearchHit,
     view: SectionView,
@@ -179,6 +214,12 @@ def _set_fields(
         if p.source is not None
     ]
     hit.replaced_by = links_read.replaced_by_out(replacer)
+    hit.decision_changes = [
+        _decision_change(p.decision)
+        for m in view.marks
+        if m.cause == "decision"
+        for p in m.open_parts
+    ]
     hit.stale_note = mark_notes.hit_note(
         view.marks,
         view.checks,
@@ -230,6 +271,7 @@ def apply(
             code_state=view.code_state,
             built_from=doc.built_from if doc is not None and row is not None else None,
             replaced=replacer is not None,
+            decision=_decision_freshness(view),
         )
         demoted.append(view.demotes or replacer is not None)
     return _demoted(hits, demoted) if order == "relevance" else hits

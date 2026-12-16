@@ -652,9 +652,18 @@ def _labelled(p: Part, body_marks: BodyMarks) -> bool:
     )
 
 
+def worked(p: Part) -> bool:
+    """A decision part whose change is an outcome recorded as working."""
+    return p["change_kind"] == "outcome_recorded" and p["worked"] is True
+
+
 def demotes(mark: Mark, *, body_marks: BodyMarks) -> bool:
-    """An open part demotes the section, except a body change its repository labels."""
-    return any(p["state"] in DEMOTING and not _labelled(p, body_marks) for p in open_parts(mark))
+    """An open part demotes the section, except a body change its repository labels; a
+    decision mark whose open parts all record a working outcome does not demote."""
+    parts = open_parts(mark)
+    if mark.cause == "decision":
+        return bool(parts) and not all(worked(p) for p in parts)
+    return any(p["state"] in DEMOTING and not _labelled(p, body_marks) for p in parts)
 
 
 def sorts_last(mark: Mark, *, body_marks: BodyMarks) -> bool:

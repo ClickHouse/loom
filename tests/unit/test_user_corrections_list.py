@@ -163,11 +163,11 @@ async def test_counting_reads_every_gate_a_capture_does(
 ) -> None:
     """`counting` says whether a capture that declares it is counted now, so a gate that
     holds every capture back answers false too; the totals are listed either way."""
-    from server.identity.app import user_corrections_switch
+    from server.identity.app.capture_switches import USER_CORRECTIONS
 
     _caller(monkeypatch)
     _ch(monkeypatch)
-    user_corrections_switch._switch.clear()
+    USER_CORRECTIONS.cache.clear()
     assert (await _list()).counting is True
     if gate == "session_captures_off":
         monkeypatch.setattr(settings, "memory_extract_session_captures", False)

@@ -4788,6 +4788,11 @@ fn knowledge_get() {
         "knowledge.get:replaces"
     );
     assert_eq!(
+        encoded["rests_on"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:rests_on"
+    );
+    assert_eq!(
         encoded["protected"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:protected"
@@ -9310,6 +9315,11 @@ fn namespace_get() {
         encoded["user_corrections"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:user_corrections"
+    );
+    assert_eq!(
+        encoded["link_suggestions"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:link_suggestions"
     );
     assert_eq!(
         encoded["consolidation_enabled"],
