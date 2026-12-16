@@ -1,6 +1,7 @@
 """`use_guidance` on a decision read alone (memory.get, memory.get_by_id) and on the review
 queue's rows: `decision_trust.decision_guidance` and `row_trust(..., guidance_op=...)` decide
-it from the code, source and event reads, side by side, and the decision's trust fields."""
+it from the code, source and event reads, side by side, and the decision's trust fields; a
+row read alone decides it with its upstream state too."""
 
 from __future__ import annotations
 
@@ -86,7 +87,7 @@ def test_an_unconfirmed_meeting_decision_read_by_id_is_a_lead(
 ) -> None:
     """AC-T9: fails when a meeting decision no person confirmed reads as one to follow."""
     _Reads(monkeypatch, TrustFields(origin="meeting"))
-    g = _read(_row()).guidance
+    g = _read(_row()).guidance()
     assert g is not None and (g.next_step, g.review) == ("validate_lead", "none")
     named = [r for r in g.reasons if r in ("no_attestation", "discussion_unconfirmed")]
     assert named == ["no_attestation", "discussion_unconfirmed"]
@@ -99,7 +100,7 @@ def test_a_confirmed_decision_is_followed_with_no_lead_reason(
     sha = "c" * 64
     row = _row(verified_by="human:ana", verified_sha256=sha, content_sha256=sha)
     monkeypatch.setattr(decision_trust.trust, "row_content_sha256", lambda r: sha)
-    g = _read(row).guidance
+    g = _read(row).guidance()
     assert g is not None and g.review == "human"
     assert "discussion_unconfirmed" not in g.reasons
 
@@ -116,7 +117,7 @@ def test_a_kept_confirmed_decision_whose_document_left_reads_source_removed(
     sha = "c" * 64
     row = _row(pinned=True, verified_by="human:ana", verified_sha256=sha, content_sha256=sha)
     monkeypatch.setattr(decision_trust.trust, "row_content_sha256", lambda r: sha)
-    g = _read(row).guidance
+    g = _read(row).guidance()
     assert g is not None and g.next_step == "follow_if_applicable"
     assert g.reasons[:2] == ["human_review_current", "source_removed"]
     assert "source_recheck_needed" not in g.reasons
@@ -135,19 +136,33 @@ def test_a_code_read_past_its_bound_reads_unknown_and_is_named(
         return out, degradations.current()
 
     out, notes = asyncio.run(go())
-    assert out.guidance is not None and out.guidance.freshness.code == "unknown"
-    assert out.guidance.next_step == "validate_lead"
+    g = out.guidance()
+    assert g is not None and g.freshness.code == "unknown"
+    assert g.next_step == "validate_lead"
     assert any("guidance_unread" in n for n in notes), notes
 
 
 def test_a_row_that_is_no_decision_reads_no_guidance(monkeypatch: pytest.MonkeyPatch) -> None:
     reads = _Reads(monkeypatch, TrustFields(origin="meeting"))
     out = _read(_row("semantic"), op="memory.get")
-    assert (out.fields, out.guidance) == (None, None)
+    assert (out.fields, out.guidance()) == (None, None)
     assert reads.calls == []
     # a read that does not want the guidance makes none of its reads
     plain = asyncio.run(row_trust(ORG, _row(), None))
-    assert plain.guidance is None and "code" not in reads.calls
+    assert plain.guidance() is None and "code" not in reads.calls
+
+
+def test_a_decision_whose_upstream_changed_is_guided_to_recheck_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a decision read alone, whose answer lists upstream changes, is guided
+    with no `upstream_recheck_needed`, which its search hit names."""
+    _Reads(monkeypatch, TrustFields(origin="meeting"))
+    read = _read(_row())
+    changed, plain = read.guidance("changed"), read.guidance()
+    assert changed is not None and changed.freshness.upstream == "changed"
+    assert "upstream_recheck_needed" in changed.reasons
+    assert plain is not None and "upstream_recheck_needed" not in plain.reasons
 
 
 def test_a_page_of_queue_rows_is_guided_with_each_rows_trust(

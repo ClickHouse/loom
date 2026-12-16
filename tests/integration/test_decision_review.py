@@ -11,7 +11,8 @@ back; a mark withdrawn at once reopens the decision; and the record store's keys
 and pair reads name each decision once. A meeting decision no person confirmed reads as a
 lead (`use_guidance`) by id and on the queue until a person confirms it, and
 knowledge.inspect counts it unconfirmed; a reviewer's confirmed correction passes
-`reviewed_only`. A decision marked wrong is purged by a privacy removal of its meeting,
+`reviewed_only`, and a writer's correction of a decision they recorded under the
+extractor's identity does not. A decision marked wrong is purged by a privacy removal of its meeting,
 stays marked through a restorable delete, a restore and a re-mine, is retired once its
 mark is withdrawn, and a kept one marked wrong is purged by a later privacy removal. A
 legal hold's release keeps it marked when it carries out a held retirement and purges it
@@ -36,6 +37,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.memory.domain.lineage import EXTRACTOR_AGENT, citation_prefix
 from tests.integration import _lineage as lineage
 from tests.integration._eventually import wait_until
 from tests.integration._resources import unique_org
@@ -664,29 +666,69 @@ async def test_a_reviewers_confirmed_correction_passes_a_reviewed_only_search(
     served."""
     team = _Meeting(control_plane_url, "decision-reviewed-only")
     row = await team.mine()
+    outcome = "We ship the export on Monday."
 
     def served() -> list[str]:
-        hits = team.call(
-            "memory.search",
-            ANA,
-            agent="*",
-            query="We ship the export on Monday.",
-            top_k=10,
-            reviewed_only=True,
-            bodies="full",
-        )["results"]
-        return [h["memory_key"] for h in hits]
+        return _searched(team, outcome, reviewed_only=True)
 
     assert team.key not in served()
     team.review(
-        ANA,
-        row,
-        "correct",
-        if_match_sha256=row["content_sha256"],
-        fields={"outcome": "We ship the export on Monday."},
+        ANA, row, "correct", if_match_sha256=row["content_sha256"], fields={"outcome": outcome}
     )
     keys = wait_until(lambda: served() or None, max_wait=60, description="the corrected decision")
     assert team.key in (keys or []), keys
+
+
+@pytest.mark.asyncio
+async def test_a_decision_its_writer_records_as_the_extractor_and_corrects_is_not_served(
+    control_plane_url: str, meeting_model: None
+) -> None:
+    """T16-4's recorded case: fails when a writer passes `reviewed_only` alone by recording
+    a decision under the extractor's identity (`agent` is a request field) and correcting
+    it. Citing a meeting of the namespace earns the row a backfilled lineage edge, so an
+    edge proves nothing; the writer wrote its first version, so their correction is no
+    reviewer's."""
+    team = _Team(control_plane_url, "decision-recorded-as-extractor")
+    uri = await lineage.add_meeting(team.org, team.ns)
+    outcome = "Pin the runner image by its digest."
+    out = team.call(
+        "decision.record",
+        WRITER,
+        **(DECISION | {"agent": EXTRACTOR_AGENT}),
+        outcome="Pin it.",
+        source_resource_id=f"{citation_prefix(team.ns, uri)}Weekly",
+    )
+    key = out["memory_key"]
+    row = team.call("memory.get", WRITER, agent=EXTRACTOR_AGENT, memory_key=key)
+    assert await lineage.backfill(team.org, team.ns) == 1
+    (edge,) = await lineage.edges(team.org, memory_key=key)
+    assert edge["memory_id"] == row["memory_id"]
+    team.review(
+        WRITER, row, "correct", if_match_sha256=row["content_sha256"], fields={"outcome": outcome}
+    )
+    head = team.by_id(row["memory_id"])
+    assert (head["agent"], head["user_id"], head["session_id"]) == (EXTRACTOR_AGENT, "-", "-")
+    assert head["verified_by"] == f"human:{WRITER}", head
+    wait_until(
+        lambda: key in _searched(team, outcome, reviewed_only=False) or None,
+        max_wait=60,
+        description="the corrected decision in a search",
+    )
+    assert key not in _searched(team, outcome, reviewed_only=True)
+
+
+def _searched(team: _Team, query: str, *, reviewed_only: bool) -> list[str]:
+    """The keys ANA's search of every agent serves for `query`."""
+    hits = team.call(
+        "memory.search",
+        ANA,
+        agent="*",
+        query=query,
+        top_k=10,
+        reviewed_only=reviewed_only,
+        bodies="full",
+    )["results"]
+    return [h["memory_key"] for h in hits]
 
 
 # ------------------------------------------------------------------ refused edges

@@ -2359,7 +2359,9 @@ async def _decision_reviews(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store.rows import Identity
 
     await store.records_of(ORG, [(NS, _UUID)], ch=ch)
-    await store.corrected_in_review(ORG, [(NS, _UUID, "human:ana", "a" * 64)], ch=ch)
+    await store.corrected_in_review(
+        ORG, [store.Correction(NS, "k1", _UUID, "human:ana", "a" * 64)], ch=ch
+    )
     await store.attested_without_records(ORG, NS, limit=500, ch=ch)
     await store.namespaces_with_attested_decisions(ORG, ch=ch)
     since = _dt.datetime(2026, 1, 2, 3, 4, 5)

@@ -648,7 +648,7 @@ startup recall, the memory stack and other namespaces' pins) and its evidence,
 (what the coding plugins' pre-edit recall prints) and the passages `memory.ask` reads.
 
 ```text
-- [eng/store by=loom-decisions date=2026-11-03 speaker=Ana%20Ruiz at=14:20Z offset=2/0:05 link=https://zoom.us/rec/share/x] (unconfirmed meeting) pick a store → decided: ClickHouse
+- [eng/store by=worker:knowledge-source-sync date=2026-11-03 speaker=Ana%20Ruiz at=14:20Z offset=2/0:05 link=https://zoom.us/rec/share/x] (unconfirmed meeting) pick a store → decided: ClickHouse
 ```
 
 - **The label.** `(unconfirmed meeting)` or `(unconfirmed chat)`, after `undecided` on a
@@ -680,10 +680,13 @@ after the rule's own reason:
 A decision with `source_removed` never reads `source_recheck_needed`; a changed code link
 or a closed PR still asks for a recheck. A single-row read decides the guidance in the
 same round as the decision's trust fields, each of its three reads (the code links, the
-cited source, the closing event) cut at 50 ms; the queue reads them once per page, within
-what is left of the request's budget and at most 0.2 s. A code or source read past its
-bound, or a source read that fails, leaves its part `unknown` and names `guidance_unread`
-in `degraded`. A code read that fails reads `unknown` and names
+cited source, the closing event) cut at 50 ms, and with the upstream state its own
+`upstream_changes` read: a decision whose `depends_on` upstream changed reads
+`upstream_recheck_needed`, as its search hit does. The queue reads the three once per
+page, within what is left of the request's budget and at most 0.2 s, and reads no upstream
+change: `memory.get` on the decision lists them. Neither reads a dispute. A code or source
+read past its bound, or a source read that fails, leaves its part `unknown` and names
+`guidance_unread` in `degraded`. A code read that fails reads `unknown` and names
 `use_guidance: code_state_unknown`, and an event read past its bound or failing reads no
 event and names `use_guidance: event_state_unknown`.
 

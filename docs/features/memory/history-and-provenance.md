@@ -575,9 +575,11 @@ withdraw moves `verified_by` to the next person who stands. The writer comes las
 because every reader of `verified_by` (`reviewed_only`, a copy rule's `verified`
 condition) asks whether another person stands behind the row. A correction writes the
 reviewer's version under their name, so they are its writer and its `verified_by` alike:
-`reviewed_only` serves such a decision while its `correct` record's result is the current
-content ([reviewed rows only](./search-and-ask.md#reviewed-rows-only)). Actors are
-compared and stored case-folded.
+`reviewed_only` serves such a decision, when the extractor mined it from a document,
+while its `correct` record's result is the current content. A decision a person recorded
+passes only once another person confirms it
+([reviewed rows only](./search-and-ask.md#reviewed-rows-only)). Actors are compared and
+stored case-folded.
 
 An attestation made before review records were kept, by a server build that writes
 none, or restored by `namespace.restore`, reads `confirmed` at once: a read folds it as

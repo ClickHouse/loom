@@ -988,22 +988,25 @@ async def _guidance_reads(
     )
 
 
-def _decided_guidance(
-    heads: Sequence[Mapping[str, Any]], reads: _GuidanceReads, trust: Mapping[str, TrustFields]
-) -> dict[str, UseGuidance]:
-    return {
-        str(head["memory_id"]): guidance_for_row(
-            head,
-            code_state=code,
-            source_state=source,
-            stage=memory_stage.row_stage(head),
-            event_state="closed" if event else "not_applicable",
-            discussion=facts_of(trust.get(str(head["memory_id"]))),
-        )
-        for head, code, source, event in zip(
-            heads, reads.code, reads.source, reads.events, strict=True
-        )
-    }
+def _guided(
+    head: Mapping[str, Any],
+    code: str,
+    source: str,
+    event: EventFlag | None,
+    t: TrustFields | None,
+    upstream_state: str = "not_applicable",
+) -> UseGuidance:
+    """The guidance of `head` from its guidance reads, decided with its trust fields `t`
+    and its upstream state."""
+    return guidance_for_row(
+        head,
+        code_state=code,
+        source_state=source,
+        stage=memory_stage.row_stage(head),
+        event_state="closed" if event else "not_applicable",
+        upstream_state=upstream_state,
+        discussion=facts_of(t),
+    )
 
 
 async def decision_guidance(
@@ -1014,30 +1017,51 @@ async def decision_guidance(
     timeout_s: float,
     op: str,
 ) -> dict[str, UseGuidance]:
-    """memory_id -> how to use each decision among `rows` (MemoryRows or head dicts), as
-    a search hit's guidance reads it, decided with its trust fields (`trust`, by
-    memory_id): a lead to validate while no person confirmed a meeting or chat decision,
-    and no source to recheck once its document is gone. No dispute read. Never raises."""
+    """memory_id -> how to use each decision among `rows` (MemoryRows or head dicts),
+    decided with its trust fields (`trust`, by memory_id): a lead to validate while no
+    person confirmed a meeting or chat decision, and no source to recheck once its
+    document is gone. A search hit's guidance also reads a dispute and the row's upstream
+    state; these rows read neither (the review queue's page; a row read alone adds the
+    upstream state its answer read, `RowTrust.guidance`). Never raises."""
     heads = [guidance_head(r) for r in rows if _field(r, "memory_type") == "decision"]
     if not heads:
         return {}
     reads = await _guidance_reads(org, heads, timeout_s=timeout_s, op=op)
-    return _decided_guidance(heads, reads, trust)
+    return {
+        str(h["memory_id"]): _guided(h, code, source, event, trust.get(str(h["memory_id"])))
+        for h, code, source, event in zip(
+            heads, reads.code, reads.source, reads.events, strict=True
+        )
+    }
 
 
 class RowTrust(NamedTuple):
-    """A row read alone: its trust fields and its use guidance, each None when the read
-    serves none (a row that is no decision, or `fields` that name none)."""
+    """A row read alone: its trust fields, and its guidance reads with the head they read
+    when its use guidance is wanted; each None when the read serves none (a row that is
+    no decision, or `fields` that name none)."""
 
     fields: TrustFields | None = None
-    guidance: UseGuidance | None = None
+    head: Mapping[str, Any] | None = None
+    reads: _GuidanceReads | None = None
+
+    def guidance(self, upstream_state: str = "not_applicable") -> UseGuidance | None:
+        """The row's use guidance, decided with its upstream state as the same answer's
+        `upstream_changes` read it (`upstream.RowUpstream.state`), so a row a memory it
+        rests on changed reads `upstream_recheck_needed` as its search hit does; None
+        when the read serves none."""
+        if self.head is None or self.reads is None:
+            return None
+        (code,), (source,), (event,) = self.reads
+        return _guided(self.head, code, source, event, self.fields, upstream_state)
 
 
-def apply_row_trust(out: MemoryGetOutput | MemoryGetByIdOutput, read: RowTrust) -> None:
+def apply_row_trust(
+    out: MemoryGetOutput | MemoryGetByIdOutput, read: RowTrust, *, upstream_state: str
+) -> None:
     """Set what `row_trust` read on a single-row read's output: its trust fields
-    (`apply_trust`) and its `use_guidance`."""
+    (`apply_trust`) and its `use_guidance`, decided with the row's upstream state."""
     apply_trust(out, read.fields)
-    out.use_guidance = read.guidance
+    out.use_guidance = read.guidance(upstream_state)
 
 
 def _reads_trust(row: MemoryRow, want: frozenset[str] | None) -> bool:
@@ -1056,11 +1080,12 @@ def row_trust(
     """The read of the trust fields a `fields` whitelist serves (all without one) of a row
     read alone (memory.get, memory.get_by_id), with the cited document's facts and the
     review actions the caller may take, and with `with_reviews` its review records; with
-    `guidance_op`, the op name, its use guidance too when `fields` names it or is unset,
-    whose reads run beside them (`decision_guidance`). Nothing for a row that is no
-    decision or a read that wants none of them. The request is priced as its decision
-    shape when the call is made, not when the read runs: a shape noted inside a task
-    `asyncio.gather` makes is lost to the request, so this is no coroutine function."""
+    `guidance_op`, the op name, the reads its use guidance is decided from too
+    (`RowTrust.guidance`) when `fields` names it or is unset, run beside them. Nothing
+    for a row that is no decision or a read that wants none of them. The request is
+    priced as its decision shape when the call is made, not when the read runs: a shape
+    noted inside a task `asyncio.gather` makes is lost to the request, so this is no
+    coroutine function."""
     want = wanted_trust_fields(fields)
     if fields and "use_guidance" not in fields:
         guidance_op = ""
@@ -1083,11 +1108,11 @@ async def _row_trust(
     )
     if not guidance_op:
         return RowTrust((await found).get(str(row.memory_id)))
-    mid, head = str(row.memory_id), guidance_head(row)
+    head = guidance_head(row)
     trust, reads = await asyncio.gather(
         found, _guidance_reads(org, [head], timeout_s=ROW_GUIDANCE_TIMEOUT_S, op=guidance_op)
     )
-    return RowTrust(trust.get(mid), _decided_guidance([head], reads, trust).get(mid))
+    return RowTrust(trust.get(str(row.memory_id)), head, reads)
 
 
 __all__ = [

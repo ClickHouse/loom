@@ -20,6 +20,7 @@ from server.core.ch_writes import encodable_row
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.scopes import ERASED
 from server.memory.domain import trust
+from server.memory.domain.lineage import EXTRACTOR_ACTORS, EXTRACTOR_AGENT
 from server.memory.domain.review_state import AS_ADMIN, CORRECTABLE_FIELDS, ReviewRecord
 from server.memory.store.sql import attested_sql
 
@@ -208,9 +209,12 @@ async def records_of(
     return RecordsRead(by_id, frozenset(over))
 
 
-# S-R5: the decisions whose current content is the correction of the person who attests
-# it. Both IN tuples read the raw UUID column; `n` is the number of candidates, which
-# bounds the distinct ids answered.
+# S-R5: the mined decisions whose current content is the correction of the person who
+# attests it. The actor of the row's first version proves the extractor mined it: the
+# server sets every actor from the token or the pipeline, while the identity a row is
+# written under is a request field, and a lineage edge is backfilled for any row under
+# that identity that cites a document. Every IN tuple reads the raw UUID column; `n` is
+# the number of candidates, which bounds the distinct ids answered.
 _CORRECTED_SQL: Final = f"""
 SELECT DISTINCT toString(memory_id) AS mid
 FROM {TABLE}
@@ -219,28 +223,51 @@ WHERE org = {{org:String}}
   AND action = 'correct'
   AND (namespace, memory_id, actor, sha256_after)
       IN {{quads:Array(Tuple(String, UUID, String, String))}}
+  AND (namespace, memory_id) IN (
+      SELECT namespace, memory_id FROM loom.memory_versions
+      WHERE org = {{org:String}} AND agent = {{agent:String}}
+        AND user_id = '-' AND session_id = '-'
+        AND (namespace, memory_key) IN {{keys:Array(Tuple(String, String))}}
+      GROUP BY namespace, memory_id
+      HAVING argMin(actor, version) IN {{extractors:Array(String)}})
 LIMIT {{n:UInt32}}
 """
 
 
+class Correction(NamedTuple):
+    """A decision under the extractor's identity whose attestation is its writer's own,
+    as S-R5 reads it: its key, its id, the folded actor and its content hash."""
+
+    namespace: str
+    memory_key: str
+    memory_id: str
+    actor: str
+    content_sha256: str
+
+
 async def corrected_in_review(
-    org: str, candidates: Sequence[tuple[str, str, str, str]], *, ch: _CHClient | None = None
+    org: str, candidates: Sequence[Correction], *, ch: _CHClient | None = None
 ) -> set[str]:
-    """The memory ids among `candidates`, each (namespace, memory_id, folded actor, content
-    hash), whose content is that actor's correction: a `correct` record of theirs whose
-    `sha256_after` is the content, the edit they confirmed in the same review. Each id as
-    the candidate names it."""
-    named = {mid: m for _ns, m, _a, _s in candidates if (mid := _uuid_text(m))}
-    quads = sorted({(ns, _uuid_text(m), actor, sha) for ns, m, actor, sha in candidates})
-    quads = [q for q in quads if q[1]]
-    if not quads:
+    """The memory ids among `candidates` whose content is that actor's correction of a
+    decision the extractor mined: a `correct` record of theirs whose `sha256_after` is the
+    content, the edit they confirmed in the same review, on a row whose first version an
+    actor of `lineage.EXTRACTOR_ACTORS` wrote. A row a person wrote first, such as a
+    decision they recorded under the extractor's identity, is never named, and neither is
+    one whose first version history no longer holds. Each id as the candidate names it."""
+    named = {mid: c.memory_id for c in candidates if (mid := _uuid_text(c.memory_id))}
+    read = [c._replace(memory_id=mid) for c in candidates if (mid := _uuid_text(c.memory_id))]
+    if not read:
         return set()
+    quads = sorted({(c.namespace, c.memory_id, c.actor, c.content_sha256) for c in read})
     rows = await (ch or _default_client()).query_all(
         _CORRECTED_SQL,
         {
             "org": org,
-            "pairs": sorted({(ns, mid) for ns, mid, _a, _s in quads}),
+            "agent": EXTRACTOR_AGENT,
+            "pairs": sorted({(c.namespace, c.memory_id) for c in read}),
             "quads": quads,
+            "keys": sorted({(c.namespace, c.memory_key) for c in read}),
+            "extractors": sorted(EXTRACTOR_ACTORS),
             "n": len(quads),
         },
     )

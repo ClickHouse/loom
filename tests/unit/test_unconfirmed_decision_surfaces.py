@@ -406,8 +406,9 @@ def test_memory_get_reads_the_guidance_only_when_its_fields_want_it(
     its guidance is decided with, and `fields=['origin']` reads them with no guidance."""
     seen = _RowReads(monkeypatch)
     out = asyncio.run(row_trust("o", _decision_row(), fields, guidance_op="memory.get"))
-    assert (out.guidance is not None) == guided
+    guidance = out.guidance()
+    assert (guidance is not None) == guided
     assert ("trust" in seen.calls) == reads
     assert ("code" in seen.calls) == guided
     if guided:
-        assert out.guidance is not None and "discussion_unconfirmed" in out.guidance.reasons
+        assert guidance is not None and "discussion_unconfirmed" in guidance.reasons

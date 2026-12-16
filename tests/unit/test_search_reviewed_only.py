@@ -22,10 +22,11 @@ from server.memory.api.models_search import (
 from server.memory.app.search import handler, plan, term_leg
 from server.memory.app.search.review_filter import enforce_reviewed_only
 from server.memory.app.search.trace import handle_memory_search_trace
-from server.memory.domain.lineage import EXTRACTOR_AGENT
+from server.memory.domain.lineage import EXTRACTOR_ACTORS, EXTRACTOR_AGENT
 from server.memory.domain.promotion_source import promotion_source
 from server.memory.domain.search_types import SearchHit
 from server.memory.store import MemoryRow
+from server.memory.store.decision_reviews import Correction
 from server.memory.store.rows import IdentityKey
 from server.observability import degradations
 from server.settings import settings
@@ -745,18 +746,19 @@ MINED = {"memory_type": "decision", "agent": EXTRACTOR_AGENT, "memory_id": DECIS
 
 
 class _Corrections:
-    """S-R5's answer: the candidates the check names, and which it finds corrected."""
+    """S-R5's answer: the candidates the check names, and which it finds corrected (a
+    `correct` record on a row whose first version the extractor wrote)."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, found: set[str], fail: bool = False):
         from server.memory.app.search import review_filter
 
-        self.calls: list[list[tuple[str, str, str, str]]] = []
+        self.calls: list[list[Correction]] = []
 
         async def corrected(org: str, candidates: Any, **_: Any) -> set[str]:
             self.calls.append(list(candidates))
             if fail:
                 raise RuntimeError("the review records did not answer")
-            return {c[1] for c in candidates if c[1] in found}
+            return {c.memory_id for c in candidates if c.memory_id in found}
 
         monkeypatch.setattr(review_filter.decision_reviews, "corrected_in_review", corrected)
 
@@ -770,7 +772,7 @@ async def test_a_decision_whose_head_is_its_reviewers_confirmed_correction_is_se
     world.row("fixed", 0.9, writer=BEN, verified_by=BEN, **MINED)
     assert _keys(await _search()) == ["fixed"]
     ((cand,),) = s5.calls
-    assert cand == (HOME, DECISION_ID, BEN, _sha(f"{HOME}/fixed"))
+    assert cand == Correction(HOME, "fixed", DECISION_ID, BEN, _sha(f"{HOME}/fixed"))
 
 
 async def test_a_mined_decision_confirmed_only_by_its_writer_is_not_served(
@@ -788,13 +790,27 @@ async def test_a_recorded_decision_its_writer_corrected_is_not_served(
 ) -> None:
     """Fails when the writer of a recorded decision passes `reviewed_only` alone: they
     correct it in a review, and their `correct` record holds the current content. Only
-    the extractor's rows are read against the records."""
+    rows under the extractor's identity are read against the records."""
     s5 = _Corrections(monkeypatch, {DECISION_ID})
     world.row(
         "own", 0.9, writer=BEN, verified_by=BEN, memory_type="decision", memory_id=DECISION_ID
     )
     assert _keys(await _search()) == []
     assert s5.calls == []
+
+
+async def test_a_decision_its_writer_recorded_under_the_extractors_identity_is_not_served(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a writer passes `reviewed_only` alone by recording a decision as
+    `agent=loom-decisions` and correcting it: the identity is a request field, so the
+    check names the row's key and S-R5 answers it only when the extractor wrote its first
+    version, which the writer did here (the statement's shape below; on a real
+    ClickHouse, tests/integration/test_decision_review.py)."""
+    s5 = _Corrections(monkeypatch, set())
+    world.row("own", 0.9, writer=BEN, verified_by=BEN, **MINED)
+    assert _keys(await _search()) == []
+    assert s5.calls and {c.memory_key for c in s5.calls[0]} == {"own"}
 
 
 async def test_a_self_verified_row_that_is_no_decision_reads_no_corrections(
@@ -831,15 +847,22 @@ async def test_a_failed_correction_read_drops_the_decision_and_says_so(
 
 def test_the_correction_statement_reads_the_raw_memory_id() -> None:
     """S-R5's golden shape: the answer names the id `mid`, never `memory_id` (an alias
-    that shadows the UUID column the IN tuples read), and both tuples start with the raw
-    column."""
+    that shadows the UUID column the IN tuples read), every tuple starts with the raw
+    column, and a row counts only when an extractor actor wrote its first version."""
     from server.memory.store.decision_reviews import _CORRECTED_SQL
 
     sql = " ".join(_CORRECTED_SQL.split())
     assert "AS memory_id" not in sql
     assert "SELECT DISTINCT toString(memory_id) AS mid" in sql
-    assert sql.count("(namespace, memory_id") == 2
+    assert sql.count("(namespace, memory_id") == 3
     assert "action = 'correct'" in sql
+    assert (
+        "AND (namespace, memory_id) IN ( SELECT namespace, memory_id FROM loom.memory_versions"
+        " WHERE org = {org:String} AND agent = {agent:String} AND user_id = '-'"
+        " AND session_id = '-' AND (namespace, memory_key) IN"
+        " {keys:Array(Tuple(String, String))} GROUP BY namespace, memory_id"
+        " HAVING argMin(actor, version) IN {extractors:Array(String)})"
+    ) in sql
     assert sql.endswith("LIMIT {n:UInt32}")
 
 
@@ -856,13 +879,15 @@ def test_the_correction_read_binds_uuid_pairs_and_answers_ids_as_named() -> None
             return [{"mid": DECISION_ID}]
 
     upper = DECISION_ID.upper()
-    found = asyncio.run(
-        decision_reviews.corrected_in_review(
-            "o", [(HOME, upper, BEN, "a" * 64), (HOME, "not-a-uuid", BEN, "b" * 64)], ch=_CH()
-        )
-    )
+    candidates = [
+        Correction(HOME, "fixed", upper, BEN, "a" * 64),
+        Correction(HOME, "odd", "not-a-uuid", BEN, "b" * 64),
+    ]
+    found = asyncio.run(decision_reviews.corrected_in_review("o", candidates, ch=_CH()))
     assert found == {upper}
     assert seen["pairs"] == [(HOME, DECISION_ID)]
     assert seen["quads"] == [(HOME, DECISION_ID, BEN, "a" * 64)]
+    assert (seen["keys"], seen["agent"]) == ([(HOME, "fixed")], EXTRACTOR_AGENT)
+    assert seen["extractors"] == sorted(EXTRACTOR_ACTORS)
     assert seen["n"] == 1
     assert asyncio.run(decision_reviews.corrected_in_review("o", [], ch=_CH())) == set()

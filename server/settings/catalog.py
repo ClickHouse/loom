@@ -8621,13 +8621,18 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # and p99 59 ms, and p50 63 ms and p99 80 ms. The guidance adds 30 ms to memory.get's
     # shape and 15 ms to memory.get_by_id's.
     # "audited_decision": both, the audit-row wait and the trust read: the "audited"
-    # figure plus what "decision" adds to the base budget. Not measured.
+    # figure plus what "decision" adds to the base budget, the guidance's measured 30 ms
+    # and 15 ms included; the sum is not measured on its own.
     # "decision_reviews": `include_reviews` on a decision: the trust read, the caller's
     # role on the namespace, and for a correction the versions it names and their
     # history guards (four statements). 200 calls against a local server after 20
     # warm-up calls, on a decision with two records, measured p99 71 ms for
     # memory.get_by_id with it and 84 ms without; a correction's version read is not in
-    # that figure.
+    # that figure, nor the use guidance, whose reads run in this shape's round too (on
+    # memory.get unless `fields` leaves `use_guidance` out). The shape takes the
+    # guidance's measured increase on the "decision" shape, 15 ms on memory.get_by_id
+    # (86 ms) and 30 ms on memory.get, inside 150 ms; it is not measured with the
+    # guidance on.
     "memory.get": {
         "audited": 75,
         "decision": 90,

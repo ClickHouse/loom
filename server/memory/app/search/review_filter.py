@@ -1,14 +1,16 @@
 """`reviewed_only`: a search serves only memory rows a person other than their writer
-attested at their current content, and a decision whose current content is a reviewer's
-correction that they confirmed in the same review.
+attested at their current content, and a decision the extractor mined whose current
+content is a reviewer's correction that they confirmed in the same review.
 
 The legs narrow their scan to rows whose search copy carries a live attestation, a
 superset: a process's attestation and a writer's own set that flag too. The check here
 decides, on the head of each row, before the page is cut and on every later page. A
-mined decision whose head fails only because its attestation is its writer's own is read
-against its review records once per check (S-R5): the writer is the reviewer whose
-correction it is. A decision a person recorded is never read so: its writer could
-correct it and pass alone. It fails closed: a row the read did not return, and every row of a read
+decision under the extractor's identity whose head fails only because its attestation
+is its writer's own is read against its review records and its version history once per
+check (S-R5): it passes when the extractor wrote its first version and its content is
+the writer's correction. A person's first version of a decision they recorded names
+them, under whatever identity they wrote it, so its writer cannot correct it and pass
+alone. The check fails closed: a row the read did not return, and every row of a read
 that failed, is dropped. A row that passes is stamped; `keep_stamped` serves no hit
 without the stamp, so a stage that adds rows after the cut cannot pass the filter.
 """
@@ -79,18 +81,15 @@ def head_passes(head: dict[str, Any] | None) -> bool:
     )
 
 
-def corrected_candidate(
-    hit: _MemorySearchHit, key: IdentityKey, head: dict[str, Any] | None
-) -> bool:
+def corrected_candidate(hit: _MemorySearchHit, key: IdentityKey, head: dict[str, Any]) -> bool:
     """Whether a decision's head fails the rule only because the person who attests it is
-    its writer, and the row is the extractor's (`lineage.EXTRACTOR_AGENT`, no user or
-    session), whose first writer is never a person: it passes once the writer is not
-    counted. Such a head is served when its content is that person's correction
+    its writer, under the extractor's identity (`lineage.EXTRACTOR_AGENT`, no user or
+    session): it passes once the writer is not counted. Such a head is served when the
+    extractor wrote the row's first version and its content is that person's correction
     (`decision_reviews.corrected_in_review`)."""
     return (
         hit.memory_type == "decision"
         and key[2:5] == (EXTRACTOR_AGENT, "-", "-")
-        and head is not None
         and not head_passes(head)
         and head_passes(head | {"actor": ""})
     )
@@ -144,13 +143,17 @@ async def _corrected(
     """The indexes of the hits whose head is the correction of the person who attests it
     (`corrected_candidate`, S-R5). A read that fails drops them and names
     `review_check_rows_dropped` in `degraded`."""
-    candidates: dict[int, tuple[str, str, str, str]] = {}
+    candidates: dict[int, decision_reviews.Correction] = {}
     for i, key in keys.items():
         head = heads.get(key)
         if head is not None and corrected_candidate(hits[i], key, head):
-            by = trust.fold_principal(str(head.get("verified_by") or ""))
-            sha = hash_text(head.get("content_sha256"))
-            candidates[i] = (key[1], str(head.get("memory_id") or ""), by, sha)
+            candidates[i] = decision_reviews.Correction(
+                namespace=key[1],
+                memory_key=key[5],
+                memory_id=str(head.get("memory_id") or ""),
+                actor=trust.fold_principal(str(head.get("verified_by") or "")),
+                content_sha256=hash_text(head.get("content_sha256")),
+            )
     if not candidates:
         return set()
     try:
@@ -161,7 +164,7 @@ async def _corrected(
         degradations.partial("memory.search", "review_check_rows_dropped", e)
         log.warning("memory.search: correction check unread, %d rows dropped", len(candidates))
         return set()
-    return {i for i, c in candidates.items() if c[1] in found}
+    return {i for i, c in candidates.items() if c.memory_id in found}
 
 
 def keep_stamped(ctx: SearchContext, hits: list[_MemorySearchHit]) -> list[_MemorySearchHit]:
