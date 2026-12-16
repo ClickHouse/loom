@@ -165,12 +165,13 @@ full stop covers it.
    replica cannot verify yet.
 6. **Workers:** one leader runs them, elected by a lease: a KeeperMap key under
    ClickHouse-only, a `loom.leases` row under the Postgres authority. Workers stay
-   idempotent under one overlapping in-flight statement, since no write checks a fencing
-   token. An older build leaves the lease to a newer one only when their schema versions
-   differ (each build's last migration number): a code-only release never hands over, and
-   the old leader keeps the workers until it stops. Either way the order replicas are
-   replaced in does not matter. Under the Postgres authority every workers pod also runs the
-   code workers that read an entry's mirror over the entries it owns
+   idempotent under one overlapping in-flight statement: only the leader-only Postgres
+   writes check the election's token (`LEADER_WRITES`), and no ClickHouse write does. An
+   older build leaves the lease to a newer one only when their schema versions differ (each
+   build's last migration number): a code-only release never hands over, and the old leader
+   keeps the workers until it stops. Either way the order replicas are replaced in does not
+   matter. Under the Postgres authority every workers pod also runs the code workers that
+   read an entry's mirror over the entries it owns
    ([entry shards](../operations/code-index-operations.md#entry-shards)), and those never
    hand over: a pod of the older build runs its entries beside the newer schema until it is
    replaced. That is safe for the same reason an older leader may keep its workers: each run
@@ -6496,7 +6497,50 @@ full stop covers it.
      `tests/integration/test_mode_steps_pg.py` check the steps and the gate; the
      mixed-version gate does not check this rule.
 
-336. **An MCP message with no `id`, a session id header, a client name and a refused
+336. **Decision marks and `rests_on` links are read before they are written** (migration
+     `255_decision_mark_cause.sql`): the migration appends `decision` to the mark `cause`
+     enums of `document_open_marks`, `document_marks` and `document_mark_events`, and
+     `rests_on` to the link `kind` enums of `document_links` and `document_link_targets`.
+     N reads both values on every path (marks, `knowledge.list` `cause` and `rests_on`,
+     the confirm's `seen_decision`, the purge and the erasure) and writes neither. The
+     builds that write them wait for `fleet_at(ch, DECISION_LINKS_MIGRATION)`
+     (`server/knowledge/domain/decision_links.py`), so no replica reads a value its types
+     refuse. Because that gate opens once every replica holds the migration, the build
+     beside a writer may be N, and N carries every reader-side tolerance of those writes:
+     `anchoring._links` skips `decisions` pairs, and a write that keeps a writer's parse
+     record keeps its `decisions` link warnings; `LinkWave.load` reads `rests_on` edges
+     and the planners of the other kinds leave them alone, so a revision that keeps the
+     `decisions` key keeps them (its version-6 parse record names decisions, which a
+     writer re-parses once); a revision that removes the whole key ends them and closes
+     the decision parts `decision_dropped` (`LinkItem.drops_decisions`), since a writer
+     reads that record as current; a revision whose frontmatter cannot be read keeps
+     them and the mark, and a record whose frontmatter was not read
+     (`anchor_grammar.frontmatter_unread`) counts as naming decisions, so the next
+     revision that is read and names none ends them (a writer applies the same two
+     tests: a record N wrote outlives the rollout); a delete ends them, a new document
+     written over a deleted one ends any the delete left live when its effects did not
+     land and closes their parts `decision_dropped` (`LinkItem.drops_rests_on`), a
+     restore that revives the parse record revives the edges the delete ended, and an
+     identity move and a `knowledge.move` carry them. N writes a `rests_on` edge only on an edge a writer
+     made: those tolerances, a confirm of a decision mark (`seen_decision`), which closes
+     its parts and records the version read on the edge, and the links leg's reindex of
+     an edge whose reverse row is missing. **Rollback** to any build at or above this
+     rule is safe, also after the gate opened. No rollback goes below it once any
+     `rests_on` link row or `decision` mark row exists, live or ended, open or closed:
+     the enum values stay, an older build's types refuse those rows, and its keyed
+     statements bind two-value enum types that cannot hold them (a user erasure binds its
+     edge keys as two-value tuples, so one ended `rests_on` edge fails the saga; the
+     tombstone purge binds the link kind and the open-marks cause). Roll back to the
+     newest release that holds the migration. Going further is supported only while the
+     gate never opened and each count answers 0 (no `FINAL`: every version counts):
+     `SELECT count() FROM loom.document_links WHERE kind = 'rests_on'`, the same over
+     `loom.document_link_targets`, and
+     `SELECT count() FROM loom.<table> WHERE cause = 'decision'` over
+     `document_open_marks`, `document_marks` and `document_mark_events`. Loom
+     ships no statement that deletes those rows: they hold documents' declared links and
+     their mark history. The mixed-version gate does not check this rule.
+
+337. **An MCP message with no `id`, a session id header, a client name and a refused
      namespace follow N's rules on N only** (`POST /mcp`, `DELETE /mcp`; no migration,
      no stored form): N runs nothing and sends no answer for a message with no `id`
      member, whatever its method; N-1 runs it and answers it under a null id. A client

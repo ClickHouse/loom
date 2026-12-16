@@ -1,6 +1,8 @@
-"""The mentor is handed a namespace only where the gate checked the caller's role on it:
-an op that skips the gate's namespace check hands it none, whatever namespace the call
-names, so such a call is told nothing and holds no session state.
+"""The mentor is handed the namespace a call's ledger row names: the one the gate checked
+the caller's role on or, for a call addressed by a row's id, the one a handler's check
+noted (`tests/unit/test_ledger_row_handler_namespace.py` holds that one). An op that skips
+the gate's namespace check hands it none, whatever namespace the call names, so such a
+call is told nothing and holds no session state.
 
 The real router, MCP dispatch and role gate run up to stub handlers
 (`tests.unit.test_op_transport_contract`), for a token scoped to one namespace."""

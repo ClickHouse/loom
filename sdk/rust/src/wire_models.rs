@@ -3923,6 +3923,8 @@ pub enum MarkRefCause {
     Code,
     #[serde(rename = "source")]
     Source,
+    #[serde(rename = "decision")]
+    Decision,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4436,6 +4438,8 @@ pub enum MarkOutCause {
     Code,
     #[serde(rename = "source")]
     Source,
+    #[serde(rename = "decision")]
+    Decision,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4470,6 +4474,8 @@ pub enum PartOutKind {
     Glob,
     #[serde(rename = "derived_from")]
     DerivedFrom,
+    #[serde(rename = "decision")]
+    Decision,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4554,6 +4560,12 @@ pub enum CloseOutHow0 {
     Moved,
     #[serde(rename = "scope_changed")]
     ScopeChanged,
+    #[serde(rename = "decision_dropped")]
+    DecisionDropped,
+    #[serde(rename = "decision_returned")]
+    DecisionReturned,
+    #[serde(rename = "decision_gone")]
+    DecisionGone,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4805,6 +4817,8 @@ pub enum KnowledgeGetOutputMarkRefCause {
     Code,
     #[serde(rename = "source")]
     Source,
+    #[serde(rename = "decision")]
+    Decision,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -40958,6 +40972,17 @@ pub enum KnowledgeListInputDelimiter {
     Solidus,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeListInputCause {
+    #[serde(rename = "code")]
+    Code,
+    #[serde(rename = "source")]
+    Source,
+    #[serde(rename = "decision")]
+    Decision,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeListInput {
@@ -41096,6 +41121,18 @@ pub struct KnowledgeListInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub cause: Option<Option<KnowledgeListInputCause>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub rests_on: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub mine: Option<bool>,
@@ -41148,6 +41185,8 @@ impl KnowledgeListInput {
             protected: None,
             stale: None,
             repo: None,
+            cause: None,
+            rests_on: None,
             mine: None,
             holds_hidden_text: None,
             hidden_not_checked: None,
@@ -41263,6 +41302,18 @@ impl KnowledgeListInput {
     }
     pub fn repo(mut self, repo: impl Into<String>) -> Self {
         self.repo = Some(repo.into());
+        self
+    }
+    pub fn cause(mut self, cause: KnowledgeListInputCause) -> Self {
+        self.cause = Some(Some(cause));
+        self
+    }
+    pub fn cause_null(mut self) -> Self {
+        self.cause = Some(None);
+        self
+    }
+    pub fn rests_on(mut self, rests_on: impl Into<String>) -> Self {
+        self.rests_on = Some(rests_on.into());
         self
     }
     pub fn mine(mut self, mine: bool) -> Self {
@@ -50073,6 +50124,27 @@ impl SeenSource {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct SeenDecision {
+    pub namespace: String,
+    pub key: String,
+    pub version: Integer,
+}
+impl SeenDecision {
+    pub fn new(
+        namespace: impl Into<String>,
+        key: impl Into<String>,
+        version: impl Into<Integer>,
+    ) -> Self {
+        Self {
+            namespace: namespace.into(),
+            key: key.into(),
+            version: version.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ConfirmIn {
     pub section: String,
     #[serde(
@@ -50093,6 +50165,12 @@ pub struct ConfirmIn {
         deserialize_with = "present_value"
     )]
     pub mark_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub seen_decision: Option<Option<SeenDecision>>,
 }
 impl ConfirmIn {
     pub fn new(section: impl Into<String>) -> Self {
@@ -50101,6 +50179,7 @@ impl ConfirmIn {
             seen_commit: None,
             seen_source: None,
             mark_id: None,
+            seen_decision: None,
         }
     }
     pub fn seen_commit(mut self, seen_commit: impl Into<String>) -> Self {
@@ -50117,6 +50196,14 @@ impl ConfirmIn {
     }
     pub fn mark_id(mut self, mark_id: impl Into<String>) -> Self {
         self.mark_id = Some(mark_id.into());
+        self
+    }
+    pub fn seen_decision(mut self, seen_decision: SeenDecision) -> Self {
+        self.seen_decision = Some(Some(seen_decision));
+        self
+    }
+    pub fn seen_decision_null(mut self) -> Self {
+        self.seen_decision = Some(None);
         self
     }
 }
