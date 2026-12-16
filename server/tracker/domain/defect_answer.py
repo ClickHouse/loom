@@ -81,8 +81,9 @@ def _text_of(h: dict[str, Any]) -> str:
 
 
 def drop_loom_output(payload: dict[str, Any]) -> int:
-    """Remove memory and conversation hits that quote Loom's own output;
-    the number removed. The rows kept are the same dict objects."""
+    """Remove memory and conversation hits that quote Loom's own output, but a session's
+    hint note, whose line quoting Loom is one of its claims; the number removed. The rows
+    kept are the same dict objects."""
     removed = 0
     for name in ("memory", "conversations"):
         sec = payload.get(name)

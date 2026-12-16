@@ -13,8 +13,6 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from server.memory.domain.transcript_rows import is_hint_key
-
 # How a memory key appears in text a model wrote or a digest restated — the reader block
 # labels every memory `[key]`, the stored excerpt carries `(#key)`, and an answer quotes
 # it in backticks.
@@ -47,11 +45,8 @@ _RECALL_SIGNATURE_RE = re.compile(
 
 
 def recall_echo(hit: Any) -> bool:
-    """A non-fact row whose text is a Loom recall (see _RECALL_SIGNATURE_RE). A session's
-    hint note is none: it holds several claims, and a line naming a Loom lookup is one."""
-    if (getattr(hit, "source", "") or "fact") == "fact" or is_hint_key(
-        getattr(hit, "memory_key", "")
-    ):
+    """A non-fact row whose text is a Loom recall (see _RECALL_SIGNATURE_RE)."""
+    if (getattr(hit, "source", "") or "fact") == "fact":
         return False
     return bool(_RECALL_SIGNATURE_RE.search(str(getattr(hit, "content_excerpt", "") or "")))
 

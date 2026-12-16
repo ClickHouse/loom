@@ -558,9 +558,8 @@ def assemble_context_block(
         # An exact-duplicate excerpt collapses (constraint #3 carve-out).
         if exact and exact in seen_exact and not seated:
             continue
-        # A hint note (`hint:<session>`) holds several claims: no word rule reads it, and it
-        # takes neither words nor room from the rows after it, so a later stage that leaves
-        # it out has dropped nothing for it. A later row of its exact text still collapses.
+        # A hint note is admitted without charging its words or tokens to the rows after
+        # it; an exact repeat still collapses.
         if is_hint_key(getattr(h, "memory_key", "")):
             kept.append(h)
             seen_exact.add(exact)

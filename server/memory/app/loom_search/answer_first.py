@@ -73,18 +73,19 @@ def leading_home_fact(
 
 def recall_echo_hit(h: Any) -> bool:
     """A transcript chunk or digest that is itself a Loom recall (the
-    `recall_echo` signature, read from the hit dict)."""
+    `recall_echo` signature, read from the hit dict). A session's hint note is none: it
+    holds several claims, and a line naming a Loom lookup is one."""
     from types import SimpleNamespace
 
     from server.memory.domain.fact_citations import recall_echo
 
-    if not isinstance(h, dict) or str(h.get("source") or "fact") == "fact":
+    if (
+        not isinstance(h, dict)
+        or str(h.get("source") or "fact") == "fact"
+        or is_hint_key(h.get("memory_key"))
+    ):
         return False
-    row = SimpleNamespace(
-        source=h.get("source"),
-        memory_key=h.get("memory_key"),
-        content_excerpt=h.get("content_excerpt") or "",
-    )
+    row = SimpleNamespace(source=h.get("source"), content_excerpt=h.get("content_excerpt") or "")
     return recall_echo(row)
 
 
