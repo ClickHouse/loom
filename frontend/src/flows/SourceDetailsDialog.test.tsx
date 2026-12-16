@@ -105,6 +105,49 @@ describe("SourceDetailsDialog", () => {
     expect(screen.getByText("Off")).toBeInTheDocument();
   });
 
+  it("says how many of a source's transcripts place each turn in time, and nothing for none", async () => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      name: "standups",
+      kind: "recording",
+      config: { provider: "zoom", ids: ["81234567890"] },
+      time_precision_counts: { turn: 1012, marker: 0, section: 6, pending: 12 },
+    });
+    const { unmount } = render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="code-x"
+        name="standups"
+        noun="repository"
+        caller={READER}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    expect(
+      await screen.findByText(
+        "1,012 of 1,030 transcripts have per-turn times. 12 are being read again; 6 have only their 5-minute section: Zoom no longer has them or they could not be read.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Turn times")).toBeInTheDocument();
+    unmount();
+    // A source with none, a mirrored source among them, answers {} and shows no row.
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({ ...DETAIL, time_precision_counts: {} });
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="code-x"
+        name="design-docs"
+        noun="repository"
+        caller={READER}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    expect(await screen.findByText("Runbook")).toBeInTheDocument();
+    expect(screen.queryByText("Turn times")).not.toBeInTheDocument();
+  });
+
   it("links an admin to the holds that name the source and counts its preserved documents", async () => {
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
       ...DETAIL,
