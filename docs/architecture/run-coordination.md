@@ -19,10 +19,10 @@ computed, how checks are summed up and cover requirements, how one read lists th
 of several namespaces, how commits are linked to pull requests and a pull request's runs
 are found, how `code.why` reads a line back to the runs behind it, how `code.catch_up`
 lists what merged in an area with those runs, how a decision records the way its answer
-came and whom it was for, how intents meet, who sees a run, the erasure of the rows and
-how two builds serve the tables side by side. What a caller sends and reads is in
-[live state](../features/runs.md#live-state), [checks](../features/runs.md#checks),
-[active runs](../features/runs.md#active-runs),
+came and whom it was for, how intents meet, who sees a run, the statements that measure
+use, the erasure of the rows and how two builds serve the tables side by side. What a
+caller sends and reads is in [live state](../features/runs.md#live-state),
+[checks](../features/runs.md#checks), [active runs](../features/runs.md#active-runs),
 [intents and overlaps](../features/runs.md#intents-and-overlaps),
 [who sees a run](../features/runs.md#who-sees-a-run) and
 [commits and pull requests](../features/runs.md#commits-and-pull-requests).
@@ -422,7 +422,7 @@ which reads `loom.agent_events`:
    `FLEET_ROWS` (5,000) rows and one more that sets `truncated`. It filters no run id:
    the server's own runs, an MCP session's and a curator's, have no row
    ([live state](#live-state)).
-   Status, close time, task, client, actor and repository are mutable, so their
+   Status, close time, task, client, actor, repository and branch are mutable, so their
    predicates sit in `WHERE`, after `FINAL`: a run closed over an older active row is
    not read as active, and one begun again is, and the read covers the closed rows the
    table keeps for 30 days as well as the active ones. Over 100,000 rows of 20
@@ -474,12 +474,14 @@ namespace read, except under `my_repos`, whose repositories come from that read.
 request is priced as shape `presence` (`OP_SHAPE_BUDGETS_P99_MS`). Each row is tiered as
 soon as it is read, one shown as presence keeps only its `PRESENCE_STATE_COLUMNS`, and
 its run row is read with `PRESENCE_HEAD_COLUMNS`, which hold no goal, summary,
-requirement or directory. A call with `pr_number` reads none, since it lists only the
-runs linked to that pull request, and `repos_read` says `pr_filter`. A call filtered by
-`task_id` reads none either: presence never shows a run's task, and `repos_read` says
-`task_filter`. Neither, nor scope `off`, asks a grant. `repos_read` answers each
-repository asked for, with the caller's audience and why no presence was read. The scope
-is read once per call, so the tiers, the causes and `presence_scope` of one answer agree.
+requirement or directory. A call with `pr_number` reads none: it lists only the runs
+linked to that pull request, tiered on their own
+([runs of a pull request](#runs-of-a-pull-request)), and `repos_read` says `pr_filter`.
+A call filtered by `task_id` reads none either: presence never shows a run's task, and
+`repos_read` says `task_filter`. Neither, nor scope `off`, asks a grant for this read or
+reports an audience: each answers `none`. `repos_read` answers each repository asked
+for, with the caller's audience and why no presence was read. The scope is read once per
+call, so the tiers, the causes and `presence_scope` of one answer agree.
 
 A listed run answers `open_questions`, the count its state was computed from, and
 `oldest_question` from its rows whose namespace the caller reads: the call's namespaces,
@@ -702,22 +704,36 @@ fleet read's other steps ([the fleet read](#the-fleet-read)):
    others from the repository's PR history, items and mirror, and a run's writers can
    name a repository they cannot read, so listing those runs would tell them its pull
    requests, which `run.get` withholds from them too (`_as_recorded`).
-2. `linked_runs.readable_of`, the rule the code answers' linked runs follow too, checks
-   each distinct namespace of the links once with
-   `row_in_scope(org, namespace, VIEWER)`; a run in a namespace that fails is dropped and
-   not counted, and a check that cannot be verified fails closed. The namespaces the call
+2. `linked_runs.link_tiers`, which tiers the code answers' linked runs too, tiers each
+   link in the repository `repos` names under the scope, with the presence the link
+   carries ([linked-run presence](#linked-run-presence)). A run at FULL is kept, and one
+   at PRESENCE unless the call filters by `task_id`, which a presence row does not show:
+   the filter would tell which task the run works on. Any other is dropped and not
+   counted, and a check that cannot be verified fails closed. The namespaces the call
    names do not narrow the list.
 3. `states_of` reads the live-state rows of the remaining pairs by key, whatever their
    status. A run with no row (it expired 30 days after the run's last write, or the
-   server opened the run and never wrote one) is built from its link group: person and
-   client from `link_actor` and `link_client`, the repository from the call; the run
-   row's status, times and identity, read with `LINKED_HEAD_COLUMNS`, give the rest.
+   server opened the run and never wrote one) is built from its link group: person,
+   client and presence from `link_actor`, `link_client` and `link_presence`, the
+   repository from the call; the run row's status, times and identity, read with
+   `LINKED_HEAD_COLUMNS`, give the rest. A run at PRESENCE whose row says `presence`
+   `off` is dropped and not counted: a link keeps the presence of the run when it was
+   written, and a `run.begin` since, with `presence: off` or off the record, turns the
+   run's presence off, as the repository's presence read (`presence = 'on'`) sees it.
    The task, client and actor filters, which the fleet read binds in SQL, apply to
-   these rows in Python.
+   these rows in Python. A run at PRESENCE then keeps its `PRESENCE_STATE_COLUMNS`
+   alone, with its `WAIT_KEYS` kept apart for the waits read, its run row is read with
+   `PRESENCE_HEAD_COLUMNS`, and `project_active` answers it as any presence row of the
+   fleet read.
 
 From there the run rows, the check summaries, the state, the `states` filter, the closed
-window and the sort are the fleet read's. A closed window above a day needs `task_id` or
-`pr_number`. Each run carries `pr_numbers: [pr_number]`.
+window and the sort are the fleet read's, except that a run at PRESENCE is listed only
+while its run row says it is active. Its fields are those of an active run's presence
+(branch, state and its reason, last activity, intents), which the disclosure names for
+active runs; a closed run's presence is the linked-run presence of the code answers,
+which shows none of them. A closed window above a day needs `task_id` or `pr_number`.
+Each run carries `pr_numbers: [pr_number]`. No other run of the repository is read as
+presence: `repos_read` names it with the cause `pr_filter` and the audience `none`.
 
 ## Why a line exists
 
@@ -750,10 +766,12 @@ repository. A token narrowed below the namespace is refused at admission
    (`server/memory/app/code_plane_reads.py`) reads the file's decisions from the trunk
    code namespace; the two reads run at once and each may fail alone.
 
-A linked run in a namespace the caller cannot read is left out before it is counted, so
-the answer equals the answer for a pull request with no link; `hidden` reaches only the
-metric `loom.code_why.verdict` (`record_code_why_verdict`, label `hidden_linked`). The
-call's one trace row names the pull requests, never a run.
+A linked run in a namespace the caller cannot read is listed as presence when
+`views_for_links` tiers it PRESENCE ([linked-run presence](#linked-run-presence)), and
+the verdict is then `found`. Any other is left out before it is counted, so the answer
+equals the answer for a pull request with no link; `hidden` reaches only the metric
+`loom.code_why.verdict` (`record_code_why_verdict`, label `hidden_linked`). The call's
+one trace row names the pull requests, never a run.
 
 ## Catch up on an area
 
@@ -787,9 +805,11 @@ below the namespace is refused at admission.
 
 The runs are listed by goal, their checks and decisions summed up at the pull request,
 at most 5 a pull request and 200 in all; `LinkedViews.left_out` counts, by pull request,
-the readable runs those bounds leave out (`runs_left_out`). A linked run in a namespace
-the caller cannot read is left out before it is counted. The call's one trace row names
-the pull requests, never a run.
+the runs at FULL or PRESENCE those bounds leave out (`runs_left_out`). A presence run
+adds its checks to the pull request's and no decision. A linked run in a namespace the
+caller cannot read and does not see as presence is left out before it is counted
+([linked-run presence](#linked-run-presence)). The call's one trace row names the pull
+requests, never a run.
 
 ## Answer provenance
 
@@ -863,7 +883,7 @@ closes the task. The handlers are in `server/tasks/app/questions.py`, the pure r
 
 - **The inbox.** A question asked without `to` waits in `default_inbox(run namespace)`,
   which the first ask registers with the run's namespace as its owner and
-  `process:question_inbox` as its creator. The inbox's owner namespace decides who
+  `system:question_inbox` as its creator. The inbox's owner namespace decides who
   answers: its writers. `inbox.register` refuses a new name starting with `questions-`
   other than the caller namespace's own default (`reserved_for_questions`), so no
   namespace takes another's before its first question. An ask names the inbox in its
@@ -1060,18 +1080,33 @@ from the run's row, says that a run begun more than 30 days ago lists none: any 
 it reported have expired.
 
 `settings.run_intent_hook_enabled` is advertised in `GET /v1/health` as
-`run_intent_hook`, for a coding plugin to read at session start and call `run.intent`
-before a file's first edit only while it is on. No plugin calls `run.intent`, and the op
-answers either way.
+`run_intent_hook`. The coding plugins keep it from the session start's health answer for a
+day per server (`lib/run-flags.mjs`) and call `run.intent` before a file's first edit only
+while it is on, waiting at most 800 ms; off, they record each file after the edit.
+Against a server whose health answer does not name the key they send no `run.intent` at
+all, since a server without the op would answer every call with a 404. The op answers
+either way.
+
+In `code` mode that call is the edit hook's only work, and it adds the round trip and
+about 40 ms: reading the payload, four git reads (the checkout's root and remote, which
+the hook and its request's headers share through `hookCheckout` in `lib/loom-client.mjs`,
+and the branch for those headers), the request's setup and the state write. With 100 ms
+of simulated latency,
+`integrations/claude-code-plugin/tests/bench/hook-wall-time.mjs --scenario first-edit`
+measures 146 to 154 ms added at p95 over three rounds of 275 first edits: the round trip
+is two thirds of it, and a farther server adds its extra latency, up to the 800 ms cap. In
+`both` mode the call runs beside the memory lookup, which shares those git reads, and adds
+no measurable time.
 
 ## Who sees a run
 
 Presence shows the person, agent, client, namespace, repository, branch, files and
 symbols, state and check results of an active run to its repository's maintainers; never
-its goal, `doing`, last action, replies, summaries, task or commands. `run.active` and
-`run.intent` are the reads that cross namespaces by repository, and each answers a run
-outside the namespaces the caller reads at its tier for the caller (`Tier` in
-`server/tasks/domain/run_visibility.py`):
+its goal, `doing`, last action, replies, summaries, task or commands. `run.active`,
+`run.intent` and the linked runs of the code answers
+([linked-run presence](#linked-run-presence)) are the reads that cross namespaces by
+repository, and each answers a run outside the namespaces the caller reads at its tier
+for the caller (`Tier` in `server/tasks/domain/run_visibility.py`):
 
 | Tier       | When                                                                                                                                                              | The caller sees                                      |
 | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
@@ -1172,6 +1207,198 @@ and its repository's maintainers, each call leaves a request ledger row, and the
 says only that some run touches the path, never whose, which branch or since when.
 `run_presence_scope=off` removes hidden overlaps entirely.
 
+### Linked-run presence
+
+`views_for_links` (`server/tasks/app/linked_runs.py`), the one builder of a `LinkedRun`,
+tiers the runs linked to pull requests and direct pushes before it reads them, so
+`code.why`, `code.history`, `code.review_brief` and `code.catch_up` follow one rule;
+`run.active` with `pr_number` tiers its links with the same function
+([runs of a pull request](#runs-of-a-pull-request)).
+
+1. `link_tiers` calls `run_visibility.tiers` once for the answer's links, each run a
+   `TierInput` of its namespace, its id, the repository the answer is about and the
+   presence its links carry. A link's tier is its run's when that is FULL or the link's
+   presence is `on`, and NONE otherwise, so a run linked to two pull requests takes each
+   link's presence. `link_presence` is `on` only when every non-trailer row of the run
+   on the pull request says so (`LINK_GROUP_COLUMNS` in `server/code/store/run_links.py`):
+   whoever writes a commit message or a pull request's body can name any run in a
+   `Loom-Run:` trailer, so a run linked by trailers alone shows nothing outside its
+   namespace.
+2. The links at FULL or PRESENCE are kept, in (PR, namespace, run) order, and cut to
+   `per_pr` and `most`, so a presence run takes its place in the bounds and in
+   `left_out`. Every other link is dropped before it is counted; their number, `hidden`,
+   reaches only telemetry.
+3. The run rows are read in two statements at once: the FULL runs' with
+   `RUN_HEAD_COLUMNS`, the PRESENCE runs' with `LINKED_PRESENCE_HEAD_COLUMNS`
+   (`server/tasks/store/runs.py`), which select no goal, working directory, summary or
+   requirement text: the requirements' ids are extracted in SQL, and only they leave
+   ClickHouse. The checks are read for both; the decisions only for FULL runs.
+4. Each row is built as for a reader (`_view`), a PRESENCE row's requirements from their
+   ids and the checks (`coverage`), and then projected by `project_linked(row, tier)`,
+   which keeps `LINKED_PRESENCE_KEYS` at PRESENCE, `PRESENCE_CHECK_KEYS` of each check
+   and `PRESENCE_REQUIREMENT_KEYS` of each requirement.
+
+| Field                                                                        | FULL | PRESENCE (`LINKED_PRESENCE_KEYS`) |
+| ---------------------------------------------------------------------------- | ---- | --------------------------------- |
+| run id, namespace, client, person, start, outcome, pull request, link source | yes  | yes                               |
+| check names, latest result, streak                                           | yes  | yes                               |
+| check failures, last run, the requirement ids a check named                  | yes  | no                                |
+| requirement ids and their coverage                                           | yes  | yes                               |
+| requirement text                                                             | yes  | no                                |
+| agent, goal, summary, decisions                                              | yes  | no                                |
+
+`LinkedRun` leaves null keys off the wire, and each field outside the allow-list is
+optional, so validating a projected row adds none back. The audience, the restricted
+check and the fail-closed rules are those of the fleet read: a verdict that cannot be
+verified counts as no and is noted as `identity: run_visibility_unverified`, and an
+unread registry gives every repository the audience `none`. An unverified verdict on a
+linked run's namespace never shows the run in full: a maintainer sees it as presence
+when its link carries presence, anyone else nothing. The caller asked for these runs, so
+the request then counts as the server's failure (`hides_answer`), as with
+`row_in_scope`: an outage of the grant reads does not leave the service levels green.
+A caller outside the audience gets the answer a pull request with no linked run gets.
+
+## Measuring use
+
+The statements below count how a deployment's people use runs, overlaps, questions and
+catch-up. An operator runs them as a ClickHouse user that reads `loom.*`, not with a
+Loom token, so each reads every namespace of the org `{org:String}` names; the third
+reads one repository's code namespace, `{code_ns:String}`. Each is one `SELECT` that
+filters the org first and reads a versioned table with `FINAL` where it counts a row's
+newest version; whether a run reported a check holds for any version of the check. They
+count the rows the tables hold now: a live-state row expires 30 days after its run last
+reported, and the request ledger keeps what the deployment's retention keeps.
+
+| Measure                                                                                                       | Source                                                                                                                                    |
+| ------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| Active plugin runs that report a repository and branch, and those with no live signal                         | the first statement                                                                                                                       |
+| Merged pull requests with a linked run, of all merged pull requests, per repository                           | the second statement over the third                                                                                                       |
+| Pull requests linked by branch name alone, the links to check by hand                                         | `linked_by_branch` in the second statement                                                                                                |
+| Merged pull requests whose runs reported a check                                                              | `with_a_check` in the second statement                                                                                                    |
+| People who read the runs board or list, of the people who run a coding plugin                                 | the fourth statement over the fifth                                                                                                       |
+| Questions settled by precedent, open over a day, answered over MCP to a person, and the median time to answer | the sixth statement                                                                                                                       |
+| People who caught up on two days or more, of the people who caught up                                         | the seventh statement                                                                                                                     |
+| `code.why` verdicts, and the overlaps `run.intent` answered                                                   | the metrics `loom.code_why.verdict` and `loom.run.intent.overlaps` ([telemetry](../features/observability/telemetry.md#run-coordination)) |
+| Time from a `stuck` or `waiting_on_person` state to the run's next prompt                                     | not stored: a run keeps its latest state only                                                                                             |
+
+The runs of the Claude Code and Codex plugins that their run row holds active
+([status comes from the run row](#status-comes-from-the-run-row)), those that report a
+repository and a branch, and those with no live signal, which read `unknown`. The
+subquery reads the run rows of the runs with a live-state row only, since `agent_runs`
+also keeps every closed run and its rows do not expire:
+
+```sql
+SELECT count() AS active_plugin_runs,
+       countIf(repo_id != '' AND branch != '') AS with_repo_and_branch,
+       countIf(live_signal_at IS NULL) AS without_live_signal
+FROM loom.run_state FINAL
+PREWHERE org = {org:String}
+WHERE client IN ('claude-code', 'codex')
+  AND (namespace, run_id) IN (
+      SELECT namespace, run_id FROM loom.agent_runs FINAL
+      PREWHERE org = {org:String}
+        AND (namespace, run_id) IN (
+            SELECT namespace, run_id FROM loom.run_state PREWHERE org = {org:String})
+      WHERE status = 'active')
+```
+
+The pull requests merged in the last 30 days that have a linked run, per repository; of
+those, the ones a link by branch name alone resolved, and the ones whose linked runs
+reported a check. `repo_name` is the repository's `owner/name`, as its runs reported it:
+
+```sql
+SELECT repo_id,
+       any(repo_name) AS repo_name,
+       uniqExact(pr_number) AS merged_prs_with_a_run,
+       uniqExactIf(pr_number, source = 'branch') AS linked_by_branch,
+       uniqExactIf(pr_number, (namespace, run_id) IN (
+           SELECT namespace, run_id FROM loom.run_checks PREWHERE org = {org:String})) AS with_a_check
+FROM loom.code_run_links FINAL
+PREWHERE org = {org:String}
+WHERE state = 'linked' AND merged AND merged_at >= now64(3) - toIntervalDay(30)
+GROUP BY repo_id
+ORDER BY repo_id
+```
+
+The pull requests merged in the last 30 days in the PR history of one repository's code
+namespace, every one whether or not a run made it:
+
+```sql
+SELECT count() AS merged_prs
+FROM loom.code_pr_history FINAL
+PREWHERE org = {org:String} AND namespace = {code_ns:String}
+WHERE merged_at >= now() - toIntervalDay(30) AND tombstoned_at IS NULL
+```
+
+The people who read the board in the last 7 days: those who opened the dashboard's Runs
+page, from the `ui.vitals` row the dashboard posts for each page view, and those whose
+own token called `run.active` over HTTP naming no consumer, as `loom runs` does. A
+person's own script that names none is counted with them; the dashboard's other calls,
+such as its Runs badge, name `loom-ui` and are not. An agent's call over MCP under its
+person's token records the same consumer and is left out. A browser that showed text of
+a private source posts no `ui.vitals` row:
+
+```sql
+SELECT uniqExactIf(subject, operation = 'ui.vitals') AS runs_page_viewers,
+       uniqExactIf(subject, operation = 'run.active') AS run_list_readers,
+       uniqExact(subject) AS fleet_viewers
+FROM loom.agent_events
+PREWHERE org = {org:String} AND ts >= now64(3) - toIntervalDay(7)
+WHERE success AND subject != '' AND transport = 'http'
+  AND ((operation = 'ui.vitals' AND args['route'] = 'runs')
+       OR (operation = 'run.active' AND consumer = 'user'))
+```
+
+The people whose Claude Code or Codex runs were active in the last 7 days. A run under a
+service account's token, such as a worker an orchestrator starts, carries a `process:`
+actor and is not counted:
+
+```sql
+SELECT uniqExact(actor) AS plugin_people
+FROM loom.run_state FINAL
+PREWHERE org = {org:String}
+WHERE client IN ('claude-code', 'codex') AND startsWith(actor, 'human:')
+  AND last_activity_at >= now64(3) - toIntervalDay(7)
+```
+
+The questions asked in the last 30 days: those a precedent settled, those still open
+after a day, those for a person that an agent answered over MCP, and the median seconds
+from the ask to a person's or an agent's answer. Who answered is in the decision the
+answer recorded, not in the task:
+
+```sql
+SELECT count() AS asked,
+       countIf(status = 'done' AND JSONExtractBool(outcome, 'settled_by_precedent')) AS settled_by_precedent,
+       countIf(status = 'blocked' AND created_at < now() - toIntervalHour(24)) AS open_over_a_day,
+       countIf(status = 'done' AND NOT JSONExtractBool(outcome, 'settled_by_precedent')
+               AND JSONExtractString(outcome, 'answered_via') = 'mcp' AND q_addressed_to != '') AS mcp_answers_to_a_person,
+       quantileExactIf(0.5)(dateDiff('second', created_at, updated_at),
+           status = 'done' AND NOT JSONExtractBool(outcome, 'settled_by_precedent')) AS median_seconds_to_answer
+FROM loom.tasks FINAL
+PREWHERE org = {org:String} AND inbox LIKE 'questions-%' AND kind = 'question'
+WHERE is_deleted = 0 AND created_at >= now() - toIntervalDay(30)
+```
+
+The people who caught up in the last 30 days on the dashboard or with `loom catch-up`,
+and those who did on two days or more. Both call over HTTP. The dashboard names
+`loom-ui`; `loom catch-up` names no consumer, so its calls with a person's own token
+record `user`, and a person's own script that names none is counted with them. A
+service account's call, one that names another consumer, and an agent's call over MCP
+under its person's token, which records `user` too, are not. A day counts once, since one
+visit to the **Catch up** tab and its **Mark as caught up** are two calls:
+
+```sql
+SELECT countIf(days >= 2) AS repeat_people, count() AS people
+FROM (
+    SELECT subject, uniqExact(toDate(ts)) AS days
+    FROM loom.agent_events
+    PREWHERE org = {org:String} AND ts >= now64(3) - toIntervalDay(30)
+    WHERE operation = 'code.catch_up' AND success AND subject != '' AND transport = 'http'
+      AND consumer IN ('loom-ui', 'user')
+    GROUP BY subject
+)
+```
+
 ## Erasure
 
 The rows carry the run's identity tuple, copied from its `agent_runs` row. A live-state
@@ -1228,6 +1455,7 @@ by answerer would need a user predicate over decision records that no step has y
 - [Questions are served by N only](rolling-upgrades.md#the-rules)
 - [Presence is served by N only](rolling-upgrades.md#the-rules)
 - [Catch-up is served by N only](rolling-upgrades.md#the-rules)
+- [Linked-run presence is served by N only](rolling-upgrades.md#the-rules)
 
 ## Invariants
 
@@ -1284,12 +1512,17 @@ by answerer would need a user predicate over decision records that no step has y
   same insert.
 - No reader aggregates link rows with `any()`: a trailer row never decides a run's
   person, client or presence.
-- `run.active` with `pr_number` lists a linked run only from a namespace the caller
-  reads, and of a repository whose code namespace the caller does not read only a run
-  that named the pull request itself.
-- A code answer lists a linked run only to a reader of the run's namespace, and none to
-  a token narrowed below the namespace; a run's decisions never change a review brief's
-  verdict.
+- `run.active` with `pr_number` lists a linked run in full only from a namespace the
+  caller reads, as presence only at its tier in the pull request's repository by the
+  presence its link carries and while its live state still says `on`, and never as
+  presence under a `task_id` filter; of a
+  repository whose code namespace the caller does not read, only a run that named the
+  pull request itself.
+- A code answer lists a linked run in full only to a reader of the run's namespace, as
+  presence (`LINKED_PRESENCE_KEYS`) only at its tier in the answer's repository by the
+  presence its link carries, so never for a run linked by trailers alone, and none to a
+  token narrowed below the namespace; a presence run's goal, summary, requirement text
+  and decisions are never read; a run's decisions never change a review brief's verdict.
 - A question is posted by `question.ask` alone; its brief, poster and inbox are never
   edited and it is never moved, so every version of its row holds the brief the
   computed columns and the erasure predicate read.
@@ -1331,10 +1564,15 @@ by answerer would need a user predicate over decision records that no step has y
 - `server/code/store/run_links.py` — `link_set`, `for_run`, `for_prs`, `direct_for_shas`,
   `markers_for_runs`, `markers_for_prs`, `pending`, `insert_links`.
 - `server/code/app/run_links.py` — `record`, `for_run`, `for_prs`, `direct_for_shas`,
-  `linked_runs`, `linked_runs_in` (the runs a code answer lists), `record_trailers`,
-  `mirror_trailers`, `resolve_pending`.
+  `linked_runs`, `linked_runs_in` (the runs a code answer lists), `prs_of_runs` (a run's
+  PRs in the order it linked them), `record_trailers`, `mirror_trailers`,
+  `resolve_pending`.
+- `server/tasks/app/branch_runs.py` — `runs_on_branch`, the caller's own recent runs on
+  one repository's branch.
 - `server/tasks/app/linked_runs.py` — `views_for_links`, the one builder of a
-  `LinkedRun`.
+  `LinkedRun`, and `link_tiers`, its tiers by link, which `run.active` with `pr_number`
+  also calls;
+  `server/tasks/store/runs.py` — `LINKED_PRESENCE_HEAD_COLUMNS`.
 - `server/code/app/review_brief.py` — `_run_rows`, the rationale's `run_rows`.
 - `server/code/app/why.py` — `handle_code_why`, `ledger_horizon`, `ledger_start`,
   `_place`; `server/code/app/repo_scope.py` — `readable_repository`;

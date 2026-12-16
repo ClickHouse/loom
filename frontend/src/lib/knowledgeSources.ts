@@ -5,10 +5,11 @@
  */
 
 import { PROVIDER_LABELS } from "./connections";
-import { listTimeTitle } from "./format";
+import { listTimeTitle, relativeTime } from "./format";
 import { parseChTime } from "./chTime";
 import { wieldedRoles } from "./role";
 import type { AppState } from "./state";
+import type { CascadeCounts } from "../api/assistant";
 
 /** A file whose write a required regression suite holds, as a source's status lists it. */
 export interface HeldDocument {
@@ -74,8 +75,19 @@ export interface KnowledgeSourceSync {
    *  than the bound past which its copies are withheld or deleted; "" when neither. Absent
    *  from an older server. */
   outside_bound?: string;
-  /** Only on an assigned source: when its next turn is due; "" while it waits for a person. */
+  /** On an assigned source, when its next turn is due ("" while it waits for a person); on
+   *  a source whose last turn ended rate_limited (a Slack source), the earliest time its
+   *  next request goes out. */
   next_due_at?: string;
+  /** Slack only: every change Slack's history shows made before this time is reflected in
+   *  Loom; moves about once a day. "" until every channel was read again once; absent from
+   *  an older server. */
+  slack_changes_reflected_at?: string;
+  /** Slack only: every edit of a reply in a thread with a message in the last 7 days made
+   *  before this time is reflected; usually about 20 hours behind now. */
+  slack_reply_edits_reflected_at?: string;
+  /** Slack only: the same for threads quiet for more than 7 days. */
+  slack_old_reply_edits_reflected_at?: string;
   documents_seen: number;
   changed: number;
   removed: number;
@@ -125,11 +137,13 @@ export interface KnowledgeSourceChannel {
 }
 
 export interface KnowledgeSource {
-  /** Whether an active legal hold names the source, the holds that do, and the source's
-   *  documents any hold preserves: answered to a namespace admin alone. */
+  /** Whether an active legal hold names the source, the holds that do, the source's
+   *  documents any hold preserves, and per cause the deletions of its documents that wait
+   *  on a hold: answered to a namespace admin alone. */
   on_hold?: boolean;
   hold_ids?: string[];
   documents_on_hold?: number;
+  deferred_deletions?: Record<string, number> | null;
   name: string;
   kind: string;
   /** "shared", "connected", "crawl" or "worker"; a later build may write another, which
@@ -266,6 +280,13 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
    *  excluded; [] for a source with no list and for a list the server cannot read.
    *  Absent from an older server. */
   exclusions?: KnowledgeSourceExclusion[];
+  /** Decisions mined from its documents that the cascade retired, deleted for good or kept
+   *  after their document was removed. Absent from an older server. */
+  cascade?: CascadeCounts;
+  /** Decisions mined from its live documents: those a removal would retire and those a
+   *  person stands behind (approximate: an edit by a person is not read). Absent from an
+   *  older server. */
+  decisions?: { unfrozen: number; frozen: number };
 }
 
 export interface KnowledgeSourceList {
@@ -388,6 +409,9 @@ export interface KnowledgeSourceRemoveResult extends Pick<SourceCopies, "copies"
   name: string;
   /** Live documents the recorded delete request covers; 0 when they are kept. */
   documents_pending: number;
+  /** Of the source's live documents, those a legal hold preserves: they stay until the
+   *  hold is released. 0 without the delete request; absent from an older server. */
+  documents_on_hold?: number;
 }
 
 export interface KnowledgeSourceSyncNowResult extends Pick<SourceCopies, "copies"> {
@@ -859,6 +883,7 @@ export function syncBadge(
   credentialMode?: string,
   maxDocuments = 0,
   withheld = "",
+  now: number = Date.now(),
 ): SyncBadge {
   if (withheld && ["", "ok", "importing"].includes(sync.status))
     return { text: "Copies withheld", tone: "warn", tip: withheld };
@@ -895,12 +920,17 @@ export function syncBadge(
         tone: "warn",
         tip: "Add a Google Drive source for Meet transcripts and notes. Existing documents stay unless you ask to delete them.",
       };
-    case "rate_limited":
+    case "rate_limited": {
+      // A future end of the back-off is the time the next request goes out (a Slack
+      // source sets it); a past or empty one waits for the next pass.
+      const due = parseChTime(sync.next_due_at);
+      const future = !!due && due.getTime() > now;
       return {
         text: "Rate limited",
         tone: "warn",
-        tip: cutLine({ ...sync, cut_reason: "rate_limited", next_due_at: "" }),
+        tip: cutLine({ ...sync, cut_reason: "rate_limited", next_due_at: future ? sync.next_due_at : "" }),
       };
+    }
     case "credential_invalid":
       return {
         text: "Credential refused",
@@ -1542,6 +1572,81 @@ export function slackRowLine(source: Pick<KnowledgeSource, "channels" | "items">
   const n = source.channels?.length ?? source.items?.length ?? 0;
   return n === 1 ? "1 channel" : `${n} channels`;
 }
+
+/** What a channel's status means for its threads, worded for what is true while the
+ *  removal runs (a turn removes up to 500 threads, and a held thread waits for its hold's
+ *  end); "" for `ok`. A status of a later build is named as it is. */
+export function channelStatusWords(status: string, name: string): string {
+  const c = name.startsWith("#") || /^C[A-Z0-9]+$/.test(name) ? name : `#${name}`;
+  switch (status) {
+    case "ok":
+      return "";
+    case "channel_private":
+      return `${c} became private. Loom removes the threads it read from it and reads it no more.`;
+    case "channel_external":
+      return `${c} is now shared with another organisation. Loom removes the threads it read from it and reads it no more.`;
+    case "archived":
+      return `${c} is archived. Its threads stay, and nothing new is read.`;
+    case "not_in_channel":
+      return `The app was removed from ${c}. Nothing was deleted. Invite it back, then read the channel again.`;
+    case "channel_not_found":
+      return `${c} was deleted in Slack. Loom removes the threads it read from it.`;
+    default:
+      return `${c}: ${status}`;
+  }
+}
+
+/** Whether Read again serves a channel: one that became private or shared, or that the
+ *  app left. Not an archived one, which the server refuses, nor a deleted one, which has
+ *  nothing to read and is removed from the source instead. */
+export function canReadAgain(status: string): boolean {
+  return ["channel_private", "channel_external", "not_in_channel"].includes(status);
+}
+
+/** Past this a Slack source is behind Slack's deletions and edits (`LoomSlackFollowBehind`). */
+export const SLACK_BEHIND_MS = 26 * 3600 * 1000;
+
+/** How far a Slack source follows Slack's deletions and edits: the older of its walk's and
+ *  its recent reply round's times, a warning past `SLACK_BEHIND_MS`; null while either is
+ *  empty. */
+export function slackFollowLine(
+  sync: Pick<KnowledgeSourceSync, "slack_changes_reflected_at" | "slack_reply_edits_reflected_at">,
+  now: number = Date.now(),
+): { text: string; behind: boolean } | null {
+  const times = [sync.slack_changes_reflected_at, sync.slack_reply_edits_reflected_at];
+  const parsed = times.map((t) => ({ t: t ?? "", at: parseChTime(t) }));
+  if (parsed.some((p) => !p.at)) return null;
+  const oldest = parsed.reduce((a, b) => (b.at!.getTime() < a.at!.getTime() ? b : a));
+  const when = listTimeTitle(oldest.t);
+  if (now - oldest.at!.getTime() > SLACK_BEHIND_MS)
+    return { text: `Behind: messages deleted or edited in Slack since ${when} may still show in Loom.`, behind: true };
+  return { text: `Messages deleted or edited in Slack are reflected up to ${when}.`, behind: false };
+}
+
+/** When a rate-limited Slack source's next request goes out; "" unless that is ahead. */
+export function slackLimitLine(
+  sync: Pick<KnowledgeSourceSync, "status" | "next_due_at">,
+  now: number = Date.now(),
+): string {
+  const due = parseChTime(sync.next_due_at);
+  if (sync.status !== "rate_limited" || !due || due.getTime() <= now) return "";
+  return `Slack limited the requests; continues at ${listTimeTitle(sync.next_due_at)} (${relativeTime(sync.next_due_at)}).`;
+}
+
+/** Whether a Slack source's row shows its raw error: not the one a channel the app left
+ *  failed the turn with (`not_in_channel: #design`), which the row's channel line already
+ *  says. Any other error is shown. */
+export function slackErrorShown(
+  sync: Pick<KnowledgeSourceSync, "error">,
+  channels: readonly Pick<KnowledgeSourceChannel, "id" | "name" | "status">[],
+): boolean {
+  return !channels.some((c) => c.status === "not_in_channel" && sync.error === `not_in_channel: #${c.name || c.id}`);
+}
+
+/** Read again answered by an older build, which does not read `read_again` and refuses an
+ *  update that changes nothing else. */
+export const READ_AGAIN_NOT_APPLIED =
+  "The server that answered did not apply read_again: a Loom process runs an older build; retry once the rollout is done.";
 
 /** The answer a server that did not apply the members' statement gave: an older build
  *  names it in `ignored_args`. */

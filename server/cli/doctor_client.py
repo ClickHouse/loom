@@ -32,7 +32,8 @@ import subprocess
 import sys
 import time
 import tomllib
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -40,12 +41,19 @@ from server.cli._client import (
     AGENT_SOURCE,
     CONFIG_SOURCE,
     DEFAULT_BASE_URL,
+    REASON_NOT_SHOWN,
+    TOKEN_PLACEHOLDER,
     agent_mode,
     jwt_claims,
     loom_config,
+    option,
+    printed_command,
     resolve_server_url,
     resolve_token,
+    server_shown,
+    server_stored,
 )
+from server.cli.install import printed_server, printed_token
 from server.cli.install_hooks import (
     HOOK_PLATFORM_NOTE,
     HookInstallError,
@@ -53,12 +61,14 @@ from server.cli.install_hooks import (
     bundle_version,
     checked_clause,
     hook_state,
+    install_line,
     node_version,
     supported_node,
     tilde,
-    wrote_mcp_entry,
+    written_entries,
 )
 from server.code.domain.clients import HOOK_CLIENTS, HOOK_INSTALL_CLIENTS
+from server.code.domain.index.remote import without_user_info
 from server.code.domain.units import LARGE_REPLY_TOOLS
 from server.identity.app.token_clients import CODEX_OUTPUT_TOKEN_LIMIT
 
@@ -70,6 +80,45 @@ PostJson = Callable[[str, str, dict[str, Any], str, float], tuple[int, dict[str,
 STALE_FLUSH_S = 600
 EXPIRING_SOON_S = 7 * 86400
 _FLUSH_RE = re.compile(r"^loom-(?:flush|record-[A-Za-z]+)-(\d{13})-\d+\.json$")
+
+
+# ---- the commands a line names -----------------------------------------------------
+# A `loom` command a line names for the person to run goes through the printer of
+# `server.cli._client`, and the address the doctor checked is shown as that printer shows
+# it: no line holds a `user:password@`, a query or a fragment of it.
+
+
+@dataclass(frozen=True)
+class Carried:
+    """What a `loom install` a fix names carries so that, run as printed, it wires the
+    server and the token the doctor checked: `install.printed_server` and
+    `install.printed_token` for them. Neither for a check called on its own."""
+
+    server: tuple[str, ...] = ()
+    token: tuple[str, ...] = ()
+
+    def install(self, client: str, name: str = "loom", *, new_token: bool = False) -> str:
+        """The `loom install` that wires `client`, for the entry `name`; with
+        `new_token`, it ends in the token placeholder whatever a later run resolves:
+        the fix replaces a token the server refused."""
+        named = [] if name == "loom" else option("--name", name)
+        token = option("--token", TOKEN_PLACEHOLDER) if new_token else self.token
+        return install_line(["--client", client], [*self.server, *named, *token])
+
+
+# What a check called on its own carries: its fixes name no option.
+_NOTHING = Carried()
+
+
+def _exchange_call(base_url: str) -> str:
+    """The call that exchanges an agent's workload token at the server the doctor checked."""
+    server = option("--server", server_shown(base_url))
+    return printed_command(["loom", "call"], server, ["namespace.list_mine"])
+
+
+def _init_agent(server: Sequence[str]) -> str:
+    """The `loom init` that signs an agent up at the server the doctor checked."""
+    return printed_command(["loom", "init", "--agent", "NAME"], server)
 
 
 # ---- what the hooks would resolve ------------------------------------------------
@@ -110,15 +159,21 @@ def probe_body(claims: dict[str, Any]) -> dict[str, Any]:
 
 
 def server_check(base_url: str, source: str, get_json: GetJson) -> tuple[Check, dict[str, Any]]:
-    status, body = get_json(f"{base_url}/v1/health", "", 5.0)
+    shown = server_shown(base_url)
+    try:
+        status, body = get_json(f"{base_url}/v1/health", "", 5.0)
+    except ValueError:
+        status, body = 0, {"detail": "no request can be sent to this address"}
     name = "client:server"
     if status == 0:
         detail = body.get("detail") if isinstance(body, dict) else ""
+        if shown != base_url:
+            detail = REASON_NOT_SHOWN
         return (
             (
                 name,
                 FAIL,
-                f"cannot reach {base_url} (from {source}): {detail}. Fix: start it (`loom up`) or "
+                f"cannot reach {shown} (from {source}): {detail}. Fix: start it (`loom up`) or "
                 "point the client at it (LOOM_BASE_URL, or `url` in ~/.loom/config.json).",
             ),
             {},
@@ -145,13 +200,13 @@ def server_check(base_url: str, source: str, get_json: GetJson) -> tuple[Check, 
             (
                 name,
                 WARN,
-                f"{base_url} answers (build {build}) but reports {health}: "
+                f"{shown} answers (build {build}) but reports {health}: "
                 f"{', '.join(map(str, errors)) or status}. "
                 "Fix: `loom doctor` on the server, or the dashboard's Health page.",
             ),
             body if isinstance(body, dict) else {},
         )
-    return (name, PASS, f"{base_url} (from {source}) — build {build}, status {health}"), body
+    return (name, PASS, f"{shown} (from {source}) — build {build}, status {health}"), body
 
 
 def session_gap_checks(health: dict[str, Any]) -> list[Check]:
@@ -267,13 +322,22 @@ def _agent_token_fix(base_url: str) -> str:
     # An agent's token came from --token or LOOM_API_KEY, and `loom init` refuses in agent mode.
     return (
         "drop --token and LOOM_API_KEY; the hooks and "
-        f"`loom call --server {base_url} namespace.list_mine` exchange the workload token"
+        f"`{_exchange_call(base_url)}` exchange the workload token"
     )
 
 
 def token_check(
-    token: str, source: str, claims: dict[str, Any], now: float, base_url: str, *, agent: bool
+    token: str,
+    source: str,
+    claims: dict[str, Any],
+    now: float,
+    base_url: str,
+    *,
+    agent: bool,
+    server: Sequence[str] = (),
 ) -> Check:
+    """The line of the token the doctor resolved. `server` is how a `loom init` a line
+    names carries the server the doctor checked (`install.printed_server`)."""
     name = "client:token"
     if not token and source == AGENT_SOURCE:
         return (
@@ -281,7 +345,7 @@ def token_check(
             WARN,
             "agent mode (LOOM_CLIENT_ID with a workload token): these checks act for no one. "
             "The hooks exchange the workload token themselves; "
-            f"`loom call --server {base_url} namespace.list_mine` runs that exchange against "
+            f"`{_exchange_call(base_url)}` runs that exchange against "
             "this server and lists what the agent reaches, or says why it was refused.",
         )
     if not token:
@@ -290,7 +354,7 @@ def token_check(
             WARN,
             "no token: LOOM_API_KEY unset, no ~/.loom/config.json `token`, no ~/.loom/token. "
             "Fine for a single-user stack; otherwise `loom mint-token --save`, "
-            "`loom init --agent NAME`, or mint one in the dashboard (Settings → Tokens).",
+            f"`{_init_agent(server)}`, or mint one in the dashboard (Settings → Tokens).",
         )
     if not claims:
         return (
@@ -364,8 +428,16 @@ def token_shadow_check(token: str, source: str, home: Path, env: dict[str, str])
 
 
 def auth_check(
-    base_url: str, token: str, claims: dict[str, Any], post_json: PostJson, *, agent: bool
+    base_url: str,
+    token: str,
+    claims: dict[str, Any],
+    post_json: PostJson,
+    *,
+    agent: bool,
+    server: Sequence[str] = (),
 ) -> tuple[Check, list[dict[str, Any]]]:
+    """Whether the server accepts the token. `server` is how a `loom init` a fix names
+    carries the server the doctor checked (`install.printed_server`)."""
     name = "client:auth"
     if not token:
         return (name, WARN, "skipped: no token to present"), []
@@ -384,7 +456,7 @@ def auth_check(
         else:
             fix = (
                 "mint a new token (`loom mint-token --save`, Settings → Tokens in the "
-                "dashboard, or `loom init --agent`)"
+                f"dashboard, or `{_init_agent(server)}`)"
             )
             why = "the hooks fail open, so this is why captures vanish"
         return (
@@ -537,9 +609,11 @@ def claude_code_checks(
     now: float | None = None,
     project: Path | None = None,
     env: Mapping[str, str] | None = None,
+    carried: Carried = _NOTHING,
 ) -> list[Check]:
     if not claude_dir(home, env).is_dir():
         return []
+    shown, endpoint = server_shown(base_url), plugin_endpoint(server_stored(base_url))
     out: list[Check] = []
     servers: dict[str, Any] = {}
     claude_json, claude_json_label = _claude_config_file(home, env, ".claude.json")
@@ -559,7 +633,7 @@ def claude_code_checks(
             (
                 "client:claude-code:mcp",
                 PASS,
-                f"user-scope MCP server {hit[0]!r} points at {base_url}",
+                f"user-scope MCP server {hit[0]!r} points at {shown}",
             )
         )
         # The token Claude Code itself sends: a static
@@ -579,8 +653,8 @@ def claude_code_checks(
                     if entry.get("headersHelper") or not entry.get("headers")
                     else "no Authorization header in the entry"
                 ),
-                fix=f"`claude mcp remove {hit[0]} -s user` then "
-                "`loom install --client claude-code --token <new>`, "
+                fix=f"`claude mcp remove {shlex.quote(hit[0])} -s user` then "
+                f"`{carried.install('claude-code', hit[0], new_token=True)}`, "
                 "or Settings → Claude Code in the dashboard",
             )
         )
@@ -597,7 +671,7 @@ def claude_code_checks(
                 PASS,
                 "mounted by the loom plugin (its .mcp.json; the token is the one "
                 f"`client:token` resolved). No user-scope entry in {claude_json_label} — "
-                "do not add one with `loom install --client claude-code`, it would "
+                f"do not add one with `{_NOTHING.install('claude-code')}`, it would "
                 "register the server twice.",
             )
         )
@@ -607,7 +681,7 @@ def claude_code_checks(
             (
                 "client:claude-code:mcp",
                 WARN,
-                f"no user-scope MCP server in {claude_json_label} points at {base_url} "
+                f"no user-scope MCP server in {claude_json_label} points at {shown} "
                 "and the loom plugin, which would mount it, is disabled "
                 "(see `client:claude-code:plugin`).",
             )
@@ -617,16 +691,16 @@ def claude_code_checks(
             (
                 "client:claude-code:mcp",
                 WARN,
-                f"no user-scope MCP server in {claude_json_label} points at {base_url} "
+                f"no user-scope MCP server in {claude_json_label} points at {shown} "
                 "and the plugin is not installed. Fix: "
-                f"{_claude_install(plugin_endpoint(base_url))},"
-                " or `loom install --client claude-code`.",
+                f"{_claude_install(endpoint)},"
+                f" or `{carried.install('claude-code')}`.",
             )
         )
     name = "client:claude-code:plugin"
     enabled = _claude_enabled(home, project, env)
     if "loom@loom" in recorded and enabled.get("loom@loom") is not False:
-        move = _claude_move(home, project, env, "loom@loom", plugin_endpoint(base_url))
+        move = _claude_move(home, project, env, "loom@loom", endpoint)
         out.append(
             (
                 name,
@@ -645,7 +719,7 @@ def claude_code_checks(
             if managed_off
             else "Fix: `claude plugin enable clickhouse-loom@loom`; "
             "`claude plugin install clickhouse-loom@loom --config "
-            f'"server_url={plugin_endpoint(base_url)}"` points it here.'
+            f'"server_url={endpoint}"` points it here.'
         )
         out.append(
             (
@@ -663,7 +737,7 @@ def claude_code_checks(
                 name,
                 WARN,
                 "the loom plugin is not installed: no hooks, no primer, no capture. Fix: "
-                f"{_claude_install(plugin_endpoint(base_url))}.",
+                f"{_claude_install(endpoint)}.",
             )
         )
     return out
@@ -719,7 +793,8 @@ def duplicate_registration_check(name: str, entry: dict[str, Any]) -> Check:
 
 
 def _checkout_slug(cwd: Path) -> str:
-    """owner/name of the checkout's origin remote, "" outside a git repo."""
+    """owner/name of the checkout's origin remote, read without the user info of its
+    URL; "" outside a git repo."""
     try:
         url = subprocess.run(
             ["git", "-C", str(cwd), "config", "--get", "remote.origin.url"],
@@ -730,7 +805,7 @@ def _checkout_slug(cwd: Path) -> str:
         ).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return ""
-    m = re.search(r"[:/]([^/:]+)/([^/]+?)(?:\.git)?/?$", url)
+    m = re.search(r"[:/]([^/:]+)/([^/]+?)(?:\.git)?/?$", without_user_info(url))
     return f"{m.group(1)}/{m.group(2)}" if m else ""
 
 
@@ -809,10 +884,12 @@ def codex_checks(
     env: dict[str, str] | None = None,
     post_json: PostJson | None = None,
     now: float | None = None,
+    carried: Carried = _NOTHING,
 ) -> list[Check]:
     cfg = home / ".codex" / "config.toml"
     if not (home / ".codex").is_dir():
         return []
+    shown = server_shown(base_url)
     out: list[Check] = []
     try:
         config = tomllib.loads(_read(cfg))
@@ -855,7 +932,7 @@ def codex_checks(
             (
                 "client:codex:mcp",
                 PASS,
-                f"[mcp_servers.{name}] in ~/.codex/config.toml points at {base_url}",
+                f"[mcp_servers.{name}] in ~/.codex/config.toml points at {shown}",
             )
         )
         # Codex reads the bearer from the variable the entry NAMES, in the
@@ -870,8 +947,8 @@ def codex_checks(
                         FAIL,
                         f"~/.codex/config.toml reads the bearer from ${var}, which is not set in "
                         f"this shell — a Codex started here connects without a token. Fix: "
-                        f"`export {var}=…` in the shell profile (`loom install --client codex` "
-                        "prints the line).",
+                        f"`export {var}=…` in the shell profile "
+                        f"(`{carried.install('codex', name)}` prints the line).",
                     )
                 )
             else:
@@ -888,7 +965,7 @@ def codex_checks(
                         "(`loom mint-token --save` prints one)",
                     )
                 )
-        out.extend(codex_limits_check(started))
+        out.extend(codex_limits_check(started, carried))
     elif plugin_url and _same_server(plugin_url, base_url):
         out.append(
             (
@@ -907,7 +984,7 @@ def codex_checks(
             (
                 "client:codex:mcp",
                 WARN,
-                f"[mcp_servers.{off}] in ~/.codex/config.toml points at {base_url} but is "
+                f"[mcp_servers.{off}] in ~/.codex/config.toml points at {shown} but is "
                 "marked `enabled = false`, so Codex does not start it. Fix: set "
                 "`enabled = true` or delete the `enabled` key.",
             )
@@ -927,7 +1004,7 @@ def codex_checks(
                 "client:codex:mcp",
                 WARN,
                 f"neither an enabled loom plugin MCP entry nor a [mcp_servers.*] entry "
-                f"points at {base_url}. Fix: {add}configure [mcp_servers.loom] for {base_url}.",
+                f"points at {shown}. Fix: {add}configure [mcp_servers.loom] for {shown}.",
             )
         )
     out.append(
@@ -943,7 +1020,9 @@ def codex_checks(
     return out
 
 
-def codex_limits_check(entries: list[tuple[str, dict[str, Any]]]) -> list[Check]:
+def codex_limits_check(
+    entries: list[tuple[str, dict[str, Any]]], carried: Carried = _NOTHING
+) -> list[Check]:
     """Codex cuts an MCP tool's reply to the model's default budget unless the tool's
     table under its server sets `output_token_limit`: one WARN for each of `entries`, the
     [mcp_servers.*] entries Codex starts for this Loom, that lacks the table of a tool
@@ -953,9 +1032,7 @@ def codex_limits_check(entries: list[tuple[str, dict[str, Any]]]) -> list[Check]
     for name, server in entries:
         missing = [t for t in LARGE_REPLY_TOOLS if t not in _object(server, "tools")]
         if missing:
-            cmd = "loom install --client codex" + (
-                "" if name == "loom" else f" --name {shlex.quote(name)}"
-            )
+            cmd = carried.install("codex", name)
             out.append(
                 (
                     "client:codex:mcp-limits",
@@ -1690,14 +1767,23 @@ def flush_check(tmp: Path, now: float) -> Check:
 CODE_CHECK_TIMEOUT_S = 8
 _CODE_CHECK = Path("bin") / "loom-code-check.mjs"
 _CODE_HOOK = "client:code-hook"
-_NO_CODE_CHECK = (
-    "skipped: needs Node 18+ and the code hook (`loom install --client <client>`) or the "
-    "Loom plugin"
-)
+
+
+def _no_code_check(carried: Carried) -> str:
+    """Why the checkout is skipped, with the command that installs a client's code hook:
+    `<client>` stands for the client, and `loom install` takes no such name."""
+    return (
+        f"skipped: needs Node 18+ and the code hook (`{carried.install('<client>')}`) or the "
+        "Loom plugin"
+    )
 
 
 def code_hook_checks(
-    home: Path, env: dict[str, str], cwd: Path, project: Path | None = None
+    home: Path,
+    env: dict[str, str],
+    cwd: Path,
+    project: Path | None = None,
+    carried: Carried = _NOTHING,
 ) -> list[Check]:
     """One `client:code-hook:<client>` line for each client whose code hook `loom install`
     installed, or whose MCP entry it wrote without one; then what the code hook does in
@@ -1715,29 +1801,31 @@ def code_hook_checks(
     runner: tuple[str, Path] | None = None
     for client in HOOK_INSTALL_CLIENTS:
         state = hook_state(client)
-        line = _hook_client_line(state, shipped)
+        line = _hook_client_line(state, shipped, carried)
         if line is None:
             continue
         out.append(line)
         if runner is None and line[1] != FAIL:
             runner = _hook_code_check(state, env)
-    found = runner or _plugin_code_check(home, env, project)
+    found = runner or _plugin_code_check(home, env, project, carried)
     if isinstance(found, str):
         out.append((f"{_CODE_HOOK}:checkout", WARN, found))
         return out
     return out + _code_check_lines(*found, cwd, env)
 
 
-def _hook_client_line(state: HookState, shipped: str) -> Check | None:
+def _hook_client_line(state: HookState, shipped: str, carried: Carried = _NOTHING) -> Check | None:
     """The line of one client's code hook; None for a client with neither the hook nor an
     MCP entry `loom install` wrote."""
     client = state.client
     name = f"{_CODE_HOOK}:{client}"
     hook = HOOK_CLIENTS[client]
     label = hook.label
-    fix = f"Fix: `loom install --client {client}`"
+    entries = written_entries(client)
+    # The fix rewrites the entry `loom install` wrote, when the file holds one such.
+    fix = f"Fix: `{carried.install(client, entries[0] if len(entries) == 1 else 'loom')}`"
     if state.bundle is None:
-        if not wrote_mcp_entry(client):
+        if not entries:
             return None
         missing = f"not installed; {label} agents are not steered to the index"
         # Where `loom install` puts no hook, the person has nothing to fix: it passes.
@@ -1782,7 +1870,7 @@ def _hook_code_check(state: HookState, env: dict[str, str]) -> tuple[str, Path] 
 
 
 def _plugin_code_check(
-    home: Path, env: dict[str, str], project: Path | None
+    home: Path, env: dict[str, str], project: Path | None, carried: Carried = _NOTHING
 ) -> tuple[str, Path] | str:
     """(the Node 18+ on PATH, the check script) of the enabled Claude Code plugin, else of
     the Codex plugin copy `_codex_plugin_copy` picks; else why the checkout is skipped,
@@ -1793,9 +1881,9 @@ def _plugin_code_check(
     for root in roots:
         if (root / _CODE_CHECK).is_file():
             node = _node_on_path(env)
-            return (node, root / _CODE_CHECK) if node else _NO_CODE_CHECK
+            return (node, root / _CODE_CHECK) if node else _no_code_check(carried)
     if not roots:
-        return _NO_CODE_CHECK
+        return _no_code_check(carried)
     fix = (
         _claude_update(home, project, env, claude[0])
         if claude and roots[0] == claude[1]
@@ -1867,6 +1955,9 @@ def client_checks(
     base_url, url_src = resolve_server_url(getattr(args, "server_url", None), home, env)
     token, tok_src = resolve_token(getattr(args, "token", None), home, env)
     claims = jwt_claims(token) if token else {}
+    # What a fix carries so that, run as printed, it acts where these checks looked.
+    named = tuple(printed_server(base_url, home, env))
+    carried = Carried(named, tuple(printed_token(token, home, env)))
 
     checks: list[Check] = []
     server, health = server_check(base_url, url_src, get_json)
@@ -1874,12 +1965,12 @@ def client_checks(
     checks.extend(server_warning_checks(health))
     checks.extend(session_gap_checks(health))
     agent = agent_mode(env)
-    checks.append(token_check(token, tok_src, claims, now, base_url, agent=agent))
+    checks.append(token_check(token, tok_src, claims, now, base_url, agent=agent, server=named))
     checks.extend(token_shadow_check(token, tok_src, home, env))
     project = _claude_start_dir(home, env)
     checks.extend(hook_override_check(home, env, project))
     auth, rows = (
-        auth_check(base_url, token, claims, post_json, agent=agent)
+        auth_check(base_url, token, claims, post_json, agent=agent, server=named)
         if server[1] != FAIL
         else (
             ("client:auth", WARN, "skipped: the server was not reachable"),
@@ -1910,7 +2001,9 @@ def client_checks(
             checks.extend(capture_review_probe(base_url, token, org, target, post_json, switch))
     probe = post_json if server[1] != FAIL else None
     checks.extend(
-        claude_code_checks(home, base_url, post_json=probe, now=now, project=project, env=env)
+        claude_code_checks(
+            home, base_url, post_json=probe, now=now, project=project, env=env, carried=carried
+        )
     )
     if claude_dir(home, env).is_dir():  # A Claude Code machine
         checks.extend(
@@ -1922,9 +2015,10 @@ def client_checks(
                 probe,
             )
         )
-    checks.extend(codex_checks(home, base_url, env=env, post_json=probe, now=now))
+    checks.extend(codex_checks(home, base_url, env=env, post_json=probe, now=now, carried=carried))
     checks.extend(node_checks(home, env, project))
-    checks.extend(code_hook_checks(home, env, Path(env.get("PWD") or os.getcwd()), project))
+    cwd = Path(env.get("PWD") or os.getcwd())
+    checks.extend(code_hook_checks(home, env, cwd, project, carried))
     checks.append(flush_check(tmp, now))
     from server.cli.native_memory import native_memory_checks  # it imports this module
 

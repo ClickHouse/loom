@@ -49,9 +49,10 @@
 // Exit 0 when the helper sent the token, each event's own Loom call arrived
 // with it, and (Claude Code, which reports them) every hook exited 0 with
 // nothing on stderr and each shell command ran after the PreToolUse hooks
-// SHELL_TURN names; with --no-node, when every hook failed on the missing
-// node, none with exit 2, and the turn's commands ran; with --switch, when
-// the helper sent the token and each of those turns went as described.
+// SHELL_TURN names, the first printing the session's run id outside Windows;
+// with --no-node, when every hook failed on the missing node, none with exit
+// 2, and the turn's commands ran; with --switch, when the helper sent the
+// token and each of those turns went as described.
 // Otherwise exit 1 naming what is missing.
 import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
@@ -64,6 +65,7 @@ import { fileURLToPath } from "node:url";
 import { OFF_PROGRESS_KEYS } from "../../lib/off-record-gate.mjs";
 import { sessionView } from "../../lib/session-lineage.mjs";
 import { tmpStatePath } from "../../lib/tmp-state.mjs";
+import { appServer, jsonLines } from "./codex-app-server.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
 const TOKEN = "loom-e2e-token";
@@ -122,11 +124,16 @@ let calls = 0;
 // Claude Code's shell commands, in the scratch checkout that holds e2e.txt,
 // and the PreToolUse hooks each starts: one code hook handler for each listed
 // program it runs (hooks/hooks.json), so none for the echo, one for the grep
-// and two for the pipe. No PreToolUse hook matches PowerShell, the shell tool
-// without Git Bash, whose turn runs the echo alone.
+// and two for the pipe. The first prints the run id the SessionStart hook set
+// in the session's shell (lib/session-env.mjs) with printenv: Claude Code
+// starts every PreToolUse hook whose `if` names a program for a command that
+// expands a variable, so `echo "$LOOM_RUN_ID"` would start them all. No
+// PreToolUse hook matches PowerShell, the shell tool without Git Bash, whose
+// turn runs the echo alone.
+const RUN_ID_ECHO = "printenv LOOM_RUN_ID; echo e2e-ok";
 const SHELL_TURN = {
   Bash: [
-    ["echo e2e-ok", 0],
+    [RUN_ID_ECHO, 0],
     ["grep -n e2e-ok e2e.txt", 1],
     ["cat e2e.txt | grep e2e-ok", 2],
   ],
@@ -426,20 +433,6 @@ function hideNode(env, home) {
   return bin;
 }
 
-/** The JSON objects among an agent's output lines. */
-function jsonLines(text) {
-  const out = [];
-  for (const line of text.split("\n")) {
-    if (!line.startsWith("{")) continue;
-    try {
-      out.push(JSON.parse(line));
-    } catch {
-      /* a log line that starts with a brace */
-    }
-  }
-  return out;
-}
-
 export function baseEnv(home) {
   const tmp = path.join(home, "tmp");
   fs.mkdirSync(tmp, { recursive: true });
@@ -517,7 +510,10 @@ async function claudeSession(opts, box, url) {
       if (c.type === "tool_use")
         calls.push({ id: c.id, tool: c.name, command: c.input?.command, hooks: 0, ran: false });
       const call = calls.find((k) => k.id === c.tool_use_id);
-      if (c.type === "tool_result" && call) call.ran = !c.is_error && String(c.content).includes("e2e-ok");
+      if (c.type === "tool_result" && call) {
+        call.output = String(c.content);
+        call.ran = !c.is_error && call.output.includes("e2e-ok");
+      }
     }
     if (e.type === "system" && e.subtype === "hook_response" && e.hook_event === "PreToolUse" && calls.length)
       calls.at(-1).hooks++;
@@ -552,6 +548,13 @@ async function claudeSession(opts, box, url) {
   const grep = calls.find((c) => c.command?.startsWith("grep "));
   if (grep && !fs.existsSync(tmpStatePath("code-call", `${sid}|${grep.id}`, { ext: ".claim", tmp: env.TMPDIR })))
     problems.push(`the code hook did not judge \`${grep.command}\``);
+  // The session's shell holds its run id, for the commit trailer hook; on
+  // Windows the plugin sets none.
+  const echo = calls.find((c) => c.command === RUN_ID_ECHO && c.ran);
+  const runId = process.platform === "win32" ? "" : `cc-${sid}`;
+  const printed = echo?.output.replace(/e2e-ok\s*$/, "").trim();
+  if (echo && printed !== runId)
+    problems.push(`the session's shell held LOOM_RUN_ID ${JSON.stringify(printed)}, not ${JSON.stringify(runId)}`);
   // A hook's stdout reaches the agent: the primer is SessionStart's.
   if (!hooks.some((h) => h.hook_event === "SessionStart" && String(h.output || "").includes("# Loom"))) {
     problems.push("SessionStart's primer never reached Claude Code");
@@ -807,81 +810,6 @@ async function claudeSwitch(opts, box, url, fake) {
   return { problems, notes, transcript: outputs.join("\n") };
 }
 
-/** `codex app-server` over stdio, the protocol Codex's TUI runs on. `call`
- *  answers a request's result, `turn` runs one prompt of a thread to its end,
- *  `close` ends the server and answers what it printed. A request still
- *  waiting when the server exits fails. */
-function appServer(bin, { env, cwd, timeoutMs = 180000 }) {
-  const child = spawn(bin, ["app-server"], { env, cwd, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
-  // A request's id, or `turn:<thread id>` for the end of its running turn.
-  const waiting = new Map();
-  let next = 0;
-  let out = "";
-  let partial = "";
-  const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
-  const exited = new Promise((resolve) => {
-    const stop = (error) => {
-      clearTimeout(timer);
-      for (const [, reject] of waiting.values()) reject(new Error(`the app-server exited: ${error?.message ?? ""}`));
-      waiting.clear();
-      resolve();
-    };
-    child.on("error", stop);
-    child.on("close", () => stop());
-  });
-  // A write after the server exited: its requests fail as it exits.
-  child.stdin.on("error", () => {});
-  child.stderr.on("data", (d) => (out += d));
-  child.stdout.on("data", (d) => {
-    out += d;
-    const lines = (partial + d).split("\n");
-    partial = lines.pop();
-    for (const m of jsonLines(lines.join("\n"))) {
-      // A notification or a request of the server's, but for a turn's end, waits on nothing.
-      const key = m.method === "turn/completed" ? `turn:${m.params?.threadId}` : m.method ? null : m.id;
-      const [resolve, reject] = waiting.get(key) ?? [];
-      waiting.delete(key);
-      if (m.error) reject?.(new Error(JSON.stringify(m.error)));
-      else resolve?.(m.result ?? m.params);
-    }
-  });
-  const wait = (key) => new Promise((resolve, reject) => waiting.set(key, [resolve, reject]));
-  const send = (message) => child.stdin.write(`${JSON.stringify(message)}\n`);
-  const call = (method, params) => {
-    const answer = wait(++next);
-    send({ id: next, method, params });
-    return answer;
-  };
-  return {
-    call,
-    /** Initializes the connection and trusts every hook, as the person would
-     *  in /hooks: no flag of the app-server skips hook trust. */
-    async open() {
-      await call("initialize", { clientInfo: { name: "loom-e2e", version: "0" } });
-      send({ method: "initialized" });
-      const { data } = await call("hooks/list", { cwds: [cwd] });
-      const edits = data
-        .flatMap((c) => c.hooks)
-        .filter((h) => h.trustStatus !== "trusted")
-        .map((h) => ({
-          keyPath: `hooks.state.${JSON.stringify(h.key)}.trusted_hash`,
-          value: h.currentHash,
-          mergeStrategy: "replace",
-        }));
-      await call("config/batchWrite", { edits });
-    },
-    turn(threadId, text) {
-      const done = wait(`turn:${threadId}`);
-      return Promise.all([call("turn/start", { threadId, input: [{ type: "text", text, text_elements: [] }] }), done]);
-    },
-    async close() {
-      child.stdin.end();
-      await exited;
-      return out;
-    },
-  };
-}
-
 /** The --switch turns under Codex: `exec` and `exec resume` for the greeting
  *  and the off line, then one app-server for the rest, as in Codex's TUI: a
  *  prompt of the resumed thread (Codex runs a thread's SessionStart with its
@@ -914,7 +842,7 @@ async function codexSwitch(opts, box, url, fake) {
   const server = appServer(opts.bin, { env, cwd: box.work });
   const params = { cwd: box.work, approvalPolicy: "never", sandbox: "danger-full-access" };
   try {
-    await server.open();
+    await server.open({ trustHooks: true });
     await server.call("thread/resume", { threadId: thread, ...params });
     for (const [phase, prompt] of SWITCH_TURNS.slice(2)) {
       fake.state.phase = phase;

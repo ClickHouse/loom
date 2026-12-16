@@ -68,7 +68,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "plugin_hook",
         "dashboard",
     ),
-    "code.catch_up": ("sdk_method",),
+    "code.catch_up": (
+        "sdk_method",
+        "dashboard",
+    ),
     "code.changed_paths": (
         "sdk_method",
         "plugin_hook",
@@ -205,7 +208,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "plugin_hook",
         "dashboard",
     ),
-    "code.review_brief": ("sdk_method",),
+    "code.review_brief": (
+        "sdk_method",
+        "dashboard",
+    ),
     "code.scip_ingest": (
         "sdk_method",
         "sdk_example",
@@ -240,7 +246,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "code.trace": ("sdk_method",),
     "code.verify": ("sdk_method",),
     "code.verify_citations": ("sdk_method",),
-    "code.why": ("sdk_method",),
+    "code.why": (
+        "sdk_method",
+        "dashboard",
+    ),
     "collection.budget_set": (
         "sdk_method",
         "dashboard",
@@ -388,16 +397,25 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "decision.chain": (
         "sdk_method",
         "sdk_example",
+        "dashboard",
     ),
     "decision.outcome": (
         "sdk_method",
         "sdk_example",
     ),
-    "decision.precedents": ("sdk_method",),
+    "decision.pr_block": ("sdk_method",),
+    "decision.precedents": (
+        "sdk_method",
+        "dashboard",
+    ),
     "decision.record": (
         "sdk_method",
         "sdk_example",
         "plugin_hook",
+    ),
+    "decision.review": (
+        "sdk_method",
+        "dashboard",
     ),
     "entity.decide": (
         "sdk_method",
@@ -1496,9 +1514,17 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "question.answer": ("sdk_method",),
+    "question.answer": (
+        "sdk_method",
+        "dashboard",
+    ),
     "question.ask": ("sdk_method",),
-    "run.active": ("sdk_method",),
+    "run.active": (
+        "sdk_method",
+        "sdk_example",
+        "plugin_hook",
+        "dashboard",
+    ),
     "run.begin": (
         "sdk_method",
         "sdk_example",
@@ -1523,7 +1549,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_example",
         "dashboard",
     ),
-    "run.intent": ("sdk_method",),
+    "run.intent": (
+        "sdk_method",
+        "plugin_hook",
+    ),
     "run.list": (
         "sdk_method",
         "dashboard",
@@ -1663,6 +1692,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "task.list": (
         "sdk_method",
+        "plugin_hook",
         "dashboard",
     ),
     "task.progress": ("sdk_method",),
@@ -1750,6 +1780,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "usage.month": ("sdk_method",),
     "webhook.deliveries": (
         "sdk_method",
         "dashboard",

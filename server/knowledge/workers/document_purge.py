@@ -50,8 +50,9 @@ from typing import Any, Final
 from server.core.ch import set_query_tag
 from server.core.logging_config import log_value
 from server.core.vectors.index.domain import PURGE_DUE_BY
-from server.knowledge.app import document_removals, removal_audit
+from server.knowledge.app import document_removals, document_state, legal_holds, removal_audit
 from server.knowledge.app.removal_audit import RemovedRow
+from server.knowledge.domain.legal_holds import HoldsUnreadable, source_names_of
 from server.knowledge.domain.removals import PURGE_ACTOR, Removal
 from server.knowledge.store import document_purge
 from server.knowledge.store import document_removals as removals_store
@@ -68,8 +69,8 @@ MAX_BATCHES: Final = 16  # not a setting: bounds the statements one pass sends
 PAGE: Final = MAX_BATCHES * BATCH_DOCUMENTS + 1  # the extra record tells a full page
 # The share of the pass deadline spent starting batches: the rest is for the one in hand.
 BUDGET_SHARE: Final = 0.8  # not a setting: derived from the pass deadline
-# not a setting: the finished-records selection reads every org's records whole, so it
-# runs at most this often unless the last one filled its page
+# The finished-records selection runs at most this often unless the last one filled its page.
+# not a setting: that selection reads every org's records whole
 SWEEP_EVERY_S: Final = 6 * 3600
 START: Final = ("", "", "", "")
 
@@ -175,11 +176,58 @@ def _rows(org: str, namespace: str, group: Sequence[Removal], uris: set[str]) ->
     return rows
 
 
+async def _defer_held(
+    org: str, namespace: str, group: list[Removal], pass_id: str
+) -> tuple[list[Removal], int]:
+    """The records of `group` no active hold covers, and the addresses deferred: a record
+    a hold covers (by every source tag of its head, the record's source, or its address)
+    is written `deferred` with the holds' numbers and its `knowledge.document.deferred`
+    audit row. HoldsUnreadable when the holds cannot be read."""
+    held = await legal_holds.held_set(org, namespace)
+    if held.empty() or not group:
+        return group, 0
+    facts = await document_state.head_facts(org, namespace, sorted({r.source_uri for r in group}))
+    by_holds: dict[tuple[int, ...], list[Removal]] = {}
+    for r in group:
+        head = facts.get(r.source_uri)
+        names = set(source_names_of(head.tags if head is not None else ()))
+        if nos := held.covers(names | ({r.source_name} if r.source_name else set()), r.source_uri):
+            by_holds.setdefault(nos, []).append(r)
+    if not by_holds:
+        return group, 0
+    deferred: list[Removal] = []
+    for nos, records in by_holds.items():
+        deferred += await document_removals.set_state(
+            org, namespace, records, "deferred", hold_ids=nos, pass_id=pass_id
+        )
+    covered = {r.source_uri for records in by_holds.values() for r in records}
+    await removal_audit.audit_removed(
+        _rows(org, namespace, deferred, {r.source_uri for r in deferred}),
+        event_type=removal_audit.DEFERRED,
+        pass_id=pass_id,
+        actor=PURGE_ACTOR,
+    )
+    return [r for r in group if r.source_uri not in covered], len(covered)
+
+
 async def _purge_batch(
     org: str, namespace: str, group: list[Removal], pass_id: str
-) -> tuple[int, int]:
-    """One batch: purge, repair what is still live, check the residue, record. Answers
-    (purged, left)."""
+) -> tuple[int, int, int]:
+    """One batch: defer what a legal hold covers, purge, repair what is still live,
+    check the residue, record. Answers (purged, left, deferred); a namespace whose holds
+    cannot be read purges nothing and counts its addresses deferred."""
+    try:
+        group, deferred = await _defer_held(org, namespace, group, pass_id)
+    except HoldsUnreadable as e:
+        log.warning(
+            "knowledge_document_purge: legal holds of %s/%s unread, nothing purged there: %s",
+            log_value(org),
+            log_value(namespace),
+            e,
+        )
+        return 0, 0, len({r.source_uri for r in group})
+    if not group:
+        return 0, 0, deferred
     uris = sorted({r.source_uri for r in group})
     removed_ids, removed_at = _doc_ids_by_uri(group), _removed_at(group)
     stamps = [r.changed_at for r in group if r.changed_at is not None]
@@ -193,16 +241,21 @@ async def _purge_batch(
         vectors="window",
         due_by=due_by,
     )
+    more = 0  # addresses a hold placed since the batch began defers before the repair
     if result.unremoved:
         unremoved = set(result.unremoved)
         again = [r for r in group if r.source_uri in unremoved]
-        if await document_removals.tombstone_again(
+        try:
+            again, more = await _defer_held(org, namespace, again, pass_id)
+        except HoldsUnreadable:
+            again = []  # left `removed` for the next walk
+        if again and await document_removals.tombstone_again(
             org, namespace, again, actor=PURGE_ACTOR, pass_id=pass_id
         ):
             second = await document_purge.purge_documents(
                 org,
                 namespace,
-                result.unremoved,
+                sorted({r.source_uri for r in again}),
                 removed_doc_ids=removed_ids,
                 removed_at=removed_at,
                 vectors="window",
@@ -224,13 +277,14 @@ async def _purge_batch(
         pass_id=pass_id,
         actor=PURGE_ACTOR,
     )
-    metrics.record_document_purge(purged=len(purged), left=len(uris) - len(purged))
-    return len(purged), len(uris) - len(purged)
+    unpurged = len(uris) - len(purged) - more
+    metrics.record_document_purge(purged=len(purged), left=unpurged)
+    return len(purged), unpurged, deferred + more
 
 
 async def _batch_or_left(
     org: str, namespace: str, group: list[Removal], pass_id: str
-) -> tuple[int, int]:
+) -> tuple[int, int, int]:
     """`_purge_batch`; for a batch that raised, none purged and its addresses left: noted
     on the pass, its records still `removed` for the next walk."""
     try:
@@ -246,7 +300,7 @@ async def _batch_or_left(
         )
         left = len({r.source_uri for r in group})
         metrics.record_document_purge(purged=0, left=left)
-        return 0, left
+        return 0, left, 0
 
 
 def _by_namespace(
@@ -311,9 +365,10 @@ async def run_pass() -> dict[str, Any]:
                 stopped = "mutations"
                 break
             postings_sent = True
-            purged, left = await _batch_or_left(org, namespace, group, pass_id)
+            purged, left, deferred = await _batch_or_left(org, namespace, group, pass_id)
             counts["purged"] += purged
             counts["left"] += left
+            counts["deferred"] += deferred
             handled += 1
             last = group[-1]
             after = (org, namespace, last.address_sha256, last.removal_id)

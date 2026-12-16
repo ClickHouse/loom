@@ -1584,8 +1584,10 @@ and shared duplicate selection by phrase completion.
 
 1. **Settle the request** (`request.py`): recipe and namespace `retrieval_defaults`, read
    scope, the `top_k` ceiling. A parked `page` handle is served directly.
-2. **Read-your-writes** (`consistency.py`): a namespace this process just wrote re-reads
-   under sequential consistency ([ClickHouse](clickhouse.md#read-your-writes)).
+2. **Read-your-writes** (`consistency.py`): on ClickHouse alone, a namespace whose write key
+   is within the window re-reads under sequential consistency
+   ([ClickHouse](clickhouse.md#read-your-writes)). Under the Postgres authority the barrier
+   before the legs decides instead ([storage authority](storage-authority.md#search)).
 3. **Plan** (`plan.py`, `memory/domain/query_planner.py`): dates, recency, preference
    attribute, entities and sub-queries choose the mode, HyDE and the planes, and size
    the pool.
@@ -2155,6 +2157,17 @@ a 503 writes the op's audit row itself, outcome `deferred`, after the key lock i
 on a best-effort basis; the worker that finishes the delete writes none, and
 a retry is its own call with its own row.
 
+Under the Postgres authority the check is a job of kind `delete_version_check` in
+`loom.jobs`, which the tombstone's commit inserts in place of the record: the two commit
+together or not at all, so a failed commit deleted nothing and leaves nothing owed, and
+the 503 asks for a retry. The finished check deletes its ready jobs, a retry finds an open
+one, and the worker claims each job and runs it under the job's lease, which bounds its
+ClickHouse writes, so an erasure that fenced the job waits out that lease
+(`memory/store/pg_delete_checks.py`). A run that fails, or ends past the lease, runs
+again, unless its job is 30 days old, when the failure is final. `pg_retention_sweep`
+deletes a finished job, and one enqueued 30 days ago in any state, as the ClickHouse
+table's TTL drops its rows.
+
 A check whose tombstone is not in the key's history (its insert failed) runs against a
 retry's tombstone of the same version when one committed, or writes one first when nothing
 came after the removed version, at a new version so the namespace's watermark moves, and
@@ -2375,6 +2388,87 @@ with its source transcript: a redaction reaches neither. A record written under 
 `decision` schema with the decision's key and writer and no `memory_id` is read as the
 version's.
 
+## Decision reviews
+
+Several people can stand behind one decision, and every surface has to agree on whether
+one does. One attestation column cannot say that: `memory.verify` keeps the last actor,
+so a second confirmation hides the first and a withdraw has nothing to fall back to. So
+the confirmations of a decision are append-only review records in `loom.decision_reviews`
+(`MergeTree`, ordered by `(org, namespace, memory_id, at)`), and the records are the one
+truth. `loom.memory.verified_by`, `verified_at` and `verified_sha256` are their
+projection, written through the memory write path, so every reader that already filters on
+the attestation (`reviewed_only`, copy rules, disputes, the stale-verification worklist)
+keeps working unchanged. Reinforce is a record; the projection follows it.
+
+A record names its decision by `memory_id` with the row's identity tuple, its `action`
+(`confirm`, `correct`, `reject`, `withdraw`, `cleared`, `process_checked`,
+`needs_evidence`), `via`, the case-folded `actor`, the content hashes before and after,
+the names of the fields a correction changed (never text), a reason and a note. A
+`withdraw` names the record it undoes. `server/memory/domain/review_state.py` holds every
+fold, with no I/O: `live_reviews`, `derive_confirmation`, `projection`, `repeat_of`,
+`adopted`. `server/memory/store/decision_reviews.py` holds every statement, and
+`server/memory/app/decision_review.py` the writes.
+
+- **Writes.** `memory.verify` and `stewardship.review` of a decision take the decision's
+  review lease (`decision_review:<org>:<memory_id>`, 15 seconds), read the records and
+  the head, write the record, then the projected attestation. A repeat by an actor who
+  already stands at the current content writes no record: its `verified_at` moves to the
+  first whole second after the newest record, so an event that made the memory stale
+  reads fresh again. A revoke decides from the records, not from the column, whether
+  anything stands.
+- **A person's review.** `decision.review` confirms a decision or withdraws the caller's
+  own confirmation. It takes the same lease, reads the head, the records, the decision's
+  edge, the cited meeting's facts, the caller's verified emails and their write role on
+  the namespace side by side, and decides on the head read under the lease: a confirm
+  whose content moved while it waited answers 409 before any record. Who may confirm is
+  one function, `review_state.allowed_actions`: a writer of the namespace, or a person
+  whose verified email is on the meeting's or Slack conversation's recorded participant
+  list, with read access. The participant emails are read even from a namespace the
+  caller cannot read, and only to decide this; they are never served, and no refusal or
+  error names any email but the caller's own (`review_copy`). Every action and repeat
+  ends with `sync_projection`; a projection still behind is the leg's to finish.
+- **Reads.** `decision_trust.trust_fields` reads the records of a page in one statement
+  (at most 500 per decision and 20,000 per statement; a decision past the first reads
+  unconfirmed and names `review_records_over_cap` in `degraded`) and folds
+  `confirmation` beside `origin`. A read of one decision (`memory.get`,
+  `memory.get_by_id`) also serves the review actions the caller may take, from the same
+  `allowed_actions`, with the sentence of each refusal; a read that could not decide them
+  offers none.
+- **Attestations no record explains.** A build without records, or `namespace.restore`,
+  can leave an attestation with no record behind it. Every read folds it as an `upgrade`
+  record of its actor (`adopted`), whose id is a UUIDv5 of the decision, the content, the
+  actor and `verified_at`, so the backfill, the next review and the reconcile leg store
+  the same record. A person's erasure that began, or finished within the ledger's
+  retention, stores the record as `<erased>`.
+- **Repair.** The review leg of the `decision_cascade` worker reconciles every decision
+  with a record written since its last pass (keyset pages, its state in
+  `loom.code_index_state`), rewriting a projection that disagrees with the records, and
+  stores the upgrade record of each attested decision that has none.
+- **Erasure.** A namespace erasure deletes the namespace's records; a user's replaces the
+  user as the actor with `<erased>` and clears their reason and note, so a decision's
+  confirmation still folds. A purged decision's records go with it
+  (`decision_purge.purge_decisions`).
+
+The extractor reads the records of its own rows on a document once per run: it leaves a
+row a person marked wrong, keeps the text of a row a person corrected, does not mine a
+quote of a decision marked wrong again, and leaves its frozen rows as they are when the
+records cannot be read.
+
+Records and the leg are written only once every replica runs a build that reads them
+(`machines.fleet_at(ch, DECISION_REVIEW_MIGRATION)`); until then `memory.verify` writes
+the attestation alone, which every newer read folds as above.
+
+The alternatives:
+
+- several attestation columns, or an array of actors on `loom.memory`, need a version of
+  the row per confirmation, lose who withdrew, and give a decision's history to every
+  copy and snapshot of the row;
+- reusing `loom.stewardship_events` mixes reviews of a decision with a steward's
+  assignments, caps a target at 500 events per read and types its result as an `Enum8`
+  each new action would migrate;
+- deriving confirmation from the audit log's `memory.verify` rows reads a hash-only log,
+  which holds no reason, note or changed field, on every read of a decision.
+
 ## Erasure saga
 
 `erasure.request` (`erasure/app/handlers.py`) starts a saga (`erasure/app/saga.py`)
@@ -2495,9 +2589,12 @@ The terminal row carries `residue_count`, `residue` (per table, and the object c
 store). A resumed saga re-runs the owning step of any table the last census found rows in,
 and always re-runs `verify.residue`. Every step deletes, none tombstones: lightweight
 `DELETE FROM` on the tables in `LIGHTWEIGHT_PURGE_TABLES`, `ALTER TABLE … DELETE` on the
-rest, each mutation tagged and polled to completion, and the census counts every row of
-the scope. `tests/unit/test_every_table_is_classified.py` fails on a
-table in none of the four lists.
+rest, each mutation tagged and polled to completion, and the census counts every row of the
+scope. `tests/unit/test_every_table_is_classified.py` fails on a table in none of the four
+lists. A lightweight delete leaves its rows masked in their parts until the compaction pass
+rewrites them. The first pass that started after the saga completed, by which every table
+the saga deletes had been rewritten since, stamps its `storage_clear_at` ([the compaction
+pass](../features/memory/retention-and-erasure.md#the-compaction-pass)).
 
 A user-scope step reaches a table with no `user_id` column through a predicate that holds
 a subquery: the user's memory keys, record ids or shared keys, or the graph keys and

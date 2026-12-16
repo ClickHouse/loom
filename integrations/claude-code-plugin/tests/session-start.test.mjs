@@ -43,9 +43,19 @@ import {
   unfitBundleLine,
   wantsRuns,
 } from "../lib/session-start.mjs";
-import { HEADER, WEEK_MS, compose, endedScopeAttention, questionAsked, tokensOf } from "../lib/attention.mjs";
+import {
+  HEADER,
+  MAX_TOKENS,
+  WEEK_MS,
+  compose,
+  endedScopeAttention,
+  questionAsked,
+  tokensOf,
+} from "../lib/attention.mjs";
 import { writeRecording } from "../lib/recording.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
+import { teamRulesLine } from "../lib/file-context.mjs";
+import { ASKED_DECISIONS_LINE } from "../lib/asked-decisions.mjs";
 import { SWITCHES_LINE } from "../lib/session-switches.mjs";
 import { readJsonFile, sessionStatePath, tmpStatePath } from "../lib/tmp-state.mjs";
 import { IDLE_MS, eventId } from "../lib/code-events.mjs";
@@ -59,6 +69,7 @@ import {
   writeCache,
 } from "../lib/repo-scope.mjs";
 import { readCache } from "../lib/repo-due.mjs";
+import { readRunFlags } from "../lib/run-flags.mjs";
 import { askedStatePath, checkoutDir, repoIdentity, tokenId, writePrivateFile } from "../lib/loom-client.mjs";
 import { blockKeyFor, buildSessionState, parseGitStatus } from "../lib/working-memory.mjs";
 import { instructionBlock } from "../lib/agent-instructions.mjs";
@@ -865,13 +876,16 @@ test("the switches notice and line are told only where the client's wiring appli
   const loom = await fakeLoom();
   t.after(loom.close);
   const notice = /Keep the rest of a session out of Loom/;
-  // Cline runs the start and the recall, but no prompt hook that applies a switch.
-  const cline = await startSession(loom.url, dir, home, { client: "cline", shown: false });
-  assert.doesNotMatch(cline, notice);
-  assert.ok(!cline.includes(SWITCHES_LINE), cline);
+  // A hand-wired client that names itself runs the start alone, no prompt hook that applies a switch.
+  const other = await startSession(loom.url, dir, home, { client: "my-agent", shown: false });
+  assert.doesNotMatch(other, notice);
+  assert.ok(!other.includes(SWITCHES_LINE), other);
   const codex = await startSession(loom.url, dir, home, { client: "codex", shown: false });
   assert.match(codex, notice);
   assert.ok(codex.includes(`\n\n${SWITCHES_LINE}\n`), codex);
+  // Cline's prompt hook applies one too.
+  const cline = await startSession(loom.url, dir, home, { client: "cline", shown: false });
+  assert.ok(cline.includes(`\n\n${SWITCHES_LINE}\n`), cline);
   // The notice is said once per machine; the agent hears the line at every start.
   const again = await startSession(loom.url, dir, home, { shown: false });
   assert.doesNotMatch(again, notice);
@@ -1163,6 +1177,24 @@ test("a stalled mirror is said on a connection that carries the checkout, with t
       `^${SCOPE_OWN} Its mirror was last fetched at 2026-09-24T13:17:00Z, so commits since then are not in the index[^\n]*\n$`,
     ),
   );
+});
+
+test("a session whose connection carries a branch of the checkout is told the trunk, where team rules and decisions go", async (t) => {
+  const { home, dir } = checkout(t);
+  const branch = { ...REPOS.repos[0], namespace: "code-x-feat", primary_namespace: "code-x" };
+  const loom = await fakeLoom({ repos: { repos: [branch] } });
+  t.after(loom.close);
+  const started = async (mode) => {
+    const endpoint = pluginEndpoint(loom.url, mode);
+    noteHeaderScope(receiptKey(endpoint), { indexed: true, org: "o", namespace: "code-x-feat" }, { tmp: home });
+    return startSession(loom.url, dir, home, {
+      env: { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: endpoint, LOOM_NAMESPACE: "me" },
+      source: "startup",
+    });
+  };
+  assert.equal(await started("both"), `${teamRulesLine("code-x")}\n\n${SWITCHES_LINE}\n`);
+  // Without the memory plane nothing is written there.
+  assert.equal(await started("code"), "");
 });
 
 /** The headers the plugin's MCP headers helper gives the entry at `endpoint`,
@@ -1933,6 +1965,8 @@ const PERSONAL_TOKEN_STATE = {
   own_with_personal_token: true,
 };
 const TOKEN_NOTICE = /^Loom: this token writes as itself, so in code-x it finds only the sessions it wrote\. /;
+const CAPTURE_NOTICE =
+  /^Loom records the answers you give to an agent's questions in your sessions as team decisions every reader of code-x sees, also while conversation recording is off\. Turn this off with the plugin option capture_asked_decisions\.$/;
 
 /** The Claude Code plugin's session in memory mode, on the coding toolset (no conversation tools). */
 const memoryPlugin = (url) => ({ ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(url, "memory") });
@@ -1945,9 +1979,10 @@ test("namespace state read without conversation tools: the personal-token notice
   const first = JSON.parse(await startSession(loom.url, claude.dir, claude.home, { env }));
   assert.match(first.systemMessage, TOKEN_NOTICE);
   assert.doesNotMatch(first.hookSpecificOutput.additionalContext, /needs attention|records this conversation/);
-  // Once on this machine.
+  // Once on this machine: the next start tells what recording off leaves recorded.
   const again = await startSession(loom.url, claude.dir, claude.home, { env });
-  assert.doesNotMatch(again, /systemMessage|writes as itself/);
+  assert.doesNotMatch(again, /writes as itself/);
+  assert.match(JSON.parse(again).systemMessage, CAPTURE_NOTICE);
   // Codex reads only text: the notice is the section's first line.
   const codex = checkout(t);
   const text = await startSession(loom.url, codex.dir, codex.home, { client: "codex" });
@@ -2102,7 +2137,7 @@ test("record_sessions in a shared namespace is told once that its admin sets rec
     "Loom: record_sessions turns recording on only in a namespace you own; code-x's recording is set by its admin.",
   );
   assert.ok(!loom.ops.includes("conversation.set_logging"));
-  assert.doesNotMatch(await startSession(loom.url, dir, home, { env }), /systemMessage/);
+  assert.doesNotMatch(await startSession(loom.url, dir, home, { env }), /record_sessions turns/);
 });
 
 test("a shared namespace's recording line does not offer the stop call", async (t) => {
@@ -2925,4 +2960,273 @@ test("the repository groups that hold the checkout's repository are named, also 
   // Two code lines: the repository's tag goes under the memory primer's heading.
   assert.match(own, new RegExp(`^${SCOPE_OWN}\\n${line}\\n\\n# Loom memory primer: ${TAG_OWN}${SWITCHES}\\n$`));
   assert.doesNotMatch(own, /loom_code_rename_plan/, "the plugin's own entry is routed by the server");
+});
+
+// Who sees the presence of the person's runs (lib/run-presence.mjs).
+
+const PRESENCE_NOTICE = /^Maintainers of x\/y see your active Loom runs on it: you, the agent, client and namespace, /;
+
+test("the presence notice follows the start's own notices and comes before the counting notice; the run flags are kept", async (t) => {
+  const health = { status: "ok", run_intent_hook: true, run_presence_scope: "maintainers" };
+  const loom = await fakeLoom({
+    answers: {
+      health: () => health,
+      "namespace.get": () => PERSONAL_TOKEN_STATE,
+      "memory.user_corrections.list": () => ({ counting: true, shown: "own", offers: [] }),
+    },
+  });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  const env = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url) };
+  const start = async () => JSON.parse(await startSession(loom.url, dir, home, { env })).systemMessage;
+  assert.match(await start(), TOKEN_NOTICE);
+  const presence = await start();
+  assert.match(presence, PRESENCE_NOTICE);
+  assert.ok(
+    presence.endsWith(
+      "They never see goals, summaries, replies or commands. Turn this off with the plugin option run_presence. " +
+        "This applies to runs you start from now on.",
+    ),
+    presence,
+  );
+  assert.match(await start(), /^Loom counts user corrections in code-x: /);
+  assert.deepEqual(readRunFlags(loom.url, { tmp: home }), {
+    intent: { served: true, on: true },
+    presence: { served: true, scope: "maintainers" },
+  });
+  // Shown once per repository and audience: a wider audience shows it again.
+  health.run_presence_scope = "readers";
+  assert.match(await start(), /^Everyone who reads x\/y's code index sees your active Loom runs on it: /);
+  assert.doesNotMatch(await startSession(loom.url, dir, home, { env }), /active Loom runs/);
+});
+
+test("with the primer off the start still keeps the run flags and asks nothing else; with the run ledger off it asks nothing", async (t) => {
+  const loom = await fakeLoom({
+    answers: { health: () => ({ run_intent_hook: true, run_presence_scope: "readers" }) },
+  });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  assert.equal(await startSession(loom.url, dir, home, { env: { LOOM_INJECT_CONTEXT: "false" } }), "");
+  assert.deepEqual(loom.ops, ["health"]);
+  assert.deepEqual(readRunFlags(loom.url, { tmp: home }), {
+    intent: { served: true, on: true },
+    presence: { served: true, scope: "readers" },
+  });
+  const other = checkout(t);
+  const env = { LOOM_INJECT_CONTEXT: "false", LOOM_RUN_LEDGER: "off" };
+  assert.equal(await startSession(loom.url, other.dir, other.home, { env }), "");
+  assert.deepEqual(loom.ops, ["health"]);
+  assert.equal(readRunFlags(loom.url, { tmp: other.home }).intent.served, false);
+});
+
+test("Codex is told who sees its runs in the section's first line, with the variable that turns it off", async (t) => {
+  const loom = await fakeLoom({ answers: { health: () => ({ run_presence_scope: "maintainers" }) } });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  const text = await startSession(loom.url, dir, home, { client: "codex" });
+  assert.match(
+    text,
+    /\n## Loom: needs attention\nTell the user once: Maintainers of x\/y see your active Loom runs on it: [^\n]*Turn this off with LOOM_RUN_PRESENCE=off\. This applies to runs you start from now on\.\n/,
+  );
+  // Off with the variable: no notice, and the server is still asked nothing more.
+  const other = checkout(t);
+  const off = await startSession(loom.url, other.dir, other.home, {
+    client: "codex",
+    env: { LOOM_RUN_PRESENCE: "off" },
+  });
+  assert.doesNotMatch(off, /active Loom runs/);
+});
+
+test("a client whose wiring begins no run is not told who sees its runs, and the notice stays to show", async (t) => {
+  const loom = await fakeLoom({ answers: { health: () => ({ run_presence_scope: "maintainers" }) } });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  assert.doesNotMatch(await startSession(loom.url, dir, home, { client: "my-agent" }), /active Loom runs/);
+  assert.match(
+    await startSession(loom.url, dir, home, { client: "codex" }),
+    /Tell the user once: Maintainers of x\/y see your active Loom runs on it: /,
+  );
+});
+
+test("Cline's wiring begins runs, so its start tells who sees them, with the variable that turns that off", async (t) => {
+  const loom = await fakeLoom({ answers: { health: () => ({ run_presence_scope: "maintainers" }) } });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  assert.match(
+    await startSession(loom.url, dir, home, { client: "cline" }),
+    /Tell the user once: Maintainers of x\/y see your active Loom runs on it: [^\n]*Turn this off with LOOM_RUN_PRESENCE=off\./,
+  );
+});
+
+// The questions agents asked the person (lib/task-inbox.mjs) and the capture
+// of the answers the person gives in a session (lib/asked-decisions.mjs).
+
+const QUESTION_COUNTS = {
+  counts: [
+    { inbox: "code-x-bot", status: "todo", blocked_on: "", for_me: true, n: 1, oldest: null },
+    { inbox: "questions-code-x", status: "blocked", blocked_on: "human", for_me: true, n: 2, oldest: null },
+    // A teammate's questions in the same namespace.
+    { inbox: "questions-code-x", status: "blocked", blocked_on: "human", for_me: false, n: 3, oldest: null },
+  ],
+};
+const SHARED_OFF = { found: true, conversation_logging_enabled: false, own: false, own_with_personal_token: false };
+
+test("the questions waiting for the person are told to the person after the presence notice, then the capture once", async (t) => {
+  const loom = await fakeLoom({
+    answers: {
+      health: () => ({ status: "ok", run_intent_hook: true, run_presence_scope: "maintainers" }),
+      "task.counts": () => QUESTION_COUNTS,
+      "namespace.get": () => SHARED_OFF,
+    },
+  });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  const env = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url) };
+  // A start with a notice for the person prints JSON, one without the context alone.
+  const starts = [];
+  for (let i = 0; i < 4; i++) {
+    const out = await startSession(loom.url, dir, home, { env });
+    const json = out.startsWith("{") ? JSON.parse(out) : null;
+    starts.push({ notice: json?.systemMessage, context: json ? json.hookSpecificOutput.additionalContext : out });
+  }
+  assert.match(starts[0].notice, PRESENCE_NOTICE);
+  assert.equal(
+    starts[1].notice,
+    "2 agent questions for you in questions-code-x: answer them in the Loom dashboard or with `loom questions`.",
+  );
+  assert.match(starts[2].notice, CAPTURE_NOTICE);
+  // The questions' notice waits a day; the capture's was told once.
+  assert.equal(starts[3].notice, undefined);
+  for (const { context } of starts) {
+    // The agent's line counts its own inbox only: a question is the person's to answer.
+    assert.match(context, /Loom task inbox: 1 to do in code-x-bot /);
+    assert.doesNotMatch(context, /questions-|agent question/);
+  }
+  // One task.counts a minute: the later starts read the cached counts.
+  assert.equal(loom.ops.filter((op) => op === "task.counts").length, 1);
+});
+
+test("an out-of-date memory keeps its place before the questions' notice", async (t) => {
+  // A trailer that fills the section to its budget: the memory fits alone, and a
+  // notice line beside it no longer does.
+  const room = MAX_TOKENS * 4 - [HEADER, OUT_OF_DATE_LINE, ""].join("\n").length;
+  const ask = OUT_OF_DATE_ASK.padEnd(room, " Ask it once.");
+  let listed = true;
+  const loom = await fakeLoom({
+    pack: () => (listed ? { out_of_date: { ...listedPack().out_of_date, instruction: ask } } : {}),
+    answers: { "task.counts": () => QUESTION_COUNTS },
+  });
+  t.after(loom.close);
+  const slotOne = `\n${HEADER}\n${OUT_OF_DATE_LINE}\n${ask}\n`;
+  // Claude Code tells the person outside the agent's section: the same start shows both.
+  const claude = checkout(t);
+  const env = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url) };
+  const both = JSON.parse(await startSession(loom.url, claude.dir, claude.home, { env }));
+  assert.match(both.systemMessage, /^2 agent questions for you in questions-code-x: /);
+  assert.ok(both.hookSpecificOutput.additionalContext.includes(slotOne));
+  // Codex relays the notice as the section's first line: it gives way to the memory
+  // and is relayed at the next start with room for it.
+  const codex = checkout(t);
+  const first = await startSession(loom.url, codex.dir, codex.home, { client: "codex" });
+  assert.ok(first.endsWith(slotOne), first);
+  assert.doesNotMatch(first, /agent question/);
+  listed = false;
+  assert.match(
+    await startSession(loom.url, codex.dir, codex.home, { client: "codex" }),
+    new RegExp(`\n${HEADER}\nTell the user once: 2 agent questions for you in questions-code-x: `),
+  );
+});
+
+test("the cached counts are each token's: another token's start in the minute reads its own", async (t) => {
+  const loom = await fakeLoom({ answers: { "task.counts": () => QUESTION_COUNTS } });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  const env = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url) };
+  const agent = `${claims({ alg: "none" })}.${claims({ org: "o", namespaces: ["code-x"], sub: "sa:bot", jti: "t2" })}.sig`;
+  await startSession(loom.url, dir, home, { env: { ...env, LOOM_API_KEY: agent } });
+  await startSession(loom.url, dir, home, { env });
+  await startSession(loom.url, dir, home, { env });
+  assert.equal(loom.ops.filter((op) => op === "task.counts").length, 2);
+});
+
+test("with the run ledger off nothing is captured, so no start tells of the capture", async (t) => {
+  const loom = await fakeLoom({ answers: { "namespace.get": () => SHARED_OFF } });
+  t.after(loom.close);
+  const told = async (extra) => {
+    const { home, dir } = checkout(t);
+    const env = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url), ...extra };
+    const starts = [];
+    for (let i = 0; i < 3; i++) starts.push(await startSession(loom.url, dir, home, { env }));
+    return starts.some((out) => /Loom records the answers/.test(out));
+  };
+  assert.equal(await told({}), true);
+  assert.equal(await told({ LOOM_RUN_LEDGER: "off" }), false);
+});
+
+test("the agent is told an answered AskUserQuestion is recorded from the start that lets the capture send", async (t) => {
+  const starts = async (state, { client, extra = {}, n = 1, answers = {} } = {}) => {
+    const loom = await fakeLoom({ answers: { "namespace.get": () => state, ...answers } });
+    t.after(loom.close);
+    const { home, dir } = checkout(t);
+    const env = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url), ...extra };
+    const outs = [];
+    for (let i = 0; i < n; i++) outs.push(await startSession(loom.url, dir, home, client ? { client } : { env }));
+    return outs;
+  };
+  const SHARED_ON = { ...SHARED_OFF, conversation_logging_enabled: true };
+  const [on] = await starts(SHARED_ON);
+  assert.ok(on.includes(ASKED_DECISIONS_LINE), on);
+  // The capture or the run ledger off, or Codex, which asks no question in the session: nothing records it.
+  for (const extra of [{ LOOM_CAPTURE_ASKED_DECISIONS: "off" }, { LOOM_RUN_LEDGER: "off" }]) {
+    assert.ok(!(await starts(SHARED_ON, { extra }))[0].includes(ASKED_DECISIONS_LINE), JSON.stringify(extra));
+  }
+  assert.ok(!(await starts(SHARED_ON, { client: "codex" }))[0].includes(ASKED_DECISIONS_LINE));
+  // Recording off: the capture waits for its notice, here after the presence notice, and the line comes with it.
+  const health = () => ({ status: "ok", run_presence_scope: "maintainers" });
+  const off = await starts(SHARED_OFF, { n: 3, answers: { health } });
+  assert.match(JSON.parse(off[0]).systemMessage, PRESENCE_NOTICE);
+  assert.match(JSON.parse(off[1]).systemMessage, CAPTURE_NOTICE);
+  assert.deepEqual(
+    off.map((out) => out.includes(ASKED_DECISIONS_LINE)),
+    [false, true, true],
+  );
+});
+
+test("Codex relays the questions' notice with the dashboard alone, is not told of the capture, and its run line says where to ask", async (t) => {
+  const loom = await fakeLoom({
+    answers: { "task.counts": () => QUESTION_COUNTS, "namespace.get": () => SHARED_OFF },
+  });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  const text = await startSession(loom.url, dir, home, { client: "codex" });
+  assert.match(
+    text,
+    /\n## Loom: needs attention\nTell the user once: 2 agent questions for you in questions-code-x: answer them in the Loom dashboard\.\n/,
+  );
+  assert.match(
+    text,
+    /# Loom: this session's run id is cx-s1; pass it as run_id to run\.complete, run\.progress, run\.intent and decision\.record\. Pass it to question\.ask only in a headless run; when your person is in this conversation, ask them here\./,
+  );
+  assert.doesNotMatch(await startSession(loom.url, dir, home, { client: "codex" }), /Loom records the answers/);
+  // An unattended run asks with question.ask.
+  const other = checkout(t);
+  const ci = await startSession(loom.url, other.dir, other.home, { client: "codex", env: { CI: "true" } });
+  assert.match(ci, /run\.intent and decision\.record\. This run is unattended: ask with question\.ask, passing it\./);
+});
+
+test("no question notice from a server that marks no row for the person, nor with the inbox line off", async (t) => {
+  const unmarked = {
+    counts: QUESTION_COUNTS.counts.map(({ for_me, ...row }) => row),
+  };
+  const loom = await fakeLoom({ answers: { "task.counts": () => unmarked } });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  const env = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url) };
+  assert.doesNotMatch(await startSession(loom.url, dir, home, { env }), /agent question/);
+  const marked = await fakeLoom({ answers: { "task.counts": () => QUESTION_COUNTS } });
+  t.after(marked.close);
+  const other = checkout(t);
+  const off = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(marked.url), LOOM_TASK_INBOX_LINE: "off" };
+  assert.doesNotMatch(await startSession(marked.url, other.dir, other.home, { env: off }), /agent question/);
+  assert.ok(!marked.ops.includes("task.counts"));
 });

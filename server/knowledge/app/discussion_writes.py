@@ -3,9 +3,9 @@
 A sync pass writes a meeting or chat item only through `write_item`, which hands its map
 to the document write; `writes.commit_text` writes it after the document's row, at the
 revision the row landed as. Every other write of a discussion row (a move's copy, a
-same-text rewrite) records its map after the row with `record_turn_map` or
-`record_turn_maps`. A map write that fails never fails the stored document: it is
-counted `deferred`, and the document reads `section`.
+same-text rewrite, an uploaded transcript's ingest) records its map after the row with
+`record_turn_map` or `record_turn_maps`. A map write that fails never fails the stored
+document: it is counted `deferred`, and the document reads `section`.
 """
 
 from __future__ import annotations
@@ -26,6 +26,15 @@ from server.observability.metrics import record_turn_map_write
 log = logging.getLogger(__name__)
 
 
+class TurnMapDeferred(Exception):
+    """A document row is in and the turn map written beside it is not (`record_turn_map`
+    answered False): its writer writes the map again later."""
+
+    def __init__(self, source_uri: str) -> None:
+        super().__init__(f"the turn map of {source_uri} was not written")
+        self.source_uri = source_uri
+
+
 async def write_item(
     src: KnowledgeSource,
     f: Mapping[str, Any],
@@ -33,12 +42,14 @@ async def write_item(
     *,
     ingested_format: str,
     permissions: access_list.AccessList = access_list.UNREAD,
+    description: str | None = None,
 ) -> bool:
     """Write one meeting or chat item of a sync pass at `item.meta.address` with its turn
     map (`source_sync.write_document`): titled `item.title`, dated by the item's time (the
     listing's `modifiedTime` when the item has none) and carrying `item.metadata`. `f`
-    stays the listing item, so its revision key is kept byte for byte. False, writing
-    nothing, as `write_document` answers; its exceptions go on."""
+    stays the listing item, so its revision key is kept byte for byte. `description`, when
+    given, is stored instead of one taken from the text. False, writing nothing, as
+    `write_document` answers; its exceptions go on."""
     # source_sync imports writes, which imports this module
     from server.knowledge.app import source_sync
 
@@ -53,6 +64,7 @@ async def write_item(
         permissions=permissions,
         turn_map=item.turn_map,
         source_date=when.isoformat() if when is not None else None,
+        description=description,
     )
 
 
@@ -126,4 +138,4 @@ async def carried_maps(
     return {uri: found[key] for uri, key in keys.items() if key in found}
 
 
-__all__ = ["carried_maps", "record_turn_map", "record_turn_maps", "write_item"]
+__all__ = ["TurnMapDeferred", "carried_maps", "record_turn_map", "record_turn_maps", "write_item"]

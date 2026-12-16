@@ -29,6 +29,7 @@ import {
   deepLinkNamespace,
   isCollectionName,
   isMemoryNamespace,
+  kindOf,
   landableClaims,
   landingTarget,
   needsMemoryNamespace,
@@ -414,6 +415,8 @@ export default function App() {
             rememberKinds(mine);
           } catch {
             /* fail-quiet: the default namespace alone */
+          } finally {
+            useStore.setState({ membershipSettled: true });
           }
           const land = authOffLanding(
             linkedNamespace(),
@@ -509,6 +512,8 @@ export default function App() {
           rememberKinds(mine); // the next visit's deep link knows its kind
         } catch {
           /* fail-quiet: fall back to the JWT claim alone */
+        } finally {
+          useStore.setState({ membershipSettled: true });
         }
         // A link's namespace opens when the account can read it, and is never saved as the
         // pick. One it cannot read leaves the page on the namespace a visit without the
@@ -799,9 +804,15 @@ export function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState
   // that holds no memories. One empty state, one place, says what the namespace is and
   // where its data lives.
   // The Library still mounts: on such a namespace it reads only the collections it lists.
-  if (needsMemoryNamespace(view) && view !== "knowledge" && !isMemoryNamespace(namespace, mine)) {
+  // Memories mounts on a code namespace too: it shows a repository's trunk for its review and
+  // decides itself (`Recent`), so the shell makes no code.repos read.
+  if (
+    needsMemoryNamespace(view) &&
+    view !== "knowledge" &&
+    !isMemoryNamespace(namespace, mine) &&
+    !(view === "memories" && kindOf(namespace, mine) === "code")
+  )
     return <MemoryScopeMissing view={view} />;
-  }
   // A view that reads only the picked namespace, of any kind, has nothing to ask without one:
   // each of its ops requires a namespace, and a blank one is refused.
   if (!namespace && needsNamespace(view)) return <MemoryScopeMissing view={view} />;

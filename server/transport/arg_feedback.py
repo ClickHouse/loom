@@ -21,8 +21,15 @@ from typing import Annotated, Any, Union, get_args, get_origin
 from pydantic import BaseModel, ValidationError
 
 from server.core.errors import ValidationError as LoomValidationError
+from server.core.hashing import valid_unicode
 from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
-from server.transport.arg_check import asks_namespace, did_you_mean, unknown_args
+from server.transport.arg_check import (
+    asks_namespace,
+    did_you_mean,
+    names_fit,
+    quoted_name,
+    unknown_args,
+)
 
 _MAX_ERRORS = 4
 _MAX_OPTIONAL = 14
@@ -106,6 +113,10 @@ def _walk_guesses(
     seen: frozenset[type[BaseModel]],
 ) -> None:
     keys = unknown_args(model, arguments) if not prefix else _unknown_nested_keys(model, arguments)
+    # A level's unknown keys are named whole or not at all: the top level's passed the
+    # refusal before validation, so this leaves out a nested object's.
+    if not names_fit(f"{prefix}{k}" for k in keys):
+        keys = []
     near = did_you_mean(model, keys)
     out.update({f"{prefix}{k}": (f"{prefix}{near[k]}" if k in near else None) for k in keys})
     for field, value in arguments.items():
@@ -230,7 +241,7 @@ def _retry_example(
     if call is None:
         return None
     shown = json.dumps(call, ensure_ascii=False, default=str)
-    if len(shown) > _MAX_EXAMPLE_CHARS:
+    if len(shown) > _MAX_EXAMPLE_CHARS or not valid_unicode(shown):
         return None
     if has_correction:
         identity = {k: v for k, v in arguments.items() if k in IDENTITY_KEYS}
@@ -241,26 +252,41 @@ def _retry_example(
     return call, shown
 
 
+def _one_line(text: str) -> str:
+    """`text` as it is when every character is printable, else as an answer repeats a
+    name (`quoted_name`): quoted with each control character escaped, or not shown. A
+    line break in it then makes no line of its own."""
+    return text if text.isprintable() else quoted_name(text)
+
+
 def _error_line(e: dict[str, Any]) -> str:
-    loc = ".".join(str(p) for p in e.get("loc") or ()) or "arguments"
-    msg = str(e.get("msg") or "").removeprefix("Value error, ")
-    return f"{loc}: {msg} [{e.get('type') or 'invalid'}]"
+    loc = e.get("loc") or ()
+    path = ".".join(_one_line(p) if isinstance(p, str) else str(p) for p in loc) or "arguments"
+    msg = _one_line(str(e.get("msg") or "").removeprefix("Value error, "))
+    return f"{path}: {msg} [{e.get('type') or 'invalid'}]"
 
 
 def feedback(
-    op: Any, arguments: Any, errors: list[dict[str, Any]], *, include_example: bool = True
+    op: Any,
+    arguments: Any,
+    errors: list[dict[str, Any]],
+    *,
+    left_out: int = 0,
+    include_example: bool = True,
 ) -> tuple[str, dict[str, Any]]:
     """`(message, data)` for a call whose arguments failed validation: the
     message is the whole correction in one line-per-part block; `data`
-    carries the same parts typed, plus pydantic's `errors`."""
+    carries the same parts typed, plus the `errors` the refusal lists
+    (`validation_errors`) and, as `errors_more`, the `left_out` count of those it
+    does not."""
     model = op.input_model
     near = guesses(model, arguments)
     req, opt = required_args(op), optional_args(op)
     retry = _retry_example(op, arguments, near, errors) if include_example else None
     lines = [f"{op.name}: invalid arguments."]
     lines += [_error_line(e) for e in errors[:_MAX_ERRORS]]
-    if len(errors) > _MAX_ERRORS:
-        lines.append(f"(+{len(errors) - _MAX_ERRORS} more errors)")
+    if len(errors) + left_out > _MAX_ERRORS:
+        lines.append(f"(+{len(errors) + left_out - _MAX_ERRORS} more errors)")
     for key, target in near.items():
         lines.append(f"unknown {key!r}" + (f" — did you mean {target!r}?" if target else ""))
     lines.append("required: " + (", ".join(req) or "none"))
@@ -270,13 +296,14 @@ def feedback(
     data = {
         # HTTP's code for the same request (a 422 `detail.code`).
         "code": LoomValidationError.code,
-        # pydantic's `input` echoes the whole call on a missing field
-        "errors": [{k: v for k, v in e.items() if k not in ("input", "url")} for e in errors],
+        "errors": errors,
         "op": op.name,
         "required": req,
         "optional": opt,
         "unknown": near,
     }
+    if left_out:
+        data["errors_more"] = left_out
     if retry is not None:
         call, shown = retry
         lines.append(f"example: {shown}")

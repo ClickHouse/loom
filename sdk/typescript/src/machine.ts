@@ -18,13 +18,15 @@
  * browser bundle never pulls them.
  */
 
+import { checkBaseUrl } from "./address.js";
 import { AuthError, BackendUnavailable, busy, classed, LoomError, NETWORK_ERROR_CODE } from "./errors.js";
 import { envVar } from "./runtime.js";
 import { trimTrailingSlashes } from "./slashes.js";
 
 /** A credential fetched per request, e.g. a bot's renewing token. */
 export interface TokenProvider {
-  /** The token to send; a fresh one when `refused` is the token the server just answered 401 to. */
+  /** The token to send; a fresh one when `refused` is the token the server just answered 401 to.
+   *  It is sent with its ends trimmed and must be printable ASCII. */
   token(refused?: string): string | Promise<string>;
   /** The token in hand, without fetching; undefined before the first. */
   current?(): string | undefined;
@@ -99,6 +101,8 @@ export class MachineLogin implements TokenProvider {
 
   constructor(opts: MachineLoginOptions) {
     this.baseUrl = trimTrailingSlashes(opts.baseUrl);
+    // Checked before the origin is read, so a refused address raises this error.
+    checkBaseUrl(this.baseUrl, "MachineLogin");
     this.clientId = opts.clientId;
     this.label = `bot:${opts.clientId}`;
     this.origin = new URL(this.baseUrl).origin;

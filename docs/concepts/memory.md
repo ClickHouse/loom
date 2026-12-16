@@ -328,7 +328,7 @@ details, the policies, the Review queue and `conflicts.resolve` are in
 
 **Pins protect what the user said.** A pinned row is never replaced by a write that does
 not itself pin, by key or by a close value under another key. To change it, use
-`memory.update` (keeps the pin) or `memory.pin` (re-pins). `memory.for_file` lists
+`memory.update` (keeps the pin) or `memory.set` with `pinned=true` (re-pins). `memory.for_file` lists
 pinned rows first; no other read orders by the pin.
 
 **Consolidation keeps lineage.** `memory.consolidate` (and the consolidation worker, when

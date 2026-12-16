@@ -360,7 +360,7 @@ module ClickHouse
       CODE = "CURSOR_VERSION_UNKNOWN"
     end
 
-    # `DATE_RANGE_EMPTY`: HTTP 422. 422 — a read names `until` earlier than `since`, a date range that holds no document: swap the two bounds.
+    # `DATE_RANGE_EMPTY`: HTTP 422. 422 — a read names `until` earlier than `since`, a date range that holds no document or memory row: swap the two bounds.
     class DateRangeEmpty < Error
       CODE = "DATE_RANGE_EMPTY"
     end
@@ -1305,7 +1305,7 @@ module ClickHouse
       CODE = "VALIDATION"
     end
 
-    # `VALIDATION_FAILED`: HTTP 422.
+    # `VALIDATION_FAILED`: HTTP 422. 422 — the body fails the op's input model, or the handler refuses a value it was sent, with `detail.reason` where the op names one.
     class ValidationFailed < Error
       CODE = "VALIDATION_FAILED"
     end

@@ -19,6 +19,13 @@ A run of a restricted namespace in the same repository chose presence too, on th
 file and one of its own: no answer to (b), (c) or (d), at any scope, names it or its
 namespace, nor answers an overlap on its own file.
 
+The three runs are linked to merged pull request PR, which the PR ledger holds beside a
+bare pull request no run is linked to, each with a stored review brief, and the shown
+run to an open pull request with a stored brief of its head. `code.history`,
+`code.review_brief` and `run.active` with `pr_number` answer (b) the shown run's
+presence alone (`LINKED_PRESENCE_KEYS`, `ACTIVE_PRESENCE_KEYS`), (c) no run, as for the
+bare pull request, and (d) nothing; a positive control reads both namespaces.
+
 Needs LOOM_BASE_URL on a server with LOOM_AUTH_REQUIRED=true, and the ClickHouse
 LOOM_CH_* names, where the repository is registered in a fresh org.
 """
@@ -44,6 +51,7 @@ sys.path.insert(0, str(ROOT))
 from server.tasks.domain.run_visibility import (  # noqa: E402
     ACTIVE_PRESENCE_KEYS,
     HIDDEN_OVERLAP_KEYS,
+    LINKED_PRESENCE_KEYS,
     PRESENCE_OVERLAP_KEYS,
 )
 from tests.integration import _in_process  # noqa: E402
@@ -56,6 +64,12 @@ from tests.integration._resources import unique_org  # noqa: E402
 SHARED, QUIET, SYMBOL = "src/shared.py", "src/quiet.py", "pkg.shared_fn"
 # The file only the run of the restricted namespace changes.
 SEALED = "src/sealed.py"
+# The merged pull request the three runs are linked to, a merged one no run is linked
+# to, and an open one the shown run names.
+PR, BARE, OPEN = 901, 902, 903
+OPEN_HEAD = "f" * 40
+# The task the shown run works on, which its presence does not show.
+TASK = "task-1"
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -85,12 +99,15 @@ class _World:
     sealed: str = ""  # the run of the restricted namespace, which chose presence
     runs: dict[str, str] = dataclasses.field(default_factory=dict)  # each principal's own
 
-    def post(self, who: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+    def call(self, who: str, op: str, body: dict[str, Any]) -> httpx.Response:
         payload = {"org": self.org, "namespace": self.namespaces[who], **body}
         with httpx.Client(base_url=self.base, timeout=30.0) as c:
-            r = c.post(
+            return c.post(
                 f"/v1/{op}", json=payload, headers={"Authorization": f"Bearer {self.tokens[who]}"}
             )
+
+    def post(self, who: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        r = self.call(who, op, body)
         assert r.status_code == 200, f"{who} {op}: {r.status_code} {r.text[:300]}"
         return typing.cast("dict[str, Any]", r.json())
 
@@ -147,6 +164,9 @@ def _build(base: str, mint: Callable[..., str]) -> _World:
     from server.core.datetimes import naive_utc_now
 
     tag = uuid.uuid4().hex[:8]
+    # The indexed head, and the merge commit of PR and BARE: a host with no mirror places
+    # only the head itself inside it.
+    head = uuid.uuid4().hex + "0" * 8
     org = unique_org("presence")
     code_ns, name = f"code-presence-{tag}", f"acme/presence-{tag}"
     remote = repo_registry.remote_for(name)
@@ -154,6 +174,7 @@ def _build(base: str, mint: Callable[..., str]) -> _World:
     nss = {
         "owner": f"team-{tag}",
         "a": f"team-{tag}",
+        "full": f"team-{tag}",
         "b": f"maint-{tag}",
         "c": f"reader-{tag}",
         "d": f"other-{tag}",
@@ -173,6 +194,8 @@ def _build(base: str, mint: Callable[..., str]) -> _World:
     tokens = {
         "owner": token("owner", [nss["owner"]], "writer"),
         "a": token("a", [nss["a"]], "viewer"),
+        # Reads the run's namespace and the code index: the code answers' positive control.
+        "full": token("full", [nss["full"], code_ns], "viewer"),
         "b": token("b", [code_ns, nss["b"]], "admin"),
         "c": token("c", [code_ns, nss["c"]], "writer"),
         "d": token("d", [nss["d"]], "writer"),
@@ -230,7 +253,8 @@ def _build(base: str, mint: Callable[..., str]) -> _World:
             exclude=[],
             created_by="presence-suite",
         )
-        await CodeRepo().set_state(org, code_ns, "git_head", uuid.uuid4().hex + "0" * 8)
+        await CodeRepo().set_state(org, code_ns, "git_head", head)
+        await _ledger_and_briefs(org, code_ns, head)
 
     _in_process.run(register)
     registry_change_adopted(time.monotonic())
@@ -270,11 +294,14 @@ def _build(base: str, mint: Callable[..., str]) -> _World:
             "signal_seq": 1,
             "doing": f"doing {n}",
             "last_action": f"action {n}",
+            "pr_number": PR,
+            "task_id": TASK,
             "checks": [
                 {"name": "pytest", "result": "fail", "command": f"pytest {n}", "summary": f"s {n}"}
             ],
         },
     )
+    w.post("owner", "run.progress", {"run_id": w.shown, "pr_number": OPEN})
     w.post(
         "owner",
         "run.intent",
@@ -292,6 +319,7 @@ def _build(base: str, mint: Callable[..., str]) -> _World:
         {"agent": "claude", "goal": f"quiet {n}", "repo": remote, "presence": "off"},
     )["run_id"]
     w.post("owner", "run.intent", {"run_id": w.quiet, "paths": [QUIET]})
+    w.post("owner", "run.progress", {"run_id": w.quiet, "pr_number": PR})
     w.sealed = w.post(
         "vault",
         "run.begin",
@@ -307,6 +335,7 @@ def _build(base: str, mint: Callable[..., str]) -> _World:
             "summary": f"sealed plan {n}",
         },
     )
+    w.post("vault", "run.progress", {"run_id": w.sealed, "pr_number": PR})
     for who in ("b", "c", "d"):
         w.runs[who] = w.post(
             who,
@@ -314,6 +343,62 @@ def _build(base: str, mint: Callable[..., str]) -> _World:
             {"agent": "codex", "goal": f"{who}'s own work", "repo": remote, "presence": "off"},
         )["run_id"]
     return w
+
+
+async def _ledger_and_briefs(org: str, code_ns: str, head: str) -> None:
+    """PR and BARE in the PR ledger, both merged at the indexed head and changing SHARED,
+    each with a stored brief, and a stored brief of OPEN's head."""
+    from datetime import UTC, datetime, timedelta
+
+    from server.code.app.index import review_brief as rb
+    from server.code.app.index.review_brief_build import brief_row
+    from server.code.store.index import CodeRepo
+    from server.code.store.index.rows import pr_history_row
+
+    merged_at = datetime.now(UTC).replace(microsecond=0, tzinfo=None) - timedelta(hours=1)
+    repo = CodeRepo()
+    await repo.insert_rows(
+        "code_pr_history",
+        [
+            pr_history_row(
+                org=org,
+                namespace=code_ns,
+                pr_number=number,
+                title=f"Change the shared module {number}",
+                body_excerpt="",
+                author="dana",
+                files=[SHARED],
+                target_branch="main",
+                opened_at=merged_at - timedelta(hours=2),
+                merged_at=merged_at,
+                merge_commit_sha=head,
+            )
+            for number in (PR, BARE)
+        ],
+    )
+
+    def payload(number: int, **over: Any) -> dict[str, Any]:
+        return {
+            "v": rb.PAYLOAD_VERSION,
+            "pr_number": number,
+            "built_at": "2026-01-01T00:00:00Z",
+            "sections": {
+                "paths": rb.section(rb.SERVED, verdict="src", rows=[{"path": SHARED}]),
+                "symbols": rb.section(rb.SERVED, verdict="touched", rows=[]),
+            },
+            **over,
+        }
+
+    await repo.insert_rows(
+        "code_review_briefs",
+        [
+            brief_row(org, code_ns, payload(PR, merge_sha=head)),
+            brief_row(org, code_ns, payload(BARE, merge_sha=head)),
+            brief_row(
+                org, code_ns, payload(OPEN, merge_sha=OPEN_HEAD, overlay=True, head_sha=OPEN_HEAD)
+            ),
+        ],
+    )
 
 
 def _clean(w: _World, answer: Any, *, presence: bool = False) -> str:
@@ -457,6 +542,8 @@ def test_the_scope_widens_to_readers_and_closes_with_off(
         assert [(o["run_id"], o["presence_only"]) for o in overlaps] == [(world.shown, True)]
         got = world.post("owner", "run.get", {"run_id": world.shown})
         assert got["visible_to"][-1] == {"kind": "repo_readers", "name": world.name}
+        (row,) = _linked_presence(world, _history_rows(world, "c")[PR]["runs"])
+        assert row["run_id"] == world.shown and set(row) <= LINKED_PRESENCE_KEYS
         _set_scope(world.base, mint_test_token, {"value": "off"})
         for who in ("b", "c"):
             answer = world.post(who, "run.active", {"repos": [world.name], "with_intents": True})
@@ -466,5 +553,110 @@ def test_the_scope_widens_to_readers_and_closes_with_off(
             assert _intent(world, who, paths=[SHARED, QUIET], symbols=[SYMBOL]) == []
         got = world.post("owner", "run.get", {"run_id": world.shown})
         assert [v["kind"] for v in got["visible_to"]] == ["you", "namespace_readers"]
+        rows = _history_rows(world, "b")
+        _clean(world, rows)
+        assert rows[PR]["runs"] == []
+        answer = _pr_runs(world, "b")
+        _clean(world, answer)
+        assert answer["runs"] == []
     finally:
         _set_scope(world.base, mint_test_token, {"clear": True})
+
+
+def _history_rows(w: _World, who: str) -> dict[int, dict[str, Any]]:
+    """`code.history` of SHARED as `who` reads it, by pull request."""
+    answer = w.post(who, "code.history", {"namespace": w.code_ns, "path": SHARED})
+    return {int(row["pr_number"]): row for row in answer["prs"]}
+
+
+def _brief(w: _World, who: str, number: int) -> dict[str, Any]:
+    body: dict[str, Any] = {"namespace": w.code_ns, "pr_number": number}
+    if number == OPEN:
+        diff = f"diff --git a/{SHARED} b/{SHARED}\n--- a/{SHARED}\n+++ b/{SHARED}\n"
+        body |= {"open": True, "pr_head_sha": OPEN_HEAD, "pr_diff": diff + "@@ -1 +1 @@\n-x\n+y\n"}
+    answer = w.post(who, "code.review_brief", body)
+    assert answer["source"] == "precomputed", answer
+    return answer
+
+
+def _linked_presence(w: _World, answer: Any) -> list[dict[str, Any]]:
+    """The answer's runs, asserted to hold nothing but the shown run's presence."""
+    text = _clean(w, answer, presence=True)
+    assert w.quiet not in text, text[:600]
+    return typing.cast("list[dict[str, Any]]", answer)
+
+
+def _pr_runs(w: _World, who: str, **body: Any) -> dict[str, Any]:
+    """`run.active` with `pr_number` PR, the repository named by its remote, which carries
+    its id: an owner/name resolves only for a caller who reads the code index."""
+    return w.post(who, "run.active", {"repos": [w.remote], "pr_number": PR, **body})
+
+
+def test_a_reader_of_both_namespaces_reads_the_linked_runs_whole(world: _World) -> None:
+    rows = _history_rows(world, "full")
+    by_id = {r["run_id"]: r for r in rows[PR]["runs"]}
+    assert set(by_id) == {world.shown, world.quiet}
+    assert world.nonce in by_id[world.shown]["goal"] and rows[BARE]["runs"] == []
+    by_id = {r["run_id"]: r for r in _brief(world, "full", PR)["runs"]}
+    assert set(by_id) == {world.shown, world.quiet}
+    assert world.nonce in by_id[world.shown]["requirements"][0]["text"]
+    answer = _pr_runs(world, "a")
+    assert {r["run_id"] for r in answer["runs"]} == {world.shown, world.quiet}
+
+
+def test_a_maintainer_reads_the_presence_of_a_linked_run_it_cannot_read(world: _World) -> None:
+    rows = _history_rows(world, "b")
+    (row,) = _linked_presence(world, rows[PR]["runs"])
+    assert row["run_id"] == world.shown and row["presence_only"] is True
+    assert set(row) <= LINKED_PRESENCE_KEYS and "goal" not in row and "agent" not in row
+    assert rows[BARE]["runs"] == []
+    for number in (PR, OPEN):
+        brief = _brief(world, "b", number)
+        (run,) = _linked_presence(world, brief["runs"])
+        assert (run["run_id"], run["pr_number"], run["presence_only"]) == (
+            world.shown,
+            number,
+            True,
+        )
+        assert set(run) <= LINKED_PRESENCE_KEYS
+        assert run["requirements"] == [{"id": "R1", "covered": False}]
+        assert run["checks"] == [{"name": "pytest", "latest": "fail", "streak": 1}]
+        assert brief["sections"].get("rationale", {}).get("run_rows", []) == []
+    answer = _pr_runs(world, "b")
+    _linked_presence(world, answer)
+    (row,) = [r for r in answer["runs"] if r["namespace"] == world.ns]
+    assert (row["run_id"], row["presence_only"], row["pr_numbers"]) == (world.shown, True, [PR])
+    assert set(row) <= ACTIVE_PRESENCE_KEYS and row["branch"] == world.branch
+    assert answer["repos_read"][0]["cause"] == "pr_filter"
+    # Presence does not show a run's task, so a task filter lists no presence row, while a
+    # reader of the run's namespace still gets the run under it.
+    filtered = _pr_runs(world, "b", task_id=TASK)
+    assert [r for r in filtered["runs"] if r["namespace"] == world.ns] == []
+    assert [r["run_id"] for r in _pr_runs(world, "a", task_id=TASK)["runs"]] == [world.shown]
+
+
+def test_a_reader_of_the_code_index_reads_a_linked_run_as_no_run(world: _World) -> None:
+    rows = _history_rows(world, "c")
+    _clean(world, rows)
+    assert rows[PR]["runs"] == rows[BARE]["runs"] == []
+    assert set(rows[PR]) == set(rows[BARE])
+    linked, bare = _brief(world, "c", PR), _brief(world, "c", BARE)
+    _clean(world, [linked, _brief(world, "c", OPEN)])
+    assert linked["runs"] == bare["runs"] == []
+    assert set(linked) == set(bare) and linked.get("degraded") == bare.get("degraded")
+    answer = _pr_runs(world, "c")
+    _clean(world, answer)
+    assert answer["runs"] == []
+
+
+def test_a_caller_who_reads_neither_reads_no_linked_run(world: _World) -> None:
+    for op, body in (
+        ("code.history", {"path": SHARED}),
+        ("code.review_brief", {"pr_number": PR}),
+    ):
+        r = world.call("d", op, {"namespace": world.code_ns, **body})
+        assert r.status_code == 403, f"{op}: {r.status_code} {r.text[:300]}"
+        _clean(world, r.text)
+    answer = _pr_runs(world, "d")
+    _clean(world, answer)
+    assert answer["runs"] == []

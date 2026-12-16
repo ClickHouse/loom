@@ -20,7 +20,7 @@ from server.code.domain.units import LARGE_REPLY_TOOLS, RESULT_SIZE_HINT_CHARS
 from server.core.datetimes import utc_now as _now
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.knowledge.api.models_discussion import DiscussionHit
-from server.knowledge.app.discussion_hits import evidence_labels, said_day
+from server.knowledge.app.discussion_hits import evidence_labels, low_confidence_line, said_day
 from server.knowledge.domain import hidden_text, mark_notes
 from server.knowledge.domain.session_refs import (
     CONVERSATIONS_HEADER,
@@ -50,6 +50,7 @@ from server.operations.toolsets import (
     ASSISTANT_DROPPED_ARGS,
     ASSISTANT_FORCED_ARGS,
     ASSISTANT_NAMED_AGENT_OPS,
+    PLUGIN_HOOK_OPS,
     SYNTHETIC_TOOL_OPS,
     assistant_ops,
     capped_list_properties,
@@ -57,7 +58,6 @@ from server.operations.toolsets import (
     hidden_from_mcp,
     is_assistant,
     is_curated,
-    plugin_hook_ops,
     resolve_toolset,
     toolset_parts,
 )
@@ -163,7 +163,17 @@ def _synthetic_tool_descriptors(
                 d["description"] = _CODING_TOOL_DESCRIPTIONS[d["name"]]
             elif d["name"] == _LOOM_SEARCH_TOOL_NAME:
                 d["description"] = coding_search_description(d["description"])
+                # The coding listing sits at its end-state ceiling: the date window is
+                # not listed there, and a call that sends it is still served.
+                props = d["inputSchema"]["properties"]
+                d["inputSchema"]["properties"] = {
+                    k: v for k, v in props.items() if k not in _UNLISTED_CODING_SEARCH_FIELDS
+                }
     return out
+
+
+# The loom_search fields the coding tier's listing leaves out.
+_UNLISTED_CODING_SEARCH_FIELDS = frozenset({"since", "until"})
 
 
 # search.query names no body budget: its memory leg spends memory.search's default.
@@ -285,6 +295,20 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                     "as_of": {
                         "type": "string",
                         "description": "ISO date: answer about what held on that date.",
+                    },
+                    "since": {
+                        "type": "string",
+                        "description": (
+                            "ISO time with an offset (2026-11-02T00:00:00Z): only memory and "
+                            "documents dated at or after it (a decision by when it was said)."
+                        ),
+                    },
+                    "until": {
+                        "type": "string",
+                        "description": (
+                            "ISO time with an offset: only memory and documents dated at or "
+                            "before it."
+                        ),
                     },
                     "bodies": {
                         "type": "string",
@@ -535,10 +559,9 @@ def _listing(resolved: str, *, plane: str, plugin: bool) -> tuple[list[Operation
     """The registry ops a `tools/list` on a resolved toolset describes, and every
     tool name it shows. ``plane`` is the connection's `listing_plane`: `code` lists
     the code tools alone, `memory` every tool but those. ``plugin`` is its
-    `plugin_listing`: the `coding` roster without the ops the plugin's hooks run
-    where it lists that plane, and no `loom_activate`, whose profile the
-    `initialize` instructions carry."""
-    ops = listed_ops(resolved, hook_ops=plugin_hook_ops(plane) if plugin else frozenset())
+    `plugin_listing`: the `coding` roster without the ops the plugin's hooks run, and
+    no `loom_activate`, whose profile the `initialize` instructions carry."""
+    ops = listed_ops(resolved, hook_ops=PLUGIN_HOOK_OPS if plugin else frozenset())
     if plane == "code":
         ops = [op for op in ops if op.name.startswith("code.")]
         return ops, {op.mcp_tool_name for op in ops}
@@ -553,7 +576,7 @@ def listed_ops(toolset: str | None, *, hook_ops: frozenset[str] = frozenset()) -
     ``?toolset=`` value, resolved against the deployment's) lists, in registry
     order. The listing and the primer both read it, so the primer never names
     a tool the connection does not list. ``hook_ops`` are the ops a coding-agent
-    plugin's hooks run (`plugin_hook_ops`), which its `coding` roster leaves out."""
+    plugin's hooks run (`PLUGIN_HOOK_OPS`), which its `coding` roster leaves out."""
     from server.operations.toolsets import listed_under_all
     from server.settings import settings
 
@@ -880,24 +903,36 @@ def _emit_mcp_event(
     request_id: str,
     result: Any = None,
     error: BaseException | None = None,
+    connection: bool = False,
 ) -> None:
     """Mirror the HTTP transport's agent_events emission so MCP calls are
-    visible in cost / fleet dashboards alongside HTTP calls."""
+    visible in cost / fleet dashboards alongside HTTP calls. `connection` marks a row
+    filed for a connection and not for a call to an op: `raw_args` are then the
+    connection's resolved defaults (`connection_identity`), never a caller's arguments.
+    They are the row's identity and nothing else, so the row is built from no argument."""
 
     # Shared with the HTTP transport. MCP passes no memory_key /
     # impersonated_by; they default to "" — preserves the MCP event shape.
     from server.auth.fail_closed import answered_unverified
     from server.observability.ledger import emit_agent_event
-    from server.transport._common import ledger_identity, sli_columns
+    from server.transport._common import (
+        connection_identity,
+        ledger_arguments,
+        ledger_identity,
+        sli_columns,
+    )
 
     emit_agent_event(
         op_name=op_name,
-        identity=ledger_identity(raw_args),
+        identity=connection_identity(raw_args)
+        if connection
+        else ledger_identity(op_name, raw_args, failed=not success),
         request_id=request_id,
         latency_ms=latency_ms,
         success=success,
         error_code=error_code,
-        raw_args=raw_args,
+        # What the row holds of the call beside its identity (`ledger_arguments`).
+        raw_args={} if connection else ledger_arguments(op_name, raw_args, failed=not success),
         result=result,
         error=error,
         server_fault=answered_unverified(),
@@ -1202,24 +1237,32 @@ def _conversation_lines(
     return []
 
 
-def _discussion_labels(h: dict[str, Any]) -> str:
-    """The bracket labels of a knowledge hit of a meeting or chat: ` date=`, the UTC day
-    its first cited turn was said (`said_day`), which `at=` is read on, then
-    `evidence_labels` without a `link=` to the source link `document_part` already
-    prints; '' for any other hit."""
-    if not (said := h.get("discussion")):
+def _discussion(h: dict[str, Any]) -> DiscussionHit | None:
+    """The meeting or chat a knowledge hit cites; None for any other hit."""
+    said = h.get("discussion")
+    return DiscussionHit.model_validate(said) if said else None
+
+
+def _discussion_labels(h: dict[str, Any], d: DiscussionHit | None) -> str:
+    """The bracket labels of a knowledge hit of a meeting or chat (`d`, its
+    `_discussion`): ` date=`, the UTC day its first cited turn was said (`said_day`),
+    which `at=` is read on, then `evidence_labels` without a `link=` to the source link
+    `document_part` already prints; '' for any other hit."""
+    if d is None:
         return ""
-    d = DiscussionHit.model_validate(said)
     day = said_day(d)[:10]
     labels = evidence_labels(d, printed_link=str(h.get("source_link") or ""))
     return f" date={day}{labels}" if day else labels
 
 
-def _knowledge_hit_lines(h: dict[str, Any], labels: str, *, show_body: bool) -> list[str]:
+def _knowledge_hit_lines(
+    h: dict[str, Any], d: DiscussionHit | None, labels: str, *, show_body: bool
+) -> list[str]:
     """One knowledge hit of `loom_search`'s text: its line, then the label of a passage
-    the original hid and the age of an imported copy. `labels` follow the address in the
-    bracket: who speaks in a meeting's or chat's hit, when and where
-    (`_discussion_labels`)."""
+    the original hid, the age of an imported copy and, under a shown body, a transcript's
+    low-confidence words, read from the whole `content` its spans count in. `d` is the
+    meeting or chat it cites (`_discussion`); `labels` follow the address in the bracket:
+    who speaks in it, when and where (`_discussion_labels`)."""
     uri = h.get("source_uri") or "-"
     excerpt = " ".join((h.get("content") or "").split())[:200] if show_body else ""
     guidance = f" [use: {step}]" if (step := _next_step(h)) else ""
@@ -1235,6 +1278,8 @@ def _knowledge_hit_lines(h: dict[str, Any], labels: str, *, show_body: bool) -> 
         # An imported copy (an assigned source's upload or an MCP worker copy):
         # how old its text may be, and the id that reads the current document.
         lines.append(f"    {imported_line(synced, _now())}")
+    if show_body and d is not None and (unsure := low_confidence_line(d, h.get("content") or "")):
+        lines.append(f"    {unsure}")
     return lines
 
 
@@ -1295,15 +1340,16 @@ def search_answer(
     if know_hits:
         lines.append("\n" + HITS_HEADER)
         shown_hits = know_hits[:top_k]
-        labels = [_discussion_labels(h) for h in shown_hits]
+        cited = [_discussion(h) for h in shown_hits]
+        labels = [_discussion_labels(h, d) for h, d in zip(shown_hits, cited, strict=True)]
         # The labels a meeting's or chat's hit prints are explained once, under the header.
         if legend := served_label.legend(labels):
             lines.append(legend)
         # A knowledge hit carries its whole chunk as `content`; bodies="none" keeps the
         # line to its source, as the structured result drops the chunk.
         show_body = arguments.get("bodies") != "none"
-        for h, hit_labels in zip(shown_hits, labels, strict=True):
-            lines.extend(_knowledge_hit_lines(h, hit_labels, show_body=show_body))
+        for h, d, hit_labels in zip(shown_hits, cited, labels, strict=True):
+            lines.extend(_knowledge_hit_lines(h, d, hit_labels, show_body=show_body))
         once = mark_notes.once_per_reply(know_hits[:top_k])
         if indexed_said:  # said once per reply: the memory section printed it
             once = once.replace(code_change.INDEXED + ".", "").strip()

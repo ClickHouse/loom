@@ -22,7 +22,6 @@ import { SectionHeading } from "../components/ui/SectionHeading";
 import { docsText, shortCommit } from "../lib/docsText";
 import { errorLine } from "../lib/errorWords";
 import { useAbortableEffect } from "../lib/hooks";
-import { useWriterReason } from "../lib/namespaceRole";
 import { notApplied, notSupportedLine, refusedField } from "../lib/notApplied";
 import { markTone, trustLabel, trustOf } from "../lib/trust";
 
@@ -159,12 +158,23 @@ type Read =
   | { kind: "not_supported"; field: string }
   | { kind: "error"; message: string };
 
-export function RepoStaleByCommit({ org, namespace, repoId }: { org: string; namespace: string; repoId: string }) {
+/** `writerReason`: why the caller may not write a section's namespace, null where it may (on
+ *  the repository's trunk, the maintainer it needs). */
+export function RepoStaleByCommit({
+  org,
+  namespace,
+  repoId,
+  writerReason,
+}: {
+  org: string;
+  namespace: string;
+  repoId: string;
+  writerReason: (namespace: string) => string | null;
+}) {
   const [read, setRead] = useState<Read>({ kind: "loading" });
   const [more, setMore] = useState(false);
   const [nonce, setNonce] = useState(0);
   const [action, setAction] = useState<Action | null>(null);
-  const writerReason = useWriterReason();
   const page = (cursor: string | undefined, signal?: AbortSignal) =>
     listKnowledge({ org, namespace }, { stale: true, repo: repoId, order: "stale_since", limit: PAGE, cursor, signal });
 

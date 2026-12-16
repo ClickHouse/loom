@@ -12,6 +12,7 @@ import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -164,6 +165,81 @@ def test_a_file_error_is_recorded_with_the_file_and_a_permission_fix() -> None:
     text = recorder.error_text(error)
     assert text == "PermissionError: [Errno 13] Permission denied: '/r/checkout/.git/FETCH_HEAD'"
     health = tier_health.failed(None, "clang_full", text, T0)
+    assert health.kind == "permission"
+    assert "LOOM_CODE_REPOS_SHARED_GID" in health.fix
+
+
+def _permission_fix(error: recorder.ToolOutputError) -> str:
+    """The fix a tier's record of `error` carries, as `record` writes it."""
+    health = tier_health.failed(None, "jvm", recorder.error_text(error), T0, kind=error.kind)
+    assert health.kind == "permission"
+    return health.fix
+
+
+def test_permission_fix_for_a_cache_directory(tmp_path: Path) -> None:
+    from server.code.app.index import tier_caches
+
+    cfg = SimpleNamespace(org="o", namespace="ns")
+    entry = tmp_path / "unmarked" / "o" / "ns"
+    entry.mkdir(parents=True)
+    (entry / "file").write_text("theirs")
+    (tmp_path / "linked").mkdir()
+    (tmp_path / "linked" / "o").symlink_to(tmp_path / "unmarked" / "o")
+    for root, words in (("unmarked", "did not create"), ("linked", "a link or not")):
+        with pytest.raises(recorder.ToolOutputError) as error:
+            tier_caches.ensure_entry(str(tmp_path / root), cfg, "jvm")
+        assert words in str(error.value)
+        fix = _permission_fix(error.value)
+        assert "LOOM_CODE_SCIP_JVM_CACHE" in fix and "LOOM_CODE_SCIP_GO_MODCACHE" in fix
+        assert "LOOM_CODE_REPOS_SHARED_GID" not in fix
+
+
+def test_permission_fix_for_a_path_the_tier_cannot_remove(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import shutil
+
+    from server.code.app.index import tier_caches, tier_checkout
+
+    def refuse(*_args: Any, **_kwargs: Any) -> None:
+        raise PermissionError(13, "Permission denied", "b")
+
+    (tmp_path / "work").mkdir()
+    monkeypatch.setattr(shutil, "rmtree", refuse)
+    with pytest.raises(recorder.ToolOutputError) as removal:
+        tier_caches.remove_tree(tmp_path / "work")
+    clean = recorder.ToolOutputError(
+        tier_checkout._clean_refused(tmp_path, "warning: failed to remove x: Permission denied"),
+        kind="permission",
+    )
+    for error in (removal.value, clean):
+        fix = _permission_fix(error)
+        assert "chattr +i" in fix and "ownership" in fix
+        assert "LOOM_CODE_REPOS_SHARED_GID" not in fix
+
+
+def test_permission_fix_for_a_checkout_the_tier_did_not_create(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.code.app.index import tier_checkout
+    from server.settings import settings
+    from tests.unit.code_fixtures import repo_config
+
+    monkeypatch.setattr(settings, "code_scip_checkout_dir", str(tmp_path / "loom" / "checkout"))
+    clone = tmp_path / "work" / "myrepo"
+    (clone / ".git").mkdir(parents=True)
+    (clone / "notes.txt").write_text("mine")
+    with pytest.raises(recorder.ToolOutputError) as error:
+        tier_checkout.own_checkout(
+            repo_config(scip_checkout_dir=str(clone)), clone, "jvm", fresh=False
+        )
+    fix = _permission_fix(error.value)
+    assert "scip_checkout_dir" in fix and "LOOM_CODE_REPOS_SHARED_GID" not in fix
+
+
+def test_permission_fix_otherwise() -> None:
+    text = "GitError: git fetch failed: error: cannot open '.git/FETCH_HEAD': Permission denied"
+    health = tier_health.failed(None, "fetch", text, T0)
     assert health.kind == "permission"
     assert "LOOM_CODE_REPOS_SHARED_GID" in health.fix
 
@@ -460,8 +536,62 @@ def test_each_compiler_tier_is_written_by_a_switched_worker() -> None:
     from server.observability.problems import COMPILER_TIER_SWITCHES
 
     tiers = (*tier_health.COMPILER_TIERS, "clang_full")
+    assert [tier for tier in tiers if tier not in recorder.RECORDED_BY] == []
+    assert recorder.RECORDED_BY["jvm"] == "code_scip_jvm_delta"
     switches = {f"{recorder.RECORDED_BY[tier]}_enabled" for tier in tiers}
     assert switches == set(COMPILER_TIER_SWITCHES)
+
+
+def test_every_compiler_tier_whose_worker_is_off_is_switched_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On Lite every compiler tier whose worker is off is switched off, and its records
+    are hidden, the jvm tier's with them; a server switches none off."""
+    from server.workers import registry
+
+    monkeypatch.setattr(registry, "enabled_worker_names", lambda: [])
+    monkeypatch.setattr(registry, "runs_nowhere_else", lambda: True)
+    off = recorder.switched_off_tiers()
+    assert {"clang", "clang_full", "go", "python", "typescript", "jvm"} <= off
+    monkeypatch.setattr(registry, "enabled_worker_names", lambda: ["code_scip_jvm_delta"])
+    assert "jvm" not in recorder.switched_off_tiers()
+    monkeypatch.setattr(registry, "runs_nowhere_else", lambda: False)
+    assert recorder.switched_off_tiers() == frozenset()
+
+
+def test_a_jvm_note_is_unavailable_with_its_own_kind_reason_owner_and_fix() -> None:
+    error = "./ (gradle: not built by this Loom version)"
+    note = tier_health.unavailable(None, "jvm", error, T0, kind="jvm_not_built")
+    assert (note.state, note.kind, note.error) == ("unavailable", "jvm_not_built", error)
+    assert not note.failing and note.failed_passes == 0
+    assert tier_health.REASONS["jvm_not_built"] == "no build root built"
+    assert tier_health.OWNER_BY_KIND["jvm_not_built"] == "tenant"
+    assert note.fix.startswith("No build root of this repository built")
+    assert "Gradle and sbt roots are not built by this Loom version" in note.fix
+    assert note.fix.endswith("The note clears at the first pass that builds a root.")
+    assert tier_health.parse("jvm", note.to_json()) == note
+    # a note without a kind is still a dependency the tier cannot fetch
+    go = tier_health.unavailable(None, "go", "m: go mod download failed", T0)
+    assert go.kind == "dependency_unavailable"
+
+
+def test_a_note_keeps_its_since_until_its_kind_changes() -> None:
+    first = tier_health.unavailable(None, "jvm", "./ (x)", T0, kind="jvm_not_built")
+    later = T0 + timedelta(hours=1)
+    same = tier_health.unavailable(first, "jvm", "./ (y)", later, kind="jvm_not_built")
+    assert same.failing_since == first.failing_since
+    assert same.last_failed_at == later.isoformat(timespec="seconds")
+    other = tier_health.unavailable(same, "jvm", "m: download failed", later)
+    assert other.kind == "dependency_unavailable"
+    assert other.failing_since == later.isoformat(timespec="seconds")
+
+
+@pytest.mark.asyncio
+async def test_note_unavailable_writes_a_note_of_another_kind_with_the_same_text() -> None:
+    repo = _StateRepo()
+    await recorder.note_unavailable(repo, "o", "ns", "jvm", "./ (x)")
+    await recorder.note_unavailable(repo, "o", "ns", "jvm", "./ (x)", kind="jvm_not_built")
+    assert tier_health.parse("jvm", repo.state["tier_health:jvm"]).kind == "jvm_not_built"
 
 
 def test_a_fix_names_the_repository_url_over_a_bare_host() -> None:

@@ -180,6 +180,7 @@ export const LibraryTree = memo(function LibraryTree({
   claimCreateVersion,
   onCreated,
   documentDrop = null,
+  makes = true,
 }: {
   /** Who is signed in: what one person opened is kept apart from another's. */
   subject: string;
@@ -210,6 +211,9 @@ export const LibraryTree = memo(function LibraryTree({
   onCreated: MadeCollection;
   /** Documents dragged from the list, or null while none is. */
   documentDrop?: DocumentDrop | null;
+  /** Whether New collection is offered at the foot: a trunk code namespace's page offers no
+   *  write but its review. */
+  makes?: boolean;
 }) {
   // What the person opened, remembered for the next visit.
   const [open, setOpen] = useState<Set<string>>(() => loadExpanded(subject, org));
@@ -434,7 +438,7 @@ export const LibraryTree = memo(function LibraryTree({
         </p>
       )}
       <div className="library-tree-foot">
-        {making ? (
+        {!makes ? null : making ? (
           <NewCollectionForm
             org={org}
             parent={into?.namespace ?? ""}

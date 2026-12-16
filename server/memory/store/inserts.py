@@ -51,8 +51,11 @@ async def insert_memory_versions(
     once in the tables its views fill. Under the Postgres authority the rows are committed
     there first and published from the commit (`pg_publish`), which inserts them
     here with `published`; with `publish_now` False they are only committed, for the
-    delivery worker to publish. On ClickHouse all writers take the same per-key Keeper
-    fences; `expected_heads` checks source rows inside them before inserting.
+    publication lanes to publish. A published insert is a delivery's send, a flush's
+    (`pg_batch`) or a publication lane's (`pg_publish.publish_rows`): it runs under its
+    delivery lease and takes no fence (`refusals.publication`). On ClickHouse all writers
+    take the same per-key Keeper fences; `expected_heads` checks source rows inside them
+    before inserting.
     `on_send` marks a direct ClickHouse insert that passed admission and may land.
     `on_inserted` marks its successful answer before holder cleanup can be cancelled.
     Returns the row count; an empty batch writes nothing."""
@@ -89,7 +92,7 @@ async def insert_memory_versions(
     checked_heads = dict(expected_heads or {})
     checked_heads.update(guard_heads or {})
     guard = (
-        refusals.publication(ch, rows, committed=True)
+        refusals.publication(ch, rows, committed=True, delivered=True)
         if pg.enabled()
         else checked_write(
             rows,
@@ -116,6 +119,7 @@ async def insert_embedding_rows(
     rows: list[dict[str, Any]],
     *,
     ch: _CHClient | None = None,
+    delivered: bool = False,
 ) -> list[dict[str, Any]]:
     """Insert N memory_embedding rows, committed.
 
@@ -124,6 +128,10 @@ async def insert_embedding_rows(
     fire-and-forget insert would let `memory.set` return before its memory
     can be found. The cost is tens of milliseconds per write. The vector index's
     copies of the rows go in before them (`vector_index.write_index_rows`).
+
+    `delivered`: a delivery's send, which runs under its delivery lease and takes no
+    fence under Postgres (`refusals.publication`). A shared row's repair keeps its fence
+    either way.
 
     Return the input rows whose publication or bounded orphan cleanup was acknowledged.
     """
@@ -145,7 +153,9 @@ async def insert_embedding_rows(
     # Warms each org's cached state before the publication takes its locks, so the
     # read inside them is normally a cache hit with no statement.
     await vector_index.read_targets(rows)
-    async with refusals.publication(ch, rows, embeddings=True, retired=retired) as admitted:
+    async with refusals.publication(
+        ch, rows, embeddings=True, retired=retired, delivered=delivered
+    ) as admitted:
         if admitted:
             # Taken again right before the index insert: the build's waits allow a
             # writer's state one cache period, and the wait for the locks can be longer.

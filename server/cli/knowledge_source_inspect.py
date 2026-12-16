@@ -30,8 +30,9 @@ SHOWN_ROWS = 50
 # would load it at every start of `loom`.
 DOCUMENTS_ANSWERED = 200
 
-# The objects of an inspect answer printed as a block, in the order they print.
-INSPECT_BLOCKS = ("access_rule", "sync", "assignment", "worker")
+# The objects of an inspect answer printed as a block, in the order they print: the
+# last two count the decisions mined from the source's documents.
+INSPECT_BLOCKS = ("access_rule", "sync", "assignment", "worker", "cascade", "decisions")
 # The lists printed a row a line, in the order they print: the list's name, the block
 # that holds it ("" for the answer itself) and the cells of a row, tab-separated. A
 # section with no cell prints each row whole.
@@ -59,7 +60,7 @@ COUNTED_AT_ZERO = "copies_withheld"
 
 _INSPECT_HELP = (
     "Print one source: its settings, who reads its copies, its sync state, its "
-    "assignment, its items, its documents and its exclusion list "
+    "assignment, its items and documents, its exclusion list and its mined decisions "
     "(knowledge.source.inspect). A value that is empty or 0 prints no line. A list prints "
     f"its first {SHOWN_ROWS} rows and how many more the answer holds; --json prints the "
     f"answer whole. The answer holds at most the {DOCUMENTS_ANSWERED} documents ingested "
@@ -174,7 +175,7 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
     def waiting(out: dict[str, Any]) -> list[str]:
         # The lines `list` prints for a source, worded once.
         listed = {"sources": [out]}
-        return _held_lines(args, listed) + _suite_held_lines(listed)
+        return _held_lines(args, listed) + _suite_held_lines(args, listed)
 
     def show(out: dict[str, Any]) -> None:
         for line in _text(out, INSPECT_BLOCKS, INSPECT_SECTIONS, INSPECT_UNPRINTED):

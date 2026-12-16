@@ -15,6 +15,7 @@ from pydantic import (
     model_serializer,
 )
 
+from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_knowledge import DocumentChecksHeld
 from server.knowledge.api.models_legal_holds import HOLD_FIELDS, omit_none
 from server.knowledge.domain.assigned_source import (
@@ -175,9 +176,31 @@ class KnowledgeSourceSync(BaseModel):
         "bound past which its copies are withheld, `delete` when less often than the bound past "
         "which they are deleted; empty when neither, and for every other source.",
     )
-    # When an assigned source's next sync pass is due, ISO UTC; '' while it waits for a
-    # person or is paused, and for every other source.
-    next_due_at: str = ""
+    next_due_at: str = Field(
+        default="",
+        description="For a source assigned to a worker subject: when its next sync pass is "
+        "due, ISO UTC; empty while it waits for a person or is paused. For a source whose "
+        "last sync pass ended rate_limited (a Slack source): the earliest time its next "
+        "request goes out. Empty for every other source.",
+    )
+    slack_changes_reflected_at: str = Field(
+        default="",
+        description="Slack only: every change Slack's history shows (a message deleted or "
+        "edited, a thread deleted, a reply added or deleted) made before this time is "
+        "reflected in Loom, ISO UTC. It moves about once a day, once Loom has reread each "
+        "readable channel. Empty until each was reread once.",
+    )
+    slack_reply_edits_reflected_at: str = Field(
+        default="",
+        description="Slack only: every edit of a reply made before this time, in a thread "
+        "with a message in the last 7 days, is reflected in Loom, ISO UTC; usually about 20 "
+        "hours behind now. Empty until Loom has reread every such thread once.",
+    )
+    slack_old_reply_edits_reflected_at: str = Field(
+        default="",
+        description="Slack only: the same for threads with no message in the last 7 days; "
+        "usually 7 days or more behind now.",
+    )
     # Files the sync pass's listing returned (every file on a full listing, else those
     # changed since the last complete one).
     documents_seen: int = 0
@@ -448,11 +471,13 @@ class KnowledgeSourceEntry(BaseModel):
     # reads for the source now; '' otherwise, and when it could not be built.
     notice: str = ""
     # Legal holds, answered to a namespace admin only: whether a hold names the source
-    # (its documents can't be deleted or moved), the holds that name it ("H-7"), and how
-    # many of its documents any hold preserves (by the source or by address).
+    # (its documents can't be deleted or moved), the holds that name it ("H-7"), how
+    # many of its documents any hold preserves (by the source or by address), and per
+    # cause the deletions of its documents that wait on a hold.
     on_hold: bool | None = None
     hold_ids: list[str] | None = None
     documents_on_hold: int | None = None
+    deferred_deletions: dict[str, int] | None = None
 
     @model_serializer(mode="wrap")
     def _omit_hold_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -797,9 +822,16 @@ class KnowledgeSourceUpdateInput(BaseModel):
     members_notified: bool | None = Field(
         None,
         description="slack only: true says the caller posted the notice in each channel "
-        "added; required with add_items or add_links on a slack source (without it the call "
-        "checks the channels and answers the notice, writing nothing), recorded in the audit "
-        "log, and refused on MCP: a person gives it.",
+        "added or read again; required with add_items, add_links or read_again on a slack "
+        "source (without it the call checks the channels and answers the notice, writing "
+        "nothing), recorded in the audit log, and refused on MCP: a person gives it.",
+    )
+    read_again: list[str] = Field(
+        default_factory=list,
+        max_length=MAX_SLACK_CHANNELS,
+        description="slack only: channel ids the source holds to check and read again from "
+        "now, each with its backfill_days before; after a channel turned private, was shared, "
+        "deleted, archived or the app was removed. Needs members_notified.",
     )
 
 
@@ -914,6 +946,13 @@ class KnowledgeSourceExclusion(BaseModel):
     title: str = ""
 
 
+class SourceDecisions(BaseModel):
+    """Decisions mined from a source's live documents, by what a removal would do."""
+
+    unfrozen: int = 0
+    frozen: int = 0
+
+
 class KnowledgeSourceInspectOutput(BaseModel):
     # The source's name.
     name: str
@@ -1004,11 +1043,20 @@ class KnowledgeSourceInspectOutput(BaseModel):
     # reads for the source now; '' otherwise, and when it could not be built.
     notice: str = ""
     # Legal holds, answered to a namespace admin only: whether a hold names the source
-    # (its documents can't be deleted or moved), the holds that name it ("H-7"), and how
-    # many of its documents any hold preserves (by the source or by address).
+    # (its documents can't be deleted or moved), the holds that name it ("H-7"), how
+    # many of its documents any hold preserves (by the source or by address), and per
+    # cause the deletions of its documents that wait on a hold.
     on_hold: bool | None = None
     hold_ids: list[str] | None = None
     documents_on_hold: int | None = None
+    deferred_deletions: dict[str, int] | None = None
+    # Decisions mined from this source's documents that the cascade retired, deleted for
+    # good or kept after their document was removed.
+    cascade: CascadeCounts = Field(default_factory=CascadeCounts)
+    # Decisions mined from this source's live documents: those a removal would retire or
+    # delete, and those a person stands behind that would stay. Approximate: a row a
+    # person edited counts as unfrozen here; knowledge.inspect `decisions_of` is exact.
+    decisions: SourceDecisions = Field(default_factory=SourceDecisions)
 
     @model_serializer(mode="wrap")
     def _omit_hold_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -1129,6 +1177,9 @@ class KnowledgeSourceRemoveOutput(BaseModel):
     # always zero for a mirrored source because its counts are withheld. That includes a
     # worker source in a mirror.
     documents_pending: int = 0
+    # With `delete_documents`: the source's live documents a legal hold preserves. They
+    # stay until the hold is released, then are retired. Zero without it.
+    documents_on_hold: int = 0
     copies: str = Field(default="", description=_COPIES)
 
 

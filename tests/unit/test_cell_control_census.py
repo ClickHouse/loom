@@ -297,6 +297,10 @@ GENERIC_SQL_EXCLUSIONS = {
         ("delete_links", "DELETE FROM", "{table}"): 1,
         ("delete_after_graph", "DELETE FROM", "{table}"): 1,
     },
+    # The older versions of a hold released scrubbed, by literal (hold number, version).
+    "server/knowledge/store/legal_holds.py": {
+        ("delete_older_versions", "DELETE FROM", "{TABLE}"): 1
+    },
     # A user erasure's alias map rows: a mention whose canonical name the erasure removes
     # is mapped as itself first (`_KEEP_MEMBERS`, a module constant).
     "server/erasure/store/steps_memory.py": {
@@ -404,9 +408,11 @@ GENERIC_SQL_EXCLUSIONS = {
         ("in_database_sql", "INSERT INTO", "loom.{table}"): 1,
         ("delete_off_model", "DELETE FROM", "loom.{table}"): 1,
     },
-    # The link table, or the event refs table the same sweep and drop are given.
+    # The link table, or the event refs table the same sweep and drop are given, in each
+    # mode.
     "server/memory/store/code_links.py": {
         ("_drop_unlinkable", "DELETE FROM", "{table}"): 1,
+        ("_drop_unlinkable_pg", "DELETE FROM", "{table}"): 1,
     },
     # Any plane's RMT table whose old tombstones a sweep or purge leg pages.
     "server/core/tombstone_purge.py": {("purge_tombstones", "DELETE FROM", "{table}"): 1},

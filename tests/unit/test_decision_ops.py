@@ -146,6 +146,10 @@ class _CH:
         self.proposed: set[str] = set()
         # keys whose writer's row a conflict resolution superseded behind another row
         self.superseded: set[str] = set()
+        # keys whose writer's live row was deleted after the record
+        self.deleted: set[str] = set()
+        # when each key's decision took effect, as its record's valid_at; absent = unset
+        self.valid_at: dict[str, datetime] = {}
 
     async def query_all(self, sql, params=None):
         self.queries.append(sql)
@@ -155,7 +159,11 @@ class _CH:
                     "memory_key": k,
                     "rid": f"rec-{k}",
                     "record_json": json.dumps(v),
+                    "valid_at": self.valid_at.get(k),
                     "created_at": datetime(2026, 1, 1),
+                    "identity_agent": self.identities.get(k, ("-", "-", "-"))[0],
+                    "user_id": self.identities.get(k, ("-", "-", "-"))[1],
+                    "session_id": self.identities.get(k, ("-", "-", "-"))[2],
                     "proposed": k in self.proposed,
                 }
                 for k, v in self.records.items()
@@ -227,6 +235,10 @@ def env(monkeypatch):
     async def fake_record_write(inp):
         calls["record"].append(inp)
         ch.identities[inp.memory_key] = (inp.agent, inp.user_id, inp.session_id)
+        if inp.valid_at is None:
+            ch.valid_at.pop(inp.memory_key, None)
+        else:
+            ch.valid_at[inp.memory_key] = inp.valid_at
         ch.records[inp.memory_key] = {
             k: (v.value if hasattr(v, "value") else v.get("value")) for k, v in inp.fields.items()
         }
@@ -276,7 +288,34 @@ def env(monkeypatch):
             source_class=last.source_class or "asserted",
             source_resource_id=last.source_resource_id,
             tags=list(last.tags),
+            valid_at=last.valid_at,
         )
+
+    async def fake_rows_by_identity(idents):
+        # The writers' live rows: the last memory.set under each identity and key.
+        out = {}
+        for ident in idents:
+            _org, ns, agent, user_id, session_id, key = ident
+            sets = [
+                c
+                for c in calls["set"]
+                if c.memory_key == key and (c.agent, c.user_id, c.session_id) == ident[2:5]
+            ]
+            if sets and key not in ch.deleted:
+                out[ident] = SimpleNamespace(
+                    memory_id=f"id-{key}",
+                    version=len(sets),
+                    memory_type="decision",
+                    namespace=ns,
+                    agent=agent,
+                    user_id=user_id,
+                    session_id=session_id,
+                    memory_key=key,
+                    value=sets[-1].value,
+                    source_resource_id=sets[-1].source_resource_id,
+                    valid_at=sets[-1].valid_at,
+                )
+        return out
 
     async def fake_outcome_run(inp):
         calls["outcome_run"].append(inp)
@@ -309,6 +348,7 @@ def env(monkeypatch):
     monkeypatch.setattr(blacklist, "note_hit", fake_note_hit)
     monkeypatch.setattr(h, "tombstone_decision_records", fake_tombstone)
     monkeypatch.setattr(h, "get_by_key", fake_get_by_key)
+    monkeypatch.setattr(h, "memory_rows_by_identity_keys", fake_rows_by_identity)
     from server.memory.store import operator_edges
 
     # The watched edges out of the decision read before a record: none here.
@@ -702,7 +742,13 @@ def test_decision_ops_do_not_honour_a_read_scope() -> None:
     # below the namespace for every op that does not honour a read scope.
     from server.identity.domain.read_scope import honours_read_scope
 
-    for name in ("decision.record", "decision.precedents", "decision.chain", "decision.outcome"):
+    for name in (
+        "decision.record",
+        "decision.precedents",
+        "decision.chain",
+        "decision.outcome",
+        "decision.pr_block",
+    ):
         assert not honours_read_scope(name), name
 
 
@@ -894,6 +940,7 @@ def test_outcome_keeps_an_empty_files_list_from_the_live_row(env, monkeypatch) -
             source_class="asserted",
             source_resource_id="",
             tags=[],
+            valid_at=None,
         )
 
     monkeypatch.setattr(h, "get_by_key", row_without_files)
@@ -1307,3 +1354,197 @@ def test_precedents_and_chain_say_which_decisions_are_proposed(env) -> None:
     )
     assert plan.memory_key in ch.proposed
     assert {p.memory_key: p.stage for p in out.precedents}[plan.memory_key] == "decided"
+
+
+# ------------------------------------------------------------------ trust fields
+
+
+def test_a_precedent_names_its_row_and_where_it_came_from(env) -> None:
+    from server.core.hashing import served_content_sha256
+    from server.memory.api.models_decision import DecisionPrecedentsInput
+
+    ch, calls, h = env
+    d = asyncio.run(h.handle_decision_record(record_input()))
+    (p,) = asyncio.run(
+        h.handle_decision_precedents(DecisionPrecedentsInput(org="o", namespace="n", query="q"))
+    ).precedents
+    assert (p.memory_id, p.namespace, p.version) == (f"id-{d.memory_key}", "n", 1)
+    assert p.content_sha256 == served_content_sha256(calls["set"][-1].value)
+    assert (p.origin, p.check_flags, p.quote) == ("recorded", [], None)
+    dumped = p.model_dump(mode="json")
+    assert {"origin", "check_flags", "quote", "memory_id", "content_sha256"} <= set(dumped)
+
+
+def test_precedents_read_trust_for_the_served_rows_alone(env, monkeypatch) -> None:
+    """The trust read, with its links, is made for the `top_k` precedents served; a record
+    whose writer's row is gone gives its place to the next."""
+    from server.memory.api.models_decision import DecisionPrecedentsInput
+    from server.memory.app import decision_trust
+
+    ch, _calls, h = env
+    keys = [
+        asyncio.run(h.handle_decision_record(record_input(scenario=s))).memory_key
+        for s in ("Roll back the image?", "Pin the runner image?", "Spill the join?")
+    ]
+    ch.deleted.add(keys[0])
+    read: list[list[str]] = []
+    real = decision_trust.trust_fields
+
+    async def counted(org: str, rows: list[Any], **kw: Any) -> Any:
+        read.append([r.memory_key for r in rows])
+        return await real(org, rows, **kw)
+
+    monkeypatch.setattr(decision_trust, "trust_fields", counted)
+    out = asyncio.run(
+        h.handle_decision_precedents(
+            DecisionPrecedentsInput(org="o", namespace="n", query="q", top_k=1)
+        )
+    )
+    assert [p.memory_key for p in out.precedents] == [keys[1]]
+    assert out.precedents[0].memory_id == f"id-{keys[1]}"
+    assert read == [[keys[1]]]
+
+
+def test_a_chain_node_whose_writer_row_is_gone_keeps_its_place(env) -> None:
+    from server.memory.api.models_decision import DecisionChainInput
+
+    ch, _calls, h = env
+    seed = asyncio.run(h.handle_decision_record(record_input()))
+    other = asyncio.run(
+        h.handle_decision_record(record_input(scenario="Pin or float the runner image?"))
+    )
+    ch.edges.append((seed.memory_key, other.memory_key, "caused"))
+    ch.deleted.add(other.memory_key)
+    out = asyncio.run(
+        h.handle_decision_chain(
+            DecisionChainInput(org="o", namespace="n", memory_key=seed.memory_key)
+        )
+    )
+    assert out.seed_decision is not None
+    assert out.seed_decision.memory_id == f"id-{seed.memory_key}"
+    (node,) = [n for n in out.nodes if n.memory_key == other.memory_key]
+    assert node.decision is not None and node.decision.memory_id == ""
+    assert node.decision.origin == "recorded"
+
+
+def test_an_outcome_keeps_when_a_decision_took_effect(env) -> None:
+    from datetime import timedelta
+
+    from server.core.datetimes import naive_utc_now_seconds
+    from server.memory.api.models_decision import DecisionOutcomeInput, DecisionPrecedentsInput
+
+    _ch, calls, h = env
+    said = naive_utc_now_seconds() - timedelta(days=7)
+    d = asyncio.run(h.handle_decision_record(record_input(valid_at=said)))
+    assert calls["set"][-1].valid_at == said
+    asyncio.run(
+        h.handle_decision_outcome(
+            DecisionOutcomeInput(
+                org="o", namespace="n", memory_key=d.memory_key, realized_outcome="it held"
+            )
+        )
+    )
+    assert calls["set"][-1].valid_at == said
+    # The outcome's record keeps it too, so the decision is still dated by when it was said.
+    assert calls["record"][-1].valid_at == said
+    (p,) = asyncio.run(
+        h.handle_decision_precedents(DecisionPrecedentsInput(org="o", namespace="n", query="q"))
+    ).precedents
+    assert p.made_at == said.isoformat()
+
+
+def test_a_decision_is_made_when_it_took_effect_else_when_it_was_recorded(env) -> None:
+    """`made_at` is the record's valid_at when its writer stated one (a mined meeting
+    decision: when its outcome was said), else when the record was written, on
+    precedents and chain alike."""
+    from server.memory.api.models_decision import DecisionChainInput, DecisionPrecedentsInput
+
+    ch, _calls, h = env
+    said = datetime(2026, 11, 3, 14, 12)
+    stated = asyncio.run(h.handle_decision_record(record_input(valid_at=said))).memory_key
+    unstated = asyncio.run(
+        h.handle_decision_record(record_input(scenario="Pin or float the runner image?"))
+    ).memory_key
+    written = datetime(2026, 1, 1).isoformat()  # the fake records' created_at
+    out = asyncio.run(
+        h.handle_decision_precedents(DecisionPrecedentsInput(org="o", namespace="n", query="q"))
+    )
+    made = {p.memory_key: p.made_at for p in out.precedents}
+    assert made == {stated: said.isoformat(), unstated: written}
+    ch.edges.append((stated, unstated, "caused"))
+    chain = asyncio.run(
+        h.handle_decision_chain(DecisionChainInput(org="o", namespace="n", memory_key=stated))
+    )
+    assert chain.seed_decision is not None and chain.seed_decision.made_at == said.isoformat()
+    (node,) = [n for n in chain.nodes if n.memory_key == unstated]
+    assert node.decision is not None and node.decision.made_at == written
+
+
+def test_a_mined_chain_node_whose_writer_row_is_gone_reads_its_edges_origin(
+    env, monkeypatch
+) -> None:
+    """A record the extractor wrote, its row gone: never `recorded`, but the origin its
+    key's edges name, else `document`."""
+    from server.memory.api.models_decision import DecisionChainInput
+    from server.memory.app import decision_trust
+    from server.memory.domain.lineage import EXTRACTOR_AGENT
+
+    ch, _calls, h = env
+    seed = asyncio.run(h.handle_decision_record(record_input()))
+    mined = asyncio.run(
+        h.handle_decision_record(
+            record_input(agent=EXTRACTOR_AGENT, user_id="-", session_id="-", scenario="Ship day?")
+        )
+    )
+    ch.edges.append((seed.memory_key, mined.memory_key, "caused"))
+    ch.deleted.add(mined.memory_key)
+    served_edges: list[Any] = []
+
+    async def edges(org, keys):
+        return {k: list(served_edges) for k in keys}
+
+    monkeypatch.setattr(decision_trust.decision_sources, "edges_of_decisions", edges)
+
+    def node_origin() -> str:
+        out = asyncio.run(
+            h.handle_decision_chain(
+                DecisionChainInput(org="o", namespace="n", memory_key=seed.memory_key)
+            )
+        )
+        (node,) = [n for n in out.nodes if n.memory_key == mined.memory_key]
+        assert node.decision is not None and node.decision.memory_id == ""
+        return node.decision.origin
+
+    assert node_origin() == "document"
+    served_edges.append(SimpleNamespace(origin="meeting", state="refused", memory_id="id-old"))
+    assert node_origin() == "meeting"
+
+
+def test_a_writer_row_outside_the_read_scope_is_not_named(env, monkeypatch) -> None:
+    """Under a read scope bounded to one user, a record another user wrote serves no row
+    id, hash or version of theirs: a chain node keeps its place without them, and is no
+    precedent."""
+    from server.identity.domain.read_scope import ReadFilters
+    from server.memory.api.models_decision import DecisionChainInput
+
+    ch, _calls, h = env
+    seed = asyncio.run(h.handle_decision_record(record_input(user_id="u1")))
+    theirs = asyncio.run(
+        h.handle_decision_record(record_input(user_id="u2", scenario="Pin the runner image?"))
+    )
+    ch.edges.append((seed.memory_key, theirs.memory_key, "caused"))
+    monkeypatch.setattr(h, "request_scope", lambda: ReadFilters("own_user", "u1", None))
+    out = asyncio.run(
+        h.handle_decision_chain(
+            DecisionChainInput(org="o", namespace="n", memory_key=seed.memory_key)
+        )
+    )
+    assert out.seed_decision is not None
+    assert out.seed_decision.memory_id == f"id-{seed.memory_key}"
+    (node,) = [n for n in out.nodes if n.memory_key == theirs.memory_key]
+    assert node.decision is not None
+    assert (node.decision.memory_id, node.decision.content_sha256, node.decision.version) == (
+        "",
+        "",
+        0,
+    )

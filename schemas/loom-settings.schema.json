@@ -247,7 +247,7 @@
             "off"
           ],
           "type": "string",
-          "description": "Which processes run the WorkerSupervisor: auto = the one process of the deployment holding the `workers_supervisor` lease in ClickHouse (server/workers/leader.py), and none outside the deployment (no LOOM_DEPLOYMENT); on = always (under the Postgres authority, only while the cell gate lets the process serve); off = never (a pure web replica)."
+          "description": "Which processes run the WorkerSupervisor: auto = the one process of the deployment holding the `workers_supervisor` lease (a KeeperMap key under ClickHouse-only, a loom.leases row under the Postgres authority; server/workers/leader.py), and none outside the deployment (no LOOM_DEPLOYMENT); on = always (under the Postgres authority, only while the cell gate lets the process serve); off = never (a pure web replica)."
         },
         "bedrock_region": {
           "default": "",
@@ -563,7 +563,7 @@
         "ch_read_your_writes_window_s": {
           "default": 20.0,
           "type": "number",
-          "description": "Seconds a namespace counts as just written: searches of it (both storage modes), any read admitted at the Postgres barrier and facts.traverse read it with select_sequential_consistency. 0 turns the window off; the empty-pool retry and, under Postgres, the barrier's wait for an owed delivery and the sequential read after it stay. See docs/architecture/clickhouse.md#read-your-writes."
+          "description": "Seconds a namespace counts as just written: on ClickHouse alone, searches of it read with select_sequential_consistency and a hit this recent re-reads; in both storage modes, facts.traverse and identity decisions read that way. Under Postgres a search reads no window: its barrier decides from the owed deliveries and unconfirmed markers. 0 turns the window off; the empty-pool retry stays. See docs/architecture/clickhouse.md#read-your-writes."
         },
         "ch_reader_user": {
           "default": "",
@@ -1176,7 +1176,7 @@
           "maximum": 32,
           "minimum": 1,
           "type": "integer",
-          "description": "Repositories the follow pass checks at once, in the deployment's one worker process; raise it when workers.status shows repositories trailing for lack of time."
+          "description": "Repositories the follow pass checks at once in the process that runs it (in Postgres mode, each workers pod over the repositories it owns); raise it when workers.status shows repositories trailing for lack of time."
         },
         "code_doc_anchors_interval_seconds": {
           "default": 60,
@@ -1688,7 +1688,7 @@
         "code_mirror_fetch_interval_s": {
           "default": 300.0,
           "type": "number",
-          "description": "Seconds between this host's fetches of its mirrors and sweeps of the mirrors, checkouts and lock files no active entry names. A round fetches only the branch tips, open PR heads and ledger merges the leader's pass recorded in ClickHouse that the mirror lacks: nothing when it is current. 0 = no fetch loop and no sweep."
+          "description": "Seconds between this host's fetches of its mirrors and sweeps of the mirrors, checkouts and lock files no active entry names. A round fetches only the branch tips, open PR heads and ledger merges the ingest pass recorded in ClickHouse that the mirror lacks: nothing when it is current. 0 = no fetch loop and no sweep."
         },
         "code_mirror_gc_interval_h": {
           "default": 168.0,
@@ -2109,6 +2109,42 @@
           "default": "",
           "type": "string",
           "description": "GOPRIVATE and GONOSUMDB for the Go delta harness: module paths fetched directly, without the proxy or checksum database (a vanity import host). Empty = none."
+        },
+        "code_scip_java_path": {
+          "default": "scip-java",
+          "type": "string",
+          "description": "The scip-java launcher: a name looked up in code_scip_jvm_bin_dir, then on PATH; or a path."
+        },
+        "code_scip_jvm_bin_dir": {
+          "default": "",
+          "type": "string",
+          "description": "Directory holding java, javac, mvn and scip-java, searched before PATH; empty = PATH only."
+        },
+        "code_scip_jvm_cache": {
+          "default": "var/jvmcache",
+          "type": "string",
+          "description": "Root of the JVM tier's directories: one per entry beneath it (<root>/<org>/<namespace>), marked as the tier's and never shared between repositories. What a pass downloads and writes there is removed after the pass. Give it its own directory, not one that holds HOME, the Loom install or Loom's data, nor one that is, holds or sits in code_scip_go_modcache."
+        },
+        "code_scip_jvm_delta_enabled": {
+          "default": false,
+          "type": "boolean",
+          "description": "JVM compiler-tier deltas: the repository's Maven build as one repository job (sandboxed for a self-registered entry), indexed by scip-java (and SemanticDB for Scala), for an entry whose scip_producer is \"jvm\" (explicit, or inferred from a root pom.xml). Linux only. Needs a JDK 17 or newer (JDK 21 in the image), Maven and scip-java (scripts/install-jvm-toolchain.sh; in the image)."
+        },
+        "code_scip_jvm_delta_interval_seconds": {
+          "default": 900,
+          "type": "integer",
+          "description": "Seconds between JVM delta passes."
+        },
+        "code_scip_jvm_delta_timeout_seconds": {
+          "default": 7200,
+          "type": "integer",
+          "description": "Seconds the JVM delta harness may run before it is killed; also the pass deadline."
+        },
+        "code_scip_jvm_heap_mb": {
+          "default": 4096,
+          "minimum": 512,
+          "type": "integer",
+          "description": "Heap (MiB) of each JVM the build starts: Maven's, the javac it forks and scip-java's. Capped at three quarters of code_sandbox_memory_mb, which bounds each process's data memory."
         },
         "code_scip_lock_dir": {
           "default": "var/cron/locks",
@@ -2572,6 +2608,20 @@
           "type": "string",
           "description": "The setting code.setting_facts must find before it claims `not_a_setting` for any other name; empty = it never claims it."
         },
+        "code_shard_forming_s": {
+          "default": 300,
+          "maximum": 3600,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Postgres mode, with workers pods: seconds after the first workers pod of a cell with no shard member joins (a stop longer than code_shard_grace_s, a restore, a scale from zero) during which the pods starting with it join before their mirror warm-up and wait, running no entry, so each clones only its share; set it above the pods' start spread (scheduling, image pulls, added nodes). A pod starting later warms up first. 0 = every pod warms up before it joins, as a single workers pod should; the chart sets 0 with workers.replicaCount 1 (0 to 3600)."
+        },
+        "code_shard_grace_s": {
+          "default": 600,
+          "maximum": 3600,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Postgres mode, with workers pods: seconds a workers pod stays a member of the code entry shards after its last presence renewal, longer than a restart, so a restart moves no entry; a pod gone longer owns nothing and its entries move to the others, and a pod removes a mirror it has neither kept nor run for this long (60 to 3600)."
+        },
         "code_shell_chunk_target_chars": {
           "default": 2000,
           "minimum": 1,
@@ -2891,6 +2941,18 @@
           "default": "",
           "type": "string",
           "description": "When set, a dashboard page load redirects (302) here instead of serving the SPA (Loom behind an aggregator). Deployment-specific; never hardcode."
+        },
+        "decision_cascade_behind_interval_seconds": {
+          "default": 30,
+          "maximum": 300,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds decision_cascade waits, instead of its 300, after a pass that left work it can do at once: a namespace's candidate page cut at 2,000 rows, or the pass stopped at 80% of its deadline. A pass whose only leftovers are purges waiting on a mutation waits 300."
+        },
+        "decision_cascade_enabled": {
+          "default": true,
+          "type": "boolean",
+          "description": "Runs the cascade of decision_cascade: decisions mined from a document that left every read are retired (a restorable removal), deleted (a privacy removal) or kept (a person stood behind them). False stops it in an incident: no row is retired, deleted or kept while off, edges stay as they are, and the next pass after it is turned on resumes."
         },
         "default_daily_cost_cap_usd": {
           "default": 1.0,
@@ -3218,6 +3280,12 @@
           "type": "integer",
           "description": "Seconds between the entity extractor's mirror divergence heal, a FINAL-to-FINAL join of loom.memory and loom.memory_embeddings (343 GB/day if run every pass). Divergence arrives a few rows a day."
         },
+        "erasure_compaction_interval_hours": {
+          "default": 24,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Hours from the start of one compaction pass to the start of the next; each pass applies the deleted mask of every table with masked parts."
+        },
         "erasure_event_drain_timeout_s": {
           "default": 5.0,
           "exclusiveMinimum": 0,
@@ -3245,22 +3313,7 @@
         "erasure_reclaim_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "Physically remove purged rows: a purge of a wide table only masks its rows (lightweight DELETE), and large settled parts rarely merge, so the bytes stay. The erasure reclaim worker gives the purge table with the most dead bytes one `APPLY DELETED MASK` per pass. False = the masked rows wait for merges."
-        },
-        "erasure_reclaim_interval_seconds": {
-          "default": 3600,
-          "type": "integer",
-          "description": "Seconds between passes of the erasure reclaim worker."
-        },
-        "erasure_reclaim_min_dead_bytes": {
-          "default": 1073741824,
-          "type": "integer",
-          "description": "Least bytes the deleted rows must hold before the erasure reclaim compacts a table (default 1 GiB)."
-        },
-        "erasure_reclaim_min_dead_fraction": {
-          "default": 0.3,
-          "type": "number",
-          "description": "A table is reclaimed once this share of its rows on disk are purged rows."
+          "description": "The compaction pass (the erasure_reclaim worker): a lightweight delete only masks its rows, and their bytes stay in the part until a rewrite. False = the masked rows wait for merges, and no erasure receipt gets `storage_clear_at`."
         },
         "erasure_recovery_enabled": {
           "default": true,
@@ -4064,6 +4117,12 @@
           "type": "integer",
           "description": "Mirrored reads require a complete listing and group observation within this many seconds; missing or older evidence admits nobody."
         },
+        "knowledge_source_governance_behind_interval_seconds": {
+          "default": 30,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds the source governance worker waits after a pass that left work it could do at once (what a released legal hold let go beyond one pass's share); a pass with nothing left waits the worker's 900 s interval."
+        },
         "knowledge_source_max_documents": {
           "default": 50000,
           "maximum": 200000,
@@ -4251,6 +4310,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Active shared and crawl document sources (knowledge.source.add) one namespace may register; an add past it is refused with SOURCE_QUOTA."
+        },
+        "knowledge_transcript_low_confidence": {
+          "default": 0.6,
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number",
+          "description": "Confidence (0 to 1) below which an uploaded transcript's words or turns are reported as low confidence beside the text; marks are made when the transcript is stored."
         },
         "knowledge_upload_max_bytes": {
           "default": 67108864,
@@ -5158,6 +5224,12 @@
           "minimum": 1,
           "type": "integer",
           "description": "Days to retry a code-shaped name absent from trunk, measured when each pending scan starts."
+        },
+        "memory_code_links_repository_concurrency": {
+          "default": 8,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Repositories one page of memory writes links at once, and whose leases it takes at once to insert their links, under the Postgres authority (at least 1)."
         },
         "memory_code_links_revise_per_pass": {
           "default": 20,
@@ -6346,7 +6418,7 @@
         "mentor_max_hints_per_session": {
           "default": 6,
           "type": "integer",
-          "description": "At most this many hints per session, each code once."
+          "description": "At most this many hints per session, each code once, counted in each namespace the session calls and for each user it names there."
         },
         "mentor_ttl_seconds": {
           "default": 3600,
@@ -7551,7 +7623,7 @@
         "run_intent_hook_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "Advertised in GET /v1/health as run_intent_hook, for a coding plugin to call run.intent before the first edit of a file only while it is on. No plugin calls run.intent, and the op answers either way."
+          "description": "Whether the coding plugins call run.intent before the first edit of a file, advertised in GET /v1/health as run_intent_hook; the plugins read it at session start. Off: they record the path after the edit. The op answers either way."
         },
         "run_presence_scope": {
           "default": "maintainers",
@@ -7835,7 +7907,7 @@
           "default": 30,
           "minimum": 24,
           "type": "integer",
-          "description": "auto mode: seconds a lease holder that stops renewing keeps the workers before another process takes them over (failover time). At least 24: below that a renewal blocked for its 2 s timeout leaves no retry before the holder must give up (server/workers/leader.py has the timings)."
+          "description": "auto mode: seconds a lease holder that stops renewing keeps the workers before another process takes them over (failover time). At least 24: below that a ClickHouse renewal blocked for its 2 s timeout leaves no retry before the holder must give up. Under the Postgres authority each call is cut at a twelfth of it, and a synchronous standby that lags more than that stops the workers (server/workers/leader.py has the timings)."
         },
         "task_lease_sweep_enabled": {
           "default": true,
@@ -8506,6 +8578,24 @@
           "default": "127.0.0.1",
           "type": "string",
           "description": "Comma-separated peer addresses or CIDRs whose X-Forwarded-For/Proto headers uvicorn applies; any other peer's are ignored. \"*\" trusts all. Required behind a load balancer: at the default every client counts as the balancer's address for the sign-in and sign-up limits."
+        },
+        "usage_cost_ch_insert_us": {
+          "default": 2927.0,
+          "minimum": 0,
+          "type": "number",
+          "description": "ClickHouse server CPU, µs, charged to an org per insert, beside `usage_cost_ch_read_statement_us`."
+        },
+        "usage_cost_ch_read_mib_us": {
+          "default": 462.0,
+          "minimum": 0,
+          "type": "number",
+          "description": "ClickHouse server CPU, µs, charged to an org per MiB its read statements read, beside `usage_cost_ch_read_statement_us`."
+        },
+        "usage_cost_ch_read_statement_us": {
+          "default": 1252.0,
+          "minimum": 0,
+          "type": "number",
+          "description": "ClickHouse server CPU, µs, that no query_log or part_log row records, charged to an org per read statement when `usage.month` splits the cell's ClickHouse compute (Postgres authority). Fitted on one test deployment with `usage_cost_ch_read_mib_us` and `usage_cost_ch_insert_us`: fit all three again on the deployment that bills from them (docs/operations/billing.md)."
         },
         "usage_fold_behind_interval_seconds": {
           "default": 10,

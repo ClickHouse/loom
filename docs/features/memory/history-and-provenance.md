@@ -129,19 +129,20 @@ the permitted actions. Guidance adds no model call and changes neither publicati
 procedure matching. Older servers and results without a maintained revision may omit
 the field.
 
-| Operation            | Role   | Answers                                                                                                   |
-| -------------------- | ------ | --------------------------------------------------------------------------------------------------------- |
-| `memory.history`     | viewer | Every version of a key, newest first, including tombstoned and redacted versions.                         |
-| `memory.changes`     | viewer | The keys that changed between two record times, with the kind of each change and no text.                 |
-| `memory.provenance`  | viewer | Where the live row came from: source trace, writer, source class, the conversation it was extracted from. |
-| `memory.evidence`    | viewer | The source turns a fact was extracted from, with the supporting span and how each link was made.          |
-| `memory.backlinks`   | viewer | What points at a row: versions, digests, typed links in and out, evidence count, entity neighbours.       |
-| `memory.lineage`     | viewer | The promotion trail of a shared memory: who promoted it, from which rows, through which review.           |
-| `memory.verify`      | writer | Attest that a row is true as the signed-in person or service account, or revoke the attestation.          |
-| `memory.redact`      | admin  | Scrub the value of one historical version, keeping the row and its audit entry.                           |
-| `namespace.rollback` | admin  | Return every memory head in a namespace to its version at a point in time.                                |
-| `namespace.snapshot` | admin  | Export a namespace's curated state as a JSON payload.                                                     |
-| `namespace.restore`  | viewer | Import a snapshot into a fresh namespace, or an existing one the caller administers; never a collection.  |
+| Operation            | Role   | Answers                                                                                                    |
+| -------------------- | ------ | ---------------------------------------------------------------------------------------------------------- |
+| `memory.history`     | viewer | Every version of a key, newest first, including tombstoned and redacted versions.                          |
+| `memory.changes`     | viewer | The keys that changed between two record times, with the kind of each change and no text.                  |
+| `memory.provenance`  | viewer | Where the live row came from: source trace, writer, source class, the conversation it was extracted from.  |
+| `memory.evidence`    | viewer | The source turns a fact was extracted from, with the supporting span and how each link was made.           |
+| `memory.backlinks`   | viewer | What points at a row: versions, digests, typed links in and out, evidence count, entity neighbours.        |
+| `memory.lineage`     | viewer | The promotion trail of a shared memory: who promoted it, from which rows, through which review.            |
+| `memory.verify`      | writer | Attest that a row is true as the signed-in person or service account, or revoke the attestation.           |
+| `decision.review`    | viewer | Confirm a decision as written, or withdraw your own confirmation; who may confirm is decided per decision. |
+| `memory.redact`      | admin  | Scrub the value of one historical version, keeping the row and its audit entry.                            |
+| `namespace.rollback` | admin  | Return every memory head in a namespace to its version at a point in time.                                 |
+| `namespace.snapshot` | admin  | Export a namespace's curated state as a JSON payload.                                                      |
+| `namespace.restore`  | viewer | Import a snapshot into a fresh namespace, or an existing one the caller administers; never a collection.   |
 
 `namespace.snapshot` and `namespace.restore` are not MCP tools. Field lists are in the
 operations reference under [memory](../../reference/operations.md#memory) and
@@ -248,6 +249,11 @@ around it and the restore. It takes two calls: read the versions, then revise th
 its id with the chosen `value` and the newest version's `content_sha256` as
 `if_match_sha256`. A row written with a `char_limit` takes a third: a version does not
 carry the cap, so `memory.get` reads it and the revision passes it back.
+
+From a terminal, `loom history restore <key> --namespace <ns> --version <stamp>` prints
+the two texts and the hash of the current one, and writes with
+`--apply --if-match-sha256 <hash>`; `loom history versions <key> --namespace <ns>` prints
+the stamps.
 
 ```python
 from loom import Agent
@@ -522,6 +528,121 @@ with who verified each and when
 - Snapshots and restores carry the attestation columns; a restore never strips
   `verified_by`.
 
+### A decision's review records
+
+For a decision, the attestation is not the whole story. Every confirmation of a decision
+is a review record in `loom.decision_reviews`, and the records are what is true:
+`verified_by`, `verified_at` and `verified_sha256` are their projection. Every read of a
+decision (`memory.get`, `memory.get_by_id`, search, recall, a list, `decision.chain`)
+serves `confirmation`, folded from its records:
+
+| `confirmation` field | Meaning                                                                                                                                                           |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `state`              | `confirmed`: one or more people stand behind the current content; `corrected`: the current content is a reviewer's correction they confirmed; else `unconfirmed`. |
+| `by`                 | The people who confirmed the current content and have not withdrawn, newest first, one entry each, with `actor`, `at` and `participant`.                          |
+| `process_checked`    | A service account checked the current content. It is not a confirmation.                                                                                          |
+| `stale_review`       | A person confirmed an earlier content: read it again and confirm.                                                                                                 |
+| `needs_evidence`     | A steward asked for evidence after the newest confirmation.                                                                                                       |
+| `marked_wrong`       | The standing mark that keeps the decision out, with who and when; `null` when none stands.                                                                        |
+
+How the existing ops map onto records, for every decision:
+
+| Call                                                  | Record                                                  | Repeated                                   |
+| ----------------------------------------------------- | ------------------------------------------------------- | ------------------------------------------ |
+| `memory.verify` by a person                           | `confirm`                                               | No record; `verified_at` moves to now      |
+| `memory.verify` by a service account                  | `process_checked`                                       | No record                                  |
+| `memory.verify revoke=true`                           | `cleared`, when something stands at the current content | Nothing stands: no record, `changed=false` |
+| `stewardship.review result=confirmed`                 | `confirm`                                               | No record; `verified_at` moves             |
+| `stewardship.review result=correction_requested`      | `cleared`                                               | Nothing stands: no record                  |
+| `stewardship.review result=needs_evidence`            | `cleared` and `needs_evidence`                          | One record per change of state             |
+| `decision.review action=confirm` by a person          | `confirm`                                               | No record, `changed=false`                 |
+| `decision.review action=confirm` by a service account | `process_checked`                                       | No record, `changed=false`                 |
+| `decision.review action=withdraw`                     | `withdraw` of the caller's standing confirmation        | No record, `changed=false`                 |
+
+`verified_by` names the earliest person still standing behind the current content who
+is not the decision's writer; else the writer, when they confirmed it; else the earliest
+service account check. `verified_at` is the newest standing record of that kind. A second
+person's confirmation leaves `verified_by` on the first and moves `verified_at`; a
+withdraw moves `verified_by` to the next person who stands. The writer comes last
+because every reader of `verified_by` (`reviewed_only`, a copy rule's `verified`
+condition) asks whether another person stands behind the row. Actors are compared and
+stored case-folded.
+
+An attestation made before review records were kept, by a server build that writes
+none, or restored by `namespace.restore`, reads `confirmed` at once: a read folds it as
+an `upgrade` record of the attestation's actor, and the `decision_cascade` worker stores
+that record. A decision holds at most 500 records; past that, `memory.verify` and
+`decision.review` answer 422 `review_history_full` and the decision reads `unconfirmed`. Record it again with
+`decision.record` to review it. A read that could not fold a decision's records names
+`decision_trust: review_records_unread` (or `review_records_over_cap`, past the limit)
+in `degraded` and serves it `unconfirmed`; the dashboard and `loom review show` then say
+the decision's reviews could not be read instead of labelling it.
+
+A review writes its record, then the attestation. When the second write fails, a retry
+finishes it (a repeat writes no record), and so does the `decision_cascade` worker's next
+pass, which reconciles every decision with a new record.
+
+`memory.get` and `memory.get_by_id` take `include_reviews=true` to return `reviews`,
+every record of the decision in order: `action`, `via` (`memory.verify`,
+`stewardship.review`, `decision.review` or `upgrade`), `actor`, `at`, `participant`,
+`fields` (the names a correction changed) and, for a correction, `before` and `after`,
+the decision's text at those versions as `memory.history` serves them, `null` when that
+version is gone or the decision reads `high`. A reject's `reason` and a reviewer's
+`note` are served only to writers of the namespace. `loom review show <memory_id>
+--history` prints the same list. The field is not listed on MCP tools.
+
+### Confirming a decision: `decision.review`
+
+`decision.review` is a person's review of one decision, by its `memory_id`:
+`action=confirm` with the `content_sha256` the person read in `if_match_sha256`, or
+`action=withdraw` to take back their own confirmation, which leaves the decision's text
+as it is. A confirm of other content than that hash answers 409 and writes nothing. A
+confirm of a meeting or Slack decision says the conversation decided it, as written, not
+that the person agrees; a confirm of a document or recorded decision says it is right,
+as written. `note` (up to 500 characters) is kept on the record and served only to
+writers.
+
+Who may confirm:
+
+- A writer of the decision's namespace confirms any decision.
+- A person whose verified email is on the meeting's attendee list, or among the people of
+  the Slack conversation, confirms that decision with read access. Loom matches the emails
+  tied to the person's account (an SSO account's email, or one linked to it through an
+  invitation, [Membership and grants](../namespaces-and-sharing.md#membership-and-grants))
+  against the emails the item recorded, case ignored, never a display name. The record
+  says `participant: true`.
+- A service account's confirm needs write access and is recorded as `process_checked`,
+  which is not a confirmation. Only a person withdraws.
+- A decision marked wrong takes no review (422 `marked_wrong`); a withdraw with nothing of
+  yours standing answers 422 `nothing_to_withdraw`.
+
+`memory.get` and `memory.get_by_id` of a decision serve what the caller may do:
+`review_actions` (`confirm`, `withdraw`), `review_refusals` (each closed action and its
+reason: `writer_required`, `not_participant`, `no_participant_emails` or
+`person_required`) and `review_refusal_text`, the sentence a person reads for each
+refusal. A `not_participant` sentence names the caller's own verified email, so a person
+signed in under another address knows to link it; no refusal names anyone else's email,
+and the op's own error messages name none. `caller_participant` says whether the caller
+is on the participant list, and `caller_review` the action of their standing review.
+The meeting's emails are read for this even when the meeting lives in a namespace the
+caller cannot read; nothing else of it is served. A read that could not decide the actions
+offers none and names `decision_trust: item_facts_unread` or `roles_unread` in `degraded`.
+
+A review runs under the decision's review lease and decides on the head it reads there:
+two reviews of one decision are ordered, and a confirm whose decision changed while it
+waited answers 409. A repeat writes no record and finishes any attestation write an
+earlier attempt left undone. The audit row (`decision.review`) names the decision, the
+action, the hashes, the record and whether the caller took part, never the note.
+
+| Surface        | Confirm or withdraw                                                                                  |
+| -------------- | ---------------------------------------------------------------------------------------------------- |
+| Op             | `POST /v1/decision.review`                                                                           |
+| MCP            | Not listed: only the person confirms, so an agent's call is refused with where the person does it.   |
+| Python SDK     | `agent.decision.review(memory_id, "confirm", if_match_sha256=sha)`, `"withdraw"`                     |
+| TypeScript SDK | The generated op call for `decision.review`                                                          |
+| CLI            | `loom review confirm <memory_id> --namespace <ns> --from <file> --apply`, `loom review withdraw ...` |
+| Dashboard      | **Confirm** and **Withdraw my confirmation** in the memory drawer, in place of **Verify**            |
+
 ## Scrubbing history: `memory.redact`
 
 `memory.redact(memory_id, version)` scrubs one historical version's text everywhere it is
@@ -719,6 +840,15 @@ loom call stewardship.assign namespace=<ns> target_kind=memory target_key=glossa
   agent=<agent> steward=ana@example.com review_every_days:=90
 loom call stewardship.list namespace=<ns>
 ```
+
+From a terminal, `loom stewardship list --namespace <ns>` (`--mine`, `--problems`),
+`loom stewardship show --kind memory <key> --agent <agent> --namespace <ns>`,
+`loom stewardship assign --kind document <source_uri> --namespace <ns> --steward <account> --every <days>`
+and
+`loom stewardship review --kind memory <key> --agent <agent> --namespace <ns> --result confirmed --sha256 <content_sha256>`
+do the same; `assign` and `review` are dry runs until `--apply`, and
+`loom reports file --namespace <ns> --kind incorrect --target-kind memory --target-key <key> --problem "<text>" agent=<agent> target_version=<version_text>`
+files the report a correction request needs.
 
 A memory target is addressed by the row's agent and key: `agent` is the agent that wrote
 the memory, as `memory.list` returns it. `loom call`, the Python SDK and MCP send the

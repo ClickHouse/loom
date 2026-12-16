@@ -56,7 +56,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "code.bisect_candidates",
             "code.blame_range",
             "code.branch.diff",
-            "code.catch_up",
             "code.conventions",
             "code.coverage_claim",
             "code.edit_context",
@@ -72,7 +71,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "code.pr_check",
             "code.read",
             "code.rename_plan",
-            "code.review_brief",
             "code.setting_facts",
             "code.symbol_history",
             "code.test_gate",
@@ -81,7 +79,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "code.trace",
             "code.verify",
             "code.verify_citations",
-            "code.why",
         ),
         CODE_QUESTION,
     ),
@@ -107,9 +104,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "conversation.append",
             "conversation.compact",
             "conversation.import",
-            "decision.chain",
             "decision.outcome",
-            "decision.precedents",
             "decision.record",
             "help.get",
             "help.search",
@@ -207,12 +202,9 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "ops.capabilities",
             # polled by clients; the dashboard shows deployment health on its own pages
             "ops.incidents",
-            # an orchestrator answers its workers' questions; a person answers through
-            # an SDK or `loom call`
-            "question.answer",
-            # an orchestrator, the SDK and `loom call` poll the fleet of runs
-            "run.active",
             "run.retract_credit",
+            # billing reads each cell's month; a person reads one org's spend on the cost page
+            "usage.month",
         ),
         CLIENT_CALL,
     ),
@@ -250,6 +242,12 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "a chat client calls it for the message its user picks, and the user finds saved "
         "messages there",
     ),
+    # ---- a pull request's description, edited on the forge
+    {
+        "decision.pr_block": (
+            "a PR description is edited on the forge; the CLI and plugins render the block"
+        ),
+    },
     # ---- a repository's instruction files, read from a checkout
     dict.fromkeys(("memory.instructions_plan", "memory.instructions_sync"), NEEDS_CHECKOUT),
     # ---- the dashboard does this through another op

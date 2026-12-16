@@ -1,5 +1,5 @@
 """Lineage of mined decisions: the document each extractor decision was mined from, and
-the rules that say whether a decision whose document left every read stays
+the rules that decide what happens to the decision when its document leaves every read
 (docs/architecture/decision-lineage.md). Pure: no I/O."""
 
 from __future__ import annotations
@@ -10,11 +10,14 @@ import unicodedata
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Final, Protocol
+from typing import Any, Final, Literal, Protocol
 
+from server.knowledge.domain.discussion import discussion_kind
+from server.knowledge.domain.removals import PRIVACY_CAUSES
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.domain import trust
 from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG
+from server.memory.domain.delete_marks import is_cascade, is_cascade_privacy
 from server.memory.domain.provenance import cli_actor
 
 # One identity for every row the extractor writes: `loom.memory` keys rows by identity, so
@@ -132,11 +135,7 @@ class LineageEdge:
 
 def origin_of(md: Mapping[str, Any]) -> str:
     """Where a document's words were said: a meeting transcript, a chat, or a document."""
-    if md.get("ingested_format") == "transcript":
-        return "meeting"
-    if md.get("source_kind") == "slack":
-        return "chat"
-    return "document"
+    return discussion_kind(md) or "document"
 
 
 def item_type_of(md: Mapping[str, Any]) -> str:
@@ -168,8 +167,9 @@ def quote_sha256(text: str) -> str:
 
 
 def cut_quote(text: str) -> str:
-    """A quote as it is stored: whitespace collapsed, at most QUOTE_CHARS characters."""
-    return " ".join(text.split())[:QUOTE_CHARS]
+    """A quote as it is stored: whitespace collapsed, at most QUOTE_CHARS characters, no
+    space left at the cut, so a stored quote cuts to itself."""
+    return " ".join(text.split())[:QUOTE_CHARS].rstrip()
 
 
 def source_name_of(tags: Sequence[str]) -> str:
@@ -363,3 +363,220 @@ def flags_from_json(text: str) -> tuple[CheckFlag, ...]:
         )
         for f in _items(text, FLAGS_MAX)
     )
+
+
+# The verdicts of `decide`, one per decision key.
+Action = Literal["retire", "delete", "keep", "revive", "release", "drop", "judge", "none"]
+_UNSERVED_STATES: Final = ("live", "kept", "retired")  # the edges `judge` writes
+MARKABLE_STATES: Final = ("live", "retired", "refused")  # the edges a delete's phase 1 marks
+
+
+@dataclass(frozen=True, slots=True)
+class HeadView:
+    """The key's head as `decide` reads it. `served`: not tombstoned and its status in
+    DECIDABLE_STATUSES; `rejected`: not tombstoned and `rejected`; neither (and not
+    tombstoned): a standing `superseded` or `duplicate` row. `memory_id` names the own
+    edges; `other_writer` is another identity's live record of the key, read only for a
+    revive."""
+
+    served: bool
+    tombstoned: bool
+    rejected: bool
+    trace: str
+    version: int
+    memory_id: str
+    other_writer: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class EdgeView:
+    """One edge that is not `deleted`, with its document: `doc_live`, or gone for
+    `doc_cause` (a privacy cause when the edge's own cause or a privacy record of the
+    gone document's id says so)."""
+
+    state: str
+    cause: str
+    kept_by: str
+    changed_at: datetime | None
+    judged_version: int
+    doc_live: bool
+    doc_cause: str
+    memory_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class Verdict:
+    """What the cascade does to one key. `memory_write` False only for a retire that
+    finishes one stopped between its tombstone and its edge write."""
+
+    action: Action
+    cause: str = ""
+    kept_by: str = ""
+    memory_write: bool = True
+
+
+_NONE: Final = Verdict("none")
+
+
+def _gone_privacy(e: EdgeView) -> bool:
+    return not e.doc_live and e.doc_cause in PRIVACY_CAUSES
+
+
+class _Stamped(Protocol):
+    @property
+    def state(self) -> str: ...
+    @property
+    def cause(self) -> str: ...
+
+
+def privacy_marked(e: _Stamped) -> bool:
+    """An own edge's privacy mark (`M`): a privacy cause on a `live`, `retired` or
+    `refused` edge, which a delete has yet to act on. A `kept` edge carries one as a keep
+    wrote it."""
+    return e.state in MARKABLE_STATES and e.cause in PRIVACY_CAUSES
+
+
+def _earlier_marked(e: EdgeView) -> bool:
+    return e.cause in PRIVACY_CAUSES or _gone_privacy(e)
+
+
+def privacy_cause(own: Sequence[EdgeView], earlier: Sequence[EdgeView]) -> str:
+    """The privacy cause behind P or M: an own gone document's, an own edge's mark, then
+    an earlier edge's mark or its document's; '' when none."""
+    for e in own:
+        if _gone_privacy(e):
+            return e.doc_cause
+        if privacy_marked(e):
+            return e.cause
+    for e in earlier:
+        if e.cause in PRIVACY_CAUSES:
+            return e.cause
+        if _gone_privacy(e):
+            return e.doc_cause
+    return ""
+
+
+def decide(
+    *, head: HeadView | None, frozen: str, edges: Sequence[EdgeView], now: datetime
+) -> Verdict:
+    """The verdict for one key (docs/architecture/decision-lineage.md, "Deciding"):
+    rules R0-R13 in order, over the own edges unless a rule names the earlier ones.
+    "Every document" needs at least one own edge. `frozen` is read only for a served
+    head."""
+    own = own_edges(head.memory_id if head is not None else None, edges)
+    earlier = earlier_edges(head.memory_id if head is not None else None, edges)
+    gone = bool(own) and all(not e.doc_live for e in own)
+    live = bool(own) and all(e.doc_live for e in own)
+    p = any(_gone_privacy(e) for e in own)
+    m = any(privacy_marked(e) for e in own) or any(_earlier_marked(e) for e in earlier)
+    private = privacy_cause(own, earlier) if p or m else ""
+    removed = private or next((e.doc_cause for e in own if not e.doc_live), "")
+    if any(e.state == "refused" for e in own) or (head is not None and head.rejected):
+        return _r0(head, own, private)
+    if head is None:
+        return Verdict("delete", private) if private else Verdict("drop")  # R1, R2
+    if head.tombstoned:
+        return _tombstoned(head, own, gone=gone, live=live, p=p, m=m, cause=removed, now=now)
+    if not head.served:  # a standing superseded or duplicate row
+        return _standing(head, own, gone=gone, live=live, p=p, m=m, cause=removed)
+    return _served(own, frozen, gone=gone, live=live, p=p, m=m, cause=removed)
+
+
+def _judge(head: HeadView | None, own: Sequence[EdgeView]) -> Verdict:
+    """`judge` when a live, kept or retired own edge was judged at another version of a
+    standing head; else nothing."""
+    if (
+        head is not None
+        and not head.tombstoned
+        and any(e.state in _UNSERVED_STATES and e.judged_version != head.version for e in own)
+    ):
+        return Verdict("judge")
+    return _NONE
+
+
+def _r0(head: HeadView | None, own: Sequence[EdgeView], private: str) -> Verdict:
+    """R0: a row marked wrong decides by its rejection; under P' it is purged, frozen or
+    not, else it and its refused edges stay."""
+    return Verdict("delete", private) if private else _judge(head, own)
+
+
+def _tombstoned(
+    head: HeadView,
+    own: Sequence[EdgeView],
+    *,
+    gone: bool,
+    live: bool,
+    p: bool,
+    m: bool,
+    cause: str,
+    now: datetime,
+) -> Verdict:
+    """R2p-R5: a tombstoned head."""
+    if m:
+        return Verdict("delete", cause)  # R2p
+    cascade = is_cascade(head.trace) and not is_cascade_privacy(head.trace)
+    fresh = next(
+        (
+            e
+            for e in own
+            if e.state == "retired"
+            and e.changed_at is not None
+            and now - e.changed_at < MEMORY_RESTORE_WINDOW
+        ),
+        None,
+    )
+    if cascade and live and fresh is not None:
+        return _NONE if head.other_writer else Verdict("revive", fresh.cause)  # R3r, R3
+    if gone and p and any(e.state in ("retired", "kept", "live") for e in own):
+        return Verdict("delete", cause)  # R3p
+    if not is_cascade(head.trace):
+        return Verdict("drop")  # R4
+    if gone and any(e.state == "live" for e in own):
+        return Verdict("retire", cause, memory_write=False)  # R5
+    return _NONE
+
+
+def _standing(
+    head: HeadView,
+    own: Sequence[EdgeView],
+    *,
+    gone: bool,
+    live: bool,
+    p: bool,
+    m: bool,
+    cause: str,
+) -> Verdict:
+    """R6p, R6: a standing row that is not served (superseded or duplicate)."""
+    if (gone and p) or m:
+        return Verdict("delete", cause)  # R6p
+    if live and any(e.state in ("kept", "retired") for e in own):
+        return Verdict("release")
+    return _judge(head, own)
+
+
+def _served(
+    own: Sequence[EdgeView],
+    frozen: str,
+    *,
+    gone: bool,
+    live: bool,
+    p: bool,
+    m: bool,
+    cause: str,
+) -> Verdict:
+    """R7-R13: a served head. A person's restore freezes the row only while an own
+    document is gone: once every one is live the row answers to them again, so R11
+    releases its edges, or under the mark R9 purges it."""
+    if gone and any(e.state == "retired" for e in own):
+        return Verdict("keep", cause, "restored")  # R7: a person restored the row
+    if frozen == "restored" and live:
+        frozen = ""
+    if frozen and (gone or m):
+        return Verdict("keep", cause, frozen)  # R8
+    if not frozen and ((gone and p) or m):
+        return Verdict("delete", cause)  # R9
+    if gone:
+        return Verdict("retire", cause)  # R10
+    if live and any(e.state in ("kept", "retired") for e in own):
+        return Verdict("release")  # R11
+    return _NONE  # R12, R13

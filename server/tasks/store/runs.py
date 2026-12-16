@@ -226,6 +226,14 @@ PRESENCE_HEAD_COLUMNS: tuple[str, ...] = (
     "completed_at",
     "environment",
 )
+# What a run linked to a pull request and shown only as presence is read for:
+# `PRESENCE_HEAD_COLUMNS` and the ids of its requirements, which their coverage is shown
+# by. The requirements' text is left in ClickHouse.
+LINKED_PRESENCE_HEAD_COLUMNS: tuple[str, ...] = (
+    *PRESENCE_HEAD_COLUMNS,
+    "arrayFilter(i -> i != '', arrayMap(r -> JSONExtractString(r, 'id'),"
+    " JSONExtractArrayRaw(requirements))) AS requirement_ids",
+)
 
 
 async def run_heads(

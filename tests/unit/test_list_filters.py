@@ -1,8 +1,11 @@
-"""Which knowledge.list filters combine with `delimiter`: the fields that refuse it, the
-fields that combine with it, and the refusal the handler answers before any read.
+"""Which knowledge.list filters combine with `delimiter` and with `deleted_only`: the
+fields that refuse each, the fields that combine with it, and the refusal the handler
+answers before any read.
 
 A change that adds a knowledge.list field puts it in `list_filters.DELIMITER_EXCLUSIVE`,
-with a sample value in `_NON_DEFAULT`, or in `_COMBINES`."""
+with a sample value in `_NON_DEFAULT`, or in `_COMBINES`; and in
+`list_filters.DELETED_ONLY_EXCLUSIVE` (a sample in `_NON_DEFAULT` or `_COMBINING_SAMPLE`)
+or `list_filters.DELETED_ONLY_COMPATIBLE`."""
 
 from __future__ import annotations
 
@@ -12,7 +15,7 @@ import pytest
 
 from server.core.errors import ValidationError
 from server.knowledge.api.models_knowledge import KnowledgeListInput, KnowledgeListOutput
-from server.knowledge.app import document_reads, list_directory
+from server.knowledge.app import deleted_documents, document_reads, list_directory
 from server.knowledge.domain import list_filters
 
 # The knowledge.list fields that combine with `delimiter` and with every other filter.
@@ -48,6 +51,18 @@ _NON_DEFAULT: dict[str, Any] = {
     "my_drafts": True,
     "protected": True,
 }
+# A value other than the default of each field of `_COMBINES` that `deleted_only` refuses.
+_COMBINING_SAMPLE: dict[str, Any] = {
+    "include_superseded": True,
+    "delimiter": "/",
+    "namespaces": ["other"],
+    "tags": ["specs"],
+    "tags_every": True,
+    "tags_none": ["draft"],
+    "since": "2026-01-01T00:00:00Z",
+    "until": "2026-02-01T00:00:00Z",
+    "exclude_replaced": True,
+}
 LISTED = KnowledgeListOutput(rows=[])
 
 
@@ -71,7 +86,12 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     async def no_read(*_: Any, **__: Any) -> Any:
         raise AssertionError("read before the request was refused")
 
+    async def deleted(input: KnowledgeListInput) -> KnowledgeListOutput:
+        reached.append("deleted")
+        return LISTED
+
     monkeypatch.setattr(list_directory, "list_directory", folder)
+    monkeypatch.setattr(deleted_documents, "list_deleted", deleted)
     monkeypatch.setattr(document_reads, "checked_knowledge_list", by_time)
     monkeypatch.setattr(list_directory, "readable_namespaces", no_read)
     return reached
@@ -111,7 +131,9 @@ async def test_every_delimiter_exclusive_field_refuses_with_delimiter(
 
 
 def test_every_list_field_is_classified_for_delimiter() -> None:
-    fields = set(KnowledgeListInput.model_fields)
+    # `deleted_only` is a listing of its own: classified for it below, and refused with
+    # `delimiter` as one of its exclusive fields.
+    fields = set(KnowledgeListInput.model_fields) - {"deleted_only"}
     exclusive = set(list_filters.DELIMITER_EXCLUSIVE)
     assert not exclusive & _COMBINES
     assert fields == exclusive | _COMBINES, (
@@ -138,3 +160,34 @@ async def test_without_delimiter_nothing_is_refused(reads: list[str]) -> None:
         with pytest.raises(AssertionError, match="not a folder listing"):
             await document_reads.handle_knowledge_list(_input(**{field: value}))
     assert reads == ["by_time"] * len(_NON_DEFAULT)
+
+
+def test_every_list_field_is_classified_for_deleted_only() -> None:
+    fields = set(KnowledgeListInput.model_fields)
+    exclusive = set(list_filters.DELETED_ONLY_EXCLUSIVE)
+    compatible = set(list_filters.DELETED_ONLY_COMPATIBLE)
+    assert not exclusive & compatible
+    assert fields == exclusive | compatible, (
+        f"unclassified: {sorted(fields - exclusive - compatible)}; "
+        f"not a field: {sorted((exclusive | compatible) - fields)}"
+    )
+
+
+@pytest.mark.parametrize("field", list_filters.DELETED_ONLY_EXCLUSIVE)
+async def test_every_deleted_only_exclusive_field_refuses_with_it(
+    reads: list[str], field: str
+) -> None:
+    samples = {**_NON_DEFAULT, **_COMBINING_SAMPLE}
+    if field not in samples:
+        pytest.fail(f"{field} has no sample in _NON_DEFAULT or _COMBINING_SAMPLE")
+    err = await _refusal(_input(deleted_only=True, **{field: samples[field]}))
+    assert err.code == "VALIDATION_FAILED"
+    assert err.extra == {"reason": "filter_combination", "fields": ["deleted_only", field]}
+    assert reads == []
+
+
+async def test_deleted_only_lists_with_its_compatible_fields(reads: list[str]) -> None:
+    out = await document_reads.handle_knowledge_list(
+        _input(deleted_only=True, uri_prefix=["docs/"], limit=10, fields=["title"])
+    )
+    assert out is LISTED and reads == ["deleted"]

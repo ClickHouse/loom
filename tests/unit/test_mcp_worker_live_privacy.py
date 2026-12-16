@@ -56,6 +56,7 @@ def test_live_ledger_ignores_arguments_results_and_exception_text(monkeypatch, s
         latency_ms=22,
         success=success,
         error_code="" if success else "INTERNAL_ERROR",
+        memory_key="key-canary",
         raw_args={"query": "input-canary", "run_id": "unknown-canary"},
         result={"document": {"text": "result-canary"}} if success else None,
         error=None if success else ValueError("exception-canary"),
@@ -67,6 +68,7 @@ def test_live_ledger_ignores_arguments_results_and_exception_text(monkeypatch, s
     assert event.success is success
     assert event.latency_ms == 22
     assert not event.run_id
+    assert not event.memory_key
     assert not event.response_tokens
     assert "canary" not in str(event.args)
 
@@ -204,10 +206,10 @@ def test_direct_live_call_still_refuses_a_narrow_protected_context(monkeypatch) 
     ids=["near_limit", "unicode", "large", "escaped", "array"],
 )
 def test_live_mcp_bounds_response_id(req_id, invalid) -> None:
-    from server.transport.mcp_op import invalid_private_request_id
+    from server.transport.mcp_op import invalid_request_id
 
     assert (
-        invalid_private_request_id(
+        invalid_request_id(
             {"method": "tools/call", "id": req_id, "params": {"name": "loom_knowledge_source_live"}}
         )
         is invalid
@@ -229,7 +231,7 @@ async def test_live_refuses_unbounded_ignored_argument_names_in_both_transports(
     request = Mock(body=AsyncMock(return_value=json.dumps(arguments).encode()))
     with pytest.raises(HTTPException) as refused:
         parsed = await http._parse_body(knowledge_source_live, request, "r")
-        http._checked_body(knowledge_source_live, "r", parsed, None)
+        http._checked_body(knowledge_source_live, "r", parsed)
     assert refused.value.status_code == 422
     assert len(str(refused.value.detail)) < 512
     response = mcp_call._validated_input(1, knowledge_source_live, arguments, "r")
@@ -327,7 +329,7 @@ async def test_live_refuses_an_escaped_lone_surrogate_argument_name(monkeypatch)
     )
     with pytest.raises(HTTPException) as refusal:
         parsed = await http._parse_body(knowledge_source_live, request, "r")
-        http._checked_body(knowledge_source_live, "r", parsed, None)
+        http._checked_body(knowledge_source_live, "r", parsed)
     assert refusal.value.status_code == 422
     response = mcp_call._validated_input(1, knowledge_source_live, await request.json(), "r")
     assert JSONResponse(response).status_code == 200
@@ -346,7 +348,7 @@ def test_live_reports_ignored_names_only_to_the_caller(monkeypatch, caplog, tran
     name = "private-note\n東京"
     arguments = {name: True}
     result = {"status": "unavailable"}
-    assert arg_check.private_argument_names_fit(op.input_model, arguments)
+    assert arg_check.names_fit(arg_check.unknown_args(op.input_model, arguments))
     if transport == "http":
         body = arg_check.response_body(op, arguments, result)
         assert arg_check.header_value(op, arguments, result) == "private-note%0A%E6%9D%B1%E4%BA%AC"
@@ -491,10 +493,10 @@ async def test_a_batched_live_read_writes_no_row_and_a_notification_gets_no_answ
 
 
 def test_a_live_notification_has_no_request_id_to_refuse() -> None:
-    from server.transport.mcp_op import invalid_private_request_id
+    from server.transport.mcp_op import invalid_request_id
 
     notification = {k: v for k, v in _live_entry(0, "direct").items() if k != "id"}
-    assert not invalid_private_request_id(notification)
+    assert not invalid_request_id(notification)
 
 
 @pytest.mark.asyncio

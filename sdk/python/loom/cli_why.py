@@ -19,10 +19,12 @@ numbers may name other lines: standard error says so, and `--json` adds
 repository, the path is the file's path in it, and the lines are read at the indexed
 commit.
 
-The answer names each pull request with the runs you can read linked to it: their goal,
-what they did and dropped, the decisions they recorded, their checks and the
-requirements no check covered. A run in a namespace you cannot read is not shown or
-counted. Then the decisions and constraints linked to the file. When no change can be
+The answer names each pull request with the runs linked to it that you read in full:
+their goal, what they did and dropped, the decisions they recorded, their checks and the
+requirements no check covered. A run whose namespace you cannot read, but whose presence
+you see (by default as a maintainer of the repository), is listed with its checks and
+"Details hidden" with whom to ask for read; any other is not shown or counted. Then the
+decisions and constraints linked to the file. When no change can be
 named, each reason is printed. A part of the answer that could not be read, such as the
 runs of the pull requests, is named on standard error. `--json` prints the server's
 answer as served, with `at_commit_refused` added as above.
@@ -168,14 +170,12 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         at = at or _checkout.pushed_commit(checkout)
         differs = bool(at) and _checkout.differs(checkout, path, at)
     else:
-        repo = _checkout.canonical_remote(repo) or repo
+        try:
+            repo = _checkout.repo_reference(repo)
+        except ValueError as e:
+            return _usage(str(e))
     if not repo and not args.namespace:
-        where = (
-            "this checkout has no origin that names a repository"
-            if checkout is not None
-            else "this directory is not a checkout of a repository"
-        )
-        return _usage(f"pass --repo; {where}")
+        return _usage(_checkout.no_repository(checkout))
     ask = _Ask(path, (first, last), repo, at, pushed=pushed, differs=differs)
     return asyncio.run(_run(args, base_url, ask))
 

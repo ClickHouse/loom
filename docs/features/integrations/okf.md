@@ -22,8 +22,10 @@ loom okf-lint ./knowledge                                 # offline check: exit 
 loom import-okf ./knowledge --namespace <ns> --dry-run    # plan the write-back
 ```
 
-All three take `--server-url`, `--token` (default `$LOOM_API_KEY`, then
-`~/.loom/token`) and `--org` (default: the token's `org` claim); `okf-lint` needs none of
+All three take `--server-url`, `--token` and `--org` (default: the token's `org` claim).
+The server and the token come from the flags, the environment, the session `loom login`
+stored or a saved token, in the
+[client commands' order](../../reference/cli.md#where-it-runs); `okf-lint` needs none of
 them. Every flag is in the [CLI reference](../../reference/cli.md).
 
 ## Export

@@ -36,6 +36,16 @@ FUNCTION_KINDS: tuple[str, ...] = ("function", "method", "fixture")
 # note can tell whether there are others.
 STALE_SHOWN = 3
 STALE_SAMPLE = STALE_SHOWN + 1
+# Paths whose rows spell a member after a `.` (Java's and Scala's `<scope>::Type.member`)
+_DOT_MEMBER_PATH = r"\.(java|scala|sc)$"
+# The kinds of a `.` member there, the JVM lanes': the objects and columns a Java file's
+# SQL creates are named under the file's scope too (`<scope>::Analytics.events`), so a
+# Scala type alias (`type`) is left out with SQL's `CREATE TYPE`; it has no callers to
+# fold. A SQL `CREATE FUNCTION` is a `function` too, but its signature is
+# `function <name>`, where a Java method's is its parameter list, a Scala method's its
+# type and parameter lists (empty for `def total: Long`), and the compiler tier's a JVM
+# descriptor
+_DOT_MEMBER_KINDS = ("class", "interface", "enum", "record", "function")
 
 
 def _marks_in_force(keys: str) -> str:
@@ -55,9 +65,10 @@ def _marks_in_force(keys: str) -> str:
 def _stale_read_groups(paths: list[str]) -> Iterator[list[str]]:
     """`paths` grouped so one statement's two list parameters each render within
     `FIELD_BYTES`: the paths, and every path's mark under each tier. The marks list is
-    the larger — four marks a path, each prefixed — and it is the one a round of long
-    paths pushes past the field's bound. Both are cut together because a mark answers
-    for its own path: a mark bound in another statement reads that path fresh here."""
+    the larger — a mark a path for each tier, each prefixed — and it is the one a round
+    of long paths pushes past the field's bound. Both are cut together because a mark
+    answers for its own path: a mark bound in another statement reads that path fresh
+    here."""
     return chunks_multi(
         paths,
         widths=lambda p: (
@@ -607,16 +618,22 @@ class SymbolsMixin(CodeRepoBase):
     async def scip_stale_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
         """Paths a compiler-tier edge may not be read from as current: the fast tier
         wrote the file's row after the compiler tier last ran (the `.py` watermark,
-        `scip_commit_py`, for a Python file when there is one, `scip_commit`
-        otherwise), deleted the file, or holds no row for it, or the compiler tier's
-        last delta for it skipped its document (a `SCIP_STALE_PREFIX` row). The fast tier
-        writes a file row when the file's bytes change, so a row newer than the
-        watermark is content the compiler tier has not seen; a deleted or unknown file
-        is a tree the compiler tier's rows no longer describe; a skipped document left
-        the rows of its earlier state, until this build applies the file again
-        (`_marks_in_force`). Both lists travel in statements that each fit one
-        HTTP form field, `paths` and its four marks a path cut together
-        (`_stale_read_groups`)."""
+        `scip_commit_py`, for a Python file when there is one, `scip_commit_jvm` for
+        `.java` / `.scala` when there is one, `scip_commit` otherwise), deleted the
+        file, or holds no row for it, or the compiler tier's last delta for it skipped
+        its document (a `SCIP_STALE_PREFIX` row). The fast tier writes a file row when
+        the file's bytes change, so a row newer than the watermark is content the
+        compiler tier has not seen; a deleted or unknown file is a tree the compiler
+        tier's rows no longer describe; a skipped document left the rows of its earlier
+        state, until this build applies the file again (`_marks_in_force`). Both lists
+        travel in statements that each fit one HTTP form field, `paths` and its marks
+        under every tier cut together (`_stale_read_groups`).
+
+        The JVM watermark's time is when the fast tier reached the commit the build
+        indexed (the delta's `indexed_at`), not when its delta applied, and a Java or
+        Scala row is current for it when written before that second or at that commit
+        (`indexed_commit`): a row the fast tier wrote for a later commit while the
+        build ran, in that same second too, is stale."""
         if not paths:
             return set()
         asked = list(dict.fromkeys(paths))
@@ -632,12 +649,22 @@ class SymbolsMixin(CodeRepoBase):
                      WHERE org = {org:String} AND namespace = {ns:String}) AS t_scip,
                     (SELECT maxIf(updated_at, state_key = 'scip_commit_py')
                      FROM loom.code_index_state FINAL
-                     WHERE org = {org:String} AND namespace = {ns:String}) AS t_py
+                     WHERE org = {org:String} AND namespace = {ns:String}) AS t_py,
+                    (SELECT max(updated_at) FROM loom.code_index_state FINAL
+                     WHERE org = {org:String} AND namespace = {ns:String}
+                       AND state_key = 'scip_commit_jvm') AS t_jvm,
+                    (SELECT any(state_value) FROM loom.code_index_state FINAL
+                     WHERE org = {org:String} AND namespace = {ns:String}
+                       AND state_key = 'scip_commit_jvm') AS c_jvm
                 SELECT path
                 FROM loom.code_files FINAL
                 WHERE org = {org:String} AND namespace = {ns:String}
                   AND path IN {paths:Array(String)} AND tombstoned_at IS NULL
-                  AND created_at <= if(endsWith(path, '.py') AND t_py > toDateTime(0), t_py, t_scip)
+                  AND if((endsWith(path, '.java') OR endsWith(path, '.scala'))
+                         AND t_jvm > toDateTime(0),
+                         created_at < t_jvm OR (c_jvm != '' AND indexed_commit = c_jvm),
+                         created_at <= if(endsWith(path, '.py') AND t_py > toDateTime(0),
+                                          t_py, t_scip))
                   AND path NOT IN ("""
                 + _marks_in_force("state_key IN {marks:Array(String)}")
                 + """)
@@ -936,25 +963,49 @@ class SymbolsMixin(CodeRepoBase):
     async def members_of(
         self, org: str, ns: str, qualified_names: list[str], limit: int = 64
     ) -> list[dict[str, Any]]:
-        """Direct members of container symbols: rows whose
-        qualified name extends a seed's by exactly one `::` segment. The key
-        starts `(org, namespace, tier, qualified_name)`, so each seed is a
-        range read per tier, never a namespace scan."""
+        """Direct members of container symbols: rows whose qualified name extends a
+        seed's by exactly one `::` segment, or for a Java or Scala row one `.` member (a
+        nested type `m::Outer.Inner` is a member of `m::Outer`, its method
+        `m::Outer.Inner.run` is not). A `.` member is a type or a method a JVM lane or the
+        compiler tier wrote, never an object or a column of the file's SQL
+        (`_DOT_MEMBER_KINDS`). The key starts `(org, namespace, tier, qualified_name)`,
+        and the key analysis reads no bound inside `arrayExists`: `lo` and `hi` hold every
+        seed's members (`q::…` and `q.…` sort from `q` to below `q;`), so the read is one
+        range per tier, from the least seed to the greatest. Each arm tests the prefix
+        first and the path pattern last. The pattern is bound, never interpolated
+        (ClickHouse string literals eat backslashes)."""
         if not qualified_names:
             return []
+        seeds = qualified_names[:8]
         rows = await self._ch.query_all(
             """
             SELECT symbol_id, qualified_name, name, kind, path, tier, start_line
             FROM loom.code_symbols FINAL
             WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+              AND qualified_name >= {lo:String} AND qualified_name < {hi:String}
               AND arrayExists(
-                    q -> startsWith(qualified_name, concat(q, '::'))
-                         AND position(substring(qualified_name, length(q) + 3), '::') = 0,
+                    q -> (startsWith(qualified_name, concat(q, '::'))
+                          AND position(substring(qualified_name, length(q) + 3), '::') = 0)
+                         OR (startsWith(qualified_name, concat(q, '.'))
+                             AND position(substring(qualified_name, length(q) + 2), '.') = 0
+                             AND has({dot_member_kinds:Array(String)}, kind)
+                             AND NOT (kind = 'function' AND startsWith(signature, 'function '))
+                             AND match(path, {dot_member_path:String})),
                     {qns:Array(String)})
             ORDER BY qualified_name
             LIMIT {limit:UInt32}
             """,
-            {"org": org, "ns": ns, "qns": qualified_names[:8], "limit": int(limit)},
+            {
+                "org": org,
+                "ns": ns,
+                "qns": seeds,
+                "lo": min(seeds),
+                # `;` sorts after both `:` and `.`, in bytes as in code points
+                "hi": max(f"{q};" for q in seeds),
+                "limit": int(limit),
+                "dot_member_path": _DOT_MEMBER_PATH,
+                "dot_member_kinds": list(_DOT_MEMBER_KINDS),
+            },
         )
         return _prefer_scip(rows)
 

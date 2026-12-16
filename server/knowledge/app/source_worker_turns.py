@@ -144,7 +144,7 @@ RECORD_LEASE_WAIT_SECONDS = 1.0  # not a setting: bounds what a record adds to a
 # The end of a copy's address, which a page of `stored` names as its cursor.
 _ADDRESS_END = re.compile(r"[0-9a-f]{64}")
 # Why the audit row of a retirement a commit's observations asked for says it happened.
-_REPORTED = "reported"
+_REPORTED = retirement_queue.REPORTED
 
 
 def _worker_subject(org: str) -> str:
@@ -227,7 +227,7 @@ async def _rows_at_home(org: str, home: str, subject: str) -> dict[tuple[str, st
     rows = await store.assigned_to(
         org, home, subject, limit=int(settings.knowledge_sources_max_per_namespace)
     )
-    states = await store.read_states(org, home, [row.name for row in rows])
+    states = await store.read_states(org, home, {row.name: row.source_id for row in rows})
     found: dict[tuple[str, str], _Due] = {}
     for src in rows:
         try:
@@ -245,7 +245,9 @@ async def _offers_across(org: str, subject: str) -> list[_Offer]:
     over their sync states, never a read per namespace. The rows come without their
     items; `_row_of` reads the one a turn is about to start on."""
     rows = await store.assigned_across(org, subject)
-    states = await store.read_states_of(org, [(row.namespace, row.name) for row in rows])
+    states = await store.read_states_of(
+        org, {(row.namespace, row.name): row.source_id for row in rows}
+    )
     offers: list[_Offer] = []
     for row in rows:
         try:
@@ -660,6 +662,7 @@ async def handle_knowledge_source_worker_commit(
             src.org,
             src.namespace,
             src.name,
+            source_id=src.source_id,
             state_value=turn.stored.get("state_value", ""),
             detail=after,
         )
@@ -786,7 +789,9 @@ async def _retire_observed(
     if not held:
         return 0
     await _still_current(turn)
-    await source_retirements.retire_listed(item, held)
+    await source_retirements.retire_listed(
+        item, held, records=source_retirements.Deferrals.of(item)
+    )
     return len(held)
 
 
@@ -1141,6 +1146,7 @@ async def _record(
                     src.org,
                     src.namespace,
                     src.name,
+                    source_id=src.source_id,
                     state_value=stored.get("state_value", ""),
                     detail=after,
                 )

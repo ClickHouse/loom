@@ -831,7 +831,7 @@ def ending(world: _World, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     async def insert(src) -> None:
         events.append(("row", src.active, src.pending_delete, src.worker_history))
 
-    async def state(org, namespace, name, *, state_value, detail) -> None:
+    async def state(org, namespace, name, *, source_id, state_value, detail) -> None:
         events.append(("state", name, detail))
 
     monkeypatch.setattr(w.source_ops, "sources_lease", lease)
@@ -1379,7 +1379,7 @@ def test_sync_prints_the_held_count(monkeypatch, capsys) -> None:
     assert capsys.readouterr().out.splitlines() == [
         "team docs: 2 of 2 source(s) synced, 3 written, 0 retired, 0 unconverted, "
         "1 skipped, 4 held by a required suite, 0 mined for decisions",
-        "held files: loom knowledge source list --namespace 'team docs'",
+        "held files: loom knowledge source list --namespace 'team docs' --org org",
     ]
 
 
@@ -2582,7 +2582,7 @@ async def test_the_namespace_row_keeps_the_hint_time_until_a_turn_records_a_late
     written without the key (as a build without it writes one) is given a time."""
     writes: dict[tuple[str, str], dict[str, Any]] = {}
 
-    async def write_state(org, namespace, key, *, state_value, detail) -> None:
+    async def write_state(org, namespace, key, *, source_id, state_value, detail) -> None:
         writes[(namespace, key)] = detail
 
     monkeypatch.setattr(source_sync.store, "write_state", write_state)

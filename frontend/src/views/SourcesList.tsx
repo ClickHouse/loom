@@ -49,6 +49,13 @@ import {
   isAssignedSource,
   isWorkerSource,
   kindLabel,
+  canReadAgain,
+  channelName,
+  channelStatusWords,
+  slackChannelsOf,
+  slackErrorShown,
+  slackFollowLine,
+  slackLimitLine,
   slackRowLine,
   outsideBound,
   workerModeWords,
@@ -235,6 +242,18 @@ function SourceRow({
   const reasons = unconvertedDetail(s.sync.unconverted_reasons);
   // How many documents its exclusion list keeps out; its details list them.
   const excluded = excludedWords(s.excluded);
+  // A Slack source: the first channel it stopped reading, when its next request goes out
+  // after Slack limited it, and a warning once it follows Slack's deletions and edits
+  // more than 26 hours late. The follow times themselves are in its details.
+  const slack = s.kind === "slack" && !privateSync;
+  const stopped = slack ? slackChannelsOf(s).filter((c) => c.status !== "ok") : [];
+  const channelLine = stopped.length
+    ? `${channelStatusWords(stopped[0].status, channelName(stopped[0]))}${stopped.length > 1 ? ` +${stopped.length - 1} more` : ""}`
+    : "";
+  const limit = slack ? slackLimitLine(s.sync) : "";
+  const follow = slack ? slackFollowLine(s.sync) : null;
+  const errorShown =
+    !!s.sync.error && s.sync.status !== "ok" && (s.kind !== "slack" || slackErrorShown(s.sync, stopped));
   return (
     <li className="flex items-start gap-2 text-sm min-w-0" data-source={s.name}>
       <div className="min-w-0 flex-1">
@@ -336,9 +355,10 @@ function SourceRow({
         {withheld && <div className="text-xs text-text-muted break-words">{withheld}</div>}
         {outside && <div className="text-xs text-text-muted break-words">{outside}</div>}
         {silent && <div className="text-xs text-text-muted break-words">{silent}</div>}
-        {s.sync.error && s.sync.status !== "ok" && (
-          <div className="text-xs text-text-muted break-words">{s.sync.error}</div>
-        )}
+        {channelLine && <div className="text-xs text-text-muted break-words">{channelLine}</div>}
+        {limit && <div className="text-xs text-text-muted break-words">{limit}</div>}
+        {follow?.behind && <div className="text-xs text-warn break-words">{follow.text}</div>}
+        {errorShown && <div className="text-xs text-text-muted break-words">{s.sync.error}</div>}
       </div>
       {items.length > 0 && <RowMenu name={s.name} items={items} onOpen={onMenu} />}
     </li>
@@ -458,8 +478,10 @@ function ScopedSourcesList({
   useEffect(() => {
     if (connection) requestAnimationFrame(() => connectionNote.current?.querySelector("a")?.focus());
   }, [connection]);
-  // Details is a read: any reader may open it.
+  // Details is a read: any reader may open it. `channels`: opened from "Read a channel
+  // again…", with the focus on the Channels heading.
   const [details, setDetails] = useState<string | null>(null);
+  const [detailsChannels, setDetailsChannels] = useState(false);
   // The person's own worker accounts, in the Library's section: the entry shows once the
   // server answered `ok` to a one-row read, whatever the caller may add here, since the
   // server decides who may hold an account. A refusal, a deployment with no source worker,
@@ -644,6 +666,17 @@ function ScopedSourcesList({
     if (!closed && served && ["gdrive", "notion", "linear"].includes(s.kind)) {
       items.splice(items.indexOf(sync) + 1, 0, { label: "Push notifications", icon: "refresh", onSelect: act("push") });
     }
+    // A Slack channel that became private or shared, or that the app left, is read again
+    // from its row in the source's details.
+    if (!closed && served && s.kind === "slack" && slackChannelsOf(s).some((c) => canReadAgain(c.status)))
+      items.splice(items.indexOf(retire), 0, {
+        label: "Read a channel again…",
+        icon: "refresh",
+        onSelect: () => {
+          setDetailsChannels(true);
+          setDetails(s.name);
+        },
+      });
     return disable(items);
   };
   const close = (v: boolean) => {
@@ -779,7 +812,10 @@ function ScopedSourcesList({
               namespace={namespace}
               items={menu(s)}
               holdFacts={holdFacts}
-              onOpen={() => setDetails(s.name)}
+              onOpen={() => {
+                setDetailsChannels(false);
+                setDetails(s.name);
+              }}
               onMenu={askPlacement}
             />
           ))}
@@ -832,6 +868,7 @@ function ScopedSourcesList({
               onExclusionsChanged?.();
             }}
             onShowDocuments={onShowDocuments}
+            focusChannels={detailsChannels}
             onClose={() => setDetails(null)}
           />
         </Suspense>
@@ -1031,6 +1068,7 @@ function ScopedSourcesList({
               enabled={state.kind === "ready" && state.enabled}
               access={acting.source.access}
               worker={workerKind(acting.source)}
+              documentsOnHold={acting.source.documents_on_hold}
               onOpenChange={close}
               onRetired={reload}
             />

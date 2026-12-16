@@ -74,7 +74,8 @@ export interface GroupConfirmDialogProps {
   /** The action's words, which title the dialog and its button. */
   title: string;
   items: readonly GroupItem[];
-  /** `needsRole("writer", ns)` for a namespace the caller is known not to write, else null. */
+  /** Why the caller may not write `namespace` (`needsRole("writer", ns)` for a known viewer,
+   *  the maintainer on a repository's trunk), else null. */
   writerReason: (namespace: string) => string | null;
   onDone: () => void;
 }
@@ -83,7 +84,7 @@ export interface GroupConfirmDialogProps {
  * A group confirm: the marked sections it closes, listed first, then one
  * `knowledge.update_metadata` per document (a few documents at a time) with each section's
  * own commit as its `seen_commit`. Only documents the caller may write are sent; the others
- * are named as left out for want of the writer role. A required note goes with every
+ * are named as left out, under each reason they share. A required note goes with every
  * document.
  */
 export function GroupConfirmDialog({
@@ -98,7 +99,13 @@ export function GroupConfirmDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const writable = writableItems(items, writerReason);
-  const leftOut = [...new Set(items.filter((it) => writerReason(it.namespace) !== null).map((it) => it.title))];
+  // The documents left out, by why: a repository's trunk needs its maintainer, another
+  // namespace its writer.
+  const leftOut = new Map<string, Set<string>>();
+  for (const it of items) {
+    const reason = writerReason(it.namespace);
+    if (reason !== null) leftOut.set(reason, (leftOut.get(reason) ?? new Set()).add(it.title));
+  }
 
   const submit = async () => {
     if (!note.trim()) {
@@ -133,9 +140,11 @@ export function GroupConfirmDialog({
             </li>
           ))}
         </ul>
-        {leftOut.length > 0 && (
-          <p className="m-0 text-xs text-text-muted">{docsText("ui.repo.others", { names: leftOut.join(", ") })}</p>
-        )}
+        {[...leftOut].map(([reason, names]) => (
+          <p key={reason} className="m-0 text-xs text-text-muted">
+            {docsText("ui.repo.left_out", { names: [...names].join(", "), reason })}
+          </p>
+        ))}
         <TextAreaField
           id="group-confirm-note"
           label={docsText("ui.still_accurate.note")}

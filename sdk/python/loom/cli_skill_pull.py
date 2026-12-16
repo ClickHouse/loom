@@ -30,6 +30,7 @@ from typing import Any
 import httpx
 
 from loom import cli_output
+from loom._address import server_shown
 from loom.cli_output import print_notes
 from loom.cli_skill import GET_OP, LIST_OP, _action, _ask, _caller_flags, _named, _shown, _texts
 from loom.credentials import signed_in_server
@@ -321,7 +322,7 @@ def copy_report(
     pull = ["loom", "skill", "pull", skill]
     return {
         "path": str(folder),
-        "server": lock.server,
+        "server": server_shown(lock.server),
         "skill": skill,
         "revision": lock.revision,
         "files": _EDITED if edited(folder, lock) else _UNCHANGED,
@@ -343,7 +344,8 @@ def render_status(reports: list[dict[str, Any]]) -> str:
         if r["pull"]:
             served += f": revision {r['published_revision']} is published"
         elif served == _ELSEWHERE:
-            served += f" ({r['server']})"
+            # Any report's address goes through the rule; `copy_report`'s own reads the same.
+            served += f" ({server_shown(r['server'])})"
         line = f"{r['path']}  {r['skill']} revision {r['revision']}  {r['files']}, {served}"
         lines.append(line if r["reviewed"] else f"{line}, not reviewed")
         if r["pull"]:

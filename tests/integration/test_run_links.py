@@ -303,7 +303,6 @@ async def test_the_pr_history_resolves_branch_trailer_and_direct_links(
     fork_pr = MergedPR(
         number=21,
         title="Fix the fork's case",
-        body_excerpt="",
         author="eve",
         labels=[],
         merge_commit_sha=w["squash"],
@@ -341,6 +340,63 @@ async def test_the_pr_history_resolves_branch_trailer_and_direct_links(
         21: [fork_run],
     }
     assert linked.by_pr[21][0]["link_source"] == "trailer"
+
+
+@pytest.mark.asyncio
+async def test_trailer_in_a_decisions_block_links_the_run(
+    widgets: dict[str, Any], monkeypatch: pytest.MonkeyPatch, ch_client: Any
+) -> None:
+    """With no git hook, a merged PR whose description ends with a Loom decisions block
+    naming the run links it after the PR history pass, by the block's `Loom-Run:` line.
+    The stored excerpt and linked issues hold nothing from the block."""
+    from server.clients.github import MergedPR
+    from server.code.store.index import CodeRepo
+    from server.code.workers import pr_history
+    from server.memory.domain import pr_block
+
+    w = widgets
+    run_id = f"run-block-{uuid.uuid4().hex[:8]}"
+    await _begin(w, run_id, "feat/cache")
+    entry = pr_block.BlockEntry(
+        key="decision:" + "ab" * 8,
+        stage="decided",
+        outcome="Keep the widgets cache warm, fixes #12",
+        scenario="Widget cache on deploy.",
+        reasoning="A cold cache costs 2 s on the first request.",
+        alternatives=(),
+    )
+    block = pr_block.render([entry], (), more=0, private=0, run_ids=[run_id]).text
+    merged = _ago(0.5)
+    pr = MergedPR(
+        number=31,
+        title="Keep the widgets cache warm",
+        author="dana",
+        labels=[],
+        merge_commit_sha=_sha(),
+        merged_at=merged,
+        updated_at=merged,
+        opened_at=merged - timedelta(hours=1),
+        files=["src/widgets.py"],
+        body=f"Fixes #3.\n\n{block}\n",
+        target_branch="main",
+    )
+
+    async def merged_prs(_cfg: Any, _since: Any) -> list[MergedPR]:
+        return [pr]
+
+    monkeypatch.setattr(pr_history, "_merged_prs", merged_prs)
+    result = pr_history.CodePrHistoryResult()
+    assert await pr_history._sync_repo(w["cfg"], CodeRepo(), result)
+    assert (result.prs_upserted, result.trailer_markers, result.errors) == (1, 1, [])
+
+    code = await _code(w, run_id)
+    assert [(p.pr_number, p.source, p.merged) for p in code.prs] == [(31, "trailer", True)]
+    (row,) = ch_client.query(
+        "SELECT body_excerpt, linked_issues FROM loom.code_pr_history FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND pr_number = 31",
+        parameters={"org": w["org"], "ns": w["trunk"]},
+    ).named_results()
+    assert row == {"body_excerpt": "Fixes #3.\n\n\n", "linked_issues": [3]}
 
 
 @pytest.mark.asyncio

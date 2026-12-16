@@ -16,6 +16,7 @@
  */
 
 import { AccountClient } from "./account.js";
+import { checkBaseUrl, serverShown } from "./address.js";
 import { type AssistantChat, assistantChat } from "./assistant.js";
 import { type Capabilities, capabilities as fetchCapabilities } from "./capabilities.js";
 import { DEFAULT_SERVER, LocalCredential, StoredLogin, sameServer, signedInServer } from "./credentials.js";
@@ -24,6 +25,7 @@ import { type KnowledgeFiles, knowledgeFiles } from "./files.js";
 import { OP_BY_NAME, OPS, type OpMap, type OpName, type OpSpec } from "./generated/ops.js";
 import { machineLogin } from "./machine.js";
 import { envVar, isBrowser } from "./runtime.js";
+import { trimTrailingSlashes } from "./slashes.js";
 import { type CallOptions, type CallResult, Transport, type TransportOptions } from "./transport.js";
 
 export type OpInput<K extends OpName> = OpMap[K]["input"];
@@ -160,6 +162,8 @@ export function readEnv(opts: LoomClientOptions = {}): TransportOptions {
   const { profile, ...rest } = opts;
   if (profile) return withProfile(rest, profile);
   const baseUrl = (opts.baseUrl || envVar("LOOM_BASE_URL") || "").trim() || DEFAULT_SERVER;
+  // Checked before a credential provider reads the address, so a refused address raises this error.
+  checkBaseUrl(trimTrailingSlashes(baseUrl));
   if (opts.tokenProvider) return { ...rest, baseUrl };
   // A blank value is unset: `LOOM_API_KEY=""` in a shell profile counts as no key.
   const apiKey = [opts.apiKey, envVar("LOOM_API_KEY")].map((v) => v?.trim()).find((v) => v) || undefined;
@@ -176,6 +180,6 @@ function withProfile(opts: Omit<LoomClientOptions, "profile">, profile: string):
   const server = signedInServer(profile);
   if (server === undefined) throw new AuthError(`not signed in (profile '${profile}'); run \`loom login\``);
   if (opts.apiKey?.trim() || opts.tokenProvider || (opts.baseUrl && !sameServer(opts.baseUrl, server)))
-    throw new LoomError(`profile '${profile}' is a session for ${server}; pass one or the other`);
+    throw new LoomError(`profile '${profile}' is a session for ${serverShown(server)}; pass one or the other`);
   return { ...opts, baseUrl: server, apiKey: undefined, tokenProvider: new StoredLogin(profile, server, opts) };
 }

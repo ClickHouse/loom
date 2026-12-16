@@ -169,7 +169,7 @@ file (`same_path`), the same symbol (`same_symbol`), or a file that calls a symb
 other changes (`radius`). Advisory: Loom never locks a file. See
 [intents and overlaps](features/runs.md#intents-and-overlaps).
 
-**Pinned** — a memory marked by `memory.pin`. A conflicting write against a pinned memory
+**Pinned** — a memory written with `pinned: true` (`memory.set`, or `memory.pin`). A conflicting write against a pinned memory
 is rejected with `409 PINNED_CONFLICT`.
 
 **Plane** — a product area with its own ops and tables: memory, knowledge, conversation,

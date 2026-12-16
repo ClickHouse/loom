@@ -633,12 +633,11 @@ async def parked_heads(
 @dataclass(frozen=True)
 class Barrier:
     """What a search's barrier saw: each namespace holding a revision that still owes
-    ClickHouse a target, with its current generation, whether one it reads has a write
-    stamp within the read-your-writes window, whether one holds a parked delivery, and
-    the newest unconfirmed marker one holds (`server.core.unconfirmed`), 0 for none."""
+    ClickHouse a target, with its current generation, whether one holds a parked
+    delivery, and the newest unconfirmed marker one holds (`server.core.unconfirmed`), 0
+    for none."""
 
     behind: dict[str, int]
-    fresh: bool
     parked: bool = False
     marked: int = 0
 
@@ -667,27 +666,23 @@ async def barrier(
     org: str,
     namespaces: Sequence[str] | None,
     owed: int,
-    window_s: float,
     *,
     parked: Parked | None = None,
     marked: bool = False,
 ) -> Barrier:
     """One statement, so one snapshot: the namespaces (any of the org's when None) holding
     a revision that owes ClickHouse one of the `owed` targets, each with its current
-    generation (a later commit numbers its revision above it), and whether one of them has
-    a write stamp within `window_s` on Postgres's clock. A stamp may trail its write by
-    `write_stamps.SLACK_S`, so the window is widened by that; `window_s` <= 0 reads no
-    stamps. With `parked`, also whether one of them holds a parked delivery owing one of
-    `owed` (`Parked`), which no watermark covers; with `marked`, the id of the newest
-    unconfirmed marker they hold, which bounds the markers a wait confirms."""
+    generation (a later commit numbers its revision above it). With `parked`, also whether
+    one of them holds a parked delivery owing one of `owed` (`Parked`), which no watermark
+    covers; with `marked`, the id of the newest unconfirmed marker they hold, which bounds
+    the markers a wait confirms."""
     if pg.unstorable(org):
-        return Barrier({}, False)  # Postgres holds no such org, so nothing of it is owed
+        return Barrier({})  # Postgres holds no such org, so nothing of it is owed
     args: list[Any] = [org, owed]
-    scoped = stamped = ""
+    scoped = ""
     if namespaces is not None:
         args.append([n for n in namespaces if not pg.unstorable(n)])
         scoped = " AND g.scope = ANY($3::text[])"
-        stamped = " AND s.namespace = ANY($3::text[])"
     # The namespace list filters scope_generations, so each listed namespace is one probe
     # of memory_deliveries_owed that stops at its first row owing one of `owed`.
     sql = (
@@ -697,13 +692,6 @@ async def barrier(
         "  WHERE d.org = g.org AND d.namespace = g.scope "
         f"  AND {_OWED_DELIVERY} AND d.targets & $2 <> 0)"
     )
-    if window_s > 0:
-        args.append(float(window_s + write_stamps.SLACK_S))
-        sql += (
-            " UNION ALL SELECT 'fresh', NULL, NULL WHERE EXISTS ("
-            f"  SELECT 1 FROM {write_stamps.TABLE} s WHERE s.org = $1{stamped}"
-            f"  AND s.stamp >= statement_timestamp() - make_interval(secs => ${len(args)}))"
-        )
     if parked is not None:
         exists = _parked_exists(parked, scoped=namespaces is not None)
         sql += f" UNION ALL SELECT 'parked', NULL, NULL WHERE {exists}"
@@ -723,12 +711,7 @@ async def barrier(
     rows = await pg.fetch(sql, *args)
     behind = {r["scope"]: int(r["generation"]) for r in rows if r["kind"] == "behind"}
     kinds = {r["kind"]: r["generation"] for r in rows}
-    return Barrier(
-        behind,
-        fresh="fresh" in kinds,
-        parked="parked" in kinds,
-        marked=int(kinds.get("marked") or 0),
-    )
+    return Barrier(behind, parked="parked" in kinds, marked=int(kinds.get("marked") or 0))
 
 
 async def parked_in(org: str, namespaces: Sequence[str], owed: int, kind: Parked) -> bool:
@@ -1365,11 +1348,13 @@ async def commit_versions(
     idempotency: tuple[str, str, int] | None = None,
     publisher_lease: bool = True,
     refuse_values: bool = False,
+    caused: Sequence[jobs.Spec] = (),
 ) -> Committed:
     """Commit `rows` (full loom.memory version rows): heads, revisions with
     `audits[i]` (row i's hash-only loom.audit_log row), deliveries (`targets`: one
-    for every row, or row i's; a deleted decision's also owes DECISION_RECORD) and the
-    idempotency key's committed state, in one transaction.
+    for every row, or row i's; a deleted decision's also owes DECISION_RECORD), the
+    idempotency key's committed state and the jobs the rows cause (`caused`, enqueued
+    after the heads, the lock order), in one transaction.
 
     The publisher of these rows holds their deliveries for
     LOOM_PG_REQUEST_LEASE_SECONDS under `COMMIT_TOKEN`; with `publisher_lease` False
@@ -1476,6 +1461,7 @@ async def commit_versions(
             kept = len(scopes) == 1
             if not kept:
                 await conn.execute(_RETRY)
+        await jobs.enqueue_all(caused, conn=conn)
     return Committed(
         rows=[decode_row(r) for r in stored],
         audits=[dict(a) for a in audits],
@@ -1728,7 +1714,8 @@ async def _complete_in(
         done,
         LATE_DELIVERY_S,
     )
-    # A searched target cleared: the namespace's write stamp is raised before the commit.
+    # A searched target cleared: the namespace's write stamp is raised before the commit,
+    # for the publication lanes' evidence rule (`write_stamps.newest_age`).
     cleared = {(r["org"], r["namespace"]) for r in locked if int(r["targets"]) & done & SEARCHED}
     if cleared and not write_stamps.note(cleared):
         raise RuntimeError("a searched delivery was cleared outside pg.transaction()")
@@ -3065,6 +3052,63 @@ async def superseded_heads(org: str, rows: Sequence[RowKey], *, scope: Any) -> l
         *args,
     )
     return [{**r, "superseded_at": datetime.fromisoformat(r["superseded_at"])} for r in found]
+
+
+async def heads_holding_ids(org: str, memory_ids: Sequence[str]) -> list[dict[str, Any]]:
+    """Every head of `org` that holds one of `memory_ids`, a deleted one included, through
+    `memory_current_by_id`. Read durably (`_read`): the code-link worker writes ClickHouse
+    links from it."""
+    if not memory_ids or pg.unstorable(org):
+        return []
+    rows = await _read(
+        f"SELECT {_HEAD} FROM loom.memory_current c "
+        "WHERE c.org = $1 AND c.memory_id = ANY($2::uuid[])",
+        org,
+        sorted({UUID(mid) for mid in memory_ids}),
+        durable=True,
+    )
+    return [decode_head(r) for r in rows]
+
+
+async def heads_holding_ids_in(ids: Sequence[tuple[str, str, str]]) -> list[dict[str, Any]]:
+    """`heads_holding_ids` for (org, namespace, memory_id) triples of any number of orgs,
+    in one statement: every head of each triple's namespace that holds its id."""
+    keys = sorted({(o, n, UUID(mid)) for o, n, mid in ids if not pg.unstorable([o, n])})
+    if not keys:
+        return []
+    rows = await _read(
+        f"SELECT {_HEAD} FROM unnest($1::text[], $2::text[], $3::uuid[]) "
+        "AS k(org, namespace, memory_id) "
+        # each triple's heads through `memory_current_by_id`; OFFSET 0 keeps the planner
+        # from turning the probe into a join that may hash every head
+        "CROSS JOIN LATERAL (SELECT * FROM loom.memory_current m WHERE m.org = k.org "
+        "AND m.memory_id = k.memory_id AND m.namespace = k.namespace OFFSET 0) c",
+        *[[k[i] for k in keys] for i in range(3)],
+        durable=True,
+    )
+    return [decode_head(r) for r in rows]
+
+
+async def linkable_ids(ids: Sequence[tuple[str, str]]) -> set[tuple[str, str]]:
+    """Of these (org, memory_id) pairs, of any number of orgs, those a code link may name:
+    a head holds the id that is not deleted and whose key does not start `obs:` (a raw
+    tool observation). Read durably: ClickHouse deletes the links of the others."""
+    keys = sorted({(o, UUID(mid)) for o, mid in ids if not pg.unstorable(o)})
+    if not keys:
+        return set()
+    rows = await _read(
+        "SELECT DISTINCT k.org, k.memory_id FROM unnest($1::text[], $2::uuid[]) "
+        "AS k(org, memory_id) "
+        # each pair's heads through `memory_current_by_id`, filtered outside the probe: an
+        # EXISTS, or the filters inside it, lets the planner scan every live head instead
+        "CROSS JOIN LATERAL (SELECT c.memory_key, c.row->>'tombstoned_at' AS gone "
+        "FROM loom.memory_current c WHERE c.org = k.org AND c.memory_id = k.memory_id "
+        "OFFSET 0) c WHERE c.gone IS NULL AND NOT starts_with(c.memory_key, 'obs:')",
+        [k[0] for k in keys],
+        [k[1] for k in keys],
+        durable=True,
+    )
+    return {(str(r["org"]), str(r["memory_id"])) for r in rows}
 
 
 async def high_entities_by_ids(

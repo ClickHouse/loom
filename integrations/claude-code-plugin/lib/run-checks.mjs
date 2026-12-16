@@ -36,6 +36,7 @@ import path from "node:path";
 
 import { isErrorEvent } from "./after-tool.mjs";
 import { redactHead, redactSecrets } from "./loom-client.mjs";
+import { subagentOf } from "./run-hook.mjs";
 import { commandText, joinedLines, listParts, normalizeToolName, programWords, readsOnly } from "./shell-command.mjs";
 import { startsRunner } from "./test-gate.mjs";
 import { visibleOutput } from "./test-report.mjs";
@@ -52,7 +53,6 @@ export const END_BODY_MAX = 60_000;
 // The bounds the server takes a check's fields within.
 const TEXT_MAX = 300;
 const ID_MAX = 64;
-const SUBAGENT_MAX = 128;
 const PREFIX_MAX = 80;
 const DURATION_MAX = 86_400_000;
 // A log past this size is rewritten with its newest checks.
@@ -306,12 +306,6 @@ export function callFailed(event, payload, statusByEvent) {
   const status = exitCode(payload);
   if (status === null && !statusByEvent) return null;
   return isErrorEvent(event, payload) || (status !== null && Number(status) !== 0);
-}
-
-/** The subagent that made the call: its id whole, or "" when redaction would
- *  change it or it is too long to send whole. */
-function subagentOf(id) {
-  return typeof id === "string" && id.length <= SUBAGENT_MAX && redactSecrets(id) === id ? id : "";
 }
 
 const durationOf = (ms) => (Number.isFinite(ms) ? Math.min(DURATION_MAX, Math.max(0, Math.round(ms))) : 0);

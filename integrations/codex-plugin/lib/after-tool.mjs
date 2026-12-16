@@ -42,6 +42,25 @@ export function shouldObserve(toolName, skipList = process.env.LOOM_OBSERVE_SKIP
   return true;
 }
 
+// A shell call running the plugin's listing script (bin/loom-runs.mjs) is not observed:
+// its output is the person's runs and questions, and an observation would store it in
+// the session's namespace. The rule names a command, so it holds whatever
+// LOOM_OBSERVE_SKIP_TOOLS lists. Any command naming the file matches (a `cat` of it
+// too): a missed observation loses nothing.
+const PLUGIN_LISTING = /(?:^|[\s"'/\\])loom-runs\.mjs(?![\w.-])/;
+
+/** Whether the tool input runs the plugin's listing script: a shell command as a string,
+ *  or Codex's argv. */
+export function runsPluginListing(toolInput) {
+  return PLUGIN_LISTING.test(commandText(toolInput));
+}
+
+/** Whether the capture hook records an observation of the call in `payload`: a tool the
+ *  skip list leaves, and no run of the listing script. */
+export function observesCall(payload, skipList = process.env.LOOM_OBSERVE_SKIP_TOOLS) {
+  return shouldObserve(payload.tool_name, skipList) && !runsPluginListing(payload.tool_input);
+}
+
 // The tools whose results serve memory keys.
 export const MEMORY_SERVED_TOOL_RE = /loom_(search|memory_get|memory_search)\b/;
 
@@ -99,8 +118,8 @@ export function followsCodeAnswer(tool, toolInput) {
 
 /**
  * Whether the capture hook records anything of the tool call in `payload`
- * (PostToolUse or PostToolUseFailure). Memory: an observation of every tool
- * `shouldObserve` takes, and the keys a Loom memory read served. Code: the
+ * (PostToolUse or PostToolUseFailure). Memory: an observation of every call
+ * `observesCall` takes, and the keys a Loom memory read served. Code: the
  * trace of a Loom code answer, and the outcome of a read or a grep while the
  * session holds such a trace. False where the mode runs neither plane's part:
  * a meta tool, and in code mode every call of a session that asked the index
@@ -117,7 +136,7 @@ export function followsCodeAnswer(tool, toolInput) {
 export function recordsToolCall(payload, env = process.env, tmp = os.tmpdir()) {
   const tool = normalizeToolName(payload.tool_name || "");
   if (planeEnabled("memory", env)) {
-    if (shouldObserve(payload.tool_name, env.LOOM_OBSERVE_SKIP_TOOLS) || MEMORY_SERVED_TOOL_RE.test(tool)) return true;
+    if (observesCall(payload, env.LOOM_OBSERVE_SKIP_TOOLS) || MEMORY_SERVED_TOOL_RE.test(tool)) return true;
   }
   if (!planeEnabled("code", env)) return false;
   if (CODE_TRACED_TOOL_RE.test(tool)) return true;

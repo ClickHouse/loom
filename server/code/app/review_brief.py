@@ -10,8 +10,9 @@ stored-brief reads carry the head bound, and a merge commit the mirror names is 
 `history_bound.placement`. One outside the head answers `missing`, as a PR nobody knows. An
 open PR (`open: true`) is by definition outside it and is briefed against it.
 
-A served brief lists the runs linked to its PR that the caller reads (`runs`), read beside
-the rationale and the reading order, and the rationale adds their decisions as `run_rows`."""
+A served brief lists the runs linked to its PR that the caller reads or sees as presence
+(`runs`), read beside the rationale and the reading order, and the rationale adds the
+decisions of those it reads as `run_rows`."""
 
 from __future__ import annotations
 
@@ -328,9 +329,10 @@ async def _serve(
 
 
 async def _linked_runs(org: str, ns: str, pr_number: int) -> list[LinkedRun]:
-    """The runs linked to the briefed PR that the caller reads, each with its summary, its
-    requirements' coverage, its checks and its newest decisions. Empty for a narrowed
-    token, a namespace with no repository and a failed read (`run_links.linked_runs_in`)."""
+    """The runs linked to the briefed PR that the caller sees, each with its requirements'
+    coverage and its checks, and, on a run it reads, its summary and newest decisions.
+    Empty for a narrowed token, a namespace with no repository and a failed read
+    (`run_links.linked_runs_in`)."""
     views = await run_links.linked_runs_in(
         org,
         ns,

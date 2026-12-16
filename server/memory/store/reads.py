@@ -722,6 +722,23 @@ async def evidence_turn_rows(
     )
 
 
+async def _head_columns(keys: Sequence[IdentityKey], columns: str) -> list[dict[str, Any]]:
+    """`columns` of each key's head in ClickHouse, the identity tuple first."""
+    return await query_all_sliced(
+        _default_client(),
+        f"""
+        SELECT org, namespace, agent, user_id, session_id, memory_key,
+               {columns}
+        FROM loom.memory FINAL
+        PREWHERE (org, namespace, agent, user_id, session_id, memory_key)
+                 IN {{keys:{_IDENTITY_KEY_TUPLE}}}
+        {_SEQUENTIAL if read_your_writes_enabled() else ""}
+        """,
+        {"keys": sorted(set(keys))},
+        "keys",
+    )
+
+
 async def guidance_heads(keys: Sequence[IdentityKey]) -> dict[IdentityKey, dict[str, Any]]:
     """Current guidance metadata and procedure lifecycle fields."""
     from server.memory.store.sql import PROCEDURE_GUIDANCE_FIELDS
@@ -731,20 +748,26 @@ async def guidance_heads(keys: Sequence[IdentityKey]) -> dict[IdentityKey, dict[
     if pg.enabled():
         return await pg_memory.guidance_heads(keys, _GUIDANCE_COLUMNS)
     columns = ", ".join(_GUIDANCE_COLUMNS)
-    rows = await query_all_sliced(
-        _default_client(),
-        f"""
-        SELECT org, namespace, agent, user_id, session_id, memory_key,
-               {columns}, {PROCEDURE_GUIDANCE_FIELDS}
-        FROM loom.memory FINAL
-        PREWHERE (org, namespace, agent, user_id, session_id, memory_key)
-                 IN {{keys:{_IDENTITY_KEY_TUPLE}}}
-        {_SEQUENTIAL if read_your_writes_enabled() else ""}
-        """,
-        {"keys": sorted(set(keys))},
-        "keys",
-    )
+    rows = await _head_columns(keys, f"{columns}, {PROCEDURE_GUIDANCE_FIELDS}")
     return {identity_key(r): r for r in rows}
+
+
+# What a row is dated by: when it happened, as its writer stated it, else its write time.
+_DATE_COLUMNS = ("valid_at", "created_at")
+
+
+async def row_dates(
+    keys: Sequence[IdentityKey],
+) -> dict[IdentityKey, tuple[datetime | None, datetime | None]]:
+    """Each head's (valid_at, created_at) by identity key, read as `guidance_heads` reads
+    the head; a key with no row is absent."""
+    if not keys:
+        return {}
+    if pg.enabled():
+        heads = await pg_memory.guidance_heads(keys, _DATE_COLUMNS)
+        return {k: (h.get("valid_at"), h.get("created_at")) for k, h in heads.items()}
+    rows = await _head_columns(keys, ", ".join(_DATE_COLUMNS))
+    return {identity_key(r): (r["valid_at"], r["created_at"]) for r in rows}
 
 
 async def clickhouse_head_versions(
@@ -1460,8 +1483,9 @@ async def find_related_by_entities(
     Returns:
       - source_entities: the entity list on the source row (may be []
         if the extractor hasn't processed it or is disabled).
-      - related_rows: list of {memory_key, memory_type, content_excerpt,
-        overlap_count, shared_entities} for matches. Self is excluded.
+      - related_rows: list of {memory_id, memory_key, memory_type, version, agent,
+        user_id, session_id, content_excerpt, overlap_count, shared_entities} for
+        matches. Self is excluded.
 
     If source_entities is empty, related_rows is also empty (no query).
     Both statements stay inside `scope`. The scan and the excerpt fetch are not one
@@ -1525,6 +1549,9 @@ async def find_related_by_entities(
             memory_key,
             memory_type,
             version,
+            agent,
+            user_id,
+            session_id,
             arrayIntersect(entities, {{ents:Array(String)}}) AS shared_entities,
             arrayCount(g -> hasAny(entities, g), {{groups:Array(Array(String))}}) AS overlap_count
         FROM loom.memory FINAL

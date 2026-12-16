@@ -670,6 +670,20 @@ describe("AddDocumentDialog", () => {
     expect(vi.mocked(toast).mock.calls.at(-1)?.[0]).toBe("spec.pdf was already added");
   });
 
+  it("a Stop that finds a transcript published and writing its turns adds it", async () => {
+    ingestClock.sleep = () => new Promise<void>(() => {});
+    vi.mocked(knowledgeIngestStatus).mockResolvedValue(status("processing", { stage: "publish" }));
+    // The server answers pending without a cancel only for a published job waiting to write its turns.
+    vi.mocked(cancelIngestion).mockResolvedValue({ found: true, state: "pending", cancelled: false });
+    const { dialog, onAdded } = mount();
+    await waitFor(() => expect(knowledgeFormats).toHaveBeenCalled());
+    const user = await pick("spec.pdf");
+    await user.click(within(dialog).getByRole("button", { name: "Upload" }));
+    await user.click(await within(dialog).findByRole("button", { name: "Stop ingestion" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalled());
+    expect(vi.mocked(toast).mock.calls.at(-1)?.[0]).toBe("spec.pdf was already added");
+  });
+
   it("holds the dialog while a Stop runs", async () => {
     ingestClock.sleep = () => new Promise<void>(() => {});
     vi.mocked(knowledgeIngestStatus).mockResolvedValue(status("processing", { stage: "embed" }));

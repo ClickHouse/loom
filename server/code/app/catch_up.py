@@ -2,8 +2,8 @@
 there. The merged pull requests that touched a file, a folder or a symbol's definition
 files after the caller's position (or a date, a commit or a `next_since` token), oldest
 first and grouped by module, each with its stored review brief's headline and most
-called changed definitions, the runs the caller reads linked to it, its decisions and a
-summary of those runs' checks.
+called changed definitions, the runs linked to it that the caller reads or sees as
+presence, its decisions and a summary of those runs' checks.
 
 A position is a read receipt (`server.memory.app.read_receipts.note_catch_up`), written
 only when the call asks with `remember`; a read moves nothing. The list starts after the
@@ -12,8 +12,9 @@ requests merged in one second loses neither (`server.code.domain.catch_up`).
 
 Like `code.why`, the op is gated in the handler: a repository whose code namespace the
 caller cannot read answers as one that is not indexed, and a linked run in a namespace
-the caller cannot read is left out and not counted. Only stored review briefs are read:
-a brief is never built on this read."""
+the caller cannot read is listed as presence when the caller sees its presence
+(`views_for_links`), and otherwise left out and not counted. Only stored review briefs
+are read: a brief is never built on this read."""
 
 from __future__ import annotations
 
@@ -65,7 +66,7 @@ from server.tasks.app.linked_runs import LinkedViews
 
 logger = logging.getLogger(__name__)
 
-_OP = "code.catch_up"
+_OP = cu.OP
 # The bounds of one answer, not settings, as code.why keeps its own: the runs listed for
 # one pull request and in all, the runs whose newest decisions are read and how many of
 # each, the decisions one pull request lists, the files whose linked decisions are read
@@ -101,10 +102,7 @@ async def handle_code_catch_up(input: CodeCatchUpInput) -> CodeCatchUpOutput:
     require_code_intel()
     started = time.monotonic()
     kind, scope = _scope(input)
-    try:
-        since, until = cu.parse_since(input.since), cu.parse_until(input.until)
-    except ValueError as e:
-        raise ValidationError(f"{_OP}: {e}") from None
+    since, until = cu.parse_since(input.since), cu.parse_until(input.until)
     org, target = await requested_repository(input)
     now = _now()
     out = CodeCatchUpOutput(

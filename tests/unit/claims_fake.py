@@ -359,14 +359,17 @@ def statement_kind(sql: str) -> str:
     return sql
 
 
-def fake_key_locks(monkeypatch: Any, *, wait_s: float = 0.3) -> None:
+def fake_key_locks(monkeypatch: Any, *, wait_s: float = 0.3) -> FakeLockTable:
     """The keys' write locks (Keeper leases) over a `FakeLockTable`, for a test that
     takes one, as an Undo does. `wait_s`: how long a take waits before the key reads
-    busy; a test that never holds a key wants it long, so a loaded runner is not busy."""
+    busy; a test that never holds a key wants it long, so a loaded runner is not busy.
+    Returns the table, for a test that drives its clock."""
     from server.memory.store import key_write_lock as kl
 
-    locks = kl.KeyWriteLocks(FakeLockTable(), wait_s=wait_s)  # type: ignore[arg-type]
+    table = FakeLockTable()
+    locks = kl.KeyWriteLocks(table, wait_s=wait_s)  # type: ignore[arg-type]
     monkeypatch.setattr(kl, "key_write_locks", locks)
+    return table
 
 
 def no_erasure(monkeypatch: Any) -> None:
@@ -400,14 +403,21 @@ class FakeLeaseRows:
     def advance(self, s: float) -> None:
         self.offset += s
 
-    def seed(self, name: str, holder: str, *, ttl: float = 60, idle_s: float = 0) -> None:
-        """Hold `name` for `holder`, renewed `idle_s` ago."""
+    def seed(
+        self, name: str, holder: str, *, ttl: float = 60, idle_s: float = 0, held_s: float = 0
+    ) -> None:
+        """Hold `name` for `holder`, taken `held_s` ago (at least `idle_s`) and renewed
+        `idle_s` ago."""
         self._write(name, holder, uuid.uuid4(), ttl)
         self.rows[name]["renewed"] -= idle_s
+        self.rows[name]["acquired"] -= max(idle_s, held_s)
 
     def age(self, name: str, seconds: float) -> None:
-        """Move the row's last renewal `seconds` into the past."""
-        self.rows[name]["renewed"] -= seconds
+        """Move the row's last renewal `seconds` into the past, and its take with it when
+        it would be later."""
+        row = self.rows[name]
+        row["renewed"] -= seconds
+        row["acquired"] = min(row["acquired"], row["renewed"])
 
     def holder(self, name: str) -> str | None:
         row = self.rows.get(name)
@@ -441,11 +451,13 @@ class FakeLeaseRows:
     def _answer(self, sql: str, args: tuple[Any, ...]) -> list[dict[str, Any]]:
         if sql == leases.ROW_TAKE:
             self.sent.append("take")
-            name, holder, nonce, ttl = args
-            before = self.holder(name)
+            name, holder, nonce, ttl, keeps_within = args
+            before, old = self.holder(name), self.rows.get(name)
             if self.live(name):
                 return [{"token": None, "holder": before}]
             token = self._write(name, holder, nonce, ttl)
+            if old is not None and old["renewed"] >= self.now() - keeps_within:
+                self.rows[name]["acquired"] = old["acquired"]
             return [{**self._landed(token)[0], "holder": before}]
         if sql == leases.ROW_STATE:
             self.sent.append("state")
@@ -492,6 +504,15 @@ class FakeLeaseRows:
                 }
                 for n in args[0]
                 if (row := self.rows.get(n)) is not None
+            ]
+        if sql == leases.ROW_RENEWED_WITHIN:
+            self.sent.append("renewed_within")
+            prefix, within = args
+            since = self.now() - within
+            return [
+                {"name": n, "held_s": self.now() - row["acquired"]}
+                for n, row in self.rows.items()
+                if n.startswith(prefix) and row["renewed"] >= since
             ]
         if sql == leases.ROW_TAKE_WAVE:
             self.sent.append("take_wave")

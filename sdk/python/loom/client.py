@@ -1185,6 +1185,15 @@ class DecisionOps:
             await self._agent.call("decision.outcome", body, **options),
         )
 
+    async def pr_block(
+        self, body: _ops.DecisionPrBlockBody | None = None, /, **options: Any
+    ) -> _ops.DecisionPrBlockOutput:
+        """`decision.pr_block`."""
+        return cast(
+            "_ops.DecisionPrBlockOutput",
+            await self._agent.call("decision.pr_block", body, **options),
+        )
+
     async def precedents(
         self, body: _ops.DecisionPrecedentsBody | None = None, /, **options: Any
     ) -> _ops.DecisionPrecedentsOutput:
@@ -1200,6 +1209,14 @@ class DecisionOps:
         """`decision.record`."""
         return cast(
             "_ops.DecisionRecordOutput", await self._agent.call("decision.record", body, **options)
+        )
+
+    async def review(
+        self, body: _ops.DecisionReviewBody | None = None, /, **options: Any
+    ) -> _ops.DecisionReviewOutput:
+        """`decision.review`."""
+        return cast(
+            "_ops.DecisionReviewOutput", await self._agent.call("decision.review", body, **options)
         )
 
 
@@ -4759,6 +4776,22 @@ class UiOps:
         return cast("_ops.UiVitalsOutput", await self._agent.call("ui.vitals", body, **options))
 
 
+class UsageOps:
+    """The `usage.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def month(
+        self, body: _ops.UsageMonthBody | None = None, /, **options: Any
+    ) -> _ops.UsageMonthOutput:
+        """`usage.month`."""
+        return cast("_ops.UsageMonthOutput", await self._agent.call("usage.month", body, **options))
+
+
 class WebhookOps:
     """The `webhook.*` operations."""
 
@@ -4918,5 +4951,6 @@ class OpsClient:
         self.task: TaskOps = TaskOps(agent)
         self.tracker: TrackerOps = TrackerOps(agent)
         self.ui: UiOps = UiOps(agent)
+        self.usage: UsageOps = UsageOps(agent)
         self.webhook: WebhookOps = WebhookOps(agent)
         self.working_memory: WorkingMemoryOps = WorkingMemoryOps(agent)

@@ -27,6 +27,7 @@ from typing import Any
 from server.code.app import anchor_follow
 from server.code.app import memory_links as code
 from server.code.app.anchor_reads import Cursor, RepoReads
+from server.code.app.index import shards
 from server.code.app.index.gitrepo import CommitRef
 from server.code.domain import anchor_globs
 from server.code.domain.anchor import Definition, bare_name, resolve
@@ -233,7 +234,8 @@ async def follow_all(result: AnchorPassResult, *, until: float) -> None:
         head = int(work.heads.get(k, {}).get("version", 0)) if k in moved else work.now_ns
         return head, work.detail(k).behind_since or "~"
 
-    repos = sorted(wanted, key=order)
+    # A workers pod in Postgres mode follows the repositories whose mirrors its shard holds.
+    repos = await shards.owned_namespaces(sorted(wanted, key=order))
     states = await code.index_states(repos, _STATE_KEYS)
     changed: dict[tuple[str, str], PassDetail] = {}
 

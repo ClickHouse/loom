@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 256 tables + 6 views + 26 materialized views.
+-- Counts: 258 tables + 6 views + 26 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (256)
+-- Tables (258)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -1921,6 +1921,34 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_uri, dataset_id, doc_version)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 1024;
 
+-- loom.decision_reviews
+CREATE TABLE IF NOT EXISTS loom.decision_reviews
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `memory_id` UUID,
+    `at` DateTime64(3, 'UTC'),
+    `review_id` String,
+    `agent` LowCardinality(String),
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `memory_key` String,
+    `action` LowCardinality(String),
+    `via` LowCardinality(String),
+    `actor` String,
+    `participant` UInt8 DEFAULT 0,
+    `sha256_before` String DEFAULT '',
+    `sha256_after` String DEFAULT '',
+    `fields` Array(LowCardinality(String)) DEFAULT [],
+    `reason` String DEFAULT '',
+    `note` String DEFAULT '',
+    `withdraws` String DEFAULT '',
+    INDEX idx_at_minmax at TYPE minmax GRANULARITY 1
+)
+ENGINE = MergeTree
+ORDER BY (org, namespace, memory_id, at)
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
+
 -- loom.decision_sources
 CREATE TABLE IF NOT EXISTS loom.decision_sources
 (
@@ -2887,6 +2915,31 @@ PARTITION BY toYYYYMM(created_at)
 ORDER BY (org, namespace, agent, user_id, entity_text, memory_key)
 SETTINGS index_granularity = 256, min_bytes_for_wide_part = 134217728, non_replicated_deduplication_window = 1000;
 
+-- loom.erasure_hold_waits
+CREATE TABLE IF NOT EXISTS loom.erasure_hold_waits
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `erasure_id` UUID,
+    `source_uri` String,
+    `source_name` LowCardinality(String) DEFAULT '',
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `scope_type` LowCardinality(String),
+    `reference` String DEFAULT '',
+    `hold_ids` Array(UInt32),
+    `turns` UInt32 DEFAULT 0,
+    `suppression_entry` String DEFAULT '',
+    `state` LowCardinality(String),
+    `created_at` DateTime64(3, 'UTC') DEFAULT now64(3),
+    `finished_at` Nullable(DateTime64(3, 'UTC')),
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, erasure_id, source_uri)
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
+
 -- loom.erasure_requests
 CREATE TABLE IF NOT EXISTS loom.erasure_requests
 (
@@ -2912,6 +2965,7 @@ CREATE TABLE IF NOT EXISTS loom.erasure_requests
     `actor` String DEFAULT '',
     `census` String DEFAULT '',
     `mirror_marked` Bool DEFAULT false,
+    `storage_clear_at` Nullable(DateTime) DEFAULT NULL,
     PROJECTION by_scope
     (
         SELECT

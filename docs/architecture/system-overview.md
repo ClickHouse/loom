@@ -128,10 +128,10 @@ from the injected success response do not transfer to an error response.
 | Early charge         | `_charge` → `gates.charge_call`                   | 429 `RATE_LIMITED` with `Retry-After` when the token's org bucket or its credential's is empty. Sets the `X-RateLimit-*` headers.                                                                                                                           |
 | Org slot             | `_hold_tenant_slot` → `gates.tenant_slot`         | 429 `RATE_LIMITED` with `Retry-After` when the org's in-flight share is all in use. A call whose token names no org takes its slot after Authorize.                                                                                                         |
 | Session protection   | `gates.session_content`                           | On an op that carries session content: 409 `SESSION_PROTECTION_REQUIRED` or 503 `BACKEND_UNAVAILABLE` ([the session rule](document-sources.md#the-session-rule)).                                                                                           |
-| Check body           | `_checked_body`                                   | 422 `VALIDATION_FAILED` naming an identity field that holds a lone surrogate; 422 `UNKNOWN_ARGUMENT` when a write op's unknown key is close to one of its fields.                                                                                           |
+| Check body           | `_checked_body`                                   | 422 `VALIDATION_FAILED` naming an identity field that holds a lone surrogate, or when the unread argument names cannot all be listed; 422 `UNKNOWN_ARGUMENT` when a write op's unknown key is close to one of its fields.                                   |
 | Fill identity        | `gates.with_single_user_identity`                 | None. On a single-user server, for a call with no token: the install's org on every op but `code.*` and `tracker.*`, and its namespace and the op's agent on the everyday memory and search ops ([which ops](../reference/http-api.md#request)). HTTP only. |
 | Resolve branch       | `_resolve_branch_name` → `gates.with_branch_name` | 404 `UNKNOWN_BRANCH` when a code op names `<repository>@<branch>` and the caller can read no such branch; 403 `AUTH_INSUFFICIENT` when that read check could not run.                                                                                       |
-| Validate             | `gates.with_resolved_org`, `_validate_payload`    | 422 `VALIDATION_FAILED` naming the fields. A blank or `"-"` org is the org the call acts in, and a blank or `"-"` namespace is left out first, so an op that requires one is refused as missing on both transports.                                         |
+| Validate             | `gates.with_resolved_org`, `_validate_payload`    | 422 `VALIDATION_FAILED` naming the fields of its first 20 errors. A blank or `"-"` org is the org the call acts in, and a blank or `"-"` namespace is left out first, so an op that requires one is refused as missing on both transports.                  |
 | Authorize            | `_authorize` → `gates.authorize`                  | 400 `IDENTITY_INCOMPLETE` (no namespace or org), 403 `AUTH_INSUFFICIENT`.                                                                                                                                                                                   |
 | Rate limit           | `_rate_limit` → `gates.rate_limit`                | 429 `RATE_LIMITED` with `Retry-After` when the namespace's bucket or the actor's is empty. The `X-RateLimit-*` headers show whichever of this tier and the early charge has less room left.                                                                 |
 | Admitted             | `gates.admitted`                                  | None. Writes the `namespace.restricted_access` audit row of a restricted namespace and registers a namespace on its first write.                                                                                                                            |
@@ -168,13 +168,39 @@ joining the header components with commas; the JSON names stay unchanged. The na
 an operation takes are defined in `server/operations/arguments.py`, below the
 transports, so `skill.check` reports an example call by the same definition.
 A write op refuses a close match with 422
-`UNKNOWN_ARGUMENT`. Identity keys and keys the transport reads itself (`consumer`,
+`UNKNOWN_ARGUMENT`. Any op refuses, with 422 `VALIDATION_FAILED` and before validation, a
+call whose unread keys cannot all be listed (one is empty or not valid UTF-8, or together
+they pass 2,048 bytes), so both lists always name every unread key. Identity keys and keys
+the transport reads itself (`consumer`,
 `traffic_class`, `explain`, the idempotency key) are never reported. The nested objects
 of `memory.apply` refuse an unknown key at validation instead (422 `VALIDATION_FAILED`
 naming its path), so a misspelt predicate cannot widen a filter.
 
 **After the handler.** The ledger row carries latency and the embedding and LLM spend of the
-call. Latency runs from the outermost ASGI layer (`HTTPApplication`, whose entry stamps the
+call. Its `org` and `namespace` are the ones the gate admitted the call in, and the body is
+not read for them. Before admission the row takes an `org` or a `namespace` only where the
+op's input has the field, and takes no org the token may not act in; a namespace sent with
+an org the row does not take names nothing either. An org that stays absent is the token's
+own, or with no token the install's own on a single-user server. A row whose org is still
+absent is filed under org `-`, where no org's erasure of a user selects it: it holds no
+`agent`, `user_id` or `session_id` the call sent, no `memory_key` and no argument of the
+call. A row's `memory_key` column takes the key only as the string the call sent, and `args`
+keeps a key the column holds in the projection's identifier form, cut at 200 characters. An
+`agent`, `user_id` or `session_id` the op's input has no field for is taken on every row
+only as a string of at most 1,024 characters. On the row of a served call, one that is not
+such a string is a label the call did not send: its column is unset, its key is left out of
+the arguments the row is built from, and the row keeps its `memory_key` and its other
+arguments. The row of a call that did not succeed takes each identity field only as a
+string: a list, an object, a number or a boolean in one of them is filed as unset. That row
+also files as unset a string the call sent past its field's bound: 1,024 characters for
+`agent`, `user_id`, `session_id` and `memory_key` on every such row, and 2,048 bytes for
+`org` and 128 characters for `namespace` on the row of a call refused before admission. A
+row of a call that did not succeed, which the erasure of a user cannot find by the id the
+call sent, holds no `memory_key` and no argument of the call: it is built from no argument
+when it does not take an identity field the call sent.
+The trace row of a `code.*` call refused at validation names the org, namespace, agent and
+user its ledger row names, and is built from the arguments that row is built from.
+Latency runs from the outermost ASGI layer (`HTTPApplication`, whose entry stamps the
 request in `request_work.http_owner`) to the handler's return, so the middleware and the
 gates above count against the budget; `Server-Timing` carries it as `app` and the handler's
 part as `handler`. The budget judges Loom time (`budgets.loom_ms`): latency less the waits
@@ -196,12 +222,12 @@ protocol revisions in `MCP_SUPPORTED_PROTOCOL_VERSIONS` (`mcp_config.py`); `init
 echoes the client's version when supported and the latest otherwise. There are no
 server-initiated events.
 
-| Method                             | What it does                                                                                                                                                                                        |
-| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `initialize`                       | Negotiates the version and returns `instructions`: the primer, with the caller's profile sections. The same primer is the `loom://primer` resource, the `loom` prompt and the `loom_activate` tool. |
-| `tools/list`                       | The roster for the connection's toolset (depends on the URL, never the caller).                                                                                                                     |
-| `tools/call`                       | One op call through the same gates as HTTP.                                                                                                                                                         |
-| `prompts/*`, `resources/*`, `ping` | The primer surfaces and liveness.                                                                                                                                                                   |
+| Method                             | What it does                                                                                                                                                                                                                                                                                                                                                    |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `initialize`                       | Negotiates the version and returns `instructions`: the primer, with the caller's profile sections and, on the `core`, `atomic`, `readonly` and `all` toolsets, the default namespace's pinned and newest memories the token may read. The same primer, without those memories, is the `loom://primer` resource, the `loom` prompt and the `loom_activate` tool. |
+| `tools/list`                       | The roster for the connection's toolset (depends on the URL, never the caller).                                                                                                                                                                                                                                                                                 |
+| `tools/call`                       | One op call through the same gates as HTTP.                                                                                                                                                                                                                                                                                                                     |
+| `prompts/*`, `resources/*`, `ping` | The primer surfaces and liveness.                                                                                                                                                                                                                                                                                                                               |
 
 `LOOM_MCP_AUTH_MODE` decides which methods need a bearer: `required` (default, every method
 but notifications), `discovery_only` (only `tools/call`) or `open`. A refusal carries a
@@ -327,7 +353,7 @@ One image serves every role. Settings decide what a process does:
 
 | Mode                | Settings                                                                         | What runs                                                                               |
 | ------------------- | -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| All-in-one          | `LOOM_BACKGROUND_WORKERS=auto` (default)                                         | Web tier, and the workers in the process that holds the deployment's ClickHouse lease.  |
+| All-in-one          | `LOOM_BACKGROUND_WORKERS=auto` (default)                                         | Web tier, and the workers in the process that holds the deployment's workers lease.     |
 | Web replica         | `LOOM_BACKGROUND_WORKERS=off`                                                    | HTTP, MCP and the dashboard. Refreshes its own revocation snapshot and signing keyring. |
 | Workers             | `LOOM_BACKGROUND_WORKERS=auto`, `LOOM_DEPLOYMENT=1`, `LOOM_SERVES_TRAFFIC=false` | The supervisor and its workers; `/v1/health` still answers.                             |
 | Branch / A-B server | `LOOM_BOOT_MIGRATE=false`, `LOOM_INSTANCE_LABEL=<who>:<what>:<port>`             | Serves a shared ClickHouse without applying migrations; `auto` runs no workers there.   |
@@ -339,19 +365,22 @@ takes no lease: each process runs its own copy of the workers, and unless an `au
 holds the lease the others report `workers_lease_absent`. A workers container runs `auto`.
 
 **Leader election.** `server/workers/leader.py` (`decide_supervisor`, `keep_lease`) elects
-one supervisor per deployment through ClickHouse: key `workers_supervisor` in the Keeper
-lock table `loom._migration_lock` (strict KeeperMap, so of two contenders one write
-lands). Expiry is
-judged on the ClickHouse server's clock. The holder renews every
-`LOOM_SUPERVISOR_LEASE_TTL_S / 6` and stops its workers half the TTL after its last
-renewal, or when a renewal finds another holder; when the holder dies, another `auto`
-process takes the lease after `LOOM_SUPERVISOR_LEASE_TTL_S` (default 30 s). The timings
-are in [failure and recovery](failure-and-recovery.md#background-workers). A graceful stop releases it at once, which is
-how the new colour of a blue/green pair takes over.
+one supervisor per deployment through the lease `workers_supervisor`: under ClickHouse-only
+a key of the Keeper lock table `loom._migration_lock` (strict KeeperMap, so of two
+contenders one write lands), its expiry judged on the ClickHouse server's clock; under the
+Postgres authority a row of `loom.leases`, judged on the Postgres clock, which the holder
+renews on a session of its own. The holder renews every `LOOM_SUPERVISOR_LEASE_TTL_S / 6`
+and stops its workers half the TTL after its last renewal, or when a renewal finds another
+holder; when the holder dies, another `auto` process takes the lease after
+`LOOM_SUPERVISOR_LEASE_TTL_S` (default 30 s). The timings are in [failure and
+recovery](failure-and-recovery.md#background-workers). A graceful stop releases it at once,
+which is how the new colour of a blue/green pair takes over.
 
-**Why ClickHouse:** the processes that may run the workers span containers and hosts,
-and ClickHouse is the one thing they all share. Several hosts can run `auto`; one runs the
-workers ([capacity](failure-and-recovery.md#background-workers)).
+**Why the deployment's store:** the processes that may run the workers span containers and
+hosts and share nothing but the deployment's stores; the election lives in the one that
+holds its leases (ClickHouse under ClickHouse-only, Postgres under the Postgres authority).
+Several hosts can run `auto`; one runs the workers
+([capacity](failure-and-recovery.md#background-workers)).
 
 ## Boot
 
@@ -552,7 +581,10 @@ combinations of these. See [memory](../concepts/memory.md).
   errors.
 - A process is the deployment or carries a `LOOM_INSTANCE_LABEL`. A failed boot migration
   stops it before any worker starts.
-- At most one process of the deployment holds the supervisor lease under `auto`.
+- At most one process of the deployment holds the supervisor lease under `auto`. Under the
+  Postgres authority this needs `LOOM_PG_DURABILITY=synchronous` and an HA manager that
+  keeps the synchronous set ([background
+  workers](failure-and-recovery.md#background-workers)).
 - ClickHouse is the system of record for every memory-plane row.
 - The server, not the caller, stamps `actor` and `source_class` on memory writes.
 

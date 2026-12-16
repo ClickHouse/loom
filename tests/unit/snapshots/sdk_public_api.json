@@ -224,6 +224,7 @@
           "branch",
           "head_sha",
           "session_id",
+          "run_id",
           "trigger",
           "if_revision"
         ]
@@ -806,6 +807,10 @@
               "options"
             ],
             "record": [
+              "body",
+              "options"
+            ],
+            "review": [
               "body",
               "options"
             ]
@@ -2538,6 +2543,15 @@
             ]
           }
         },
+        "usage": {
+          "class": "UsageOps",
+          "methods": {
+            "month": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "webhook": {
           "class": "WebhookOps",
           "methods": {
@@ -3086,6 +3100,12 @@
           "source_resource_id",
           "source_class",
           "answered_via"
+        ],
+        "review": [
+          "memory_id",
+          "action",
+          "if_match_sha256",
+          "note"
         ]
       }
     },
@@ -3519,7 +3539,8 @@
           "exclude_replaced",
           "has_open_draft",
           "my_drafts",
-          "protected"
+          "protected",
+          "deleted_only"
         ],
         "outline": [
           "source_uri",
@@ -3979,6 +4000,8 @@
           "known_as_of",
           "as_of",
           "stated_dates_only",
+          "since",
+          "until",
           "include_tags",
           "include_usage",
           "include_duplicates",
@@ -4440,6 +4463,9 @@
           "inboxes",
           "limit",
           "newest_first"
+        ],
+        "open_inboxes": [
+          "namespaces"
         ],
         "wait": [
           "question_id",

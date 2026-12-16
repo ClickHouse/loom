@@ -1,5 +1,6 @@
 """`loom docs`: Loom's documents from a terminal, with the stored session (`loom login`).
-`loom knowledge` runs on the server host; `loom docs` reaches any server you signed in to.
+`loom knowledge`, in the server package, manages their sources and schema checks;
+`loom docs` needs only the SDK and reaches any server you signed in to.
 
   loom docs ls docs/adr/
   loom docs cat docs/adr/0001.md --lines 10:40 -n
@@ -15,6 +16,7 @@
   loom docs check --changed
   loom docs drafts
   loom docs publish --row 1
+  loom docs deleted docs/
 
 Every command acts in `--namespace` (default: the first namespace of your token, as
 `loom call` reads it). `--repo` names a repository by its code namespace, owner/name,
@@ -146,11 +148,10 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.covering_none.one": "1 changed file has no covering section",
     "cli.covering_none.many": "{m} changed files have no covering section",
     "cli.row_missing": (
-        "loom docs confirm: no row {n} in a listing from this server and org; run loom docs "
-        "stale first"
+        "loom docs confirm: no row {n} in a listing from this server and org; run `{listing}` first"
     ),
     "cli.row_changed": (
-        "row {n}: the mark changed since the listing; run loom docs stale and read the change first"
+        "row {n}: the mark changed since the listing; run `{listing}` and read the change first"
     ),
     "cli.row_changed_note": "  now: {note}",
     "cli.confirm_usage": (
@@ -169,10 +170,10 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.confirm_done": "confirmed {location}",
     "cli.confirm_not_open": (
         "{location}: not confirmed; it has no open mark now (cleared, or its text changed "
-        "since the listing); run loom docs stale"
+        "since the listing); run `{listing}`"
     ),
     "cli.confirm_revision_moved": (
-        "{location}: not confirmed; the document changed since it was read; run loom docs stale"
+        "{location}: not confirmed; the document changed since it was read; run `{listing}`"
     ),
     "cli.confirm_prompt": "{location} is {why}; confirm it as you? [y/N] ",
     "cli.confirm_why.protected": "protected",
@@ -193,13 +194,18 @@ CLI_TEXT: Mapping[str, str] = {
         "[{n}] {uri}  {id} by {author}, {age}, a new document replacing {replaces}, {size}: "
         '"{note}"'
     ),
+    "cli.review.draft_row_code": (
+        '[{n}] {uri}  {id} Loom, from code at {author}\'s request, {age}, {base}, {size}: "{note}"'
+    ),
+    "cli.review.row_base_new": "a new document",
+    "cli.review.row_base": "base revision {base}",
     "cli.review.none": "no document draft waits for review",
     "cli.review.decided_header": "Outdated or decided in the last 30 days:",
     "cli.review.decided_row": "{id} {uri}: {state}{by}{note}",
     "cli.review.usage": "loom docs {cmd}: name a draft id or --row <n>",
     "cli.review.row_missing": (
-        "loom docs {cmd}: no row {n} in a drafts listing from this server and org; run loom "
-        "docs drafts first"
+        "loom docs {cmd}: no row {n} in a drafts listing from this server and org; run "
+        "`{listing}` first"
     ),
     "cli.review.no_draft": (
         "loom docs {cmd}: {id}: no such draft of {address}, or you cannot read it"
@@ -212,6 +218,9 @@ CLI_TEXT: Mapping[str, str] = {
     ),
     "cli.review.change_note": "Change note: {note}",
     "cli.review.authors": "{draft} against {published}",
+    "cli.review.authors_code": (
+        "Drafted from code by Loom at {author}'s request against {published}"
+    ),
     "cli.review.base": "Builds on revision {base}; written {age} ago",
     "cli.review.base_new": "A new document; written {age} ago",
     "cli.review.state": "This draft is {state}: {note}",
@@ -419,6 +428,25 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.check.text_warning": "  {code}  {where}  {text}{status}",
     "cli.check.text_link": "  {code}  {where}  link to `{link}`: no Loom document there{status}",
     "cli.check.text_note": "{code}: {note}",
+    # `loom docs deleted`: why each document was deleted (`deleted_reason`; `person` for
+    # "" too), what a restore brings back, and the lines under it.
+    "cli.deleted.person": "deleted{who}",
+    "cli.deleted.moved": "moved to another namespace{who}",
+    "cli.deleted.source_retired": "deleted{who}; {cause}: {source} was removed",
+    "cli.deleted.store_retired": "deleted; {cause}: {source} no longer lists it",
+    "cli.deleted.copy_expired": "deleted; {cause}: {source}'s connection expired or lost access",
+    "cli.deleted.excluded": "excluded from {source}{who}",
+    "cli.deleted.decisions": "  {n} decisions come back if restored by {until}",
+    "cli.deleted.decisions_one": "  1 decision comes back if restored by {until}",
+    "cli.deleted.decisions_gone": "  its decisions won't come back",
+    "cli.deleted.note_store": "  note: {source}'s next sync may delete it again",
+    "cli.deleted.note_copy": (
+        "  note: {source}'s next sync imports a fresh copy once its access is verified, and "
+        "may delete this one"
+    ),
+    "cli.deleted.restore": "  restore: {command}",
+    "cli.deleted.let_in": "  let back in: {command}",
+    "cli.deleted.more": "more: {command}",
 }
 # The address form that names a document's namespace: namespace names never hold '/'.
 KNOWLEDGE_ADDRESS = "knowledge:"
@@ -449,6 +477,7 @@ def add_parser(sub: Any) -> None:
     from loom import (
         cli_docs_check,
         cli_docs_covering,
+        cli_docs_deleted,
         cli_docs_files,
         cli_docs_hidden,
         cli_docs_marks,
@@ -459,7 +488,7 @@ def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "docs",
         help="read and search Loom's documents with the stored session "
-        "(`loom knowledge` runs on the server host)",
+        "(`loom knowledge`, in the server package, manages their sources and schema checks)",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -488,6 +517,7 @@ def add_parser(sub: Any) -> None:
     _add_enable_parser(actions, common)
     cli_docs_hidden.add_parser(actions, common)
     cli_docs_review.add_parsers(actions, common)
+    cli_docs_deleted.add_parser(actions, common)
 
 
 def add_command(
@@ -590,6 +620,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     from loom import (
         cli_docs_check,
         cli_docs_covering,
+        cli_docs_deleted,
         cli_docs_files,
         cli_docs_hidden,
         cli_docs_marks,
@@ -615,6 +646,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         "protect": (cli_docs_review.run_protect, "changed"),
         "unprotect": (cli_docs_review.run_unprotect, "changed"),
         "review-policy": (cli_docs_review.run_review_policy, "changed"),
+        "deleted": (cli_docs_deleted.run_deleted, "listed"),
     }
     runner, done = commands[args.action]
 

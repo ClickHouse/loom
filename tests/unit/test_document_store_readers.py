@@ -77,6 +77,7 @@ READS: dict[str, frozenset[str]] = {
             "head_facts",
             "holds_protected",
             "known_uris",
+            "list_deleted",
             "list_rows_at",
             "list_with_chunk_counts",
             "live_versions",
@@ -250,6 +251,7 @@ APPLIES = frozenset(
         "knowledge.app.datasets.handle_knowledge_dataset_approve",
         "knowledge.app.datasets.handle_knowledge_dataset_get",
         "knowledge.app.dedup.handle_knowledge_dedup_list",
+        "knowledge.app.deleted_documents.list_deleted",
         "knowledge.app.document_reads._ordinary_get_row",
         "knowledge.app.document_reads.document_heads",
         "knowledge.app.document_reads.handle_knowledge_outline",
@@ -351,9 +353,12 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # the lineage of a mined decision records its document's head as stored
     "knowledge.app.document_state.head_facts": "writer",
     "knowledge.app.grep.served": ("inner", "knowledge.app.grep.run_grep"),
+    "knowledge.app.hold_release._retire": "retirement and sync",
     "knowledge.app.ingest._recheck": "writer",
     "knowledge.app.ingest.handle_knowledge_ingest": "writer",
     "knowledge.app.ingest_run._finish_published": "writer",
+    # the head a published transcript's turn map is written at, its own revision
+    "knowledge.app.ingest_run._map_published": "writer",
     "knowledge.app.ingest_run._overtaken": "writer",
     "knowledge.app.ingest_run._own_publish": "writer",
     "knowledge.app.ingest_run._publish": "writer",
@@ -410,6 +415,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.source_sync_mirror._in_mirror": "retirement and sync",
     "knowledge.app.source_sync_mirror._refresh_lists": "retirement and sync",
     "knowledge.app.source_sync_mirror._write_lists": "retirement and sync",
+    # the sync's own unpublished copies of a stopped Slack channel, handed to removal
+    "knowledge.app.source_sync_slack._owed_stopped": "retirement and sync",
     "knowledge.app.source_sync_worker._vouch": "retirement and sync",
     "knowledge.app.source_worker_turns._keeps_chunks": "worker",
     "knowledge.app.tune.document_drafts": "count",
@@ -456,6 +463,7 @@ TABLE_MODULES: dict[str, str] = {
     "server/erasure/store/predicates.py": "erasure",
     "server/erasure/store/org_deletions.py": "erasure",
     "server/erasure/store/stamped.py": "erasure",
+    "server/erasure/store/steps_held.py": "erasure",
     "server/erasure/store/steps_index_vectors.py": "erasure",
     "server/erasure/store/steps_living_documents.py": "erasure",
     "server/erasure/store/steps_memory.py": "erasure",
@@ -533,6 +541,10 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/workers/chunk_terms.py": "text",
     "server/knowledge/workers/retired_purge.py": "text",
     "server/memory/store/curator.py": "count",
+    # The decision cascade reads whether each edge's document is stored live, a withheld
+    # copy included: a copy withheld is not removed, so the decisions mined from it stay.
+    # The fingerprints and the orphan check are figures over the namespace.
+    "server/memory/store/decision_sources.py": "retirement and sync, count",
     "server/memory/store/learnings.py": "count",
     "server/memory/store/term_freq.py": "count",
     "server/observability/integrity_census.py": "count",

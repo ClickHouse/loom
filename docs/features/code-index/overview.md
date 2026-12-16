@@ -89,9 +89,11 @@ Structure is extracted twice. Each symbol and edge names its tier (`tier`: `scip
   `scip-python` and `scip-go`, run by the `code_scip_*_delta` workers, with
   `code_scip_full` seeding and re-indexing C/C++ entries (see
   [code index operations](../../operations/code-index-operations.md#compiler-tier)). An
-  external producer can upload with `code.scip_ingest`. It gives exact call, override
-  and inheritance edges. Its C/C++, Go and TypeScript steps execute the repository's own
-  build code; they run inside the
+  external producer can upload with `code.scip_ingest`. Java and Scala get their compiler
+  tier that way only: `scripts/scip_harness/run_jvm_delta.sh` runs `scip-java` and the
+  SemanticDB compiler plugin over each Maven module and uploads the result. It gives
+  exact call, override and inheritance edges. Its C/C++, Go and TypeScript steps and the
+  JVM harness execute the repository's own build code; they run inside the
   [repository-job sandbox](../../operations/code-index-operations.md#repository-job-sandbox).
 
 Why two: the fast tier is cheap, so a merge is searchable after one ingest pass. The
@@ -134,36 +136,37 @@ shebangs and shell detection. "Edges" are what `code.callers` / `code.callees` w
 `code.impact` adds linked tests and co-change partners, so a language without call edges
 still gets file-level impact.
 
-| Language (extensions)                                                                  | Symbols               | Fast-tier edges                                                               | Compiler tier     |
-| -------------------------------------------------------------------------------------- | --------------------- | ----------------------------------------------------------------------------- | ----------------- |
-| C / C++ (`.c`, `.cc`, `.cpp`, `.cxx`, `.h`, `.hpp`, `.hxx`, `.ipp`, `.inl`)            | yes                   | calls, includes, inherits, overrides                                          | `scip-clang`      |
-| Python (`.py`, `.pyi`, `.pyw`, `.ipynb` code cells, `python` shebang)                  | yes                   | calls, imports, inherits, overrides                                           | `scip-python`     |
-| TypeScript / JavaScript (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`) | yes                   | calls (including `new`), imports, inherits, overrides                         | `scip-typescript` |
-| Vue, Svelte, Astro components                                                          | yes                   | as TypeScript / JavaScript, from the script block                             | —                 |
-| Angular component templates (`.component.html`)                                        | yes                   | the component as one unit                                                     | —                 |
-| Go (`.go`)                                                                             | yes                   | calls, inherits (interface embedding, structural implementation); SQL islands | `scip-go`         |
-| Rust (`.rs`)                                                                           | yes                   | calls, `use` imports, inherits (trait impls)                                  | —                 |
-| Java (`.java`)                                                                         | yes                   | calls (imports bind names, no import edges); SQL islands                      | —                 |
-| Shell (`.sh`, `.bash`, `.bats`, shebang, rc files)                                     | yes                   | calls (commands), `source` includes                                           | —                 |
-| Prisma (`.prisma`)                                                                     | yes                   | model relations                                                               | —                 |
-| Protocol Buffers (`.proto`), FlatBuffers (`.fbs`)                                      | yes                   | imports, type uses                                                            | —                 |
-| Thrift IDL (`.thrift`)                                                                 | yes                   | includes, type uses, service `extends`                                        | —                 |
-| Go templates and Helm charts (`.tpl`, `.tmpl`, `.gotmpl`, templated manifests)         | yes                   | template calls                                                                | —                 |
-| Terraform / HCL (`.tf`, `.tfvars`, `.hcl`), Kubernetes manifests                       | yes                   | references (`reads`)                                                          | —                 |
-| Jsonnet (`.jsonnet`, `.libsonnet`)                                                     | yes                   | calls, imports                                                                | —                 |
-| Lua (`.lua`)                                                                           | yes                   | calls, `require` includes                                                     | —                 |
-| Ruby (`.rb`, `.rake`, `.gemspec`, `Gemfile`, `Rakefile`)                               | yes                   | calls, `require` includes, inherits (superclasses, mixins); SQL islands       | —                 |
-| C# (`.cs`)                                                                             | yes                   | calls (including `new`), inherits (base lists); no import edges               | —                 |
-| Kotlin (`.kt`, `.kts`)                                                                 | yes                   | calls, `import` includes (Kotlin and Java files), inherits                    | —                 |
-| Swift (`.swift`)                                                                       | yes                   | calls, inherits (superclasses, protocols, extensions); no import edges        | —                 |
-| PHP (`.php`)                                                                           | yes                   | calls (including `new`), `use`/`require` includes, inherits (bases, traits)   | —                 |
-| GraphQL schemas (`.graphql`, `.gql`)                                                   | yes                   | type uses, inherits (`implements`)                                            | —                 |
-| TLA+ (`.tla`, TLC configs), CMake (`CMakeLists.txt`, `.cmake`)                         | yes                   | includes; TLA+ operators; the CMake link graph                                | —                 |
-| Markdown and docs (`.md`, `.mdc`, `.mdx`, `.rst`, `.html`, `.htm`)                     | sections (`.md` only) | relative links, backticked names as `reads` to the code                       | —                 |
-| SQL (`.sql`)                                                                           | with a switch         | table references, with statement records on                                   | —                 |
-| Host files (Dockerfile, Makefile, Jenkinsfile, CI YAML)                                | with a switch         | invoked scripts                                                               | —                 |
-| Other source languages (Scala, Dart, Elixir, Zig, Clojure, …)                          | no                    | text search only: chunked for search and grep                                 | —                 |
-| Config, CSS and other text files                                                       | no                    | none; chunked for search and grep only                                        | —                 |
+| Language (extensions)                                                                  | Symbols               | Fast-tier edges                                                                                                                                          | Compiler tier                  |
+| -------------------------------------------------------------------------------------- | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| C / C++ (`.c`, `.cc`, `.cpp`, `.cxx`, `.h`, `.hpp`, `.hxx`, `.ipp`, `.inl`)            | yes                   | calls, includes, inherits, overrides                                                                                                                     | `scip-clang`                   |
+| Python (`.py`, `.pyi`, `.pyw`, `.ipynb` code cells, `python` shebang)                  | yes                   | calls, imports, inherits, overrides                                                                                                                      | `scip-python`                  |
+| TypeScript / JavaScript (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`) | yes                   | calls (including `new`), imports, inherits, overrides                                                                                                    | `scip-typescript`              |
+| Vue, Svelte, Astro components                                                          | yes                   | as TypeScript / JavaScript, from the script block                                                                                                        | —                              |
+| Angular component templates (`.component.html`)                                        | yes                   | the component as one unit                                                                                                                                | —                              |
+| Go (`.go`)                                                                             | yes                   | calls, inherits (interface embedding, structural implementation); SQL islands                                                                            | `scip-go`                      |
+| Rust (`.rs`)                                                                           | yes                   | calls, `use` imports, inherits (trait impls)                                                                                                             | —                              |
+| Java (`.java`)                                                                         | yes                   | calls, `import` includes (Java, Kotlin and Scala files), inherits; SQL islands; Spring, JAX-RS and Micronaut routes; HTTP client calls as contract facts | `scip-java` (uploaded)         |
+| Shell (`.sh`, `.bash`, `.bats`, shebang, rc files)                                     | yes                   | calls (commands), `source` includes                                                                                                                      | —                              |
+| Prisma (`.prisma`)                                                                     | yes                   | model relations                                                                                                                                          | —                              |
+| Protocol Buffers (`.proto`), FlatBuffers (`.fbs`)                                      | yes                   | imports, type uses                                                                                                                                       | —                              |
+| Thrift IDL (`.thrift`)                                                                 | yes                   | includes, type uses, service `extends`                                                                                                                   | —                              |
+| Go templates and Helm charts (`.tpl`, `.tmpl`, `.gotmpl`, templated manifests)         | yes                   | template calls                                                                                                                                           | —                              |
+| Terraform / HCL (`.tf`, `.tfvars`, `.hcl`), Kubernetes manifests                       | yes                   | references (`reads`)                                                                                                                                     | —                              |
+| Jsonnet (`.jsonnet`, `.libsonnet`)                                                     | yes                   | calls, imports                                                                                                                                           | —                              |
+| Lua (`.lua`)                                                                           | yes                   | calls, `require` includes                                                                                                                                | —                              |
+| Ruby (`.rb`, `.rake`, `.gemspec`, `Gemfile`, `Rakefile`)                               | yes                   | calls, `require` includes, inherits (superclasses, mixins); SQL islands                                                                                  | —                              |
+| C# (`.cs`)                                                                             | yes                   | calls (including `new`), inherits (base lists); no import edges                                                                                          | —                              |
+| Kotlin (`.kt`, `.kts`)                                                                 | yes                   | calls, `import` includes (Kotlin, Java and Scala files), inherits                                                                                        | —                              |
+| Scala (`.scala`, `.sc`)                                                                | yes                   | calls (including constructions), inherits                                                                                                                | `semanticdb-scalac` (uploaded) |
+| Swift (`.swift`)                                                                       | yes                   | calls, inherits (superclasses, protocols, extensions); no import edges                                                                                   | —                              |
+| PHP (`.php`)                                                                           | yes                   | calls (including `new`), `use`/`require` includes, inherits (bases, traits)                                                                              | —                              |
+| GraphQL schemas (`.graphql`, `.gql`)                                                   | yes                   | type uses, inherits (`implements`)                                                                                                                       | —                              |
+| TLA+ (`.tla`, TLC configs), CMake (`CMakeLists.txt`, `.cmake`)                         | yes                   | includes; TLA+ operators; the CMake link graph                                                                                                           | —                              |
+| Markdown and docs (`.md`, `.mdc`, `.mdx`, `.rst`, `.html`, `.htm`)                     | sections (`.md` only) | relative links, backticked names as `reads` to the code                                                                                                  | —                              |
+| SQL (`.sql`)                                                                           | with a switch         | table references, with statement records on                                                                                                              | —                              |
+| Host files (Dockerfile, Makefile, Jenkinsfile, CI YAML)                                | with a switch         | invoked scripts                                                                                                                                          | —                              |
+| Other source languages (Dart, Elixir, Zig, Clojure, …)                                 | no                    | text search only: chunked for search and grep                                                                                                            | —                              |
+| Config, CSS and other text files                                                       | no                    | none; chunked for search and grep only                                                                                                                   | —                              |
 
 Switches (all need a `loom code backfill --paths-file` of the affected tree when turned
 on for an existing namespace):
@@ -183,7 +186,9 @@ symbol or caller does. A language read as text before this build parsed it is li
 "(not re-read yet)", and its `next_step` is the command that re-reads it. A repository's
 **Health** tab in the dashboard shows the same: a Tier column in its coverage table, the
 languages searched only as text below it, and the re-read command beside a language not
-re-read yet. Adding a language:
+re-read yet. For Scala that command re-reads the Scala files only: a repository that also
+holds `.java`, `.kt` or `.kts` files then re-reads those files too ("After upgrading",
+below). Adding a language:
 [adding language support](../../development/adding-language-support.md).
 
 A C# `using` names a namespace and a Swift `import` names a module, not a file, so
@@ -195,16 +200,86 @@ another file holds only the members that file declares. A construction or a conf
 never binds to an extension, so `Date()` in a repository that extends `Date` names no
 repository symbol.
 
-A Kotlin `import` names a file under the importing file's source root (`src/main/kotlin`)
-or under the Java or Kotlin root beside it (`src/main/java`), so Kotlin code that imports
-a Java class has an include edge to its `.java` file. In a project that leaves its common
-root package out of its directories, as Kotlin recommends for pure Kotlin code
-(`src/main/kotlin/model/Item.kt` in `com.acme.inventory.model`), an import under that
-package names the file whose path leaves it out the same way. A test's import of a main
-class names no file, and an import of a top-level function names a file only when the file
-is named after the function. An extension function is a member of its receiver type
+A Kotlin or Java `import` names a file under the importing file's source root, the Java,
+Kotlin or Scala root beside it, and, from a test source set, the main roots
+(`src/test/kotlin` → `src/main/kotlin`, `src/main/java`, `src/main/scala`), so Kotlin code
+that imports a Java class has an include edge to its `.java` file, and a test that imports
+a main class has one to the main file. A name before a nested class is tried as a file only
+when it starts upper-case. In a project that leaves its common root package out of its
+directories, as Kotlin recommends for pure Kotlin code (`src/main/kotlin/model/Item.kt` in
+`com.acme.inventory.model`), an import under that package names the file whose path leaves
+it out the same way. An import of a top-level function names a file only when the file is
+named after the function. A Kotlin extension function is a member of its receiver type
 (`String::slug`), a companion object's members are members of its class, and code outside
 every definition, such as a Gradle script's top level, calls from no unit.
+
+A Java class's `extends` and `implements` names are `inherits` edges. A base binds only to a
+type in a file its name can come from: the file its import names, or a file named after it
+in the class's own package or in a package the file imports with `*`. A name a library
+import, a library `*` import or `java.lang` gives (`extends RuntimeException`,
+`implements CrudRepository` from Spring Data) is no edge, even where the repository has a
+type of that name in another package or another language. A base named like a `java.lang`
+type (`Record`, `Module`, `Process`) is no edge unless the file imports it by name or
+declares it, also when the class's own package declares a type of that name. A base written
+with its outer types (`extends RecyclerView.ViewHolder`) binds only to a type of that chain,
+never to a nested `ViewHolder` of the class's own file, and a type the file itself declares
+is a base only where Java's scope reaches it (a top-level type, or a member of a type
+enclosing the class). A class nested in a type that extends or implements another binds a
+base only to a type declared inside the nearest such type, because a member type that type
+inherits can be the one Java binds: in `class LruMap<K, V> extends AbstractMap<K, V>`, a
+nested class's `implements Entry<K, V>` is no edge, since `Entry` may be the `Map.Entry`
+that `LruMap` inherits. A class declared inside an anonymous class or an enum constant's
+body gets no `inherits` edge to its bases. A class declared inside a method, an initializer
+or an anonymous class is no base outside that block, and its own base named like such a
+class is no edge. A base written with its package (`extends org.lib.Base`), a base declared
+in a file not named after it, and a base from another build module are no edge. In a file
+holding syntax the parser does not read, such as an `import module` declaration, a statement
+before `super(…)`, or a template's `${…}` placeholders or `<#…>` directives, a base binds
+only to a type the file declares: an import the parser could not place is invisible, so the
+index cannot tell which package the base comes from. `code.index_errors` does not list such
+a file: its parse succeeds, and its symbols and calls are read. `code.callers` on a Java
+class includes its methods' callers, and on an override the callers of the base method it
+overrides. Java calls have no receiver types: a call through a variable typed as the base
+(`void go(Base b) { b.run(); }` in another file) binds only when the method's name is unique
+in the repository, so with an override present it is listed as a candidate site
+(`include_ambiguous`), not as a caller. Until the Java files are re-read ("After upgrading",
+below), `code.callers` on a Java override answers `lower_bound` with
+`dispatch_seeds_missing`, a cause that also stays after the re-read on an override whose
+base the index does not find.
+
+Scala (`.scala`, `.sc`) definitions are named by the file's dotted path, `::`, then the
+enclosing types and the name joined by `.`: in `src/main/scala/com/acme/billing/Folio.scala`,
+the method `blank` of `object Folio` is `src.main.scala.com.acme.billing.Folio::Folio.blank`,
+and a case class and its companion object share one name as two symbols. An uploaded
+`semanticdb-scalac` run names them the same way, so the two tiers' rows fold.
+`code.coverage` lists Scala at the `fast` tier, or `compiler` while an uploaded JVM run's
+symbols for its files are live. Every `.sc` file reads as Scala: a SuperCollider file, which
+shares the extension, parses into few or no symbols and keeps its chunks of text. A Scala
+definition can make a call in another language that bound by a repository-wide name match
+ambiguous, so that call is then listed as a candidate site, not as a caller. A Java or
+Kotlin call or base that names a Scala definition binds only when its own file is re-read
+after the Scala files ("After upgrading", below;
+[code index operations](../../operations/code-index-operations.md#repairs)). A Scala type
+name, in a construction or a supertype, binds only to a type in a file it can come from: the
+file its import names, or one in the file's own package or a package it imports with a
+wildcard. A name a library import, a library wildcard or Scala's implicit imports (`scala`,
+`Predef`, `java.lang`) give binds nothing. Because Scala lets a wildcard import shadow the
+file's own package, a wildcard not known to be a repository package leaves every type name
+the file neither declares nor imports by name without an edge, its own package's included. A
+type name declared both in a package the file imports with a wildcard and in its own
+package, in its own package and an enclosing one (`package a.b` then `package c`), or in two
+packages it imports with wildcards, binds to none of them: imports and packaging blocks count
+for the whole file, so the index does not tell which one is in force at a site. A type
+name that a file other than a Python, TypeScript or JavaScript one also declares outside
+the file's source roots, in a directory named like one of those packages (another sbt
+subproject's `core/src/main/scala/com/acme/model`), binds to nothing, since that type
+may be the one in force. A file with code both inside and outside packaging blocks
+leaves every type name it neither declares nor imports by name without an edge. A type
+name imported by name has no edge, and a wildcard is known to be a repository package
+only when its directory declares one of the file's type names, so a repository object's
+wildcard (`import com.acme.syntax._`) also leaves those names without an edge. A file
+holding syntax the parser does not read binds a type name only to a type it declares, and
+`code.index_errors` does not list it.
 
 A PHP `use` resolves to the file PSR-4 would load, guessed without the autoload map:
 `App\Models\Order` is `App/Models/Order.php`, `app/Models/Order.php`, `Models/Order.php`,
@@ -224,7 +299,7 @@ call such as `Auth::user()` binds the repository's only `user()` method. A name 
 `Controller`, not the repository's own `BaseController`. PHP names bind as written, though
 PHP itself reads function and class names whatever their case.
 
-C# and PHP files carry the HTTP routes they serve as `http_route` facets named
+C#, PHP and Java files carry the HTTP routes they serve as `http_route` facets named
 `<METHOD> <path>`, as TypeScript, JavaScript and Python files do, which `code.tests_for`
 reads:
 
@@ -235,9 +310,14 @@ reads:
   a resource route as each of its actions, its parameter written `{id}`
   (`GET /photos/{id}`), and Symfony route attributes and annotations under their class
   prefix.
+- Java: Spring `@RequestMapping`/`@GetMapping` … under the class's `@RequestMapping`,
+  JAX-RS `@Path` with `@GET` …, Micronaut `@Controller` with `@Get` …, and Spring
+  functional `RouterFunction` routes of `@Bean` methods under their `nest(path(…))`
+  prefixes, in a file that imports the framework.
 
 A parameter keeps its name without its constraint or optional mark (`{id:int}`, `{id?}` and
-`{id<\d+>}` are `{id}`), and a route whose path is not a string literal is left out. A C#
+`{id<\d+>}` are `{id}`), and a route whose path is not a string literal (in Java: neither a
+literal nor a constant of the class or of a class enclosing it) is left out. A C#
 controller with no `[Route]` of its own that derives from a class other than `Controller` or
 `ControllerBase` keeps only its absolute templates, since the `[Route]` it may inherit is not
 read; an abstract or generic C# class's routes that name `[controller]`, and an abstract
@@ -247,13 +327,127 @@ left out, since the prefix its caller gives the group is not read; and a Laravel
 route expands to every action whatever `only` or `except` keep. A file keeps its first 400
 routes.
 
+The index reads Java routes with these limits:
+
+- **Classes.** The index reads no route from an interface, an abstract class, a generic
+  class, a class declared inside a method, or a nested class not declared `static`. It reads
+  none from a Spring class without `@RestController` or `@Controller`, whatever
+  mappings it carries: such a class may be the base of a controller that serves its methods
+  under the controller's own prefix. It reads none from a Spring Data REST controller
+  (`@RepositoryRestController`, `@BasePathAwareController`). It reads none from a Spring
+  controller with no `@RequestMapping` of its own that extends a class, implements an
+  interface, or carries an annotation outside this list, because a superclass, an interface
+  or a composed annotation can give it a prefix the index does not read: `@RestController`,
+  `@Controller`, `@ResponseBody`, `@CrossOrigin`, `@ResponseStatus`, `@SessionAttributes`,
+  `@Validated`, `@Transactional`, `@PreAuthorize`, `@PostAuthorize`, `@Secured`,
+  `@RolesAllowed`, `@PermitAll`, `@DenyAll`, `@Profile`, `@Lazy`, `@Scope`, `@Primary`,
+  `@Order`, `@Timed`, `@Observed`, `@Tag`, `@Tags`, `@Api`, `@Hidden`,
+  `@SecurityRequirement`, `@SecurityRequirements`, `@Slf4j`, `@Log4j2`, `@Log`,
+  `@CommonsLog`, `@RequiredArgsConstructor`, `@AllArgsConstructor`, `@NoArgsConstructor`,
+  `@Getter`, `@Setter`, `@Deprecated` and `@SuppressWarnings`, each matched by its simple
+  name. It reads no path from configuration (`${…}`) or from a constant declared outside
+  the class and the classes enclosing it, and no Spring mapping whose `method` names a verb
+  other than `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD` or `OPTIONS`, or a value it
+  cannot read.
+- **Functional routes.** The index reads a functional route only in the one `return`
+  statement of a `@Bean` method that returns a `RouterFunction` and whose name its class
+  declares once, in a class annotated `@Configuration`, `@Component`,
+  `@SpringBootApplication`, `@SpringBootConfiguration` or `@AutoConfiguration` that
+  extends no other class and sits in no class that does: a member a superclass declares in
+  another file can hide the DSL's names or share the method's bean name. It reads none
+  from a `@Bean` method with two `return` statements, wherever they sit, or from a
+  `() -> { … }` lambda in it with two. It reads none from a router value held in a
+  variable or a field, passed to a helper method or to a method or function of another
+  class, built in another method of the same class, or built outside a method: Spring
+  serves such a value under whatever prefix it is later composed into, and Java picks the
+  method a call runs, inherited ones included, by its arguments. So a builder kept in a
+  variable (`var b = route(); b.GET(…); return b.build();`), a variable added at the root
+  (`route().add(users)`), a route wrapped by a helper (`secured(route(…))`) and routes
+  built in a helper of the same class (`route(GET("/a"), …).and(userRoutes())` gives
+  `GET /a` only) give none. Under a `nest` it reads routes only when the predicate is one
+  `path(…)` or a combination of `accept`, `contentType`, `headers`, `method`, `queryParam`
+  and `all`, and it reads a verb only as a route's own predicate, never as a `nest`
+  predicate or a predicate held in a variable. It counts a bare `route`, `nest`, `path` or
+  `GET` only under its static import (`import static …RouterFunctions.*`,
+  `…RequestPredicates.*`), and only when no method of the file has that name and no single
+  `import static` of another class imports that name. It counts a qualified call
+  (`RouterFunctions.route(…)`) only when the file imports `RouterFunctions` or
+  `RequestPredicates` by name (`import …server.RequestPredicates;`) or the call writes the
+  package, and the file declares nothing of that name: under only `import …server.*`, a
+  class of that name in the file's own package would take precedence. It reads no
+  functional route from a file too large for its step bound: more than about 1,500
+  registrations written as chains, or about 500 inside builder lambdas.
+- **Files the parser does not fully read.** The index reads no route from a Java file
+  holding syntax its parser does not read, such as an `import module` declaration, a
+  statement before `super(…)`, or a template's `${…}` placeholders or `<#…>` directives: in
+  a partly read file it cannot tell that a clause or a statement it checks for is absent.
+  `code.index_errors` does not list such a file, because its parse succeeds and its symbols
+  and calls are read. Across a repository group, `code.callers` and `code.impact` on a
+  handler whose route the index skipped answer the `cross_repo.note` that the index holds
+  no route for it and does not see a route it skipped, never that it serves none.
+- **Prefixes set outside the file.** The index does not read the context path,
+  `@ApplicationPath` on another class, Micronaut's `context-path` or Spring's
+  `addPathPrefix`, and writes the routes under such a prefix without it. It reads no route
+  from a router value passed to a function of another class, which may nest it under any
+  prefix.
+- **Handler links.** The index links a functional route to its handler only through a
+  method reference of the handler's type, written `UserHandler::list` or through a
+  parameter of the registering method declared once with that type (`UserHandler h` …
+  `h::list`), as an argument of the route's call after its verb, and only when no other
+  type of the repository has the handler type's simple name. It links none for a handler
+  held in a field or in a variable the method's body declares (a local, a loop variable,
+  a lambda parameter), referenced through `this` (`this::list`), named on a later line
+  than the route's verb or wrapped in another call, none on a line that registers two or
+  more routes or holds two or more method references, and, in a method longer than
+  `LOOM_CODE_CHUNK_MAX_CHARS` (6,000 characters by default), which the index splits into
+  chunks, none through a parameter after the first chunk. It links a handler of a library
+  type to a repository type that has the same simple name and a method of the same name.
+
+Java files also carry the HTTP calls they make as contract facts, which the
+cross-repository leg of `code.callers` and `code.impact` matches against other
+repositories' routes
+([callers in other repositories](repository-groups.md#callers-in-other-repositories)):
+calls on `RestTemplate`, `WebClient` and `RestClient` variables, and the methods of
+OpenFeign, MicroProfile REST Client and Micronaut `@Client` interfaces. A URL that is only
+a path is read as after an unknown base. An interface that extends another gives no call,
+nor does a Feign interface that carries `@RequestMapping`, because a base or a prefix may
+come from elsewhere. A Micronaut `@Client` whose value is a relative path, such as
+`@Client("/")`, gives no call, because Micronaut sends its requests to the application's
+own server. A method that maps more than one verb or path gives no call, because one call
+sends one request. A declarative client interface in a file holding syntax the
+parser does not read gives no call, because its base and prefix rules check that an
+annotation is absent, and `code.index_errors` does not list such a file; calls on
+`RestTemplate`, `WebClient` and `RestClient` variables are read from the text and still
+count. Spring HTTP interfaces (`@HttpExchange`) are not read, because a controller can
+implement one to serve its API and nothing in the interface's file tells that from a
+client. Calls through `java.net.http`, OkHttp, Retrofit, the JAX-RS client API, Apache
+HttpClient and Vert.x are not read. A namespace indexed before a build that reads Java
+client calls gets them from `loom code backfill --contract-facets`, run once after every
+replica runs the build (operator step,
+[code index operations](../../operations/code-index-operations.md#repairs)). The step is
+owed whether or not a cross-repository answer lists the repository under
+`calls_not_extracted`: that cause names only a repository that holds no call, reference or
+import at all, so one that also holds TypeScript, Python, Go or IDL code is not named.
+
 **After upgrading** to a build with a new language lane, files indexed before the lane
 existed stay text until re-read. Run
 `loom code backfill --org <org> --namespace <ns> --languages <lane> --embed` once per
 namespace (an operator command,
 [code index operations](../../operations/code-index-operations.md)), for C#
-`--languages csharp`, for Kotlin `--languages kotlin`, for Swift `--languages swift` and for
-PHP `--languages php`; `code.coverage` names each language not re-read yet.
+`--languages csharp`, for Kotlin `--languages kotlin`, for Swift `--languages swift`, for PHP
+`--languages php` and for Scala `--languages scala`; `code.coverage` names each language not
+re-read yet. After upgrading to a build that resolves JVM imports, reads Java inheritance or
+reads Java routes, re-read the Java and Kotlin files once per namespace with
+`loom code backfill --paths-file` at the indexed commit (an operator command,
+[code index operations](../../operations/code-index-operations.md#repairs)); one run after
+the newest such build covers the earlier ones. `code.coverage` and the Health
+tab do not show whether this step ran, and no other answer does; when unsure, run it again,
+which is harmless. After a build that reads Java HTTP client calls, run
+`loom code backfill --contract-facets` once, whether or not a cross-repository answer lists
+the repository under `calls_not_extracted`, unless the step above ran after every replica
+ran that build. In a repository that also holds `.java`, `.kt` or `.kts` files, re-read
+those files with the `--paths-file` step above after `--languages scala`, which re-reads the
+Scala files only: their calls and bases that name Scala definitions bind only then.
 
 ## How an agent uses it
 

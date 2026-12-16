@@ -172,6 +172,16 @@ def test_outside_a_checkout_the_repository_must_be_named(
     assert code == 2 and "pass --repo" in err and not server.sent
 
 
+def test_a_repo_url_that_names_no_repository_is_refused_unsent(
+    monkeypatch, tmp_path, outside, capsys
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server(LISTED))
+    code, out, err = _catch_up(capsys, "src/", "--repo", "https://sam:tok@github.com/acme")
+    assert (code, out) == (2, "") and not server.sent
+    refusal = "--repo names no repository: owner/name, host/owner/name or a URL"
+    assert err == f"loom catch-up: {refusal}\n"
+
+
 def test_a_server_without_the_op_exits_2(monkeypatch, tmp_path, outside, capsys) -> None:
     server = _wired(monkeypatch, tmp_path, _Server(LISTED, ops=()))
     code, _, err = _catch_up(capsys, "src/", "--repo", "acme/api")
@@ -435,13 +445,13 @@ def test_runs_the_bounds_leave_out_are_counted_at_their_pr_alone(
     assert (code, err) == (0, "")
     lines = out.splitlines()
     assert lines[5].startswith("    run run-1 by human:bob")
-    assert lines[7] == "    2 more runs you can read are not listed"
+    assert lines[7] == "    2 more linked runs are not listed"
     assert lines[10:] == [
         "src/db/",
         "  #820 Index invoices (carol, merged Dec 4)",
         f"    {TEXT['no_readable_run']}",
         "  #830 Shard invoices (carol, merged Dec 4)",
-        "    1 more run you can read is not listed",
+        "    1 more linked run is not listed",
     ]
 
 

@@ -51,7 +51,7 @@ def test_readonly_keeps_reads_and_drops_writes() -> None:
         "loom_memory_set",
         "loom_memory_delete",
         "loom_memory_update",
-        "loom_memory_pin",
+        "loom_knowledge_add",
         "loom_blacklist_add",
         "loom_conversation_create",
     ):

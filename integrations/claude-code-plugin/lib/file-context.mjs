@@ -12,7 +12,16 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { git, patchFiles, pathUnder, repoHeader, repoIdentity, shuntCachePath } from "./loom-client.mjs";
+import {
+  FILE_TOOLS,
+  git,
+  patchFiles,
+  patchText,
+  pathUnder,
+  repoHeader,
+  repoIdentity,
+  shuntCachePath,
+} from "./loom-client.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
 import { sessionRunId } from "./run-hook.mjs";
 import { commandText, normalizeToolName, parseBashBulkSegments } from "./shell-command.mjs";
@@ -24,14 +33,6 @@ import { readJsonFile, readSessionState, removeFile, tmpStatePath, writeSessionS
  *  the lines handed in a file's block, each under heldLine; the counts are the
  *  read lookups started and those the server did not answer. */
 export const FILE_CONTEXT_STATE = "file-context";
-
-export const FILE_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"]);
-
-/** The text of an apply_patch call: Codex sends it as `input`, some clients as `patch`. */
-export function patchText(toolInput) {
-  const ti = toolInput || {};
-  return typeof ti.input === "string" ? ti.input : typeof ti.patch === "string" ? ti.patch : "";
-}
 
 /** The paths a file-editing tool call names its target files by, each once,
  *  or [] when the call has none: Codex edits through one patch tool, which may
@@ -541,13 +542,17 @@ export function runLabelHeaders(sessionId, runIdOf = sessionRunId) {
   return runId ? { "x-loom-run-id": runId } : {};
 }
 
-/** The session primer's one line naming where team file rules live, or "". */
-export function teamRulesLine(hit) {
-  const ns = String((hit && (hit.primary_namespace || hit.primaryNamespace)) || "").trim();
+/** The session primer's one line naming the trunk code namespace `ns`
+ *  (teamRulesNamespace) where team file rules and team decisions go, or "".
+ *  A member may write a rule there (server/code/app/member_writes.py), but a
+ *  decision needs writer, which a member's viewer grant is not. */
+export function teamRulesLine(ns) {
   if (!ns) return "";
   return (
-    `Team file rules for this repository live in "${ns}": a rule the user states for the team ` +
-    `goes there (memory.set with files + tag constraint; every member may write); anything ` +
-    `else stays in your own namespace.`
+    `Team file rules and team decisions for this repository live in "${ns}", its trunk code ` +
+    `namespace: a rule the user states for the team goes there (memory.set with files + tag ` +
+    `constraint; every member may write); a maintainer records a choice settled for the team ` +
+    `there (decision.record), and when that write is refused for your role the choice goes in ` +
+    `your own namespace; anything else stays in your own namespace.`
   );
 }

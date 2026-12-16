@@ -210,6 +210,25 @@ describe("RunDetailSections", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
+  // A PR of the run's repository opens its review brief by that repository; without a way
+  // to open one, or for another repository's PR, the number stays text.
+  it("opens a PR's review brief by the run's repository", async () => {
+    const user = userEvent.setup();
+    const onOpenPr = vi.fn();
+    const other = {
+      ...full,
+      code: { ...full.code!, prs: [...full.code!.prs, { ...full.code!.prs[0], repo_id: "999", pr_number: 77 }] },
+    };
+    render(<RunDetailSections detail={other} namespace="team" status="active" onOpenPr={onOpenPr} />);
+    await user.click(screen.getByRole("button", { name: "PR #812" }));
+    expect(onOpenPr).toHaveBeenCalledWith("acme/api", 812);
+    expect(screen.queryByRole("button", { name: "PR #77" })).toBeNull();
+    expect(screen.getByText("PR #77")).toBeInTheDocument();
+    cleanup();
+    sections(full);
+    expect(screen.queryByRole("button", { name: "PR #812" })).toBeNull();
+  });
+
   // Fails when two runs' sections on one screen share the list id each disclosure controls.
   it("lists every check result behind a disclosure", async () => {
     render(
@@ -227,6 +246,23 @@ describe("RunDetailSections", () => {
     expect(list).toHaveTextContent("pytest tests/billing");
     expect(list).toHaveTextContent("3 failed, 120 passed");
     expect(other.getAttribute("aria-controls")).not.toBe(all.getAttribute("aria-controls"));
+  });
+
+  // Fails when a meeting decision reads the day it was mined, or a recorded one reads as said.
+  it("dates a meeting decision by when it was said and a recorded one by when it was decided", async () => {
+    const decision = full.decisions?.[0];
+    if (!decision) throw new Error("the full answer holds a decision");
+    const { container } = sections({
+      ...base,
+      decisions: [
+        // Said in last week's meeting and mined today: made_at is the said time.
+        { ...decision, memory_key: "decision/said", origin: "meeting", made_at: "2026-11-03T14:12:00Z" },
+        { ...decision, memory_key: "decision/recorded", origin: "recorded", made_at: "2026-11-10T09:00:00Z" },
+      ],
+    });
+    expect(screen.getByText("Said Nov 3, 2026")).toBeInTheDocument();
+    expect(screen.getByText("Decided Nov 10, 2026")).toBeInTheDocument();
+    expect(await axeViolations(container)).toEqual([]);
   });
 
   // Fails when an empty field draws nothing, which reads as a server that did not send it.

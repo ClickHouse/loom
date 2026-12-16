@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative "logging"
+
 module ClickHouse
   module Loom
     # The process-wide defaults a Client.new without arguments takes, set once with
@@ -31,6 +33,14 @@ module ClickHouse
         @open_timeout = 10
         @read_timeout = 60
         @rate_limit_max_wait = 15
+      end
+
+      # Names the server (see Logging.server_shown) and the identity, never the key, the
+      # token provider or the logger.
+      def inspect
+        server = Logging.server_shown(@base_url) unless @base_url.to_s.strip.empty?
+        identity = { org: @org, namespace: @namespace, agent: @agent }.reject { |_, value| value.to_s.strip.empty? }
+        "#<#{[self.class.name, server, *identity.map { |name, value| "#{name}=#{value}" }].compact.join(" ")}>"
       end
     end
 

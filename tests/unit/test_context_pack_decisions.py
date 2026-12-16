@@ -565,3 +565,177 @@ def test_startup_leaves_undecided_hits_out_and_asks_for_more(
         "- [memory:ns/r0 by=unknown",
         "- [memory:ns/r1 by=unknown",
     ]
+
+
+# ------------------------------------------------------------------ turn labels
+
+_MINED = NS(
+    **{
+        **vars(_DECISION),
+        "source_resource_id": "knowledge:ns/zoom://m#Weekly",
+        "_row_identity": ("loom-decisions", "-", "-"),
+        "_memory_id": "id-d1",
+    }
+)
+
+
+# When the record was written, after the meeting: a line with the said day prints no other.
+_RECORDED_AT = "2026-11-05T09:00:00"
+
+
+def _mined_world(monkeypatch: pytest.MonkeyPatch, quote: Any, files: int) -> None:
+    """d1, mined from a meeting whose outcome quote is `quote`, with the meeting's facts."""
+    from datetime import UTC, datetime
+
+    from server.knowledge.app.discussion_reads import ItemFacts
+    from server.memory.app import decision_trust
+    from server.memory.domain.lineage import LineageEdge
+
+    _dead_other_sections(monkeypatch)
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search_stub([_MINED]))
+
+    async def _records(ch: Any, org: str, ns: str, keys: list[str]) -> dict[str, Any]:
+        return {
+            "d1": {
+                "scenario": "pick a store",
+                "outcome": "ClickHouse",
+                "stage": "decided",
+                "made_at": _RECORDED_AT,
+            }
+        }
+
+    key = ("ns", "loom-decisions", "-", "-", "d1")
+    edge = LineageEdge(
+        org="o",
+        key=key,
+        doc_namespace="ns",
+        source_uri="zoom://m",
+        memory_id="id-d1",
+        section="Weekly",
+        doc_revision=2,
+        origin="meeting",
+        item_type="meeting_transcript",
+        item_time=None,
+        quotes=(quote,),
+        outcome_quote_sha256="",
+        check_flags=(),
+        state="live",
+        cause="",
+        kept_by="",
+        pass_id="p",
+    )
+
+    async def edges(org: str, keys: list[Any]) -> dict[Any, Any]:
+        return {key: [edge]}
+
+    async def facts(org: str, ns: str, uris: list[str]) -> dict[str, Any]:
+        return {
+            "zoom://m": ItemFacts(
+                source_uri="zoom://m",
+                revision=2,
+                title="Weekly",
+                topic="Weekly",
+                item_time=datetime(2026, 11, 3, 14, tzinfo=UTC),
+                source_name="zoom",
+                source_link="",
+                recording_link="https://zoom.us/rec/share/x",
+                participant_emails=frozenset(),
+                recording_files=files,
+            )
+        }
+
+    monkeypatch.setattr("server.memory.app.decision._decision_records", _records)
+    monkeypatch.setattr(decision_trust.decision_sources, "edges_of_decisions", edges)
+    monkeypatch.setattr(decision_trust.discussion_reads, "item_facts", facts)
+
+
+def _quote(**over: Any) -> Any:
+    from datetime import UTC, datetime
+
+    from server.memory.domain.lineage import Quote
+
+    base: dict[str, Any] = {
+        "text": "we chose clickhouse",
+        "turn_id": 4,
+        "speaker": "Ben",
+        "offset_start_ms": 754_000,
+        "offset_end_ms": 760_000,
+        "said_at": datetime(2026, 11, 3, 14, 12, tzinfo=UTC),
+        "permalink": "",
+        "recording_file": 1,
+    }
+    return Quote(**{**base, **over})
+
+
+def _pack() -> Any:
+    return asyncio.run(
+        handle_context_pack(ContextPackInput(org="o", namespace="ns", agent="a", query="store"))
+    )
+
+
+def test_a_mined_meeting_decision_says_who_said_it_when_and_where(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _mined_world(monkeypatch, _quote(), files=1)
+    dec = _pack().sections["decisions"]
+    assert (
+        "- [ns/d1 by=unknown date=2026-11-03 speaker=Ben at=14:12Z offset=12:34 "
+        "link=https://zoom.us/rec/share/x]" in dec
+    )
+    for part in (served_label.SPEAKER_PART, served_label.AT_PART, served_label.OFFSET_PART):
+        assert part in dec
+    # One date on the line: the said day, not the record's.
+    assert _RECORDED_AT[:10] not in dec
+
+
+def test_a_later_recording_file_is_named_in_the_offset(monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import UTC, datetime
+
+    later = _quote(
+        offset_start_ms=5_000,
+        said_at=datetime(2026, 11, 3, 14, 20, tzinfo=UTC),
+        recording_file=2,
+    )
+    _mined_world(monkeypatch, later, files=2)
+    dec = _pack().sections["decisions"]
+    assert (
+        "date=2026-11-03 speaker=Ben at=14:20Z offset=2/0:05 link=https://zoom.us/rec/share/x]"
+        in dec
+    )
+    assert "N/m:ss" in served_label.OFFSET_PART and served_label.OFFSET_PART in dec
+
+
+def test_each_turn_part_of_the_legend_prints_only_with_its_label(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A quote with a speaker and no said time or offset: speaker= alone.
+    _mined_world(monkeypatch, _quote(said_at=None, offset_start_ms=None), files=1)
+    dec = _pack().sections["decisions"]
+    assert " by=unknown speaker=Ben link=" in dec
+    # No said day in the bracket: the record's date follows it.
+    assert f"link=https://zoom.us/rec/share/x] {_RECORDED_AT[:10]}" in dec
+    assert served_label.SPEAKER_PART in dec
+    assert served_label.AT_PART not in dec and served_label.OFFSET_PART not in dec
+
+
+def test_a_recorded_decision_line_is_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
+    _dead_other_sections(monkeypatch)
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search_stub([_DECISION]))
+
+    async def _records(ch: Any, org: str, ns: str, keys: list[str]) -> dict[str, Any]:
+        # `made_at` is when the decision took effect (its valid_at), else when it was recorded.
+        return {
+            "d1": {
+                "scenario": "pick a store",
+                "outcome": "ClickHouse",
+                "stage": "decided",
+                "made_at": "2026-11-03T14:12:00",
+            }
+        }
+
+    monkeypatch.setattr("server.memory.app.decision._decision_records", _records)
+    dec = _pack().sections["decisions"]
+    # A line with no said day in its bracket keeps the record's date after it.
+    assert "- [ns/d1 by=unknown] 2026-11-03 " in dec
+    assert "date=" not in dec
+    assert "speaker=" not in dec and served_label.SPEAKER_PART not in dec

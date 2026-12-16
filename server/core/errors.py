@@ -6,10 +6,11 @@ server `code` is a class the SDK deserializes via `errors.from_response`.
 
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from typing import TYPE_CHECKING, Any, Literal, get_args
 
 if TYPE_CHECKING:
@@ -40,6 +41,14 @@ class LoomServerError(Exception):
 
 
 class ValidationError(LoomServerError):
+    """422 — the body fails the op's input model, or the handler refuses a value it was
+    sent, with `detail.reason` where the op names one. `decision.review` answers it with
+    `reason` `not_a_decision` for a memory that is no decision, `hash` for an
+    `if_match_sha256` that is not a 64-character content hash, `marked_wrong` for a review
+    of a decision marked wrong, `nothing_to_withdraw` for a withdraw with no confirmation
+    of the caller's standing, and `review_history_full` for a decision past the review
+    record limit."""
+
     code = "VALIDATION_FAILED"
     status_code = 422
 
@@ -92,7 +101,7 @@ class AsOfAmbiguousError(ValidationError):
 
 class DateRangeEmptyError(ValidationError):
     """422 — a read names `until` earlier than `since`, a date range that holds no
-    document: swap the two bounds."""
+    document or memory row: swap the two bounds."""
 
     code = "DATE_RANGE_EMPTY"
     status_code = 422
@@ -214,7 +223,14 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     HTTP (`reason: person_only`, with `refused_action`), which is also the answer to an
     agent's setting change that would close marks on protected documents in a namespace
     it cannot read; a protection is removed only by its setter or an admin of the
-    namespace (`reason: protection_owner`, with `can_remove`).
+    namespace (`reason: protection_owner`, with `can_remove`). `decision.review` answers it
+    to a caller who may read the decision but not take the action, with `reason`:
+    `writer_required` (confirming a document's or a recorded decision, or a service
+    account's confirm, needs write access), `not_participant` (none of the caller's
+    verified emails is among the meeting's or the Slack conversation's recorded emails),
+    `no_participant_emails` (the item recorded none, so only writers confirm) or
+    `person_required` (a call with no person or service account behind it, or a service
+    account's withdraw); the message names no email.
     """
 
     code = "AUTH_INSUFFICIENT"
@@ -453,12 +469,14 @@ class PreconditionFailedError(LoomServerError):
     `knowledge.draft_decide` answers it with `reason: "draft_decided"` and the `state` of
     a draft already decided the other way, and with `reason: "draft_live"` for a draft
     whose text the live revision already holds: reject it with a note.
-    `knowledge.legal_hold.place`, and `update` with `add_targets`, answer it on a build
-    that cannot place holds (`reason: "holds_not_in_release"`): this release reads and
-    releases holds; a later one places them. `knowledge.legal_hold.update` and `release`
-    answer it with `confirm` and a `preview_sha256` that no longer matches what the change
-    lets run (`reason: "preview_stale"`, a fresh `would_run`, no hash): show the new counts
-    and preview again.
+    `knowledge.legal_hold.place`, and `update` with `add_targets`, answer it from a
+    server of an older release that cannot place holds (`reason:
+    "holds_not_in_release"`): it reads and releases holds; a later release places them.
+    `knowledge.legal_hold.update` and `release` answer it with `confirm` and a
+    `preview_sha256` that no longer matches what the change lets run (`reason:
+    "preview_stale"`, a fresh `would_run`, no hash): show the new counts and preview again.
+    `decision.review` answers it to a confirm whose `if_match_sha256` is not the
+    decision's content: read the decision again and confirm what it says.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 
@@ -991,7 +1009,9 @@ class LegalHoldError(LoomServerError):
     document of the call (`held`, `held_count`) and their namespace (`namespace`, a
     move's destination for a deleted document there); a namespace admin's answer also
     names the holds (`hold_ids`), anyone else's none. Leave the documents out and call
-    again; a namespace admin releases a hold when its matter closes."""
+    again; a namespace admin releases a hold when its matter closes. namespace.delete,
+    collection.delete and code.repo.remove refuse the same way while a legal hold is active
+    on the namespace (`hold_ids` names the holds); nothing is removed."""
 
     code = "LEGAL_HOLD"
     status_code = 423
@@ -1085,7 +1105,11 @@ class OverloadedError(LoomServerError):
     stayed busy past `ch_pool_wait_ms` (`reason: "grep_busy"`); an agent's document change
     while its namespace's review rules cannot be read (`reason: "rules_unread"`,
     `retry_after_s` 5; nothing was written); turning protection on while a live replica runs
-    a build that does not enforce it (`reason: "rollout_incomplete"`, `retry_after_s` 30).
+    a build that does not enforce it (`reason: "rollout_incomplete"`, `retry_after_s` 30);
+    `decision.review` while a live replica lacks the review records table (`retry_after_s`
+    30), while another review of the decision is being saved (`retry_after_s` 1), or while
+    a namespace erasure runs or the erasure ledger cannot be read when an attestation no
+    record explains must be recorded first (`retry_after_s` 2; nothing was written).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 
@@ -1624,8 +1648,69 @@ def _with_help_link(headers: dict[str, str] | None, detail: object) -> dict[str,
 
 def loads_keeping_non_finite(text: str) -> Any:
     """JSON text parsed with any non-finite number (`Infinity`, `NaN`) kept as a
-    string, so the result serialises again: a 422 echoes what a client sent."""
+    string, so the result serialises again: a constraint of a 422's error may hold one."""
     return json.loads(text, parse_constant=str)
+
+
+def items_keeping_non_finite(text: str) -> Iterator[Any]:
+    """The items of a JSON array written without whitespace between them, decoded one
+    at a time as `loads_keeping_non_finite` decodes them: a reader that stops early
+    decodes none of the rest."""
+    decode = json.JSONDecoder(parse_constant=str).raw_decode
+    at = 1
+    while text[at] != "]":
+        item, at = decode(text, at)
+        yield item
+        if text[at] == ",":
+            at += 1
+
+
+ERRORS_LISTED = 20  # not a setting: a wire bound of a validation refusal
+ERROR_TEXT_CHARS = 500  # not a setting: a wire bound of a validation refusal
+LOC_SEGMENTS = 16  # not a setting: a wire bound of a validation refusal
+LOC_SEGMENT_CHARS = 64  # not a setting: a wire bound of a validation refusal
+_CUT = "…"
+
+
+def cut_text(text: str, chars: int) -> str:
+    """`text` when it is at most `chars` characters, else its first `chars - 1` and `…`."""
+    return text if len(text) <= chars else text[: chars - 1] + _CUT
+
+
+def _listed_loc(loc: Sequence[Any]) -> list[Any]:
+    kept = [
+        cut_text(segment, LOC_SEGMENT_CHARS) if isinstance(segment, str) else segment
+        for segment in loc[:LOC_SEGMENTS]
+    ]
+    return kept if len(loc) <= LOC_SEGMENTS else [*kept[: LOC_SEGMENTS - 1], _CUT]
+
+
+def _listed_error(error: dict[str, Any]) -> dict[str, Any]:
+    listed: dict[str, Any] = {}
+    if "type" in error:
+        listed["type"] = error["type"]
+    if "loc" in error:
+        listed["loc"] = _listed_loc(error["loc"])
+    if "msg" in error:
+        listed["msg"] = cut_text(str(error["msg"]), ERROR_TEXT_CHARS)
+    ctx = {
+        name: cut_text(value, ERROR_TEXT_CHARS) if isinstance(value, str) else value
+        for name, value in (error.get("ctx") or {}).items()
+        if not isinstance(value, list | dict)
+    }
+    if ctx:
+        listed["ctx"] = ctx
+    return listed
+
+
+def listed_errors(errors: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The errors a validation refusal lists: the first `ERRORS_LISTED` of `errors`,
+    each with its `type`, its `loc` (at most `LOC_SEGMENTS` segments, a string one at
+    most `LOC_SEGMENT_CHARS` characters), its `msg` and the scalar values of its `ctx`
+    (each text at most `ERROR_TEXT_CHARS` characters). A cut is marked `…`. No error
+    has `input`, and a `msg` or `ctx` text that quotes a value of the call is cut like
+    any other."""
+    return [_listed_error(error) for error in itertools.islice(errors, ERRORS_LISTED)]
 
 
 def register_exception_handler(app: FastAPI) -> None:
@@ -1668,7 +1753,11 @@ def register_exception_handler(app: FastAPI) -> None:
 
     @app.exception_handler(RequestValidationError)
     async def _handle_request_validation(_: Request, exc: RequestValidationError) -> JSONResponse:
-        # FastAPI's own 422, except that a non-finite input (`1e400`) is echoed as a
-        # string: JSON has no inf, and the response would fail as a 500.
-        errors = loads_keeping_non_finite(json.dumps(jsonable_encoder(exc.errors())))
+        # FastAPI's own 422 with the errors a refusal lists (`listed_errors`). An error's
+        # `input` is dropped before the encode, so no value of the body is serialised.
+        first = [
+            {name: value for name, value in error.items() if name not in ("input", "url")}
+            for error in itertools.islice(exc.errors(), ERRORS_LISTED)
+        ]
+        errors = listed_errors(loads_keeping_non_finite(json.dumps(jsonable_encoder(first))))
         return JSONResponse(status_code=422, content=flag_response({"detail": errors}))

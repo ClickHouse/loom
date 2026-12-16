@@ -994,6 +994,11 @@ _DOCTOR_HELP = (
     "and print the problem list /v1/health carries, each with its fix. With --client, "
     "also examine this machine as a coding-agent client."
 )
+# One sentence: the CLI reference prints a help's first sentence only.
+_REPORT_HELP = (
+    "Print the bug form's Environment field: versions and the `loom doctor` checks "
+    "(a report on a memory or a document is filed and read with `loom reports`)."
+)
 
 
 def _add_doctor_flags(p_doc: argparse.ArgumentParser) -> None:

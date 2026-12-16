@@ -14,6 +14,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
+from server.memory.api.models_trust import DecisionTrustOptional
 from server.operations.base import MCP_HIDDEN
 from server.tasks.api.models_task import MAX_WAIT_SECONDS, _Caller
 from server.tasks.domain.questions import QuestionStatus
@@ -75,7 +76,11 @@ class QuestionAskInput(_Caller):
     wait_seconds: int = Field(default=0, ge=0, le=MAX_WAIT_SECONDS)
 
 
-class QuestionPrecedent(BaseModel):
+class QuestionPrecedent(DecisionTrustOptional):
+    """An earlier decision like the question. The call that searched it serves the
+    decision whole, with its origin and check flags; a poll serves the references the
+    question stored: key, namespace and similarity."""
+
     # The decision's key.
     memory_key: str
     # The namespace the decision was found in.

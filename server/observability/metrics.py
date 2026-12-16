@@ -79,6 +79,7 @@ _hidden_spans_stale: Any = None
 _person_only_refusals: Any = None
 _hidden_recheck: Any = None
 _document_purge: Any = None
+_decision_cascade: Any = None
 _turn_map_writes: Any = None
 _enumeration_shaped: Any = None
 _attribute_tagged: Any = None
@@ -159,6 +160,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_anchor_instruments(meter)
         _init_hidden_text_instruments(meter)
         _init_document_purge_instruments(meter)
+        _init_lineage_instruments(meter)
         _init_discussion_instruments(meter)
         _init_procedure_instruments(meter)
         _init_run_instruments(meter)
@@ -394,6 +396,18 @@ def _init_document_purge_instruments(meter: Any) -> None:
         description="Documents removed for privacy that a knowledge_document_purge pass "
         "handled, by outcome: purged (every version and copy gone), left (rows still "
         "readable, purged again at a later pass)",
+        unit="1",
+    )
+
+
+def _init_lineage_instruments(meter: Any) -> None:
+    """The instrument of the decision cascade."""
+    global _decision_cascade
+    _decision_cascade = meter.create_counter(
+        name="loom.decision.cascade",
+        description="Mined decisions the decision_cascade pass acted on after their document "
+        "left every read or came back, by action: retired, deleted (purged), kept (a person "
+        "stood behind it), restored",
         unit="1",
     )
 
@@ -1280,6 +1294,16 @@ def record_document_purge(*, purged: int, left: int) -> None:
         for outcome, n in (("purged", purged), ("left", left)):
             if n:
                 _document_purge.add(n, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_decision_cascade(action: str, n: int) -> None:
+    """Count `n` decisions the cascade acted on with `action`. Never raises."""
+    if _decision_cascade is None or n <= 0:
+        return
+    try:
+        _decision_cascade.add(n, attributes={"action": action})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

@@ -8,6 +8,7 @@ import json
 import sys
 import time
 from dataclasses import replace
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -15,7 +16,9 @@ import httpx
 import pytest
 
 from server.cli import decisions as cli
+from server.knowledge.app import discussion_reads
 from server.knowledge.app.document_state import HeadFacts
+from server.knowledge.domain.discussion import Turn, TurnMap
 from server.memory.app import decision_extract as de
 from server.memory.app import decisions as svc
 from server.memory.app.search.scoring import per_key_fetch
@@ -24,6 +27,7 @@ from server.memory.domain import lineage
 from server.memory.domain.corpus_synthesis import CorpusChunk, Window
 from server.memory.domain.decision_provenance import DecisionProvenance
 from server.memory.store import WriterRecord
+from server.observability import degradations
 
 DOC = (
     "# Spilling\n\n"
@@ -102,10 +106,23 @@ def _row(key: str, **over: Any) -> _Row:
     return _Row(**base)
 
 
-def _doc(content: str, title: str = "", *, found: bool = True) -> SimpleNamespace:
+def _doc(
+    content: str,
+    title: str = "",
+    *,
+    found: bool = True,
+    metadata: dict[str, Any] | None = None,
+    hidden_omitted: int = 0,
+) -> SimpleNamespace:
     """What `knowledge.get` answers for the extracted document."""
     return SimpleNamespace(
-        found=found, content=content, title=title, revision=3, metadata={}, tags=[]
+        found=found,
+        content=content,
+        title=title,
+        revision=3,
+        metadata=metadata or {},
+        tags=[],
+        hidden_omitted=hidden_omitted,
     )
 
 
@@ -218,6 +235,10 @@ class _World:
         # The live document's text, which the fake support check reads.
         self.content = DOC
         self.title = ""
+        # The document's metadata, which says whether it is a meeting or a chat.
+        self.metadata: dict[str, Any] = {}
+        # How many hidden passages the served text leaves out.
+        self.hidden_omitted = 0
         # Support-check behaviour: claim ids it does not support, stored keys it finds no
         # longer stated (on every check), stored key -> candidate index that restates it.
         self.unsupported: set[str] = set()
@@ -337,7 +358,13 @@ class _World:
                 return SimpleNamespace(text=json.dumps({"decisions": reply}), stop_reason="")
 
         async def knowledge_get(inp):
-            return _doc(world.content, world.title, found=inp.source_uri in world.docs)
+            return _doc(
+                world.content,
+                world.title,
+                found=inp.source_uri in world.docs,
+                metadata=world.metadata,
+                hidden_omitted=world.hidden_omitted,
+            )
 
         async def chunks(org, ns, uri):
             return [CorpusChunk(uri, 0, BODY, ("Spilling", "Final DISTINCT"))]
@@ -5037,7 +5064,10 @@ async def test_a_written_row_gets_one_live_edge_with_the_candidates_quotes(monke
     assert edge.doc_user_id == "u" and edge.judged_version == 9
     assert edge.quotes[0].text == "We spill into sorted runs like ORDER BY."
     assert edge.outcome_quote_sha256 == lineage.quote_sha256(edge.quotes[0].text)
-    assert all(q.char_start is None and q.char_end is None for q in edge.quotes)
+    # Located in the document's text; a document with no turn map gives no turn.
+    first = edge.quotes[0]
+    assert DOC[first.char_start : first.char_end] == first.text
+    assert all(q.turn_id is None and q.recording_file == 0 for q in edge.quotes)
     assert world.edge_rewrites == []
 
 
@@ -5426,3 +5456,420 @@ async def test_rows_elsewhere_are_live_rows_of_their_own_edges(
         assert report.error.endswith("or delete them there first")
     else:
         assert "delete them there first" not in report.error
+
+
+# ------------------------------------------------------------------ quotes in turns
+
+_SAID = datetime(2026, 11, 3, 14, 20, 5, tzinfo=UTC)
+_HELD = "2026-11-03T14:00:00+00:00"
+_TRANSCRIPT = {"ingested_format": "transcript", "source_modified_at": _HELD}
+
+
+def _turn_map() -> TurnMap:
+    """A meeting recorded in two files: the heading in the first, the body paragraph, which
+    holds every quote of `_candidate`, said 5 s into the second."""
+    body = DOC.index(BODY)
+
+    def turn(n: int, start: int, end: int, file: int, offset: int, said: datetime) -> Turn:
+        return Turn(
+            turn_id=n,
+            speaker="Ben" if n == 2 else "Ana",
+            speaker_ref=-1,
+            offset_start_ms=offset,
+            offset_end_ms=offset + 20_000,
+            said_at=said,
+            char_start=start,
+            char_end=end,
+            permalink="",
+            asr_confidence=None,
+            recording_file=file,
+        )
+
+    return TurnMap(
+        kind="meeting",
+        item_type="meeting_transcript",
+        item_time=datetime(2026, 11, 3, 14, 0, tzinfo=UTC),
+        time_precision="turn",
+        recording_start=datetime(2026, 11, 3, 14, 0, tzinfo=UTC),
+        recording_link="https://zoom.us/rec/share/x",
+        topic="Spilling",
+        participants=(),
+        turns=(
+            turn(1, 0, body - 2, 1, 1_000, datetime(2026, 11, 3, 14, 0, 1, tzinfo=UTC)),
+            turn(2, body, body + len(BODY), 2, 5_000, _SAID),
+        ),
+        low_confidence=(),
+        confidence_available=False,
+        recording_files=2,
+    )
+
+
+def _meeting(monkeypatch: pytest.MonkeyPatch, world: Any, *, fail: bool = False) -> list[Any]:
+    """The extracted document as a meeting transcript with `_turn_map`; the map reads."""
+    world.metadata = dict(_TRANSCRIPT)
+    reads: list[Any] = []
+
+    async def turn_maps(org, ns, pairs):
+        reads.append(list(pairs))
+        if fail:
+            raise RuntimeError("turn maps unreachable")
+        return {("doc.md", 3): _turn_map()}
+
+    monkeypatch.setattr(discussion_reads, "turn_maps", turn_maps)
+    return reads
+
+
+@pytest.mark.asyncio
+async def test_a_meeting_decision_takes_effect_when_its_outcome_was_said(monkeypatch) -> None:
+    world = _World(monkeypatch, [_candidate()])
+    reads = _meeting(monkeypatch, world)
+    await _run()
+    (inp,) = world.recorded
+    assert inp.valid_at == _SAID
+    assert reads == [[("doc.md", 3)]]
+
+
+@pytest.mark.asyncio
+async def test_a_document_that_is_no_discussion_reads_no_map_and_sets_no_time(monkeypatch) -> None:
+    world = _World(monkeypatch, [_candidate()])
+    reads = _meeting(monkeypatch, world)
+    world.metadata = {"source_kind": "gdrive", "ingested_format": "markdown"}
+    await _run()
+    (inp,) = world.recorded
+    assert inp.valid_at is None
+    assert reads == []
+
+
+@pytest.mark.asyncio
+async def test_a_meeting_edge_holds_its_located_quotes_in_order(monkeypatch) -> None:
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    _meeting(monkeypatch, world)
+    world.keep_written = True
+    world.edges = []
+    await _run()
+    (edge,) = world.edge_writes
+    assert (edge.origin, edge.item_type) == ("meeting", "meeting_transcript")
+    # The outcome's quote first, then the reasons' and the rejected options', in order.
+    assert [q.text for q in edge.quotes] == [
+        "We spill into sorted runs like ORDER BY.",
+        "We spill into sorted runs like ORDER BY.",
+        "A plain set on disk costs random reads.",
+    ]
+    for q in edge.quotes:
+        assert DOC[q.char_start : q.char_end] == q.text
+        assert (q.turn_id, q.speaker, q.recording_file) == (2, "Ben", 2)
+        assert (q.offset_start_ms, q.said_at) == (5_000, _SAID)
+
+
+@pytest.mark.asyncio
+async def test_a_text_without_its_hidden_passages_stores_its_quotes_unlocated(monkeypatch) -> None:
+    """The served text's offsets are not the revision's, which an edge's ranges count in:
+    no range, no turn, no map read, and the decision dated by its item time."""
+    world = _World(monkeypatch, [_candidate()])
+    world.keep_written = True
+    world.edges = []
+    reads = _meeting(monkeypatch, world)
+    world.hidden_omitted = 1
+    await _run()
+    (inp,) = world.recorded
+    assert inp.valid_at == datetime.fromisoformat(_HELD)
+    (edge,) = world.edge_writes
+    assert all(q.char_start is None and q.char_end is None for q in edge.quotes)
+    assert all(q.turn_id is None for q in edge.quotes)
+    assert reads == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_map_read_still_mines_at_the_item_time(monkeypatch) -> None:
+    world = _World(monkeypatch, [_candidate()])
+    world.keep_written = True
+    world.edges = []
+    _meeting(monkeypatch, world, fail=True)
+    with degradations.scoped() as noted:
+        report = await _run()
+    assert [r.action for r in report.records] == ["written"]
+    (inp,) = world.recorded
+    assert inp.valid_at == datetime.fromisoformat(_HELD)
+    (edge,) = world.edge_writes
+    assert all(q.turn_id is None for q in edge.quotes)
+    assert any("decisions.extract: turn_map_unread" in n for n in noted)
+
+
+@pytest.mark.asyncio
+async def test_an_unchanged_rows_turnless_edge_is_rewritten_with_its_turns(monkeypatch) -> None:
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    _meeting(monkeypatch, world)
+    world.record(_key(c), _same_fields(c), files=[HEADER])
+    (row,) = world.rows
+    turnless = lineage.Quote(
+        text="We spill into sorted runs like ORDER BY.",
+        turn_id=None,
+        speaker="",
+        offset_start_ms=None,
+        offset_end_ms=None,
+        said_at=None,
+        permalink="",
+    )
+    world.edges = [_edge(row, quotes=(turnless,), origin="meeting", version=4)]
+    report = await _run()
+    assert [r.action for r in report.records] == ["unchanged"]
+    assert world.recorded == [] and world.updates == []  # no new version of the row
+    ((edge, over),) = world.edge_rewrites
+    assert over == 4
+    assert edge.quotes[0].turn_id == 2 and edge.quotes[0].recording_file == 2
+
+
+@pytest.mark.asyncio
+async def test_a_refused_edge_is_not_rewritten_with_turns(monkeypatch) -> None:
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    _meeting(monkeypatch, world)
+    world.record(_key(c), _same_fields(c), files=[HEADER])
+    (row,) = world.rows
+    world.edges = [_edge(row, origin="meeting", state="refused", version=4)]
+    await _run()
+    assert world.edge_rewrites == [] and world.edge_writes == []
+
+
+# ------------------------------------------------------------------ people's reviews
+
+
+def _review(mid: str, action: str, **over: Any) -> Any:
+    """A review record of the decision `mid`, by Ana unless `actor` says otherwise."""
+    import uuid
+
+    from server.memory.domain.review_state import ReviewRecord
+
+    base: dict[str, Any] = dict(
+        review_id=str(uuid.uuid4()),
+        memory_id=mid,
+        action=action,
+        via="decision.review",
+        actor="human:ana@acme.com",
+        at=datetime(2026, 3, 2, 12, tzinfo=UTC),
+        participant=False,
+        sha256_before="",
+        sha256_after="",
+        fields=(),
+    )
+    base.update(over)
+    return ReviewRecord(**base)
+
+
+def _reviews(
+    monkeypatch: pytest.MonkeyPatch,
+    by_id: dict[str, list[Any]] | None = None,
+    *,
+    over_cap: tuple[str, ...] = (),
+    fail: Exception | None = None,
+) -> list[list[tuple[str, str]]]:
+    """Serve the review records the run reads; the pairs of each read are returned."""
+    from server.memory.store import decision_reviews
+
+    reads: list[list[tuple[str, str]]] = []
+
+    async def records_of(org, pairs, *, ch=None):
+        reads.append(list(pairs))
+        if fail is not None:
+            raise fail
+        return decision_reviews.RecordsRead(dict(by_id or {}), frozenset(over_cap))
+
+    monkeypatch.setattr(decision_reviews, "records_of", records_of)
+    return reads
+
+
+def _mid() -> str:
+    import uuid
+
+    return str(uuid.uuid4())
+
+
+def _outcome_hash(c: dict[str, Any]) -> str:
+    """The outcome-quote hash an edge stores for `c`: of its first quote, cut."""
+    return lineage.quote_sha256(lineage.cut_quote(c["evidence"][0]))
+
+
+_HASH_SET = "c" * 64
+
+
+@pytest.mark.asyncio
+async def test_a_candidate_quoting_a_refused_edge_is_dropped_for_good(monkeypatch) -> None:
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    marked = _row("decision:old-wording", memory_id=_mid(), status="rejected")
+    world.edges = [_edge(marked, state="refused", outcome_quote_sha256=_outcome_hash(c))]
+    _reviews(monkeypatch)
+    report = await _run()
+    assert world.recorded == [] and report.records == []
+    (dropped,) = report.dropped
+    assert dropped.permanent and not dropped.refused
+    assert dropped.reason == "a person marked this decision wrong; its quote is not mined again"
+
+
+def test_a_long_refused_quote_matches_the_candidates_uncut_quote() -> None:
+    sentence = "We spill  into sorted runs\nlike ORDER BY. " * 18
+    assert len(sentence) > 700
+    stored = lineage.cut_quote(sentence)
+    guards = de._ReviewGuards(refused_quotes={lineage.quote_sha256(stored)})
+    cand = replace(_cand(), evidence=[sentence])
+    dropped = de._refused_by_review(cand, SECTION, guards)
+    assert dropped is not None and dropped.permanent
+
+
+@pytest.mark.asyncio
+async def test_the_same_sentence_refused_in_another_document_is_mined(monkeypatch) -> None:
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.docs.add("other.md")
+    marked = _row(
+        "decision:old-wording",
+        memory_id=_mid(),
+        status="rejected",
+        source_resource_id="knowledge:ns/other.md#x",
+    )
+    world.edges = [
+        _edge(marked, "other.md", state="refused", outcome_quote_sha256=_outcome_hash(c))
+    ]
+    _reviews(monkeypatch)
+    report = await _run()
+    assert report.dropped == [] and len(world.recorded) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_rejected_row_under_the_key_is_left_and_never_retired(monkeypatch) -> None:
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.record(
+        _key(c), {**_same_fields(c), "reasoning": "We keep a hash set."}, status="rejected"
+    )
+    world.record("decision:gone", {"reasoning": "We keep a hash set."}, status="rejected")
+    report = await _run()
+    (rec,) = report.records
+    assert rec.action == "rejected"
+    assert world.recorded == [] and world.updates == [] and world.deletes == []
+    assert report.retired == [] and report.flagged == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("withdrawn", [False, True])
+async def test_a_row_a_person_corrected_keeps_its_text(monkeypatch, withdrawn) -> None:
+    """The document's misheard wording does not revise the corrected row, and the
+    corrector's withdraw of the record does not hand the row back to the document."""
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    mid = _mid()
+    world.record(
+        _key(c),
+        {**_same_fields(c), "reasoning": "We keep a hash set."},
+        memory_id=mid,
+        content_sha256=_HASH_SET,
+    )
+    correct = _review(mid, "correct", sha256_after=_HASH_SET, fields=("reasoning",))
+    records = [correct]
+    if withdrawn:
+        records.append(_review(mid, "withdraw", withdraws=correct.review_id))
+    _reviews(monkeypatch, {mid: records})
+    report = await _run()
+    (rec,) = report.records
+    assert rec.action == "reviewer_corrected"
+    assert world.recorded == [] and world.updates == [] and world.deletes == []
+
+
+@pytest.mark.asyncio
+async def test_a_corrected_row_the_document_no_longer_states_is_neither_deleted_nor_tagged(
+    monkeypatch,
+) -> None:
+    world = _World(monkeypatch, [])
+    mid = _mid()
+    world.record(
+        "decision:gone",
+        {"reasoning": "We keep a hash set."},
+        memory_id=mid,
+        content_sha256=_HASH_SET,
+    )
+    _reviews(monkeypatch, {mid: [_review(mid, "correct", sha256_after=_HASH_SET)]})
+    report = await _run()
+    assert report.retired == [] and report.flagged == []
+    assert world.deletes == [] and world.updates == []
+
+
+@pytest.mark.asyncio
+async def test_unread_reviews_leave_the_frozen_own_rows_as_they_are(monkeypatch) -> None:
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    contradicted, gone = _mid(), _mid()
+    world.record(
+        _key(c),
+        {**_same_fields(c), "reasoning": "We keep a hash set."},
+        pinned=True,
+        memory_id=contradicted,
+    )
+    world.record("decision:gone", {"reasoning": "We keep a hash set."}, pinned=True, memory_id=gone)
+    reads = _reviews(monkeypatch, fail=RuntimeError("decision_reviews unreachable"))
+    with degradations.scoped() as noted:
+        report = await _run()
+    assert sorted(mid for _ns, mid in reads[0]) == sorted([contradicted, gone])
+    (rec,) = report.records
+    assert rec.action == "unchanged"
+    assert report.flagged == [] and world.updates == [] and world.recorded == []
+    assert any("decisions.extract: reviews_unread" in n for n in noted)
+
+
+@pytest.mark.asyncio
+async def test_an_edge_whose_decision_a_person_rejected_refuses_its_quote(monkeypatch) -> None:
+    """Rejected while it had no edge, the decision later gained a live one: a reworded
+    candidate quoting its outcome is not mined until the reject is withdrawn."""
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    mid = _mid()
+    world.record(
+        "decision:old-wording",
+        {"reasoning": "We keep a hash set."},
+        memory_id=mid,
+        status="rejected",
+    )
+    (old,) = world.rows
+    world.edges = [_edge(old, outcome_quote_sha256=_outcome_hash(c))]
+    reject = _review(mid, "reject")
+    _reviews(monkeypatch, {mid: [reject]})
+    report = await _run()
+    assert world.recorded == [] and world.deletes == []
+    (dropped,) = report.dropped
+    assert dropped.permanent
+
+    world.recorded.clear()
+    withdraw = _review(mid, "withdraw", withdraws=reject.review_id)
+    _reviews(monkeypatch, {mid: [reject, withdraw]})
+    report = await _run()
+    assert report.dropped == [] and len(world.recorded) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unread", ["failed", "over_cap"])
+async def test_a_quote_of_a_decision_whose_reviews_were_not_read_waits(monkeypatch, unread) -> None:
+    c = _candidate()
+    other = _candidate(
+        scenario="how a plain set would spill",
+        outcome="a plain set on disk costs random reads",
+        evidence=["A plain set on disk costs random reads."],
+    )
+    world = _World(monkeypatch, [c, other])
+    mid = _mid()
+    world.record(_key(c), {"reasoning": "We keep a hash set."}, memory_id=mid)
+    (row,) = world.rows
+    world.edges = [_edge(row, outcome_quote_sha256=_outcome_hash(c))]
+    if unread == "failed":
+        _reviews(monkeypatch, fail=RuntimeError("decision_reviews unreachable"))
+    else:
+        _reviews(monkeypatch, over_cap=(mid,))
+    report = await _run()
+    (dropped,) = report.dropped
+    assert not dropped.permanent and not dropped.refused
+    assert dropped.reason == "its review records could not be read; mined again next run"
+    # Its key counts as handled: the retire step leaves the row under it.
+    assert world.deletes == [] and report.retired == [] and report.flagged == []
+    # A candidate quoting no edge of the document is mined.
+    assert [r.memory_key for r in report.records] == [_key(other)]
+    assert [svc.decision_key(i.category, i.scenario) for i in world.recorded] == [_key(other)]

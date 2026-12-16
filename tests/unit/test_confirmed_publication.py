@@ -196,7 +196,10 @@ def lane(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def documents(claims: list[Any], *, stub: bool = False) -> list[dict[str, Any]]:
         return [dict(c.row) for c in claims]
 
-    async def admit(rows: list[dict[str, Any]], *, ch: Any) -> list[dict[str, Any]]:
+    async def admit(
+        rows: list[dict[str, Any]], *, ch: Any, delivered: bool
+    ) -> list[dict[str, Any]]:
+        assert delivered  # a delivery's send: no fence
         return rows
 
     async def complete_each(clears: list[pg_memory.Clear]) -> None:
@@ -276,7 +279,7 @@ async def test_a_send_cut_in_its_confirm_or_its_documents_clears_its_rows_with_m
             await pg_delivery._publish([_claim(_row("k", 3))], confirm=True)
     assert lane["completed"] == [pg_memory.MEMORY_ROW] and lane["cleared"] == []
 
-    async def refused(rows: list[dict[str, Any]], *, ch: Any) -> list[dict[str, Any]]:
+    async def refused(rows: list[dict[str, Any]], **_: Any) -> list[dict[str, Any]]:
         raise RuntimeError("documents refused")
 
     monkeypatch.setattr("server.memory.store.insert_embedding_rows", refused)
@@ -430,13 +433,13 @@ def barrier(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """`pg_memory.barrier` answering `seen["barrier"]`, and the markers Postgres holds
     (`seen["markers"]`), which the wait reads (`unconfirmed.captured`) and deletes."""
     seen: dict[str, Any] = {
-        "barrier": pg_memory.Barrier({}, False),
+        "barrier": pg_memory.Barrier({}),
         "asked": [],
         "markers": [],
         "captured": [],
     }
 
-    async def read(org: str, namespaces: Any, owed: int, window_s: float, **kw: Any) -> Any:
+    async def read(org: str, namespaces: Any, owed: int, **kw: Any) -> Any:
         seen["asked"].append(kw["marked"])
         return seen["barrier"]
 
@@ -461,14 +464,14 @@ async def test_a_search_on_self_managed_replicas_confirms_the_markers_it_capture
     replicas: _Replicas, barrier: dict[str, Any]
 ) -> None:
     row = _row("k", 3)
-    barrier["barrier"] = pg_memory.Barrier({}, False, marked=5)
+    barrier["barrier"] = pg_memory.Barrier({}, marked=5)
     barrier["markers"] = [_stored(5, "memory", "k", 3, 1.0)]
     replicas.land(0, "memory", row)
     with pytest.raises(pg_admission.ProjectionBehindError, match="not on every replica yet"):
-        await pg_validation.admit("o", ["n"], stamps=False)
+        await pg_validation.admit("o", ["n"])
     assert len(barrier["markers"]) == 1
     replicas.land(1, "memory", row)
-    assert await pg_validation.admit("o", ["n"], stamps=False) is True
+    assert await pg_validation.admit("o", ["n"]) is True
     # The wait asked the replicas itself and deleted the marker: no lane's sweep needed.
     assert barrier["markers"] == [] and barrier["captured"][-1] == (5, {})
     assert barrier["asked"] == [True, True]
@@ -480,7 +483,7 @@ async def test_a_search_confirms_the_markers_its_own_wait_for_what_is_owed_left(
     """The barrier saw a delivery owed and no marker; the wait's help publishes it and
     leaves its markers, which the search then confirms through the generation it saw."""
     row = _row("k", 3)
-    barrier["barrier"] = pg_memory.Barrier({"n": 9}, False)
+    barrier["barrier"] = pg_memory.Barrier({"n": 9})
 
     async def helped(org: str, namespace: str, through: int, **kw: Any) -> None:
         barrier["markers"] = [_stored(6, "memory", "k", 3, 1.0)]
@@ -488,9 +491,9 @@ async def test_a_search_confirms_the_markers_its_own_wait_for_what_is_owed_left(
     monkeypatch.setattr(pg_validation, "wait_searchable", helped)
     replicas.land(0, "memory", row)
     with pytest.raises(pg_admission.ProjectionBehindError):
-        await pg_validation.admit("o", ["n"], stamps=False)
+        await pg_validation.admit("o", ["n"])
     replicas.land(1, "memory", row)
-    assert await pg_validation.admit("o", ["n"], stamps=False) is True
+    assert await pg_validation.admit("o", ["n"]) is True
     assert barrier["markers"] == [] and barrier["captured"][-1] == (0, {"n": 9})
 
 
@@ -507,11 +510,11 @@ async def test_an_unanswered_confirm_waits_to_the_deadline_then_answers_behind(
     """A listed replica that does not answer keeps the markers: the 503 names the confirm
     that got no answer rather than lag, and the wait warns once with its error however
     often it asked."""
-    barrier["barrier"] = pg_memory.Barrier({}, False, marked=5)
+    barrier["barrier"] = pg_memory.Barrier({}, marked=5)
     barrier["markers"] = [_stored(5, "memory", "k", 3, 1.0)]
     replicas.fails = ConnectionError("a replica did not answer")
     with pytest.raises(pg_admission.ProjectionBehindError, match="did not answer in time"):
-        await pg_validation.admit("o", ["n"], stamps=False)
+        await pg_validation.admit("o", ["n"])
     await _confirms_ended()
     assert replicas.statements > 1 and len(barrier["markers"]) == 1
     assert caplog.text.count("LOOM_CH_CLUSTER lists failed") == 1
@@ -577,13 +580,13 @@ async def test_searches_of_one_scope_share_one_confirm(
 async def test_a_marker_makes_a_read_sequential_on_shared_merge_tree_and_one_server_has_none(
     replicas: _Replicas, barrier: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    barrier["barrier"] = pg_memory.Barrier({}, False, marked=5)
+    barrier["barrier"] = pg_memory.Barrier({}, marked=5)
     monkeypatch.setattr(unconfirmed, "_listing", unconfirmed.Listing("c", True, {}))
-    assert await pg_validation.admit("o", ["n"], stamps=False) is True
+    assert await pg_validation.admit("o", ["n"]) is True
     assert barrier["captured"] == [] and replicas.statements == 0
     monkeypatch.setattr(unconfirmed, "_listing", None)
-    barrier["barrier"] = pg_memory.Barrier({}, False)
-    assert await pg_validation.admit("o", ["n"], stamps=False) is False
+    barrier["barrier"] = pg_memory.Barrier({})
+    assert await pg_validation.admit("o", ["n"]) is False
     assert barrier["asked"] == [True, False]
 
 

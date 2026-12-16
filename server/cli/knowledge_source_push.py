@@ -13,11 +13,11 @@ from __future__ import annotations
 
 import argparse
 import os
-import shlex
 import sys
 from datetime import UTC, datetime
 from typing import Any
 
+from server.cli._client import option, printed_command, session_words
 from server.cli.knowledge_source import _call, _common, _one_line, _text_file
 
 SWITCH_OFF = (
@@ -61,33 +61,25 @@ _DISABLE_HELP = (
     "End a source's notification setup; the source keeps polling (knowledge.source.push_configure)."
 )
 
-# The next step of a setup, by its status and provider: each ends in the command that
-# takes it, which `_next_step` completes with the source and what the answer holds.
+# The next step of a setup, by its status and provider: each ends where the command
+# that takes it starts, which `_next_step` builds from the source, what the answer holds
+# and the options the run was given.
 _NEXT_LINEAR = (
     "Next: create a webhook in Linear with the callback_url, subscribed to Documents and "
     "Projects, then confirm with a file that holds its signing secret (- reads standard "
-    "input): loom knowledge source push confirm"
+    "input):"
 )
 _NEXT_NOTION_TOKEN = (
     "Next: add the callback_url to the Notion connection, subscribed to the page, "
     "database and data source events. When Notion has sent its verification token, read "
-    "it: loom knowledge source push status"
+    "it:"
 )
 _NEXT_NOTION_CONFIRM = (
-    "Next: verify the token in Notion (push status --reveal-challenge prints it), then "
-    "confirm: loom knowledge source push confirm"
+    "Next: verify the token in Notion (push status --reveal-challenge prints it), then confirm:"
 )
-_NEXT_UNFINISHED = (
-    "Next: the setup did not finish. Start a new one: loom knowledge source push enable"
-)
-_NEXT_OBSOLETE = (
-    "Next: the source's credential or items changed after this setup. Start a new one: "
-    "loom knowledge source push enable"
-)
-_NEXT_EXPIRED = (
-    "Next: a channel passed its expiry without a renewal. Start a new setup: "
-    "loom knowledge source push enable"
-)
+_NEXT_UNFINISHED = "Next: the setup did not finish. Start a new one:"
+_NEXT_OBSOLETE = "Next: the source's credential or items changed after this setup. Start a new one:"
+_NEXT_EXPIRED = "Next: a channel passed its expiry without a renewal. Start a new setup:"
 
 
 def register_knowledge_source_push_cli(ssub: Any) -> None:
@@ -165,37 +157,40 @@ def _lines(out: dict[str, Any], reveal: bool) -> list[str]:
     return lines
 
 
-def _quoted(value: Any) -> str:
-    """A value as one argument of a printed command, kept on its line."""
-    return shlex.quote(_one_line(str(value or "")))
+def _value(flag: str, value: Any) -> list[str]:
+    """An option of a printed command with its value kept on its line."""
+    return option(flag, _one_line(str(value or "")))
 
 
 def _next_step(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
     """The one line that says what a person does next, chosen by the answer's status and
     provider; none while the deployment's switch is not on, and none for a setup that
-    is active or disabled or has a status this build does not know. Each value of the
-    printed command is one argument on one line (`_quoted`)."""
+    is active or disabled or has a status this build does not know. It ends in the
+    command that takes the step, with the options the run was given; each value of the
+    command is one argument on one line (`_value`)."""
     if out.get("enabled") is not True:
         return []
     status, provider = out.get("status"), out.get("provider")
     fingerprint = out.get("challenge_fingerprint")
-    source = f"--namespace {_quoted(args.namespace)} --name {_quoted(args.name)}"
-    setup = f"{source} --generation {_quoted(out.get('generation'))}"
+    source = [*_value("--namespace", args.namespace), *_value("--name", args.name)]
+    setup = [*source, *_value("--generation", out.get("generation"))]
     if status == "obsolete":
-        line = f"{_NEXT_OBSOLETE} {source}"
+        text, verb, rest = _NEXT_OBSOLETE, "enable", source
     elif status == "expired":
-        line = f"{_NEXT_EXPIRED} {source}"
+        text, verb, rest = _NEXT_EXPIRED, "enable", source
     elif status != "pending":
         return []
     elif provider == "linear":
-        line = f"{_NEXT_LINEAR} {setup} --signing-secret-file FILE"
+        text, verb, rest = _NEXT_LINEAR, "confirm", [*setup, "--signing-secret-file", "FILE"]
     elif provider != "notion":
-        line = f"{_NEXT_UNFINISHED} {source}"
+        text, verb, rest = _NEXT_UNFINISHED, "enable", source
     elif fingerprint:
-        line = f"{_NEXT_NOTION_CONFIRM} {setup} --challenge-fingerprint {_quoted(fingerprint)}"
+        confirm = [*setup, *_value("--challenge-fingerprint", fingerprint)]
+        text, verb, rest = _NEXT_NOTION_CONFIRM, "confirm", confirm
     else:
-        line = f"{_NEXT_NOTION_TOKEN} {source} --reveal-challenge"
-    return [line]
+        text, verb, rest = _NEXT_NOTION_TOKEN, "status", [*source, "--reveal-challenge"]
+    words = ["loom", "knowledge", "source", "push", verb, *rest]
+    return [f"{text} {printed_command(words, session_words(args))}"]
 
 
 def _send(args: argparse.Namespace, op: str, body: dict[str, Any], reveal: bool = False) -> int:

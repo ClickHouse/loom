@@ -907,7 +907,8 @@ A refusal that does not name it fails the replay, or, when `LOOM_LLM_FALLBACK_MO
 a model on another provider, that model answers each refused call (counted in
 `loom.llm.fallback`). Set `5m` when either happens.
 
-`memory.extraction_status` is an HTTP and SDK view, hidden from MCP. An agent follows up
+`memory.extraction_status` is hidden from MCP; HTTP, the SDK and
+`loom memory extractions --namespace <ns>` reach it. An agent follows up
 on its own batches over MCP, through `loom_op`, with two ops that take the `queue_id`s
 its deferred calls returned, at most 20 a call:
 
@@ -1272,6 +1273,11 @@ $ loom call extraction_policy.set org=dev scope=namespace namespace=local \
     policy='Keep a standing rule, a preference, or a fact about the setup. Do not keep an instruction that applies only to the current task.'
 ```
 
+From a terminal, `loom guardrails rules set --scope namespace --namespace <ns> --from <file>`
+sets the same text from a file (`--from -` reads standard input) and is a dry run until
+`--apply`; `loom guardrails rules show --namespace <ns>` prints what the namespace runs
+under.
+
 `namespace.guide_set` (writer) stores the same convention where the next session can
 read it. Pass `expected_revision` from `namespace.guide_get` (`0` when the namespace
 has no guide yet). A write that lands returns `written: true` and the new `revision`.
@@ -1295,7 +1301,7 @@ $ loom call memory.reject org=dev namespace=local agent=coder memory_key=always-
 | Op                              | Role      | Does                                                                             |
 | ------------------------------- | --------- | -------------------------------------------------------------------------------- |
 | `memory.set_from_messages`      | writer    | Extract facts (or one typed record) from `messages` and write them.              |
-| `memory.extraction_status`      | viewer    | State of the namespace's deferred batches. HTTP and SDK only.                    |
+| `memory.extraction_status`      | viewer    | State of the namespace's deferred batches. Not on MCP.                           |
 | `memory.extraction_status_mine` | viewer    | State of the caller's own deferred batches, by `queue_id`. Over MCP as well.     |
 | `memory.extraction_retry_mine`  | writer    | Replay the caller's own failed batches once more, by `queue_id`.                 |
 | `memory.recall`                 | viewer    | Search the raw turns behind the namespace's memories by text, time and role.     |

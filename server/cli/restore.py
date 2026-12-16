@@ -8,7 +8,10 @@ refuses while a worker reported a pass within two workers-lease terms
 (`LOOM_SUPERVISOR_LEASE_TTL_S`, a minute by default), unless `--allow-live`. After a
 Postgres restore it also refuses when Postgres holds a write committed after an erasure it
 would run again completed, in that erasure's scope (`_later_writes`): the promoted node of a
-failover holds what the deployment wrote on it before it stopped.
+failover holds what the deployment wrote on it before it stopped. After a Postgres restore
+it empties `loom.leases`, the workers election's row included: under `--allow-live` another
+process can then take the election while its holder still runs the workers, until that
+holder's next renewal finds no row (a sixth of the TTL, then the drain).
 
 `loom restore-cleanup`: after a restore of a ClickHouse-only deployment or of a Loom Lite
 directory, end the connected-account and crawl-source authority the restored copy
@@ -62,7 +65,9 @@ def _add_reconcile_parser(sub: Any) -> None:
         action="store_true",
         help="run although a worker reported a pass within two workers-lease terms "
         "(LOOM_SUPERVISOR_LEASE_TTL_S, a minute by default); refused on a cell (LOOM_CELL), "
-        "where the org stop wait does not cover this command's publishes",
+        "where the org stop wait does not cover this command's publishes. With --restored "
+        "postgres the emptied lease rows let a second process run the workers beside the "
+        "holder until its next renewal",
     )
     p.add_argument(
         "--json",
@@ -283,6 +288,7 @@ async def reconcile(
     try:
         if apply and restored == "postgres":
             await _forget_leases(steps)
+            await _copy_source_states(ch, steps)
         return await _reconcile(restored, point, apply=apply, ch=ch, steps=steps)
     finally:
         _print_times(steps)
@@ -295,6 +301,27 @@ async def _forget_leases(steps: list[StepTime]) -> None:
     with _timed(steps, "leases"):
         await leases.forget_rows_after_restore()
     print("lease rows: emptied; tokens continue above any drawn before the restore")
+
+
+async def _copy_source_states(ch: Any, steps: list[StepTime]) -> None:
+    """The copy of the document sources' sync rows into Postgres, before anything reads or
+    erases them: after a restore to before the copy ended, it runs again."""
+    from server.knowledge.app import source_states_boot
+
+    with _timed(steps, "source_states") as step:
+        step.rows = await source_states_boot.copy_at_boot(ch)
+    print(f"source sync states: {step.rows} copied from ClickHouse")
+
+
+async def _source_requests(after: datetime, *, apply: bool, ch: Any, steps: list[StepTime]) -> None:
+    """After a Postgres restore, a full listing for each source ClickHouse shows changed
+    since `after`, whose full request the restore lost; the dry run counts them."""
+    from server.knowledge.app import restore_reconcile as knowledge_reconcile
+
+    with _timed(steps, "source_requests") as step:
+        step.rows = await knowledge_reconcile.request_full_listings(after, apply=apply, ch=ch)
+    verb = "full listings requested" if apply else "full listings to request"
+    print(f"  sources changed since {after.isoformat()}, {verb}: {step.rows}")
 
 
 async def _reconcile(
@@ -313,7 +340,10 @@ async def _reconcile(
     erasures, still_open, redactions = await _listed(store, point, after, steps)
     if not apply:
         with _timed(steps, "source_cleanup"):
-            return await _private_sources(ch, apply=False, restored=store)
+            failed = await _private_sources(ch, apply=False, restored=store)
+        if store == "postgres" and not failed:
+            await _source_requests(after, apply=False, ch=ch, steps=steps)
+        return failed
     from server.code.app.index import repo_registry
 
     # A redaction checks the code registry (`require_registry_read`), which only a
@@ -342,6 +372,8 @@ async def _reconcile(
     with _timed(steps, "source_cleanup"):
         if await _private_sources(ch, apply=True, restored=store):
             return 1
+    if store == "postgres":
+        await _source_requests(after, apply=True, ch=ch, steps=steps)
     if store == "postgres" and not await _copy_refusals_back(
         [*erasures, *still_open], point, steps
     ):

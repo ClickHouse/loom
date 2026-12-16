@@ -8,7 +8,7 @@ vi.mock("../api", async (importOriginal) => ({
   storedToken: vi.fn(),
 }));
 import { listMemories, storedToken } from "../api";
-import { hitIdentity, resolveSearchWriter, rowIdOf } from "./memoriesSearch";
+import { hitIdentity, removeQueryToken, resolveSearchWriter, rowIdOf } from "./memoriesSearch";
 
 const jwt = (claims: Record<string, unknown>) => `h.${btoa(JSON.stringify(claims))}.s`;
 const identity = { org: "dev", namespace: "alice", agent: "loom-ui" };
@@ -303,5 +303,14 @@ describe("hit identity", () => {
   it("keeps a foreign namespace's hit apart from the home row", () => {
     const foreign = { ...full, namespace: "bob" };
     expect(hitIdentity("alice", foreign)).not.toBe(rowIdOf("alice", full));
+  });
+});
+
+describe("removeQueryToken", () => {
+  // Fails if a link's tag that leaves the address is put back, or another token goes with it.
+  it("takes the token out in any case and never adds it", () => {
+    expect(removeQueryToken("retries tag:Ops agent:a", "tag:ops")).toBe("retries agent:a");
+    expect(removeQueryToken("retries ", "tag:ops")).toBe("retries ");
+    expect(removeQueryToken("", "tag:ops")).toBe("");
   });
 });

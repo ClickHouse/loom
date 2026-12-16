@@ -434,18 +434,24 @@ async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The retired-version purge's statements: the keyset walk over the retired versions,
     the documents of a namespace whose versions may go, whether it holds a posting, the
     deletes of chunks, postings and retirement rows, the read of unfinished mutations, and
-    the read and delete of the turn maps of revisions no longer served."""
+    the read and delete of the turn maps of revisions no longer served; in a namespace with
+    an active legal hold, the documents read without the held ones. The old-tombstone page,
+    without and with the namespaces whose held documents stay."""
     from datetime import datetime
 
-    from server.knowledge.store import discussion_turns
+    from server.knowledge.store import discussion_turns, document_purge
     from server.knowledge.store import retired_purge as store
 
     before = datetime(2031, 5, 1)
     versions = [("fake-ngram-1024", "doc://a", 7)]
     await store.retired_before(ch, before, store.START, 10)
     await store.retired_before(ch, before, (ORG, NS, *versions[0]), 10)
+    written = 1_900_000_000 * 10**9
     await store.purgeable_documents(
-        ch, ORG, NS, ["doc://a"], deleted_before=before, written_before=1_900_000_000 * 10**9
+        ch, ORG, NS, ["doc://a"], deleted_before=before, written_before=written
+    )
+    await store.purgeable_documents(
+        ch, ORG, NS, ["doc://a"], deleted_before=before, written_before=written, held=True
     )
     await store.holds_postings(ch, ORG, NS)
     await store.delete_chunks(ch, ORG, NS, versions)
@@ -455,6 +461,8 @@ async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     # the turn maps of the revisions the batch's documents no longer serve
     await discussion_turns.revisions_of(ch, ORG, NS, ["doc://a"])
     await discussion_turns.delete_revisions(ch, ORG, NS, [("doc://a", 2)])
+    await document_purge.purge_page(ORG, "loom.document_parses", None, ch=ch)
+    await document_purge.purge_page(ORG, "loom.document_parses", None, held_ns=[NS], ch=ch)
 
 
 # A purge's step 0 finds one address with one older version, one parse, one chunk
@@ -525,6 +533,7 @@ async def _document_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await R.deferred_uris(ORG, NS, source_name="drive", ch=ch)
     await R.deferred_namespaces(ch=ch)
+    await R.free_deferred(ORG, NS, after=("", ""), upto="g", limit=1000, ch=ch)
     await R.due_for_purge(("", "", "", ""), 10, ch=ch)
     await R.oldest_removed_age_s(ch=ch)
     record = Removal(
@@ -711,7 +720,11 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     # A worker subject with no home of its own: the sources that name it in every
     # namespace of its org, then the sync state of each in one read.
     await sources.assigned_across(ORG, "sa:docs-sync", ch=ch)
-    await sources.read_states_of(ORG, [(NS, "decks"), ("team-ops", "runbooks")], ch=ch)
+    await sources.read_states_of(
+        ORG,
+        {(NS, "decks"): item.source_id, ("team-ops", "runbooks"): item.source_id},
+        ch=ch,
+    )
     # The advice of a changed copy bound: every org's active assigned sources whose
     # stored gap between verified turns is above the bound.
     await sources.sources_with_gap_above(3600, limit=20, ch=ch)

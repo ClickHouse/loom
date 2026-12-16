@@ -78,8 +78,19 @@ SERVED: dict[str, dict[str, Served]] = {
                     "This skill is",
                 ),
                 (
-                    "with nothing to read first; a Loom\ndefect is `improve-loom-for-my-repo`.",
-                    "with nothing to read first.",
+                    "with nothing\nto read first; a Loom defect is `improve-loom-for-my-repo`.",
+                    "with nothing\nto read first.",
+                ),
+                (  # no session start names the trunk or, under Codex, the run
+                    "trunk code namespace (the session\n"
+                    "start names it, else `primary_namespace` on its `code.repos` entry); if that\n"
+                    "write is refused for your role (`AUTH_INSUFFICIENT`), record it again "
+                    "without\n`namespace`, in this session's. Name `run_id` only when the session "
+                    "start gives\nyou one.\n",
+                    "trunk code namespace\n"
+                    "(`primary_namespace` on its `code.repos` entry); if that write is refused "
+                    "for\nyour role (`AUTH_INSUFFICIENT`), record it again without `namespace`, "
+                    "in this\nsession's. Name `run_id` only for a run your `run.begin` returned.\n",
                 ),
                 (
                     "the primer's `<namespace_guide>`",
@@ -179,6 +190,11 @@ SERVED: dict[str, dict[str, Served]] = {
                 (
                     "when the\n  session primer says your checkout is behind, report them",
                     "when your\n  checkout is at another commit, report them",
+                ),
+                (
+                    "(Claude Code needs no `run_id`; under Codex pass the run id from the "
+                    "session's context)",
+                    "(pass `run_id`: the id your `run.begin` returned)",
                 ),
             ),
         ),

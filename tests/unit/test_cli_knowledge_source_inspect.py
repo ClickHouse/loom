@@ -34,7 +34,7 @@ PRIVATE = "This answer holds text from a private source."
 HELD = (
     "HELD notes: 12 of 40 documents are no longer listed and were not retired. Check the "
     "source, then accept the loss: loom knowledge source sync-now --namespace docs "
-    "--name notes --accept-absent"
+    "--name notes --accept-absent --server-url http://x --org acme"
 )
 # A newline, a carriage return, an escape, a tab, a C1 control and the two Unicode
 # separators, and the line a terminal may print for them.
@@ -167,6 +167,18 @@ def test_inspect_prints_each_section_of_an_assigned_source(
         "",
     ]
     assert printed.err.splitlines() == [HELD]
+
+
+def test_the_decisions_mined_from_the_source_print_as_their_blocks(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the counts of the decisions mined from the source's documents print as
+    one JSON object, or when a zero count prints a line."""
+    answer = _plain(
+        cascade={"retired": 3, "deleted": 0, "kept": 1}, decisions={"unfrozen": 5, "frozen": 0}
+    )
+    lines = _shown(monkeypatch, capsys, answer)
+    assert lines[-5:] == ["cascade:", "  retired: 3", "  kept: 1", "decisions:", "  unfrozen: 5"]
 
 
 def test_a_list_prints_its_first_50_rows_and_counts_the_rest(
