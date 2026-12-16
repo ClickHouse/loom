@@ -1906,6 +1906,7 @@ async def test_code_repos_rows_name_the_repositorys_primary_namespace(
             "offers": True,
             "effects": {"offers": pr_decisions.offers_sentence("ClickHouse/loom", "github")},
             "undecided": 2,
+            "set_at": "",  # the switches were never set
         },
     }
 
