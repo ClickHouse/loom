@@ -12,7 +12,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 One part of a stored bundle's tar, base64 (platform admin).
 
-`POST /v1/instance.bundle.get_part` · not served over MCP · role `platform_admin` · idempotent · audited
+`POST /v1/instance.bundle.get_part` · not served over MCP · role `platform_admin` · idempotent, no replay · audited
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -30,7 +30,7 @@ One part of a stored bundle's tar, base64 (platform admin).
 
 Store one part of an uploaded bundle's tar; the last queues its check (platform admin).
 
-`POST /v1/instance.bundle.put_part` · not served over MCP · role `platform_admin` · idempotent · audited
+`POST /v1/instance.bundle.put_part` · not served over MCP · role `platform_admin` · idempotent, no replay · audited
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -134,7 +134,7 @@ Queue an import of a stored bundle: a plan, or the reviewed plan written (platfo
 
 Drop an instance transfer's stored bundle, map and result (platform admin).
 
-`POST /v1/instance.transfer.delete` · not served over MCP · role `platform_admin` · idempotent · audited
+`POST /v1/instance.transfer.delete` · not served over MCP · role `platform_admin` · idempotent, no replay · audited
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -166,7 +166,7 @@ Drop an instance transfer's stored bundle, map and result (platform admin).
 
 One instance transfer, with its map and result (platform admin).
 
-`POST /v1/instance.transfer.get` · not served over MCP · role `platform_admin` · idempotent
+`POST /v1/instance.transfer.get` · not served over MCP · role `platform_admin` · idempotent, no replay
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -198,7 +198,7 @@ One instance transfer, with its map and result (platform admin).
 
 The newest instance transfers first, without maps or results (platform admin).
 
-`POST /v1/instance.transfer.list` · not served over MCP · role `platform_admin` · idempotent
+`POST /v1/instance.transfer.list` · not served over MCP · role `platform_admin` · idempotent, no replay
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

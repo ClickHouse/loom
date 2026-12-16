@@ -38,6 +38,13 @@ cannot read them reads no index.
 With the spec's cap setting at 0 the index is turned off for the deployment: every org
 reads as having no indexed namespace (`disabled`), and no state statement is sent for
 a write or a search.
+
+Under the Postgres authority the state of a spec that says `state_in_postgres` (the
+document index's) is Postgres's alone: each function here sends `pg_state`'s statement
+in place of ClickHouse's, and Postgres decides each write under the held row's lock, so
+the order above holds on every cluster shape. An org's state read there holds each row's
+namespace, slot and value alone, which is all its callers read. The memory index's state
+stays in ClickHouse in both modes, and it alone writes the `size` slot.
 """
 
 from __future__ import annotations
@@ -52,13 +59,14 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from server.core import instances
+from server.core import instances, pg
 from server.core.ch import own_write_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema import vector_index_ddl
+from server.core.vectors.index import pg_state
 from server.core.vectors.index.domain import (
     BUILD,
     BUILD_TIMES,
@@ -323,6 +331,12 @@ def sql(spec: IndexSpec) -> StateSql:
     )
 
 
+def in_postgres(spec: IndexSpec) -> bool:
+    """Whether the spec's state is Postgres's: the document index's under the Postgres
+    authority. Decided in the process, before any statement."""
+    return spec.state_in_postgres and pg.enabled()
+
+
 def disabled(spec: IndexSpec) -> bool:
     """Whether the index is turned off for the deployment (the spec's cap is 0). No
     writer then writes an index row and no search reads an index, whatever a `method`
@@ -336,7 +350,10 @@ def disabled(spec: IndexSpec) -> bool:
 async def read_state(
     spec: IndexSpec, org: str, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """The newest row of every slot of the org's namespaces."""
+    """The newest row of every slot of the org's namespaces; from Postgres, each one's
+    namespace, slot and value alone."""
+    if in_postgres(spec):
+        return await pg_state.read_state(org)
     return await (ch or _default_client()).query_all(sql(spec).state, params={"org": org})
 
 
@@ -362,6 +379,9 @@ async def write_reset(
     """One `reset` row for each namespace, newer than the reset the namespace holds."""
     if not namespaces:
         return
+    if in_postgres(spec):
+        await pg_state.write_reset(org, namespaces, detail=detail, actor=actor)
+        return
     await (ch or _default_client()).execute(
         sql(spec).write_reset,
         params={"org": org, "ns": list(namespaces), "detail": detail, "actor": actor},
@@ -373,6 +393,9 @@ async def write_reset_every_index(
     spec: IndexSpec, *, detail: str, actor: str, ch: _CHClient | None = None
 ) -> None:
     """One `reset` row for every namespace of the deployment whose method is `hnsw`."""
+    if in_postgres(spec):
+        await pg_state.write_reset_every_index(detail=detail, actor=actor)
+        return
     await (ch or _default_client()).execute(
         sql(spec).write_reset_every_index,
         params={"detail": detail, "actor": actor},
@@ -384,6 +407,8 @@ async def read_pending_drops(
     spec: IndexSpec, org: str, *, ch: _CHClient | None = None
 ) -> list[str]:
     """The org's namespaces whose newest reset is an erasure's with its drop to come."""
+    if in_postgres(spec):
+        return await pg_state.pending_drops(org)
     rows = await (ch or _default_client()).query_all(sql(spec).pending_drops, params={"org": org})
     return [str(r["namespace"]) for r in rows]
 
@@ -394,6 +419,10 @@ async def read_fill_wait(
     """How long until no fill statement of these namespaces' builds can still commit,
     or of every namespace of the org for None; 0.0 with no `build` row or none that
     filled inside the limit."""
+    if in_postgres(spec):
+        return await pg_state.fill_wait_seconds(
+            org, namespaces, slot=BUILD, limit_s=FILL_TIME_LIMIT_SECONDS
+        )
     client = ch or _default_client()
     if namespaces is None:
         row = await client.query_one(sql(spec).fill_wait_org, params={"org": org})
@@ -407,7 +436,11 @@ async def read_fill_wait(
 
 
 async def build_states(spec: IndexSpec, *, ch: _CHClient | None = None) -> list[IndexState]:
-    """What the state table holds for every namespace of the deployment."""
+    """What the state table holds for every namespace of the deployment. Postgres
+    gives no state for a namespace that holds only postings rows, where ClickHouse gives
+    one with every slot empty: nothing acts on such a state."""
+    if in_postgres(spec):
+        return await pg_state.build_states()
     rows = await (ch or _default_client()).query_all(sql(spec).build_states)
     return [index_state(row) for row in rows]
 
@@ -417,6 +450,8 @@ async def build_state(
 ) -> IndexState:
     """What the state table holds for one namespace now; every slot empty when it
     holds no row of it."""
+    if in_postgres(spec):
+        return await pg_state.build_state(org, namespace)
     rows = await (ch or _default_client()).query_all(
         sql(spec).build_state, params={"org": org, "ns": namespace}
     )
@@ -427,6 +462,8 @@ async def org_build_states(
     spec: IndexSpec, org: str, *, ch: _CHClient | None = None
 ) -> list[IndexState]:
     """What the state table holds for every namespace of the org."""
+    if in_postgres(spec):
+        return await pg_state.org_build_states(org)
     rows = await (ch or _default_client()).query_all(
         sql(spec).org_build_states, params={"org": org}
     )
@@ -448,6 +485,11 @@ async def write_build(
     """The namespace's `build` row, newer than the one it holds: `detail`, over the
     times of the held row named in `keep`, with ClickHouse's clock under each key of
     `stamp`."""
+    if in_postgres(spec):
+        await pg_state.write_build(
+            org, namespace, value, detail=detail, keep=keep, stamp=stamp, actor=actor
+        )
+        return
     await (ch or _default_client()).execute(
         sql(spec).write_build,
         params={
@@ -473,6 +515,9 @@ async def write_method(
     ch: _CHClient | None = None,
 ) -> None:
     """The namespace's `method` row, newer than the one it holds."""
+    if in_postgres(spec):
+        await pg_state.write_method(org, namespace, value, actor=actor)
+        return
     await (ch or _default_client()).execute(
         sql(spec).write_method,
         params={"org": org, "ns": namespace, "value": value, "actor": actor},
@@ -496,6 +541,11 @@ async def other_graph_bytes(
     for each in specs:
         if disabled(each):
             continue
+        if in_postgres(each):
+            total += await pg_state.graph_bytes_held(
+                leave_out=(org, namespace) if each == spec else None
+            )
+            continue
         statement = sql(each).other_graph_bytes if each == spec else sql(each).graph_bytes
         row = await client.query_one(statement, {"org": org, "ns": namespace})
         total += int((row or {}).get("bytes") or 0)
@@ -511,7 +561,9 @@ async def write_size(
     actor: str,
     ch: _CHClient | None = None,
 ) -> None:
-    """The namespace's `size` row, newer than the one it holds."""
+    """The namespace's `size` row, newer than the one it holds: the memory index's."""
+    if in_postgres(spec):
+        raise ValueError("only the memory index writes a size row")
     await (ch or _default_client()).execute(
         sql(spec).write_size,
         params={"org": org, "ns": namespace, "detail": detail, "actor": actor},
@@ -567,6 +619,9 @@ class Verified(NamedTuple):
 
 
 _cache: dict[tuple[IndexSpec, str], tuple[float, _State]] = {}
+# How many times this process forgot each org's state. A read begun before a `forget`
+# keeps nothing, so it cannot cache rows from before a method set over newer ones.
+_forgets: dict[tuple[IndexSpec, str], int] = {}
 # The fleet's newest beat below each spec's migration, with when this process read it,
 # and the state of each org read beside it.
 _fleet: dict[IndexSpec, tuple[float, int]] = {}
@@ -576,6 +631,7 @@ _verified: dict[tuple[IndexSpec, str], Verified] = {}
 def reset_cache() -> None:
     """Tests only."""
     _cache.clear()
+    _forgets.clear()
     _fleet.clear()
     _verified.clear()
 
@@ -584,6 +640,7 @@ def forget(spec: IndexSpec, org: str) -> None:
     """Drop what this process holds of the org's state: the process that changed a
     namespace's method reads the change at its next write and search, every other one
     within the cache period."""
+    _forgets[(spec, org)] = _forgets.get((spec, org), 0) + 1
     _cache.pop((spec, org), None)
     _verified.pop((spec, org), None)
 
@@ -594,6 +651,7 @@ async def _state(spec: IndexSpec, org: str, *, fresh: bool = False) -> _State | 
     hit = _cache.get((spec, org))
     if not fresh and hit is not None and hit[0] > now:
         return hit[1]
+    forgets = _forgets.get((spec, org))
     from server.core.ch import get_client
 
     if getattr(get_client(), "_client", "absent") is None:
@@ -612,7 +670,8 @@ async def _state(spec: IndexSpec, org: str, *, fresh: bool = False) -> _State | 
         )
         return None
     state = _State(rows, indexed, width)
-    _cache[(spec, org)] = (now + STATE_CACHE_SECONDS, state)
+    if _forgets.get((spec, org)) == forgets:
+        _cache[(spec, org)] = (now + STATE_CACHE_SECONDS, state)
     return state
 
 
@@ -688,7 +747,7 @@ async def verified_states(spec: IndexSpec, org: str) -> Verified | None:
         hit = _verified.get((spec, org))
         if hit is not None:
             return hit
-        now = time.monotonic()
+        now, forgets = time.monotonic(), _forgets.get((spec, org))
         with own_write_reads():
             states = await org_build_states(spec, org)
     except Exception as e:  # noqa: BLE001 — an unreadable state or fleet is "no index to read", never an error
@@ -699,7 +758,8 @@ async def verified_states(spec: IndexSpec, org: str) -> Verified | None:
         )
         return None
     found = Verified({s.namespace: s for s in states}, fleet[1], now)
-    if _fleet.get(spec) is fleet:  # a search that read the fleet again meanwhile keeps its own
+    # A search that read the fleet again meanwhile keeps its own; a forget meanwhile, none.
+    if _fleet.get(spec) is fleet and _forgets.get((spec, org)) == forgets:
         _verified[(spec, org)] = found
     return found
 
@@ -774,13 +834,16 @@ async def request_purge(
     failed write raises, so the caller's delete is not answered as done."""
     if not await _has_method(spec, org, namespace):
         return
-    await _write_purge(spec, org, namespace, actor=actor, ch=ch or _default_client())
+    await _write_purge(spec, org, namespace, actor=actor, ch=ch)
 
 
 async def _write_purge(
-    spec: IndexSpec, org: str, namespace: str, *, actor: str, ch: _CHClient
+    spec: IndexSpec, org: str, namespace: str, *, actor: str, ch: _CHClient | None
 ) -> None:
-    await ch.execute(
+    if in_postgres(spec):
+        await pg_state.write_purge(org, namespace, actor=actor)
+        return
+    await (ch or _default_client()).execute(
         sql(spec).write_purge,
         params={"org": org, "ns": namespace, "detail": "{}", "actor": actor},
         settings=STATE_WRITE_SETTINGS,
@@ -807,13 +870,12 @@ async def request_purge_within(
     not read may have closed with its rebuild still owed. A failed write raises."""
     if not await _has_method(spec, org, namespace):
         return
-    client = ch or _default_client()
     try:
         with own_write_reads():
-            held = await build_state(spec, org, namespace, ch=client)
+            held = await build_state(spec, org, namespace, ch=ch)
     except Exception as e:  # noqa: BLE001 — an unread state asks for the rebuild now
         log.warning("purge window of %s/%s not read: %s", log_value(org), log_value(namespace), e)
-        await _write_purge(spec, org, namespace, actor=actor, ch=client)
+        await _write_purge(spec, org, namespace, actor=actor, ch=ch)
         return
     if due_by is None:
         if held.purge_pending():
@@ -823,7 +885,12 @@ async def request_purge_within(
         int((as_aware_utc(due_by) - utc_now()).total_seconds() * 1000)
     ):
         return
-    await client.execute(
+    if in_postgres(spec):
+        await pg_state.write_purge_due(
+            org, namespace, window_s=PURGE_WINDOW_SECONDS, due_by=due_by, actor=actor
+        )
+        return
+    await (ch or _default_client()).execute(
         sql(spec).write_purge_due,
         params={
             "org": org,
