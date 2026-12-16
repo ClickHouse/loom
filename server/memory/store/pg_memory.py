@@ -765,10 +765,9 @@ async def parked_heads(
 
 @dataclass(frozen=True)
 class Barrier:
-    """What a barrier saw, or a search's gap read (`gap`): each namespace holding a revision
-    that still owes ClickHouse a target, with its current generation, whether one holds a
-    parked delivery, and the newest unconfirmed marker one holds
-    (`server.core.unconfirmed`), 0 for none."""
+    """What a barrier saw: each namespace holding a revision that still owes ClickHouse a
+    target, with its current generation, whether one holds a parked delivery, and the
+    newest unconfirmed marker one holds (`server.core.unconfirmed`), 0 for none."""
 
     behind: dict[str, int]
     parked: bool = False

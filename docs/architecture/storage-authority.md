@@ -1216,8 +1216,8 @@ ClickHouse retrieves and ranks; Postgres says what is current
 
 - **Overlay.** Before any leg, a `memory.search` reads, in one statement, the gap of each
   namespace it reads: the revisions through the namespace's generation whose delivery
-  still owes a searched target, owed or parked, each with the row a lane would send for
-  it, its key's head and the vectors its writer staged (`pg_memory.gap`). The statement
+  still owes a searched target, owed or parked, each with the journal row a lane would send
+  for it, its key's head and the vectors its writer staged (`pg_memory.gap`). The statement
   merges two legs by `seq`, the owed deliveries through `memory_deliveries_owed` and the
   parked ones through `memory_deliveries_parked`: the two predicates are disjoint and
   together are every delivery not settled, so the read needs no index of its own. For
@@ -1255,8 +1255,12 @@ ClickHouse retrieves and ranks; Postgres says what is current
   pass no longer than its parent's time left, then reads sequentially and probes the
   namespace for a parked write, which it names. When all of them are parked, nothing is
   waited for: the search probes the namespace for a parked live head, which it names, a
-  statement only such a namespace sends. Under ClickHouse alone the search sends no Postgres
-  statement (`tests/unit/test_search_overlay.py`).
+  statement only such a namespace sends. A `memory.search` with `namespace_scope: taken_up`
+  overlays the addressed namespace alone: a revision of a taken-up namespace that is not yet
+  published is not found, and a marker of one does not make the search read sequentially. A
+  taken-up hit is judged by the validation rule below, and one that fails it is dropped with
+  no refill and no count in `stale_dropped`. Under ClickHouse alone the search sends no
+  Postgres statement (`tests/unit/test_search_overlay.py`).
 - **Barrier.** The other reads of a namespace's rows, `memory.search_trace` among them,
   capture, for each namespace they read, the namespace's current generation, and retrieve
   once every revision through it is published. Usually none is pending, since the lanes send
@@ -1294,17 +1298,13 @@ ClickHouse retrieves and ranks; Postgres says what is current
   does not answer fails the search with 503 `POSTGRES_UNAVAILABLE`, with no plain read in
   its place. A marker read in a statement of its own could miss a delivery cleared, and
   marked, between the two, and a search over several namespaces that read only the addressed
-  one's markers would miss a write to another (`tests/unit/test_search_barrier.py`). A
-  `memory.search` with `namespace_scope: taken_up` overlays the addressed namespace alone: a
-  revision of a taken-up namespace that is not yet published is not found, and a marker of
-  one does not make the search read sequentially. A taken-up hit is judged by the validation
-  rule below, and one that fails it is dropped with no refill and no count in
-  `stale_dropped`. Writes committed after the capture do not move the barrier: it promises
-  coverage through it, not a snapshot across the two stores. A `memory.delete_version` check
-  waits the same way for its own key's rows alone
-  ([lifecycle](memory-architecture.md#lifecycle)): one pass over the namespace's owed
-  deliveries through the same index, each matched to its revision by primary key, lists the
-  key's owed revisions; the wait then reads and claims only those, by primary key.
+  one's markers would miss a write to another (`tests/unit/test_search_barrier.py`). Writes
+  committed after the capture do not move the barrier: it promises coverage through it, not
+  a snapshot across the two stores. A `memory.delete_version` check waits the same way for
+  its own key's rows alone ([lifecycle](memory-architecture.md#lifecycle)): one pass over
+  the namespace's owed deliveries through the same index, each matched to its revision by
+  primary key, lists the key's owed revisions; the wait then reads and claims only those, by
+  primary key.
 - **Read-your-writes.** The overlay's statement is a search's only check that its reads see
   the writes answered before it, as the barrier's is another read's. A write's rows are owed
   until a clear, which a confirm on every replica lets go with no marker and any other clear
