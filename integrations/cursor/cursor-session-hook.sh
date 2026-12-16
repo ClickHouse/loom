@@ -46,13 +46,6 @@ if [[ -z "${LOOM_NAMESPACE:-}" ]]; then
   log "LOOM_NAMESPACE is not set; nothing sent"
   finish 2
 fi
-# The CLI also reads the token from its config file, where `loom install` writes it.
-config="${LOOM_CONFIG_FILE:-$HOME/.loom/config.json}"
-if [[ -z "${LOOM_API_KEY:-}" && ! -s "$HOME/.loom/token" ]] \
-  && ! grep -q '"token"' "$config" 2>/dev/null; then
-  log "no token: set LOOM_API_KEY, or save one to ~/.loom/token or ~/.loom/config.json; nothing sent"
-  finish 2
-fi
 LOOM_BIN="${LOOM_BIN:-loom}"
 if ! command -v "$LOOM_BIN" >/dev/null 2>&1; then
   log "loom CLI not found (set LOOM_BIN); nothing sent"
@@ -177,8 +170,10 @@ elif command -v gtimeout >/dev/null 2>&1; then
   cmd=(gtimeout "$TIMEOUT_S" "${cmd[@]}")
 fi
 
-# The CLI reads LOOM_BASE_URL and LOOM_API_KEY from the environment, so the
-# token never appears in argv. Its stdout goes to stderr: stdout is the reply.
+# The server and the token are the command's: it is handed no flag for either,
+# so it reads LOOM_BASE_URL and LOOM_API_KEY first and resolves the rest itself,
+# and refuses a run it finds no token for. The token is never on argv. Its
+# stdout goes to stderr: stdout is the reply.
 "${cmd[@]}" >&2
 code=$?
 if [[ $code -ne 0 ]]; then
