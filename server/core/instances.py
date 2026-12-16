@@ -572,18 +572,19 @@ SHUTDOWN_DRAIN_BUDGET_S = 40.0
 
 async def _drain_dead_sweep() -> None:
     """Cancel and await the sweep task this process started, so shutdown does not run it
-    into a closed pool."""
+    into a closed pool — and drain the deletes it abandoned alive at a page bound: they
+    are separate tasks, so cancelling the sweep task alone would leave them running."""
     global _dead_sweep
     task, _dead_sweep = _dead_sweep, None
-    if task is None or task.done():
-        return
-    task.cancel()
-    try:
-        await task
-    except asyncio.CancelledError:
-        pass
-    except Exception as e:  # noqa: BLE001 — shutdown goes on
-        log.warning("control state sweep not drained: %s: %s", type(e).__name__, e)
+    if task is not None and not task.done():
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:  # noqa: BLE001 — shutdown goes on
+            log.warning("control state sweep not drained: %s: %s", type(e).__name__, e)
+    await control_state.drain_dead_deletes()
 
 
 async def stop(ch: Any) -> None:

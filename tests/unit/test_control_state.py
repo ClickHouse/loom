@@ -579,6 +579,7 @@ async def test_a_stalled_key_cannot_starve_the_next_key(
     """A predicate or delete await is bounded by the remaining page time: a key that never
     returns ends the pass at its own key and the next pass moves on to the next one."""
     monkeypatch.setattr(cs, "_DEAD", {})
+    monkeypatch.setattr(cs, "_sweep_deletes", {})
     docs = [cs.Versioned(f"f:{name}", 1, f"g{name}", "x", {"dead": True}) for name in ("a", "b")]
     deleted: list[str] = []
 
@@ -1421,6 +1422,170 @@ async def _true() -> bool:
     return True
 
 
+async def test_repeated_timeouts_leave_one_tracked_delete_per_document(
+    monkeypatch: pytest.MonkeyPatch, recwarn: pytest.WarningsRecorder
+) -> None:
+    """A short page wraps the cursor back onto the same dead key (review 4949745588):
+    four passes over a `delete_if` waiting on an unset event with a 50 ms budget leave
+    one outstanding delete for that (key, rev, gen), not four — and the shutdown drain
+    waits for the one it tracks instead of letting it outlive `_drain_dead_sweep`."""
+    monkeypatch.setattr(cs, "_DEAD", {})
+    monkeypatch.setattr(cs, "_sweep_deletes", {})
+    monkeypatch.setattr(cs, "_sweep_retry", {})
+    release = asyncio.Event()
+    deletes: list[tuple[str, int, str]] = []
+
+    class _State:
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            return [cs.Versioned("f:k", 1, "g1", "x", {"dead": True})]
+
+        async def delete_if(self, key: str, rev: int, gen: str, *, term: Any = None) -> bool:
+            deletes.append((key, rev, gen))
+            await release.wait()  # a delete waiting on an event nobody sets
+            return True
+
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: _State())
+    cs.register_dead("f:", lambda doc: _true())
+
+    for _ in range(4):  # four passes, each with a 50 ms page budget
+        assert await asyncio.wait_for(cs.sweep_dead(budget_s=0.05), timeout=2.0) == 0
+    assert deletes == [("f:k", 1, "g1")], "a late delete stacked on the same document"
+    assert list(cs._sweep_deletes) == [("f:k", 1, "g1")], "the outstanding delete is not tracked"
+    task = next(iter(cs._sweep_deletes.values()))
+    assert not task.done(), "the tracked delete finished without the event being set"
+
+    await asyncio.wait_for(cs.drain_dead_deletes(), timeout=2.0)  # what shutdown drains
+    assert task.done() and task.cancelled(), "shutdown left the abandoned delete running"
+    assert cs._sweep_deletes == {}, "a drained delete stayed tracked"
+    release.set()
+    assert not any("never retrieved" in str(w.message) for w in recwarn)
+
+
+async def test_an_outstanding_delete_is_skipped_and_the_set_is_bounded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The wrap dedupe and the bound (review 4949745588): a short page wraps the cursor
+    back onto the key whose delete is still outstanding, and the pass that returns to it
+    skips the key — no second delete stacks on the first. Once the outstanding set holds
+    `SWEEP_DEAD_MAX_DELETES` deletes, a later dead key is passed over too, and the drain
+    cancels every tracked delete."""
+    monkeypatch.setattr(cs, "_DEAD", {})
+    monkeypatch.setattr(cs, "_sweep_registry", cs._DEAD)  # not a replaced registry: no reset
+    monkeypatch.setattr(cs, "_sweep_retry", {})
+    outstanding: dict[tuple[str, int, str], asyncio.Task[bool]] = {}
+    monkeypatch.setattr(cs, "_sweep_deletes", outstanding)
+    monkeypatch.setattr(cs, "SWEEP_DEAD_MAX_DELETES", 1)
+    release = asyncio.Event()
+    docs = [cs.Versioned(f"f:k{i}", 1, f"g{i}", "x", {"dead": True}) for i in range(2)]
+    deleted: list[str] = []
+
+    class _State:
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            rows = [doc for doc in docs if after_key is None or doc.key > after_key]
+            return rows if limit is None else rows[:limit]
+
+        async def delete_if(self, key: str, rev: int, gen: str, *, term: Any = None) -> bool:
+            deleted.append(key)
+            await release.wait()  # this key's delete stalls at the page bound
+            return True
+
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: _State())
+    cs.register_dead("f:", lambda doc: _true())
+
+    # the wrap's shape: `f:k0`'s delete from an earlier pass is still outstanding, and
+    # the bound is already full — the whole page is examined and nothing is deleted.
+    stalled = asyncio.ensure_future(release.wait())
+    outstanding[("f:k0", 1, "g0")] = stalled
+    assert await asyncio.wait_for(cs.sweep_dead(budget_s=0.05), timeout=2.0) == 0
+    assert deleted == [], "a second delete stacked on the document already in flight"
+    assert ("f:k1", 1, "g1") not in outstanding, "a second delete went out past the bound"
+
+    # the bound lifts: the wrap examines `f:k0` again (skipped again) and reaches `f:k1`,
+    # whose stalled delete the pass abandons — tracked, not orphaned.
+    monkeypatch.setattr(cs, "SWEEP_DEAD_MAX_DELETES", 2)
+    assert await asyncio.wait_for(cs.sweep_dead(budget_s=0.05), timeout=2.0) == 0
+    assert deleted == ["f:k1"], "the passed-over key was not retried once the bound lifted"
+    assert ("f:k1", 1, "g1") in outstanding, "the abandoned delete was not tracked"
+
+    tracked = dict(outstanding)
+    await asyncio.wait_for(cs.drain_dead_deletes(), timeout=2.0)  # what shutdown drains
+    assert all(t.cancelled() for t in tracked.values()), "shutdown left a tracked delete running"
+    assert not outstanding, "a drained delete stayed tracked"
+    release.set()
+    await asyncio.sleep(0.05)  # the test's own stalled task lands on the released gate
+
+
+@pytest.mark.parametrize("stall", ["hang", "raise"])
+async def test_a_timed_out_prefix_does_not_starve_the_healthy_one(
+    monkeypatch: pytest.MonkeyPatch, stall: str
+) -> None:
+    """A slow first prefix must not pin the cursor (review 4949745575): with a `a:` whose
+    second page times out (stuck fetch, or the driver's own read timeout) and an
+    immediately available `f:`, every pass fetches `a:` once, rotates past it, and visits
+    `f:` — the dead key under `f:` is deleted on the first pass that reaches it, and the
+    slow prefix keeps its page position for the passes that return to it."""
+    monkeypatch.setattr(cs, "_DEAD", {})
+    monkeypatch.setattr(cs, "_sweep_deletes", {})
+    monkeypatch.setattr(cs, "_sweep_retry", {})
+    release = asyncio.Event()
+    calls: list[tuple[str, int | None, str | None]] = []
+    docs = {
+        "a:a0": cs.Versioned("a:a0", 1, "g1", "x", {"dead": False}),
+        "a:a1": cs.Versioned("a:a1", 1, "g2", "x", {"dead": False}),
+        "f:f0": cs.Versioned("f:f0", 1, "g3", "x", {"dead": True}),
+    }
+    deleted: list[str] = []
+    slow_pages = [0]
+
+    class _State:
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            calls.append((prefix, limit, after_key))
+            if prefix == "a:":
+                slow_pages[0] += 1
+                if slow_pages[0] > 1:
+                    if stall == "hang":
+                        while not release.is_set():
+                            try:
+                                await asyncio.shield(release.wait())
+                            except asyncio.CancelledError:
+                                pass  # a wedged driver await swallows the cancel
+                        return []
+                    raise TimeoutError("the driver's own read timeout")
+                return [docs["a:a0"], docs["a:a1"]]
+            return [d for k, d in docs.items() if k.startswith(prefix) and k not in deleted]
+
+        async def delete_if(self, key: str, rev: int, gen: str, *, term: Any = None) -> bool:
+            deleted.append(key)
+            return True
+
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: _State())
+
+    async def is_dead(doc: cs.Versioned) -> bool:
+        return bool(doc.body["dead"])
+
+    cs.register_dead("a:", is_dead)
+    cs.register_dead("f:", is_dead)
+    try:
+        for _ in range(4):  # first page healthy, then three timed-out pages
+            assert (
+                await asyncio.wait_for(cs.sweep_dead(max_docs=2, budget_s=0.05), timeout=2.0) <= 1
+            )
+        assert deleted == ["f:f0"], "a slow prefix starved the healthy one"
+        assert [c[0] for c in calls].count("a:") == 4 and [c[0] for c in calls].count("f:") == 3
+        # the slow prefix kept its page position: every pass after the first resumes
+        # `a:` after the live page it already examined, not at the prefix's first key.
+        assert calls.count(("a:", 2, "a:a1")) == 3, "the timed-out prefix lost its position"
+    finally:
+        release.set()
+        await asyncio.sleep(0.05)  # let the abandoned fetches finish on the released gate
+
+
 # — the leader's sweep is fenced by the term its beat captured (review 4947581275):
 # a detached pass that outlives its term must not tombstone a key the new leader holds.
 
@@ -1547,6 +1712,7 @@ async def test_a_cancellation_swallowing_await_cannot_hold_the_sweep_open(
     pass must return within its own bound (the bound is `asyncio.wait`, not a cancel), the
     next pass must reach the next key, and the abandoned await's late result is collected."""
     monkeypatch.setattr(cs, "_DEAD", {})
+    monkeypatch.setattr(cs, "_sweep_deletes", {})
     docs = [cs.Versioned(f"f:{name}", 1, f"g{name}", "x", {"dead": True}) for name in ("a", "b")]
     release = asyncio.Event()
     give_up = False

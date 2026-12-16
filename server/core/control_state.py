@@ -114,6 +114,11 @@ PAUSE_S = 0.02  # not a setting: spreads the writers that lost together
 # the call stopped on the next one.
 SWEEP_DEAD_MAX_DOCS = 100  # not a setting: bounds documents per call off the heartbeat
 SWEEP_DEAD_BUDGET_S = 1.0  # not a setting: bounds document work per page off the heartbeat
+# A delete that outlived its page budget is abandoned alive; this bounds how many such
+# deletes one process may have in flight at once (a stalled backend cannot grow the set).
+SWEEP_DEAD_MAX_DELETES = 8  # not a setting: bounds abandoned deletes across passes
+# A shutdown's drain gives an abandoned delete this long to die after its cancel.
+SWEEP_DRAIN_DELETE_S = 2.0  # not a setting: inside instances.SWEEP_DRAIN_S's whole drain
 
 
 def key_exists(e: BaseException) -> bool:
@@ -510,6 +515,14 @@ _DEAD: dict[str, Callable[[Versioned], Awaitable[bool]]] = {}
 _sweep_cursor: tuple[int, str | None] = (0, None)
 # The registry `_sweep_cursor` belongs to: a replacement starts the sweep from the beginning.
 _sweep_registry: dict[str, Callable[[Versioned], Awaitable[bool]]] | None = None
+# A page fetch that timed out keeps its prefix's position here (prefix index -> last key
+# examined, None for the first page): the cursor rotates past the slow prefix so later
+# prefixes are visited, and the slow one resumes at this position when the sweep returns.
+_sweep_retry: dict[int, str | None] = {}
+# Deletes abandoned alive at a page bound, by (key, rev, gen): a pass that wraps back
+# onto the same key skips it while its delete is still outstanding, the set bounds how
+# many stack up, and shutdown drains it (`drain_dead_deletes`).
+_sweep_deletes: dict[tuple[str, int, str], asyncio.Task[bool]] = {}
 
 
 def register_dead(prefix: str, is_dead: Callable[[Versioned], Awaitable[bool]]) -> None:
@@ -539,7 +552,12 @@ def _collect_late(task: asyncio.Future[Any]) -> None:
 
 
 async def _bounded[T](
-    awaitable: Awaitable[T], left: float, what: str, *, cancel_late: bool = False
+    awaitable: Awaitable[T],
+    left: float,
+    what: str,
+    *,
+    cancel_late: bool = False,
+    on_task: Callable[[asyncio.Task[T]], None] | None = None,
 ) -> T:
     """Await `awaitable` with `left` seconds of its own bound, independent of cancellation:
     `asyncio.wait`, not `wait_for`, so an await that swallows cancellation (a driver or
@@ -555,8 +573,12 @@ async def _bounded[T](
     cancellation (the shutdown's drain) always cancels the inner task, gives it its
     own remaining share to die, and leaves a collector on it either way, so a task
     never survives the pass that started it holding a driver or pool resource with an
-    unread result."""
+    unread result. `on_task` sees the task the moment it exists, so a caller can
+    track it: a delete abandoned alive here is still this sweep's delete, not an
+    orphan."""
     task = asyncio.ensure_future(awaitable)
+    if on_task is not None:
+        on_task(task)
     try:
         done, _ = await asyncio.wait({task}, timeout=left)
     except asyncio.CancelledError:
@@ -575,6 +597,50 @@ async def _bounded[T](
         log.warning("control state sweep %s not returned in %ss: the pass goes on", what, left)
         raise TimeoutError(f"control state sweep {what} outlived its share of the page budget")
     return task.result()
+
+
+def _forget_delete(key: tuple[str, int, str], task: asyncio.Task[bool]) -> None:
+    """Drop an outstanding delete once it lands: the pop is by identity so a late
+    callback of a replaced registry's task cannot drop the new registry's entry."""
+    if _sweep_deletes.get(key) is task:
+        _sweep_deletes.pop(key, None)
+
+
+def _rotate_past(i: int, page_after: str | None, prefixes: list[Any]) -> None:
+    """A page fetch that timed out must not pin the cursor: the pass rotates to the next
+    prefix (so a healthy later prefix is visited on this very pass) and the slow prefix
+    keeps its position in `_sweep_retry` for the pass that wraps back to it."""
+    global _sweep_cursor
+    _sweep_retry[i] = page_after
+    _sweep_cursor = ((i + 1) % len(prefixes), None)
+
+
+async def drain_dead_deletes() -> None:
+    """Shutdown drains the deletes a page bound abandoned: they are not the sweep task
+    `_drain_dead_sweep` cancels, so without this drain they outlive shutdown and run
+    into a closed pool. Each gets a cancel and `SWEEP_DRAIN_DELETE_S` to land; a delete
+    that swallows the cancel is left to finish on its own with its result collected —
+    the whole drain is bounded by `instances.SWEEP_DRAIN_S` above this call."""
+    tasks = list(_sweep_deletes.values())
+    if not tasks:
+        return
+    for task in tasks:
+        task.cancel()
+    done, pending = await asyncio.wait(set(tasks), timeout=SWEEP_DRAIN_DELETE_S)
+    for task in pending:
+        task.add_done_callback(_collect_late)
+    # the tracked set empties here: a landed delete's own callback already dropped it,
+    # and a still-pending one must not be re-skipped by a sweep that outlives the drain.
+    for key in [k for k, t in _sweep_deletes.items() if t in set(tasks)]:
+        _sweep_deletes.pop(key, None)
+    if pending:
+        log.warning(
+            "control state sweep left %s delete(s) outstanding at shutdown: they end on their own",
+            len(pending),
+        )
+    for task in done:
+        if not task.cancelled():
+            task.exception()
 
 
 async def sweep_dead(
@@ -615,13 +681,23 @@ async def sweep_dead(
     pass — matches no row and cannot tombstone a key the new leader holds live. The
     sweep is leader-only code, so an omitted term fails closed: the default is
     `election_fence.NO_TERM`, whose token matches no row, and the sweep deletes nothing
-    on the Postgres backend. A sweep that intentionally deletes without an election
+    on the Postgres backend. A delete that outlives its share of the page budget is
+    abandoned alive but tracked by (key, rev, gen): a later pass that wraps back onto
+    the same key skips it while its delete is outstanding, at most
+    `SWEEP_DEAD_MAX_DELETES` stay outstanding, and shutdown drains them
+    (`drain_dead_deletes`). A sweep that intentionally deletes without an election
     term passes its term explicitly: `election_fence.UNFENCED` deletes unfenced (the
     feature path's shape), and `delete_if(term=None)` stays the feature/request path."""
     global _sweep_cursor, _sweep_registry
     if _DEAD is not _sweep_registry:
         _sweep_registry = _DEAD
         _sweep_cursor = (0, None)
+        _sweep_retry.clear()
+        # the abandoned deletes belonged to the replaced registry: no later pass will
+        # examine their keys, so they are this sweep's to cancel, not to inherit.
+        for task in list(_sweep_deletes.values()):
+            task.cancel()
+        _sweep_deletes.clear()
     state = control_state(ch)
     deleted = 0
     seen = 0
@@ -632,12 +708,15 @@ async def sweep_dead(
     start, after = _sweep_cursor
     if start >= len(prefixes):
         start, after = 0, None
+    retry = dict(_sweep_retry)
+    _sweep_retry.clear()
     for offset in range(len(prefixes)):
         if seen >= max_docs:
             break
         i = (start + offset) % len(prefixes)
         prefix, is_dead = prefixes[i]
-        page_after = after if offset == 0 else None
+        # a prefix a timed-out page left behind resumes at the position it kept
+        page_after = retry.pop(i, after if offset == 0 else None)
         remaining = max_docs - seen
         if remaining <= 0:
             break
@@ -647,8 +726,9 @@ async def sweep_dead(
         # open. `wait` bounds without cancelling: a fetch that swallows cancellation
         # would never let a cancel land and a cancel-based bound would never fire. A
         # fetch still pending at the deadline is abandoned to finish on its own (or
-        # die with the loop) and the cursor stays where it was for the next pass to
-        # ask for the same page.
+        # die with the loop) and the cursor rotates past this prefix: the slow prefix
+        # keeps its page position (`_sweep_retry`) for the pass that wraps back to
+        # it, and this pass goes on to the next prefix — a slow prefix starves none.
         fetch = asyncio.create_task(
             state.read_prefix(prefix, limit=remaining, after_key=page_after),
             name="loom-sweep-page-fetch",
@@ -666,11 +746,14 @@ async def sweep_dead(
                 "control state sweep page fetch not returned in %ss: the pass goes on",
                 budget_s,
             )
-            return deleted
+            _rotate_past(i, page_after, prefixes)
+            continue
         try:
             docs = fetch.result()
         except TimeoutError:
-            return deleted
+            # the driver's own read timeout: the same rotation, the same retained position
+            _rotate_past(i, page_after, prefixes)
+            continue
         deadline = time.monotonic() + budget_s
         last = page_after
         for doc in docs:
@@ -691,10 +774,27 @@ async def sweep_dead(
                     # starts before it and examines it again.
                     _sweep_cursor = (i, prev)
                     return deleted
+                ident = (doc.key, doc.rev, doc.gen)
+                if ident in _sweep_deletes or len(_sweep_deletes) >= SWEEP_DEAD_MAX_DELETES:
+                    # a delete for this exact document is already outstanding (the page
+                    # wrapped back onto it), or the outstanding set is full: the cursor
+                    # moves past either way — a second delete would only stack on the
+                    # first, and the bound keeps a stalled backend from growing the set.
+                    continue
+
+                def _track(task: asyncio.Task[bool], k: tuple[str, int, str] = ident) -> None:
+                    _sweep_deletes[k] = task
+
+                    def _forget(landed: asyncio.Task[bool], key: tuple[str, int, str] = k) -> None:
+                        _forget_delete(key, landed)
+
+                    task.add_done_callback(_forget)
+
                 gone = await _bounded(
                     state.delete_if(doc.key, doc.rev, doc.gen, term=term),
                     left,
                     f"delete_if({doc.key})",
+                    on_task=_track,
                 )
                 if gone:
                     deleted += 1
@@ -709,6 +809,8 @@ async def sweep_dead(
 
 
 __all__ = [
+    "SWEEP_DEAD_MAX_DELETES",
+    "SWEEP_DRAIN_DELETE_S",
     "TOMBSTONE_BODY",
     "Change",
     "ControlStore",
@@ -717,6 +819,7 @@ __all__ = [
     "Versioned",
     "control_state",
     "dead_prefixes",
+    "drain_dead_deletes",
     "is_tombstone",
     "keep",
     "key_exists",
