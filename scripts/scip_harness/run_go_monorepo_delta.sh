@@ -21,9 +21,9 @@
 # a merge touched — the worker writes it, because a module directory is a path and a
 # newline-joined variable cannot carry one that ends in a newline), MODULES (the same
 # list newline-separated, for a human at a terminal), MIN_GO_FILES (build no module
-# with fewer files the Go toolchain compiles, exactly `.go` outside vendor/: a full run
-# skips one, and a window that reaches one only tombstones the Go files it deleted;
-# default 1),
+# with fewer files of its own the Go toolchain compiles, exactly `.go` outside any vendor/
+# tree and its nested modules: a full run skips one, and a window that reaches one only
+# tombstones the Go files it deleted; default 1),
 # JOBS (parallel scip-go runs; default 2 — budget ~4 GB RAM each: the Go compiler
 # runs inside scip-go), EXCLUDE_GENERATED (default 1: drop generated documents). A module whose
 # `go mod download` fails is logged and skipped, never fatal to the run.
@@ -168,11 +168,19 @@ run_module() {
   local dir=$1 work
   work=$(mktemp -d)
   trap 'rm -rf "$work"' RETURN
-  local n
-  # The files the Go toolchain compiles (exactly `.go`, outside vendor/): a module with
-  # fewer than MIN_GO_FILES of them is not built. Read as none, a failed listing would
-  # skip the module while the worker ends its marks and its retry.
-  (cd "$CHECKOUT/$dir" && git_paths ls-files -z -- '*.go' ':!:*/vendor/*') >"$work/go_files.txt" || {
+  local n nested
+  # The module's own files the Go toolchain compiles (exactly `.go`), outside any vendor/
+  # tree and the nested modules, each a module of its own: a module with fewer than
+  # MIN_GO_FILES of them is not built. Read as none, a failed listing would skip the
+  # module while the worker ends its marks and its retry.
+  (cd "$CHECKOUT/$dir" && git_paths ls-files -z -- '*/go.mod') >"$work/nested.txt" || {
+    echo "$(dir_token "$dir"): git ls-files of its nested modules failed" >&2
+    return 1
+  }
+  mapfile -t -d '' nested <"$work/nested.txt"
+  nested=("${nested[@]%/go.mod}")
+  nested=("${nested[@]/#/:(exclude,literal)}")
+  (cd "$CHECKOUT/$dir" && git_paths ls-files -z -- '*.go' ':!:vendor/*' ':!:*/vendor/*' "${nested[@]}") >"$work/go_files.txt" || {
     echo "$(dir_token "$dir"): git ls-files of its Go files failed" >&2
     return 1
   }

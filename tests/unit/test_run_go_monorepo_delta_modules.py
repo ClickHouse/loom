@@ -327,7 +327,8 @@ def test_a_failed_go_file_listing_fails_the_run_where_an_empty_one_skips(
         assert os.listdir(tmp_path / "deltas") == ["svc%2Fapi.skip"]
     else:
         assert proc.returncode != 0
-        assert "svc/api: git ls-files of its Go files failed" in proc.stderr, proc.stderr
+        # the module's first listing, of its nested modules, fails first
+        assert "svc/api: git ls-files of its nested modules failed" in proc.stderr, proc.stderr
         assert "go files)" not in proc.stdout
 
 
@@ -407,3 +408,32 @@ def test_a_window_reaches_a_module_left_with_no_file_go_compiles(
     assert "skip svc (0 go files)" in proc.stdout
     assert os.listdir(tmp_path / "deltas") == ["svc.skip"]
     assert _indexed_dirs(indexed, repo) == [] and not go_calls.exists()
+
+
+def test_a_module_counts_only_its_own_go_files(tmp_path: Path) -> None:
+    """The root module holds no `.go` file of its own: `vendor/m/a.go` is its vendor tree,
+    and `sub/e.go` and `sub/vendor/q/d.go` are the nested module `sub`'s. Counted as its
+    own, they made it build, running `go mod download` and scip-go over a module of no
+    package. A full run skips it, and a window that reaches it through its vendor tree
+    writes its delta from an empty index, while `sub` builds."""
+    repo = tmp_path / "repo"
+    for path in ("go.mod", "vendor/m/a.go", "sub/go.mod", "sub/e.go", "sub/vendor/q/d.go"):
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / path).write_text(
+            "module example.com/m\n" if path.endswith("go.mod") else "package m\n"
+        )
+    _git(tmp_path, "init", "-q", str(repo))
+    base = _commit(repo, "init")
+    go_calls = tmp_path / "go_calls"
+    proc, indexed = _run(tmp_path, repo, {"GO_CALLS": str(go_calls)})
+    assert proc.returncode == 0, proc.stderr
+    assert "skip . (0 go files)" in proc.stdout
+    assert _indexed_dirs(indexed, repo) == ["sub"]
+    assert sorted(os.listdir(tmp_path / "deltas")) == [".skip", "sub.json"]
+    (repo / "vendor" / "m" / "a.go").write_text("package m\n\nvar X = 1\n")
+    _commit(repo, "edit the vendor tree")
+    go_calls.unlink()
+    proc, indexed = _run(tmp_path, repo, {"GO_CALLS": str(go_calls)}, base=base)
+    assert proc.returncode == 0, proc.stderr
+    assert _indexed_dirs(indexed, repo) == [] and not go_calls.exists()
+    assert (tmp_path / "deltas" / ".json").read_text() == ""
