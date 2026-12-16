@@ -135,7 +135,9 @@ over the record, so no reader sees half of one. It holds:
   `/clear` was off;
 - `client`: the client whose hook wrote the record first;
 - `main_root`: the main checkout git named at the start that created the record
-  ([the record's main root](#the-records-main-root)).
+  ([the record's main root](#the-records-main-root));
+- `work`: the workstream the session is bound to, or `null`
+  ([workstreams](#workstreams)).
 
 A record that cannot be read (no permission, a symlink, a hard link, torn JSON, a wrong
 shape) reads as off and is never written. A record whose session never went off is
@@ -268,8 +270,8 @@ sends anything, by the first rule that matches:
 1. a readable record stands (a resume, also after a reboot cleared the temp directory);
 2. an unreadable one is off and never written;
 3. a fork of a session with a readable record takes its lineage, its spans (open ends
-   closed at the fork) and its copied-history bound, and is off from the fork when that
-   session is;
+   closed at the fork), its copied-history bound and its workstream, and is off from the
+   fork when that session is;
 4. a fork of an unknown session never sends its copied history, and neither does a session
    whose transcript fills 32 MiB before a row names another session, or opens but fails
    to read;
@@ -408,6 +410,40 @@ When any ended, it prints one attention line naming the keys that fit
 (`lib/attention.mjs::endedScopeAttention`): `2 session or branch notes ended since 5 Dec
 ("deploy_url", "skip_e2e"); offer to apply one everywhere with loom_op
 memory.apply_everywhere.`
+
+## Workstreams
+
+A workstream is named work that spans sessions and branches, with one session brief at
+`work/<name>`. The session record's `work` field binds a session to one:
+`{name, org, namespace, at_ms}`, or `null`. `setSessionWork` in `lib/session-lineage.mjs`
+writes it with every other field kept.
+
+- **Carried over.** A resume and a compaction keep the record, and with it the binding.
+  A fork copies its parent's binding when the parent's record can be read, and a fork of
+  an unknown session starts with none ([lineage at session start](#lineage-at-session-start)).
+  A `/clear` starts a new record with none. Codex starts a forked thread with the
+  SessionStart source `fork`, which the Codex plugin's start hook matches, so a Codex fork
+  also takes its parent's off spans.
+- **One brief key.** `resolveBriefKey` in `lib/session-brief.mjs` names the brief that
+  every brief hand-off (`briefHandOff`) and the `loom-brief` helper's `get` and `save`
+  use, in this order: `LOOM_SESSION_BRIEF_KEY`, then `work/<name>`, then
+  `autoBriefKey(project, branch)` with the branch as `git rev-parse --abbrev-ref HEAD`
+  gives it (`briefBranch`, letter case kept). `autoBriefKey` gives the same key as the
+  server's `auto_brief_key`, which `tests/unit/test_session_brief.py` checks. An explicit
+  key passed to the helper wins over all three.
+- **Tagged memories.** Each memory hand-off of a bound session carries `work:<name>`
+  (`workTags` in `lib/session-handoff.mjs`). The tag is not a scope tag, so it hides no
+  memory; a search can filter on it.
+- **Scope.** A binding applies only while the hooks' org and namespace are the ones it
+  names: once the token or the configured scope names another, the key and the tag
+  ignore it.
+- **Malformed values.** The record check does not read `work`, so a malformed binding
+  reads as none (`workOf`) and the rest of the record stays readable. A failed check
+  would read the whole session off.
+- **Interleaved writes.** The record is written without a lock, so a writer that read
+  it before the binding was written (a Stop noting line spans, an off or on switch) can
+  drop the binding with its own write. `setSessionWork` reads the record back and writes
+  once more when the binding is missing; a second miss returns false.
 
 ## User corrections
 

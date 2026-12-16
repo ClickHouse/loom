@@ -19,7 +19,7 @@ from hashlib import sha256
 from typing import Any
 
 from server.core.ch import own_write_reads
-from server.core.ch_writes import batched_insert_settings
+from server.core.ch_writes import batched_insert_settings, mirrored_insert_settings
 from server.core.datetimes import naive_utc_now as now
 from server.identity.domain.read_scope import ReadFilters, scope_and, scope_where
 from server.memory.store.rows import version_over
@@ -117,7 +117,14 @@ def build_brief_row(
 
 
 async def insert(ch: Any, row: dict[str, Any]) -> None:
+    """A deletion's tombstone, batched."""
     await ch.insert(TABLE, [row], settings=batched_insert_settings())
+
+
+async def insert_committed(ch: Any, row: dict[str, Any]) -> None:
+    """A save under its claim, committed so the next holder's head read sees it; mirrored,
+    since `session_brief_revisions_mv` reads the insert."""
+    await ch.insert(TABLE, [row], settings=mirrored_insert_settings())
 
 
 async def current(

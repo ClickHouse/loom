@@ -15,8 +15,10 @@
 
 A key-identified row (KEY_IDENTIFIED_TYPES) skips the merge, duplicate and
 refines steps and the pinned short-circuit: a row under another key is
-another row, so every close peer is only a conflict. A definition returns
-before any of this: it reads no peers and is always clear.
+another row, so every close peer is only a conflict. A row judged alone
+(JUDGED_ALONE_TYPES: a definition, requirement, hypothesis or experiment) returns
+before any of this: it reads no peers and is always clear. Two of them conflict only
+through a `memory.link contradicts`.
 """
 
 from __future__ import annotations
@@ -56,7 +58,11 @@ from server.memory.domain.conflicts import (
     substitution_result,
     templated_substitution,
 )
-from server.memory.domain.memory_types import DEFINITION, KEY_IDENTIFIED_TYPES, is_definition
+from server.memory.domain.memory_types import (
+    JUDGED_ALONE_TYPES,
+    KEY_IDENTIFIED_TYPES,
+    judged_alone,
+)
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.store import conflicts as _conflicts_repo
 from server.memory.store.conflict_candidates import (
@@ -216,16 +222,17 @@ async def same_key_mark(
     same subject holds the row's key live: a shared key is not proof of one attribute,
     so the resolver judges the pair (as bulk writes do). Not under `newest_wins`, which
     retires the older row itself, nor `append_only`, nor for the anonymous user
-    (`keys_held_elsewhere`), nor for a definition, whose key is its identity, nor for an
-    undecided row, which disputes nothing. One query; fail-open."""
+    (`keys_held_elsewhere`), nor for a row judged alone (a definition, requirement,
+    hypothesis or experiment), whose key is its identity, nor for an undecided row, which
+    disputes nothing. One query; fail-open."""
     from server.memory.app.key_supersession import keys_held_elsewhere
     from server.memory.store.conflict_resolver import OWED_MARK
 
     mark = resolver_mark(result)
     if mark is not None or not settings.memory_conflict_resolver_enabled:
         return mark
-    if is_definition(memory_row):
-        return None  # a definition's key is its identity: nothing to judge
+    if judged_alone(memory_row):
+        return None  # its key is its identity: nothing to judge
     if memory_stage.row_stage(memory_row) == "undecided":
         return None  # an undecided row disputes nothing: nothing to judge
     try:
@@ -659,7 +666,7 @@ async def check_on_commit(
     if not new_embedding:
         return ConflictResult(verdict="clear", peers=[])
 
-    if memory_type == DEFINITION:  # judged against no row under another key
+    if memory_type in JUDGED_ALONE_TYPES:  # judged against no row under another key
         return ConflictResult(verdict="clear", peers=[])
     resolved_policy = await _policy_before_gate(resolved_policy, org, namespace)
     if resolved_policy == APPEND_ONLY_POLICY:  # no verdict against a peer
@@ -951,8 +958,8 @@ async def apply_refines(
     not retired: the pair is flagged for review and recorded
     (`auto_resolution.refuse_outranked`), and its id is added to `refused`. With
     `by_decision` (a writer's keep in review of the rows it was shown it replaces),
-    standing is not read: no row outranks a writer's decision. A pin, a lock or a
-    definition still refuses."""
+    standing is not read: no row outranks a writer's decision. A pin, a lock or a row
+    judged alone (a definition, requirement, hypothesis or experiment) still refuses."""
     from server.core.ch import sequential_reads
     from server.memory.store import get_by_id, supersede_duplicates
 

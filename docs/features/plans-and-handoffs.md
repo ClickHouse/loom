@@ -50,13 +50,13 @@ stored lists and appends to `decisions`, `dead_ends` and `done`
 save does not remove it. Past the cap the oldest stored ones drop, and no save removes a constraint or pointer
 on purpose. Every revision is kept.
 
-Keep a plan under a key of its own, such as `plan/ledger-move`, and pass that key to the `loom-session`
-skill, which otherwise saves to the branch's brief, `auto/<project>/<branch>`. The plugins' compaction and
-session-end saves revise the branch's brief from the session's events and can replace its `goal`, `status`,
-`verification`, `next_steps` and `open_questions`. Outside an operator's extraction policy, such a save with
-no model to revise the brief (none configured, `LOOM_SESSION_BRIEF_LLM` off, or a failed model call) empties
-`next_steps` and keeps only the session's unresolved errors in `open_questions`
-([revising a brief](conversations-and-sessions.md#session-briefs)).
+Keep a plan under a key of its own, such as `plan/ledger-move`, and pass that key to the `loom-session` skill,
+which otherwise uses the brief the plugins save to: `LOOM_SESSION_BRIEF_KEY`, else `auto/<project>/<branch>`.
+The plugins' compaction and session-end saves revise the branch's brief from the session's events and can
+replace its `goal`, `status`, `verification`, `next_steps` and `open_questions`. Outside an operator's
+extraction policy, such a save with no model to revise the brief (none configured, `LOOM_SESSION_BRIEF_LLM`
+off, or a failed model call) empties `next_steps` and keeps only the session's unresolved errors in
+`open_questions` ([revising a brief](conversations-and-sessions.md#session-briefs)).
 
 - **In a coding session.** The plugins save the branch's brief at each compaction and at session end, when
   the namespace records conversations
@@ -65,10 +65,11 @@ no model to revise the brief (none configured, `LOOM_SESSION_BRIEF_LLM` off, or 
   namespace records.
 - **Shared by several worktrees or agents.** The default key holds the checkout's directory name and branch,
   so two worktrees get two briefs, while a key you name is one brief that every session in the namespace can
-  read and revise. `LOOM_SESSION_BRIEF_KEY` sends the plugins' automatic saves to another key; never point it
-  at the plan's key. A `session.brief_save` call from the SDK or over HTTP that passes `if_revision` with the
-  revision you read is refused with 409 when another save has landed since; the skill's saves carry none
-  ([a brief is not a lock](#limits)).
+  read and revise. `LOOM_SESSION_BRIEF_KEY` sends the plugins' automatic saves, and any `loom-session` save or
+  load that names no key, to another key; never point it at the plan's key. A `session.brief_save` call from
+  the SDK or over HTTP that passes `if_revision` with the revision you read is refused with 409 when another
+  save has landed since; a save without it, as the skill's are, is merged onto any save that landed meanwhile
+  ([concurrent saves merge](#limits)).
 
 ```python
 from loom import Agent
@@ -151,8 +152,9 @@ unavailable ([hand off a revision](conversations-and-sessions.md#hand-off-a-revi
 - **Briefs are bounded.** Each list section has a cap
   ([session limits](conversations-and-sessions.md#limits)), so the oldest decisions and done items fall off a
   long-running plan.
-- **A brief is not a lock** ([session limits](conversations-and-sessions.md#limits)). When a model revises a
-  save's `events`, it runs between the `if_revision` check and the insert, which widens the race to seconds.
+- **Concurrent saves merge** ([session limits](conversations-and-sessions.md#limits)). A save whose model
+  call ran while another save landed is merged onto that save: both keep their decisions, dead ends and done
+  items, and the later save's goal, status and next steps replace the earlier one's where it changed them.
 - **Automatic saves follow recording.** With conversation recording off for the namespace, the plugins'
   compaction and session-end saves store nothing. A save the person asks for is stored.
 - **Keys under a bounded token.** Under a token bounded to one user or session, a brief key is that owner's

@@ -69,9 +69,9 @@ log = logging.getLogger(__name__)
 # Leaf module (no internal imports) shared with memory.app.retrieval to
 # avoid a circular import.
 from server.memory.domain.memory_types import (  # noqa: E402
-    is_definition,
     is_embedded,
     is_searchable_type,
+    judged_alone,
 )
 
 # Terminal failure shapes of `memory.set`, keyed by the `code` in the HTTPException detail.
@@ -743,9 +743,10 @@ async def _memory_set_phases(input: MemorySetInput) -> MemorySetOutput:
 
 async def _verdict_generations(w: _SetWrite) -> dict[tuple[str, str], int]:
     """The generations a Postgres-authority verdict is reached at: the check must see
-    every commit through them. A definition's verdict reads no peer, so it captures only
-    the policy's: no commit to the namespace in between can move it."""
-    if is_definition(w.input):
+    every commit through them. A verdict judged alone (a definition, requirement,
+    hypothesis or experiment) reads no peer, so it captures only the policy's: no commit
+    to the namespace in between can move it."""
+    if judged_alone(w.input):
         return dict(w.policy)
     captured = await pg_admission.capture(w.input.org, w.input.namespace)
     return {**captured, **w.policy}

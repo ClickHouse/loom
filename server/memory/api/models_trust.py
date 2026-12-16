@@ -14,6 +14,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
+from server.memory.api.models_kinds import without_unset_kind
 from server.memory.domain.quote_turns import LinkKind
 
 # Defined with the folds that build them; the redundant aliases mark explicit re-exports.
@@ -200,12 +201,13 @@ class DecisionTrustOptional(BaseModel):
 
 
 def without_unset_trust(data: dict[str, Any], row: BaseModel) -> dict[str, Any]:
-    """`data`, a dump of `row`, without the trust fields `row` leaves unset, and without
-    `quote` and `source_gone` when it serves no origin."""
+    """`data`, a dump of `row`, without the trust fields `row` leaves unset, without
+    `quote` and `source_gone` when it serves no origin, and without an unset `kind_state`
+    (`without_unset_kind`): every model serving rows of every type calls this."""
     for name in (*DECISION_TRUST_FIELDS, *_ASKED_FOR):
         if getattr(row, name, None) is None:
             data.pop(name, None)
     if getattr(row, "origin", None) is None:
         for name in DECISION_ROW_EXTRAS:
             data.pop(name, None)
-    return data
+    return without_unset_kind(data, row)

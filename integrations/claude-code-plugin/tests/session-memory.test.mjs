@@ -1149,11 +1149,11 @@ test("SessionEnd sends only the rest, with changed_files", async () => {
   }
 });
 
-test("a failed post restores the cursor", async () => {
+test("a refused post restores the cursor", async () => {
   const w = await windows();
   try {
     const said = w.say("failed", 2);
-    w.answer.status = 500;
+    w.answer.status = 422;
     await w.fire("PreCompact", "failed");
     assert.ok(await w.until(() => w.arrived("failed") >= 1 && !w.flushing()));
     // The flusher put the cursor back where the window began.
@@ -1254,13 +1254,17 @@ test("zero turns the Stop hand-off off and keeps PreCompact and SessionEnd", asy
   }
 });
 
-test("a hook that reads the cursor after another moved it sends nothing", async () => {
+test("a hand-off while another's post is in flight sends nothing", async () => {
   const w = await windows({ LOOM_SESSION_MEMORY_EVERY_TURNS: "2" });
   try {
     const said = w.say("twice", 2);
     w.answer.hold = true;
     await w.fire("Stop", "twice");
-    // The Stop's post is not answered yet when the compaction's hook runs.
+    // The Stop's post is not answered yet when the compaction's hook runs:
+    // its flusher still holds the session's lease.
+    const lease = sessionStatePath("memory-lease", "twice", { tmp: w.tmp });
+    assert.ok(await w.until(() => w.arrived("twice") === 1));
+    assert.equal(fs.existsSync(lease), true);
     await w.fire("PreCompact", "twice");
     w.release();
     // A hand-off of another session lands after both: the compaction sent none.
@@ -1268,6 +1272,7 @@ test("a hook that reads the cursor after another moved it sends nothing", async 
     await w.fire("PreCompact", "after");
     assert.equal((await w.sent("after")).length, 1);
     assert.deepEqual((await w.sent("twice")).map(texts), [said]);
+    assert.equal(fs.existsSync(lease), false, "the flusher released the lease");
   } finally {
     await w.close();
   }

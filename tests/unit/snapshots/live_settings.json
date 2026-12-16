@@ -310,6 +310,7 @@
  "memory_rrf_lexical_weight_floor",
  "memory_search_abstain_top_sim_scope",
  "memory_search_asserted_boost_scale",
+ "memory_search_bm25_codes_min_rows",
  "memory_search_bm25_live_tail",
  "memory_search_cell_pool_slots",
  "memory_search_chunk_date_source",

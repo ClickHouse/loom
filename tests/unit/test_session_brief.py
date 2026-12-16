@@ -6,6 +6,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import shutil
+import subprocess
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -30,6 +36,20 @@ from tests.unit.schema_ddl import column_names, ddl
 from tests.unit.switch_state import policies_read_now, policies_unread, switch_off, switch_unread
 
 IDENT = {"org": "o", "namespace": "ns", "agent": "claude-code", "session_id": "s1"}
+
+
+@pytest.fixture
+def held_brief_claim(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every save takes its brief's claim at once, with no lease store behind it."""
+
+    @asynccontextmanager
+    async def held(org: str, namespace: str, stored_key: str) -> AsyncIterator[bool]:
+        yield True
+
+    monkeypatch.setattr(h, "_save_claim", held)
+
+
+pytestmark = pytest.mark.usefixtures("held_brief_claim")
 
 
 def _session() -> list[E]:
@@ -301,6 +321,51 @@ def test_brief_keys() -> None:
     assert sb.auto_brief_key("my repo", "user/a b") == "auto/my-repo/user-a-b"
     assert sb.brief_key_ok("loom@feat/x") and not sb.brief_key_ok("has space")
     assert not sb.brief_key_ok("")
+
+
+# Inputs whose stripping, substitution and cut could make the two differ: runs of other
+# characters, edge dashes, non-ASCII letters, a surrogate pair, and lengths past both cuts.
+_KEY_CASES = [
+    ("loom", "feat/session-briefs"),
+    ("", ""),
+    ("my repo", "user/a b"),
+    ("  --a--  ", "Feat/X"),
+    ("\ufeffnaïve café\t", "fix/ünïcode//x"),
+    ("🚀rocket", "HEAD"),
+    ("x" * 59 + " y" * 3, "b/" * 50 + "end"),
+    ("p." * 40, "-" * 90 + "z"),
+    ("a+b_c.d", "release/1.2+build_7"),
+]
+
+
+def test_auto_brief_key_matches_the_plugin(tmp_path: Path) -> None:
+    """Fails when the plugin's `autoBriefKey` and `auto_brief_key` differ: the plugin sends
+    the key it derives, so a difference would move a branch's brief to another key."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    lib = (
+        Path(__file__).resolve().parents[2]
+        / "integrations/claude-code-plugin/lib/session-brief.mjs"
+    )
+    script = (
+        f"import {{ autoBriefKey }} from {json.dumps(lib.as_uri())};"
+        "import { readFileSync } from 'node:fs';"
+        "const cases = JSON.parse(readFileSync(0, 'utf8'));"
+        "console.log(JSON.stringify(cases.map(([p, b]) => autoBriefKey(p, b))));"
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("LOOM_", "CLAUDE_"))}
+    env["HOME"] = str(tmp_path)
+    out = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        input=json.dumps(_KEY_CASES),
+        capture_output=True,
+        encoding="utf-8",
+        check=True,
+        env=env,
+        timeout=60,
+    ).stdout
+    assert json.loads(out) == [sb.auto_brief_key(p, b) for p, b in _KEY_CASES]
 
 
 # -- the repository's column contract ---------------------------------------

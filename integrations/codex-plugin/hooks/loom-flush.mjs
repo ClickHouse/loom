@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Detached flusher: delivers one job a hook handed off (lib/flush-job.mjs
-// holds the job shapes and the delivery policy) and removes the job file.
-// It outlives the hook that spawned it, so the host never waits on it; its
-// requests are bounded by the LOOM_HOOK_TIMEOUT_MS the spawner set, and a
+// holds the job shapes and the delivery policy), settles the job's cursor by
+// each post's outcome, releases the job's cursor lease and removes the job
+// file. It outlives the hook that spawned it, so the host never waits on it;
+// its requests are bounded by the LOOM_HOOK_TIMEOUT_MS the spawner set, and a
 // hard exit backs that bound.
 //
 // Every job is a memory-plane hook's (the conversation, a brief, the session
@@ -14,7 +15,7 @@
 import { runFlushJob } from "../lib/flush-job.mjs";
 import {
   planeEnabled,
-  postBounded,
+  postBoundedResult,
   requestTimeoutMs,
   resolveServerUrl,
   resolveToken,
@@ -63,8 +64,8 @@ async function main() {
   if (planeEnabled("memory") && job && typeof job === "object") {
     const serverUrl = resolveServerUrl();
     await runFlushJob(job, {
-      // Without a token every post fails, so an optimistic cursor rolls back.
-      post: (op, body) => (token ? postBounded(op, body, { token, serverUrl }) : Promise.resolve(null)),
+      // Without a token every post answers NO_TOKEN, so an optimistic cursor rolls back.
+      post: (op, body, headers) => postBoundedResult(op, body, { token, serverUrl, headers }),
       cursor,
       appendsStartBy,
       // Keep what the server said about the Record conversations switch, so
