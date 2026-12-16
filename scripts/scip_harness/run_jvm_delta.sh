@@ -440,14 +440,15 @@ print_failures() {
   done
 }
 
-# build_root_maven <dir> <n>: one build of a Maven root's whole default reactor, the n-th
-# of the pass, which its lines name as its build line does. With Java, scip-java drives it
-# and writes the root's index, which merges into the pass index under the root's
-# directory; with Scala alone the same Maven goals run without it and write the
-# SemanticDB payloads (roots skips a root with neither). A failure is recorded, never
-# fatal here: the next root still builds.
+# build_root_maven <dir> <n> <shown>: one build of a Maven root's whole default reactor,
+# the n-th of the pass, whose lines name it `shown`, the escaped name its build line
+# prints. With Java, scip-java drives it and writes the root's index, which merges into
+# the pass index under the root's directory; with Scala alone the same Maven goals run
+# without it and write the SemanticDB payloads (roots skips a root with neither). A
+# failure is recorded, never fatal here: the next root still builds.
 build_root_maven() {
-  local dir=$1 n=$2 log="$WORK/build-$2.log" rc=0 prefix=$1 mvn=$MAVEN opts rw langs base cfg
+  local dir=$1 n=$2 shown=$3 log="$WORK/build-$2.log" rc=0 prefix=$1 mvn=$MAVEN opts rw langs
+  local base cfg
   [[ "$dir" == "." ]] && prefix=""
   if [[ -f "$TREE/$dir/mvnw" && -x "$TREE/$dir/mvnw" ]]; then mvn=./mvnw; fi # as scip-java picks
   # The build's only writable directory beside the tree and the caches, under WORK
@@ -472,7 +473,7 @@ build_root_maven() {
     opts=${opts#-Xmx* }
   fi
   local goals=(--batch-mode --no-transfer-progress package -DskipTests "${MAVEN_SKIPS[@]}")
-  langs=$(jvm_roots langs --root "$dir")
+  langs=$(jvm_roots langs --root="$dir")
   if [[ " $langs " != *" java "* ]]; then
     # Scala and no Java outside resources: the build writes the payloads, and
     # scip-java would add no document
@@ -495,9 +496,9 @@ build_root_maven() {
     cp -- "$rw/idx.scip" "$WORK/idx/$n.scip"
     new_part
     "$PYTHON" "$HARNESS_DIR/semanticdb_to_scip.py" --sourceroot "$TREE" --out "$PART" \
-      --merge-from "$WORK/idx/$n.scip" --prefix "$prefix" >"$WORK/merge-$n.log" 2>&1 \
+      --merge-from "$WORK/idx/$n.scip" --prefix="$prefix" >"$WORK/merge-$n.log" 2>&1 \
       || {
-        echo "fail ${BUILT_SHOWN[n - 1]}: index merge failed: $(tail -1 "$WORK/merge-$n.log")" >&2
+        echo "fail $shown: index merge failed: $(tail -1 "$WORK/merge-$n.log")" >&2
         FAIL=1
       }
   else
@@ -517,7 +518,7 @@ for ((i = 1; i < ${#BUILT[@]}; i += 2)); do printf '%s\0' "${BUILT[i]}"; done >"
 shown_lines "$WORK/built_dirs.bin" BUILT_SHOWN
 for ((i = 0; i < ${#BUILT[@]}; i += 2)); do
   echo ">> jvm build: ${BUILT_SHOWN[i / 2]} (${BUILT[i]})"
-  "build_root_${BUILT[i]}" "${BUILT[i + 1]}" $((i / 2 + 1))
+  "build_root_${BUILT[i]}" "${BUILT[i + 1]}" $((i / 2 + 1)) "${BUILT_SHOWN[i / 2]}"
 done
 if ((${#FAILED_DIRS[@]} > 0)); then
   print_failures
@@ -634,8 +635,8 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
     new_part
     if ! (cd "$TREE/$dir" && "$PYTHON" "$HARNESS_DIR/semanticdb_to_scip.py" \
       --sourceroot "$TREE" --semanticdb-dir "$semdir" \
-      --package-name "$pkg" --package-version "$ver" \
-      --out "$PART" --prefix "$prefix" "${excludes[@]}" \
+      --package-name="$pkg" --package-version="$ver" \
+      --out "$PART" --prefix="$prefix" "${excludes[@]}" \
       >"$WORK/converter.log" 2>&1); then
       echo "fail $shown: semanticdb conversion failed: $(tail -1 "$WORK/converter.log")" >&2
       FAIL=1

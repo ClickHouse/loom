@@ -81,7 +81,7 @@ while [[ $# -gt 0 ]]; do
   # the lists are NUL-separated: one logged line a path
   if [[ "$1" == "--changed-files" ]]; then tr '\\0' '\\n' <"$2" | sed 's/^/changed /' >>"$(dirname "$0")/../calls"; fi
   if [[ "$1" == "--deleted-files" ]]; then tr '\\0' '\\n' <"$2" | sed 's/^/deleted /' >>"$(dirname "$0")/../calls"; fi
-  if [[ "$1" == "--prefix" ]]; then prefix=$2; fi
+  if [[ "$1" == --prefix=* ]]; then prefix=${1#--prefix=}; fi
   if [[ "$1" == "--merge-from" ]]; then merge+=("$2"); fi
   if [[ "$1" == "--semanticdb-dir" ]]; then semdir=$2; fi
   if [[ "$1" == "--exclude" ]]; then excluded["$2"]=1; fi
@@ -767,7 +767,7 @@ def test_a_failed_index_merge_names_its_root_as_its_build_line_does(tmp_path: Pa
     )
     log = 'echo "py $(basename "$1") $*" >>"$(dirname "$0")/../calls"\n'
     failing_merge = _FAKE_PYTHON.replace(
-        log, log + '[[ " $* " == *" --prefix x"* ]] && { echo "bad index"; exit 1; }\n', 1
+        log, log + '[[ " $* " == *" --prefix=x"* ]] && { echo "bad index"; exit 1; }\n', 1
     )
     assert failing_merge != _FAKE_PYTHON
     _bins(tmp_path, python=failing_merge)
@@ -775,8 +775,32 @@ def test_a_failed_index_merge_names_its_root_as_its_build_line_does(tmp_path: Pa
     assert done.returncode == 1
     shown = f"x\\n{scip_jvm_delta.NOTHING_BUILT}y"
     assert f"fail {shown}: index merge failed: bad index" in done.stderr.splitlines()
-    assert " --prefix a" in (tmp_path / "calls").read_text()
+    assert " --prefix=a" in (tmp_path / "calls").read_text()
     assert scip_jvm_delta._note(done.stdout + done.stderr) is None
+
+
+def test_a_name_starting_with_a_dash_reaches_each_command_as_a_value(tmp_path: Path) -> None:
+    """A root directory named `-lib`, and a coordinate whose groupId starts with a dash,
+    reach the root reader and the converters in the `--option=value` form, which no
+    argument parser reads as an option: the root builds, and its Java and Scala
+    documents land under its directory."""
+    pom = _POM.replace("com.example", "-acme").replace("__ARTIFACT__", "lib")
+    work, head = _tree(
+        tmp_path,
+        "dash-root",
+        {
+            "-lib/pom.xml": pom,
+            "-lib/src/main/java/A.java": "class A {}\n",
+            "-lib/src/main/scala/B.scala": "object B\n",
+        },
+    )
+    _bins(tmp_path)
+    calls = _offline(tmp_path, work, "--full", head)
+    assert [Path(d).name for d in _scip_java_dirs(calls)] == ["-lib"]
+    assert sum(" --prefix=-lib " in f"{c} " for c in calls.splitlines()) == 2  # index, payloads
+    assert " --package-name=-acme:lib --package-version=0.1.0 " in calls
+    assert "deleted -lib/src/main/java/A.java" not in calls
+    assert "deleted -lib/src/main/scala/B.scala" not in calls
 
 
 def test_a_failed_identity_read_stops_the_script_before_indexing(repos) -> None:
@@ -930,7 +954,7 @@ def test_the_standard_nested_maven_layout_counts_and_prefixes(tmp_path: Path) ->
     _bins(tmp_path)
     calls = _offline(tmp_path, work, "--full", head)
     assert "scip-java index" in calls  # the nested sources were counted
-    assert "--prefix m2" in calls  # and merged under the module directory
+    assert "--prefix=m2" in calls  # and merged under the module directory
     assert "--changed-files" in calls  # the full run is bounded to tracked files
 
 
@@ -1185,7 +1209,7 @@ def test_a_parent_module_does_not_convert_its_nested_modules_payloads(tmp_path: 
     root_conversions = [line for line in calls.splitlines() if "semanticdb_to_scip.py" in line]
     for line in root_conversions:
         assert "child/" not in line, line
-    assert any("--prefix child" in line for line in root_conversions)
+    assert any("--prefix=child" in line for line in root_conversions)
 
 
 def test_a_non_root_parent_does_not_convert_its_child_payloads(tmp_path: Path) -> None:
@@ -1209,9 +1233,9 @@ def test_a_non_root_parent_does_not_convert_its_child_payloads(tmp_path: Path) -
     _bins(tmp_path)
     calls = _offline(tmp_path, work, "--full", head)
     for line in calls.splitlines():
-        if "semanticdb_to_scip.py" in line and "--prefix parent" in line:
+        if "semanticdb_to_scip.py" in line and "--prefix=parent" in line:
             assert "--semanticdb-dir ./child/" not in line, line
-    assert any("--prefix parent/child" in line for line in calls.splitlines())
+    assert any("--prefix=parent/child" in line for line in calls.splitlines())
 
 
 def _last_pom_deleted(tmp_path: Path) -> tuple[Path, str, str, str]:
@@ -2082,7 +2106,7 @@ def test_an_upload_builds_no_root_the_entry_keeps_none_of(tmp_path: Path) -> Non
     assert ">> jvm:" not in done.stdout  # no note line
     calls = (tmp_path / "calls").read_text()
     assert [Path(d).name for d in _scip_java_dirs(calls)] == ["app"]
-    assert "--prefix app" in calls
+    assert "--prefix=app" in calls
 
 
 def _tree(tmp_path: Path, name: str, files: dict[str, str]) -> tuple[Path, str]:
@@ -2239,7 +2263,6 @@ _OPTS_LINE = 'echo "opts|$PWD|$MAVEN_OPTS|${SCIP_JAVA_OPTS:-}" >>"$(dirname "$0"
 _RECORDING_SCIP_JAVA = _FAKE_SCIP_JAVA.replace(
     "#!/usr/bin/env bash\n", "#!/usr/bin/env bash\n" + _OPTS_LINE, 1
 )
-_RECORDING_MVN = _FAKE_MVN.replace("#!/usr/bin/env bash\n", "#!/usr/bin/env bash\n" + _OPTS_LINE, 1)
 # The variables a job-mode run takes from its caller and no other: the test's own
 # environment must not decide what the build sees.
 _JOB_UNSET = ("DELTA_OUT", "MAVEN_OPTS", "JVM_HEAP_MB", "JVM_M2", "JVM_OWN_HOME", "HTTPS_PROXY")
@@ -2639,10 +2662,14 @@ def test_scala_reactor_with_resource_java_runs_plain_maven(tmp_path: Path) -> No
     assert "deleted core/src/test/resources/Fixture.java" in calls
 
 
-def _no_compiled_java(tmp_path: Path) -> tuple[Path, str]:
-    """A pom-packaged root listing the Scala module `core`, beside `docs/Example.java`,
-    which the root owns and no javac compiles."""
-    return _tree(
+def test_no_compiled_java_is_an_empty_index(tmp_path: Path) -> None:
+    """scip-java writes an index with no document when javac compiled no Java, which the
+    harness's --aggregate-allow-empty-index allows: the root builds, its Scala documents
+    land, and the Java file no build documents is retired. Without the flag scip-java
+    fails the root."""
+    # a pom-packaged root listing the Scala module `core`, beside `docs/Example.java`,
+    # which the root owns and no javac compiles
+    work, head = _tree(
         tmp_path,
         "no-compiled-java",
         {
@@ -2652,14 +2679,6 @@ def _no_compiled_java(tmp_path: Path) -> tuple[Path, str]:
             "docs/Example.java": "class Example {}\n",
         },
     )
-
-
-def test_no_compiled_java_is_an_empty_index(tmp_path: Path) -> None:
-    """scip-java writes an index with no document when javac compiled no Java, which the
-    harness's --aggregate-allow-empty-index allows: the root builds, its Scala documents
-    land, and the Java file no build documents is retired. Without the flag scip-java
-    fails the root."""
-    work, head = _no_compiled_java(tmp_path)
     assert _langs(tmp_path, work, head, ".") == "java scala\n"
     _bins(tmp_path, scip_java=_JAVAC_SCIP_JAVA + _SCALA_PAYLOADS)
     calls = _offline(tmp_path, work, "--full", head)
@@ -2972,5 +2991,5 @@ def test_scala_payloads_only_from_built_roots(tmp_path: Path) -> None:
     assert ">> jvm build: lib" not in done.stdout
     calls = (tmp_path / "calls").read_text()
     converts = [line for line in calls.splitlines() if "--semanticdb-dir" in line]
-    assert len(converts) == 1 and "--prefix svc" in converts[0]
+    assert len(converts) == 1 and "--prefix=svc" in converts[0]
     assert "deleted svc/src/main/scala/S.scala" not in calls
