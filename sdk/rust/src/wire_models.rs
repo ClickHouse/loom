@@ -6540,6 +6540,8 @@ pub enum UpstreamChangeChange {
     Retired,
     #[serde(rename = "expired")]
     Expired,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -7549,6 +7551,8 @@ pub enum UpstreamFlagChange {
     Retired,
     #[serde(rename = "expired")]
     Expired,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -30186,6 +30190,8 @@ pub enum SettledNoteChange {
     Retired,
     #[serde(rename = "expired")]
     Expired,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -30534,6 +30540,10 @@ pub struct DecisionReviewOutput {
     pub sha256_before: String,
     #[serde(default = "default_decision_review_output_participant")]
     pub participant: bool,
+    #[serde(default = "default_decision_review_output_reopened")]
+    pub reopened: bool,
+    #[serde(default = "default_decision_review_output_as_admin")]
+    pub as_admin: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -30541,8 +30551,106 @@ pub struct DecisionReviewOutput {
 pub enum DecisionReviewInputAction {
     #[serde(rename = "confirm")]
     Confirm,
+    #[serde(rename = "correct")]
+    Correct,
+    #[serde(rename = "reject")]
+    Reject,
     #[serde(rename = "withdraw")]
     Withdraw,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CorrectFields {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub outcome: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reasoning: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub alternatives: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub category: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub scenario: Option<Option<String>>,
+}
+impl Default for CorrectFields {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl CorrectFields {
+    pub fn new() -> Self {
+        Self {
+            outcome: None,
+            reasoning: None,
+            alternatives: None,
+            category: None,
+            scenario: None,
+        }
+    }
+    pub fn outcome(mut self, outcome: impl Into<String>) -> Self {
+        self.outcome = Some(Some(outcome.into()));
+        self
+    }
+    pub fn outcome_null(mut self) -> Self {
+        self.outcome = Some(None);
+        self
+    }
+    pub fn reasoning(mut self, reasoning: impl Into<String>) -> Self {
+        self.reasoning = Some(Some(reasoning.into()));
+        self
+    }
+    pub fn reasoning_null(mut self) -> Self {
+        self.reasoning = Some(None);
+        self
+    }
+    pub fn alternatives(
+        mut self,
+        alternatives: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.alternatives = Some(Some(alternatives.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn alternatives_null(mut self) -> Self {
+        self.alternatives = Some(None);
+        self
+    }
+    pub fn category(mut self, category: impl Into<String>) -> Self {
+        self.category = Some(Some(category.into()));
+        self
+    }
+    pub fn category_null(mut self) -> Self {
+        self.category = Some(None);
+        self
+    }
+    pub fn scenario(mut self, scenario: impl Into<String>) -> Self {
+        self.scenario = Some(Some(scenario.into()));
+        self
+    }
+    pub fn scenario_null(mut self) -> Self {
+        self.scenario = Some(None);
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -30571,6 +30679,18 @@ pub struct DecisionReviewInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub fields: Option<Option<CorrectFields>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub reason: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub note: Option<String>,
@@ -30583,6 +30703,8 @@ impl DecisionReviewInput {
             memory_id: memory_id.into(),
             action,
             if_match_sha256: None,
+            fields: None,
+            reason: None,
             note: None,
         }
     }
@@ -30596,6 +30718,18 @@ impl DecisionReviewInput {
     }
     pub fn if_match_sha256(mut self, if_match_sha256: impl Into<String>) -> Self {
         self.if_match_sha256 = Some(if_match_sha256.into());
+        self
+    }
+    pub fn fields(mut self, fields: CorrectFields) -> Self {
+        self.fields = Some(Some(fields));
+        self
+    }
+    pub fn fields_null(mut self) -> Self {
+        self.fields = Some(None);
+        self
+    }
+    pub fn reason(mut self, reason: impl Into<String>) -> Self {
+        self.reason = Some(reason.into());
         self
     }
     pub fn note(mut self, note: impl Into<String>) -> Self {
@@ -101008,6 +101142,12 @@ fn default_decision_review_output_sha256_before() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_decision_review_output_participant() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_decision_review_output_reopened() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_decision_review_output_as_admin() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_entity_decide_output_decision_id() -> Option<String> {

@@ -414,7 +414,7 @@ function Step({
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-sm text-text-muted">{U.stepLabel(step, needTime)}</span>
-        {c.change !== "expired" && (
+        {U.comparable(c.change) && (
           <Button
             type="secondary"
             htmlType="button"

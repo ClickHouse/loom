@@ -298,7 +298,7 @@ export function UpstreamChangesSection({
                     >
                       {U.OPEN_UPSTREAM}
                     </Button>
-                    {c.change !== "expired" && (
+                    {U.comparable(c.change) && (
                       <Button
                         type="secondary"
                         htmlType="button"

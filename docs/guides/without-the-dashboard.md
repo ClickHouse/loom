@@ -141,7 +141,7 @@ are on `agent.account` and `agent.deployment`.
 | Library: collections              | `collection.list`, `collection.create`, `collection.move`, `collection.delete`, `collection.budget_set` ([collections](../concepts/identities-and-namespaces.md#collections))                                                                    | `agent.client.collection.create(...)`, `.move(...)`, `.delete(...)`, `.budget_set(...)`                                                                  |
 | Library: index state              | `loom knowledge vector-search status --namespace <ns>`, `loom knowledge vector-search set <method>` (a dry run until `--apply`), `loom call knowledge.inspect namespace=<ns>`                                                                    | `agent.client.knowledge.vector_search_status(...)`, `.vector_search_set(...)`, `.inspect(...)`                                                           |
 | A decision's confirmation         | `loom review show <memory_id> --namespace <ns>`, `--history` for its review records; `memory.get_by_id include_reviews:=true` ([check a decision](#check-a-decisions-confirmation))                                                              | `agent.client.memory.get_by_id(memory_id=memory_id, include_reviews=True)`                                                                               |
-| Confirm a decision                | `loom review confirm <memory_id> --namespace <ns> --from d.json --apply`, `loom review withdraw`; `decision.review` ([confirm a decision](#confirm-a-decision-or-withdraw-your-confirmation))                                                    | `agent.decision.review(memory_id, "confirm", if_match_sha256=sha)`                                                                                       |
+| Review a decision                 | `loom review confirm\|correct\|reject <memory_id> --namespace <ns> --from d.json --apply`, `loom review withdraw`; `decision.review` ([review a decision](#confirm-correct-or-mark-wrong-a-decision))                                            | `agent.decision.review(memory_id, "correct", if_match_sha256=sha, outcome=...)`, `"reject"` with `reason=`, `"withdraw"`                                 |
 | Library: recently deleted         | `knowledge.list deleted_only:=true`, `knowledge.restore source_uri=<address>`; `loom docs deleted` ([restoring](../features/knowledge.md#restoring-a-deleted-document))                                                                          | `agent.knowledge.list(deleted_only=True)`, `.restore(source_uri)`                                                                                        |
 | Library: what a delete retires    | `knowledge.inspect decisions_of:='["<address>"]'`                                                                                                                                                                                                | `agent.client.knowledge.inspect({"decisions_of": [...]})`                                                                                                |
 | Load a corpus again               | `knowledge.bulk_add --data @batch.json replace:=true` ([reloading a corpus](../features/knowledge.md#reloading-a-corpus))                                                                                                                        | `agent.knowledge.bulk_add(entries, replace=True)`                                                                                                        |
@@ -976,7 +976,7 @@ history could not be read.`, never `unconfirmed` or an empty list. `--json` prin
 server's answer
 ([review records](../features/memory/history-and-provenance.md#a-decisions-review-records)).
 
-### Confirm a decision, or withdraw your confirmation
+### Confirm, correct or mark wrong a decision
 
 `loom review confirm` sends `decision.review` with the hash of the text you read, from
 `--sha256` or the file `--save` wrote (`--from`). Without `--apply` nothing is sent: the
@@ -994,9 +994,27 @@ $ loom review withdraw 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --ap
 Confirmation withdrawn. The decision's text stays as it is.
 ```
 
+`loom review correct` writes the outcome, reasoning or alternatives you give
+(`--alternative` once per alternative, replacing the list) as the decision's new text and
+confirms it; the category and scenario stay. `loom review reject` marks the decision
+wrong: it leaves search and is not mined again from its quote; `--reason` is kept on the
+review record only. Both take the hash as `confirm` does; at a terminal without one, a
+correction also prints each changed field as `outcome: <old> -> <new>` before it asks.
+`loom review withdraw` also takes back your own mark, which reopens the decision; a
+namespace admin's withdraw reopens a decision another person marked wrong.
+
+```console
+$ loom review correct 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --outcome "Keep the in-process cache at 80 MB" --from d.json --apply
+Edited and confirmed by ana@acme.com. content_sha256 4f0c8e1d9b7a6c5e3f2d1a0b9c8e7d6f5a4b3c2d1e0f9a8b7c6d5e4f3a2b1c0d
+$ loom review reject 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --reason "Not decided in this meeting" --sha256 4f0c8e1d9b7a6c5e3f2d1a0b9c8e7d6f5a4b3c2d1e0f9a8b7c6d5e4f3a2b1c0d --apply
+Marked as wrong. Withdraw the mark with: loom review withdraw 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --apply
+$ loom review withdraw 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --apply
+Decision reopened.
+```
+
 A service account's confirm prints `Checked by ci-bot (process).`. A refusal prints the
-server's message and its reason, and exits 1. Who may confirm is on
-[the op's page](../features/memory/history-and-provenance.md#confirming-a-decision-decisionreview).
+server's message and its reason, and exits 1. Who may review is on
+[the op's page](../features/memory/history-and-provenance.md#reviewing-a-decision-decisionreview).
 
 ## Remind a team of reviews that are due
 

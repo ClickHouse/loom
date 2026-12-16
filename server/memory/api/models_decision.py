@@ -7,8 +7,8 @@ within a category. `decision.chain` walks caused / influenced / derived_from /
 depends_on edges upstream (what led here or what it rests on) and downstream (what
 this led to or what rests on it).
 `decision.outcome` records what actually happened and credits the memories
-the deciding run relied on. `decision.review` is a person's confirmation of a decision,
-or its withdrawal. Handlers: server/memory/app/decision.py, and
+the deciding run relied on. `decision.review` is a person's confirmation, correction or
+mark of a decision, or its withdrawal. Handlers: server/memory/app/decision.py, and
 server/memory/app/decision_review.py for decision.review.
 """
 
@@ -26,7 +26,7 @@ from server.memory.api.models_trust import Confirmation, DecisionTrustOut, Quote
 from server.memory.api.models_upstream import NotLive, SettledNote
 from server.memory.domain.decision_schema import Stage
 from server.memory.domain.provenance import DeclaredSourceClass
-from server.memory.domain.review_state import MAX_NOTE_CHARS
+from server.memory.domain.review_state import MAX_NOTE_CHARS, MAX_REASON_CHARS
 from server.operations.base import MCP_HIDDEN
 
 
@@ -258,6 +258,21 @@ class DecisionOutcomeOutput(BaseModel):
     memories_credited: int = 0
 
 
+class CorrectFields(BaseModel):
+    # The decision's new outcome (1-1000 characters); unset keeps it.
+    outcome: str | None = Field(default=None, min_length=1, max_length=1000)
+    # The new reasoning (1-4000 characters); unset keeps it.
+    reasoning: str | None = Field(default=None, min_length=1, max_length=4000)
+    # The new rejected alternatives (at most 10, each kept to 300 characters); unset keeps
+    # them.
+    alternatives: list[str] | None = Field(default=None, max_length=10)
+    # Must equal the current category: a correction keeps the decision's key. To change it,
+    # record a new decision with decision.record (refused: key_change).
+    category: str | None = Field(default=None, max_length=120)
+    # Must equal the current scenario, as `category` (refused: key_change).
+    scenario: str | None = Field(default=None, max_length=2000)
+
+
 class DecisionReviewInput(BaseModel):
     org: str
     # The namespace the caller works in; the decision's own namespace is found from its id.
@@ -265,11 +280,19 @@ class DecisionReviewInput(BaseModel):
     # The decision row's memory_id (memory.get_by_id, decision.precedents).
     memory_id: str = Field(min_length=1, max_length=64)
     # confirm: you confirm the decision as written (for a meeting or Slack decision: that
-    # the conversation decided it, not that you agree); withdraw: undo your own
-    # confirmation.
-    action: Literal["confirm", "withdraw"]
-    # The content_sha256 you read (64 hex); required for confirm, ignored for withdraw.
+    # the conversation decided it, not that you agree); correct: edit the outcome,
+    # reasoning or alternatives and confirm; reject: mark it wrong (it leaves search and is
+    # not mined again from this quote); withdraw: undo your own confirmation or mark (a
+    # namespace admin also reopens a decision another person marked wrong).
+    action: Literal["confirm", "correct", "reject", "withdraw"]
+    # The content_sha256 you read (64 hex); required for confirm, correct and reject,
+    # ignored for withdraw.
     if_match_sha256: str = ""
+    # correct only (refused with another action: fields): the fields you changed.
+    fields: CorrectFields | None = None
+    # reject only (refused with another action: reason): why it is wrong (at most 500
+    # characters), shown to writers of the namespace.
+    reason: str = Field(default="", max_length=MAX_REASON_CHARS)
     # A note kept with the review (at most 500 characters), shown to writers of the
     # namespace.
     note: str = Field(default="", max_length=MAX_NOTE_CHARS)
@@ -277,8 +300,8 @@ class DecisionReviewInput(BaseModel):
 
 class DecisionReviewOutput(BaseModel):
     # False when no review record was written: a repeat of the same action by the same
-    # caller (a confirm at the same content, a withdraw already made), which still
-    # finishes any write an earlier attempt left undone.
+    # caller (a confirm at the same content, the rejecter's or the withdrawer's retry),
+    # which still finishes any write an earlier attempt left undone.
     changed: bool
     memory_id: str
     # The decision's namespace (the audit row is filed under it).
@@ -286,7 +309,7 @@ class DecisionReviewOutput(BaseModel):
     # The row's version and content hash after the action.
     version: int
     content_sha256: str
-    # The decision's status: active, or rejected.
+    # The decision's status: active, or rejected after a reject.
     status: str
     # The decision's confirmation after the action.
     confirmation: Confirmation
@@ -295,7 +318,7 @@ class DecisionReviewOutput(BaseModel):
     # Who that record names: `human:<subject>` for a person, `process:<subject>` for a
     # service account, whose confirm is recorded as a process's check.
     actor: str = ""
-    # How many open check flags this confirm marked as checked.
+    # How many open check flags this confirm or correction marked as checked.
     check_flags_reviewed: int = 0
     # The content_sha256 the action was taken on (the hash you sent; for withdraw, the
     # row's hash when it was read).
@@ -303,3 +326,7 @@ class DecisionReviewOutput(BaseModel):
     # True when one of your verified emails is among the recorded emails of the meeting's
     # attendees or of the people in the Slack conversation.
     participant: bool = False
+    # True when this withdraw reopened a decision marked wrong.
+    reopened: bool = False
+    # True when a namespace admin's withdraw undid another person's mark.
+    as_admin: bool = False

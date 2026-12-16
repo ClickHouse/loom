@@ -82,6 +82,7 @@ from server.transport import access_refusal as ar
 from server.transport import gates
 from server.transport._common import (
     bind_request,
+    errors_more,
     ledger_arguments,
     ledger_identity,
     op_audit_actor,
@@ -426,12 +427,14 @@ def _validate_payload(op: Operation, request_id: str, raw_body: Any) -> Any:
             errors,
             ledger_identity(op.name, body, failed=True),
         )
+        left_out = errors_more(e, errors)
         raise HTTPException(
             status_code=422,
             detail={
                 "code": "VALIDATION_FAILED",
                 "message": "Input validation failed",
                 "errors": errors,
+                **({"errors_more": left_out} if left_out else {}),
             },
         ) from e
     return payload

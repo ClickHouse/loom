@@ -18,6 +18,7 @@ from server.memory.app.decision_trust import review_versions, trust_fields
 from server.memory.domain.review_state import ReviewRecord
 from server.memory.store import decision_reviews
 from server.observability import degradations
+from server.operations.base import Role
 from tests.unit.test_decision_trust import _HEAD_COLUMNS, ORG
 from tests.unit.test_decision_trust import reads as reads  # the fixture
 
@@ -305,13 +306,59 @@ def _meeting(reads, *emails: str, doc_ns: str = "team") -> dict[str, Any]:
 async def test_a_writer_is_offered_confirm_and_then_withdraw(reads, ana):
     row = _decision()
     t = await _one(row, with_actions=True)
-    assert (t.review_actions, t.review_refusals, t.review_refusal_text) == (["confirm"], {}, {})
+    edits = ["correct", "reject"]
+    assert (t.review_actions, t.review_refusals, t.review_refusal_text) == (
+        ["confirm", *edits],
+        {},
+        {},
+    )
     assert (t.caller_participant, t.caller_review) == (False, "")
     reads.records[row["memory_id"]] = [_record(row["memory_id"], "confirm", actor="human:ana")]
     t = await _one(row, with_actions=True)
-    assert (t.review_actions, t.caller_review) == (["withdraw"], "confirm")
+    assert (t.review_actions, t.caller_review) == ([*edits, "withdraw"], "confirm")
     # A read without actions serves none of the fields.
     assert (await _one(row)).review_actions is None
+
+
+@pytest.mark.asyncio
+async def test_caller_review_is_the_callers_own_standing_confirmation_edit_or_mark(reads, ana):
+    row = _decision()
+    mid = row["memory_id"]
+    reads.records[mid] = [_record(mid, "correct", actor="human:ana")]
+    assert (await _one(row, with_actions=True)).caller_review == "correct"
+    reads.records[mid] = [_record(mid, "confirm", actor="human:ben")]
+    assert (await _one(row, with_actions=True)).caller_review == ""
+    rejected = {**row, "status": "rejected"}
+    reads.records[mid] = [_record(mid, "reject", actor="human:ana")]
+    t = await _one(rejected, with_actions=True)
+    assert (t.caller_review, t.review_actions) == ("reject", ["withdraw"])
+    reads.records[mid] = [_record(mid, "reject", actor="human:ben")]
+    assert (await _one(rejected, with_actions=True)).caller_review == ""
+
+
+@pytest.mark.asyncio
+async def test_only_an_admin_reopens_another_persons_mark(reads, ana, monkeypatch):
+    row = {**_decision(), "status": "rejected"}
+    reads.records[row["memory_id"]] = [_record(row["memory_id"], "reject", actor="human:ben")]
+
+    admin = False
+
+    async def reach(org, ns, role):
+        return role is Role.WRITER or admin
+
+    monkeypatch.setattr(decision_trust, "row_reach", reach)
+    assert (await _one(row, with_actions=True)).review_actions == []
+    admin = True
+    assert (await _one(row, with_actions=True)).review_actions == ["withdraw"]
+
+
+@pytest.mark.asyncio
+async def test_an_attendee_refused_an_edit_is_told_to_send_the_link(reads, ana):
+    reads.readable = False
+    t = await _one(_meeting(reads, "ana@acme.com"), with_actions=True)
+    assert t.review_refusal_text is not None
+    for action in ("correct", "reject"):
+        assert t.review_refusal_text[action].startswith("You attended this meeting, but fixing")
 
 
 @pytest.mark.asyncio
@@ -325,12 +372,13 @@ async def test_a_meetings_attendee_with_read_access_is_offered_confirm(reads, an
 async def test_a_reader_who_took_no_part_reads_why_naming_only_her_own_email(reads, ana):
     reads.readable = False
     t = await _one(_meeting(reads, "dan@acme.com"), with_actions=True)
-    assert t.review_actions == [] and t.review_refusals == {"confirm": "not_participant"}
+    edits = {"correct": "writer_required", "reject": "writer_required"}
+    assert t.review_actions == [] and t.review_refusals == {"confirm": "not_participant", **edits}
     assert t.review_refusal_text is not None
     text = t.review_refusal_text["confirm"]
     assert "as ana@acme.com." in text and "dan@" not in text
     t = await _one(_decision(), with_actions=True)
-    assert t.review_refusals == {"confirm": "writer_required"}
+    assert t.review_refusals == {"confirm": "writer_required", **edits}
 
 
 @pytest.mark.asyncio

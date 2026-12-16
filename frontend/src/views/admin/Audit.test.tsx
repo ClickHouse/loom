@@ -14,14 +14,20 @@ vi.mock("../../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../api")>();
   return {
     ...actual,
-    listAuditLog: vi.fn(async (): Promise<Awaited<ReturnType<typeof actual.listAuditLog>>> => ({ rows: [] })),
+    listAuditLog: vi.fn(
+      async (): Promise<Awaited<ReturnType<typeof actual.listAuditLog>>> => ({
+        rows: [],
+      }),
+    ),
     listErasures: vi.fn(async () => ({ rows: [] })),
     getExposureSummary: vi.fn(async () => ({ namespace_rows: 0, rows: [] })),
   };
 });
 
 // The health answer the page and the problem notice both read: none, unless a case says so.
-const health = vi.hoisted(() => ({ read: vi.fn(async (): Promise<Record<string, unknown> | null> => null) }));
+const health = vi.hoisted(() => ({
+  read: vi.fn(async (): Promise<Record<string, unknown> | null> => null),
+}));
 vi.mock("../../lib/sharedReads", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../lib/sharedReads")>()),
   sharedHealth: health.read,
@@ -106,9 +112,13 @@ describe("Audit rows", () => {
     expect(summarize("memory.copy_rule.run", { ...run, source_counts: "withheld" })).toBe(
       "Ran copy rule runbooks. Source counts withheld",
     );
-    expect(summarize("memory.copy_rule.run", { rule_id: "runbooks", dry_run: true, source_counts: "withheld" })).toBe(
-      "Previewed copy rule runbooks. Source counts withheld",
-    );
+    expect(
+      summarize("memory.copy_rule.run", {
+        rule_id: "runbooks",
+        dry_run: true,
+        source_counts: "withheld",
+      }),
+    ).toBe("Previewed copy rule runbooks. Source counts withheld");
     // A record that does not say it wrote is a preview.
     expect(summarize("memory.copy_rule.run", { rule_id: "runbooks" })).toBe("Previewed copy rule runbooks");
   });
@@ -215,6 +225,29 @@ describe("Audit rows", () => {
     expect(screen.getByText("Confirmation shown on the decision updated")).toBeTruthy();
   });
 
+  it("says when a review edited, marked wrong or reopened a decision, and what the review worker applied", async () => {
+    const reviewed = (action: string, extra = "") => `{"memory_id":"m1","action":"${action}"${extra}}`;
+    vi.mocked(api.listAuditLog).mockResolvedValueOnce({
+      rows: [
+        row("human:ana", reviewed("correct"), "decision.review"),
+        row("human:ana", reviewed("reject"), "decision.review"),
+        row("human:ana", reviewed("withdraw", ',"reopened":true'), "decision.review"),
+        row("human:cy", reviewed("withdraw", ',"reopened":true,"as_admin":true'), "decision.review"),
+        row(
+          "process:loom-review-reconcile",
+          '{"memory_id":"m1","status":"rejected","review_id":"r1","cause":"reject_unapplied"}',
+          "decision.review.reconcile",
+        ),
+      ],
+    });
+    render(<Audit />);
+    expect(await screen.findByText("Decision edited and confirmed")).toBeTruthy();
+    expect(screen.getByText("Decision marked wrong")).toBeTruthy();
+    expect(screen.getByText("Decision reopened")).toBeTruthy();
+    expect(screen.getByText("Decision reopened by a namespace admin")).toBeTruthy();
+    expect(screen.getByText("Review applied by the review worker")).toBeTruthy();
+  });
+
   it("does not count a retirement the re-read could not confirm as done", async () => {
     const unsure = '{"memory_id":"m2","unconfirmed":"true"}';
     vi.mocked(api.listAuditLog).mockResolvedValueOnce({
@@ -289,7 +322,9 @@ describe("Audit filter", () => {
   });
 
   it("counts the events at the end of the toolbar, and nowhere else", async () => {
-    vi.mocked(api.listAuditLog).mockResolvedValueOnce({ rows: [row("alice", "{}"), row("bob", "{}")] });
+    vi.mocked(api.listAuditLog).mockResolvedValueOnce({
+      rows: [row("alice", "{}"), row("bob", "{}")],
+    });
     render(<Audit />);
     await screen.findAllByText("Created namespace (private)");
     const bar = document.querySelector<HTMLElement>('search[aria-label="Filter audit events"]');
@@ -322,7 +357,9 @@ describe("Audit failure", () => {
     expect(await screen.findByText("Couldn't load audit events")).toBeInTheDocument();
     expect(screen.getByText(/req-3/)).toBeInTheDocument();
     expect(screen.queryByText(/No audit events/)).toBeNull();
-    vi.mocked(api.listAuditLog).mockResolvedValueOnce({ rows: [row("alice", '{"namespace":"team"}')] });
+    vi.mocked(api.listAuditLog).mockResolvedValueOnce({
+      rows: [row("alice", '{"namespace":"team"}')],
+    });
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText(/Created namespace team/)).toBeInTheDocument();
   });
@@ -409,8 +446,14 @@ describe("Audit table", () => {
 describe("Audit: older events", () => {
   it("loads the next page under the first, and stops at the last", async () => {
     vi.mocked(api.listAuditLog)
-      .mockResolvedValueOnce({ rows: [row("alice", '{"namespace":"team","visibility":"org"}')], next_cursor: "c1" })
-      .mockResolvedValueOnce({ rows: [row("bob", '{"namespace":"ops","visibility":"org"}')], next_cursor: null });
+      .mockResolvedValueOnce({
+        rows: [row("alice", '{"namespace":"team","visibility":"org"}')],
+        next_cursor: "c1",
+      })
+      .mockResolvedValueOnce({
+        rows: [row("bob", '{"namespace":"ops","visibility":"org"}')],
+        next_cursor: null,
+      });
     render(<Audit />);
     await screen.findByText("Created namespace team (org)");
     fireEvent.click(screen.getByRole("button", { name: "Load more" }));
@@ -425,9 +468,15 @@ describe("Audit: older events", () => {
   it("drops an older page that lands after the namespace changed", async () => {
     let land: (v: Awaited<ReturnType<typeof api.listAuditLog>>) => void = () => {};
     vi.mocked(api.listAuditLog)
-      .mockResolvedValueOnce({ rows: [row("alice", '{"namespace":"team","visibility":"org"}')], next_cursor: "c1" })
+      .mockResolvedValueOnce({
+        rows: [row("alice", '{"namespace":"team","visibility":"org"}')],
+        next_cursor: "c1",
+      })
       .mockImplementationOnce(() => new Promise((resolve) => (land = resolve)))
-      .mockResolvedValueOnce({ rows: [row("carol", '{"namespace":"two","visibility":"org"}')], next_cursor: "c2" });
+      .mockResolvedValueOnce({
+        rows: [row("carol", '{"namespace":"two","visibility":"org"}')],
+        next_cursor: "c2",
+      });
     render(<Audit />);
     await screen.findByText("Created namespace team (org)");
     fireEvent.click(screen.getByRole("button", { name: "Load more" }));
@@ -444,9 +493,18 @@ describe("Audit: older events", () => {
   // on the button while more remain.
   it("keeps focus on the button while more remain, then moves it to the first new row", async () => {
     vi.mocked(api.listAuditLog)
-      .mockResolvedValueOnce({ rows: [row("alice", '{"namespace":"team","visibility":"org"}')], next_cursor: "c1" })
-      .mockResolvedValueOnce({ rows: [row("bob", '{"namespace":"ops","visibility":"org"}')], next_cursor: "c2" })
-      .mockResolvedValueOnce({ rows: [row("dave", '{"namespace":"last","visibility":"org"}')], next_cursor: null });
+      .mockResolvedValueOnce({
+        rows: [row("alice", '{"namespace":"team","visibility":"org"}')],
+        next_cursor: "c1",
+      })
+      .mockResolvedValueOnce({
+        rows: [row("bob", '{"namespace":"ops","visibility":"org"}')],
+        next_cursor: "c2",
+      })
+      .mockResolvedValueOnce({
+        rows: [row("dave", '{"namespace":"last","visibility":"org"}')],
+        next_cursor: null,
+      });
     render(<Audit />);
     await screen.findByText("Created namespace team (org)");
     const button = screen.getByRole("button", { name: "Load more" });
@@ -465,7 +523,10 @@ describe("Audit: older events", () => {
   it("leaves the focus where the reader moved it while the last page read", async () => {
     let answer: (v: { rows: AuditEntry[]; next_cursor: null }) => void = () => {};
     vi.mocked(api.listAuditLog)
-      .mockResolvedValueOnce({ rows: [row("alice", '{"namespace":"team","visibility":"org"}')], next_cursor: "c1" })
+      .mockResolvedValueOnce({
+        rows: [row("alice", '{"namespace":"team","visibility":"org"}')],
+        next_cursor: "c1",
+      })
       .mockImplementationOnce(() => new Promise((r) => (answer = r)));
     render(<Audit />);
     await screen.findByText("Created namespace team (org)");
@@ -486,7 +547,10 @@ describe("Audit: older events", () => {
   it("moves focus to the last row shown when every row of the last page is hidden", async () => {
     const system: AuditEntry = { ...row("worker", "{}"), event_type: "worker.failed" };
     vi.mocked(api.listAuditLog)
-      .mockResolvedValueOnce({ rows: [row("alice", '{"namespace":"team","visibility":"org"}')], next_cursor: "c1" })
+      .mockResolvedValueOnce({
+        rows: [row("alice", '{"namespace":"team","visibility":"org"}')],
+        next_cursor: "c1",
+      })
       .mockResolvedValueOnce({ rows: [system, system], next_cursor: null });
     render(<Audit />);
     await screen.findByText("Created namespace team (org)");
@@ -505,7 +569,9 @@ const sent = () => vi.mocked(api.listAuditLog).mock.calls.map((c) => c[1] ?? {})
 const lastSent = () => sent()[sent().length - 1];
 const toolbar = () => document.querySelector<HTMLElement>('search[aria-label="Filter audit events"]') as HTMLElement;
 const signIn = (whoami: Partial<api.WhoAmI> = {}) =>
-  useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "dev", roles: ["writer"], ...whoami } });
+  useStore.setState({
+    whoami: { authenticated: true, subject: "alice", org: "dev", roles: ["writer"], ...whoami },
+  });
 const at = (address: string) => window.history.replaceState(null, "", address);
 const period = () => screen.getByRole("group", { name: "Time window" });
 /** How many days back a sent `since` reaches, to the minute. */
@@ -547,8 +613,14 @@ describe("Audit: filters the server applies", () => {
     signIn();
     at("/admin/activity?period=30&actor=human%3Aana&event=memory.set");
     vi.mocked(api.listAuditLog)
-      .mockResolvedValueOnce({ rows: [row("human:ana", '{"memory_key":"a"}', "memory.set")], next_cursor: "c1" })
-      .mockResolvedValueOnce({ rows: [row("human:ana", '{"memory_key":"b"}', "memory.set")], next_cursor: null });
+      .mockResolvedValueOnce({
+        rows: [row("human:ana", '{"memory_key":"a"}', "memory.set")],
+        next_cursor: "c1",
+      })
+      .mockResolvedValueOnce({
+        rows: [row("human:ana", '{"memory_key":"b"}', "memory.set")],
+        next_cursor: null,
+      });
     render(<Audit />);
     await screen.findByText('Saved memory "a"');
     fireEvent.click(screen.getByRole("button", { name: "Load more" }));
@@ -586,7 +658,9 @@ describe("Audit: filters the server applies", () => {
     await waitFor(() => expect(sent()).toHaveLength(3));
     expect(lastSent()).toMatchObject({ actor: ["human:ana"] });
     expect(within(toolbar()).getByText("Actor: human:ana")).toBeInTheDocument();
-    const remove = within(toolbar()).getByRole("button", { name: "Remove filter: actor human:ana" });
+    const remove = within(toolbar()).getByRole("button", {
+      name: "Remove filter: actor human:ana",
+    });
     // The button pressed leaves with its row: focus is on the chip's Remove button.
     expect(remove).toHaveFocus();
     expect(window.location.search).toBe("?actor=human%3Aana");
@@ -775,7 +849,9 @@ describe("Audit: states under a filter", () => {
     render(<Audit />);
     expect(await screen.findByText("No events match the filters in force")).toBeInTheDocument();
     expect(screen.queryByText(/No audit events/)).toBeNull();
-    vi.mocked(api.listAuditLog).mockResolvedValueOnce({ rows: [row("bob", '{"namespace":"ops"}')] });
+    vi.mocked(api.listAuditLog).mockResolvedValueOnce({
+      rows: [row("bob", '{"namespace":"ops"}')],
+    });
     fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
     expect(await screen.findByText("Created namespace ops (private)")).toBeInTheDocument();
     expect(lastSent()).not.toHaveProperty("actor");
@@ -854,7 +930,10 @@ describe("Audit: states under a filter", () => {
     at("/admin/activity?actor=alice");
     vi.mocked(api.listAuditLog)
       .mockResolvedValueOnce({ rows: [row("alice", '{"namespace":"one"}')], next_cursor: "c1" })
-      .mockResolvedValueOnce({ rows: [row("bob", '{"namespace":"two"}')], ignored_args: ["actor"] });
+      .mockResolvedValueOnce({
+        rows: [row("bob", '{"namespace":"two"}')],
+        ignored_args: ["actor"],
+      });
     render(<Audit />);
     await screen.findByText("Created namespace one (private)");
     expect(screen.queryByText(/ignored the actor filter/)).toBeNull();
@@ -904,7 +983,10 @@ describe("Audit: what the loaded rows cover", () => {
 
   it("reads '1 event' for one loaded row, in the chosen period", async () => {
     at("/admin/activity?period=90");
-    vi.mocked(api.listAuditLog).mockResolvedValueOnce({ rows: [row("alice", "{}")], next_cursor: "c1" });
+    vi.mocked(api.listAuditLog).mockResolvedValueOnce({
+      rows: [row("alice", "{}")],
+      next_cursor: "c1",
+    });
     render(<Audit />);
     expect(
       await screen.findByText("Showing the newest 1 event of the last 90 days. Load more to look further back."),
@@ -914,7 +996,10 @@ describe("Audit: what the loaded rows cover", () => {
   // Fails when the page reads "the newest 0 events" over a page of hidden system events.
   it("draws no sentence over a page of hidden system events, and keeps Load more", async () => {
     const system: AuditEntry = { ...row("worker", "{}"), event_type: "worker.failed" };
-    vi.mocked(api.listAuditLog).mockResolvedValueOnce({ rows: [system, system], next_cursor: "c1" });
+    vi.mocked(api.listAuditLog).mockResolvedValueOnce({
+      rows: [system, system],
+      next_cursor: "c1",
+    });
     render(<Audit />);
     expect(await screen.findByRole("button", { name: "Load more" })).toBeInTheDocument();
     expect(screen.queryByText(/Showing the newest/)).toBeNull();
@@ -1000,7 +1085,11 @@ describe("Audit: a row's namespace and request", () => {
     signIn({ roles: ["org_admin"] });
     vi.mocked(api.listAuditLog).mockResolvedValueOnce({
       rows: [
-        { ...row("alice", '{"namespace":"team"}'), namespace: "team-alerts", request_id: "req-other" },
+        {
+          ...row("alice", '{"namespace":"team"}'),
+          namespace: "team-alerts",
+          request_id: "req-other",
+        },
         { ...row("bob", '{"namespace":"ops"}'), namespace: "", request_id: "req-none" },
         { ...row("carol", '{"namespace":"docs"}'), request_id: "req-absent" },
       ],

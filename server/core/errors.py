@@ -6,10 +6,11 @@ server `code` is a class the SDK deserializes via `errors.from_response`.
 
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from typing import TYPE_CHECKING, Any, Literal, get_args
 
 if TYPE_CHECKING:
@@ -44,9 +45,14 @@ class ValidationError(LoomServerError):
     sent, with `detail.reason` where the op names one. `decision.review` answers it with
     `reason` `not_a_decision` for a memory that is no decision, `hash` for an
     `if_match_sha256` that is not a 64-character content hash, `marked_wrong` for a review
-    of a decision marked wrong, `nothing_to_withdraw` for a withdraw with no confirmation
-    of the caller's standing, and `review_history_full` for a decision past the review
-    record limit."""
+    of a decision marked wrong by someone the caller cannot reopen for,
+    `nothing_to_withdraw` for a withdraw with no confirmation or mark of the caller's
+    standing, `no_change` for a correction that changes nothing, `key_change` for one
+    that changes the category or scenario, `fields` for `fields` sent with an action other
+    than `correct`, `reason` for a `reason` sent with an action other than `reject`, and
+    `review_history_full` for a decision past the review record limit.
+    `memory.reject` answers it with `reason` `use_decision_review` for a decision the
+    decision extractor mined, which `decision.review` marks wrong."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -224,12 +230,14 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     it cannot read; a protection is removed only by its setter or an admin of the
     namespace (`reason: protection_owner`, with `can_remove`). `decision.review` answers it
     to a caller who may read the decision but not take the action, with `reason`:
-    `writer_required` (confirming a document's or a recorded decision, or a service
-    account's confirm, needs write access), `not_participant` (none of the caller's
-    verified emails is among the meeting's or the Slack conversation's recorded emails),
-    `no_participant_emails` (the item recorded none, so only writers confirm) or
-    `person_required` (a call with no person or service account behind it, or a service
-    account's withdraw); the message names no email.
+    `writer_required` (confirming a document's or a recorded decision, a service
+    account's confirm, and every correction or mark need write access), `not_participant`
+    (none of the caller's verified emails is among the meeting's or the Slack
+    conversation's recorded emails), `no_participant_emails` (the item recorded none, so
+    only writers confirm), `admin_required` (marking wrong a decision another person
+    confirmed or edited, or one that is pinned) or `person_required` (a call with no
+    person or service account behind it, or a service account's correction, mark or
+    withdraw); the message names no email.
     """
 
     code = "AUTH_INSUFFICIENT"
@@ -1647,8 +1655,69 @@ def _with_help_link(headers: dict[str, str] | None, detail: object) -> dict[str,
 
 def loads_keeping_non_finite(text: str) -> Any:
     """JSON text parsed with any non-finite number (`Infinity`, `NaN`) kept as a
-    string, so the result serialises again: a 422 echoes what a client sent."""
+    string, so the result serialises again: a constraint of a 422's error may hold one."""
     return json.loads(text, parse_constant=str)
+
+
+def items_keeping_non_finite(text: str) -> Iterator[Any]:
+    """The items of a JSON array written without whitespace between them, decoded one
+    at a time as `loads_keeping_non_finite` decodes them: a reader that stops early
+    decodes none of the rest."""
+    decode = json.JSONDecoder(parse_constant=str).raw_decode
+    at = 1
+    while text[at] != "]":
+        item, at = decode(text, at)
+        yield item
+        if text[at] == ",":
+            at += 1
+
+
+ERRORS_LISTED = 20  # not a setting: a wire bound of a validation refusal
+ERROR_TEXT_CHARS = 500  # not a setting: a wire bound of a validation refusal
+LOC_SEGMENTS = 16  # not a setting: a wire bound of a validation refusal
+LOC_SEGMENT_CHARS = 64  # not a setting: a wire bound of a validation refusal
+_CUT = "…"
+
+
+def cut_text(text: str, chars: int) -> str:
+    """`text` when it is at most `chars` characters, else its first `chars - 1` and `…`."""
+    return text if len(text) <= chars else text[: chars - 1] + _CUT
+
+
+def _listed_loc(loc: Sequence[Any]) -> list[Any]:
+    kept = [
+        cut_text(segment, LOC_SEGMENT_CHARS) if isinstance(segment, str) else segment
+        for segment in loc[:LOC_SEGMENTS]
+    ]
+    return kept if len(loc) <= LOC_SEGMENTS else [*kept[: LOC_SEGMENTS - 1], _CUT]
+
+
+def _listed_error(error: dict[str, Any]) -> dict[str, Any]:
+    listed: dict[str, Any] = {}
+    if "type" in error:
+        listed["type"] = error["type"]
+    if "loc" in error:
+        listed["loc"] = _listed_loc(error["loc"])
+    if "msg" in error:
+        listed["msg"] = cut_text(str(error["msg"]), ERROR_TEXT_CHARS)
+    ctx = {
+        name: cut_text(value, ERROR_TEXT_CHARS) if isinstance(value, str) else value
+        for name, value in (error.get("ctx") or {}).items()
+        if not isinstance(value, list | dict)
+    }
+    if ctx:
+        listed["ctx"] = ctx
+    return listed
+
+
+def listed_errors(errors: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The errors a validation refusal lists: the first `ERRORS_LISTED` of `errors`,
+    each with its `type`, its `loc` (at most `LOC_SEGMENTS` segments, a string one at
+    most `LOC_SEGMENT_CHARS` characters), its `msg` and the scalar values of its `ctx`
+    (each text at most `ERROR_TEXT_CHARS` characters). A cut is marked `…`. No error
+    has `input`, and a `msg` or `ctx` text that quotes a value of the call is cut like
+    any other."""
+    return [_listed_error(error) for error in itertools.islice(errors, ERRORS_LISTED)]
 
 
 def register_exception_handler(app: FastAPI) -> None:
@@ -1691,7 +1760,11 @@ def register_exception_handler(app: FastAPI) -> None:
 
     @app.exception_handler(RequestValidationError)
     async def _handle_request_validation(_: Request, exc: RequestValidationError) -> JSONResponse:
-        # FastAPI's own 422, except that a non-finite input (`1e400`) is echoed as a
-        # string: JSON has no inf, and the response would fail as a 500.
-        errors = loads_keeping_non_finite(json.dumps(jsonable_encoder(exc.errors())))
+        # FastAPI's own 422 with the errors a refusal lists (`listed_errors`). An error's
+        # `input` is dropped before the encode, so no value of the body is serialised.
+        first = [
+            {name: value for name, value in error.items() if name not in ("input", "url")}
+            for error in itertools.islice(exc.errors(), ERRORS_LISTED)
+        ]
+        errors = listed_errors(loads_keeping_non_finite(json.dumps(jsonable_encoder(first))))
         return JSONResponse(status_code=422, content=flag_response({"detail": errors}))

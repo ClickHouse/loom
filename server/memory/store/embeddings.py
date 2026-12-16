@@ -968,13 +968,17 @@ async def _bare_tombstones(
 
 
 async def reject_embedding_rows(
-    items: list[tuple[IdentityKey, int, str | None]], *, ch: _CHClient | None = None
+    items: list[tuple[IdentityKey, int, str | None]],
+    *,
+    status: str = "rejected",
+    ch: _CHClient | None = None,
 ) -> int:
-    """Each key's live memory_embeddings rows below its reject version, each key read once:
-    those of the given content hash copied at that version as 'rejected', every other one
-    (older text, or any row when the hash is None) retired with no text, as a redaction
-    may be purging it. A later 'high' write's fence or tombstone shares a copy's sort key
-    at a higher version, so it wins whatever order they land in. Run it under
+    """Each key's live memory_embeddings rows below its status version, each key read once:
+    those of the given content hash copied at that version with `status` ('rejected' for a
+    reject, 'active' for a reopen), every other one (older text, or any row when the hash
+    is None) retired with no text, as a redaction may be purging it. A later 'high'
+    write's fence or tombstone shares a copy's sort key at a higher version, so it wins
+    whatever order they land in. Run it under
     `sequential_reads()`, so a row that landed on another replica is read too. Returns the
     rows written."""
     ch = ch or _default_client()
@@ -992,7 +996,7 @@ async def reject_embedding_rows(
             if str(r.get("content_sha256") or "") != sha:
                 out.append(_bare_tombstone(r, version, now))
             else:
-                out.append(_reemitted(r, {"status": "rejected", "version": version}))
+                out.append(_reemitted(r, {"status": status, "version": version}))
         # A retirement across many keys can span more partitions than an insert takes.
         for block in partition_blocks(out, created_month):
             n += len(await insert_embedding_rows(block, ch=ch))

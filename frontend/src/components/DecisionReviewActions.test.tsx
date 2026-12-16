@@ -5,17 +5,31 @@ import type { DecisionOrigin } from "../api";
 import type { ReviewResult } from "../api/decisionReview";
 import { ApiError } from "../lib/errors";
 import { axeViolations } from "../test/axe";
-import { CHANGED_LINE, DecisionReviewActions, type ReviewFields } from "./DecisionReviewActions";
+import {
+  CHANGED_LINE,
+  COPY_LINK,
+  DecisionReviewActions,
+  MARKED_WRONG,
+  REOPENED,
+  REOPENED_AS_ADMIN,
+  WITHDRAW_EDIT_STAYS,
+  changedFields,
+  decisionLink,
+  type ReviewFields,
+} from "./DecisionReviewActions";
 import { ACTIONS_UNREAD_LINE, REVIEWS_OVER_CAP_LINE, REVIEWS_UNREAD_LINE } from "./DecisionTrust";
 
-// A decision's review actions come from the read: Confirm and Withdraw my confirmation
-// when offered, and a refused action shown closed with the server's own sentence.
+// A decision's review actions come from the read: Confirm, Edit and confirm…, Mark as
+// wrong… and Withdraw my confirmation (Reopen on a decision marked wrong) when offered, and
+// a refused action shown closed with the server's own sentence.
 
 vi.mock("./Toast", () => ({ toast: vi.fn(), toastError: vi.fn() }));
 vi.mock("../api/decisionReview", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/decisionReview")>()),
   reviewDecision: vi.fn(),
 }));
+vi.mock("../api/decisions", () => ({ readDecision: vi.fn() }));
+import { readDecision } from "../api/decisions";
 import { reviewDecision } from "../api/decisionReview";
 import { toast } from "./Toast";
 
@@ -46,13 +60,15 @@ const result = (participant: boolean, actor = "human:ana@acme.com"): ReviewResul
   participant,
 });
 
-function show(fields: ReviewFields, origin: DecisionOrigin = "meeting", onReviewed = () => {}) {
+function show(fields: ReviewFields, origin: DecisionOrigin = "meeting", onReviewed = () => {}, status = "active") {
   return render(
     <DecisionReviewActions
       org="dev"
       namespace="team"
       memoryId="m1"
+      memoryKey="decision:redis"
       origin={origin}
+      status={status}
       contentSha256={SHA}
       fields={fields}
       onReviewed={onReviewed}
@@ -82,7 +98,14 @@ describe("DecisionReviewActions", () => {
     ["a reader who took no part", "meeting", NOT_ON_LIST],
     ["a reader of a recorded decision", "recorded", WRITER],
   ] as const)("shows %s Confirm closed, with exactly the server's sentence", async (_who, origin, text) => {
-    show({ review_actions: [], review_refusals: { confirm: "x" }, review_refusal_text: { confirm: text } }, origin);
+    show(
+      {
+        review_actions: [],
+        review_refusals: { confirm: "x" },
+        review_refusal_text: { confirm: text },
+      },
+      origin,
+    );
     const confirm = screen.getByRole("button", { name: "Confirm" });
     expect(confirm).toHaveAttribute("aria-disabled", "true");
     expect(confirm).toHaveAccessibleDescription(text);
@@ -92,7 +115,10 @@ describe("DecisionReviewActions", () => {
   });
 
   it("shows no action whose refusal has no sentence, and nothing for a server a release behind", () => {
-    const { container } = show({ review_actions: [], review_refusals: { withdraw: "person_required" } });
+    const { container } = show({
+      review_actions: [],
+      review_refusals: { withdraw: "person_required" },
+    });
     expect(container).toBeEmptyDOMElement();
     cleanup();
     expect(show({}).container).toBeEmptyDOMElement();
@@ -160,6 +186,143 @@ describe("DecisionReviewActions", () => {
     await userEvent.click(screen.getByRole("button", { name: "Confirm" }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith(CHANGED_LINE, "info"));
     expect(reviewed).toHaveBeenCalled();
+  });
+
+  it("offers Edit and confirm… on meeting and chat decisions only", () => {
+    for (const origin of ["meeting", "chat"] as const) {
+      show({ review_actions: ["confirm", "correct", "reject"] }, origin);
+      expect(screen.getByRole("button", { name: "Edit and confirm…" })).toBeInTheDocument();
+      cleanup();
+    }
+    for (const origin of ["document", "recorded"] as const) {
+      show({ review_actions: ["confirm", "correct", "reject"] }, origin);
+      expect(screen.queryByRole("button", { name: "Edit and confirm…" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Mark as wrong…" })).toBeInTheDocument();
+      cleanup();
+    }
+  });
+
+  it("sends only the fields the editor changed, at the text it shows", async () => {
+    vi.mocked(readDecision).mockResolvedValue({
+      memory_key: "decision:redis",
+      scenario: "Session cache",
+      outcome: "Drop the Redis session cache",
+      reasoning: "One cache is enough",
+      alternatives: ["Keep both"],
+      decision_maker: "",
+      made_at: "2026-11-03T14:12:00Z",
+    });
+    vi.mocked(reviewDecision).mockResolvedValue(result(false));
+    show({ review_actions: ["confirm", "correct", "reject"] });
+    await userEvent.click(screen.getByRole("button", { name: "Edit and confirm…" }));
+    const outcome = await screen.findByLabelText("Outcome");
+    expect(screen.getByRole("button", { name: "Save and confirm" })).toBeDisabled();
+    await userEvent.clear(outcome);
+    await userEvent.type(outcome, "Keep the in-process cache at 80 MB");
+    await userEvent.click(screen.getByRole("button", { name: "Save and confirm" }));
+    await waitFor(() =>
+      expect(reviewDecision).toHaveBeenCalledWith({ org: "dev", namespace: "team" }, "m1", "correct", {
+        ifMatch: SHA,
+        fields: { outcome: "Keep the in-process cache at 80 MB" },
+      }),
+    );
+    // No Undo: a withdraw would take back the confirmation and leave the edit.
+    expect(toast).toHaveBeenCalledWith("Edited and confirmed. Shown as confirmed by you.", "ok");
+  });
+
+  it("counts a blank, an unchanged or a reordered-whitespace field as no change", () => {
+    const was = { outcome: "A", reasoning: "B", alternatives: "x\ny" };
+    expect(changedFields(was, { outcome: " A ", reasoning: "", alternatives: "x\n\n y " })).toEqual({});
+    expect(changedFields(was, { ...was, alternatives: "x" })).toEqual({ alternatives: ["x"] });
+  });
+
+  it.each([
+    ["meeting", "in this transcript"],
+    ["chat", "in this Slack conversation"],
+    ["document", "in this document"],
+    ["recorded", null],
+  ] as const)("asks before marking a %s decision wrong, and undoes the mark", async (origin, place) => {
+    vi.mocked(reviewDecision).mockResolvedValue({ ...result(false), status: "rejected" });
+    show({ review_actions: ["confirm", "reject"] }, origin);
+    await userEvent.click(screen.getByRole("button", { name: "Mark as wrong…" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent("Mark this decision as wrong? It leaves search");
+    expect(dialog).not.toHaveTextContent("Undo is on the notice");
+    if (place) expect(dialog).toHaveTextContent(`will not mine it again from this quote ${place}`);
+    else expect(dialog).not.toHaveTextContent("mine");
+    await userEvent.type(screen.getByLabelText(/Reason/), "Not decided here");
+    await userEvent.click(screen.getByRole("button", { name: "Mark as wrong" }));
+    await waitFor(() =>
+      expect(reviewDecision).toHaveBeenCalledWith({ org: "dev", namespace: "team" }, "m1", "reject", {
+        ifMatch: SHA,
+        reason: "Not decided here",
+      }),
+    );
+    expect(toast).toHaveBeenCalledWith(MARKED_WRONG, "ok", {
+      action: expect.objectContaining({ label: "Undo" }),
+    });
+    const undo = vi.mocked(toast).mock.calls[0]?.[2]?.action;
+    vi.mocked(reviewDecision).mockResolvedValue({ ...result(false), reopened: true });
+    undo?.run();
+    await waitFor(() =>
+      expect(reviewDecision).toHaveBeenLastCalledWith({ org: "dev", namespace: "team" }, "m1", "withdraw", {
+        ifMatch: undefined,
+      }),
+    );
+  });
+
+  it("offers Reopen on a decision marked wrong, which sends a withdraw", async () => {
+    vi.mocked(reviewDecision).mockResolvedValue({ ...result(false), reopened: true });
+    show({ review_actions: ["withdraw"] }, "meeting", () => {}, "rejected");
+    expect(screen.queryByRole("button", { name: "Withdraw my confirmation" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Reopen" }));
+    await waitFor(() =>
+      expect(reviewDecision).toHaveBeenCalledWith({ org: "dev", namespace: "team" }, "m1", "withdraw", {
+        ifMatch: undefined,
+      }),
+    );
+    expect(toast).toHaveBeenCalledWith(REOPENED, "ok");
+    cleanup();
+    vi.mocked(reviewDecision).mockResolvedValue({
+      ...result(false),
+      reopened: true,
+      as_admin: true,
+    });
+    show({ review_actions: ["withdraw"] }, "chat", () => {}, "rejected");
+    await userEvent.click(screen.getByRole("button", { name: "Reopen" }));
+    await waitFor(() => expect(toast).toHaveBeenLastCalledWith(REOPENED_AS_ADMIN, "ok"));
+  });
+
+  it("gives a viewer who may not edit the served sentence and a link for someone who can", async () => {
+    const participant =
+      "You attended this meeting, but fixing this decision needs write access to this namespace. Send its link to someone who can edit there.";
+    const fields = {
+      review_actions: ["confirm"],
+      review_refusals: { correct: "writer_required", reject: "writer_required" },
+      review_refusal_text: { correct: participant, reject: participant },
+    };
+    show(fields, "meeting");
+    expect(screen.getByRole("button", { name: COPY_LINK })).toBeInTheDocument();
+    await userEvent.hover(screen.getByRole("button", { name: "Mark as wrong…" }));
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(participant);
+    const link = new URL(decisionLink("team", "decision:redis"));
+    expect(link.searchParams.get("memory")).toBe("decision:redis");
+    expect(link.searchParams.get("namespace")).toBe("team");
+    cleanup();
+    show({ ...fields, review_refusal_text: { correct: WRITER, reject: WRITER } }, "recorded");
+    expect(screen.queryByRole("button", { name: COPY_LINK })).toBeNull();
+  });
+
+  it.each([
+    ["meeting", "Confirmation withdrawn. Your edit stays; use Edit and confirm… to change it."],
+    ["chat", "Confirmation withdrawn. Your edit stays; use Edit and confirm… to change it."],
+    ["document", "Confirmation withdrawn. Your edit stays; use Edit to change it."],
+    ["recorded", "Confirmation withdrawn. Your edit stays; use Edit to change it."],
+  ] as const)("says a %s decision's edit stays when its editor withdraws their confirmation", async (origin, said) => {
+    vi.mocked(reviewDecision).mockResolvedValue(result(false));
+    show({ review_actions: ["withdraw"], caller_review: "correct" }, origin);
+    await userEvent.click(screen.getByRole("button", { name: WITHDRAW_EDIT_STAYS }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(said, "ok"));
   });
 
   it.each([

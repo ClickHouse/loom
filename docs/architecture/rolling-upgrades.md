@@ -6392,6 +6392,60 @@ full stop covers it.
      `code_scip_jvm_cache` on disk; the operator removes it. The mixed-version gate does
      not check this rule.
 
+330. **A validation refusal's error list is bounded by N only** (no migration, no stored
+     form): N lists the first 20 errors of a 422 `VALIDATION_FAILED` in `detail.errors`,
+     of the MCP tool error of the same call in `structuredContent.errors` and of a
+     route's own 422 in `detail`. Each has `type`, `loc`, `msg` and the scalar values of
+     `ctx`, within the lengths of the
+     [error envelope](../reference/errors.md#the-error-envelope-over-http), and none
+     has `input`; `errors_more` counts the errors left out. N-1 lists every error, over
+     HTTP each with its `input`, and sends no count. A client reads `type`, `loc` and
+     `msg` of the errors listed, which both builds serve, and reads an absent
+     `errors_more` as no error left out. The ledger row's and the code trace row's
+     error text are built from the list each build answers, so the same refused call
+     can read differently on the two builds; the code, the class and the
+     200-character bound are the same. N's MCP `ORG_MISMATCH` refusal names the org the
+     call sent only when the name can be listed; N-1 names it always. No fleet gate,
+     and a rollback leaves nothing behind.
+     `tests/unit/test_validation_refusal_bounds.py` and
+     `tests/unit/test_non_finite_input_422.py` check N's answers. The mixed-version
+     gate does not check this rule.
+
+331. **Clients read upstream change kinds they do not know** (no migration, no wire
+     change): the Rust SDK reads a `change` it does not know on `UpstreamChange`,
+     `UpstreamFlag` and `SettledNote` as `Unknown`, where an older build fails to parse
+     the whole answer. The dashboard and `loom worklist` print any change kind as words
+     (`set_aside` reads "set aside") with its Still holds settle, which the worklist
+     prints as the `settle:` line, and the dashboard offers Compare only for a revision,
+     a supersession or a retirement. No server sends `refuted` or `set_aside` until a
+     published release carries these readers. Nothing is stored, so a rollback changes
+     nothing. The mixed-version gate does not check this rule.
+
+332. **Decision review corrections, marks and reopen** (`decision.review` `correct` and
+     `reject`; no migration): N accepts `correct` and `reject` and a `withdraw` that
+     reopens a rejected decision; N-1 refuses `correct` and `reject` at request
+     validation. N-1's extractor holds the review guards (rule 318), so a quote marked
+     wrong through N is not mined back by either build. Four differences are accepted
+     while both serve: (1) N-1's `memory.reject` still rejects an extractor decision and
+     writes no record, where N refuses it with `use_decision_review`; (2) N-1's
+     `memory.reject` does not stamp `updated_at`, so N's review worker can reopen a
+     decision an N-1 replica rejected after a newer withdraw, and rejecting it again
+     restores it; (3) N-1's review worker converges the projection only, and N reads a
+     cursor whose `converges` lacks `status` or `edges` as no cursor; (4) an N-1 replica
+     answers a reopen (the rejecter's or a namespace admin's `withdraw` on a rejected
+     decision) with `marked_wrong` and writes nothing, because N-1 offers no action on a
+     rejected decision; the caller retries once the rollout is done. **Rollback** to a
+     build with rule 318 or 325 holds (1) to (4) while it serves; N-1's review worker
+     stores a cursor N reads as none, so N's first run after the roll forward re-reads
+     every record and applies the status and edges N-1 left. A rollback to a build before
+     rule 318 has no guards: its extractor can revive a decision marked wrong through a
+     reworded re-mine, or delete it in the retire step, and serves a revived one while it
+     serves alone. Once N serves, the review worker's reject sweep (every
+     `BACKFILL_EVERY_S`, six hours) rejects a revived decision again, because a standing
+     reject beats a later extractor write, and a deleted one stays deleted with its quote
+     refused. Nothing is done by hand, and the mixed-version gate does not check this
+     rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -2,7 +2,7 @@
 copy-rule | proposals | review | history | corrections | reports | worklist | holds |
 memory | namespace | instructions | repo-group | docs | agent-use | rename-plan | suites |
 definitions | learnings | stewardship | tasks | git-hook | runs | guardrails | why |
-catch-up | questions`:
+pr | catch-up | questions`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -138,6 +138,10 @@ saves (`loom guardrails --help`).
 changed them, the runs you can read linked to each, with their goal, decisions and
 checks, and the decisions linked to the file (`loom why --help`).
 
+`loom pr decisions [N]` prints the Loom decisions block of a pull request's description,
+from the decisions of the runs behind it, with a preview and the command that applies it
+with gh, and with `--apply` writes it (`loom pr decisions --help`).
+
 `loom catch-up SCOPE` prints what merged in a folder, a file or a symbol since your last
 catch-up there: the merged pull requests, oldest first by module, with the runs you can
 read behind each; at your terminal it remembers where you got to (`loom catch-up --help`).
@@ -216,6 +220,7 @@ from loom import (
     cli_memory,
     cli_namespace,
     cli_output,
+    cli_pr_decisions,
     cli_proposals,
     cli_questions,
     cli_rename,
@@ -277,6 +282,7 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("runs", cli_runs),
     ("guardrails", cli_guardrails),
     ("why", cli_why),
+    ("pr", cli_pr_decisions),
     ("catch-up", cli_catch_up),
     ("questions", cli_questions),
 )

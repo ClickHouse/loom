@@ -2,7 +2,7 @@
 copy-rule | proposals | review | history | corrections | reports | worklist | holds |
 memory | namespace | instructions | repo-group | docs | agent-use | rename-plan | suites |
 definitions | learnings | stewardship | tasks | git-hook | runs | guardrails | why |
-catch-up | questions`:
+pr | catch-up | questions`:
 use a Loom server from the terminal with the session `loom login` stores. They are the
 Python SDK's commands (`loom.cli`), so the CLI and `loom.login()` share one implementation and one
 credentials file; `main` hands their arguments straight to the SDK's parser.
@@ -31,8 +31,9 @@ SDK_COMMANDS = {
     "proposals": "List a namespace's pending proposals, read one whole, accept or reject by "
     "the hash of the text that was read, and read or set the namespace's review rule "
     "(`loom proposals --help`).",
-    "review": "Read a meeting or chat decision with the quote it was mined from, and confirm "
-    "it or withdraw your confirmation by the hash of the text you read (`loom review --help`).",
+    "review": "Read a meeting or chat decision with the quote it was mined from, and "
+    "confirm, edit, mark wrong or withdraw by the hash of the text you read "
+    "(`loom review --help`).",
     "history": "Read what a memory key or a namespace held at another time, or what a run "
     "was served, with what the answer covers (`loom history --help`).",
     "corrections": "List a namespace's corrections, read one, cancel an open one, and accept "
@@ -83,6 +84,8 @@ SDK_COMMANDS = {
     "(`loom guardrails --help`).",
     "why": "Print why lines of a file exist: the merged pull requests that last changed them, "
     "the runs behind each and the decisions linked to the file (`loom why --help`).",
+    "pr": "Preview and apply the Loom decisions block of a pull request's description "
+    "through gh (`loom pr decisions --help`).",
     "catch-up": "Print what merged in a folder, a file or a symbol since your last catch-up "
     "there, with the runs behind each pull request (`loom catch-up --help`).",
     "questions": "List the agent questions for you, read one, answer it or dismiss it "

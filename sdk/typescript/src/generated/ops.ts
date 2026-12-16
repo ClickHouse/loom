@@ -4789,12 +4789,22 @@ export interface DecisionRecordOutput {
   next?: string;
 }
 
+export interface CorrectFields {
+  outcome?: string | null;
+  reasoning?: string | null;
+  alternatives?: string[] | null;
+  category?: string | null;
+  scenario?: string | null;
+}
+
 export interface DecisionReviewInput {
   org: string;
   namespace: string;
   memory_id: string;
-  action: "confirm" | "withdraw";
+  action: "confirm" | "correct" | "reject" | "withdraw";
   if_match_sha256?: string;
+  fields?: CorrectFields | null;
+  reason?: string;
   note?: string;
 }
 
@@ -4811,6 +4821,8 @@ export interface DecisionReviewOutput {
   check_flags_reviewed?: number;
   sha256_before?: string;
   participant?: boolean;
+  reopened?: boolean;
+  as_admin?: boolean;
 }
 
 export interface EntityDecideInput {

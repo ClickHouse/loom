@@ -1,6 +1,6 @@
-"""Facts of the git checkout a `loom docs`, `loom rename-plan`, `loom why` or
-`loom catch-up` command runs in, read with `git` itself, and the comparison of a marked
-repository section with the checkout's copy.
+"""Facts of the git checkout a `loom docs`, `loom rename-plan`, `loom why`,
+`loom catch-up` or `loom pr decisions` command runs in, read with `git` itself, and the
+comparison of a marked repository section with the checkout's copy.
 
 Each read answers None or '' where git is missing, slow, or the directory is not a
 checkout: a command then acts as it would outside one."""
@@ -88,6 +88,17 @@ def origin_repo(cwd: str | None = None) -> str:
     repository, as `without_user_info` reads it; '' outside a checkout or without that
     remote."""
     return without_user_info(git(["config", "--get", "remote.origin.url"], cwd) or "")
+
+
+def push_remote(root: str, branch: str) -> str:
+    """The remote `branch` is pushed to, as `canonical_remote` gives its push URL: the one
+    git resolves for a push (`branch.<name>.pushRemote`, `remote.pushDefault`, then the
+    `branch.<name>.remote` that `git push -u` sets), a remote's name or a URL; '' when git
+    names none, or that remote names no repository."""
+    name = git(["for-each-ref", "--format=%(push:remotename)", f"refs/heads/{branch}"], root)
+    url = git(["remote", "get-url", "--push", "--", name], root) if name else None
+    # A name no remote holds is a URL, as `gh pr checkout` sets for a fork's PR
+    return canonical_remote(USER_INFO.sub(r"\1", url or name or ""))
 
 
 def trunk_ref(root: str | None = None) -> str:

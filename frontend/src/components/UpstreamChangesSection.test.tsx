@@ -230,6 +230,20 @@ describe("the drawer's Upstream changes section", () => {
     expect(confirmAction).toHaveBeenCalledWith(expect.objectContaining(U.confirmOf("still", c, 1, U.rowReach(2))));
   });
 
+  // Fails if a set-aside upstream, which a later server sends, reads as an identifier,
+  // offers a Compare with no second text or loses its Still holds.
+  it("words a set-aside upstream, offers Still holds, and no Compare", async () => {
+    const { container } = section({
+      changes: [change({ change: "set_aside", changed_at: "2026-12-15 10:00:00", successor: null })],
+    });
+    expect(screen.getByText(/assumption\/x was set aside on 15 Dec by bob/)).toBeInTheDocument();
+    expect(screen.getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual([
+      U.lineNames.openUpstream("assumption/x"),
+      U.lineNames.stillHolds("assumption/x"),
+    ]);
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
   it("shows the settles of an edge once, under its newest change", () => {
     section({
       changes: [

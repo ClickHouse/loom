@@ -12,9 +12,12 @@ from typing import get_args
 import pytest
 
 from server.erasure.domain.scopes import ERASED
+from server.knowledge.domain.removals import PRIVACY_CAUSES
 from server.memory.api.models_decision import DecisionReviewInput
-from server.memory.domain.review_copy import REFUSAL_COPY
+from server.memory.domain.lineage import LineageEdge
+from server.memory.domain.review_copy import PARTICIPANT_COPY, REFUSAL_COPY
 from server.memory.domain.review_state import (
+    ADMIN_REQUIRED,
     AS_ADMIN,
     NO_PARTICIPANT_EMAILS,
     NOT_PARTICIPANT,
@@ -27,9 +30,14 @@ from server.memory.domain.review_state import (
     allowed_actions,
     attestation_agrees,
     derive_confirmation,
+    edge_moves,
+    expected_status,
+    kept_by_another,
     next_at,
     next_second,
+    own_reject,
     projection,
+    reject_reason_text,
     repeat_of,
     standing_reject,
     stands_at,
@@ -348,6 +356,7 @@ def offered(
     *,
     caller: str = A,
     can_write: bool = False,
+    is_admin: bool = False,
     participant: bool = False,
     emails: bool = True,
     origin: str = "meeting",
@@ -356,6 +365,7 @@ def offered(
 ) -> tuple[list[str], dict[str, str]]:
     return allowed_actions(
         can_write=can_write,
+        is_admin=is_admin,
         caller=caller,
         caller_participant=participant,
         item_has_emails=emails,
@@ -365,47 +375,70 @@ def offered(
     )
 
 
-def test_a_writer_confirms_and_withdraws_once_confirmed() -> None:
-    assert offered(can_write=True) == (["confirm"], {})
+def test_a_writer_confirms_corrects_and_marks_wrong_and_withdraws_once_confirmed() -> None:
+    assert offered(can_write=True) == (["confirm", "correct", "reject"], {})
     mine = rec("confirm", A, 1)
-    assert offered(can_write=True, records=[mine]) == (["withdraw"], {})
+    assert offered(can_write=True, records=[mine]) == (["correct", "reject", "withdraw"], {})
     # Confirmed at an earlier content: confirm again at this one, or withdraw.
     assert offered(can_write=True, records=[mine], current_sha256=S2) == (
-        ["confirm", "withdraw"],
+        ["confirm", "correct", "reject", "withdraw"],
         {},
     )
 
 
-def test_a_viewer_who_took_part_confirms_a_discussion_decision() -> None:
-    assert offered(participant=True) == (["confirm"], {})
-    assert offered(participant=True, origin="chat") == (["confirm"], {})
+def test_a_viewer_who_took_part_confirms_a_discussion_decision_and_no_more() -> None:
+    refused = {"correct": WRITER_REQUIRED, "reject": WRITER_REQUIRED}
+    assert offered(participant=True) == (["confirm"], refused)
+    assert offered(participant=True, origin="chat") == (["confirm"], refused)
 
 
-def test_a_viewer_is_told_why_they_may_not_confirm() -> None:
-    assert offered() == ([], {"confirm": NOT_PARTICIPANT})
-    assert offered(emails=False) == ([], {"confirm": NO_PARTICIPANT_EMAILS})
+def test_a_viewer_is_told_why_they_may_not_review() -> None:
+    edits = {"correct": WRITER_REQUIRED, "reject": WRITER_REQUIRED}
+    assert offered() == ([], {"confirm": NOT_PARTICIPANT, **edits})
+    assert offered(emails=False) == ([], {"confirm": NO_PARTICIPANT_EMAILS, **edits})
     for origin in ("document", "recorded"):
         # A participant flag a read never sets outside meetings and chat changes nothing.
-        assert offered(origin=origin, participant=True) == ([], {"confirm": WRITER_REQUIRED})
+        assert offered(origin=origin, participant=True) == (
+            [],
+            {"confirm": WRITER_REQUIRED, **edits},
+        )
 
 
-def test_a_process_checks_as_a_writer_and_never_withdraws() -> None:
-    assert offered(caller=P, can_write=True) == (["confirm"], {"withdraw": PERSON_REQUIRED})
-    assert offered(caller=P, participant=True) == (
-        [],
-        {"confirm": WRITER_REQUIRED, "withdraw": PERSON_REQUIRED},
-    )
+def test_a_process_checks_as_a_writer_and_never_edits_marks_or_withdraws() -> None:
+    person_only = dict.fromkeys(("correct", "reject", "withdraw"), PERSON_REQUIRED)
+    assert offered(caller=P, can_write=True) == (["confirm"], person_only)
+    assert offered(caller=P, participant=True) == ([], {"confirm": WRITER_REQUIRED, **person_only})
     checked = rec("process_checked", P, 1)
     # A process's repeat takes the repeat path; its check is no person's confirmation.
-    assert offered(caller=P, can_write=True, records=[checked]) == (
-        ["confirm"],
-        {"withdraw": PERSON_REQUIRED},
-    )
+    assert offered(caller=P, can_write=True, records=[checked]) == (["confirm"], person_only)
 
 
-def test_nothing_is_offered_on_a_rejected_decision() -> None:
-    mine = rec("confirm", A, 1)
-    assert offered(can_write=True, records=[mine], status="rejected") == ([], {})
+def test_marking_wrong_what_another_person_stands_behind_needs_an_admin() -> None:
+    confirmed_by_b = [rec("confirm", B, 1)]
+    refused = (["confirm", "correct"], {"reject": ADMIN_REQUIRED})
+    assert offered(can_write=True, records=confirmed_by_b) == refused
+    assert offered(can_write=True, is_admin=True, records=confirmed_by_b)[0] == [
+        "confirm",
+        "correct",
+        "reject",
+    ]
+    assert offered(can_write=True, pinned=True) == refused
+    assert offered(can_write=True, head_actor=B, extractor_row=False) == refused
+    # The caller's own edit, and a confirmation of earlier content, keep no one else behind it.
+    assert offered(can_write=True, head_actor=A, extractor_row=False)[1] == {}
+    assert offered(can_write=True, records=[rec("confirm", B, 1, sha=S2)])[1] == {}
+
+
+def test_a_rejected_decision_is_reopened_by_its_rejecter_or_an_admin_alone() -> None:
+    mark = rec("reject", A, 1)
+    assert offered(can_write=True, status="rejected", records=[mark]) == (["withdraw"], {})
+    assert offered(caller=B, can_write=True, status="rejected", records=[mark]) == ([], {})
+    assert offered(caller=B, is_admin=True, status="rejected", records=[mark]) == (["withdraw"], {})
+    # No record says who rejected it (memory.reject before decision reviews): admins only.
+    assert offered(can_write=True, status="rejected") == ([], {})
+    assert offered(is_admin=True, status="rejected") == (["withdraw"], {})
+    erased = rec("reject", ERASED, 1)
+    assert offered(is_admin=True, status="rejected", records=[erased]) == (["withdraw"], {})
     assert offered(caller=P, can_write=True, status="rejected") == (
         [],
         {"withdraw": PERSON_REQUIRED},
@@ -413,14 +446,15 @@ def test_nothing_is_offered_on_a_rejected_decision() -> None:
 
 
 def test_a_call_with_no_actor_is_refused_every_action() -> None:
-    assert offered(caller="", can_write=True) == (
-        [],
-        {"confirm": PERSON_REQUIRED, "withdraw": PERSON_REQUIRED},
-    )
+    every = dict.fromkeys(("confirm", "correct", "reject", "withdraw"), PERSON_REQUIRED)
+    assert offered(caller="", can_write=True) == ([], every)
 
 
 def test_another_persons_confirmation_is_not_the_callers_to_withdraw() -> None:
-    assert offered(can_write=True, records=[rec("confirm", B, 1)]) == (["confirm"], {})
+    assert offered(can_write=True, is_admin=True, records=[rec("confirm", B, 1)]) == (
+        ["confirm", "correct", "reject"],
+        {},
+    )
 
 
 def test_no_actions_on_a_row_that_is_no_decision() -> None:
@@ -431,19 +465,36 @@ def _every_offer() -> list[tuple[list[str], dict[str, str]]]:
     """allowed_actions over every caller kind, role, participant flag, item, origin, status
     and record set a read meets."""
     out = []
-    for can_write, caller, participant, emails, origin, status, records in itertools.product(
+    for (
+        can_write,
+        is_admin,
+        caller,
+        participant,
+        emails,
+        origin,
+        status,
+        records,
+    ) in itertools.product(
+        (False, True),
         (False, True),
         (A, P, ""),
         (False, True),
         (False, True),
         ("meeting", "chat", "document", "recorded"),
         ("active", "rejected"),
-        ([], [rec("confirm", A, 1)], [rec("process_checked", P, 1)]),
+        (
+            [],
+            [rec("confirm", A, 1)],
+            [rec("confirm", B, 1)],
+            [rec("process_checked", P, 1)],
+            [rec("reject", B, 1)],
+        ),
     ):
         out.append(
             offered(
                 caller=caller,
                 can_write=can_write,
+                is_admin=is_admin,
                 participant=participant,
                 emails=emails,
                 origin=origin,
@@ -460,10 +511,129 @@ def test_only_actions_the_op_takes_are_offered_and_every_refusal_has_its_sentenc
     a sentence for a pair nothing returns (other than a refusal of a call with no person
     behind it, which the op makes for each action)."""
     takes = set(get_args(DecisionReviewInput.model_fields["action"].annotation))
-    assert takes == {"confirm", "withdraw"}
+    assert takes == {"confirm", "correct", "reject", "withdraw"}
     pairs = set()
     for actions, refusals in _every_offer():
         assert set(actions) | set(refusals) <= takes
         assert not set(actions) & set(refusals)
         pairs |= set(refusals.items())
     assert set(REFUSAL_COPY) == pairs | {(a, PERSON_REQUIRED) for a in takes}
+    assert set(PARTICIPANT_COPY) <= set(REFUSAL_COPY)
+
+
+# The mark: own_reject, expected_status, kept_by_another, edge_moves
+
+
+def test_own_reject_is_the_standing_mark_when_the_caller_made_it() -> None:
+    mark = rec("reject", A, 1)
+    assert own_reject([mark], A) == mark
+    assert own_reject([mark], B) is None
+    assert own_reject([mark, withdraw(mark, A, 2)], A) is None
+    assert own_reject([mark, withdraw(mark, B, 2, admin=True)], A) is None
+
+
+def at(sec: float) -> datetime:
+    return T0 + timedelta(seconds=sec)
+
+
+def test_a_standing_mark_asks_rejected_only_of_an_older_head_at_its_content() -> None:
+    mark = rec("reject", A, 1.4)
+    recorded = {"extractor_row": False, "head_actor": B}
+    assert expected_status([mark], facts(updated_at=at(0), **recorded)) == "rejected"
+    # A write in the mark's second, or after it, wins.
+    assert expected_status([mark], facts(updated_at=at(1), **recorded)) is None
+    assert expected_status([mark], facts(updated_at=at(2), **recorded)) is None
+    # A mark of other content than the head holds asks nothing.
+    other = rec("reject", A, 1.4, sha=S2)
+    assert expected_status([other], facts(updated_at=at(0), **recorded)) is None
+    assert expected_status([], facts(updated_at=at(0), **recorded)) is None
+
+
+def test_a_withdrawn_mark_or_an_admin_reopen_asks_active_of_an_older_head() -> None:
+    mark = rec("reject", A, 1)
+    rejected = {"status": "rejected", "updated_at": at(0)}
+    assert expected_status([mark, withdraw(mark, A, 3)], facts(**rejected)) == "active"
+    reopen = rec("withdraw", B, 3, withdraws="", fields=(AS_ADMIN,))
+    assert expected_status([reopen], facts(**rejected)) == "active"
+    # Another person's withdraw without the admin flag undoes nothing.
+    assert expected_status([rec("withdraw", B, 3, withdraws="")], facts(**rejected)) is None
+    assert (
+        expected_status([mark, withdraw(mark, A, 3)], facts(status="rejected", updated_at=at(5)))
+        is None
+    )
+
+
+def test_a_withdraw_in_its_marks_second_asks_active_of_that_marks_own_rejection() -> None:
+    mark = rec("reject", A, 1.2)
+    undo = withdraw(mark, A, 1.9)
+    own = {"status": "rejected", "updated_at": at(1.4)}
+    marked = facts(rejection_reason=reject_reason_text(mark.review_id), **own)
+    assert expected_status([mark, undo], marked) == "active"
+    # Another rejection in that second, or the mark's text written after it, wins.
+    assert expected_status([mark, undo], facts(rejection_reason="duplicate", **own)) is None
+    later = facts(status="rejected", updated_at=at(2), rejection_reason=marked.rejection_reason)
+    assert expected_status([mark, undo], later) is None
+    # An admin's reopen of a rejection no record explains names no mark.
+    reopen = rec("withdraw", B, 1.9, withdraws="", fields=(AS_ADMIN,))
+    assert expected_status([reopen], facts(rejection_reason=reject_reason_text(""), **own)) is None
+
+
+def test_a_standing_mark_beats_a_later_re_mine_of_an_extractor_row() -> None:
+    mark = rec("reject", A, 1)
+    remined = {"updated_at": at(300), "current_sha256": S2}
+    for head in ("worker:knowledge-source-sync", EXTRACTOR):
+        assert expected_status([mark], facts(head_actor=head, **remined)) == "rejected", head
+    # A person's Revise wins; so does any write over a recorded decision.
+    assert expected_status([mark], facts(head_actor=B, **remined)) is None
+    assert expected_status([mark], facts(extractor_row=False, **remined)) is None
+    assert expected_status([mark, withdraw(mark, A, 2)], facts(**remined)) is None
+
+
+def test_kept_by_another_is_another_persons_confirmation_edit_or_a_pin() -> None:
+    assert kept_by_another(facts(), [rec("confirm", B, 1)], A)
+    assert kept_by_another(facts(), [rec("correct", B, 1)], A)
+    assert not kept_by_another(facts(), [rec("confirm", A, 1)], A)
+    assert not kept_by_another(facts(), [rec("process_checked", P, 1)], A)
+    assert kept_by_another(facts(pinned=True), [], A)
+    assert kept_by_another(facts(head_actor=B), [], A)
+    assert not kept_by_another(facts(head_actor=A), [], A)
+
+
+def edge(state: str, cause: str = "", memory_id: str = MID) -> LineageEdge:
+    return LineageEdge(
+        org="o",
+        key=("ns", "loom-decisions", "-", "-", "decision:redis"),
+        doc_namespace="ns",
+        source_uri=f"zoom://{state}-{cause}-{memory_id[-2:]}",
+        memory_id=memory_id,
+        section="",
+        doc_revision=1,
+        origin="meeting",
+        item_type="meeting_transcript",
+        item_time=None,
+        quotes=(),
+        outcome_quote_sha256="",
+        check_flags=(),
+        state=state,
+        cause=cause,
+        kept_by="",
+        pass_id="p",
+    )
+
+
+def test_a_mark_refuses_live_and_kept_edges_and_never_one_with_a_privacy_cause() -> None:
+    clean, kept = edge("live"), edge("kept", "deleted")
+    others = [edge("retired"), edge("live", "erasure"), edge("kept", "retention")]
+    earlier = edge("live", memory_id="6b47c9b7-0000-4000-8000-0000000000e2")
+    mark = rec("reject", A, 1)
+    assert edge_moves(facts(status="rejected"), mark, [clean, kept, *others, earlier]) == (
+        "refused",
+        [clean, kept],
+    )
+    refused, erased = edge("refused"), edge("refused", "erasure")
+    assert edge_moves(facts(), None, [refused, erased]) == ("live", [refused])
+    assert edge_moves(facts(), mark, [clean, refused]) == ("", [])
+    assert edge_moves(facts(status="rejected"), None, [clean, refused]) == ("", [])
+    for cause in PRIVACY_CAUSES:
+        assert edge_moves(facts(status="rejected"), mark, [edge("live", cause)]) == ("", [])
+        assert edge_moves(facts(), None, [edge("refused", cause)]) == ("", [])

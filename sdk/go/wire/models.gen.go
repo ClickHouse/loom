@@ -5067,6 +5067,15 @@ type CopyRuleSchedule struct {
 	Live        bool   `json:"live"`
 }
 
+// CorrectFields is a model used by Loom operations.
+type CorrectFields struct {
+	Outcome      Optional[string]   `json:"outcome,omitempty"`
+	Reasoning    Optional[string]   `json:"reasoning,omitempty"`
+	Alternatives Optional[[]string] `json:"alternatives,omitempty"`
+	Category     Optional[string]   `json:"category,omitempty"`
+	Scenario     Optional[string]   `json:"scenario,omitempty"`
+}
+
 // Correction is a model used by Loom operations.
 type Correction struct {
 	CorrectionID   string                      `json:"correction_id"`
@@ -6043,12 +6052,14 @@ type DecisionRecordOutput struct {
 
 // DecisionReviewInput is the request to decision.review.
 type DecisionReviewInput struct {
-	Org           string  `json:"org"`
-	Namespace     string  `json:"namespace"`
-	MemoryID      string  `json:"memory_id"`
-	Action        string  `json:"action"`
-	IfMatchSHA256 *string `json:"if_match_sha256,omitempty"`
-	Note          *string `json:"note,omitempty"`
+	Org           string                  `json:"org"`
+	Namespace     string                  `json:"namespace"`
+	MemoryID      string                  `json:"memory_id"`
+	Action        string                  `json:"action"`
+	IfMatchSHA256 *string                 `json:"if_match_sha256,omitempty"`
+	Fields        Optional[CorrectFields] `json:"fields,omitempty"`
+	Reason        *string                 `json:"reason,omitempty"`
+	Note          *string                 `json:"note,omitempty"`
 }
 
 // DecisionReviewOutput is the response from decision.review.
@@ -6069,6 +6080,8 @@ type DecisionReviewOutput struct {
 	CheckFlagsReviewed *int64             `json:"check_flags_reviewed,omitempty"`
 	SHA256Before       *string            `json:"sha256_before,omitempty"`
 	Participant        *bool              `json:"participant,omitempty"`
+	Reopened           *bool              `json:"reopened,omitempty"`
+	AsAdmin            *bool              `json:"as_admin,omitempty"`
 }
 
 // DecisionRow is a model used by Loom operations.

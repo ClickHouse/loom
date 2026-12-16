@@ -27844,7 +27844,7 @@
     "call": {
      "prog": "loom call",
      "usage": null,
-     "description": "`loom login | logout | whoami | call | token | connect | pointers | curator | skill |\ncopy-rule | proposals | review | history | corrections | reports | worklist | holds |\nmemory | namespace | instructions | repo-group | docs | agent-use | rename-plan | suites |\ndefinitions | learnings | stewardship | tasks | git-hook | runs | guardrails | why |\ncatch-up | questions`:\nuse the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it\nwith only the SDK installed; the server's `loom` command hands these commands to it.\n\n`loom call` reaches the whole API with the stored session (or LOOM_API_KEY):\n\n  loom call grants.pending_for_me\n  loom call grants.approve namespace=support subject=bob@example.com decision=approve\n  loom call memory.search query=\"deploy window\" top_k=5 --namespace support\n  loom call /v1/me/service_accounts\n  loom call /v1/me/service_accounts.create --data '{\"name\": \"ci\", \"namespaces\": [\"support\"]}'\n\n`loom call <op> --help` prints the op's reference as the server documents it, and the\nfields the installed SDK knows when the server cannot be asked. `loom call --list\n[PREFIX]` lists the server's operations with the role each needs and marks the ones\nthis SDK lacks.\n\n`loom token` makes, lists and revokes your own tokens (`loom token --help`).\n\n`loom pointers` reads a task prompt on standard input and prints the code pointer\nblock to put above it (`loom pointers --help`).\n\n`loom curator status` reports a namespace's proposal queue and the facts that need a\nsecond look (`loom curator --help`).\n\n`loom skill list` and `loom skill show` read the skills the server holds,\n`loom skill check <dir>` checks a skill folder against the server's package rules,\n`loom skill save <dir>` saves one as a namespace's draft, `loom skill delete` deletes\na revision or a whole skill, `loom skill pull` writes a published skill to a folder and\n`loom skill status` compares such folders with the server (`loom skill --help`).\n\n`loom copy-rule run <rule_id>` previews a namespace's copy rule, and with `--apply`\nproposes each new match; `loom copy-rule schedule <rule_id>` stores the owner's consent\nthat the rule runs unattended at the revision previewed, and `loom copy-rule list`\nprints a namespace's rules with their schedules (`loom copy-rule --help`).\n\n`loom proposals list` prints a namespace's pending proposals, `loom proposals show`\nprints one whole with the hash of that read, and `loom proposals accept` and\n`loom proposals reject` decide by that hash (`loom proposals --help`).\n\n`loom history get <memory_key>` reads what a key held at another time and prints what\nthe answer covers (`loom history --help`).\n\n`loom corrections list` prints a namespace's corrections with the interrupted ones\nmarked, `loom corrections show` prints one with its inputs and the review calls the\ncaller may make, `loom corrections cancel` ends an open one with a reason, and\n`loom corrections accept` publishes a change plan named by its hash\n(`loom corrections --help`).\n\n`loom reports list` prints a namespace's reports on memories and documents, `loom\nreports show` prints one, `loom reports file` files one and `loom reports evidence` adds\nreferences to it, and `loom reports take`, `release`, `ask-evidence`, `resolve`,\n`dismiss` and `reopen` settle one under the version they read (`loom reports --help`).\n`loom report`, without the `s`, prints a bug report about Loom itself.\n\n`loom worklist` prints what waits for a person's decision in a namespace, by kind, and\nwith `--kind` one kind's rows (`loom worklist --help`).\n\n`loom memory apply` previews one change over a set of memories, with the pinned and\nverified rows counted, saves the rows that would change as a plan file with `--out`, and\napplies a plan file with `--from` and `--apply`. `loom memory consolidate` previews the\nmerges of one agent's near-duplicate memories to a file with `--out`, and merges the\nclusters named with `--apply <file> --only <hash>` (`loom memory --help`).\n\n`loom namespace list` prints the namespaces you reach and whether each is in your\nsessions (`loom namespace --help`).\n\n`loom instructions sync` renders one instruction file into the files other coding agents\nread, and with `--check` names each copy that drifted (`loom instructions --help`).\n\n`loom repo-group list` prints the repository groups you can see, `loom repo-group set`\ncreates a group or sets or changes its members, and `loom repo-group delete` deletes one\n(`loom repo-group --help`).\n\n`loom docs ls` lists a folder of a namespace's documents, `loom docs cat` prints a\ndocument or a range of its lines, and `loom docs grep` prints the lines that match a\npattern as `path:line:text`. `loom docs stale` lists the sections whose code changed since\nthey were written, `loom docs confirm` records that one still holds, `loom docs enable`\nturns a repository's Markdown files into documents, and `loom docs check` checks stored\ndocuments, or a branch's Markdown files before they merge (`loom docs --help`).\n\n`loom agent-use` prints how coding agents used the code index, one line per repository,\nfor every repository you can read, a repository group or one repository\n(`loom agent-use --help`).\n\n`loom rename-plan NAME NEW_NAME` prints the code index's plan to rename a definition, a\npage at a time, and with `--patch` the whole diff for `git apply`, made without the files\nthe checkout changed (`loom rename-plan --help`).\n\n`loom suites list` prints a namespace's regression suites and `loom suites show` one\nwith its cases and waiting drafts, or with `--out` the file `loom suites publish`\ntakes; `publish` prints what a suite file would change and with `--apply` publishes it,\n`loom suites retire` publishes a suite's cases with nothing covered, `loom suites\ndrafts dismiss` dismisses waiting drafts, `loom suites results` prints how the cases\nwent for one content and `loom suites submit` records a result set\n(`loom suites --help`).\n\n`loom definitions disputes` prints the names whose definitions in a namespace differ,\n`loom definitions allow` and `loom definitions confirm` record, under the hashes of the\ntwo texts read, that two definitions both apply or that they disagree, and\n`loom definitions withdraw` removes such a record (`loom definitions --help`).\n\n`loom learnings list` prints the candidates that wait for review in a namespace,\n`loom learnings show` prints one whole with the hash the server serves for a curator's\ndraft, and `loom learnings accept`, `reject` and `rewrite` decide a pending one, a draft\nby that hash (`loom learnings --help`).\n\n`loom stewardship list` prints who answers for a namespace's shared memories and\ndocuments, `loom stewardship show` prints one item with its reviews and the content\nunder review, `loom stewardship assign` names a steward and a review interval, and\n`loom stewardship review` records a review by the hash of the content read\n(`loom stewardship --help`).\n\n`loom tasks list` prints the tasks of an inbox or the ones you posted, `loom tasks show`\nprints one, a weekly reminder with its counts as lines, `loom tasks accept`, `complete`,\n`dismiss` and `reassign` move one, and `loom tasks inboxes` lists a namespace's inboxes\n(`loom tasks --help`).\n\n`loom git-hook install` adds a block to a repository's prepare-commit-msg hook that\nwrites `Loom-Run: <run id>` into a commit message while LOOM_RUN_ID holds a run id,\n`loom git-hook uninstall` removes it and `loom git-hook status` says whether it is\ninstalled (`loom git-hook --help`).\n`loom runs` lists your active runs with their state, worktree, branch and checks, or with\n`--pr` the runs of a pull request, `loom runs show` prints one run whole, `loom runs list`\nprints a namespace's runs, `loom runs grade` records whether a closed run's result held\nup, and `loom runs retract-credit` cancels a run's memory credit (`loom runs --help`).\n\n`loom guardrails rules show` prints the extraction rules an org or a namespace runs\nunder, `loom guardrails rules set` and `clear` change them, and `loom guardrails\nnever-save list`, `add`, `remove` and `sweep` manage the patterns a namespace never\nsaves (`loom guardrails --help`).\n\n`loom why PATH:L1-L2` prints why lines of a file exist: the merged pull requests that last\nchanged them, the runs you can read linked to each, with their goal, decisions and\nchecks, and the decisions linked to the file (`loom why --help`).\n\n`loom catch-up SCOPE` prints what merged in a folder, a file or a symbol since your last\ncatch-up there: the merged pull requests, oldest first by module, with the runs you can\nread behind each; at your terminal it remembers where you got to (`loom catch-up --help`).\n\n`loom questions` lists the questions agents asked you in the namespaces you read,\n`loom questions show` prints one with its options numbered, and `loom questions answer`\nand `loom questions dismiss` answer or close one by its id or the first characters of it\n(`loom questions --help`).\n\nAn op name is POSTed to /v1/<op> with org and namespace filled in from the\ntoken (`--org`, `--namespace` override). Its fields are typed from the op table of\nthe installed SDK. `name=text` sends a number or a boolean where the field takes\nonly that (`top_k=5`, `explain=true`; the booleans are `true` and `false`) and the\ntext as typed where it takes text (`memory_key=2024` stays text). A list field\ntakes one token per element (`tags=a tags=b`), and `lines.start=10` sets the key\n`start` inside the object `lines`. `name:=json` sends a JSON value and replaces what\nthe body holds there (`tags:='[\"a\"]'`); an object or a list of objects is written\nthat way. `value=@notes.txt` reads the text from a file, less one trailing newline,\nand `value=@-` reads it from standard input, which one field or `--data -` may read;\n`name:=@file` reads JSON. A text that starts with `@` is written as JSON\n(`name:='\"@x\"'`). A text another program supplies is passed as JSON (`name:=`) or in\n`--data`, never as `name=$TEXT`, which reads a file when the text starts with `@`.\n`--data` is the body the fields are applied to: a field wins over it, a list field\nappends to its list, and its keys are sent as given. A name the op lacks, a field\nthat is not a list given twice, and text where the field takes a number, a boolean\nor JSON are refused before any request (exit 2); a field this SDK does not know goes\nin `--data`.\n\nA path starting with `/` is sent as given: GET without a body, POST with one. Its\n`key=value` sends text as it is and `key:=json` a JSON value: nothing is typed, read\nfrom a file or checked.\n\nA field the server served the call without is named on standard error after the\nanswer: `not applied by the server: <field>`.\n\n`--run-id ID` labels an op call with a run through the `X-Loom-Run-Id` header, so\nthe run lists what the call read; it adds nothing to the body and filters nothing.\n`--show-request-id` prints `request-id: <id>` on standard error after the answer:\nthe id that names the call in the server's ledger and in a report about a search.\n\nA command declares session protection when its standard output is a terminal and it\ndoes not run as a workload agent, so the worker source operations answer a person at a\nterminal. A host that sets LOOM_SESSION_PROTECTION decides instead: `v1` declares, with\noutput piped too, and any other non-empty value does not. `loom call --list` sends no\ndeclaration.\n",
+     "description": "`loom login | logout | whoami | call | token | connect | pointers | curator | skill |\ncopy-rule | proposals | review | history | corrections | reports | worklist | holds |\nmemory | namespace | instructions | repo-group | docs | agent-use | rename-plan | suites |\ndefinitions | learnings | stewardship | tasks | git-hook | runs | guardrails | why |\npr | catch-up | questions`:\nuse the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it\nwith only the SDK installed; the server's `loom` command hands these commands to it.\n\n`loom call` reaches the whole API with the stored session (or LOOM_API_KEY):\n\n  loom call grants.pending_for_me\n  loom call grants.approve namespace=support subject=bob@example.com decision=approve\n  loom call memory.search query=\"deploy window\" top_k=5 --namespace support\n  loom call /v1/me/service_accounts\n  loom call /v1/me/service_accounts.create --data '{\"name\": \"ci\", \"namespaces\": [\"support\"]}'\n\n`loom call <op> --help` prints the op's reference as the server documents it, and the\nfields the installed SDK knows when the server cannot be asked. `loom call --list\n[PREFIX]` lists the server's operations with the role each needs and marks the ones\nthis SDK lacks.\n\n`loom token` makes, lists and revokes your own tokens (`loom token --help`).\n\n`loom pointers` reads a task prompt on standard input and prints the code pointer\nblock to put above it (`loom pointers --help`).\n\n`loom curator status` reports a namespace's proposal queue and the facts that need a\nsecond look (`loom curator --help`).\n\n`loom skill list` and `loom skill show` read the skills the server holds,\n`loom skill check <dir>` checks a skill folder against the server's package rules,\n`loom skill save <dir>` saves one as a namespace's draft, `loom skill delete` deletes\na revision or a whole skill, `loom skill pull` writes a published skill to a folder and\n`loom skill status` compares such folders with the server (`loom skill --help`).\n\n`loom copy-rule run <rule_id>` previews a namespace's copy rule, and with `--apply`\nproposes each new match; `loom copy-rule schedule <rule_id>` stores the owner's consent\nthat the rule runs unattended at the revision previewed, and `loom copy-rule list`\nprints a namespace's rules with their schedules (`loom copy-rule --help`).\n\n`loom proposals list` prints a namespace's pending proposals, `loom proposals show`\nprints one whole with the hash of that read, and `loom proposals accept` and\n`loom proposals reject` decide by that hash (`loom proposals --help`).\n\n`loom history get <memory_key>` reads what a key held at another time and prints what\nthe answer covers (`loom history --help`).\n\n`loom corrections list` prints a namespace's corrections with the interrupted ones\nmarked, `loom corrections show` prints one with its inputs and the review calls the\ncaller may make, `loom corrections cancel` ends an open one with a reason, and\n`loom corrections accept` publishes a change plan named by its hash\n(`loom corrections --help`).\n\n`loom reports list` prints a namespace's reports on memories and documents, `loom\nreports show` prints one, `loom reports file` files one and `loom reports evidence` adds\nreferences to it, and `loom reports take`, `release`, `ask-evidence`, `resolve`,\n`dismiss` and `reopen` settle one under the version they read (`loom reports --help`).\n`loom report`, without the `s`, prints a bug report about Loom itself.\n\n`loom worklist` prints what waits for a person's decision in a namespace, by kind, and\nwith `--kind` one kind's rows (`loom worklist --help`).\n\n`loom memory apply` previews one change over a set of memories, with the pinned and\nverified rows counted, saves the rows that would change as a plan file with `--out`, and\napplies a plan file with `--from` and `--apply`. `loom memory consolidate` previews the\nmerges of one agent's near-duplicate memories to a file with `--out`, and merges the\nclusters named with `--apply <file> --only <hash>` (`loom memory --help`).\n\n`loom namespace list` prints the namespaces you reach and whether each is in your\nsessions (`loom namespace --help`).\n\n`loom instructions sync` renders one instruction file into the files other coding agents\nread, and with `--check` names each copy that drifted (`loom instructions --help`).\n\n`loom repo-group list` prints the repository groups you can see, `loom repo-group set`\ncreates a group or sets or changes its members, and `loom repo-group delete` deletes one\n(`loom repo-group --help`).\n\n`loom docs ls` lists a folder of a namespace's documents, `loom docs cat` prints a\ndocument or a range of its lines, and `loom docs grep` prints the lines that match a\npattern as `path:line:text`. `loom docs stale` lists the sections whose code changed since\nthey were written, `loom docs confirm` records that one still holds, `loom docs enable`\nturns a repository's Markdown files into documents, and `loom docs check` checks stored\ndocuments, or a branch's Markdown files before they merge (`loom docs --help`).\n\n`loom agent-use` prints how coding agents used the code index, one line per repository,\nfor every repository you can read, a repository group or one repository\n(`loom agent-use --help`).\n\n`loom rename-plan NAME NEW_NAME` prints the code index's plan to rename a definition, a\npage at a time, and with `--patch` the whole diff for `git apply`, made without the files\nthe checkout changed (`loom rename-plan --help`).\n\n`loom suites list` prints a namespace's regression suites and `loom suites show` one\nwith its cases and waiting drafts, or with `--out` the file `loom suites publish`\ntakes; `publish` prints what a suite file would change and with `--apply` publishes it,\n`loom suites retire` publishes a suite's cases with nothing covered, `loom suites\ndrafts dismiss` dismisses waiting drafts, `loom suites results` prints how the cases\nwent for one content and `loom suites submit` records a result set\n(`loom suites --help`).\n\n`loom definitions disputes` prints the names whose definitions in a namespace differ,\n`loom definitions allow` and `loom definitions confirm` record, under the hashes of the\ntwo texts read, that two definitions both apply or that they disagree, and\n`loom definitions withdraw` removes such a record (`loom definitions --help`).\n\n`loom learnings list` prints the candidates that wait for review in a namespace,\n`loom learnings show` prints one whole with the hash the server serves for a curator's\ndraft, and `loom learnings accept`, `reject` and `rewrite` decide a pending one, a draft\nby that hash (`loom learnings --help`).\n\n`loom stewardship list` prints who answers for a namespace's shared memories and\ndocuments, `loom stewardship show` prints one item with its reviews and the content\nunder review, `loom stewardship assign` names a steward and a review interval, and\n`loom stewardship review` records a review by the hash of the content read\n(`loom stewardship --help`).\n\n`loom tasks list` prints the tasks of an inbox or the ones you posted, `loom tasks show`\nprints one, a weekly reminder with its counts as lines, `loom tasks accept`, `complete`,\n`dismiss` and `reassign` move one, and `loom tasks inboxes` lists a namespace's inboxes\n(`loom tasks --help`).\n\n`loom git-hook install` adds a block to a repository's prepare-commit-msg hook that\nwrites `Loom-Run: <run id>` into a commit message while LOOM_RUN_ID holds a run id,\n`loom git-hook uninstall` removes it and `loom git-hook status` says whether it is\ninstalled (`loom git-hook --help`).\n`loom runs` lists your active runs with their state, worktree, branch and checks, or with\n`--pr` the runs of a pull request, `loom runs show` prints one run whole, `loom runs list`\nprints a namespace's runs, `loom runs grade` records whether a closed run's result held\nup, and `loom runs retract-credit` cancels a run's memory credit (`loom runs --help`).\n\n`loom guardrails rules show` prints the extraction rules an org or a namespace runs\nunder, `loom guardrails rules set` and `clear` change them, and `loom guardrails\nnever-save list`, `add`, `remove` and `sweep` manage the patterns a namespace never\nsaves (`loom guardrails --help`).\n\n`loom why PATH:L1-L2` prints why lines of a file exist: the merged pull requests that last\nchanged them, the runs you can read linked to each, with their goal, decisions and\nchecks, and the decisions linked to the file (`loom why --help`).\n\n`loom pr decisions [N]` prints the Loom decisions block of a pull request's description,\nfrom the decisions of the runs behind it, with a preview and the command that applies it\nwith gh, and with `--apply` writes it (`loom pr decisions --help`).\n\n`loom catch-up SCOPE` prints what merged in a folder, a file or a symbol since your last\ncatch-up there: the merged pull requests, oldest first by module, with the runs you can\nread behind each; at your terminal it remembers where you got to (`loom catch-up --help`).\n\n`loom questions` lists the questions agents asked you in the namespaces you read,\n`loom questions show` prints one with its options numbered, and `loom questions answer`\nand `loom questions dismiss` answer or close one by its id or the first characters of it\n(`loom questions --help`).\n\nAn op name is POSTed to /v1/<op> with org and namespace filled in from the\ntoken (`--org`, `--namespace` override). Its fields are typed from the op table of\nthe installed SDK. `name=text` sends a number or a boolean where the field takes\nonly that (`top_k=5`, `explain=true`; the booleans are `true` and `false`) and the\ntext as typed where it takes text (`memory_key=2024` stays text). A list field\ntakes one token per element (`tags=a tags=b`), and `lines.start=10` sets the key\n`start` inside the object `lines`. `name:=json` sends a JSON value and replaces what\nthe body holds there (`tags:='[\"a\"]'`); an object or a list of objects is written\nthat way. `value=@notes.txt` reads the text from a file, less one trailing newline,\nand `value=@-` reads it from standard input, which one field or `--data -` may read;\n`name:=@file` reads JSON. A text that starts with `@` is written as JSON\n(`name:='\"@x\"'`). A text another program supplies is passed as JSON (`name:=`) or in\n`--data`, never as `name=$TEXT`, which reads a file when the text starts with `@`.\n`--data` is the body the fields are applied to: a field wins over it, a list field\nappends to its list, and its keys are sent as given. A name the op lacks, a field\nthat is not a list given twice, and text where the field takes a number, a boolean\nor JSON are refused before any request (exit 2); a field this SDK does not know goes\nin `--data`.\n\nA path starting with `/` is sent as given: GET without a body, POST with one. Its\n`key=value` sends text as it is and `key:=json` a JSON value: nothing is typed, read\nfrom a file or checked.\n\nA field the server served the call without is named on standard error after the\nanswer: `not applied by the server: <field>`.\n\n`--run-id ID` labels an op call with a run through the `X-Loom-Run-Id` header, so\nthe run lists what the call read; it adds nothing to the body and filters nothing.\n`--show-request-id` prints `request-id: <id>` on standard error after the answer:\nthe id that names the call in the server's ledger and in a report about a search.\n\nA command declares session protection when its standard output is a terminal and it\ndoes not run as a workload agent, so the worker source operations answer a person at a\nterminal. A host that sets LOOM_SESSION_PROTECTION decides instead: `v1` declares, with\noutput piped too, and any other non-empty value does not. `loom call --list` sends no\ndeclaration.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": false,
@@ -34815,7 +34815,7 @@
     "review": {
      "prog": "loom review",
      "usage": null,
-     "description": "`loom review`: read a decision with the quote it was mined from, its confirmation and\nits review history, and confirm it or withdraw your confirmation.\n\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --save d.json\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --history\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --from d.json --apply\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng\n  loom review withdraw 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --apply\n\n`show` reads the decision with memory.get_by_id and prints it, its origin, the quote with\nits speaker, offset and UTC time, its check flags, its confirmation and the full\ncontent_sha256. `--save FILE` writes {memory_id, namespace, content_sha256}.\n`--history` adds the review records, oldest first: who confirmed, corrected, marked it\nwrong or withdrew, when, and for a correction the text before and after it. A reject's\nreason and a reviewer's note are printed to writers of the namespace only. When the\nserver could not read the review records, the confirmation and the history say so; when\na review is closed to you, why. `--json` prints the server's answer.\n\n`confirm` sends decision.review with the hash given by --sha256 or read from --from FILE.\nWithout --apply nothing is sent: the command prints the operation's arguments. At a\nterminal you may leave the hash out: the command reads the decision, prints it with its\nfull content_sha256 and asks before it sends that hash. Off a terminal a hash is\nrequired. A confirm of a meeting or Slack decision says the conversation decided it, as\nwritten; it does not say you agree. A confirm of a document or recorded decision says it\nis right, as written. `withdraw` undoes your own confirmation; the text stays as it is.\nWriters of the namespace confirm any decision; a person whose verified email is on the\nmeeting's attendee list, or among the people of the Slack conversation, confirms with\nread access.\n\nExit codes of `show`: 0 for a decision printed, 1 when no decision with that id can be\nread, 2 when the server refused the read or could not be reached. Of `confirm` and\n`withdraw`: 0 for a review sent, or without --apply its arguments printed; 1 when the\nserver answered the review with an error, nothing was sent, no decision with that id can\nbe read at a terminal, or --from FILE holds no hash; 2 when the server refused the read\nor could not be reached, or a confirm off a terminal names no hash.\n",
+     "description": "`loom review`: read a decision with the quote it was mined from, its confirmation and\nits review history, and confirm, edit or mark it wrong, or withdraw your confirmation or\nmark.\n\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --save d.json\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --history\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --from d.json --apply\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng\n  loom review withdraw 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --apply\n  loom review correct 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\\n      --outcome \"Keep the in-process cache at 80 MB\" --sha256 <content_sha256> --apply\n  loom review reject 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\\n      --reason \"Not decided in this meeting\" --sha256 <content_sha256> --apply\n\n`show` reads the decision with memory.get_by_id and prints it, its origin, the quote with\nits speaker, offset and UTC time, its check flags, its confirmation and the full\ncontent_sha256. `--save FILE` writes {memory_id, namespace, content_sha256}.\n`--history` adds the review records, oldest first: who confirmed, corrected, marked it\nwrong or withdrew, when, and for a correction the text before and after it. A reject's\nreason and a reviewer's note are printed to writers of the namespace only. When the\nserver could not read the review records, the confirmation and the history say so; when\na review is closed to you, why. `--json` prints the server's answer.\n\n`confirm` sends decision.review with the hash given by --sha256 or read from --from FILE.\nWithout --apply nothing is sent: the command prints the operation's arguments. At a\nterminal you may leave the hash out: the command reads the decision, prints it with its\nfull content_sha256 and asks before it sends that hash. Off a terminal a hash is\nrequired. A confirm of a meeting or Slack decision says the conversation decided it, as\nwritten; it does not say you agree. A confirm of a document or recorded decision says it\nis right, as written. `withdraw` undoes your own confirmation; the text stays as it is.\nWriters of the namespace confirm any decision; a person whose verified email is on the\nmeeting's attendee list, or among the people of the Slack conversation, confirms with\nread access.\n\n`correct` writes the outcome, reasoning or alternatives you give (--alternative once per\nalternative) as the decision's new text and confirms it; its category and scenario stay.\n`reject` marks it wrong: it leaves search and is not mined again from its quote; the\nreason is kept on the review record only. Writers of the namespace correct and mark\nwrong; marking wrong a decision another person confirmed or edited, or a pinned one,\nneeds a namespace admin. `correct` and `reject` take the hash as `confirm` does, and at\na terminal may leave it out the same way: the command prints the decision with its full\ncontent_sha256 and asks. `withdraw` also undoes your own mark, which reopens the\ndecision; a namespace admin's withdraw reopens a decision another person marked wrong.\n\nExit codes of `show`: 0 for a decision printed, 1 when no decision with that id can be\nread, 2 when the server refused the read or could not be reached. Of `confirm`,\n`correct`, `reject` and `withdraw`: 0 for a review sent, or without --apply its\narguments printed; 1 when the server answered the review with an error, nothing was\nsent, no decision with that id can be read at a terminal, or --from FILE holds no hash;\n2 when the server refused the read or could not be reached, or a review naming a hash\nis sent off a terminal without one.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -34871,7 +34871,7 @@
         "show": {
          "prog": "loom review show",
          "usage": null,
-         "description": "`loom review`: read a decision with the quote it was mined from, its confirmation and\nits review history, and confirm it or withdraw your confirmation.\n\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --save d.json\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --history\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --from d.json --apply\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng\n  loom review withdraw 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --apply\n\n`show` reads the decision with memory.get_by_id and prints it, its origin, the quote with\nits speaker, offset and UTC time, its check flags, its confirmation and the full\ncontent_sha256. `--save FILE` writes {memory_id, namespace, content_sha256}.\n`--history` adds the review records, oldest first: who confirmed, corrected, marked it\nwrong or withdrew, when, and for a correction the text before and after it. A reject's\nreason and a reviewer's note are printed to writers of the namespace only. When the\nserver could not read the review records, the confirmation and the history say so; when\na review is closed to you, why. `--json` prints the server's answer.\n\n`confirm` sends decision.review with the hash given by --sha256 or read from --from FILE.\nWithout --apply nothing is sent: the command prints the operation's arguments. At a\nterminal you may leave the hash out: the command reads the decision, prints it with its\nfull content_sha256 and asks before it sends that hash. Off a terminal a hash is\nrequired. A confirm of a meeting or Slack decision says the conversation decided it, as\nwritten; it does not say you agree. A confirm of a document or recorded decision says it\nis right, as written. `withdraw` undoes your own confirmation; the text stays as it is.\nWriters of the namespace confirm any decision; a person whose verified email is on the\nmeeting's attendee list, or among the people of the Slack conversation, confirms with\nread access.\n\nExit codes of `show`: 0 for a decision printed, 1 when no decision with that id can be\nread, 2 when the server refused the read or could not be reached. Of `confirm` and\n`withdraw`: 0 for a review sent, or without --apply its arguments printed; 1 when the\nserver answered the review with an error, nothing was sent, no decision with that id can\nbe read at a terminal, or --from FILE holds no hash; 2 when the server refused the read\nor could not be reached, or a confirm off a terminal names no hash.\n",
+         "description": "`loom review`: read a decision with the quote it was mined from, its confirmation and\nits review history, and confirm, edit or mark it wrong, or withdraw your confirmation or\nmark.\n\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --save d.json\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --history\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --from d.json --apply\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng\n  loom review withdraw 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --apply\n  loom review correct 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\\n      --outcome \"Keep the in-process cache at 80 MB\" --sha256 <content_sha256> --apply\n  loom review reject 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\\n      --reason \"Not decided in this meeting\" --sha256 <content_sha256> --apply\n\n`show` reads the decision with memory.get_by_id and prints it, its origin, the quote with\nits speaker, offset and UTC time, its check flags, its confirmation and the full\ncontent_sha256. `--save FILE` writes {memory_id, namespace, content_sha256}.\n`--history` adds the review records, oldest first: who confirmed, corrected, marked it\nwrong or withdrew, when, and for a correction the text before and after it. A reject's\nreason and a reviewer's note are printed to writers of the namespace only. When the\nserver could not read the review records, the confirmation and the history say so; when\na review is closed to you, why. `--json` prints the server's answer.\n\n`confirm` sends decision.review with the hash given by --sha256 or read from --from FILE.\nWithout --apply nothing is sent: the command prints the operation's arguments. At a\nterminal you may leave the hash out: the command reads the decision, prints it with its\nfull content_sha256 and asks before it sends that hash. Off a terminal a hash is\nrequired. A confirm of a meeting or Slack decision says the conversation decided it, as\nwritten; it does not say you agree. A confirm of a document or recorded decision says it\nis right, as written. `withdraw` undoes your own confirmation; the text stays as it is.\nWriters of the namespace confirm any decision; a person whose verified email is on the\nmeeting's attendee list, or among the people of the Slack conversation, confirms with\nread access.\n\n`correct` writes the outcome, reasoning or alternatives you give (--alternative once per\nalternative) as the decision's new text and confirms it; its category and scenario stay.\n`reject` marks it wrong: it leaves search and is not mined again from its quote; the\nreason is kept on the review record only. Writers of the namespace correct and mark\nwrong; marking wrong a decision another person confirmed or edited, or a pinned one,\nneeds a namespace admin. `correct` and `reject` take the hash as `confirm` does, and at\na terminal may leave it out the same way: the command prints the decision with its full\ncontent_sha256 and asks. `withdraw` also undoes your own mark, which reopens the\ndecision; a namespace admin's withdraw reopens a decision another person marked wrong.\n\nExit codes of `show`: 0 for a decision printed, 1 when no decision with that id can be\nread, 2 when the server refused the read or could not be reached. Of `confirm`,\n`correct`, `reject` and `withdraw`: 0 for a review sent, or without --apply its\narguments printed; 1 when the server answered the review with an error, nothing was\nsent, no decision with that id can be read at a terminal, or --from FILE holds no hash;\n2 when the server refused the read or could not be reached, or a review naming a hash\nis sent off a terminal without one.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -35041,7 +35041,7 @@
         "confirm": {
          "prog": "loom review confirm",
          "usage": null,
-         "description": "`loom review`: read a decision with the quote it was mined from, its confirmation and\nits review history, and confirm it or withdraw your confirmation.\n\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --save d.json\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --history\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --from d.json --apply\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng\n  loom review withdraw 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --apply\n\n`show` reads the decision with memory.get_by_id and prints it, its origin, the quote with\nits speaker, offset and UTC time, its check flags, its confirmation and the full\ncontent_sha256. `--save FILE` writes {memory_id, namespace, content_sha256}.\n`--history` adds the review records, oldest first: who confirmed, corrected, marked it\nwrong or withdrew, when, and for a correction the text before and after it. A reject's\nreason and a reviewer's note are printed to writers of the namespace only. When the\nserver could not read the review records, the confirmation and the history say so; when\na review is closed to you, why. `--json` prints the server's answer.\n\n`confirm` sends decision.review with the hash given by --sha256 or read from --from FILE.\nWithout --apply nothing is sent: the command prints the operation's arguments. At a\nterminal you may leave the hash out: the command reads the decision, prints it with its\nfull content_sha256 and asks before it sends that hash. Off a terminal a hash is\nrequired. A confirm of a meeting or Slack decision says the conversation decided it, as\nwritten; it does not say you agree. A confirm of a document or recorded decision says it\nis right, as written. `withdraw` undoes your own confirmation; the text stays as it is.\nWriters of the namespace confirm any decision; a person whose verified email is on the\nmeeting's attendee list, or among the people of the Slack conversation, confirms with\nread access.\n\nExit codes of `show`: 0 for a decision printed, 1 when no decision with that id can be\nread, 2 when the server refused the read or could not be reached. Of `confirm` and\n`withdraw`: 0 for a review sent, or without --apply its arguments printed; 1 when the\nserver answered the review with an error, nothing was sent, no decision with that id can\nbe read at a terminal, or --from FILE holds no hash; 2 when the server refused the read\nor could not be reached, or a confirm off a terminal names no hash.\n",
+         "description": "`loom review`: read a decision with the quote it was mined from, its confirmation and\nits review history, and confirm, edit or mark it wrong, or withdraw your confirmation or\nmark.\n\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --save d.json\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --history\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --from d.json --apply\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng\n  loom review withdraw 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --apply\n  loom review correct 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\\n      --outcome \"Keep the in-process cache at 80 MB\" --sha256 <content_sha256> --apply\n  loom review reject 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\\n      --reason \"Not decided in this meeting\" --sha256 <content_sha256> --apply\n\n`show` reads the decision with memory.get_by_id and prints it, its origin, the quote with\nits speaker, offset and UTC time, its check flags, its confirmation and the full\ncontent_sha256. `--save FILE` writes {memory_id, namespace, content_sha256}.\n`--history` adds the review records, oldest first: who confirmed, corrected, marked it\nwrong or withdrew, when, and for a correction the text before and after it. A reject's\nreason and a reviewer's note are printed to writers of the namespace only. When the\nserver could not read the review records, the confirmation and the history say so; when\na review is closed to you, why. `--json` prints the server's answer.\n\n`confirm` sends decision.review with the hash given by --sha256 or read from --from FILE.\nWithout --apply nothing is sent: the command prints the operation's arguments. At a\nterminal you may leave the hash out: the command reads the decision, prints it with its\nfull content_sha256 and asks before it sends that hash. Off a terminal a hash is\nrequired. A confirm of a meeting or Slack decision says the conversation decided it, as\nwritten; it does not say you agree. A confirm of a document or recorded decision says it\nis right, as written. `withdraw` undoes your own confirmation; the text stays as it is.\nWriters of the namespace confirm any decision; a person whose verified email is on the\nmeeting's attendee list, or among the people of the Slack conversation, confirms with\nread access.\n\n`correct` writes the outcome, reasoning or alternatives you give (--alternative once per\nalternative) as the decision's new text and confirms it; its category and scenario stay.\n`reject` marks it wrong: it leaves search and is not mined again from its quote; the\nreason is kept on the review record only. Writers of the namespace correct and mark\nwrong; marking wrong a decision another person confirmed or edited, or a pinned one,\nneeds a namespace admin. `correct` and `reject` take the hash as `confirm` does, and at\na terminal may leave it out the same way: the command prints the decision with its full\ncontent_sha256 and asks. `withdraw` also undoes your own mark, which reopens the\ndecision; a namespace admin's withdraw reopens a decision another person marked wrong.\n\nExit codes of `show`: 0 for a decision printed, 1 when no decision with that id can be\nread, 2 when the server refused the read or could not be reached. Of `confirm`,\n`correct`, `reject` and `withdraw`: 0 for a review sent, or without --apply its\narguments printed; 1 when the server answered the review with an error, nothing was\nsent, no decision with that id can be read at a terminal, or --from FILE holds no hash;\n2 when the server refused the read or could not be reached, or a review naming a hash\nis sent off a terminal without one.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -35273,10 +35273,544 @@
           }
          ]
         },
+        "correct": {
+         "prog": "loom review correct",
+         "usage": null,
+         "description": "`loom review`: read a decision with the quote it was mined from, its confirmation and\nits review history, and confirm, edit or mark it wrong, or withdraw your confirmation or\nmark.\n\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --save d.json\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --history\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --from d.json --apply\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng\n  loom review withdraw 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --apply\n  loom review correct 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\\n      --outcome \"Keep the in-process cache at 80 MB\" --sha256 <content_sha256> --apply\n  loom review reject 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\\n      --reason \"Not decided in this meeting\" --sha256 <content_sha256> --apply\n\n`show` reads the decision with memory.get_by_id and prints it, its origin, the quote with\nits speaker, offset and UTC time, its check flags, its confirmation and the full\ncontent_sha256. `--save FILE` writes {memory_id, namespace, content_sha256}.\n`--history` adds the review records, oldest first: who confirmed, corrected, marked it\nwrong or withdrew, when, and for a correction the text before and after it. A reject's\nreason and a reviewer's note are printed to writers of the namespace only. When the\nserver could not read the review records, the confirmation and the history say so; when\na review is closed to you, why. `--json` prints the server's answer.\n\n`confirm` sends decision.review with the hash given by --sha256 or read from --from FILE.\nWithout --apply nothing is sent: the command prints the operation's arguments. At a\nterminal you may leave the hash out: the command reads the decision, prints it with its\nfull content_sha256 and asks before it sends that hash. Off a terminal a hash is\nrequired. A confirm of a meeting or Slack decision says the conversation decided it, as\nwritten; it does not say you agree. A confirm of a document or recorded decision says it\nis right, as written. `withdraw` undoes your own confirmation; the text stays as it is.\nWriters of the namespace confirm any decision; a person whose verified email is on the\nmeeting's attendee list, or among the people of the Slack conversation, confirms with\nread access.\n\n`correct` writes the outcome, reasoning or alternatives you give (--alternative once per\nalternative) as the decision's new text and confirms it; its category and scenario stay.\n`reject` marks it wrong: it leaves search and is not mined again from its quote; the\nreason is kept on the review record only. Writers of the namespace correct and mark\nwrong; marking wrong a decision another person confirmed or edited, or a pinned one,\nneeds a namespace admin. `correct` and `reject` take the hash as `confirm` does, and at\na terminal may leave it out the same way: the command prints the decision with its full\ncontent_sha256 and asks. `withdraw` also undoes your own mark, which reopens the\ndecision; a namespace admin's withdraw reopens a decision another person marked wrong.\n\nExit codes of `show`: 0 for a decision printed, 1 when no decision with that id can be\nread, 2 when the server refused the read or could not be reached. Of `confirm`,\n`correct`, `reject` and `withdraw`: 0 for a review sent, or without --apply its\narguments printed; 1 when the server answered the review with an error, nothing was\nsent, no decision with that id can be read at a terminal, or --from FILE holds no hash;\n2 when the server refused the read or could not be reached, or a review naming a hash\nis sent off a terminal without one.\n",
+         "epilog": null,
+         "formatter_class": "argparse:RawDescriptionHelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "dry_run": true
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": [
+            "memory_id"
+           ]
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "outcome",
+            "reasoning",
+            "alternatives",
+            "namespace",
+            "sha256",
+            "from_file",
+            "note",
+            "dry_run",
+            "dry_run",
+            "json",
+            "org",
+            "server",
+            "profile"
+           ]
+          }
+         ],
+         "mutually_exclusive": [
+          {
+           "required": false,
+           "dests": [
+            "sha256",
+            "from_file"
+           ]
+          },
+          {
+           "required": false,
+           "dests": [
+            "dry_run",
+            "dry_run"
+           ]
+          }
+         ],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--outcome"
+           ],
+           "dest": "outcome",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the decision's new outcome",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--reasoning"
+           ],
+           "dest": "reasoning",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the decision's new reasoning",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--alternative"
+           ],
+           "dest": "alternatives",
+           "action": "_AppendAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "a rejected alternative; once per alternative, replacing the decision's list",
+           "metavar": "TEXT"
+          },
+          {
+           "option_strings": [],
+           "dest": "memory_id",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "the decision's memory_id",
+           "metavar": "ID"
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "its namespace",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--sha256"
+           ],
+           "dest": "sha256",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the content_sha256 of the text you read (loom review show)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--from"
+           ],
+           "dest": "from_file",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "read the content_sha256 from a file `loom review show --save` wrote",
+           "metavar": "FILE"
+          },
+          {
+           "option_strings": [
+            "--note"
+           ],
+           "dest": "note",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "a note kept with the review",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--apply"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreFalseAction",
+           "default": true,
+           "const": false,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "send decision.review (default: dry run)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--dry-run"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreTrueAction",
+           "default": true,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print what --apply would send, send nothing (the default)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print the server's answer",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--server"
+           ],
+           "dest": "server",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--profile"
+           ],
+           "dest": "profile",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+           "metavar": null
+          }
+         ]
+        },
+        "reject": {
+         "prog": "loom review reject",
+         "usage": null,
+         "description": "`loom review`: read a decision with the quote it was mined from, its confirmation and\nits review history, and confirm, edit or mark it wrong, or withdraw your confirmation or\nmark.\n\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --save d.json\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --history\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --from d.json --apply\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng\n  loom review withdraw 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --apply\n  loom review correct 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\\n      --outcome \"Keep the in-process cache at 80 MB\" --sha256 <content_sha256> --apply\n  loom review reject 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\\n      --reason \"Not decided in this meeting\" --sha256 <content_sha256> --apply\n\n`show` reads the decision with memory.get_by_id and prints it, its origin, the quote with\nits speaker, offset and UTC time, its check flags, its confirmation and the full\ncontent_sha256. `--save FILE` writes {memory_id, namespace, content_sha256}.\n`--history` adds the review records, oldest first: who confirmed, corrected, marked it\nwrong or withdrew, when, and for a correction the text before and after it. A reject's\nreason and a reviewer's note are printed to writers of the namespace only. When the\nserver could not read the review records, the confirmation and the history say so; when\na review is closed to you, why. `--json` prints the server's answer.\n\n`confirm` sends decision.review with the hash given by --sha256 or read from --from FILE.\nWithout --apply nothing is sent: the command prints the operation's arguments. At a\nterminal you may leave the hash out: the command reads the decision, prints it with its\nfull content_sha256 and asks before it sends that hash. Off a terminal a hash is\nrequired. A confirm of a meeting or Slack decision says the conversation decided it, as\nwritten; it does not say you agree. A confirm of a document or recorded decision says it\nis right, as written. `withdraw` undoes your own confirmation; the text stays as it is.\nWriters of the namespace confirm any decision; a person whose verified email is on the\nmeeting's attendee list, or among the people of the Slack conversation, confirms with\nread access.\n\n`correct` writes the outcome, reasoning or alternatives you give (--alternative once per\nalternative) as the decision's new text and confirms it; its category and scenario stay.\n`reject` marks it wrong: it leaves search and is not mined again from its quote; the\nreason is kept on the review record only. Writers of the namespace correct and mark\nwrong; marking wrong a decision another person confirmed or edited, or a pinned one,\nneeds a namespace admin. `correct` and `reject` take the hash as `confirm` does, and at\na terminal may leave it out the same way: the command prints the decision with its full\ncontent_sha256 and asks. `withdraw` also undoes your own mark, which reopens the\ndecision; a namespace admin's withdraw reopens a decision another person marked wrong.\n\nExit codes of `show`: 0 for a decision printed, 1 when no decision with that id can be\nread, 2 when the server refused the read or could not be reached. Of `confirm`,\n`correct`, `reject` and `withdraw`: 0 for a review sent, or without --apply its\narguments printed; 1 when the server answered the review with an error, nothing was\nsent, no decision with that id can be read at a terminal, or --from FILE holds no hash;\n2 when the server refused the read or could not be reached, or a review naming a hash\nis sent off a terminal without one.\n",
+         "epilog": null,
+         "formatter_class": "argparse:RawDescriptionHelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "dry_run": true
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": [
+            "memory_id"
+           ]
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "reason",
+            "namespace",
+            "sha256",
+            "from_file",
+            "note",
+            "dry_run",
+            "dry_run",
+            "json",
+            "org",
+            "server",
+            "profile"
+           ]
+          }
+         ],
+         "mutually_exclusive": [
+          {
+           "required": false,
+           "dests": [
+            "sha256",
+            "from_file"
+           ]
+          },
+          {
+           "required": false,
+           "dests": [
+            "dry_run",
+            "dry_run"
+           ]
+          }
+         ],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--reason"
+           ],
+           "dest": "reason",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "why it is wrong, kept on the record",
+           "metavar": null
+          },
+          {
+           "option_strings": [],
+           "dest": "memory_id",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "the decision's memory_id",
+           "metavar": "ID"
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "its namespace",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--sha256"
+           ],
+           "dest": "sha256",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the content_sha256 of the text you read (loom review show)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--from"
+           ],
+           "dest": "from_file",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "read the content_sha256 from a file `loom review show --save` wrote",
+           "metavar": "FILE"
+          },
+          {
+           "option_strings": [
+            "--note"
+           ],
+           "dest": "note",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "a note kept with the review",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--apply"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreFalseAction",
+           "default": true,
+           "const": false,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "send decision.review (default: dry run)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--dry-run"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreTrueAction",
+           "default": true,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print what --apply would send, send nothing (the default)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print the server's answer",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--server"
+           ],
+           "dest": "server",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--profile"
+           ],
+           "dest": "profile",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+           "metavar": null
+          }
+         ]
+        },
         "withdraw": {
          "prog": "loom review withdraw",
          "usage": null,
-         "description": "`loom review`: read a decision with the quote it was mined from, its confirmation and\nits review history, and confirm it or withdraw your confirmation.\n\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --save d.json\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --history\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --from d.json --apply\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng\n  loom review withdraw 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --apply\n\n`show` reads the decision with memory.get_by_id and prints it, its origin, the quote with\nits speaker, offset and UTC time, its check flags, its confirmation and the full\ncontent_sha256. `--save FILE` writes {memory_id, namespace, content_sha256}.\n`--history` adds the review records, oldest first: who confirmed, corrected, marked it\nwrong or withdrew, when, and for a correction the text before and after it. A reject's\nreason and a reviewer's note are printed to writers of the namespace only. When the\nserver could not read the review records, the confirmation and the history say so; when\na review is closed to you, why. `--json` prints the server's answer.\n\n`confirm` sends decision.review with the hash given by --sha256 or read from --from FILE.\nWithout --apply nothing is sent: the command prints the operation's arguments. At a\nterminal you may leave the hash out: the command reads the decision, prints it with its\nfull content_sha256 and asks before it sends that hash. Off a terminal a hash is\nrequired. A confirm of a meeting or Slack decision says the conversation decided it, as\nwritten; it does not say you agree. A confirm of a document or recorded decision says it\nis right, as written. `withdraw` undoes your own confirmation; the text stays as it is.\nWriters of the namespace confirm any decision; a person whose verified email is on the\nmeeting's attendee list, or among the people of the Slack conversation, confirms with\nread access.\n\nExit codes of `show`: 0 for a decision printed, 1 when no decision with that id can be\nread, 2 when the server refused the read or could not be reached. Of `confirm` and\n`withdraw`: 0 for a review sent, or without --apply its arguments printed; 1 when the\nserver answered the review with an error, nothing was sent, no decision with that id can\nbe read at a terminal, or --from FILE holds no hash; 2 when the server refused the read\nor could not be reached, or a confirm off a terminal names no hash.\n",
+         "description": "`loom review`: read a decision with the quote it was mined from, its confirmation and\nits review history, and confirm, edit or mark it wrong, or withdraw your confirmation or\nmark.\n\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --save d.json\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --history\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --from d.json --apply\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng\n  loom review withdraw 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --apply\n  loom review correct 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\\n      --outcome \"Keep the in-process cache at 80 MB\" --sha256 <content_sha256> --apply\n  loom review reject 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\\n      --reason \"Not decided in this meeting\" --sha256 <content_sha256> --apply\n\n`show` reads the decision with memory.get_by_id and prints it, its origin, the quote with\nits speaker, offset and UTC time, its check flags, its confirmation and the full\ncontent_sha256. `--save FILE` writes {memory_id, namespace, content_sha256}.\n`--history` adds the review records, oldest first: who confirmed, corrected, marked it\nwrong or withdrew, when, and for a correction the text before and after it. A reject's\nreason and a reviewer's note are printed to writers of the namespace only. When the\nserver could not read the review records, the confirmation and the history say so; when\na review is closed to you, why. `--json` prints the server's answer.\n\n`confirm` sends decision.review with the hash given by --sha256 or read from --from FILE.\nWithout --apply nothing is sent: the command prints the operation's arguments. At a\nterminal you may leave the hash out: the command reads the decision, prints it with its\nfull content_sha256 and asks before it sends that hash. Off a terminal a hash is\nrequired. A confirm of a meeting or Slack decision says the conversation decided it, as\nwritten; it does not say you agree. A confirm of a document or recorded decision says it\nis right, as written. `withdraw` undoes your own confirmation; the text stays as it is.\nWriters of the namespace confirm any decision; a person whose verified email is on the\nmeeting's attendee list, or among the people of the Slack conversation, confirms with\nread access.\n\n`correct` writes the outcome, reasoning or alternatives you give (--alternative once per\nalternative) as the decision's new text and confirms it; its category and scenario stay.\n`reject` marks it wrong: it leaves search and is not mined again from its quote; the\nreason is kept on the review record only. Writers of the namespace correct and mark\nwrong; marking wrong a decision another person confirmed or edited, or a pinned one,\nneeds a namespace admin. `correct` and `reject` take the hash as `confirm` does, and at\na terminal may leave it out the same way: the command prints the decision with its full\ncontent_sha256 and asks. `withdraw` also undoes your own mark, which reopens the\ndecision; a namespace admin's withdraw reopens a decision another person marked wrong.\n\nExit codes of `show`: 0 for a decision printed, 1 when no decision with that id can be\nread, 2 when the server refused the read or could not be reached. Of `confirm`,\n`correct`, `reject` and `withdraw`: 0 for a review sent, or without --apply its\narguments printed; 1 when the server answered the review with an error, nothing was\nsent, no decision with that id can be read at a terminal, or --from FILE holds no hash;\n2 when the server refused the read or could not be reached, or a review naming a hash\nis sent off a terminal without one.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -35473,6 +36007,8 @@
        "aliases_of": {
         "show": "loom review show",
         "confirm": "loom review confirm",
+        "correct": "loom review correct",
+        "reject": "loom review reject",
         "withdraw": "loom review withdraw"
        },
        "choices_help": [
@@ -35487,8 +36023,18 @@
          "metavar": "confirm"
         },
         {
+         "dest": "correct",
+         "help": "edit a decision's outcome, reasoning or alternatives and confirm it, by the hash of the text you read",
+         "metavar": "correct"
+        },
+        {
+         "dest": "reject",
+         "help": "mark a decision wrong, by the hash of the text you read; it leaves search and is not mined again from its quote",
+         "metavar": "reject"
+        },
+        {
          "dest": "withdraw",
-         "help": "withdraw your own confirmation of a decision; its text stays as it is",
+         "help": "withdraw your own confirmation of a decision, or your mark, which reopens it",
          "metavar": "withdraw"
         }
        ]
@@ -59676,6 +60222,310 @@
       }
      ]
     },
+    "pr": {
+     "prog": "loom pr",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": [
+        "pr_command"
+       ]
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help"
+       ]
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [],
+       "dest": "pr_command",
+       "action": "_SubParsersAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": "A...",
+       "type": null,
+       "required": true,
+       "help": null,
+       "metavar": null,
+       "subcommands": {
+        "decisions": {
+         "prog": "loom pr decisions",
+         "usage": null,
+         "description": "`loom pr decisions`: preview and apply the Loom decisions block of a pull request's\ndescription, the current decisions of the runs behind the PR as the server renders them.\n\n  loom pr decisions         # the open PR of this checkout's branch\n  loom pr decisions 42      # PR 42\n  loom pr decisions 42 --repo github.com/acme/shop --apply --expect 9c1e04b7aa21\n\nThe repository is `--repo` (host/owner/name), else gh's default repository of the\ncheckout, else its origin. On github.com gh reads the PR (sign in with `gh auth login`):\nthe one named, else the open PR of the checkout's branch pushed to its push remote (its\norigin unless git names another). The runs are the ones linked to the PR and the one\n`--run` names, in `--namespace` (default: the token's); with neither, your runs on the\nPR's head branch.\n\nWithout `--apply` it prints the decisions with their dashboard links, the block as\nreviewers read it, what applying adds and removes, and the command that applies this\nblock; `--raw` also prints the block's Markdown. The command writes the description with\n`gh pr edit`, only while the block is still the one shown (`--expect`). A block edited by\nhand is not replaced without `--overwrite`. Text outside the block never changes. With\nno open PR for the branch, or on a host other than github.com, it prints the block to\npaste. `--json` prints the server's answer in place of the lines.\n\nExit 0 when the block is shown, applied or already current, or there is nothing to add.\nExit 1 when nothing is written: no run found, a part of the decisions could not be read,\nthe description's block is broken or leaves no room, the block changed since it was\nshown or was edited by hand, or `--apply` has no PR on github.com to write. Exit 2 when\nthe command could not run: no repository you can read, gh missing or signed out, a\nfailed gh call, no branch to look a PR up by (outside a checkout or on a detached HEAD),\na PR that gh resolves to another repository, a description that could not be handed to\ngh, a refusal of the server, a server out of reach, or a server that does not serve\ndecision.pr_block.\n",
+         "epilog": null,
+         "formatter_class": "argparse:RawDescriptionHelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": [
+            "number"
+           ]
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "repo",
+            "apply",
+            "expect",
+            "overwrite",
+            "raw",
+            "run",
+            "namespace",
+            "json",
+            "org",
+            "server",
+            "profile"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [],
+           "dest": "number",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": "?",
+           "type": "loom.cli_pr_decisions:_pr_number",
+           "required": false,
+           "help": "the PR; default the branch's open PR",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--repo"
+           ],
+           "dest": "repo",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "host/owner/name; default gh's default repository, else origin",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--apply"
+           ],
+           "dest": "apply",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "write the block into the description with gh",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--expect"
+           ],
+           "dest": "expect",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "apply only if the block is still this one",
+           "metavar": "HASH"
+          },
+          {
+           "option_strings": [
+            "--overwrite"
+           ],
+           "dest": "overwrite",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "replace hand edits inside the block",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--raw"
+           ],
+           "dest": "raw",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "also print the raw block",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--run"
+           ],
+           "dest": "run",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "read this run's decisions too",
+           "metavar": "ID"
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the namespace of --run and of your runs (default: the token's)",
+           "metavar": "NS"
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print the server's answer",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--server"
+           ],
+           "dest": "server",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--profile"
+           ],
+           "dest": "profile",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+           "metavar": null
+          }
+         ]
+        }
+       },
+       "aliases_of": {
+        "decisions": "loom pr decisions"
+       },
+       "choices_help": [
+        {
+         "dest": "decisions",
+         "help": "preview or apply the Loom decisions block of a PR",
+         "metavar": "decisions"
+        }
+       ]
+      }
+     ]
+    },
     "catch-up": {
      "prog": "loom catch-up",
      "usage": null,
@@ -60824,6 +61674,7 @@
     "runs": "loom runs",
     "guardrails": "loom guardrails",
     "why": "loom why",
+    "pr": "loom pr",
     "catch-up": "loom catch-up",
     "questions": "loom questions"
    },
@@ -61260,7 +62111,7 @@
     },
     {
      "dest": "review",
-     "help": "Read a meeting or chat decision with the quote it was mined from, and confirm it or withdraw your confirmation by the hash of the text you read (`loom review --help`).",
+     "help": "Read a meeting or chat decision with the quote it was mined from, and confirm, edit, mark wrong or withdraw by the hash of the text you read (`loom review --help`).",
      "metavar": "review"
     },
     {
@@ -61367,6 +62218,11 @@
      "dest": "why",
      "help": "Print why lines of a file exist: the merged pull requests that last changed them, the runs behind each and the decisions linked to the file (`loom why --help`).",
      "metavar": "why"
+    },
+    {
+     "dest": "pr",
+     "help": "Preview and apply the Loom decisions block of a pull request's description through gh (`loom pr decisions --help`).",
+     "metavar": "pr"
     },
     {
      "dest": "catch-up",
