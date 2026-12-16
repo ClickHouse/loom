@@ -6374,22 +6374,23 @@ full stop covers it.
      serves. The mixed-version gate does not check this rule.
 
 329. **The JVM worker** (`code_scip_jvm_delta`, off by default; no migration). The JVM
-     worker writes only what JVM uploads write (`scip_commit_jvm`,
-     `scip_commit_jvm_refused`, `tier_health:jvm`). Its delta files stay in the entry's
-     work directory, which N-1 never reads. N-1 runs no JVM worker, and its upload harness
-     does not yield to N's worker: the worker is off by default, and an operator stops
-     host runs of the upload harness before turning it on. Under the Postgres authority
-     an N-1 workers pod runs its own shard's entries and never hands them over (rule 6),
-     so an entry in that shard gets no JVM pass until an N pod owns the shard, while N
-     pods run the JVM passes of theirs; elsewhere no JVM pass runs while N-1 leads the
-     workers. N-1's checkout sweep may remove a `.jvm` checkout of an entry that names no
-     producer; N's worker clones it again. N-1 shows the `jvm_not_built` note with an
-     unknown kind. N-1 neither reads nor writes the checkout marker in `.git`, and runs no
-     JVM worker that would clean the checkout. A jvm entry whose `scip_checkout_dir` names
-     an existing tree Loom did not create is refused by N's worker with kind
-     `permission`, where N-1's upload harness read it through a worktree. A rollback to a
-     build without the worker leaves `code_scip_jvm_cache` on disk; the operator removes
-     it. The mixed-version gate does not check this rule.
+     worker writes `scip_commit_jvm` and `tier_health:jvm`, as JVM uploads do, and
+     `scip_commit_jvm_refused`, which only N's worker reads (`refusal_held`). Its delta
+     files stay in the entry's work directory, which N-1 never reads. N-1 runs no JVM
+     worker, and its upload harness does not yield to N's worker: the worker is off by
+     default, and an operator stops host runs of the upload harness before turning it
+     on. Under the Postgres authority an N-1 workers pod runs its own shard's entries
+     and never hands them over (rule 6), so an entry in that shard gets no JVM pass
+     until an N pod owns the shard, while N pods run the JVM passes of theirs; elsewhere
+     no JVM pass runs while N-1 leads the workers. N-1's checkout sweep may remove a
+     `.jvm` checkout of an entry that names no producer; N's worker clones it again. N-1
+     shows the `jvm_not_built` note with an unknown kind. N-1 neither reads nor writes
+     the checkout marker in `.git`, and runs no JVM worker that would clean the
+     checkout. A jvm entry whose `scip_checkout_dir` names an existing tree Loom did not
+     create is refused by N's worker with kind `permission`, where N-1's upload harness
+     read it through a worktree. A rollback to a build without the worker leaves
+     `code_scip_jvm_cache` on disk; the operator removes it. The mixed-version gate does
+     not check this rule.
 
 ## What checks them
 

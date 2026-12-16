@@ -229,8 +229,6 @@ async def test_first_run_is_full_and_retires_gone_documents(host: _Host) -> None
 
 @pytest.mark.asyncio
 async def test_window_moves_watermark_with_reached_at(host: _Host) -> None:
-    from server.code.workers.scip_apply import watermark_time
-
     _delta_out(host, ["src/main/java/App.java"])
     repo = _Repo(git_head=HEAD, scip_commit_jvm=BASE)
     res = await _pass(repo)
@@ -239,7 +237,7 @@ async def test_window_moves_watermark_with_reached_at(host: _Host) -> None:
     assert [kw for _, kw in host.applied] == [{"tier": "jvm"}]
     assert host.applied[0][0].deleted_files == []  # a window retires only what it names
     [(_, value, at)] = [row for row in repo.writes if row[0] == "scip_commit_jvm"]
-    assert value == HEAD and at == watermark_time(int(T0.timestamp())) == T0
+    assert value == HEAD and at == T0
     w.gc_tier_checkout.assert_awaited_once()  # the tier's own checkout, once it took it
 
 
@@ -261,6 +259,26 @@ async def test_reached_at_is_read_before_the_target(
     await _pass(repo)
     [(_, _, at)] = [row for row in repo.writes if row[0] == "scip_commit_jvm"]
     assert at == T0
+
+
+@pytest.mark.asyncio
+async def test_a_git_head_written_after_the_state_read_skips(
+    host: _Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first fast-tier pass writes git_head between the state read and the target's:
+    the pass has no time to date the watermark by, so it builds nothing and writes no
+    watermark, which apply time would date after the build began."""
+    repo = _Repo()
+    real_target = w.compiler_target
+
+    async def first_pass_lands(r: Any, cfg: Any) -> str:
+        repo.state["git_head"], repo.at["git_head"] = HEAD, T1
+        return await real_target(r, cfg)
+
+    monkeypatch.setattr(w, "compiler_target", first_pass_lands)
+    res = await _pass(repo)
+    assert res.skipped == ["code-jvm: git_head not seeded"] and not res.errors
+    assert host.harness == [] and host.git == [] and repo.writes == []
 
 
 @pytest.mark.asyncio
@@ -514,16 +532,19 @@ def test_an_unreadable_jdk_version_skips(toolchain: tuple[Path, Path]) -> None:
 
 
 @pytest.mark.asyncio
-async def test_unsafe_cache_root_skips(host: _Host, monkeypatch: pytest.MonkeyPatch) -> None:
-    home = Path.home()
-    before = sorted(os.listdir(home))
+async def test_unsafe_cache_root_skips(
+    host: _Host, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))  # Path.home() reads HOME
     monkeypatch.setattr(settings, "code_scip_jvm_cache", str(home))
     res = await _pass(_Repo(git_head=HEAD, scip_commit_jvm=BASE))
     [skip] = res.skipped
     assert skip.startswith(f"code-jvm: code_scip_jvm_cache {home}: ")
     assert "HOME" in skip
     assert host.git == [] and host.harness == []
-    assert sorted(os.listdir(home)) == before
+    assert list(home.iterdir()) == []
 
 
 # ---------------------------------------------------------------------------

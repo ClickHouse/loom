@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import importlib
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -52,8 +53,10 @@ def _repo(watermark: str, **state: str) -> AsyncMock:
     async def get_state(org: str, ns: str, key: str) -> str:
         return values.get(key, "")
 
-    async def all_state(org: str, ns: str) -> dict[str, dict[str, str]]:
-        return {key: {"value": value} for key, value in values.items()}
+    async def all_state(org: str, ns: str) -> dict[str, dict[str, Any]]:
+        # naive UTC, as code_index_state's updated_at reads
+        at = datetime(2026, 1, 1, 12, 0)
+        return {key: {"value": value, "updated_at": at} for key, value in values.items()}
 
     repo.get_state.side_effect = get_state
     repo.all_state.side_effect = all_state

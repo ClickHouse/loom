@@ -359,18 +359,46 @@ class _MavenTree(_FakeRepo):
         return []
 
 
+_JVM_OFF = (
+    "scip-java's worker is off by default in this release (LOOM_CODE_SCIP_JVM_DELTA_ENABLED): "
+    "turned on, it runs the repository's Maven build on every merge and downloads every "
+    "dependency on each pass."
+)
+
+
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("enabled", "apply", "warning"),
+    [
+        (False, False, _JVM_OFF),
+        (
+            False,
+            True,
+            f"{_JVM_OFF} An index uploaded through code.scip_ingest still applies "
+            "(code.scip_status shows a batch already sent).",
+        ),
+        (
+            True,
+            True,
+            "scip-java is available for this tree but has not run "
+            "(code_scip_jvm_delta, code_scip_apply).",
+        ),
+    ],
+    ids=["off", "off-uploads", "on"],
+)
 async def test_the_jvm_card_names_both_workers_that_move_its_watermark(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, enabled: bool, apply: bool, warning: str
 ) -> None:
     """An entry naming jvm gets the jvm card: the worker's per-merge delta and the
-    uploads code_scip_apply applies both move scip_commit_jvm. A server cannot tell
-    whether a workers pod runs the worker, so with it off here the warning names both."""
+    uploads code_scip_apply applies both move scip_commit_jvm. A server reads its own
+    switches, which the chart gives its web and workers pods alike: with the worker off,
+    the warning says it is off on purpose; with it on, that it has not run yet."""
     from server.code.api.models_status import CodeIndexStatusInput
 
     monkeypatch.setattr(index_status, "CodeRepo", _MavenTree)
     monkeypatch.setattr(settings, "storage", "clickhouse")
-    monkeypatch.setattr(settings, "code_scip_jvm_delta_enabled", False)
+    monkeypatch.setattr(settings, "code_scip_jvm_delta_enabled", enabled)
+    monkeypatch.setattr(settings, "code_scip_apply_enabled", apply)
     monkeypatch.setattr(
         settings, "code_repos_json", '[{"namespace": "code-clickhouse", "scip_producer": "jvm"}]'
     )
@@ -384,10 +412,7 @@ async def test_the_jvm_card_names_both_workers_that_move_its_watermark(
         "Per-merge delta in the tier's working tree, a Maven build per module; a first run "
         "indexes the tree. Uploads through code.scip_ingest move it too."
     )
-    assert [w for w in out.quality_warnings if w.startswith("scip-java")] == [
-        "scip-java is available for this tree but has not run "
-        "(code_scip_jvm_delta, code_scip_apply)."
-    ]
+    assert [w for w in out.quality_warnings if w.startswith("scip-java")] == [warning]
 
 
 @pytest.mark.asyncio

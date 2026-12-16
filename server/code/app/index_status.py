@@ -40,7 +40,7 @@ from server.code.app.spans import set_code_span_attributes
 from server.code.domain.event_coverage import coverage_cause, coverage_for
 from server.code.domain.extract.lang_text import LANE_EXTENSIONS, TEXT_LANG, TEXT_SOURCE_LANGUAGES
 from server.code.domain.index import repo_documents
-from server.code.domain.index.compiler_tiers import state_value
+from server.code.domain.index.compiler_tiers import TierSpec, state_value
 from server.code.domain.index.state import IndexState, shown_detail
 from server.code.store.index import CodeRepo, counts_kept_s
 from server.core.background import create_deferred_task
@@ -517,6 +517,7 @@ async def _index_quality(
     fetch_overdue: bool,
 ) -> tuple[list[str], list[str]]:
     from server.code.app.index.producer_inference import tree_producers, worker_owns
+    from server.code.app.index.tier_health import RECORDED_BY
     from server.code.domain.index.compiler_tiers import TIERS
     from server.code.domain.index.repos import externally_indexed
     from server.workers.registry import enabled_worker_names
@@ -542,8 +543,9 @@ async def _index_quality(
         warnings.append("Fast index has not completed its first pass.")
     if fetch_overdue:
         warnings.append("The repository mirror is overdue for a fetch.")
+    enabled = enabled_worker_names()
     # code_scip_apply moves a tier's watermark when it applies an upload for it
-    applies_uploads = "code_scip_apply" in enabled_worker_names()
+    applies_uploads = "code_scip_apply" in enabled
     switched_off = _switched_off_notes(applies_uploads=applies_uploads)
     for producer in candidates:
         spec = next((tier for tier in TIERS if tier.producer == producer), None)
@@ -559,18 +561,33 @@ async def _index_quality(
         elif producer in switched_off:
             # with uploads applied, no watermark means no upload has been applied yet
             warnings.append(switched_off[producer])
+        elif spec.off_note and RECORDED_BY[producer] not in enabled:
+            # a server's switched_off is empty, but its web pods read the switches the
+            # workers pods run with: the chart gives both the same settings
+            warnings.append(_off_note(spec, applies_uploads=applies_uploads))
         else:
             names = ", ".join(spec.workers)
             warnings.append(f"{spec.tool} is available for this tree but has not run ({names}).")
     return candidates, warnings
 
 
+def _off_note(spec: TierSpec, *, applies_uploads: bool) -> str:
+    """The text of a tier whose worker is off on purpose (`TierSpec.off_note`), which asks
+    for no switch; where code_scip_apply runs, it adds that an uploaded index still
+    applies."""
+    if not applies_uploads:
+        return spec.off_note
+    return (
+        f"{spec.off_note} An index uploaded through code.scip_ingest still applies "
+        "(code.scip_status shows a batch already sent)."
+    )
+
+
 def _switched_off_notes(*, applies_uploads: bool) -> dict[str, str]:
     """A note per compiler tier none of whose workers runs anywhere (`switched_off_tiers`).
     With `applies_uploads` (code_scip_apply runs), the text is for a tier with no watermark:
     it names code.scip_ingest and code.scip_status beside the switch. A tier whose worker is
-    off on purpose says so (`TierSpec.off_note`) instead of asking for the switch, and,
-    where code_scip_apply runs, adds that an uploaded index still applies."""
+    off on purpose gets its own text (`_off_note`)."""
     from server.code.app.index.tier_health import RECORDED_BY, switched_off_tiers
     from server.code.domain.index.compiler_tiers import TIERS
 
@@ -582,12 +599,7 @@ def _switched_off_notes(*, applies_uploads: bool) -> dict[str, str]:
         tiers = [tier for tier, worker in RECORDED_BY.items() if worker in spec.workers]
         if off.issuperset(tiers):
             if spec.off_note:
-                notes[spec.producer] = spec.off_note + (
-                    " An index uploaded through code.scip_ingest still applies "
-                    "(code.scip_status shows a batch already sent)."
-                    if applies_uploads
-                    else ""
-                )
+                notes[spec.producer] = _off_note(spec, applies_uploads=applies_uploads)
                 continue
             names = " and ".join(f"LOOM_{RECORDED_BY[tier].upper()}_ENABLED" for tier in tiers)
             if applies_uploads:

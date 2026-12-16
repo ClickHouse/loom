@@ -206,8 +206,13 @@ def _tools() -> tuple[_Tools | None, str]:
     mvn = shutil.which("mvn", path=path)
     if mvn is None:
         return None, "mvn missing (Maven on PATH or in LOOM_CODE_SCIP_JVM_BIN_DIR)"
-    homes = (*map(Path, _bin_dirs()), java_home, Path(mvn).resolve().parent.parent)
-    mounts = [m for d in (*homes, scip_java.resolve().parent) for m in tool_mounts(d)]
+    tool_dirs = (
+        *map(Path, _bin_dirs()),
+        java_home,
+        Path(mvn).resolve().parent.parent,
+        scip_java.resolve().parent,
+    )
+    mounts = [m for d in tool_dirs for m in tool_mounts(d)]
     return _Tools(scip_java, java_home, path, list(dict.fromkeys(mounts))), ""
 
 
@@ -243,7 +248,9 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipJvmDeltaRes
     state = await repo.all_state(cfg.org, cfg.namespace)
     reached_at = written_at(state.get("git_head"))  # before the target: the watermark's time
     target = await compiler_target(repo, cfg)
-    if not target:
+    # a git_head the first fast pass wrote after the read above has no time to date the
+    # watermark by: the next pass reads both
+    if not target or not reached_at:
         result.skipped.append(f"{cfg.namespace}: git_head not seeded")
         return None
     scip_commit = str((state.get(WATERMARK) or {}).get("value") or "")
