@@ -820,7 +820,8 @@ async def _write_kept(
     a stored decision not found gone is not written, under a new key or the key of a
     stored decision not found stated; nor is one that states a decision a person deleted,
     a line of the PR's unedited block or a team decision a run linked to the PR recorded
-    (`_held`), nor a new one past the source's `max_candidates` (`_on_record`)."""
+    (`_held`), nor one past the source's `max_candidates` whose key is not an own row
+    still stated (`_on_record`), the own rows' candidates going first (`_cap_order`)."""
     written: set[str] = set()
     discoveries = 0
     on_record = _on_record(source, state)
@@ -830,7 +831,7 @@ async def _write_kept(
         for key, heir in state.heirs.items()
         if state.still.get(key) is not False and state.still.get(heir) is not True
     }
-    for cand, section, texts in state.kept:
+    for cand, section, texts in _cap_order(source, state):
         if not _may_go_on(report, may_write):
             return None
         key = svc.decision_key(cand.category, cand.scenario)
@@ -914,6 +915,18 @@ _HOLDS_A_ROW: Final[frozenset[Action]] = frozenset(
         "reviewer_corrected",
     }
 )
+
+
+def _cap_order(source: ExtractSource, state: _Kept) -> list[tuple[dx.Candidate, str, list[str]]]:
+    """The kept candidates in the order `_write_kept` reconciles them: under a cap the
+    own rows' first, in the reply's order, so a revision of a row the text edited keeps
+    its place before a new decision takes it."""
+    if not source.max_candidates:
+        return state.kept
+    return sorted(
+        state.kept,
+        key=lambda k: svc.decision_key(k[0].category, k[0].scenario) not in state.own_keys,
+    )
 
 
 def _on_record(source: ExtractSource, state: _Kept) -> set[str]:

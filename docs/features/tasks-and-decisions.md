@@ -1041,11 +1041,12 @@ loom decisions extract-pr --org O --namespace CODE_NS --pr 42 --apply    # write
   `[fence line removed]`. The decisions already known, the candidates and the stored
   statements are sent as JSON.
 - **What it writes**: at most 5 decisions a PR, each with an exact quote of its outcome
-  and of at least one reason the support check supports. A decision an earlier read wrote
-  that the description still states keeps its place, so a new one past the 5 is dropped;
-  a candidate it never writes (below) takes none of the 5, and neither does a row the
-  description no longer states. A section headed Summary or Background states the PR's
-  own decisions, unlike a document's recap. Each goes into the trunk under the
+  and of at least one reason the support check supports. The decisions an earlier read
+  wrote come first: one the description still states keeps its place, and one it now
+  words otherwise is revised in its place, so a new decision past the 5 is dropped. A
+  candidate it never writes (below) takes none of the 5, and neither does a row the
+  description no longer states or one a person marked wrong. A section headed Summary or
+  Background states the PR's own decisions, unlike a document's recap. Each goes into the trunk under the
   extractor's identity, undecided (`decision:proposed`), tagged
   `source-kind:pr_description` and the repository's `repo:<id>`, citing
   `pr:<host>/<owner>/<name>#<n>`, with the PR's changed files its quotes name (all of them

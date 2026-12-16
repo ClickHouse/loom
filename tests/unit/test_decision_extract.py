@@ -6281,6 +6281,47 @@ async def test_a_reread_keeps_at_most_five_rows_citing_the_pr(monkeypatch) -> No
 
 
 @pytest.mark.asyncio
+async def test_a_revision_of_an_edited_row_keeps_its_place_before_a_new_decision(
+    monkeypatch,
+) -> None:
+    """The PR holds five decisions and its description now words the fifth otherwise. A
+    re-read emits a new decision first, then the four and the fifth revised: the revision
+    keeps the fifth place and the new decision is dropped, whatever the reply's order."""
+    stored, (new,) = _retries(5), _retries(6)[5:]
+    edited = {**stored[4], "outcome": "retry with exponential backoff and jitter, case 4"}
+    world = _pr_world(monkeypatch, [new, *stored[:4], edited])
+    for c in stored:
+        world.record(_key(c), _same_fields(c), source_resource_id=PR_URI)
+    world.edges = [_pr_edge(r.memory_key, r.memory_id) for r in world.rows]
+    world.gone_keys.add(_key(edited))
+    report = await _pr_run()
+    assert report.error == ""
+    assert [r.memory_key for r in report.records] == [_key(c) for c in stored]
+    assert report.records[-1].action == "revised"
+    assert world.recorded[-1].outcome == edited["outcome"]
+    assert [d.reason for d in report.dropped] == ["the pull request already has 5 decisions"]
+    assert report.retired == [] and world.deletes == []
+
+
+@pytest.mark.asyncio
+async def test_a_row_marked_wrong_takes_no_place_of_the_five(monkeypatch) -> None:
+    """Four stated rows and one a person marked wrong cite the PR. A re-read that names
+    the marked one and a new decision leaves the marked row as it is and writes the new
+    one: the marked row holds none of the five places."""
+    stored, (new,), wrong = _retries(4), _retries(6)[5:], _dead_letters()
+    world = _pr_world(monkeypatch, [wrong, new])
+    for c in stored:
+        world.record(_key(c), _same_fields(c), source_resource_id=PR_URI)
+    world.record(_key(wrong), _same_fields(wrong), source_resource_id=PR_URI, status="rejected")
+    world.edges = [_pr_edge(r.memory_key, r.memory_id) for r in world.rows]
+    report = await _pr_run()
+    assert report.error == ""
+    actions = {r.memory_key: r.action for r in report.records}
+    assert actions == {_key(wrong): "rejected", _key(new): "written"}
+    assert report.dropped == []
+
+
+@pytest.mark.asyncio
 async def test_a_decision_stated_under_summary_is_written(monkeypatch) -> None:
     """A PR's Summary states the change itself: a document's recap rule does not drop
     its outcome quote."""

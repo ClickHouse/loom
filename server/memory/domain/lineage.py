@@ -235,9 +235,10 @@ def parse_pr_citation(resource_id: str) -> PrCitation | None:
 
 
 def is_pr_address(source_uri: str) -> bool:
-    """Whether an edge's address is a PR description's (`PR_ADDRESS_PATTERN`). A merged
-    PR's description stays where it is and no knowledge document backs it, so the edge
-    never reads gone. A knowledge document stored at such an address reads live too."""
+    """Whether an edge's address has a PR description's shape (`PR_ADDRESS_PATTERN`). A
+    merged PR's description stays where it is and no knowledge document backs it, so the
+    cascade reads such an address live while no document row and no privacy removal is
+    there (`decision_causes.is_pr_description`)."""
     return _PR_ADDRESS.fullmatch(source_uri) is not None
 
 

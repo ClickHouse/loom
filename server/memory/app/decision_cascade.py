@@ -36,7 +36,7 @@ from typing import Any, Final, NamedTuple
 from server.core import leases, namespace_write_marks, org_registry
 from server.core.ch import own_write_reads
 from server.core.datetimes import as_aware_utc, utc_now
-from server.knowledge.app import document_removals, document_state
+from server.knowledge.app import document_state
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain.assigned_source import is_copy_address
 from server.knowledge.domain.removals import Removal
@@ -58,7 +58,6 @@ from server.memory.domain.lineage import (
     LineageEdge,
     MemoryKey,
     cited_section,
-    is_pr_address,
     item_time_of,
     item_type_of,
     origin_of,
@@ -88,8 +87,6 @@ NAMESPACE_LEASE_TTL_S: Final = 120  # not a setting: the lease one namespace's p
 SEEN_MAX: Final = 20000  # not a setting: the process memory bound of _SEEN
 CASCADE_BATCH: Final = 500  # not a setting: the keys one cascade batch reads and decides
 ROTATE_EVERY_S: Final = 300  # not a setting: the pass interval; re-seeds the page order
-# not a setting: the addresses one removal-records read takes
-RECORDS_PAGE: Final = document_removals.MAX_ADDRESSES
 # The counts a pass's status row keeps (server.workers.status.PUBLIC_COUNTS).
 PUBLIC: Final = frozenset(
     {"retired", "deleted", "kept", "backfilled", "namespaces", "review_records_backfilled"}
@@ -521,7 +518,7 @@ async def _read_batch(
     """Everything a batch decides on: the keys' edges as stored, their heads, the
     documents they cite where the last write is (any owner), the removal records of the
     gone ones, each gone edge's cause, the served heads' authors, and for each revive
-    candidate whether another writer holds the key. A PR's address is live with no read."""
+    candidate whether another writer holds the key."""
     keys = [(namespace, EXTRACTOR_AGENT, "-", "-", r.memory_key) for r in rows]
     with own_write_reads():
         stored = await store.edges_of_decisions(org, keys)
@@ -534,12 +531,21 @@ async def _read_batch(
     )
     heads = {k[5]: row for k, row in found.items()}
     every = [e for es in edges.values() for e in es]
-    facts = await _facts(org, [e for e in every if not is_pr_address(e.source_uri)])
+    facts = await _facts(org, every)
+    # Every address with no live head, a PR's too: a privacy record there tells a purged
+    # document from a PR's description.
+    removed = await decision_causes.removal_records(
+        org,
+        [
+            e.address
+            for e in every
+            if not is_copy_address(e.source_uri) and decision_causes.is_gone(facts, e.address)
+        ],
+    )
 
     def live(ref: tuple[str, str]) -> bool:
-        return _doc_live(facts, ref)
+        return _doc_live(facts, removed, ref)
 
-    removed = await _records(org, [e.address for e in every if not live(e.address)])
     causes = await decision_causes.causes(
         org, [e for e in every if not live(e.address)], facts, removed
     )
@@ -565,11 +571,17 @@ def _address(e: LineageEdge) -> tuple[str, str]:
     return e.address
 
 
-def _doc_live(facts: Mapping[tuple[str, str], HeadFacts], ref: tuple[str, str]) -> bool:
+def _doc_live(
+    facts: Mapping[tuple[str, str], HeadFacts],
+    records: Mapping[tuple[str, str], Sequence[Removal]],
+    ref: tuple[str, str],
+) -> bool:
     """Whether a cited document is live where its last write is (`facts`, `_facts`). A
-    copy's address is, and so is a PR's, which no document backs."""
+    copy's address is, and so is a PR's description (`decision_causes.is_pr_description`)."""
     return (
-        is_copy_address(ref[1]) or is_pr_address(ref[1]) or not decision_causes.is_gone(facts, ref)
+        is_copy_address(ref[1])
+        or not decision_causes.is_gone(facts, ref)
+        or decision_causes.is_pr_description(facts, records, ref)
     )
 
 
@@ -583,21 +595,6 @@ async def _facts(org: str, edges: Sequence[LineageEdge]) -> dict[tuple[str, str]
         got = await document_state.head_facts(org, dns, uris)
         facts.update(((dns, uri), f) for uri, f in got.items())
     return facts
-
-
-async def _records(
-    org: str, gone: Sequence[tuple[str, str]]
-) -> dict[tuple[str, str], list[Removal]]:
-    """The removed or purged records of each gone address, newest first."""
-    by_ns: dict[str, list[str]] = {}
-    for dns, uri in sorted(set(gone)):
-        by_ns.setdefault(dns, []).append(uri)
-    out: dict[tuple[str, str], list[Removal]] = {}
-    for dns, uris in by_ns.items():
-        for part in itertools.batched(uris, RECORDS_PAGE):
-            got = await document_removals.removed_records_of(org, dns, list(part))
-            out.update(((dns, uri), rs) for uri, rs in got.items())
-    return out
 
 
 def _revive_candidates(batch: Batch) -> list[str]:

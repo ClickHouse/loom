@@ -211,18 +211,21 @@ knowledge document, so `extract_document` loads a document into an `ExtractSourc
   edge after, so where that drop failed the edge stays `live` under the extractor's own
   tombstone: nothing stored tells it from a person's `memory.delete_version`, and the
   decision is held as `deleted_by_person` once the source states it again in the same
-  words ([rolling upgrades](rolling-upgrades.md#the-rules), rule 328). Documents follow
+  words ([rolling upgrades](rolling-upgrades.md#the-rules), rule 329). Documents follow
   the same rule.
 - **Never gone.** A merged PR's description stays where it is and no knowledge document
   backs it. An address of the citation's shape (`lineage.PR_ADDRESS_PATTERN`, read by
   `is_pr_address` and bound for `match` in the statements: `pr:`, three or more non-empty
-  path parts and `#<n>`) reads live: the cascade's candidate statement and its batch,
-  and the M1 check, so a row with a PR edge is never retired for a removed document, and
-  R4 leaves the PR edge when another hand tombstoned the row, so read-back still tells
-  that delete. `removal_effects` counts a row that also has a PR edge as live elsewhere,
-  with no head read. A knowledge document stored at an address of that shape reads live
-  too, so the decisions mined from it stay once it is removed; one at another address
-  that starts with `pr:` (`pr:notes.md`) reads gone as any document does.
+  path parts and `#<n>`) with no document row and no privacy removal record there is a
+  PR's description (`decision_causes.is_pr_description`) and reads live: the cascade's
+  candidate statement and its batch, and the M1 check, so a row with a PR edge is never
+  retired for a removed document, and R4 leaves the PR edge when another hand tombstoned
+  the row, so read-back still tells that delete. `removal_effects` counts a row that also
+  has a PR edge as live elsewhere. A knowledge document stored at an address of that
+  shape reads as any document does: gone once removed, and still gone by its record once
+  a privacy removal purged its rows, so the cascade retires or purges the decisions
+  mined from it. Another address that starts with `pr:` (`pr:notes.md`) is never a PR's
+  description.
 
 ## Source gone
 
@@ -257,7 +260,7 @@ at most 2,001 so a cut page is seen, fresh keys first (an own `live` edge whose 
 is gone) and the rest in an order that changes every five minutes, so a cut never
 starves the same keys. It joins the namespace's edges that are not `deleted` to the
 documents they cite, the key's head and the privacy records of the cited addresses (a
-PR's address has no document and reads live), and selects a key when:
+PR's description reads live), and selects a key when:
 
 - an own `live` edge cites a gone document;
 - a privacy removal reaches the key: an own `refused`, `retired` or `kept` edge, a `live`

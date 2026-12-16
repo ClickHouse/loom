@@ -721,8 +721,10 @@ FROM
            e.doc_namespace AS doc_namespace, e.source_uri AS source_uri, e.state AS state,
            e.cause AS cause, e.kept_by AS kept_by, e.changed_at AS changed_at,
            e.judged_version AS judged_version, d.present AS present,
-           -- a PR's description has no document row and never reads gone
-           toUInt8(d.live = 1 OR e.pr) AS live,
+           -- a PR's description never reads gone: its address with no document row and no
+           -- privacy removal recorded there (decision_causes.is_pr_description)
+           (e.pr AND d.present = 0 AND empty(r.removed_ids)) AS pr_description,
+           toUInt8(d.live = 1 OR pr_description) AS live,
            d.superseded_at AS superseded_at, d.doc_id AS doc_id,
            m.row_live AS row_live, m.row_decidable AS row_decidable,
            m.row_version AS row_version,
@@ -733,9 +735,10 @@ FROM
            (m.row_live = 1 AND m.row_decidable = 0 AND m.row_version <= e.judged_version)
                AS settled,
            -- a privacy removal of this very document; never a deferred record
-           (d.live = 0 AND NOT e.pr AND (has({{privacy:Array(String)}}, e.cause)
-                            OR (notEmpty(r.removed_ids)
-                                AND (d.present = 0 OR has(r.removed_ids, d.doc_id)))))
+           (d.live = 0 AND NOT pr_description
+                AND (has({{privacy:Array(String)}}, e.cause)
+                     OR (notEmpty(r.removed_ids)
+                         AND (d.present = 0 OR has(r.removed_ids, d.doc_id)))))
                AS privacy
     FROM
     (
@@ -837,8 +840,8 @@ async def candidates(
 ) -> list[Candidate]:
     """The namespace's decision keys the cascade has work for, keys with a fresh gone
     document first, the rest in an order `rotation` re-seeds, at most `limit`. A missing
-    document reads gone, except at a PR's address (`lineage.is_pr_address`), and a missing
-    head reads as none."""
+    document reads gone, except a PR's description (`decision_causes.is_pr_description`),
+    and a missing head reads as none."""
     rows = await (ch or _default_client()).query_all(
         _CANDIDATES,
         {
@@ -948,7 +951,7 @@ async def source_decisions(
 async def orphans(org: str, *, ch: _CHClient | None = None) -> dict[str, int]:
     """namespace → served extractor decisions with a live own edge whose every own
     document is gone: neither retired, deleted nor kept (the cascade's M1 check; a missing
-    document reads gone, except at a PR's address, as in `candidates`). Under Postgres
+    document reads gone, except a PR's description, as in `candidates`). Under Postgres
     `loom.documents` trails the authority by its delivery: read twice a pass interval apart
     before trusting a count."""
     rows = await (ch or _default_client()).query_all(
@@ -965,13 +968,22 @@ async def orphans(org: str, *, ch: _CHClient | None = None) -> dict[str, int]:
                   AND user_id = '-' AND session_id = '-' AND state != 'deleted'
             ) AS e
             LEFT JOIN (
-                SELECT namespace, source_uri, toUInt8(superseded_at IS NULL) AS live
+                SELECT namespace, source_uri, toUInt8(1) AS present,
+                       toUInt8(superseded_at IS NULL) AS live
                 FROM loom.documents FINAL
                 WHERE org = {{org:String}}
             ) AS d ON d.namespace = e.doc_namespace AND d.source_uri = e.source_uri
+            LEFT JOIN (
+                SELECT namespace, source_uri, toUInt8(1) AS removed
+                FROM loom.document_removals FINAL
+                WHERE org = {{org:String}} AND kind = 'privacy'
+                  AND state IN ('removed', 'purged') AND match(source_uri, {{pr:String}})
+                GROUP BY namespace, source_uri
+            ) AS r ON r.namespace = e.doc_namespace AND r.source_uri = e.source_uri
             GROUP BY e.namespace, e.memory_key, e.memory_id
-            -- a PR's description has no document row and never reads gone
-            HAVING countIf(e.state = 'live') > 0 AND max(toUInt8(d.live = 1 OR e.pr)) = 0
+            -- a PR's description: no document row and no privacy removal at its address
+            HAVING countIf(e.state = 'live') > 0
+               AND max(toUInt8(d.live = 1 OR (e.pr AND d.present = 0 AND r.removed = 0))) = 0
         ) AS k
         INNER JOIN (
             SELECT namespace, memory_key, toString(memory_id) AS memory_id

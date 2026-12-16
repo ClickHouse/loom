@@ -3,8 +3,10 @@ clickhouse-local against the real `loom.decision_sources`, `loom.documents`,
 `loom.memory` and `loom.document_removals`: each arm selects a key with work and only
 such a key, so a settled namespace selects nothing; a deferred privacy record selects
 nothing; an earlier incarnation's edge is selected only through the privacy mark; fresh
-keys come first and the rest in an order the rotation re-seeds. The M1 check
-(`decision_sources.orphans`) reads a PR's address live as the statement does.
+keys come first and the rest in an order the rotation re-seeds. A PR's address with no
+document row and no privacy record reads live, a document stored at one reads as any
+document does, and the M1 check (`decision_sources.orphans`) reads both as the statement
+does.
 
 A defect these fail on: an arm that reselects a key the cascade settled (every pass
 then rereads it, and a namespace stays behind for good), one that never selects a key
@@ -323,12 +325,50 @@ async def test_a_pr_edge_never_reads_gone() -> None:
     assert edges == {pr: True, "m.md": False, "pr:notes.md": False}
 
 
+async def test_a_document_at_a_pr_address_reads_as_any_document() -> None:
+    """A document stored at an address of a PR's shape follows the document: live while
+    its head is, gone once removed, and removed for privacy before and after its purge
+    (no row, its record), so the privacy arm selects a retired edge's key. The PR's own
+    edge, with no row and no record, is selected by nothing."""
+    p = [f"pr:github.com/acme/shop#{n}" for n in range(1, 6)]
+    rows = [
+        edge("live", p[0], "live"),
+        head("live"),
+        doc(p[0]),
+        edge("removed", p[1], "live"),
+        head("removed"),
+        doc(p[1], gone=True),
+        edge("private", p[2], "retired", cause="deleted"),
+        head("private", tombstoned=True),
+        doc(p[2], gone=True),
+        removal(p[2]),
+        edge("purged", p[3], "retired", cause="deleted"),
+        head("purged", tombstoned=True),
+        removal(p[3], state="purged"),
+        edge("pr", p[4], "live"),
+        head("pr"),
+    ]
+    got = await decision_sources.candidates(
+        ORG, NS, [DNS], 2001, rotation=0, ch=LocalCH(*TABLES, *rows)
+    )
+    assert sorted(c.memory_key for c in got) == ["private", "purged", "removed"]
+    assert {e.source_uri: e.live for c in got for e in c.edges} == dict.fromkeys(p[1:4], False)
+
+
 async def test_a_served_pr_row_is_no_orphan() -> None:
     """M1 (`orphans`) reads a PR's address live as the candidate statement does: a served
     row whose only edge is at a PR, or that also cites a gone document, is no orphan; one
-    whose only document is gone is, at an address that only starts with `pr:` too."""
+    whose only document is gone is, at an address that only starts with `pr:` too, and at
+    one of a PR's shape where a document was removed, or purged after a privacy removal."""
     pr = "pr:github.com/acme/shop#7"
+    removed, purged = "pr:github.com/acme/shop#8", "pr:github.com/acme/shop#9"
     rows = [
+        edge("doc_removed", removed, "live"),
+        head("doc_removed"),
+        doc(removed, gone=True),
+        edge("doc_purged", purged, "live"),
+        head("doc_purged"),
+        removal(purged, state="purged"),
         edge("pr_only", pr, "live"),
         head("pr_only"),
         edge("pr_and_gone", pr, "live"),
@@ -341,7 +381,7 @@ async def test_a_served_pr_row_is_no_orphan() -> None:
         head("pr_named"),
         doc("pr:notes.md", gone=True),
     ]
-    assert await decision_sources.orphans(ORG, ch=LocalCH(*TABLES, *rows)) == {NS: 2}
+    assert await decision_sources.orphans(ORG, ch=LocalCH(*TABLES, *rows)) == {NS: 4}
 
 
 def test_the_statements_read_a_pr_address_as_python_does() -> None:
