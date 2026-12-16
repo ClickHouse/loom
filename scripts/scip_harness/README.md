@@ -306,11 +306,11 @@ artifact. mvn, scip-java and the git checkout never see `LOOM_API_KEY` — the w
 credential stays with the uploader.
 
 Each root build gets a directory of its own, `<rw>` (`mktemp -d` under the pass's
-temporary directory), which holds its targetroot, its index and its JVMs' temporary
-files, and which is removed when the build ends. In upload and `DELTA_OUT` modes,
-where each build is a sandboxed job of its own, `<rw>` is the only directory it
-writes besides the worktree and the Maven cache, so no build reaches the pass's
-lists, its parts or another root's index. The harness takes the index out of `<rw>`
+temporary directory), which holds its targetroot, its index and, in job mode, its
+JVMs' temporary files, and which is removed when the build ends. In upload and
+`DELTA_OUT` modes, where each build is a sandboxed job of its own, `<rw>` is the
+only directory it writes besides the worktree and the Maven cache, so no build
+reaches the pass's lists, its parts or another root's index. The harness takes the index out of `<rw>`
 only as a regular file, never through a link: a link, or no index after scip-java
 exited 0, fails the root with `(scip-java wrote no index)`. In job mode the whole
 pass is one repository job, and the sandbox around the pass is the boundary.
@@ -344,7 +344,7 @@ A pom without the plugin is simply Java-only. Declaring it takes a
 `provided`-scope dependency on `org.scalameta:semanticdb-scalac_<scala>`,
 a copy of the plugin jar into `target` (the maven-dependency-plugin), and
 scalac args
-`-Yrangepos -P:semanticdb:sourceroot:${project.basedir} -Xplugin-require:semanticdb -Xplugin:<the jar>` — the sourceroot is the MODULE's own root, so the emitted document paths are module-relative like scip-java's and the merge's `--prefix` applies the module directory exactly once;
+`-Yrangepos -P:semanticdb:sourceroot:${project.basedir} -Xplugin-require:semanticdb -Xplugin:<the jar>` — the sourceroot is the MODULE's own root, so the emitted document paths are module-relative and merge under the module's directory, which the merge's `--prefix` applies exactly once, while scip-java's documents are relative to the root and merge under the root's;
 `tests/fixtures/scip_jvm/` in this repository wires all of it (its poms are
 named `pom.xml.template` so a test fixture is not mistaken for a build
 manifest by repository-wide scans; copy the tree and name them `pom.xml`
@@ -471,11 +471,14 @@ write its `.git`. Every JVM gets `-Xmx<JVM_HEAP_MB>m` (default 4096) and a
 nor the job's memory limit. Maven gets
 both through `MAVEN_OPTS`, with `-Dmaven.compiler.maxmem` for the javac it
 forks, and scip-java through `SCIP_JAVA_OPTS`; an inherited `MAVEN_OPTS` is
-replaced. A root whose `.mvn/jvm.config` sets `-Xmx` keeps the repository's heap:
-the mvn launcher puts that file before `MAVEN_OPTS`, where the tier's `-Xmx`, its
+replaced. A root whose nearest `.mvn/jvm.config` sets `-Xmx` keeps the repository's
+heap: the mvn launcher reads the `jvm.config` of the nearest `.mvn/` at or above the
+directory it builds in and puts it before `MAVEN_OPTS`, where the tier's `-Xmx`, its
 first word, would win, so the harness leaves that word out of the root's build and
-keeps the rest. The builds see the job's environment, so `JVM_OWN_HOME=1` belongs
-only in a job whose `HOME` is the pass's own.
+keeps the rest. The harness walks no higher than the tree's top, and reads the file
+only when neither it nor its `.mvn/` is a link. The builds see the job's
+environment, so `JVM_OWN_HOME=1` belongs only in a job whose `HOME` is the pass's
+own.
 
 `scip_to_delta.py` writes `delta_version` 3 for
 any JVM producer (`scip-jvm`, `scip-java`, `jvm`), whoever runs it: a server
@@ -575,10 +578,12 @@ built. A directory holding root files of several tools takes the first of Maven,
 Gradle and sbt as its tool, whether that one builds or is skipped, and the other
 tool's file gets a line such as
 `>> jvm root skipped: ./ (gradle: maven takes this directory)`. A Maven root
-builds; a Gradle or sbt root is skipped, each skipped root on a line of its own,
-`>> jvm root skipped: <dir> (<tool>: not built by this Loom version)`, with `./`
-for the repository root. A source belongs to the deepest root above it, or to
-none, and nothing nested under a root builds on its own: a `pom.xml` below a Maven
+builds unless its default reactor holds no Java or Scala source; a Gradle or sbt
+root is skipped. Each skipped root gets a line of its own,
+`>> jvm root skipped: <dir> (<tool>: <reason>)`, with `./` for the repository
+root: the reason is `no Java or Scala source in its default reactor` for such a
+Maven root and `not built by this Loom version` for a Gradle or sbt root. A
+source belongs to the deepest root above it, or to none, and nothing nested under a root builds on its own: a `pom.xml` below a Maven
 root, outside a directory named `src`, is one of its modules, and a build below a
 skipped Gradle or sbt root, Maven poms included, is skipped with it. Only the sources the entry keeps count (`JVM_KEPT`, or an upload's list):
 a source the list lacks belongs to no root, re-reads none and counts in no note
@@ -587,9 +592,9 @@ built and is named in no note line. Build files count whether kept or not, so a
 refused `pom.xml` still decides which directory is the root.
 
 A window re-reads by root. A changed or deleted build file of a Maven root (a `mvnw`
-or file under a `.mvn/` directory below it: a module builds in its own directory, where
-Maven finds that directory's `.mvn/` and scip-java its `mvnw`) puts every source of that
-root in the change list, so each document is re-emitted
+or file under a `.mvn/` directory below it: a root builds in its own directory, where
+Maven finds the nearest `.mvn/` and scip-java the root's `mvnw`) puts every source of
+that root in the change list, so each document is re-emitted
 and the retirement rule retires a source no build documents any more. So does a changed or deleted root
 file of any tool in the root's own directory, which can change the root's tool (a
 `pom.xml` deleted beside a `build.gradle`) or make it the root of sources another

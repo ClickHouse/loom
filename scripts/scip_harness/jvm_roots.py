@@ -138,6 +138,14 @@ def reactor_dirs(root: Root, paths: Sequence[str], read: Callable[[str], str | N
     `profiles`. An entry names a directory, or a pom file whose directory counts, relative
     to the pom that lists it; one outside the root or without a tracked pom.xml is left
     out, and a pom that does not parse, or cannot be read, lists nothing."""
+    return _reactor(root, paths, read)[1]
+
+
+def _reactor(
+    root: Root, paths: Sequence[str], read: Callable[[str], str | None]
+) -> tuple[set[str], set[str]]:
+    """The directories under `root` that hold a tracked pom.xml, and those of its default
+    reactor (`reactor_dirs`)."""
     top = "" if root.dir == "." else root.dir + "/"
     poms = {
         d or "."
@@ -166,19 +174,17 @@ def reactor_dirs(root: Root, paths: Sequence[str], read: Callable[[str], str | N
             if name in poms and name not in reactor:
                 reactor.add(name)
                 todo.append(name)
-    return reactor
+    return poms, reactor
 
 
 def reactor_langs(root: Root, paths: Sequence[str], read: Callable[[str], str | None]) -> set[str]:
     """The languages ("java", "scala") of the sources outside resources whose deepest pom
     directory under the root is in its default reactor (`reactor_dirs`): `langs` prints
-    them, and `maven_skip` skips a root where they are empty."""
-    top = "" if root.dir == "." else root.dir + "/"
-    mine = [path for path in paths if path.startswith(top)]
-    reactor = reactor_dirs(root, mine, read)
-    poms = {d or "." for d, _, base in (path.rpartition("/") for path in mine) if base == "pom.xml"}
+    them, and `maven_skip` skips a root where they are empty. A path outside the root
+    walks up to the top and so never reaches a directory of its reactor."""
+    poms, reactor = _reactor(root, paths, read)
     langs: set[str] = set()
-    for path in mine:
+    for path in paths:
         lang = path.rpartition(".")[2].lower()
         if lang not in ("java", "scala") or lang in langs or is_resource(path):
             continue

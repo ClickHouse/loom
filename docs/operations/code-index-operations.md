@@ -959,7 +959,8 @@ repository of its own. Gradle, sbt, Bazel, Mill and Ant builds are not built
 
 **Build roots.** A pass builds by build root, read from the commit: each directory that
 holds a `pom.xml`, a Gradle settings or build script or a `build.sbt` with no such file in
-a directory above it, except under a directory named `src`. A Maven root builds. A Gradle
+a directory above it, except under a directory named `src`. A Maven root builds unless its
+default reactor holds no Java or Scala source (_Maven builds_ below). A Gradle
 or sbt root is skipped with the reason `not built by this Loom version`, on a
 `>> jvm root skipped: <dir> (<tool>: <reason>)` line of the pass's output (`./` is the
 repository root). Nothing nested inside a root builds on its own: a `pom.xml` below a
@@ -990,7 +991,7 @@ leaving out Java under `src/<set>/resources/`, which Maven copies and never comp
 root with Java runs, in its directory:
 
 ```bash
-scip-java index --build-tool=Maven --targetroot <dir>/tr --output <dir>/idx.scip \
+scip-java index --build-tool=Maven --targetroot <rw>/tr --output <rw>/idx.scip \
   --aggregate-allow-empty-index \
   -- --batch-mode --no-transfer-progress package -DskipTests <MAVEN_SKIPS>
 ```
@@ -1002,15 +1003,18 @@ no Java runs `./mvnw` or `mvn` with the arguments after `--`: the SemanticDB com
 plugin writes the documents, and scip-java would add none. A root with neither, such as
 Kotlin, Java only in modules a profile adds or Java only as resources, is skipped with the
 reason `no Java or Scala source in its default reactor`, and its sources are retired.
-`<dir>` is a directory of the build's own under the pass's work directory: in upload and
+`<rw>` is a directory of the build's own under the pass's work directory: in upload and
 offline runs, where each build is a sandboxed job of its own, it is the only directory
 the build writes besides the tree and the Maven repository. The worker's builds get a
-`MAVEN_OPTS` of `-Xmx<heap>m -Djava.io.tmpdir=<dir>/jtmp -Dmaven.repo.local=<the pass's
+`MAVEN_OPTS` of `-Xmx<heap>m -Djava.io.tmpdir=<rw>/jtmp -Dmaven.repo.local=<the pass's
 Maven repository> -Dmaven.compiler.maxmem=<heap>m -Duser.home=<the build's HOME>` and, in
 the sandbox, the relay's `-Dhttp.proxyHost`, `-Dhttp.proxyPort`, `-Dhttps.proxyHost` and
-`-Dhttps.proxyPort`. A root whose `.mvn/jvm.config` sets `-Xmx` keeps its own heap: the mvn
-launcher puts that file before `MAVEN_OPTS`, so the tier's `-Xmx` is left out. Run these
-commands in the root's directory to reproduce a failed build.
+`-Dhttps.proxyPort`. The mvn launcher reads the `jvm.config` of the nearest `.mvn/`
+directory at or above the root's directory and puts it before `MAVEN_OPTS`, so when that
+file sets `-Xmx` the root keeps its own heap and the tier's `-Xmx` is left out. The
+harness looks no higher than the repository's top, and reads the file only when neither
+it nor its `.mvn/` is a link. Run these commands in the root's directory to reproduce a
+failed build.
 
 `<MAVEN_SKIPS>` turns off reports, signing, checks and the package-phase plugins that
 need Docker, a Node download or a long run, each through its plugin's documented skip
@@ -1072,10 +1076,10 @@ commit, and builds a one-file window.
 
 Each JVM the build starts gets `LOOM_CODE_SCIP_JVM_HEAP_MB` as its heap, capped at three
 quarters of `LOOM_CODE_SANDBOX_MEMORY_MB` (the cap is logged at info), except Maven's own
-JVM in a root whose `.mvn/jvm.config` sets `-Xmx`, which keeps the repository's. Up to three JVMs
-run at once (Maven's, the javac it forks and scip-java's), so a pass needs about three
-heaps plus each JVM's metaspace and code cache: about 14 GiB at the default 4 GiB heap.
-A lower `LOOM_CODE_SCIP_JVM_HEAP_MB` lowers it.
+JVM in a root whose nearest `.mvn/jvm.config` sets `-Xmx`, which keeps the repository's.
+Up to three JVMs run at once (Maven's, the javac it forks and scip-java's), so a pass
+needs about three heaps plus each JVM's metaspace and code cache: about 14 GiB at the
+default 4 GiB heap. A lower `LOOM_CODE_SCIP_JVM_HEAP_MB` lowers it.
 
 **The tier's directory.** Each entry has a directory of its own under
 `LOOM_CODE_SCIP_JVM_CACHE`, `<root>/<org>/<namespace>`, mode 0700 like `<root>/<org>`,
@@ -1225,9 +1229,9 @@ as well.
 **Build-based tiers execute repository code.** The C/C++ tier runs the repository's own
 `cmake` configure (a `CMakeLists.txt` is a program), the Go tier runs `go mod download`
 over the repository's module graph, the TypeScript tier installs the packages its
-manifest and lockfile name, and the JVM harness runs each module's Maven build and the
-plugins its pom declares. Treat every compiler-tier run as running code the repository's
-authors wrote, on the host that runs it.
+manifest and lockfile name, and the JVM harness runs the Maven build of each root a pass
+touches and the plugins its poms declare. Treat every compiler-tier run as running code
+the repository's authors wrote, on the host that runs it.
 
 Loom runs every repository job (clone, fetch and `ls-remote`, `git submodule update`,
 dependency installs and the compiler-tier harnesses) inside one boundary

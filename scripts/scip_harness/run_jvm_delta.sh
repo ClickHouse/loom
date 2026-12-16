@@ -209,7 +209,7 @@ mkdir -p "$M2"
 # directory: JVMs read neither TMPDIR nor the job's memory; maxmem reaches the javac
 # Maven forks. It replaces an inherited MAVEN_OPTS, and jvm_env.sh adds user.home and
 # the relay after it. The tier's -Xmx is MAVEN_OPTS's first word, which a root whose
-# .mvn/jvm.config sets its own heap drops.
+# nearest .mvn/jvm.config sets its own heap drops.
 jvm_opts() {
   local tmp=$1 heap=${JVM_HEAP_MB:-4096}
   mkdir -p "$tmp"
@@ -414,20 +414,22 @@ MAVEN_SKIPS=(
   -Dskip.npm=true -Dskip.yarn=true -Dskip.pnpm=true
   -Dquarkus.build.skip=true -Dquarkus.native.enabled=false)
 
-FAILED_SHOWN=() FAILED_RCS=() FAILED_LOGS=() FAILED_WHY=()
-# record_failure <shown> <rc> <log> [why]: a failed root, by its directory as its lines
-# print it, printed once every root has built
+FAILED_DIRS=() FAILED_RCS=() FAILED_LOGS=() FAILED_WHY=()
+# record_failure <dir> <rc> <log> [why]: a failed root, printed once every root has built
 record_failure() {
-  FAILED_SHOWN+=("$1") FAILED_RCS+=("$2") FAILED_LOGS+=("$3") FAILED_WHY+=("${4:-}")
+  FAILED_DIRS+=("$1") FAILED_RCS+=("$2") FAILED_LOGS+=("$3") FAILED_WHY+=("${4:-}")
 }
 
 # print_failures: for each failed root in build order, the end of its log, then its one
-# fixed line. Only the closing line follows the last of them, so it stays inside the
-# output tail the worker classifies, however many roots and modules built.
+# fixed line, which names the root as its build line does. Only the closing line follows
+# the last of them, so it stays inside the output tail the worker classifies, however
+# many roots and modules built.
 print_failures() {
-  local i line
-  for i in "${!FAILED_SHOWN[@]}"; do
-    line=${FAILED_SHOWN[i]}
+  local i line shown
+  printf '%s\0' "${FAILED_DIRS[@]}" >"$WORK/failed.bin"
+  shown_lines "$WORK/failed.bin" shown
+  for i in "${!FAILED_DIRS[@]}"; do
+    line=${shown[i]}
     case ${FAILED_RCS[i]} in
       152) line+=" (exit 152: a process used its CPU time limit, LOOM_CODE_SANDBOX_CPU_SECONDS)" ;;
       137) line+=" (exit 137: killed, often out of memory; LOOM_CODE_SCIP_JVM_HEAP_MB, LOOM_CODE_SANDBOX_MEMORY_MB)" ;;
@@ -438,14 +440,14 @@ print_failures() {
   done
 }
 
-# build_root_maven <dir> <n> <shown>: one build of a Maven root's whole default reactor,
-# the n-th of the pass, which its lines name <shown>. With Java, scip-java drives it
+# build_root_maven <dir> <n>: one build of a Maven root's whole default reactor, the n-th
+# of the pass, which its lines name as its build line does. With Java, scip-java drives it
 # and writes the root's index, which merges into the pass index under the root's
 # directory; with Scala alone the same Maven goals run without it and write the
 # SemanticDB payloads (roots skips a root with neither). A failure is recorded, never
 # fatal here: the next root still builds.
 build_root_maven() {
-  local dir=$1 n=$2 shown=$3 log="$WORK/build-$2.log" rc=0 prefix=$1 mvn=$MAVEN opts rw langs
+  local dir=$1 n=$2 log="$WORK/build-$2.log" rc=0 prefix=$1 mvn=$MAVEN opts rw langs base cfg
   [[ "$dir" == "." ]] && prefix=""
   if [[ -f "$TREE/$dir/mvnw" && -x "$TREE/$dir/mvnw" ]]; then mvn=./mvnw; fi # as scip-java picks
   # The build's only writable directory beside the tree and the caches, under WORK
@@ -456,11 +458,16 @@ build_root_maven() {
   trap 'rm -rf "$rw"; trap - RETURN' RETURN
   if [[ -n "$JVM_JOB" ]]; then jvm_opts "$rw/jtmp"; fi
   opts=${MAVEN_OPTS:-}
-  # The repository's own heap holds: the mvn launcher puts .mvn/jvm.config before
-  # MAVEN_OPTS, so the tier's -Xmx, MAVEN_OPTS's first word, would win. Read only as a
-  # regular file of the tree, never through a link.
-  local cfg="$TREE/$dir/.mvn/jvm.config"
-  if [[ -f "$cfg" && ! -L "$cfg" && ! -L "$TREE/$dir/.mvn" ]] \
+  # The repository's own heap holds: the mvn launcher reads jvm.config in the nearest
+  # .mvn/ at or above the directory it builds in and puts it before MAVEN_OPTS, so the
+  # tier's -Xmx, MAVEN_OPTS's first word, would win. The walk stops at the tree's top,
+  # and the file is read only as a regular file of the tree, never through a link.
+  base=$dir
+  while [[ "$base" != "." && ! -d "$TREE/$base/.mvn" ]]; do
+    if [[ "$base" == */* ]]; then base=${base%/*}; else base=.; fi
+  done
+  cfg="$TREE/$base/.mvn/jvm.config"
+  if [[ -f "$cfg" && ! -L "$cfg" && ! -L "$TREE/$base/.mvn" ]] \
     && grep -qE '(^|[[:space:]])-Xmx' "$cfg"; then
     opts=${opts#-Xmx* }
   fi
@@ -470,7 +477,7 @@ build_root_maven() {
     # Scala and no Java outside resources: the build writes the payloads, and
     # scip-java would add no document
     MAVEN_OPTS=$opts run_build "$TREE/$dir" "$rw" "$mvn" "${goals[@]}" >"$log" 2>&1 || rc=$?
-    if ((rc != 0)); then record_failure "$shown" "$rc" "$log"; fi
+    if ((rc != 0)); then record_failure "$dir" "$rc" "$log"; fi
     return 0
   fi
   mkdir -p "$WORK/idx"
@@ -482,7 +489,7 @@ build_root_maven() {
     --targetroot "$rw/tr" --output "$rw/idx.scip" --aggregate-allow-empty-index \
     -- "${goals[@]}" >"$log" 2>&1 || rc=$?
   if ((rc != 0)); then
-    record_failure "$shown" "$rc" "$log"
+    record_failure "$dir" "$rc" "$log"
   elif [[ -f "$rw/idx.scip" && ! -L "$rw/idx.scip" ]]; then
     # taken out of the build's directory as a regular file, never through a link it planted
     cp -- "$rw/idx.scip" "$WORK/idx/$n.scip"
@@ -490,11 +497,11 @@ build_root_maven() {
     "$PYTHON" "$HARNESS_DIR/semanticdb_to_scip.py" --sourceroot "$TREE" --out "$PART" \
       --merge-from "$WORK/idx/$n.scip" --prefix "$prefix" >"$WORK/merge-$n.log" 2>&1 \
       || {
-        echo "fail $shown: index merge failed: $(tail -1 "$WORK/merge-$n.log")" >&2
+        echo "fail ${BUILT_SHOWN[n - 1]}: index merge failed: $(tail -1 "$WORK/merge-$n.log")" >&2
         FAIL=1
       }
   else
-    record_failure "$shown" 0 "$log" "scip-java wrote no index"
+    record_failure "$dir" 0 "$log" "scip-java wrote no index"
   fi
 }
 
@@ -510,9 +517,9 @@ for ((i = 1; i < ${#BUILT[@]}; i += 2)); do printf '%s\0' "${BUILT[i]}"; done >"
 shown_lines "$WORK/built_dirs.bin" BUILT_SHOWN
 for ((i = 0; i < ${#BUILT[@]}; i += 2)); do
   echo ">> jvm build: ${BUILT_SHOWN[i / 2]} (${BUILT[i]})"
-  "build_root_${BUILT[i]}" "${BUILT[i + 1]}" $((i / 2 + 1)) "${BUILT_SHOWN[i / 2]}"
+  "build_root_${BUILT[i]}" "${BUILT[i + 1]}" $((i / 2 + 1))
 done
-if ((${#FAILED_SHOWN[@]} > 0)); then
+if ((${#FAILED_DIRS[@]} > 0)); then
   print_failures
   echo "jvm harness: a build failed — nothing written, the window retries" >&2
   exit 1

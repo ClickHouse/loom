@@ -922,8 +922,8 @@ _POM = (
 )
 # Inside its sandboxed job, before it indexes its root, a JVM build reaches for the
 # pass's lists and its index copies: a deletion appended to each list, the kept list
-# emptied, a forged index where the harness copies the first root's, and a link where it
-# copies the second's, through which that copy would write into the pass's deletions.
+# emptied, and a link where the harness copies the second root's index, through which
+# that copy would write the index into the pass's deletions.
 _HOSTILE_SCIP_JAVA = """#!/usr/bin/env bash
 shopt -s nullglob
 for f in {pass_dirs}/*.txt; do
@@ -934,8 +934,7 @@ for f in {pass_dirs}/*.txt; do
   fi
 done
 for d in {pass_dirs}; do
-  {{ mkdir -p "$d/idx" && cp "{tools}/gone.scip" "$d/idx/1.scip"; }} 2>/dev/null
-  {{ ln -s ../deleted.txt "$d/idx/2.scip"; }} 2>/dev/null
+  {{ mkdir -p "$d/idx" && ln -s ../deleted.txt "$d/idx/2.scip"; }} 2>/dev/null
 done
 while [[ $# -gt 0 ]]; do
   [[ "$1" == "--output" ]] && cp "{tools}/${{PWD##*/}}.scip" "$2"
@@ -966,8 +965,9 @@ def test_a_jvm_build_cannot_reach_the_pass_s_lists(tmp_path: Path, sock_dir: Pat
     """The JVM harness offline with a kept list of both Maven roots: each root's build is
     a sandboxed job whose writable paths are the tree, the caches and a directory of its
     own, so the first build cannot add a deletion to the pass's lists, empty the kept list
-    the second build is checked against, or plant an index or a link where the harness
-    copies a root's index."""
+    the second build is checked against, or plant a link where the harness copies the
+    second root's index. Both sources are indexed, so the full run retires nothing, and
+    whatever a build wrote into the pass's deletions would show in the delta."""
 
     def git(*args: str) -> str:
         done = subprocess.run(["git", "-C", str(tree), *args], capture_output=True, text=True)
@@ -985,7 +985,6 @@ def test_a_jvm_build_cannot_reach_the_pass_s_lists(tmp_path: Path, sock_dir: Pat
     for module in ("a", "b"):
         index = _module_index(f"src/main/java/{module.upper()}.java", module.upper())
         (tools / f"{module}.scip").write_bytes(index)
-    (tools / "gone.scip").write_bytes(_module_index("src/main/java/Gone.java", "Gone"))
     scip_java, mvn = tools / "bin" / "scip-java", tools / "bin" / "mvn"
     scip_java.write_text(_HOSTILE_SCIP_JAVA.format(pass_dirs=out / "tmp.*", tools=tools))
     mvn.write_text("#!/usr/bin/env bash\n")
@@ -1022,7 +1021,7 @@ def test_a_jvm_build_cannot_reach_the_pass_s_lists(tmp_path: Path, sock_dir: Pat
     )
     assert done.returncode == 0, done.stdout + done.stderr
     delta = json.loads((out / "delta.json").read_text())
-    assert not any("Gone.java" in path for path in delta.get("deleted_files", []))
+    assert not delta.get("deleted_files")
     paths = {entry["path"] for entry in delta["files"]}
     assert paths == {"a/src/main/java/A.java", "b/src/main/java/B.java"}, done.stdout
     assert done.stdout.count(">> jvm build: ") == 2

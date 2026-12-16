@@ -751,6 +751,34 @@ def test_a_root_name_never_breaks_its_build_or_failure_line(tmp_path: Path) -> N
     assert scip_jvm_delta._note(done.stdout + done.stderr) is None
 
 
+def test_a_failed_index_merge_names_its_root_as_its_build_line_does(tmp_path: Path) -> None:
+    """A root whose index does not merge fails the pass on a line that names the root as
+    its build line does, escaped, so the name forges no note line; the root built before
+    it merged its index."""
+    forged = f"x\n{scip_jvm_delta.NOTHING_BUILT}y"
+    work, head = _tree(
+        tmp_path,
+        "merge-fails",
+        {
+            **_java_roots("a"),
+            f"{forged}/pom.xml": _POM.replace("__ARTIFACT__", "b"),
+            f"{forged}/src/main/java/B.java": "class B {}\n",
+        },
+    )
+    log = 'echo "py $(basename "$1") $*" >>"$(dirname "$0")/../calls"\n'
+    failing_merge = _FAKE_PYTHON.replace(
+        log, log + '[[ " $* " == *" --prefix x"* ]] && { echo "bad index"; exit 1; }\n', 1
+    )
+    assert failing_merge != _FAKE_PYTHON
+    _bins(tmp_path, python=failing_merge)
+    done = _offline_pass(tmp_path, work, "--full", head)
+    assert done.returncode == 1
+    shown = f"x\\n{scip_jvm_delta.NOTHING_BUILT}y"
+    assert f"fail {shown}: index merge failed: bad index" in done.stderr.splitlines()
+    assert " --prefix a" in (tmp_path / "calls").read_text()
+    assert scip_jvm_delta._note(done.stdout + done.stderr) is None
+
+
 def test_a_failed_identity_read_stops_the_script_before_indexing(repos) -> None:
     """When the identity step exits non-zero (an unreadable registry, an
     unreachable ClickHouse), the script stops: no converter runs on an empty
@@ -2773,29 +2801,41 @@ def test_root_with_neither_language_is_skipped(tmp_path: Path) -> None:
 
 
 def test_repository_heap_in_jvm_config_wins(tmp_path: Path) -> None:
-    """The mvn launcher puts `.mvn/jvm.config` before MAVEN_OPTS, so a root that sets its
-    own -Xmx there gets a MAVEN_OPTS without the tier's, which would otherwise win; the
-    rest of the tier's options stay. A jvm.config without -Xmx, and a root without one,
-    keep the tier's heap."""
-    work, head = _tree(
+    """The mvn launcher puts the `jvm.config` of the nearest `.mvn/` at or above the
+    directory it builds in before MAVEN_OPTS, so a root whose nearest one sets -Xmx gets a
+    MAVEN_OPTS without the tier's, which would otherwise win; the rest of the tier's
+    options stay. `a` has its own; `n/m`, with no `.mvn/` of its own, reads the tree's top
+    one. A nearer `.mvn/` without a jvm.config (`c`), a jvm.config without -Xmx (`b`), and
+    one reached through a link, the `.mvn/` (`d`) or the file (`e`), keep the tier's heap."""
+    work, _ = _tree(
         tmp_path,
         "heaps",
         {
-            **_java_roots("a", "b", "c"),
+            **_java_roots("a", "b", "c", "d", "e"),
+            "n/m/pom.xml": _POM.replace("__ARTIFACT__", "m"),
+            "n/m/src/main/java/M.java": "class M {}\n",
+            ".mvn/jvm.config": "-Xmx8g\n",
             "a/.mvn/jvm.config": "-Xms512m -Xmx8g\n",
             "b/.mvn/jvm.config": "-Xms512m\n",
+            "c/.mvn/maven.config": "--batch-mode\n",
+            "heap/jvm.config": "-Xmx8g\n",
         },
     )
+    (work / "d/.mvn").symlink_to("../heap")
+    (work / "e/.mvn").mkdir()
+    (work / "e/.mvn/jvm.config").symlink_to("../../heap/jvm.config")
+    head = _commit_all(work, "linked jvm.config")
     _bins(tmp_path, scip_java=_RECORDING_SCIP_JAVA)
     done = _job_pass(tmp_path, work, head, JVM_HEAP_MB="2048")
     assert done.returncode == 0, done.stderr
     maven = {Path(where).name: opts for where, opts, _ in _opts(tmp_path)}
-    assert sorted(maven) == ["a", "b", "c"]
-    assert not any(o.startswith("-Xmx") for o in maven["a"])
-    assert "-Dmaven.compiler.maxmem=2048m" in maven["a"]
-    assert any(o.startswith("-Djava.io.tmpdir=") for o in maven["a"])
-    assert maven["b"][0] == "-Xmx2048m"
-    assert maven["c"][0] == "-Xmx2048m"
+    assert sorted(maven) == ["a", "b", "c", "d", "e", "m"]
+    for own in ("a", "m"):
+        assert not any(o.startswith("-Xmx") for o in maven[own]), own
+        assert "-Dmaven.compiler.maxmem=2048m" in maven[own]
+        assert any(o.startswith("-Djava.io.tmpdir=") for o in maven[own])
+    for tier in ("b", "c", "d", "e"):
+        assert maven[tier][0] == "-Xmx2048m", tier
 
 
 def test_profile_module_java_retired_beside_a_built_module(tmp_path: Path) -> None:
