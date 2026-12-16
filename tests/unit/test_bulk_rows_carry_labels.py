@@ -383,24 +383,34 @@ async def test_a_repeat_that_only_confirms_writes_the_stored_row_with_its_time_m
         mirrored.append((items, of_content))
         return len(items)
 
+    scheduled: list[Any] = []
     monkeypatch.setattr(memory_repo, "insert_versions_over_heads", insert)
     monkeypatch.setattr(memory_repo, "reemit_embedding_rows_for_keys", reemit)
+    monkeypatch.setattr(
+        bulk_set.after_write, "schedule", lambda coro, **_kw: scheduled.append(coro)
+    )
     await bulk_set._bulk_confirm(None, state)
     ((rows, heads),) = written
     (row,) = rows
     assert heads == [stored] and row["version"] > stored.version
+    assert state.confirmed_rows == rows  # the batch's audit row lists it
     assert row["recheck_after_seconds"] == 7 * 86_400 and row["recheck_at"] > clock
     assert {c: row[c] for c in kept} == kept
     assert row["source_trace"] == stored.source_trace
+    assert mirrored == []  # the vectors follow the answer
+    (mirror,) = scheduled
+    await mirror
     ((items, of_content),) = mirrored
     key = (stored.org, stored.namespace, stored.agent, stored.user_id, stored.session_id, "k")
     assert items == [(key, {"version": row["version"]})]
     assert of_content == {key: stored.content_sha256}
 
 
-async def test_a_refused_confirmation_leaves_the_row_due(monkeypatch) -> None:
-    # The batch is in; a head that moved since the lookup refuses the copy, and the time
-    # stays where it was.
+async def test_a_refused_confirmation_is_a_degradation_and_writes_nothing_more(
+    monkeypatch,
+) -> None:
+    # The batch is in; a head that moved since the lookup refuses the copy, the answer
+    # says so among its degradations, and no vector or audit entry follows.
     import server.memory.store as memory_repo
     from server.core.errors import OverloadedError
     from server.memory.app import bulk_set
@@ -413,15 +423,36 @@ async def test_a_refused_confirmation_leaves_the_row_due(monkeypatch) -> None:
     async def refuse(*_a: Any, **_kw: Any) -> int:
         raise OverloadedError("moved")
 
-    async def reemit(*_a: Any, **_kw: Any) -> int:
+    def schedule(*_a: Any, **_kw: Any) -> None:
         raise AssertionError("no vector follows a refused copy")
 
-    noted: list[tuple] = []
     monkeypatch.setattr(memory_repo, "insert_versions_over_heads", refuse)
-    monkeypatch.setattr(memory_repo, "reemit_embedding_rows_for_keys", reemit)
-    monkeypatch.setattr(degradations, "partial", lambda *a: noted.append(a[:2]))
+    monkeypatch.setattr(bulk_set.after_write, "schedule", schedule)
     await bulk_set._bulk_confirm(None, state)
-    assert noted == [("memory", "recheck_unconfirmed")]
+    assert any("recheck_unconfirmed" in note for note in degradations.current())
+    assert state.confirmed_rows == []
+
+
+async def test_the_audit_row_lists_a_confirmation(monkeypatch) -> None:
+    # A batch that only confirms writes versions; its one audit row names them.
+    from server.memory.app import bulk_set
+    from server.memory.app.bulk_verdicts import BulkVerdictPlan
+
+    value = "Alice lives in Berlin"
+    stored = _stored(value, recheck_at=(NOW - timedelta(days=1)).replace(tzinfo=None))
+    state, _plan = await _settled(monkeypatch, stored, {}, {"memory_key": "k", "value": value})
+    state.confirmed_rows = [{"memory_key": "k", "memory_id": STORED_ID, "content_sha256": "h"}]
+    audited: list[list[dict]] = []
+
+    async def audit(_input: Any, rows: list, _plan: Any, **_kw: Any) -> None:
+        audited.append(rows)
+
+    monkeypatch.setattr(bulk_set, "_audit_bulk_write", audit)
+    inp = MemoryBulkSetInput(
+        org="o", namespace="n", agent="a", entries=[{"memory_key": "k", "value": value}]
+    )
+    await bulk_set._bulk_audit(inp, state, BulkVerdictPlan())
+    assert audited == [state.confirmed_rows]
 
 
 @pytest.mark.parametrize("verdict", ["merge", "duplicate", "conflict"])

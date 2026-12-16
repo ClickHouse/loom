@@ -240,6 +240,8 @@ async def test_a_batch_restatement_moves_a_cadence_forward(ns: _Ns) -> None:
         memory_key=AHEAD,
         value=AHEAD_TEXT,
         tags=["vendor"],
+        files=["docs/vendor.md"],
+        valid_at=_at(days=-30),
         valid_to=until,
         recheck_after_seconds=week,
         recheck_at=_at(hours=-1),
@@ -252,8 +254,11 @@ async def test_a_batch_restatement_moves_a_cadence_forward(ns: _Ns) -> None:
     after = await ns.get(AHEAD)
     assert after["recheck_due"] is False and after["recheck_after_seconds"] == week
     assert after["version"] > before["version"]
-    kept = ("tags", "valid_to", "confidence", "memory_id")
-    assert {k: after.get(k) for k in kept} == {k: before.get(k) for k in kept}
+    # Every field read back is the stored row's but the time the confirmation moved.
+    moved = {"version", "version_text", "recheck_at", "recheck_due", "use_guidance"}
+    assert {k: v for k, v in after.items() if k not in moved} == {
+        k: v for k, v in before.items() if k not in moved
+    }
     moved = _when(after["recheck_at"]) - datetime.now(UTC).replace(tzinfo=None)
     assert timedelta(days=6, hours=23) < moved <= timedelta(days=7)
 

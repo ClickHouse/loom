@@ -91,7 +91,7 @@ from server.memory.app.set_commit import set_next, set_peers
 from server.memory.app.set_entities import declared_entities
 from server.memory.app.triple_projections import reconcile_row_facts, write_derived_facts
 from server.memory.app.write_fence import lift_after_insert, lift_before_insert
-from server.memory.domain import fact_scope, memory_stage, review_policy, standing
+from server.memory.domain import fact_scope, memory_stage, recheck, review_policy, standing
 from server.memory.domain.conflicts import (
     APPEND_ONLY_POLICY,
     ConflictResult,
@@ -112,6 +112,7 @@ from server.memory.store.pg_memory import (
     PeerErased,
     write_recheck,
 )
+from server.memory.store.rows import version_over
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 
@@ -1245,10 +1246,12 @@ async def _bulk_audit(
     # Every write lands in the hash-chained audit log as hashes, not text: what was written,
     # by whom, with which verdict.
     try:
+        # With the versions an unchanged restatement's confirmation wrote (`_bulk_confirm`).
+        written = [*state.memory_rows, *state.confirmed_rows]
         if state.strict_append:
-            await _audit_bulk_write(input, state.memory_rows, plan, operation="memory.append_batch")
+            await _audit_bulk_write(input, written, plan, operation="memory.append_batch")
         else:
-            await _audit_bulk_write(input, state.memory_rows, plan)
+            await _audit_bulk_write(input, written, plan)
     except Exception as e:  # noqa: BLE001 — the ledger row is best-effort
         log.warning("bulk_set: audit row failed (non-fatal): %s", e)
 
@@ -1795,6 +1798,7 @@ async def _bulk_phases(
         raise
     _bulk_clock.mark("insert")
     await _bulk_confirm(ch, state)
+    _bulk_clock.mark("confirm")
     try:
         await _bulk_follow_ups(
             ch,
@@ -1818,13 +1822,13 @@ async def _bulk_phases(
 async def _bulk_confirm(ch: Any, state: _BulkWriteState) -> None:
     """Phase 10b: each stored row an unchanged restatement of the batch confirms
     (`state.confirms`) is written again with its recheck time moved and every other column
-    carried, and its vectors are re-emitted at the new version with every column kept, as
-    memory.verify confirms. The batch's verdicts, projections and webhooks pass it by, as
-    they pass any unchanged restatement. A refusal (the head moved since the lookup, the
-    recheck rollout gate) leaves the time where it was: the row stays due."""
+    carried, and the batch's audit row lists it; after the answer its vectors are
+    re-emitted at the new version with every column kept, as memory.verify confirms. The
+    batch's verdicts, projections and webhooks pass it by, as they pass any unchanged
+    restatement. A refusal (the head moved since the lookup, the recheck rollout gate)
+    leaves the time where it was: the row stays due, and the answer says
+    `recheck_unconfirmed` among its degradations."""
     import server.memory.store as memory_repo
-    from server.memory.domain import recheck
-    from server.memory.store.rows import version_over
 
     heads = list(state.confirms.values())
     if not heads:
@@ -1838,22 +1842,33 @@ async def _bulk_confirm(ch: Any, state: _BulkWriteState) -> None:
     ]
     try:
         await memory_repo.insert_versions_over_heads(rows, heads, ch=ch, exact=True)
-    except pg_lease.PublicationPending:
-        pass  # committed; its vectors follow
     except Exception as e:  # noqa: BLE001 — the batch is in; the rows stay due
         degradations.partial("memory", "recheck_unconfirmed", e)
         return
+    state.confirmed_rows = rows
+    embedded = [
+        (head, row)
+        for head, row in zip(heads, rows, strict=True)
+        if is_embedded(head.memory_type, head.sensitivity)
+    ]
+    if embedded:
+        after_write.schedule(_mirror_confirmed(embedded, ch=ch), name="memory.bulk_set.confirm")
+
+
+async def _mirror_confirmed(embedded: list[tuple[Any, dict[str, Any]]], *, ch: Any) -> None:
+    """The confirmed rows' vectors, re-emitted at their new versions with every column
+    carried (no re-embed). Best-effort, as memory.verify's mirror: the drift step of
+    orphan_vector_reconcile heals a miss."""
+    import server.memory.store as memory_repo
+
     try:
         await memory_repo.reemit_embedding_rows_for_keys(
-            [
-                (identity_key(head), {"version": int(row["version"])})
-                for head, row in zip(heads, rows, strict=True)
-            ],
+            [(identity_key(head), {"version": int(row["version"])}) for head, row in embedded],
             ch=ch,
-            of_content={identity_key(head): str(head.content_sha256 or "") for head in heads},
+            of_content={identity_key(head): str(head.content_sha256 or "") for head, _ in embedded},
         )
-    except Exception as e:  # noqa: BLE001 — the vector mirror is best-effort, as verify's
-        degradations.partial("memory", "recheck_vectors_unmirrored", e)
+    except Exception as e:  # noqa: BLE001 — the vector mirror is best-effort
+        log.warning("memory.bulk_set: confirmed vectors not re-emitted (non-fatal): %s", e)
 
 
 def _bulk_output(

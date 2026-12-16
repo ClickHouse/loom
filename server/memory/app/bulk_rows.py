@@ -211,7 +211,9 @@ class _BulkWriteState:
     # The stored rows the batch's restatements only confirm, by key (`_confirm`): each
     # entry answers unchanged, and once the batch is in, `bulk_set._bulk_confirm` writes
     # the row again with its recheck time moved, as memory.verify confirms.
-    confirms: dict[str, Any] = field(default_factory=dict)
+    confirms: dict[str, MemoryRow] = field(default_factory=dict)
+    # The versions `_bulk_confirm` wrote, which the batch's audit row lists.
+    confirmed_rows: list[dict[str, Any]] = field(default_factory=list)
     # One per entry that reaches the replay, in entry order, and each key's latest built step.
     steps: list[_Step] = field(default_factory=list)
     built: dict[str, _Step] = field(default_factory=dict)
@@ -449,7 +451,8 @@ def _bulk_skip_gate(
         _refuse_locked(state, entry.memory_key)
         return True
     if latest is None and restated and _restates_stored_row(state, entry):
-        _confirm(state, entry.memory_key, _stored_held(state, entry.memory_key))
+        live = state.existing_rows.get(entry.memory_key)
+        _confirm(state, entry.memory_key, _confirms(state, live))
         state.skipped_unchanged += 1
         _note_restatement(state, state.existing_ids.get(entry.memory_key, ""))
         state.results.append(_BulkSetResult(memory_key=entry.memory_key, version=0))
@@ -709,7 +712,7 @@ def _settle_step(
     sets_ttl = getattr(step.entry, "ttl_seconds", None) is not None
     unchanged = same_bytes and not sets_ttl and level == held.level
     if unchanged and bool(row["pinned"]) == held.pinned:
-        _confirm(state, step.result.memory_key, held)
+        _confirm(state, step.result.memory_key, held.confirms)
         return StepOutcome.UNCHANGED
     if held.pinned and not same_bytes and not row["pinned"]:
         return StepOutcome.PINNED
@@ -724,11 +727,11 @@ def _settle_step(
     return StepOutcome.RELABEL if same_bytes else StepOutcome.LAND
 
 
-def _confirm(state: _BulkWriteState, memory_key: str, held: _Held) -> None:
+def _confirm(state: _BulkWriteState, memory_key: str, confirms: bool) -> None:
     """An unchanged restatement of the stored row confirms it when its recheck time would
-    move (`held.confirms`): the batch writes nothing for it, and `bulk_set._bulk_confirm`
+    move (`_confirms`): the batch writes nothing for it, and `bulk_set._bulk_confirm`
     writes the stored row again once the batch is in."""
-    if held.confirms:
+    if confirms:
         state.confirms[memory_key] = state.existing_rows[memory_key]
 
 

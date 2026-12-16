@@ -7022,7 +7022,9 @@ full stop covers it.
      without this migration, N refuses a commit of a row with a recheck time with a 503
      `rollout_incomplete` and a 30-second retry, whichever write it is (a set, an update,
      a restore, an import, a copy, a worker's version), and commits a delete and a row
-     that only clears a time. A redacted row that holds a time waits like any other
+     that only clears a time. A `memory.bulk_set` restatement's confirmation is left
+     undone instead: the batch answers with `recheck_unconfirmed` among its degradations
+     and the row stays due. A redacted row that holds a time waits like any other
      (`memory.redact` rewrites heads in place and never meets the check), and a refused
      row holds the expiry sweep: each pass selects the same oldest batch again, so no
      expiry lands and the worker records a failure until the check passes. A

@@ -558,21 +558,21 @@ same value on `memory.set`, or on `memory.bulk_set` for an active row, or a new 
 `memory.set`, `memory.update` or `memory.update_by_id`, confirms the row the same way. A
 batch's restatement that changes nothing else writes the stored row again with only the
 time moved, as `memory.verify` does: the entry's own tags, files, validity and
-confidence do not replace the row's, and the entry answers as unchanged. A batch's restatement leaves the time of a
-conflicted row, of a row past its expiry or its `valid_to`, and of every row while the
-review rule or a writer's review decides the batch; a batch entry that writes a version
-over such a row confirms it, as `memory.set` does. On a row with a one-off `recheck_at`
-and no cadence, a confirmation clears a date that has passed and keeps one still ahead.
-If the limit changed, write the new value: it supersedes the old one as any revision
-does, and the cadence starts again from it. A write that sends the row's own
-`recheck_at` and `recheck_after_seconds` back keeps the time where it is. A touch, a
-lock, a status change and a tags-only update leave the time as it is, and so does the
-rewrite of a decision's attestation that Loom makes from the decision's review records
-when the two disagree: a `memory.verify` of a decision that answers an error may have
-recorded the confirmation before it failed, so send it again to move the time. A
-`read_only` lock refuses a recheck field that would change the row's time: `memory.set`
-and `memory.pin` answer 423 with `refused_action` `expire`, as for an expiry, and
-`memory.update` refuses every revision of such a row.
+confidence do not replace the row's, and the entry answers as unchanged. A batch's
+restatement leaves the time of a conflicted row, of a row past its expiry or its
+`valid_to`, and of every row while the review rule or a writer's review decides the
+batch; a batch entry that writes a version over such a row confirms it, as `memory.set`
+does. On a row with a one-off `recheck_at` and no cadence, a confirmation clears a date
+that has passed and keeps one still ahead. If the limit changed, write the new value: it
+supersedes the old one as any revision does, and the cadence starts again from it. A
+write that sends the row's own `recheck_at` and `recheck_after_seconds` back keeps the
+time where it is. A touch, a lock, a status change and a tags-only update leave the time
+as it is, and so does the rewrite of a decision's attestation that Loom makes from the
+decision's review records when the two disagree: a `memory.verify` of a decision that
+answers an error may have recorded the confirmation before it failed, so send it again
+to move the time. A `read_only` lock refuses a recheck field that would change the row's
+time: `memory.set` and `memory.pin` answer 423 with `refused_action` `expire`, as for an
+expiry, and `memory.update` refuses every revision of such a row.
 
 A recheck time never takes a row out of service. A row past its `valid_to` drops from
 search, and one past its expiry from `memory.get` and search (`memory.list` and
@@ -595,7 +595,9 @@ holds the value. Under the Postgres authority, while a process of a build withou
 times still serves during a rolling upgrade, a write that stores a row with a recheck
 time (a set, an update, a restore, an import, a copy, or a worker's version of such a
 row) answers 503 (`reason: "rollout_incomplete"`) with a 30-second retry: that build
-would drop the time on its next version of the row. A delete and `memory.redact` are
+would drop the time on its next version of the row. A `memory.bulk_set` restatement's
+confirmation is not retried: the batch answers with `recheck_unconfirmed` among its
+`degraded` notes and the row stays due. A delete and `memory.redact` are
 served; a redacted row that holds a time waits like any other
 ([rolling upgrades](../../architecture/rolling-upgrades.md)).
 `memory.update` answers that 503 as retryable only when its own revision was refused; one
