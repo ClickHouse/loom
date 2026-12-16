@@ -685,12 +685,16 @@ the compiler worker requires. A folder that already holds files inside another c
 `.git` file or symlink and a linked worktree all stop it. Empty that folder or clone the
 repository into it.
 
-The ingest pass publishes the tiers a head's tree calls for with that head, in the
-`tree_producers` row of `code_index_state`, right after `git_head` names the commit. It
-reads them from the commit's own tree in the mirror, under the entry's prefixes and less
-what its denylist refuses, so a build file the index has not reached yet counts too. A
-failed read of the ignore file or `.gitattributes` publishes no row, and the next pass
-reads them again. So does a file the tree lists whose blob the mirror cannot read.
+Every writer of `git_head` (the commit walk, a bootstrap's last slice, a watermark reset,
+`loom code backfill` and `code.reindex`) publishes the tiers the new head's tree calls for
+in the `tree_producers` row of `code_index_state` before it moves the head. The row keeps
+the entry of the head it replaces, so a reader between the two writes finds the tree of
+the head it reads. The tiers come from the commit's own tree in the mirror, under the
+entry's prefixes and less what its denylist refuses, so a build file the index has not
+reached yet counts too. A failed read of the ignore file or `.gitattributes` publishes no
+row, and the next pass reads them again. So does a file the tree lists whose blob the
+mirror cannot read. A `code.reindex` served by a host that holds no mirror publishes no
+row either, and its answer lists the degradation.
 `code.index_status`, `commit_coverage`, coverage watches and the crossref pass read that
 row, never the live file rows, which the next commit's ingest may already have changed.
 A compiler tier's worker runs every tier that row calls for, so a watch never waits on a
@@ -698,12 +702,12 @@ tier no worker runs. While the parser is behind the branch, the worker also runs
 the branch tip calls for, read from that commit's own tree in the mirror, because the
 tier indexes the tip. The row also records a digest of the entry's prefixes, ignore file
 name and denylist settings (`exclude`, the contrib options, the built-in rules). While
-it names another commit or another digest they wait on every tier the entry may run, and
+no entry names the head under that digest they wait on every tier the entry may run, and
 each of those tiers' workers runs the entry. That lasts until the next pass after a
-bootstrap, a backfill, a watermark reset, a head an older build moved or a change to
-those settings. An entry another Loom instance indexes has no row here, so its answers
-wait on the tiers its index carries a watermark for. When its index carries none for the
-tier the entry names, the first tier it does carry leads the status.
+publish that failed, a head an older build moved or a change to those settings. An entry
+another Loom instance indexes has no row here, so its answers wait on the tiers its index
+carries a watermark for. When its index carries none for the tier the entry names, the
+first tier it does carry leads the status.
 
 When a tree gains a build file, the tier runs the entry when its pass next reaches it,
 within one sweep of its other entries (tier scheduling below), even while the parser is

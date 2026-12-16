@@ -6813,17 +6813,18 @@ full stop covers it.
      The mixed-version gate does not check this rule.
 
 350. **The compiler tiers a head's tree calls for** (`tree_producers` in
-     `code_index_state`; no migration): N's ingest pass publishes the row right after
-     `git_head` names a commit, from that commit's tree in the mirror, with a digest of
-     the entry's prefixes and denylist settings. N's status, `commit_coverage`, coverage
-     watches and crossref read it when both match, never the live file rows. N's
+     `code_index_state`; no migration): each of N's writers of `git_head` publishes the
+     row before it moves the head to a commit, from that commit's tree in the mirror,
+     with a digest of the entry's prefixes and denylist settings, and keeps the entry of
+     the head it replaces. N's status, `commit_coverage`, coverage watches and crossref
+     read the entry for the head when the digest matches, never the live file rows. N's
      compiler-tier workers run each tier it calls for, and also each tier the branch tip
      in the mirror calls for while the parser is behind it. N-1 writes file rows before
      it marks a commit as landing and does not write this row. While N-1 ingests the
      next commit, N still answers from the row published with the head. A head N-1 moves
-     leaves the row naming an older commit, which N reads as unknown: coverage waits on
-     every tier the entry may run, and each tier's worker runs the entry, until N's next
-     pass publishes it. N-1 ignores the row. An entry another Loom instance indexes gets
+     has no entry in the row, which N reads as unknown: coverage waits on every tier the
+     entry may run, and each tier's worker runs the entry, until N's next pass publishes
+     it. N-1 ignores the row. An entry another Loom instance indexes gets
      no row here, and its answers judge the tiers its index carries a watermark for, the
      tier the entry names included only when its index carries it. N judges the rows a
      removed entry left the same way. N also waits on a tier before its first run while
