@@ -6196,8 +6196,8 @@ full stop covers it.
      the op that drafts documents from code answers, and that op waits until every
      replica runs a build that holds migration `CODE_DRAFT_READER_MIGRATION`
      (`server/knowledge/app/code_drafts.py`), the first migration merged after this
-     reader, so every replica it counts reads such a draft as open. In this build
-     nothing calls the route. N serves `DraftOut.creates`, `DraftOut.drafted_from` and
+     reader, so every replica it counts reads such a draft as open (rule 347). N serves
+     `DraftOut.creates`, `DraftOut.drafted_from` and
      `OpenDraftOut.drafted_from`, which N-1 leaves out: a dashboard page from N reading
      N-1's answer lists no new document's drafts and reads one as building on revision
      0 until the upgrade completes. N-1 answers a trunk reader's read of a code draft
@@ -6811,6 +6811,17 @@ full stop covers it.
      holds the decision as `deleted_by_person` once the document states it again in the
      same words: nothing stored tells the two tombstones apart.
      The mixed-version gate does not check this rule.
+
+350. **Documents drafted from code** (`code.draft_doc`, no migration): the op is N's
+     only; N-1 answers 404 for it, and `loom docs from-code` then prints that the server
+     does not draft documents from code yet. N answers 503 (`retry_after_s: 30`) until
+     `fleet_at(ch, CODE_DRAFT_GATE_MIGRATION)` (`server/code/app/draft_doc.py`), the
+     higher of `DECISION_LINKS_MIGRATION` (rule 336) and `CODE_DRAFT_READER_MIGRATION`
+     (rule 319), so no replica reads a draft of a new address as outdated or refuses the
+     `rests_on` links of the decisions a published document lists. Each write is a draft
+     through the route of rule 319, with metadata N-1 stores and serves as any document's;
+     nothing else is stored. The setting `code_draft_doc_model` is read by N only. The
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

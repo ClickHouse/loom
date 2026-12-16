@@ -27,6 +27,8 @@ from server.knowledge.domain.anchor_grammar import AnchorWarning, Declared, pars
 Section = Literal["entry_points", "public", "called_by", "calls_into", "tests"]
 PurposeFrom = Literal["docstring", "readme", "model", "none"]
 PublicHeading = Literal["Public symbols", "Top-level symbols"]
+# What a call does with one document: write a draft, or answer why it writes none.
+Step = Literal["unchanged", "skipped", "edited_since_draft", "write"]
 
 # The sections in the order a document prints them.
 SECTIONS: tuple[Section, ...] = ("entry_points", "public", "called_by", "calls_into", "tests")
@@ -98,6 +100,27 @@ CHANGE_NOTE = (
 )
 TRUNCATED = f"; only the first {FILES_MAX:,} files under the path were read"
 REPLACES_EDITS = " It replaces text edited after the last draft."
+INDEX_CHANGE_NOTE = "Drafted from the code index at {commit}: an index of {n} modules."
+# The `note` of each outcome, a sentence or two an agent relays to the user.
+NOTE_DRAFT = (
+    "Held as a draft; nobody's search returns it until {publisher} publishes it. Ask them "
+    "to review it: {review_url}"
+)
+NOTE_UNCHANGED = (
+    "Nothing changed in the code or decisions {uri} describes since its last draft; "
+    "nothing was written."
+)
+NOTE_WAITING = " Its draft still waits for review: {review_url}"
+NOTE_SKIPPED = (
+    'Not drafted: {by} rejected its last draft at these same inputs on {date}: "{note}". '
+    "Ask the user before drafting it again for this one path: {command} (again redrafts "
+    "every document of a call)."
+)
+NOTE_EDITED = (
+    "Not drafted: people edited {uri} after its last draft. Ask the user before replacing "
+    "their edits for this one path: {command} (replace_edits replaces the edits of every "
+    "document of a call); else update the marked sections by hand."
+)
 
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 _PARAGRAPH_END = re.compile(r"\n[ \t]*\n")
@@ -114,6 +137,11 @@ _MARKUP = re.compile(r"([\\\[\]<>*_])")
 # JSON's escape of a character past U+FFFF (a UTF-16 surrogate pair), matched after any
 # escaped backslash so a path's own text `\ud83d` is never taken for one.
 _JSON_PAIR = re.compile(r"\\\\|\\u(d[89ab][0-9a-f]{2})\\u(d[c-f][0-9a-f]{2})")
+# A model's Purpose sentence: its words, then one citation as the facts it was sent write
+# them, `(path:start-end)` or `(path:line)`, then its end mark.
+_CITED_SENTENCE = re.compile(
+    r"(?P<text>.*?\S)\s*\((?P<path>[^()\s]+):(?P<start>\d+)(?:-(?P<end>\d+))?\)(?P<mark>[.!?]?)"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -608,6 +636,67 @@ def purpose_plan(source: PurposeFrom, *, text_sha: str = "", model: str = "") ->
     return "none"
 
 
+def next_step(
+    digest: str,
+    *,
+    open_digests: Collection[str],
+    live_digest: str,
+    rejected_digest: str,
+    edited: bool,
+    again: bool,
+    replace_edits: bool,
+) -> Step:
+    """What a call does with a document whose inputs digest to `digest` (N3.9):
+    `unchanged` when an open draft or the live document was drafted at it, so nothing is
+    asked of a model and nothing is written; `skipped` when a person rejected the last
+    draft at it, unless `again`; `edited_since_draft` when people edited the live text
+    after its last draft, or Loom never drafted it (`edited`), unless `replace_edits`;
+    else `write`."""
+    if digest in open_digests or digest == live_digest:
+        return "unchanged"
+    if digest == rejected_digest and not again:
+        return "skipped"
+    if edited and not replace_edits:
+        return "edited_since_draft"
+    return "write"
+
+
+def citation_text(f: Fact) -> str:
+    """`path:start-end`, or `path:line` for a one-line fact."""
+    return f"{f.path}:{f.start}" if f.start == f.end else f"{f.path}:{f.start}-{f.end}"
+
+
+def model_sentences(answer: str) -> tuple[list[Fact], int]:
+    """A model's Purpose answer as purpose facts, one a sentence that ends in a citation,
+    taken off its text, with its end mark kept; and how many sentences end in none (or in
+    a range that ends before it starts)."""
+    kept: list[Fact] = []
+    uncited = 0
+    for s in _SENTENCE_END.split(_one_line(answer)):
+        m = _CITED_SENTENCE.fullmatch(s)
+        start = int(m["start"]) if m else 0
+        end = int(m["end"] or start) if m else 0
+        if m is None or end < start:
+            uncited += bool(s)
+            continue
+        text = m["text"] if m["text"][-1] in ".!?" else m["text"] + (m["mark"] or ".")
+        kept.append(Fact("purpose", text, m["path"], start, end))
+    return kept, uncited
+
+
+def cited_within(path: str, start: int, end: int, given: Sequence[Fact]) -> bool:
+    """Whether a model sentence's citation copies one of the facts it was given: the same
+    path, and its lines inside that fact's. A line the verifier would resolve but no given
+    fact cites does not hold: the model saw only the facts (N3.5)."""
+    return any(f.path == path and f.start <= start and end <= f.end for f in given)
+
+
+def publisher(*, in_trunk: bool, repo_label: str, namespace: str) -> str:
+    """Who publishes a draft: a maintainer of the repository on its trunk, else a writer
+    of the namespace."""
+    return f"a maintainer of {repo_label}" if in_trunk else f"a writer of {namespace}"
+
+
 def repo_ref(git_remote: str, repo_id: str) -> str:
     """How a document names its repository (`loom-repo`, and its address outside the
     trunk): `host/owner/name` of the remote, else `repo:<id>`."""
@@ -746,9 +835,7 @@ def _astral(m: re.Match[str]) -> str:
 
 
 def _citation(f: Fact, link: Callable[[str, int, int], str | None]) -> str:
-    text = escape_inline(
-        f"{f.path}:{f.start}" if f.start == f.end else f"{f.path}:{f.start}-{f.end}"
-    )
+    text = escape_inline(citation_text(f))
     url = link(f.path, f.start, f.end)
     return f"[{text}]({url})" if url else text
 

@@ -250,6 +250,13 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "a PR description is edited on the forge; the CLI and plugins render the block"
         ),
     },
+    # ---- a module's document, drafted from the code index
+    {
+        "code.draft_doc": (
+            "an agent or `loom docs from-code` drafts a module's document from the code "
+            "index; a person reviews and publishes the draft in the Library"
+        ),
+    },
     # ---- a repository's instruction files, read from a checkout
     dict.fromkeys(("memory.instructions_plan", "memory.instructions_sync"), NEEDS_CHECKOUT),
     # ---- the dashboard does this through another op

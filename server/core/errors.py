@@ -491,6 +491,8 @@ class PreconditionFailedError(LoomServerError):
     `would_delete`, no hash), `change_pending` (with `pending_change`), `change_applied`
     or `change_unreadable` (with `change_ids`: cancel each with `cancel_pending`): show
     the new counts to the person and preview again.
+    `code.draft_doc` answers it with `reason: "index_not_ready"` for a repository with no
+    indexed head yet: draft once its first index finishes (`code.index_status`).
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 

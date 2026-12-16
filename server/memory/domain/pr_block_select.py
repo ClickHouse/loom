@@ -91,6 +91,24 @@ def private_reason(row: KeyRowFacts) -> Privacy | None:
     return None
 
 
+def showable_sql(alias: str = "") -> str:
+    """The ClickHouse twin of `private_reason(row) is None` over `loom.memory`'s columns,
+    prefixed with `alias` when given: team scope ('' read as '-'), no scope tag,
+    sensitivity neither medium nor high. tests/unit/test_pr_block_select.py checks both on
+    the same rows."""
+    a = f"{alias}." if alias else ""
+    return (
+        f"({a}user_id IN ('-', '') AND {a}session_id IN ('-', '')"
+        f" AND NOT {fact_scope.scoped_sql(a)}"
+        f" AND {a}sensitivity NOT IN ('medium', 'high'))"
+    )
+
+
+# Holds no `{` or `}`: concatenate it into a statement or interpolate it into an f-string,
+# never bind it as a parameter.
+SHOWABLE_SQL: Final = showable_sql()
+
+
 def writer_row(
     writer: tuple[str, str, str] | None, rows: Sequence[KeyRowFacts]
 ) -> KeyRowFacts | None:

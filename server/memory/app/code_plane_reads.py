@@ -1,25 +1,29 @@
 """Memory reads the code plane serves from: the memories linked to a symbol card, the
-decisions that govern a set of files, and the directories a user's memories name. The
-statements are `server.memory.store.code_plane_reads`, `server.memory.store.code_links`
-and those of `memory.for_file`."""
+decisions that govern a set of files or a drafted document's scope, and the directories a
+user's memories name. The statements are `server.memory.store.code_plane_reads`,
+`server.memory.store.code_links` and those of `memory.for_file`."""
 
 from __future__ import annotations
 
 import asyncio
 import json
 from collections.abc import Awaitable, Callable, Sequence
-from typing import Any, NamedTuple
+from dataclasses import dataclass
+from typing import Any, NamedTuple, cast
 
 from server.code.domain.anchor import Definition, bare_name, local_name
 from server.code.domain.declaration import fingerprint_version
+from server.code.domain.draft_doc import Scope
 from server.code.domain.extract import bounded_parse
+from server.core.background import gather_or_cancel
 from server.core.hashing import hash_text
 from server.identity.domain.read_scope import ReadFilters
-from server.memory.domain import memory_stage
+from server.memory.domain import memory_stage, pr_block_select
 from server.memory.domain.code_change import LOCATED, relocation, worst
 from server.memory.domain.decision_schema import CONSTRAINT_TAG
 from server.memory.store import code_links as links_store
 from server.memory.store import code_plane_reads as reads
+from server.memory.store import records
 from server.memory.store.code_links import LinkRow
 from server.observability import degradations
 from server.settings import settings
@@ -308,6 +312,71 @@ async def decisions_for_paths(
         paths_full=sum(1 for hits, _ in per_path if len(hits) >= PER_PATH_ROWS),
         links_skipped=sum(1 for _, skipped in per_path if skipped),
     )
+
+
+@dataclass(frozen=True, slots=True)
+class ScopeDecision:
+    key: str
+    record: dict[str, Any]  # the key's active record, parsed
+
+
+@dataclass(frozen=True, slots=True)
+class ScopeDecisions:
+    """The decisions a drafted document of a scope lists and counts."""
+
+    # One a key, newest row first: decided, and its active record's writer holds a live,
+    # team-scoped, not sensitive row at the key.
+    listed: tuple[ScopeDecision, ...]
+    # Keys holding an undecided, team-scoped, not sensitive decision row; never cut.
+    undecided: int
+    # The decided read reached its limit, so older decided decisions were not read.
+    truncated: bool
+
+
+async def decisions_in_scope(org: str, trunk: str, *, scope: Scope, limit: int) -> ScopeDecisions:
+    """The decisions of the trunk code namespace `trunk` that name a file of `scope`, as a
+    public document may show them: the decided ones with their active record's text, and
+    a count of the undecided ones. The two are separate reads, so neither cuts the other."""
+    from server.memory.app.decisions import parse_record_json
+    from server.memory.app.for_file import current_file_rows
+
+    path, exact, prefix = scope.path, scope.exact, scope.prefix
+    decided, undecided = await gather_or_cancel(
+        reads.scope_decided(org, trunk, path=path, exact=exact, prefix=prefix, limit=limit),
+        reads.scope_undecided_count(org, trunk, path=path, exact=exact, prefix=prefix),
+    )
+    rows = cast(list[dict[str, Any]], decided)
+    read = len(rows)
+    # Under the Postgres authority, a head ClickHouse has not received yet may have become
+    # private, sensitive or undecided: the statement's rules again, on the head.
+    rows, _gone = await current_file_rows(org, rows)
+    by_key: dict[str, list[pr_block_select.KeyRowFacts]] = {}
+    for r in rows:
+        facts = pr_block_select.KeyRowFacts(
+            str(r["memory_key"]),
+            str(r["agent"]),
+            str(r["user_id"]),
+            str(r["session_id"]),
+            tuple(r["tags"]),
+            str(r["sensitivity"]),
+            tuple(r["files"]),
+            live=True,  # the statement read only live rows; current_file_rows kept it live
+        )
+        if pr_block_select.private_reason(facts) is None and memory_stage.row_stage(r) == "decided":
+            by_key.setdefault(facts.memory_key, []).append(facts)
+    found = await records.active_decision_records(org, trunk, list(by_key)) if by_key else []
+    # Two active records at a key: the newest, as decision.get serves it.
+    active = {
+        rec.memory_key: rec for rec in sorted(found, key=lambda x: (x.created_at, x.record_id))
+    }
+    listed = tuple(
+        ScopeDecision(key, parse_record_json(active[key].record_json))
+        for key, facts in by_key.items()
+        if key in active
+        and pr_block_select.served_privacy(pr_block_select.writer_row(active[key].identity, facts))
+        is None
+    )
+    return ScopeDecisions(listed, int(cast(int, undecided)), truncated=read >= limit)
 
 
 async def _definitions_at(

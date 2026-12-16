@@ -209,6 +209,7 @@ Fields for every `code` op: [operations/code.md](operations/code.md).
 | [`code.coverage.watch`](operations/code.md#codecoveragewatch) | Ask for a task-inbox message when the index covers a commit, instead of polling for it. | viewer | idempotent | hidden |  |
 | [`code.coverage_claim`](operations/code.md#codecoverage_claim) | Is this already tested? | viewer | read | no |  |
 | [`code.diagram`](operations/code.md#codediagram) | One Mermaid flowchart drawn from index rows. | viewer | read | no |  |
+| [`code.draft_doc`](operations/code.md#codedraft_doc) | Draft a cited document of a directory, a file or a tree of modules. | viewer | write | no | yes |
 | [`code.edit_context`](operations/code.md#codeedit_context) | Before editing, read source, tests and notes. | viewer | read | no |  |
 | [`code.enclosing`](operations/code.md#codeenclosing) | Batched `path:line` -> enclosing function. | viewer | read | yes |  |
 | [`code.examples`](operations/code.md#codeexamples) | Real call sites of a symbol, ranked test-covered-first — a current, tested usage example beats the deprecated one grep finds first. | viewer | read | no |  |

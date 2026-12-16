@@ -2310,6 +2310,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["agent", "namespace", "org", "user_id"],
         &[],
     ),
+    ("code.draft_doc", false, false, &["namespace", "org"], &[]),
     ("policy.set", true, false, &["namespace", "org"], &[]),
     ("policy.list", true, true, &["namespace", "org"], &[]),
     ("policy.delete", true, false, &["namespace", "org"], &[]),
@@ -2771,6 +2772,7 @@ pub(crate) const NAMESPACE_HINT_EXCLUSIONS: &[&str] = &[
     "code.agent_sessions",
     "code.agent_use",
     "code.catch_up",
+    "code.draft_doc",
     "code.repos",
     "code.why",
     "decision.review",
@@ -15680,6 +15682,238 @@ impl CodeDiagramInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<CodeDiagramOutput>, crate::CallFailure> {
         client.call("code.diagram", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DraftDocRowOutcome {
+    #[serde(rename = "draft")]
+    Draft,
+    #[serde(rename = "unchanged")]
+    Unchanged,
+    #[serde(rename = "skipped")]
+    Skipped,
+    #[serde(rename = "edited_since_draft")]
+    EditedSinceDraft,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DraftDocRowSkipReason {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "rejected")]
+    Rejected,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DraftDocRejection {
+    pub by: String,
+    pub at: String,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DraftDocRowPurposeFrom {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "docstring")]
+    Docstring,
+    #[serde(rename = "readme")]
+    Readme,
+    #[serde(rename = "model")]
+    Model,
+    #[serde(rename = "none")]
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DraftDocRow {
+    pub source_uri: String,
+    pub path: String,
+    pub outcome: DraftDocRowOutcome,
+    #[serde(default = "default_draft_doc_row_skip_reason")]
+    pub skip_reason: DraftDocRowSkipReason,
+    #[serde(default = "default_draft_doc_row_rejected")]
+    pub rejected: Option<DraftDocRejection>,
+    #[serde(default = "default_draft_doc_row_draft_id")]
+    pub draft_id: String,
+    #[serde(default = "default_draft_doc_row_facts")]
+    pub facts: Integer,
+    #[serde(default = "default_draft_doc_row_citations_checked")]
+    pub citations_checked: Integer,
+    #[serde(default = "default_draft_doc_row_citations_dropped")]
+    pub citations_dropped: Integer,
+    #[serde(default = "default_draft_doc_row_purpose_from")]
+    pub purpose_from: DraftDocRowPurposeFrom,
+    #[serde(default = "default_draft_doc_row_cost_usd")]
+    pub cost_usd: f64,
+    #[serde(default = "default_draft_doc_row_review_url")]
+    pub review_url: String,
+    #[serde(default = "default_draft_doc_row_command")]
+    pub command: String,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CodeDraftDocOutputStopped {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "author_drafts_max")]
+    AuthorDraftsMax,
+    #[serde(rename = "namespace_drafts_max")]
+    NamespaceDraftsMax,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodeDraftDocOutput {
+    pub namespace: String,
+    pub repo: String,
+    #[serde(default = "default_code_draft_doc_output_documents")]
+    pub documents: Vec<DraftDocRow>,
+    #[serde(default = "default_code_draft_doc_output_as_of")]
+    pub as_of: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_code_draft_doc_output_next_cursor")]
+    pub next_cursor: Option<String>,
+    #[serde(default = "default_code_draft_doc_output_remaining")]
+    pub remaining: Integer,
+    #[serde(default = "default_code_draft_doc_output_stopped")]
+    pub stopped: CodeDraftDocOutputStopped,
+    #[serde(default = "default_code_draft_doc_output_degraded")]
+    pub degraded: Vec<String>,
+    #[serde(default = "default_code_draft_doc_output_cost_usd")]
+    pub cost_usd: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodeDraftDocInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub repo: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub path: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub tree: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub max_documents: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub cursor: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub again: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub replace_edits: Option<bool>,
+}
+impl Default for CodeDraftDocInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl CodeDraftDocInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            repo: None,
+            path: None,
+            tree: None,
+            max_documents: None,
+            cursor: None,
+            again: None,
+            replace_edits: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn repo(mut self, repo: impl Into<String>) -> Self {
+        self.repo = Some(repo.into());
+        self
+    }
+    pub fn path(mut self, path: impl Into<String>) -> Self {
+        self.path = Some(path.into());
+        self
+    }
+    pub fn tree(mut self, tree: bool) -> Self {
+        self.tree = Some(tree);
+        self
+    }
+    pub fn max_documents(mut self, max_documents: impl Into<Integer>) -> Self {
+        self.max_documents = Some(max_documents.into());
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(Some(cursor.into()));
+        self
+    }
+    pub fn cursor_null(mut self) -> Self {
+        self.cursor = Some(None);
+        self
+    }
+    pub fn again(mut self, again: bool) -> Self {
+        self.again = Some(again);
+        self
+    }
+    pub fn replace_edits(mut self, replace_edits: bool) -> Self {
+        self.replace_edits = Some(replace_edits);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<CodeDraftDocOutput>, crate::CallFailure> {
+        client.call("code.draft_doc", &self, options).await
     }
 }
 
@@ -100172,6 +100406,57 @@ fn default_code_diagram_output_cached() -> bool {
 }
 fn default_code_diagram_output_trace_run_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_draft_doc_row_skip_reason() -> DraftDocRowSkipReason {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_draft_doc_row_rejected() -> Option<DraftDocRejection> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_draft_doc_row_draft_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_draft_doc_row_facts() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_draft_doc_row_citations_checked() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_draft_doc_row_citations_dropped() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_draft_doc_row_purpose_from() -> DraftDocRowPurposeFrom {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_draft_doc_row_cost_usd() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_draft_doc_row_review_url() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_draft_doc_row_command() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_draft_doc_output_documents() -> Vec<DraftDocRow> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_draft_doc_output_as_of() -> std::collections::HashMap<String, Value> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_code_draft_doc_output_next_cursor() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_code_draft_doc_output_remaining() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_code_draft_doc_output_stopped() -> CodeDraftDocOutputStopped {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_draft_doc_output_degraded() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_draft_doc_output_cost_usd() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
 }
 fn default_code_symbol_output_lead() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")

@@ -2014,6 +2014,35 @@ type CodeDiagramOutput struct {
 	TraceRunID   *string            `json:"trace_run_id,omitempty"`
 }
 
+// CodeDraftDocInput is the request to code.draft_doc.
+type CodeDraftDocInput struct {
+	Org          *string          `json:"org,omitempty"`
+	Namespace    *string          `json:"namespace,omitempty"`
+	Repo         *string          `json:"repo,omitempty"`
+	Path         *string          `json:"path,omitempty"`
+	Tree         *bool            `json:"tree,omitempty"`
+	MaxDocuments *int64           `json:"max_documents,omitempty"`
+	Cursor       Optional[string] `json:"cursor,omitempty"`
+	Again        *bool            `json:"again,omitempty"`
+	ReplaceEdits *bool            `json:"replace_edits,omitempty"`
+}
+
+// CodeDraftDocOutput is the response from code.draft_doc.
+type CodeDraftDocOutput struct {
+	IgnoredArgs *[]string                   `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string          `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                       `json:"mirrored,omitempty"`
+	Degraded    *[]string                   `json:"degraded,omitempty"`
+	Namespace   string                      `json:"namespace"`
+	Repo        string                      `json:"repo"`
+	Documents   *[]DraftDocRow              `json:"documents,omitempty"`
+	AsOf        *map[string]json.RawMessage `json:"as_of,omitempty"`
+	NextCursor  Optional[string]            `json:"next_cursor,omitempty"`
+	Remaining   *int64                      `json:"remaining,omitempty"`
+	Stopped     *string                     `json:"stopped,omitempty"`
+	CostUsd     *float64                    `json:"cost_usd,omitempty"`
+}
+
 // CodeEdgeWire is a model used by Loom operations.
 type CodeEdgeWire struct {
 	EdgeKind     string  `json:"edge_kind"`
@@ -6537,6 +6566,31 @@ type DocumentTotals struct {
 	EarlierRevisions Optional[int64]  `json:"earlier_revisions,omitempty"`
 	Unnumbered       Optional[int64]  `json:"unnumbered,omitempty"`
 	RetiredVersions  Optional[int64]  `json:"retired_versions,omitempty"`
+}
+
+// DraftDocRejection is a model used by Loom operations.
+type DraftDocRejection struct {
+	By   string `json:"by"`
+	At   string `json:"at"`
+	Note string `json:"note"`
+}
+
+// DraftDocRow is a model used by Loom operations.
+type DraftDocRow struct {
+	SourceURI        string                      `json:"source_uri"`
+	Path             string                      `json:"path"`
+	Outcome          string                      `json:"outcome"`
+	SkipReason       *string                     `json:"skip_reason,omitempty"`
+	Rejected         Optional[DraftDocRejection] `json:"rejected,omitempty"`
+	DraftID          *string                     `json:"draft_id,omitempty"`
+	Facts            *int64                      `json:"facts,omitempty"`
+	CitationsChecked *int64                      `json:"citations_checked,omitempty"`
+	CitationsDropped *int64                      `json:"citations_dropped,omitempty"`
+	PurposeFrom      *string                     `json:"purpose_from,omitempty"`
+	CostUsd          *float64                    `json:"cost_usd,omitempty"`
+	ReviewURL        *string                     `json:"review_url,omitempty"`
+	Command          *string                     `json:"command,omitempty"`
+	Note             string                      `json:"note"`
 }
 
 // DraftOut is a model used by Loom operations.

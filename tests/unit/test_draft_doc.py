@@ -652,3 +652,88 @@ def test_first_sentence_and_short_names() -> None:
     assert dd.first_sentence("x" * 200, 10) == "x" * 9 + "…"
     assert dd.short("pkg.mod::Store::put") == "Store::put"
     assert dd.short("put") == "put"
+
+
+D, E, R = "d" * 64, "e" * 64, "f" * 64
+
+
+@pytest.mark.parametrize(
+    ("state", "again", "replace_edits", "step"),
+    [
+        ({"open_digests": {D}}, False, False, "unchanged"),
+        ({"open_digests": {E}, "live_digest": D}, False, False, "unchanged"),
+        ({"rejected_digest": D}, False, False, "skipped"),
+        ({"rejected_digest": D}, True, False, "write"),
+        ({"rejected_digest": R}, False, False, "write"),
+        ({"edited": True}, False, False, "edited_since_draft"),
+        ({"edited": True}, False, True, "write"),
+        # An open draft at the digest answers before a rejection or an edit
+        ({"open_digests": {D}, "rejected_digest": D, "edited": True}, False, False, "unchanged"),
+        ({"rejected_digest": D, "edited": True}, True, False, "edited_since_draft"),
+        ({}, False, False, "write"),
+    ],
+)
+def test_next_step(state: dict[str, Any], again: bool, replace_edits: bool, step: str) -> None:
+    given = {"open_digests": set(), "live_digest": "", "rejected_digest": "", "edited": False}
+    assert dd.next_step(D, **(given | state), again=again, replace_edits=replace_edits) == step
+
+
+GIVEN = [_fact("public", "x", "a.py", 10, end=20), _fact("tests", "y", "b.py", 5)]
+
+
+@pytest.mark.parametrize(
+    ("path", "start", "end", "holds"),
+    [
+        ("a.py", 10, 20, True),
+        ("a.py", 12, 14, True),
+        ("b.py", 5, 5, True),
+        ("a.py", 9, 12, False),
+        ("a.py", 21, 21, False),
+        ("b.py", 6, 6, False),
+        ("c.py", 10, 20, False),
+    ],
+)
+def test_cited_within(path: str, start: int, end: int, holds: bool) -> None:
+    assert dd.cited_within(path, start, end, GIVEN) is holds
+
+
+def test_model_sentences() -> None:
+    kept, uncited = dd.model_sentences(
+        "It stores uploads (svc/a.py:10-20). Root files cite too (setup.py:3)!\n"
+        "No citation here. Backwards (a.py:9-2)."
+    )
+    assert [(f.text, f.path, f.start, f.end) for f in kept] == [
+        ("It stores uploads.", "svc/a.py", 10, 20),
+        ("Root files cite too!", "setup.py", 3, 3),
+    ]
+    assert all(f.section == "purpose" for f in kept)
+    assert uncited == 2
+    assert dd.model_sentences("") == ([], 0)
+
+
+def test_notes_name_the_publisher_and_the_one_path_command() -> None:
+    assert dd.publisher(in_trunk=True, repo_label="acme/shop", namespace="code-shop") == (
+        "a maintainer of acme/shop"
+    )
+    assert dd.publisher(in_trunk=False, repo_label="acme/shop", namespace="team-arch") == (
+        "a writer of team-arch"
+    )
+    again = dd.from_code_command("svc", repo="acme/shop", namespace=None, flag="--again")
+    assert again == "loom docs from-code svc --repo acme/shop --again"
+    edited = dd.from_code_command(
+        "svc", repo="acme/shop", namespace="team-arch", flag="--replace-edits"
+    )
+    assert (
+        edited == "loom docs from-code svc --repo acme/shop --namespace team-arch --replace-edits"
+    )
+    note = dd.NOTE_EDITED.format(uri="code-doc:svc", command=edited)
+    assert "Ask the user before replacing their edits for this one path: " + edited in note
+    skipped = dd.NOTE_SKIPPED.format(
+        by="alice (person)", date="2026-12-10", note="n", command=again
+    )
+    assert "Ask the user before drafting it again for this one path: " + again in skipped
+    held = dd.NOTE_DRAFT.format(publisher="a writer of team-arch", review_url="/library?x")
+    assert held == (
+        "Held as a draft; nobody's search returns it until a writer of team-arch publishes it. "
+        "Ask them to review it: /library?x"
+    )

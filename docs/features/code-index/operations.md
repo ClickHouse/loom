@@ -778,6 +778,71 @@ or agent comparison. This workflow does not automatically join imported document
 symbols, verify their claims, or prove that a missing search result means no document
 exists. These call shapes are not captured output from a document/code qualification run.
 
+## Draft a document from code
+
+`code.draft_doc` drafts a cited document of a directory or a file from the code index,
+and `--tree` (`tree: true`) one per module (`code_files.module`) under a directory, then an
+index page. It is experimental and reached through `loom_op`, the SDKs or the CLI:
+
+```bash
+loom docs from-code services/upload --repo acme/shop
+loom docs from-code services --tree --repo acme/shop
+```
+
+The caller needs reader on the repository and writer on the namespace written to. That
+is the repository's trunk code namespace unless `namespace` (`--namespace`) names
+another; on the trunk, writing needs maintainer. Every write is a draft, the first
+version included, whatever the namespace's review policy: no search returns it until a
+person publishes it from the Library or with `loom docs publish`. The drafts caps of
+[agent drafts](../living-documents.md#agent-drafts) apply, counted on the caller. With an
+`X-Loom-Code-Scope` MCP connection, a call that names no `repo` drafts from the scope's
+repository.
+
+A document has a Purpose, then Entry points (50 at most), Public symbols (60, or
+"Top-level symbols" where the language states no visibility), Called by (20), Calls into
+(20), Tests (20) and Decisions (20). A cut list ends "and N more", an empty one says
+"None found in the index.". Every fact line ends in its `path:line` or `path:start-end` at
+the indexed head, and is written only once the citation verifier resolves it there; a line
+whose citation fails is dropped and counted in `citations_dropped`. With a repository
+link template (`code.repo.set_documents`) each citation links to the indexed commit.
+
+Decisions lists the decided decisions of the trunk whose files or code links touch the
+scope, as a pull request's Loom block shows them: none kept for one person, session or
+branch, none of sensitivity `medium` or `high`, credentials masked. Each is listed with
+its scenario and outcome, and named in the frontmatter's `decisions`, so the published
+document rests on it. Undecided decisions are counted in one sentence that links to the
+trunk's Memories page, and never named.
+
+The Purpose is the module's docstring or its README's first paragraph, cited. Without
+either, a model writes it from the facts when `code_draft_doc_model` (or the deployment's
+`llm_model`) is a configured, non-fake model, under the heading "Purpose (written by a
+model from the facts below)": each sentence must cite one of the facts sent to the model
+and pass the verifier, or it is dropped. The namespace's daily cost cap skips the call
+(`purpose_model_skipped` in `degraded`), and the next run asks again. Otherwise the
+Purpose reads "Purpose: not stated in the code.".
+
+A digest of a document's inputs (its facts, its files' blob hashes, the versions of the
+decisions it lists, how its purpose is written) is stored with each draft and compared
+before any model call or write. A run whose digest matches an open draft or the live
+document answers `unchanged` and writes nothing. A row answers `skipped` when a person
+rejected a draft at the same digest, and `edited_since_draft` when people edited the
+published text since its last draft. Its `command` drafts that one path anyway with
+`--again` or `--replace-edits`; both flags act on every document of a call. See
+[documents drafted from code](../living-documents.md#documents-drafted-from-code).
+
+A tree call considers `max_documents` modules (10 by default, at most 20) and starts none
+after 90 seconds. Pass its `next_cursor` as `cursor` (`--resume`) to go on; the index page
+is written last, once every module was considered. A drafts cap stops a tree with
+`stopped` and the rows written so far.
+
+Refusals: a repository the caller cannot read answers as missing (404); a path that is
+not indexed answers 404 with `reason: path_not_indexed`, the head and the closest indexed
+paths; a repository with no indexed head answers 409 with `reason: index_not_ready`; a
+caller who may not write the target answers 403 with `reason: namespace_role`, in
+maintainer words on a trunk. Until every replica runs a build that reads drafts of new
+documents, the op answers 503 with `retry_after_s`
+([rolling upgrades](../../architecture/rolling-upgrades.md), rule 347).
+
 ## Structure and change
 
 | Op                      | Use it when                                                                                                                                                                                                                            |
