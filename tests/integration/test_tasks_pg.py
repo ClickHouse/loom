@@ -1,12 +1,13 @@
 """The tasks store's statements against Postgres, on a database of the test's own
-(LOOM_PG_DSN; server/tasks/store/pg_tasks.py, migration 072_tasks.sql): a stamp's
-catch-up holds its lock only while it runs, concurrent pulls take each task once with
-distinct stamps, a claim, a heartbeat and the expiry sweep race on the fence and the
-lease, a heartbeat is a HOT update, text no task can hold matches nothing, a key holds
-one task, the counter rows follow every write, lists, counts and the triage read stay
-within their index ranges over a long history, the erasure step leaves no residue,
-opposite reassigns all complete, the retention and expiry sweeps move what is due, and
-an org's deletion takes its tasks before their counts."""
+(LOOM_PG_DSN; server/tasks/store/pg_tasks.py, migration 072_tasks.sql): a stamp's catch-up
+holds its lock only while it runs, concurrent pulls take each task once with distinct
+stamps, a pull and a resume batch claim and lock no more than their limit, a claim, a
+heartbeat and the expiry sweep race on the fence and the lease, a heartbeat is a HOT update,
+text no task can hold matches nothing, a key holds one task, the counter rows follow every
+write, lists, counts and the triage read stay within their index ranges over a long history,
+the erasure step leaves no residue, opposite reassigns all complete, the retention and
+expiry sweeps move what is due, and an org's deletion takes its tasks before their
+counts."""
 
 from __future__ import annotations
 

@@ -431,9 +431,9 @@ _CLAIM = (
     "AND t.status = 'todo' AND t.fence = $6 AND (t.not_before IS NULL OR t.not_before <= now()) "
     f"{_RETURNING}"
 )
-# A pull and the resume sweep lock their batch in a MATERIALIZED CTE, so it runs once.
-# As a subquery in UPDATE ... FROM it can be the inner side of a nested loop (on a table
-# with no statistics yet), run again for each row, and lock and update past its LIMIT.
+# A pull and the resume sweep lock their batch in a MATERIALIZED CTE, so it runs once. As a
+# subquery in UPDATE ... FROM it can be the inner side of a nested loop (on a table with no
+# statistics yet), run again for each row, and lock and update past its LIMIT.
 _PULL = (
     "WITH c AS MATERIALIZED (SELECT org, task_id FROM loom.tasks "
     "WHERE org = $1 AND inbox = $2 AND status = 'todo' "
