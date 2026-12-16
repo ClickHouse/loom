@@ -487,20 +487,42 @@ def error_line(status: int, reason: str, raw: bytes) -> str:
     return detail_line(status, reason, detail)
 
 
+# How a line that names one error of a refusal counts the others. The wording is
+# `loom.cli_docs`'s (`cli.refused_more`), written here because this package installs
+# without the SDK; a test holds the two equal.
+MORE_ERRORS = "and {n} more not listed"
+
+
 def detail_line(status: int, reason: str, detail: Any) -> str:
-    """`error_line` from an envelope's parsed `detail`: Loom's error object, a
-    request validation list (its first field and why), or a plain message."""
-    code, message = "", ""
+    """`error_line` from an envelope's parsed `detail`: Loom's error object, a request
+    validation list, or a plain message. A validation refusal that lists its errors (an
+    op's `VALIDATION_FAILED` object, or the list a route that is not an op answers)
+    reads `<first field>: <why>`, escaped, then `; and <n> more not listed` for the
+    list's other entries and the errors the server counted without listing
+    (`errors_more`); the count follows the cut. A first entry that says nothing leaves
+    the detail's own message."""
+    code, message, more = "", "", ""
+    listed: Any = None
+    left_out: Any = None
     if isinstance(detail, dict):
         code, message = str(detail.get("code") or ""), str(detail.get("message") or "")
-    elif isinstance(detail, list) and detail and isinstance(detail[0], dict):
-        where = ".".join(str(p) for p in detail[0].get("loc") or [])
-        code, message = "validation_error", str(detail[0].get("msg") or "")
-        message = f"{where}: {message}" if where else message
+        if code == "VALIDATION_FAILED":
+            listed, left_out = detail.get("errors"), detail.get("errors_more")
+    elif isinstance(detail, list):
+        listed = detail
     elif isinstance(detail, str):
         message = detail
+    if isinstance(listed, list) and listed and isinstance(listed[0], dict):
+        code = code or "validation_error"
+        where = ".".join(str(p) for p in listed[0].get("loc") or [])
+        why = str(listed[0].get("msg") or "")
+        counted = isinstance(left_out, int) and not isinstance(left_out, bool) and left_out >= 1
+        others = len(listed) - 1 + (left_out if counted else 0)
+        if where or why:
+            message = _shown(f"{where}: {why}" if where else why)
+            more = f"; {MORE_ERRORS.format(n=others)}" if others else ""
     line = f"HTTP {status} {code or reason}".rstrip()
-    return f"{line}: {message[:200]}" if message else line
+    return f"{line}: {message[:200]}{more}" if message else line
 
 
 # ---- an answer's notes ------------------------------------------------------------

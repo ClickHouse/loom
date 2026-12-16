@@ -272,6 +272,115 @@ describe("humanizeError", () => {
       expect(api(given)).toBe(line);
     });
 
+    describe("a validation refusal that lists its errors", () => {
+      // An op's refusal as the response parser builds it: the error's words are the
+      // detail's fixed message, and the fields are in `detail.errors`.
+      const FIXED = "Input validation failed";
+      const refused = (detail: Record<string, unknown>, requestId = "") =>
+        new ApiError({
+          status: 422,
+          code: "VALIDATION_FAILED",
+          message: FIXED,
+          requestId,
+          detail: { code: "VALIDATION_FAILED", message: FIXED, category: "input", retryable: false, ...detail },
+        });
+      const WRONG = "Input should be a valid string";
+      const wrongTags = (n: number) =>
+        Array.from({ length: n }, (_, i) => ({ type: "string_type", loc: ["tags", i], msg: WRONG }));
+      const TOO_LONG = { loc: ["label", "tags", 0], msg: "String should have at most 64 characters" };
+      const ONE = "label.tags.0: String should have at most 64 characters";
+
+      // Fails when the line of a refused field is the fixed message, which names no field.
+      it("names the field of one error in place of the fixed message", () => {
+        expect(humanizeError(refused({ errors: [TOO_LONG] }))).toBe(`Not accepted: ${ONE}.`);
+      });
+
+      // Fails when the line lists every error, or says nothing of those it does not name.
+      it("names the first four and counts the others, listed or left out by the server", () => {
+        const four = [0, 1, 2, 3].map((i) => `tags.${i}: ${WRONG}`).join("; ");
+        expect(humanizeError(refused({ errors: wrongTags(20), errors_more: 5 }))).toBe(
+          `Not accepted: ${four}; and 21 more not listed.`,
+        );
+        // A server one release behind lists every error and sends no count.
+        expect(humanizeError(refused({ errors: wrongTags(6) }))).toBe(`Not accepted: ${four}; and 2 more not listed.`);
+        expect(humanizeError(refused({ errors: wrongTags(4) }))).toBe(`Not accepted: ${four}.`);
+        expect(humanizeError(refused({ errors: wrongTags(4), errors_more: 1 }))).toBe(
+          `Not accepted: ${four}; and 1 more not listed.`,
+        );
+      });
+
+      it("counts nothing for a count that is not a whole number of 1 or more", () => {
+        for (const errors_more of [0, -1, true, "5", 2.5, null])
+          expect(humanizeError(refused({ errors: [TOO_LONG], errors_more })), String(errors_more)).toBe(
+            `Not accepted: ${ONE}.`,
+          );
+      });
+
+      // Fails when only the toast's line names the field: an inline line words the error bare.
+      it("carries the same words after a caller's lead-in and on an inline line", () => {
+        const err = refused({ errors: [TOO_LONG, ...wrongTags(1)] }, "r1");
+        const words = `${ONE}; tags.0: ${WRONG}`;
+        expect(humanizeError(err, { bare: true })).toBe(`${words}.`);
+        expect(errorLine(err, { read: true })).toBe(`${words}. Request id r1.`);
+      });
+
+      it("shows an error that names no field as its message alone", () => {
+        const errors = [{ loc: [], msg: "Value error, pick one" }, { msg: "Give a tag or a type" }];
+        expect(humanizeError(refused({ errors }))).toBe("Not accepted: Value error, pick one; Give a tag or a type.");
+      });
+
+      it("skips an entry that says nothing and counts it with the others", () => {
+        const errors = ["a text", { loc: ["a"] }, TOO_LONG, { loc: ["b"], msg: 5 }, { loc: ["c"], msg: " " }];
+        expect(humanizeError(refused({ errors }))).toBe(`Not accepted: ${ONE}; and 4 more not listed.`);
+      });
+
+      // Fails when a dialog's line under the field it names turns into the whole list.
+      it("keeps the words a caller built the error with", () => {
+        const said = new ApiError({
+          status: 422,
+          code: "VALIDATION_FAILED",
+          message: TOO_LONG.msg,
+          detail: refused({ errors: [TOO_LONG, ...wrongTags(5)], errors_more: 3 }).detail,
+        });
+        expect(humanizeError(said, { bare: true })).toBe("String should have at most 64 characters.");
+        expect(humanizeError(said)).toBe("Not accepted: String should have at most 64 characters.");
+      });
+
+      it("reads a refusal that lists no usable error as its own words", () => {
+        const policy = "the history policy could not be checked";
+        expect(
+          api({
+            status: 403,
+            code: "POLICY_FORBIDDEN",
+            message: policy,
+            detail: { code: "POLICY_FORBIDDEN", message: policy, errors: ["policy gate: x"] },
+          }),
+        ).toBe(`Blocked by a policy: ${policy}.`);
+        // Another code that lists objects keeps its message: the list is a validation refusal's.
+        expect(
+          api({
+            status: 422,
+            code: "BAD_LINK",
+            message: "unreadable links: x",
+            detail: { code: "BAD_LINK", message: "unreadable links: x", errors: [TOO_LONG] },
+          }),
+        ).toBe("Not accepted: unreadable links: x.");
+        const unusable = [[{ loc: ["a"] }, { loc: ["b"], msg: 5 }, "a text", null], [], "x", TOO_LONG, undefined];
+        for (const errors of unusable)
+          expect(humanizeError(refused({ errors })), JSON.stringify(errors)).toBe(`Not accepted: ${FIXED}.`);
+      });
+
+      it("leaves a route's own 422, whose words the parser already joined, as it is", () => {
+        expect(api({ status: 422, code: "VALIDATION_FAILED", message: "namespace: field required" })).toBe(
+          "Not accepted: namespace: field required.",
+        );
+        // A body with no message and no detail message: both empty, and the list speaks.
+        expect(
+          api({ status: 422, code: "VALIDATION_FAILED", detail: { code: "VALIDATION_FAILED", errors: [TOO_LONG] } }),
+        ).toBe(`Not accepted: ${ONE}.`);
+      });
+    });
+
     it("keeps a name at the start of the server's words as written", () => {
       expect(
         humanizeError(new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "acme is the only admin" }), {

@@ -312,6 +312,38 @@ class LinkWarningOut(BaseModel):
     message: str
 
 
+DecisionWarningCode = Literal[
+    "unknown",
+    "not_live",
+    "not_a_key",
+    "not_linked_yet",
+    "own_namespace_only",
+    "still_names_changed",
+    "decision_key_in_supersedes",
+    "limit_exceeded",
+    "not_merged",
+]
+
+
+class DecisionWarningOut(BaseModel):
+    """A `decisions:` entry that was stored but not linked, or stays linked to a decision
+    that left; or an item of the `decisions` argument that was not merged."""
+
+    # The entry as written; '' for limit_exceeded.
+    key: str
+    # unknown (not in that namespace, or you cannot read it), not_live (superseded,
+    # withdrawn or expired before it was named), not_a_key, not_linked_yet (links start
+    # when the server upgrade finishes), own_namespace_only (a repository or synced
+    # document links only its own namespace's decisions), still_names_changed (still
+    # named after its decision left; the link stays), decision_key_in_supersedes (a
+    # decision key under replaces or supersedes), limit_exceeded, or not_merged (the
+    # argument could not be merged: the frontmatter is unreadable, decisions: is a single
+    # value, or one of its entries spans lines).
+    code: DecisionWarningCode
+    # The sentence to show.
+    message: str
+
+
 class DerivedFromIn(BaseModel):
     """One source document a page is built from."""
 

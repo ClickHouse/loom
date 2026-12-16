@@ -28,6 +28,7 @@ from server.core.errors import BackendUnavailableError, ValidationError
 from server.knowledge.api.models_anchors import DerivedFromIn
 from server.knowledge.app import copy_freshness, frontmatter_reads
 from server.knowledge.domain import document_links as rules
+from server.knowledge.domain.decision_links import parse_ref
 from server.knowledge.domain.document_links import (
     EdgeFacts,
     Kind,
@@ -431,12 +432,15 @@ def _key(name: str) -> LinkKey:
 
 def _bounded(d: Declared, warnings: list[LinkWarning]) -> list[_Entry]:
     """The first REPLACES_MAX entries that name a document, each address once; a warning
-    for a malformed entry and one for the entries past the bound."""
+    for a malformed entry and one for the entries past the bound. A decision key names
+    no document: it draws `decision_key_in_supersedes` (`link_effects`), nothing here."""
     if len(d.links) > rules.REPLACES_MAX:
         first = _key(d.links[rules.REPLACES_MAX][0])
         warnings.append(LinkWarning("limit_exceeded", first, "", str(len(d.links))))
     out: list[_Entry] = []
     for name, raw in d.links[: rules.REPLACES_MAX]:
+        if parse_ref(raw, d.key[0]) is not None:
+            continue
         at = parsed(d.key, raw, d.tags)
         if isinstance(at, str):
             warnings.append(LinkWarning("bad_syntax", _key(name), raw, at))

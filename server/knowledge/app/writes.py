@@ -38,7 +38,7 @@ from server.core.hashing import sha256_document_text as _content_sha256
 from server.core.pg_lease import PublicationPending
 from server.core.vectors import codes_state
 from server.embedding import get_embedder
-from server.knowledge.api.models_anchors import ConfirmResultOut, MarkRef
+from server.knowledge.api.models_anchors import ConfirmResultOut, DecisionWarningOut, MarkRef
 from server.knowledge.api.models_knowledge import (
     DocumentChecksHeld,
     KnowledgeAddInput,
@@ -65,6 +65,7 @@ from server.knowledge.app import (
     chunk_writes,
     client_channel,
     datasets,
+    decision_links,
     discussion_writes,
     document_effects,
     document_gate,
@@ -91,6 +92,7 @@ from server.knowledge.domain import (
 )
 from server.knowledge.domain.chunking import Chunk, chunk_context, chunk_document, embedding_text
 from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
+from server.knowledge.domain.frontmatter import Refused, merge_decisions
 from server.knowledge.domain.sources import (
     SOURCE_METADATA_OWNERS,
     SYNC_WORKER_ACTOR,
@@ -98,6 +100,7 @@ from server.knowledge.domain.sources import (
     source_metadata,
     source_tags,
 )
+from server.knowledge.domain.text_owner import owned_outside_loom
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import datasets as datasets_repo
 from server.knowledge.store import documents as documents_repo
@@ -1245,18 +1248,55 @@ async def _commit_or_rebuild(
         return r
 
 
-def _unstored[A: (KnowledgeAddOutput, KnowledgeUpsertOutput)](
+def _with_decisions[I: (KnowledgeAddInput, KnowledgeUpsertInput)](
+    input: I,
+) -> tuple[I, tuple[Refused, ...]]:
+    """`input` with its `decisions` merged into `content` (`frontmatter.merge_decisions`),
+    before the review verdict, so a draft carries them; and the items not merged, which
+    only the answer names. 422 decisions_need_text when it sends decisions with no text."""
+    if not input.decisions:
+        return input, ()
+    if not input.content.strip():
+        reason = "decisions_need_text"
+        raise ValidationError(mark_notes.REFUSALS[reason], reason=reason)
+    merged = merge_decisions(input.content, input.decisions, home_ns=input.namespace)
+    return input.model_copy(update={"content": merged.text, "decisions": []}), merged.refused
+
+
+async def _decision_warnings(
+    body: KnowledgeAddInput, refused: Sequence[Refused], anchors: AnchorOutcome | None, actor: str
+) -> list[DecisionWarningOut]:
+    """What a write answers of its `decisions`: the argument items not merged, then the
+    entries its effects stored but did not link (`anchors`, None when they did not run)."""
+    out = decision_links.merge_warnings_out(refused)
+    if anchors is not None:
+        out += await document_effects.decision_warnings_out(
+            anchors,
+            org=body.org,
+            namespace=body.namespace,
+            loom_held=not owned_outside_loom(body.source_uri, body.tags, actor),
+        )
+    return out
+
+
+async def _unstored[A: (KnowledgeAddOutput, KnowledgeUpsertOutput)](
     answer: type[A],
     body: KnowledgeAddInput,
     r: write_outcome.Settled | _Rebuilt,
+    *,
+    refused: Sequence[Refused],
+    actor: str,
     **own: Any,
 ) -> A:
     """The `answer` of an add or an upsert that stored nothing: the live document's id and
     revision and, for a conflict, the live document and the sentence for the agent; for a
-    rebuild, the marks its links settled and left open. `own`: the fields only
-    `answer` has (an upsert's `chunks_superseded`)."""
+    rebuild, the marks its links settled and left open. `refused`: the `decisions`
+    argument items not merged, by `actor`. `own`: the fields only `answer` has (an
+    upsert's `chunks_superseded`)."""
     embedder = get_embedder()
     settled = r.settled if isinstance(r, _Rebuilt) else r
+    anchors = r.anchors if isinstance(r, _Rebuilt) else None
+    own["decision_warnings"] = await _decision_warnings(body, refused, anchors, actor)
     if isinstance(r, _Rebuilt):
         own |= {
             "marks_cleared": r.anchors.marks_cleared,
@@ -1287,11 +1327,17 @@ def _unstored[A: (KnowledgeAddOutput, KnowledgeUpsertOutput)](
 
 
 async def _drafted[A: (KnowledgeAddOutput, KnowledgeUpsertOutput)](
-    answer: type[A], body: KnowledgeAddInput, d: drafts.DraftStored, **own: Any
+    answer: type[A],
+    body: KnowledgeAddInput,
+    d: drafts.DraftStored,
+    *,
+    refused: Sequence[Refused],
+    **own: Any,
 ) -> A:
     """The `answer` of an add or an upsert held as a draft, or refused as a conflict with
     the author's drafts: nothing published, the live revision, the draft to build on and
-    the sentence for the agent. `own`: the fields only `answer` has."""
+    the sentence for the agent; a draft links nothing, so of its `decisions` only the
+    argument items not merged (`refused`). `own`: the fields only `answer` has."""
     embedder = get_embedder()
     head, row = d.head, d.draft
     org, ns, uri = body.org, body.namespace, body.source_uri
@@ -1313,6 +1359,7 @@ async def _drafted[A: (KnowledgeAddOutput, KnowledgeUpsertOutput)](
         draft_id=built.draft_id if built is not None else "",
         content_sha256=built.content_sha256 if built is not None else "",
         last_decision=drafts.stored_decision(d),
+        decision_warnings=decision_links.merge_warnings_out(refused),
         **own,
     )
 
@@ -1382,6 +1429,7 @@ async def handle_knowledge_upsert(
     agent; the actor stays the caller's. Never a field of the op, so no request sets it.
     """
     input = input.model_copy(update={"metadata": folded_metadata(input)})
+    input, refused = _with_decisions(input)
     stamp = authorship(input)
     if drafted_by:
         stamp["agent"] = drafted_by
@@ -1421,9 +1469,16 @@ async def handle_knowledge_upsert(
         turn_map=turn_map,
     )
     if isinstance(r, drafts.DraftStored):
-        return await _drafted(KnowledgeUpsertOutput, input, r, chunks_superseded=0)
+        return await _drafted(KnowledgeUpsertOutput, input, r, refused=refused, chunks_superseded=0)
     if not isinstance(r, CommitResult):
-        return _unstored(KnowledgeUpsertOutput, input, r, chunks_superseded=0)
+        return await _unstored(
+            KnowledgeUpsertOutput,
+            input,
+            r,
+            refused=refused,
+            actor=stamp["actor"],
+            chunks_superseded=0,
+        )
     assert isinstance(p, PreparedText)  # a commit came from a prepared write
     await _retire_overtaken(org, ns, {uri: r.version}, p.now, p.embedder.model_name)
     duplicate_chunk_count = (
@@ -1449,6 +1504,7 @@ async def handle_knowledge_upsert(
         anchor_warnings=document_effects.warnings_out(r.anchors),
         properties_skipped=r.anchors.properties_skipped,
         link_warnings=document_effects.link_warnings_out(r.anchors),
+        decision_warnings=await _decision_warnings(input, refused, r.anchors, stamp["actor"]),
         marks_cleared=r.anchors.marks_cleared,
         marks_open=r.anchors.marks_open,
         note=mark_notes.warnings_note(r.anchors.warnings),
@@ -1461,6 +1517,7 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
     `expected_revision`, only over that live revision. An earlier version at the
     address is retired, as an upsert retires it."""
     input = input.model_copy(update={"metadata": folded_metadata(input)})
+    input, refused = _with_decisions(input)
     stamp = authorship(input)
     input = await _building_on_draft(input, stamp)
     org, ns, uri = input.org, input.namespace, input.source_uri
@@ -1470,9 +1527,9 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
     p = await prepare_text(input, route="knowledge.add", stamp=stamp, links=links)
     r = await _commit_or_rebuild(p, input, links, route="knowledge.add", stamp=stamp)
     if isinstance(r, drafts.DraftStored):
-        return await _drafted(KnowledgeAddOutput, input, r)
+        return await _drafted(KnowledgeAddOutput, input, r, refused=refused)
     if not isinstance(r, CommitResult):
-        return _unstored(KnowledgeAddOutput, input, r)
+        return await _unstored(KnowledgeAddOutput, input, r, refused=refused, actor=stamp["actor"])
     assert isinstance(p, PreparedText)  # a commit came from a prepared write
     await _retire_overtaken(org, ns, {uri: r.version}, p.now, p.embedder.model_name)
     return KnowledgeAddOutput(
@@ -1488,6 +1545,7 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
         anchor_warnings=document_effects.warnings_out(r.anchors),
         properties_skipped=r.anchors.properties_skipped,
         link_warnings=document_effects.link_warnings_out(r.anchors),
+        decision_warnings=await _decision_warnings(input, refused, r.anchors, stamp["actor"]),
         marks_cleared=r.anchors.marks_cleared,
         marks_open=r.anchors.marks_open,
         note=mark_notes.warnings_note(r.anchors.warnings),

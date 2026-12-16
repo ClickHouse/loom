@@ -2879,6 +2879,8 @@ pub enum ConfirmationState {
     Confirmed,
     #[serde(rename = "corrected")]
     Corrected,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2924,6 +2926,8 @@ pub enum CheckFlagOutCategory {
     Term,
     #[serde(rename = "term_near")]
     TermNear,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2939,6 +2943,8 @@ pub enum CheckFlagOutField {
     Alternatives,
     #[serde(rename = "quote")]
     Quote,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3029,6 +3035,12 @@ pub enum UseGuidanceReasonsItem {
     StageUndecided,
     #[serde(rename = "document_replaced")]
     DocumentReplaced,
+    #[serde(rename = "discussion_unconfirmed")]
+    DiscussionUnconfirmed,
+    #[serde(rename = "check_flags_open")]
+    CheckFlagsOpen,
+    #[serde(rename = "source_removed")]
+    SourceRemoved,
     #[serde(other)]
     Unknown,
 }
@@ -4160,6 +4172,37 @@ pub struct LinkWarningOut {
     pub message: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DecisionWarningOutCode {
+    #[serde(rename = "unknown")]
+    Unknown,
+    #[serde(rename = "not_live")]
+    NotLive,
+    #[serde(rename = "not_a_key")]
+    NotAKey,
+    #[serde(rename = "not_linked_yet")]
+    NotLinkedYet,
+    #[serde(rename = "own_namespace_only")]
+    OwnNamespaceOnly,
+    #[serde(rename = "still_names_changed")]
+    StillNamesChanged,
+    #[serde(rename = "decision_key_in_supersedes")]
+    DecisionKeyInSupersedes,
+    #[serde(rename = "limit_exceeded")]
+    LimitExceeded,
+    #[serde(rename = "not_merged")]
+    NotMerged,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DecisionWarningOut {
+    pub key: String,
+    pub code: DecisionWarningOutCode,
+    pub message: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeAddOutput {
@@ -4199,6 +4242,8 @@ pub struct KnowledgeAddOutput {
     pub properties_skipped: Vec<String>,
     #[serde(default = "default_knowledge_add_output_link_warnings")]
     pub link_warnings: Vec<LinkWarningOut>,
+    #[serde(default = "default_knowledge_add_output_decision_warnings")]
+    pub decision_warnings: Vec<DecisionWarningOut>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4343,6 +4388,12 @@ pub struct KnowledgeAddInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub decisions: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub change_note: Option<String>,
     #[serde(
         default,
@@ -4373,6 +4424,7 @@ impl KnowledgeAddInput {
             expected_revision: None,
             derived_from: None,
             replaces: None,
+            decisions: None,
             change_note: None,
             expected_draft_sha256: None,
         }
@@ -4471,6 +4523,10 @@ impl KnowledgeAddInput {
     }
     pub fn replaces_null(mut self) -> Self {
         self.replaces = Some(None);
+        self
+    }
+    pub fn decisions(mut self, decisions: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.decisions = Some(decisions.into_iter().map(Into::into).collect());
         self
     }
     pub fn change_note(mut self, change_note: impl Into<String>) -> Self {
@@ -7510,6 +7566,12 @@ pub struct MemoryGetOutput {
         deserialize_with = "present_nullable"
     )]
     pub caller_review: Option<Option<MemoryGetOutputCallerReview>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub use_guidance: Option<Option<UseGuidance>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -31664,6 +31726,8 @@ pub struct QueueRow {
     pub caller_participant: bool,
     #[serde(default = "default_queue_row_caller_review")]
     pub caller_review: QueueRowCallerReview,
+    #[serde(default = "default_queue_row_use_guidance")]
+    pub use_guidance: Option<UseGuidance>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -40134,7 +40198,11 @@ pub struct PostingsState {
 pub struct DecisionStage {
     pub total: Integer,
     pub confirmed: Integer,
+    #[serde(default = "default_decision_stage_pinned")]
+    pub pinned: Integer,
     pub unconfirmed: Integer,
+    #[serde(default = "default_decision_stage_process_checked")]
+    pub process_checked: Integer,
     pub source_changed: Integer,
     pub outcome_known: Integer,
 }
@@ -41878,6 +41946,12 @@ pub struct KnowledgeListEntry {
         deserialize_with = "present_value"
     )]
     pub anchor_warnings: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub decision_warnings: Option<Integer>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -51744,6 +51818,8 @@ pub struct KnowledgeUpsertOutput {
     pub properties_skipped: Vec<String>,
     #[serde(default = "default_knowledge_upsert_output_link_warnings")]
     pub link_warnings: Vec<LinkWarningOut>,
+    #[serde(default = "default_knowledge_upsert_output_decision_warnings")]
+    pub decision_warnings: Vec<DecisionWarningOut>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -51858,6 +51934,12 @@ pub struct KnowledgeUpsertInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub decisions: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub change_note: Option<String>,
     #[serde(
         default,
@@ -51888,6 +51970,7 @@ impl KnowledgeUpsertInput {
             expected_revision: None,
             derived_from: None,
             replaces: None,
+            decisions: None,
             change_note: None,
             expected_draft_sha256: None,
         }
@@ -51986,6 +52069,10 @@ impl KnowledgeUpsertInput {
     }
     pub fn replaces_null(mut self) -> Self {
         self.replaces = Some(None);
+        self
+    }
+    pub fn decisions(mut self, decisions: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.decisions = Some(decisions.into_iter().map(Into::into).collect());
         self
     }
     pub fn change_note(mut self, change_note: impl Into<String>) -> Self {
@@ -56422,6 +56509,12 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
         deserialize_with = "present_nullable"
     )]
     pub caller_review: Option<Option<MemoryBulkGetOutputMemoryGetOutputCallerReview>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub use_guidance: Option<Option<UseGuidance>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -61107,6 +61200,8 @@ pub struct MemoryGetByIdOutput {
     pub caller_participant: Option<bool>,
     #[serde(default = "default_memory_get_by_id_output_caller_review")]
     pub caller_review: Option<MemoryGetByIdOutputCallerReview>,
+    #[serde(default = "default_memory_get_by_id_output_use_guidance")]
+    pub use_guidance: Option<UseGuidance>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -98142,6 +98237,9 @@ fn default_link_warning_out_detail() -> String {
 fn default_knowledge_add_output_link_warnings() -> Vec<LinkWarningOut> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_knowledge_add_output_decision_warnings() -> Vec<DecisionWarningOut> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_knowledge_get_output_title() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -103595,6 +103693,9 @@ fn default_queue_row_caller_participant() -> bool {
 fn default_queue_row_caller_review() -> QueueRowCallerReview {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_queue_row_use_guidance() -> Option<UseGuidance> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_decision_review_queue_output_older_total() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -104919,6 +105020,12 @@ fn default_knowledge_inspect_output_postings() -> Option<PostingsState> {
 }
 fn default_decision_totals_refs() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_decision_stage_pinned() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_decision_stage_process_checked() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_decision_totals_all_documents() -> Option<DocumentDecisions> {
     serde_json::from_str("null").expect("schema default")
@@ -106968,6 +107075,9 @@ fn default_knowledge_upsert_output_properties_skipped() -> Vec<String> {
 fn default_knowledge_upsert_output_link_warnings() -> Vec<LinkWarningOut> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_knowledge_upsert_output_decision_warnings() -> Vec<DecisionWarningOut> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_vector_search_set_output_reason() -> VectorSearchSetOutputReason {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -108507,6 +108617,9 @@ fn default_memory_get_by_id_output_caller_participant() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_get_by_id_output_caller_review() -> Option<MemoryGetByIdOutputCallerReview> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_get_by_id_output_use_guidance() -> Option<UseGuidance> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_health_output_harmed_ever() -> Integer {

@@ -3,7 +3,8 @@
 search and its reader block, the loom_search text and its repository decisions,
 context.pack's memories and decisions, memory.stack and memory.for_file once the memory
 it rests on is revised, superseded, deleted or expired after it was written, and only
-then; writing the edge again, or verifying the memory, settles it.
+then; a decision read alone is guided to recheck it; writing the edge again, or verifying
+the memory, settles it.
 
 Handlers run in-process; skips without LOOM_CH_HOST (house rule).
 """
@@ -84,11 +85,13 @@ async def _get(namespace: str, key: str = DECISION) -> dict[str, Any]:
     return out.model_dump(mode="json")
 
 
-async def _rested(namespace: str, decision: str = "Ledger writers take a row lock first.") -> Any:
-    """The assumption, the decision resting on it, and the edge between them; the
-    second the edge was written has passed."""
+async def _rested(
+    namespace: str, decision: str = "Ledger writers take a row lock first.", **more: Any
+) -> Any:
+    """The assumption, the decision resting on it (written with `more`), and the edge
+    between them; the second the edge was written has passed."""
     up = await _set(namespace, ASSUMPTION, "Billing uses Postgres row locks for ledger writes.")
-    await _set(namespace, DECISION, decision, files=[FILE], pinned=True)
+    await _set(namespace, DECISION, decision, files=[FILE], pinned=True, **more)
     await _link(namespace, DECISION, ASSUMPTION)
     await asyncio.sleep(1.1)
     return up
@@ -318,6 +321,24 @@ async def test_every_read_names_the_change(ns: str) -> None:
     assert not any(before.values()), before
     await _set(ns, ASSUMPTION, "Billing moved to Postgres advisory locks for ledger writes.")
     assert await _surfaces(ns, DECISION) == dict.fromkeys(before, True)
+
+
+async def test_a_decision_read_alone_is_guided_to_recheck_its_changed_upstream(ns: str) -> None:
+    """Fails when memory.get or memory.get_by_id lists a decision's upstream changes beside
+    a `use_guidance` that does not ask for the recheck its search hit asks for."""
+    from server.memory.api.models_crud import MemoryGetByIdInput
+    from server.memory.app.handlers import handle_memory_get_by_id
+
+    await _rested(ns, memory_type="decision")
+    assert "upstream_recheck_needed" not in (await _get(ns))["use_guidance"]["reasons"]
+    await _set(ns, ASSUMPTION, "Billing moved to Postgres advisory locks for ledger writes.")
+    got = await _get(ns)
+    by_id = await handle_memory_get_by_id(MemoryGetByIdInput(org=ORG, memory_id=got["memory_id"]))
+    for out in (got, by_id.model_dump(mode="json")):
+        assert [c["key"] for c in out["upstream_changes"]] == [ASSUMPTION]
+        guidance = out["use_guidance"]
+        assert guidance["freshness"]["upstream"] == "changed", guidance
+        assert "upstream_recheck_needed" in guidance["reasons"], guidance
 
 
 async def test_search_moves_a_flagged_hit_down(ns: str) -> None:
