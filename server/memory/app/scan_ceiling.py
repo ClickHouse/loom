@@ -20,7 +20,13 @@ namespace: past `search_scope_ceiling_rows` it answers 422 SCOPE_TOO_LARGE (`ref
 The search never waits for the count either, so a process's first such search, or one after
 a failed count, serves. A search with `namespace_scope: taken_up` that reads its namespaces
 whole leaves a taken-up namespace past the same ceiling unread, on the same kept count
-(`past_search_ceiling`)."""
+(`past_search_ceiling`).
+
+The same count sizes one read (`past_rows`): a bm25_hybrid search that reads whole a
+namespace past `memory_search_bm25_codes_min_rows` takes its fact rows codes first, where
+that table's fact reads are codes first (`_neighbours_from_codes`). It is judged on the
+kept count too, so a process's first such search, or one after a failed count, reads as
+one of a smaller namespace."""
 
 from __future__ import annotations
 
@@ -68,8 +74,9 @@ async def vector_rows(org: str, namespace: str, *, ch: Any = None) -> int:
 
 async def refresh(org: str, namespace: str) -> None:
     """Count the namespace's vector rows again and keep the count. A failed count is kept as
-    0, which clears the flag for a TTL: the flag is advisory, and a failing ClickHouse is
-    not asked again at once."""
+    0, which clears the flag for a TTL and has `past_rows` answer no, so the read it sizes
+    is exact for that TTL: the flag is advisory, and a failing ClickHouse is not asked
+    again at once."""
     key = (org, namespace)
     set_query_tag("memory.scan_ceiling_count")
     set_quota_key(org_quota_key(org))
@@ -107,6 +114,16 @@ def _kept_rows(org: str, namespace: str) -> int | None:
         _refreshing[key] = task
         task.add_done_callback(functools.partial(_refreshed, key))
     return None if kept is None else kept[1]
+
+
+def past_rows(org: str, namespace: str, rows: int) -> bool:
+    """Whether the kept count of the namespace's vector rows is past `rows`, for a search
+    that sizes a read by it. False with `rows` at 0 or under and with no count yet; a
+    missing or expired count is refreshed beside the answer."""
+    if rows <= 0:
+        return False
+    kept = _kept_rows(org, namespace)
+    return kept is not None and kept > rows
 
 
 def flag_write(org: str, namespace: str) -> None:

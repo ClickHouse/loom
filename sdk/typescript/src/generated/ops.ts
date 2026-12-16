@@ -107,6 +107,12 @@ export interface AuditListInput {
   limit?: number;
   cursor?: string | null;
   fields?: string[] | null;
+  /** Only the rows about one document: its address, or a Drive or Slack link to it; needs `namespace` and a namespace admin; default all rows. */
+  document?: string | null;
+  /** With document_day: only the rows about this source's documents whose item time (a meeting's start) falls on that UTC day, at most 100 documents; needs `namespac */
+  document_source?: string | null;
+  /** The UTC day document_source's documents started on, YYYY-MM-DD; default none. */
+  document_day?: string | null;
 }
 
 export interface AuditListRow {
@@ -123,6 +129,7 @@ export interface AuditListRow {
 export interface AuditListOutput {
   rows: AuditListRow[];
   next_cursor?: string | null;
+  document_sha256s?: string[] | null;
 }
 
 export interface BlacklistAddInput {
@@ -3665,6 +3672,7 @@ export interface ContextBlock {
 }
 
 export interface ContextUseGuidance {
+  kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
@@ -3674,6 +3682,20 @@ export interface ContextUseGuidance {
   item_index: number;
   use_guidance: UseGuidance;
   upstream_changed?: boolean | null;
+}
+
+export interface KindState {
+  kind: "requirement" | "hypothesis" | "experiment" | "decision";
+  status?: string;
+  status_by?: string;
+  status_on?: string;
+  set_aside?: SetAside | null;
+}
+
+export interface SetAside {
+  reason: "priority" | "constraint" | "scope" | "premise" | "other";
+  note?: string;
+  on: string;
 }
 
 export interface ContextDiscussion {
@@ -10913,6 +10935,7 @@ export interface MemoryAskInput {
 }
 
 export interface MemorySearchHit {
+  kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
@@ -11210,6 +11233,7 @@ export interface MemoryBulkGetInput {
 }
 
 export interface MemoryGetOutput {
+  kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
@@ -12217,6 +12241,7 @@ export interface MemoryForFileInput {
 }
 
 export interface MemoryForFileHit {
+  kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
@@ -12398,6 +12423,7 @@ export interface MemoryGetByIdInput {
 }
 
 export interface MemoryGetByIdOutput {
+  kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
@@ -13080,6 +13106,7 @@ export interface MemoryListInput {
 }
 
 export interface MemoryListEntry {
+  kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
@@ -13887,7 +13914,7 @@ export interface MemorySearchInput {
   agent?: string;
   render?: "" | "reader";
   query: string;
-  memory_type?: "semantic" | "procedural" | "preference" | "reflection" | "decision" | null;
+  memory_type?: "semantic" | "procedural" | "preference" | "reflection" | "decision" | "requirement" | "hypothesis" | "experiment" | null;
   tags?: string[];
   scope?: "private" | "shared";
   namespace_scope?: "this" | "all_mine" | "taken_up" | null;
@@ -14026,7 +14053,7 @@ export interface MemorySearchTraceInput {
   agent?: string;
   render?: "" | "reader";
   query: string;
-  memory_type?: "semantic" | "procedural" | "preference" | "reflection" | "decision" | null;
+  memory_type?: "semantic" | "procedural" | "preference" | "reflection" | "decision" | "requirement" | "hypothesis" | "experiment" | null;
   tags?: string[];
   scope?: "private" | "shared";
   namespace_scope?: "this" | "all_mine" | null;
@@ -14267,6 +14294,7 @@ export interface MemoryStackInput {
 }
 
 export interface StackEntry {
+  kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
@@ -15793,6 +15821,7 @@ export interface WorklistKind {
 }
 
 export interface WorklistItem {
+  kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
@@ -20542,7 +20571,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "admin.users", group: "admin", method: "users", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "agents.connected", group: "agents", method: "connected", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true },
   { name: "assistant.ask", group: "assistant", method: "ask", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false },
-  { name: "audit.list", group: "audit", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
+  { name: "audit.list", group: "audit", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"document": "", "document_day": "", "document_source": ""} },
   { name: "blacklist.add", group: "blacklist", method: "add", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 50, audit: true, readOnly: false },
   { name: "blacklist.list", group: "blacklist", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "blacklist.remove", group: "blacklist", method: "remove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },

@@ -75,7 +75,9 @@ def add_covering_parser(actions: Any, common: argparse.ArgumentParser) -> None:
         help="every file the branch changes against BASE (default: the trunk)",
     )
     p.add_argument(
-        "--repo", help=f"{REPO_HELP} (default: the repository of this checkout's origin)"
+        "--repo",
+        type=_checkout.without_user_info,
+        help=f"{REPO_HELP} (default: the repository of this checkout's origin)",
     )
     p.add_argument(
         "--in",

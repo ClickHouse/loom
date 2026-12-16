@@ -97,6 +97,7 @@ def add_parser(sub: Any) -> None:
     p.add_argument("target", metavar="PATH:L1[-L2]", help="the file and its lines, 1-based")
     p.add_argument(
         "--repo",
+        type=_checkout.without_user_info,
         help="the repository: owner/name, host/owner/name, a remote URL or a code namespace "
         "(default: the checkout's origin)",
     )

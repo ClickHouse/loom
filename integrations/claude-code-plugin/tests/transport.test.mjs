@@ -185,12 +185,59 @@ test("an error names its cause, and a body that stops arriving ends at the bound
       status: 0,
       body: null,
       error: "The operation was aborted due to timeout",
+      code: "TIMEOUT",
     });
     const t0 = Date.now();
     assert.deepEqual(await requestJson(`${stall.url}/v1/x`, { timeoutMs: 300 }), { status: 200, body: null });
     assert.ok(Date.now() - t0 < 2000, "the bound held");
   } finally {
     await Promise.all([hang.close(), stall.close()]);
+  }
+});
+
+test("requestJson names ECONNREFUSED for a closed port", async () => {
+  assert.equal((await requestJson("http://127.0.0.1:9/v1/x", { timeoutMs: 1000 })).code, "ECONNREFUSED");
+  // Every address of the name refused: the code is the first refusal's.
+  assert.equal((await requestJson("http://localhost:9/v1/x", { timeoutMs: 1000 })).code, "ECONNREFUSED");
+});
+
+test("requestJson names TIMEOUT for an aborted request", async () => {
+  const hang = await server(() => {});
+  try {
+    const r = await requestJson(`${hang.url}/v1/x`, { timeoutMs: 200 });
+    assert.deepEqual([r.status, r.code], [0, "TIMEOUT"]);
+  } finally {
+    await hang.close();
+  }
+});
+
+test("requestJson names the code of a server URL or header Node refuses, and sends nothing", async () => {
+  // A base URL with no scheme: its host reads as the scheme.
+  assert.equal((await requestJson("localhost:9/v1/x", { timeoutMs: 1000 })).code, "ERR_INVALID_PROTOCOL");
+  assert.equal((await requestJson("/v1/x", { timeoutMs: 1000 })).code, "ERR_INVALID_URL");
+  const s = await server(json(200, {}));
+  try {
+    const send = (headers) => requestJson(`${s.url}/v1/x`, { body: {}, headers, timeoutMs: 1000 });
+    assert.equal((await send({ "x-loom-hook-name": "a\nb" })).code, "ERR_INVALID_CHAR");
+    assert.equal((await send({ "x loom": "a" })).code, "ERR_INVALID_HTTP_TOKEN");
+    assert.equal((await send({ "x-loom-hook-name": undefined })).code, "ERR_HTTP_INVALID_HEADER_VALUE");
+    assert.equal(s.seen.length, 0);
+  } finally {
+    await s.close();
+  }
+});
+
+test("postBoundedResult without a token answers NO_TOKEN and sends nothing", async () => {
+  const s = await server(json(200, {}));
+  try {
+    assert.deepEqual(await postBoundedResult("x", {}, { token: "", serverUrl: s.url }), {
+      status: 0,
+      body: null,
+      code: "NO_TOKEN",
+    });
+    assert.equal(s.seen.length, 0);
+  } finally {
+    await s.close();
   }
 });
 

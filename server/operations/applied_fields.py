@@ -11,6 +11,9 @@ TypeScript `OpSpec.appliedFields`. A field of each item of a list is written
 `entries[].<name>` and must name a proof."""
 
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
+    # A server a release behind answers every row of the namespace, unfiltered, as though
+    # each were about the document; it names the fields in `ignored_args`.
+    "audit.list": {"document": "", "document_day": "", "document_source": ""},
     # A read that asked for the reading order: an older server answers the stored order,
     # and names `order` in `ignored_args`.
     "code.review_brief": {"order": ""},

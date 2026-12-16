@@ -155,8 +155,8 @@ PRODUCT: list[tuple[str, dict[str, Any], str]] = [
     (
         "broken",
         {},
-        "the description has a broken Loom decisions block (one marker, or two blocks); fix "
-        "or remove the markers, then run again.",
+        "the description has a broken Loom decisions block (a marker missing or malformed, two "
+        "blocks, or its end comment left open); fix or remove the markers, then run again.",
     ),
     (
         "too_long",

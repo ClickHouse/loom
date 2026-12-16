@@ -254,6 +254,9 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
             ("entry", "text"),
         ),
     ),
+    Batch(
+        "loom.summary_deliveries", (("namespace", "text"), ("user_id", "text"), ("token", "uuid"))
+    ),
     # Left behind, the recount would count the deleted org again each interval.
     Batch("loom.org_usage_counts", (("unit", "text"), ("shard", "smallint"))),
 )
@@ -442,8 +445,9 @@ async def delete_pg_batch(
     conn: Any, org: str, batch: Batch, after: Sequence[str] | None, limit: int
 ) -> tuple[int, float | None, list[str] | None]:
     """One batch of `org`'s rows in `batch`'s table on `conn`, inside the caller's
-    transaction: the rows deleted, the largest lease a removed delivery had left (None for
-    none), and the last key deleted, the next batch's `after` (None once none was)."""
+    transaction, which `election_fence.transaction()` opened: the rows deleted, the largest
+    lease a removed delivery had left (None for none), and the last key deleted, the next
+    batch's `after` (None once none was)."""
     args: list[Any] = [org, limit, *(after or [])]
     if batch.table == "loom.memory_revisions":
         args.append(pg.insert_bound_s())

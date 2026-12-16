@@ -269,3 +269,30 @@ async def test_a_search_an_older_server_answered_without_its_window_raises(
     ]
     err = raised.value
     assert (err.fields, err.stored, err.code) == (("since", "until"), False, "NOT_APPLIED")
+
+
+async def test_a_document_check_an_older_server_answered_unfiltered_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `audit.list` takes a page that names a sent `document` in `ignored_args`
+    as the document's rows: that server answered every row of the namespace. A read with
+    no document field passes."""
+
+    def handle(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        ignored = [f for f in ("document", "document_source", "document_day") if f in body]
+        return httpx.Response(200, json={"rows": [], "ignored_args": ignored})
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(handle)),
+    )
+    async with Agent(
+        "acme", "legal", "a", base_url="http://loom.test", api_key="k", auto_run=False
+    ) as a:
+        await a.audit.list(event_type="knowledge.delete")
+        with pytest.raises(NotAppliedError) as raised:
+            await a.audit.list(document="https://drive.google.com/file/d/1AbC/view")
+    err = raised.value
+    assert (err.fields, err.stored, err.code) == (("document",), False, "NOT_APPLIED")

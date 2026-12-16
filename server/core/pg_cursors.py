@@ -184,6 +184,19 @@ async def members(consumer: str, org: str, namespace: str, scope: str) -> list[t
     return [(r["map"], r["member"]) for r in rows]
 
 
+async def details(consumer: str, org: str, namespace: str) -> list[str]:
+    """The `detail` of every head of a namespace, in scope order: one read of the primary
+    key's `(org, consumer, namespace)` range. A head's maps by document are not in it."""
+    rows = await pg.fetch(
+        "SELECT detail FROM loom.cursors "
+        "WHERE org = $1 AND consumer = $2 AND namespace = $3 ORDER BY scope",
+        org,
+        consumer,
+        namespace,
+    )
+    return [r["detail"] for r in rows]
+
+
 _ENTRIES = """
 SELECT n.org, n.namespace, n.scope, e.map, e.member
 FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[])

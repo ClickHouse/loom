@@ -38,7 +38,7 @@ from server.memory.domain.graph_quality import (
     order_ended_before_dated,
     restates_current,
 )
-from server.memory.domain.memory_types import is_definition
+from server.memory.domain.memory_types import judged_alone
 from server.memory.domain.past_time import start_before_end
 from server.memory.domain.temporal_sql import EDGE_HOLDER_SQL, GRAPH_HOLDER_SQL
 from server.memory.domain.triples_follow_rows import SortKey
@@ -1721,8 +1721,9 @@ def retirement_victims(
     memory_key); `memories` are live loom.memory rows for the linked keys. A
     memory retires when it carried a CLOSED value (subject, relation,
     old_object) and did not also carry the surviving value, was not written by
-    this batch (`new_keys`), is not pinned and is not a definition (`memories` carry
-    `memory_type`): a definition's key is its identity. `superseded_by` is the memory
+    this batch (`new_keys`), is not pinned and is not judged alone (`memories` carry
+    `memory_type`): the key of a definition, requirement, hypothesis or experiment is its
+    identity. `superseded_by` is the memory
     that carried the new object, when one is known, else empty."""
     closed = {(r.subject, r.relation, r.old_object) for r in repairs}
     survivors: dict[tuple[str, str], str] = {}
@@ -1745,7 +1746,7 @@ def retirement_victims(
         if key in new_keys or key in carried_survivor:
             continue
         m = by_key.get(key)
-        if m is None or bool(m.get("pinned")) or is_definition(m):
+        if m is None or bool(m.get("pinned")) or judged_alone(m):
             continue
         sk = survivor_key_for.get(sr, "")
         by = by_key.get(sk) if sk else None

@@ -18,7 +18,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from server.core import pg
+from server.core import election_fence, pg
 from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.repo_base import _CHClient, _default_client
@@ -171,7 +171,8 @@ async def backfill(limit: int, *, ch: _CHClient | None = None) -> int:
     copied in, with their terminal state: the erasures only ClickHouse records (an
     earlier build's, or one a process of the previous build ran during a rolling
     upgrade); then the terminal state of up to `limit` rows still open here after
-    `_OPEN_CHECK_AFTER`, where ClickHouse records one. Returns how many rows it wrote."""
+    `_OPEN_CHECK_AFTER`, where ClickHouse records one. Returns how many rows it wrote.
+    Leader-only: its writes are fenced by the workers election's term."""
     # Sequential: an abandonment a lagging replica still reads, copied here, would undo
     # the `reopen` of a saga that runs again.
     with sequential_reads():
@@ -224,7 +225,7 @@ async def _upsert(rows: Sequence[Mapping[str, Any]]) -> int:
         "requester, urgency, requested_at, completed_at, abandoned_at, mirror_marked) "
         "SELECT * FROM unnest($1::text[], $2::uuid[], $3::text[], $4::text[], $5::bool[], "
         "$6::text[], $7::text[], $8::timestamptz[], $9::timestamptz[], $10::timestamptz[], "
-        "$11::bool[]) "
+        f"$11::bool[]) WHERE {election_fence.fence(12, 13)} "
         "ON CONFLICT (org, id) DO UPDATE SET "
         "completed_at = COALESCE(l.completed_at, EXCLUDED.completed_at), "
         "abandoned_at = CASE WHEN COALESCE(l.completed_at, EXCLUDED.completed_at) IS NULL "
@@ -244,6 +245,7 @@ async def _upsert(rows: Sequence[Mapping[str, Any]]) -> int:
         [as_aware_utc(v) for v in cols[8]],
         [as_aware_utc(v) for v in cols[9]],
         [bool(v) for v in cols[10]],
+        *election_fence.fence_args(),
     )
     return int(done.split()[-1])
 
@@ -297,6 +299,18 @@ _UNFINISHED = (
 )
 
 
+# The erasures of `_UNFINISHED` ($1, $2) that may reach a row of the namespace $4: its own,
+# the user scopes of $5 (of every user for NULL), and every other scope; an abandoned one
+# left out when $3.
+_REACHING = (
+    f"SELECT scope_type, scope_value FROM loom.erasure_ledger WHERE {_UNFINISHED} "
+    "AND NOT ($3 AND abandoned_at IS NOT NULL) "
+    "AND ((scope_type = 'namespace' AND scope_value = $4) "
+    "OR (scope_type = 'user_id' AND ($5::text IS NULL OR scope_value = $5)) "
+    "OR scope_type NOT IN ('namespace', 'user_id'))"
+)
+
+
 def _since(since_s: int, margin_s: int) -> datetime:
     """The instant a fence reads from: `since_s` (seconds) less the clock margin."""
     return datetime.fromtimestamp(since_s - margin_s, UTC)
@@ -335,16 +349,35 @@ async def unfinished_reaching(
     the caller parses (namespace lists). `skip_abandoned` leaves out an abandoned one.
     Each row has `scope_type` and `scope_value`."""
     rows = await pg.fetch(
-        f"SELECT scope_type, scope_value FROM loom.erasure_ledger WHERE {_UNFINISHED} "
-        "AND NOT ($3 AND abandoned_at IS NOT NULL) "
-        "AND ((scope_type = 'namespace' AND scope_value = $4) "
-        "OR (scope_type = 'user_id' AND ($5::text IS NULL OR scope_value = $5)) "
-        "OR scope_type NOT IN ('namespace', 'user_id'))",
+        _REACHING,
         org,
         _since(since_s, margin_s),
         skip_abandoned,
         namespace,
         user_id,
+    )
+    return [dict(r) for r in rows]
+
+
+async def unfinished_reaching_on(
+    conn: Any,
+    org: str,
+    namespace: str,
+    user_id: str | None,
+    since_s: int,
+    margin_s: int,
+    limit: int,
+) -> list[dict[str, Any]]:
+    """Up to `limit` of the erasures `unfinished_reaching` reads, an abandoned one
+    included, on the caller's transaction."""
+    rows = await conn.fetch(
+        f"{_REACHING} LIMIT $6",
+        org,
+        _since(since_s, margin_s),
+        False,
+        namespace,
+        user_id,
+        limit,
     )
     return [dict(r) for r in rows]
 
@@ -377,16 +410,19 @@ async def _rows(where: str, *args: Any) -> list[dict[str, Any]]:
 async def sweep(limit: int) -> int:
     """Delete up to `limit` rows requested more than LOOM_ERASURE_LEDGER_DAYS ago, an
     unfinished one (running or abandoned) only once ClickHouse's ledger TTL would drop it:
-    ClickHouse's fences hold on such a row until then."""
+    ClickHouse's fences hold on such a row until then. Leader-only: fenced by the workers
+    election's term."""
     n = await pg.fetchval(
         "WITH gone AS (DELETE FROM loom.erasure_ledger WHERE ctid IN ("
         "  SELECT ctid FROM loom.erasure_ledger "
         "  WHERE requested_at < now() - make_interval(days => $1) "
         "  AND (completed_at IS NOT NULL OR requested_at < now() - make_interval(days => $3)) "
+        f"  AND {election_fence.fence(4, 5)} "
         "  ORDER BY requested_at LIMIT $2 FOR UPDATE SKIP LOCKED) RETURNING 1) "
         "SELECT count(*) FROM gone",
         settings.erasure_ledger_days,
         limit,
         LEDGER_TTL_DAYS,
+        *election_fence.fence_args(),
     )
     return int(n)

@@ -138,6 +138,16 @@ def token_from_file(path: Path | None = None) -> str | None:
     return token or None
 
 
+def first_key(*sources: str | None) -> str | None:
+    """The first of `sources` that is not empty once stripped, stripped, or None: a key
+    source that is empty or only whitespace counts as absent, so the next one is read."""
+    for source in sources:
+        key = (source or "").strip()
+        if key:
+            return key
+    return None
+
+
 #: The server bounds the ledger's `consumer` column to this many characters.
 CONSUMER_MAX_CHARS = 64
 
@@ -346,7 +356,7 @@ class Transport:
         self.retry: RetryPolicy = coerce_policy(retry, DEFAULT_RETRY_POLICY)
         # A blank or whitespace credential is no credential (an exported but
         # empty LOOM_API_KEY must not send `Bearer ` and confuse the 401).
-        api_key = (api_key or "").strip() or None
+        api_key = first_key(api_key)
         if api_key and not _header_text(api_key):
             # Refused when built, so no request is built on it; the refusal holds no
             # part of the key.
