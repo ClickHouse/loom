@@ -1540,7 +1540,6 @@ async def commit_versions(
         await _refuse_stale_rows(conn, stored, admission)
         refused = await _held_refusal(conn, stored)
         recheck = admission.recheck if admission is not None else None
-        due_s = float(settings.pg_request_lease_seconds) if follow_ups else DUE_AFTER_S
         staged = _staging(stored, documents)
         # What a try rolls back to (`_RETRY`) to let go of every head and generation row
         # it locked, so that the next takes them in the lock order, heads first.
@@ -1587,7 +1586,7 @@ async def commit_versions(
                 owed=owed,
                 live_change=_live_change(stored, heads, keys, current),
                 request_id=request_id,
-                due_s=due_s,
+                due_s=float(settings.pg_request_lease_seconds) if follow_ups else DUE_AFTER_S,
                 token=FIRST_TOKEN if follow_ups else UNSENT_TOKEN,
                 idempotency=idempotency,
                 staged=staged,
