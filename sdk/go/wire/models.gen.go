@@ -6866,10 +6866,11 @@ type ErasureExportSection struct {
 
 // ErasureListInput is the request to erasure.list.
 type ErasureListInput struct {
-	Org    string           `json:"org"`
-	Limit  *int64           `json:"limit,omitempty"`
-	Status Optional[string] `json:"status,omitempty"`
-	Cursor Optional[string] `json:"cursor,omitempty"`
+	Org         string           `json:"org"`
+	Limit       *int64           `json:"limit,omitempty"`
+	Status      Optional[string] `json:"status,omitempty"`
+	Cursor      Optional[string] `json:"cursor,omitempty"`
+	PersonEmail *string          `json:"person_email,omitempty"`
 }
 
 // ErasureListOutput is the response from erasure.list.
@@ -6900,17 +6901,23 @@ type ErasureListRow struct {
 	HeldSkipped         Optional[int64]           `json:"held_skipped,omitempty"`
 	WaitingOnHolds      Optional[[]WaitingOnHold] `json:"waiting_on_holds,omitempty"`
 	HoldsPartial        Optional[bool]            `json:"holds_partial,omitempty"`
+	Reference           *string                   `json:"reference,omitempty"`
+	DocumentsRewritten  Optional[int64]           `json:"documents_rewritten,omitempty"`
+	TurnsRemoved        Optional[int64]           `json:"turns_removed,omitempty"`
+	DecisionsPurged     Optional[int64]           `json:"decisions_purged,omitempty"`
 }
 
 // ErasureRequestInput is the request to erasure.request.
 type ErasureRequestInput struct {
-	Org        string  `json:"org"`
-	ScopeType  string  `json:"scope_type"`
-	ScopeValue string  `json:"scope_value"`
-	Requester  string  `json:"requester"`
-	Urgency    *string `json:"urgency,omitempty"`
-	Purge      *bool   `json:"purge,omitempty"`
-	External   *bool   `json:"external,omitempty"`
+	Org           string  `json:"org"`
+	ScopeType     string  `json:"scope_type"`
+	ScopeValue    string  `json:"scope_value"`
+	Requester     string  `json:"requester"`
+	Urgency       *string `json:"urgency,omitempty"`
+	Purge         *bool   `json:"purge,omitempty"`
+	External      *bool   `json:"external,omitempty"`
+	PreviewSHA256 *string `json:"preview_sha256,omitempty"`
+	Reference     *string `json:"reference,omitempty"`
 }
 
 // ErasureRequestOutput is the response from erasure.request.
@@ -6990,6 +6997,16 @@ type ErasureStatusOutput struct {
 	HeldSkipped                   Optional[int64]                 `json:"held_skipped,omitempty"`
 	WaitingOnHolds                Optional[[]WaitingOnHold]       `json:"waiting_on_holds,omitempty"`
 	HoldsPartial                  Optional[bool]                  `json:"holds_partial,omitempty"`
+	Reference                     *string                         `json:"reference,omitempty"`
+	DocumentsRewritten            Optional[int64]                 `json:"documents_rewritten,omitempty"`
+	TurnsRemoved                  Optional[int64]                 `json:"turns_removed,omitempty"`
+	TitlesRewritten               Optional[int64]                 `json:"titles_rewritten,omitempty"`
+	TitlesKept                    Optional[int64]                 `json:"titles_kept,omitempty"`
+	DecisionsPurged               Optional[int64]                 `json:"decisions_purged,omitempty"`
+	DecisionsOutsideScope         Optional[int64]                 `json:"decisions_outside_scope,omitempty"`
+	FoundAfterPreview             Optional[int64]                 `json:"found_after_preview,omitempty"`
+	NameOnlyNotErased             Optional[int64]                 `json:"name_only_not_erased,omitempty"`
+	DeletedDocumentsPurged        Optional[int64]                 `json:"deleted_documents_purged,omitempty"`
 }
 
 // ErasureStepResult is a model used by Loom operations.
@@ -9630,9 +9647,10 @@ type KnowledgeMoveOutput struct {
 
 // KnowledgeMoveResult is a model used by Loom operations.
 type KnowledgeMoveResult struct {
-	SourceURI string  `json:"source_uri"`
-	Moved     *bool   `json:"moved,omitempty"`
-	Reason    *string `json:"reason,omitempty"`
+	SourceURI        string  `json:"source_uri"`
+	Moved            *bool   `json:"moved,omitempty"`
+	Reason           *string `json:"reason,omitempty"`
+	SuppressionEntry *string `json:"suppression_entry,omitempty"`
 }
 
 // KnowledgeOutlineInput is the request to knowledge.outline.

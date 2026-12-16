@@ -138,6 +138,16 @@ def test_without_a_verdict_only_loom_output_goes() -> None:
     assert p["withheld"] == {"loom_output": 2, "reason": "loom_output"}
 
 
+def test_a_hint_note_quoting_a_loom_refusal_stays() -> None:
+    hint = {
+        "memory_key": "hint:aa",
+        "source": "fact",
+        "content_excerpt": "Checkout notes\n- Loom test gate refuses a full pytest run; pass -x.",
+    }
+    p = {"memory": {"results": [hint, {**hint, "memory_key": "m1"}]}}
+    assert da.drop_loom_output(p) == 1 and p["memory"]["results"] == [hint]
+
+
 def test_explain_keeps_everything() -> None:
     assert af.answer_first(p := _payload(), "jdoe", explain=True).row is None
     assert len(p["memory"]["results"]) == 5 and "withheld" not in p

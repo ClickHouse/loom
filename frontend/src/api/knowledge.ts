@@ -714,12 +714,14 @@ export async function restoreKnowledge(
 }
 
 /** Why a document did not move (`knowledge.move`'s `reason`). */
-export type MoveRefusal = "not_found" | "exists" | "synced" | "busy" | "erased";
+export type MoveRefusal = "not_found" | "exists" | "synced" | "busy" | "erased" | "suppressed";
 
 export interface KnowledgeMoveResult {
   source_uri: string;
   moved: boolean;
   reason: "" | MoveRefusal;
+  /** The speaker suppression entry that kept the document out of the target; '' otherwise. */
+  suppression_entry?: string;
 }
 
 export interface KnowledgeMoved {

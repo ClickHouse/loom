@@ -1,0 +1,534 @@
+"""The speaker saga's steps over a world in memory (`speaker_world`): each step records
+what it is about to change before the write, a legal hold wins, decisions go before the
+rewrite that loses the text they are matched on, a purge left unconfirmed keeps its step
+open, and the census finds what a step left.
+
+A defect these fail on: a rewrite of a held document, a decision outside the erasure's
+reach purged, an unconfirmed decision purge taken as done, a name-only document found
+after the preview rewritten, a deferred removal given an invented hold, a wait row
+missing for a silent attendee, versions purged under a hold placed since, and a census
+that reports 0 while a turn, a decision or a row below a head remains.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta
+from typing import Any
+
+import pytest
+
+from server.core.datetimes import naive_utc_now
+from server.erasure.app import saga_steps, speaker_entries, speaker_saga
+from server.erasure.domain import speaker_match as sm
+from server.erasure.domain.person_hash import person_hash
+from server.erasure.store import speaker_items
+from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.domain.speaker_text import PLACEHOLDER
+from tests.unit import speaker_world as sw
+from tests.unit.speaker_world import BEN, DEMO, NS, SHIP, World
+
+PLANNING = "zoom://acme/meetings/planning"
+INTERVIEW = "zoom://acme/meetings/interview"
+STANDUP = "zoom://acme/meetings/standup"
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> World:
+    return World().install(monkeypatch)
+
+
+def _planning(**kw: Any) -> Any:
+    return sw.meeting(PLANNING, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)], **kw)
+
+
+def _selected(*uris: str, labels: tuple[str, ...] = ("Ana Ruiz",)) -> dict[str, Any]:
+    return {NS: {u: list(labels) for u in uris}}
+
+
+def _run(world: World, **req: Any) -> speaker_saga.SpeakerRun:
+    reach = req.pop("reach", "scope")
+    return sw.run_of(sw.stored(sw.request(**req), reach=reach))
+
+
+async def _all_steps(run: speaker_saga.SpeakerRun) -> None:
+    for _name, step in speaker_saga.SPEAKER_STEPS:
+        await step(run)
+
+
+def test_the_steps_run_suppress_decisions_rewrite_then_purge() -> None:
+    assert [n for n, _ in speaker_saga.SPEAKER_STEPS] == [
+        "speaker.suppress",
+        "speaker.decisions",
+        "speaker.rewrite",
+        "speaker.purge_versions",
+    ]
+
+
+# ---- speaker.suppress ----
+
+
+async def test_suppress_writes_one_entry_per_namespace_once_then_waits_for_turns(
+    world: World,
+) -> None:
+    req = sw.request(
+        namespaces=[NS, "sales"],
+        selection=_selected(PLANNING),
+        titles={NS: {INTERVIEW: "keep", PLANNING: "retitle"}},
+    )
+    run = sw.run_of(sw.stored(req, narrowed={NS: {PLANNING: ["Ana Ruiz"]}}, reach="org"))
+    assert await speaker_saga.step_suppress(run) == 2
+    entry = world.entries[(NS, speaker_entries.entry_id_of(sw.ERASURE_ID, NS))]
+    assert entry["kept_titles"] == {address_sha256(INTERVIEW)}
+    assert entry["retitled"] == {address_sha256(PLANNING)}
+    assert entry["selected"] == {
+        address_sha256(PLANNING): (person_hash(sw.ORG, "name", "Ana Ruiz"),)
+    }
+    assert entry["decision_reach"] == ("*",)
+    assert entry["counts"] == {"emails": 1, "slack_user_ids": 0, "speaker_names": 0}
+    assert sw.EMAIL not in json.dumps(entry, default=str)
+    assert "suppressed_at" in run.detail
+    assert world.calls[-1] == "wait_turns"
+    # A resume writes nothing again and keeps the first time.
+    first = run.detail["suppressed_at"]
+    assert await speaker_saga.step_suppress(run) == 0
+    assert run.detail["suppressed_at"] == first
+
+
+async def test_a_namespace_at_its_cap_refuses_the_entry(world: World) -> None:
+    world.active_counts[NS] = speaker_saga.entries_store.MAX_ACTIVE_ENTRIES
+    with pytest.raises(speaker_saga.SuppressionsFull, match="10,000"):
+        await speaker_saga.step_suppress(_run(world))
+    assert world.entries == {}
+
+
+# ---- speaker.decisions ----
+
+
+async def test_quoting_decisions_in_reach_are_recorded_before_they_are_purged(
+    world: World,
+) -> None:
+    world.add(_planning())
+    here, there = sw.decision("k1", PLANNING), sw.decision("k2", PLANNING, ns="repo")
+    world.quoting[PLANNING] = [here, there]
+    world.stored_keys |= {here.key, there.key}
+    run = _run(world, selection=_selected(PLANNING))
+    assert await speaker_saga.step_decisions(run) == 1
+    assert world.purged_keys == [[here.key]]
+    assert world.calls.index("record") < world.calls.index("purge_decisions")
+    assert run.items.decisions == (here.key,)
+    assert run.counts["decisions_purged"] == 1
+    # A copy in a namespace the erasure does not reach stays, and is counted.
+    assert run.counts["decisions_outside_scope"] == 1
+    assert there.key in world.stored_keys
+
+
+async def test_an_org_admins_erasure_reaches_every_namespace(world: World) -> None:
+    world.add(_planning())
+    there = sw.decision("k2", PLANNING, ns="repo")
+    world.quoting[PLANNING] = [there]
+    run = _run(world, selection=_selected(PLANNING), reach="org")
+    await speaker_saga.step_decisions(run)
+    assert world.purged_keys == [[there.key]]
+    assert run.counts["decisions_outside_scope"] == 0
+
+
+@pytest.mark.parametrize(("include", "purged"), [(False, []), (True, ["k3"])])
+async def test_a_decision_that_only_names_the_person_goes_only_when_asked(
+    world: World, include: bool, purged: list[str]
+) -> None:
+    world.add(_planning())
+    world.quoting[PLANNING] = [sw.decision("k3", PLANNING, naming=True)]
+    await speaker_saga.step_decisions(
+        _run(world, selection=_selected(PLANNING), include_naming=include)
+    )
+    assert [k[4] for keys in world.purged_keys for k in keys] == purged
+
+
+async def test_an_unconfirmed_purge_leaves_the_step_open_with_its_keys_recorded(
+    world: World,
+) -> None:
+    world.add(_planning())
+    d = sw.decision("k1", PLANNING)
+    world.quoting[PLANNING] = [d]
+    world.unconfirmed.add(d.key)
+    run = _run(world, selection=_selected(PLANNING))
+    with pytest.raises(speaker_saga.SpeakerPurgeIncomplete, match="1 decisions"):
+        await speaker_saga.step_decisions(run)
+    assert run.items.decisions == (d.key,)
+    assert run.counts["decisions_purged"] == 0
+    # The next run purges the recorded key, found again or not.
+    world.unconfirmed.clear()
+    world.quoting.clear()
+    assert await speaker_saga.step_decisions(run) == 1
+    assert world.purged_keys[-1] == [d.key]
+
+
+async def test_a_replay_purges_exactly_the_recorded_keys(world: World) -> None:
+    key = (NS, "extractor", "-", "-", "k9")
+    items = speaker_items.of_rows([("decision", NS, json.dumps(list(key)), "")])
+    run = sw.run_of(sw.stored(sw.request()), items=items, replay=True)
+    world.add(_planning())
+    world.quoting[PLANNING] = [sw.decision("k1", PLANNING)]
+    assert await speaker_saga.step_decisions(run) == 1
+    assert world.purged_keys == [[key]]
+    assert "find_decisions" not in world.calls
+
+
+async def test_a_late_edge_from_a_recorded_document_is_purged(world: World) -> None:
+    late = (NS, "extractor", "-", "-", "late")
+    world.late[NS] = [late]
+    run = _run(world)
+    await speaker_saga.step_decisions(run)
+    assert world.purged_keys == [[late]]
+
+
+async def test_the_late_edge_cut_is_the_edge_clock_to_its_millisecond(world: World) -> None:
+    """An edge written in the same second as the step starts, but before it, is not
+    a late extraction, whose key would go whatever it quotes. The cut is the store's
+    clock, which stamps `changed_at`, kept to the millisecond."""
+    world.edge_now = datetime(2026, 10, 2, 15, 0, 31, 897000)
+    run = _run(world)
+    await speaker_saga.step_decisions(run)
+    assert run.detail["decisions_started_at"] == "2026-10-02T15:00:31.897"
+    assert world.late_since == [world.edge_now]
+    world.edge_now = datetime(2026, 10, 2, 15, 5)
+    await speaker_saga.step_decisions(run)  # a resumed step keeps its first cut
+    assert world.late_since[-1] == datetime(2026, 10, 2, 15, 0, 31, 897000)
+
+
+# ---- speaker.rewrite ----
+
+
+async def test_a_selected_document_is_recorded_then_rewritten_without_the_persons_turns(
+    world: World,
+) -> None:
+    world.add(_planning())
+    run = _run(world, selection=_selected(PLANNING))
+    assert await speaker_saga.step_rewrite(run) == 1
+    head = world.head(PLANNING)
+    assert SHIP not in head.text and DEMO in head.text and PLACEHOLDER in head.text
+    assert [p.email for p in head.turn_map.participants] == [BEN.email]
+    item = run.items.documents[NS][PLANNING]
+    assert (item["rev"], item["turns"], item["participants"], item["new"]) == (2, 1, 1, False)
+    assert len(item["removed"]) == 1 and len(item["removed"][0]) == sm.REMOVED_KEY_CHARS
+    assert world.calls.index("record") < world.calls.index(f"rewrite:{PLANNING}")
+
+
+async def test_a_held_document_is_listed_and_left_with_a_wait_row(world: World) -> None:
+    world.add(_planning())
+    world.holds[(NS, PLANNING)] = (7,)
+    run = _run(world, selection=_selected(PLANNING))
+    assert await speaker_saga.step_rewrite(run) == 0
+    assert world.rewritten == []
+    assert run.items.held == {NS: frozenset({PLANNING})}
+    [wait] = world.waits
+    assert wait["docs"] == {PLANNING: (7,)}
+    assert wait["turns"] == {PLANNING: 1}
+    assert wait["source_names"] == {PLANNING: "zoom"}
+    assert wait["reopen_done"] is True
+    assert wait["suppression_entry"] == speaker_entries.entry_id_of(sw.ERASURE_ID, NS)
+
+
+async def test_an_email_match_found_after_the_preview_is_rewritten_and_counted(
+    world: World,
+) -> None:
+    world.add(_planning())
+    run = _run(world)
+    await speaker_saga.step_rewrite(run)
+    assert world.rewritten == [PLANNING]
+    assert run.items.documents[NS][PLANNING]["new"] is True
+    await speaker_saga.step_purge_versions(run)
+    assert run.counts["found_after_preview"] == 1
+
+
+async def test_a_name_only_match_outside_the_selection_is_counted_never_rewritten(
+    world: World,
+) -> None:
+    named = sw.meeting(STANDUP, [("Ana Ruiz", SHIP)], participants=())
+    world.add(named)
+    run = _run(world, emails=[], names=["Ana Ruiz"])
+    assert await speaker_saga.step_rewrite(run) == 0
+    assert world.rewritten == []
+    assert run.counts["name_only_not_erased"] == 1
+
+
+async def test_a_silent_attendee_is_taken_off_the_participants(world: World) -> None:
+    silent = sw.meeting(STANDUP, [("Ben Ode", DEMO)])
+    world.add(silent)
+    run = _run(world, selection=_selected(STANDUP))
+    assert await speaker_saga.step_rewrite(run) == 1
+    head = world.head(STANDUP)
+    assert head.text == silent.text
+    assert [p.name for p in head.turn_map.participants] == ["Ben Ode"]
+    assert run.items.documents[NS][STANDUP]["participants"] == 1
+
+
+async def test_a_moved_head_is_read_again_planned_and_rewritten_once_more(
+    world: World,
+) -> None:
+    world.add(_planning())
+    world.conflicts[PLANNING] = 1
+    run = _run(world, selection=_selected(PLANNING))
+    assert await speaker_saga.step_rewrite(run) == 1
+    assert world.calls.count(f"rewrite:{PLANNING}") == 2
+    assert SHIP not in world.head(PLANNING).text
+
+
+async def test_two_conflicts_store_nothing_and_leave_the_document_to_the_census(
+    world: World,
+) -> None:
+    world.add(_planning())
+    world.conflicts[PLANNING] = 2
+    run = _run(world, selection=_selected(PLANNING))
+    assert await speaker_saga.step_rewrite(run) == 0
+    assert world.rewritten == []
+    residue = await speaker_saga.speaker_residue(run)
+    assert residue["loom.discussion_turns"] == 2  # the turn and the participant
+
+
+async def test_a_title_naming_the_person_is_retitled_or_kept_as_chosen(world: World) -> None:
+    interview = sw.meeting(
+        INTERVIEW, [("Ben Ode", DEMO), ("Ana Ruiz", SHIP)], title="Interview: Ana Ruiz"
+    )
+    kept = sw.meeting(STANDUP, [("Ana Ruiz", SHIP)], title="1:1 Ana Ruiz")
+    world.add(interview, kept)
+    run = _run(
+        world,
+        names=["Ana Ruiz"],
+        selection=_selected(INTERVIEW, STANDUP),
+        titles={NS: {INTERVIEW: "retitle", STANDUP: "keep"}},
+    )
+    await speaker_saga.step_rewrite(run)
+    assert world.head(INTERVIEW).row.title == "Meeting · 2026-10-02 15:00 UTC"
+    assert world.head(STANDUP).row.title == "1:1 Ana Ruiz"
+    assert run.items.titles_kept == {NS: frozenset({STANDUP})}
+    await speaker_saga.step_purge_versions(run)
+    assert (run.counts["titles_rewritten"], run.counts["titles_kept"]) == (1, 1)
+
+
+async def test_a_rule_note_naming_the_person_is_retitled_after_the_rewrites(
+    world: World,
+) -> None:
+    world.add(sw.meeting(INTERVIEW, [("Ana Ruiz", SHIP)], title="Interview: Ana Ruiz"))
+    world.notes[(NS, INTERVIEW)] = "Interview: Ana Ruiz"
+    world.notes[(NS, "zoom://acme/meetings/old")] = "1:1 Ana Ruiz 2026-11-04 11:15 UTC"
+    world.notes[(NS, "zoom://acme/meetings/other")] = "Budget review"
+    run = _run(world, names=["Ana Ruiz"], selection=_selected(INTERVIEW), retitle_later=True)
+    await speaker_saga.step_rewrite(run)
+    assert world.notes == {
+        (NS, INTERVIEW): "Meeting · 2026-10-02 15:00 UTC",
+        (NS, "zoom://acme/meetings/old"): "Meeting · 2026-11-04 11:15 UTC",
+        (NS, "zoom://acme/meetings/other"): "Budget review",
+    }
+    assert await speaker_saga.note_residue(run, NS) == 0
+
+
+async def test_a_deleted_document_is_recorded_removed_for_good_then_purged(
+    world: World,
+) -> None:
+    world.add(_planning(), deleted=True)
+    run = _run(world, selection=_selected(PLANNING))
+    await speaker_saga.step_rewrite(run)
+    assert world.rewritten == []  # a new live revision would undelete it
+    assert run.items.deleted[NS][PLANNING]["doc_id"] == f"d-2-{PLANNING}"
+    assert world.calls.index("record") < world.calls.index(f"remove_deleted:{PLANNING}")
+    await speaker_saga.step_purge_versions(run)
+    assert (NS, PLANNING) not in world.gone
+    assert run.counts["deleted_documents_purged"] == 1
+
+
+async def test_a_removal_a_hold_defers_waits_on_the_hold_the_holds_read_now_name(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.add(_planning(), deleted=True)
+    world.deferred.add(PLANNING)
+
+    async def hold_placed_since(org: str, ns: str, uris: Any, *, held: Any = None) -> Any:
+        return {u: (9,) for u in uris} if held is None else {}
+
+    monkeypatch.setattr(speaker_saga.legal_holds, "held_documents", hold_placed_since)
+    run = _run(world, selection=_selected(PLANNING))
+    await speaker_saga.step_rewrite(run)
+    [wait] = world.waits
+    assert wait["docs"] == {PLANNING: (9,)}
+    assert run.items.held == {NS: frozenset({PLANNING})}
+
+
+async def test_a_deferred_removal_no_hold_names_runs_the_step_again(world: World) -> None:
+    world.add(_planning(), deleted=True)
+    world.deferred.add(PLANNING)
+    run = _run(world, selection=_selected(PLANNING))
+    with pytest.raises(speaker_saga.SpeakerPurgeIncomplete, match="legal holds"):
+        await speaker_saga.step_rewrite(run)
+    assert world.waits == []  # never a wait row on a hold that does not exist
+
+
+# ---- speaker.purge_versions ----
+
+
+async def test_versions_below_each_rewritten_head_are_purged_and_counted(world: World) -> None:
+    world.add(_planning())
+    run = _run(world, selection=_selected(PLANNING))
+    await speaker_saga.step_rewrite(run)
+    assert world.below[(NS, PLANNING)] == 1
+    await speaker_saga.step_purge_versions(run)
+    assert world.below[(NS, PLANNING)] == 0
+    assert (run.counts["documents_rewritten"], run.counts["turns_removed"]) == (1, 1)
+
+
+async def test_a_hold_placed_since_the_rewrite_wins_over_the_purge(world: World) -> None:
+    world.add(_planning())
+    run = _run(world, selection=_selected(PLANNING))
+    await speaker_saga.step_rewrite(run)
+    world.holds[(NS, PLANNING)] = (3,)
+    await speaker_saga.step_purge_versions(run)
+    assert world.below[(NS, PLANNING)] == 1
+    assert run.items.held == {NS: frozenset({PLANNING})}
+    assert [w["docs"] for w in world.waits] == [{PLANNING: (3,)}]
+    assert run.counts["documents_rewritten"] == 0
+    assert await speaker_saga.speaker_residue(run) == {}
+
+
+# ---- verify.residue ----
+
+
+async def test_a_completed_run_leaves_no_residue(world: World) -> None:
+    world.add(_planning(), sw.meeting(STANDUP, [("Ben Ode", DEMO)]))
+    world.add(sw.meeting(INTERVIEW, [("Ana Ruiz", SHIP)]), deleted=True)
+    d = sw.decision("k1", PLANNING)
+    world.quoting[PLANNING] = [d]
+    world.stored_keys.add(d.key)
+    run = _run(world, selection=_selected(PLANNING, STANDUP, INTERVIEW))
+    await _all_steps(run)
+    holder: dict[str, Any] = {}
+    run.detail["suppressed_at"] = (naive_utc_now() - timedelta(seconds=600)).isoformat()
+    assert await speaker_saga.step_verify(run, holder) == 0
+    assert holder["count"] == 0
+    assert holder["verified_at"] is not None
+
+
+async def test_the_census_counts_a_turn_a_decision_and_a_row_below_a_head(
+    world: World,
+) -> None:
+    world.add(_planning())
+    d = sw.decision("k1", PLANNING)
+    world.quoting[PLANNING] = [d]
+    world.stored_keys.add(d.key)
+    world.unconfirmed.add(d.key)
+    run = _run(world, selection=_selected(PLANNING))
+    with pytest.raises(speaker_saga.SpeakerPurgeIncomplete):
+        await speaker_saga.step_decisions(run)
+    await speaker_saga.step_rewrite(run)
+    residue = await speaker_saga.speaker_residue(run)
+    assert residue == {"versions:loom.chunks": 1, "decisions:loom.memory": 1}
+    holder: dict[str, Any] = {}
+    with pytest.raises(saga_steps.ErasureResidueError):
+        await speaker_saga.step_verify(run, holder)
+    assert holder["count"] == 2
+
+
+async def test_a_removed_turn_back_under_another_label_is_residue(world: World) -> None:
+    world.add(_planning())
+    run = _run(world, selection=_selected(PLANNING))
+    await speaker_saga.step_rewrite(run)
+    await speaker_saga.step_purge_versions(run)
+    # A re-sync stores Ana's turn again under a participant whose email it lost: no
+    # identifier of the erasure matches it, its hash does.
+    nameless = sw.Participant("Ana Ruiz", "", "")
+    world.add(
+        sw.meeting(
+            PLANNING,
+            [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)],
+            participants=(nameless, BEN),
+            revision=4,
+        )
+    )
+    assert await speaker_saga.speaker_residue(run) == {"loom.discussion_turns": 1}
+
+
+@pytest.mark.parametrize(("ago", "slept"), [(30, 90), (200, None)])
+async def test_verify_waits_out_the_settle_window_since_the_entries(
+    world: World, monkeypatch: pytest.MonkeyPatch, ago: int, slept: int | None
+) -> None:
+    sleeps: list[float] = []
+
+    async def sleep(s: float) -> None:
+        sleeps.append(s)
+
+    monkeypatch.setattr(speaker_saga.asyncio, "sleep", sleep)
+    run = _run(world)
+    run.detail["suppressed_at"] = (naive_utc_now() - timedelta(seconds=ago)).isoformat()
+    await speaker_saga.step_verify(run, {})
+    if slept is None:
+        assert sleeps == []
+    else:
+        [s] = sleeps
+        assert slept - 2 <= s <= slept
+
+
+# ---- replay ----
+
+
+async def test_a_replay_after_a_restore_rewrites_the_recorded_head_again_and_purges_below(
+    world: World,
+) -> None:
+    """A restore brings back the text the saga rewrote, the person's turn in it, as a new
+    live revision with versions below it. The replay rewrites the recorded head again,
+    purges what is below it, and counts nothing twice."""
+    world.add(_planning())
+    scope = sw.stored(sw.request(selection=_selected(PLANNING)))
+    first = sw.run_of(scope)
+    await speaker_saga.step_rewrite(first)
+    await speaker_saga.step_purge_versions(first)
+    counted = dict(first.counts)
+    assert counted["documents_rewritten"] == 1
+
+    world.add(_planning(revision=7))
+    world.below[(NS, PLANNING)] = 4
+    world.calls.clear()
+    replay = sw.run_of(
+        scope, items=first.items, detail=json.loads(json.dumps(first.detail)), replay=True
+    )
+    await speaker_saga.step_rewrite(replay)
+    await speaker_saga.step_purge_versions(replay)
+    head = world.head(PLANNING)
+    assert SHIP not in head.text and DEMO in head.text and PLACEHOLDER in head.text
+    assert f"rewrite:{PLANNING}" in world.calls and f"purge_below:{PLANNING}" in world.calls
+    assert world.below[(NS, PLANNING)] == 0
+    assert replay.counts["documents_rewritten"] == counted["documents_rewritten"]
+    assert replay.counts["turns_removed"] == counted["turns_removed"]
+
+
+async def test_a_replay_runs_the_steps_under_the_claim_and_names_a_failed_one(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claimed: list[str] = []
+
+    class Claim:
+        async def __aenter__(self) -> None:
+            claimed.append("in")
+
+        async def __aexit__(self, *a: Any) -> None:
+            claimed.append("out")
+
+    async def start_run(*a: Any, **kw: Any) -> speaker_saga.SpeakerRun:
+        assert kw["replay"] is True
+        return _run(world)
+
+    async def failing(run: speaker_saga.SpeakerRun) -> int:
+        raise RuntimeError("store down")
+
+    monkeypatch.setattr(speaker_saga, "saga_claim", lambda org, eid: Claim())
+    monkeypatch.setattr(speaker_saga, "start_run", start_run)
+    row: dict[str, Any] = {}
+    await speaker_saga.replay_steps(
+        sw.ORG, sw.ERASURE_ID, "{}", row, [("speaker.suppress", speaker_saga.step_suppress)]
+    )  # type: ignore[arg-type]
+    assert claimed == ["in", "out"]
+    assert "suppressed_at" in json.loads(row["detail"])
+    with pytest.raises(saga_steps.ErasureStepError) as e:
+        await speaker_saga.replay_steps(
+            sw.ORG, sw.ERASURE_ID, "{}", row, [("speaker.rewrite", failing)]
+        )  # type: ignore[arg-type]
+    assert "speaker.rewrite" in str(e.value)

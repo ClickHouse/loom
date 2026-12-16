@@ -73,6 +73,7 @@ from server.core.past_time import (
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
+from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.domain.past_time import CHANGE_KINDS, Decision, Verdict, decide
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.store import history as history_store
@@ -154,9 +155,14 @@ class Fence:
     # The users a user erasure names: their versions are dropped, and every version a
     # consolidation wrote.
     users: frozenset[str] = frozenset()
+    # A speaker erasure whose decision reach covers the namespace: the extractor's
+    # versions are dropped (the decisions it purges), every other version is served.
+    extractor: bool = False
 
     def drops(self, rows: Sequence[MemoryRow | HistoryVersion], key: KeyId) -> bool:
         if self.whole:
+            return True
+        if self.extractor and key[:3] == (EXTRACTOR_AGENT, "-", "-"):
             return True
         if not self.users:
             return False
@@ -428,16 +434,24 @@ async def window_days(org: str, namespace: str) -> int | None:
 
 def _fence_of(erasures: Iterable[tuple[str, str]], namespace: str) -> Fence:
     """The fence of the ledger's rows that may reach `namespace`, each a
-    `(scope_type, scope_value)`."""
-    from server.erasure.domain.scopes import may_cover
+    `(scope_type, scope_value)`. A speaker saga fences the extractor's versions of the
+    namespaces its decision reach covers; one whose value cannot be read fences all."""
+    from server.erasure.domain.scopes import may_cover, speaker_fence_of
 
     users: set[str] = set()
+    extractor = False
     for scope_type, value in erasures:
         if scope_type == "user_id":
             users.add(value.lower())
+        elif scope_type == "speaker":
+            try:
+                fence = speaker_fence_of(value)
+            except ValueError:
+                return Fence(whole=True)
+            extractor |= fence.decisions_reach == "org" or namespace in fence.namespaces
         elif may_cover(scope_type, value, namespace):
             return Fence(whole=True)
-    return Fence(users=frozenset(users))
+    return Fence(users=frozenset(users), extractor=extractor)
 
 
 async def _fence(org: str, namespace: str, started_s: int) -> Fence:

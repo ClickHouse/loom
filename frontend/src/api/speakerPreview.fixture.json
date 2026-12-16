@@ -1,0 +1,180 @@
+{
+  "saved": {
+    "v": 1,
+    "server": "https://loom.example",
+    "org": "acme",
+    "request": {
+      "org": "acme",
+      "namespaces": ["eng", "support"],
+      "identifiers": {
+        "emails": ["ana@acme.com"],
+        "slack_user_ids": ["U0123"],
+        "speaker_names": ["Ana R."]
+      },
+      "selection": {
+        "eng": {
+          "zoom://eng/2": []
+        }
+      }
+    },
+    "answer": {
+      "namespaces": [
+        {
+          "namespace": "eng",
+          "documents": [
+            {
+              "source_uri": "zoom://eng/1",
+              "title": "Interview: Ana Ruiz",
+              "item_time": "2026-10-02T15:00:00",
+              "item_type": "meeting_transcript",
+              "source_name": "Weekly",
+              "revision": 1,
+              "matched_names": ["Ana Ruiz"],
+              "selected_names": ["Ana Ruiz"],
+              "match_basis": "email",
+              "turns": 2,
+              "turn_sha256s": [
+                "628b49d96dcde97a430dd4f597705899e09a968f793491e4b704cae33a40dc02",
+                "c44474038d459e40e4714afefa7bf8dae9f9834b22f5e8ec1dd434ecb62b512e"
+              ],
+              "participant_only": false,
+              "on_hold": false,
+              "hold_ids": [],
+              "deleted": false,
+              "deleted_at": null
+            },
+            {
+              "source_uri": "zoom://eng/2",
+              "title": "Weekly planning",
+              "item_time": "2026-10-02T15:00:00",
+              "item_type": "meeting_transcript",
+              "source_name": "Weekly",
+              "revision": 1,
+              "matched_names": ["Ana R."],
+              "selected_names": [],
+              "match_basis": "name_only",
+              "turns": 0,
+              "turn_sha256s": [],
+              "participant_only": false,
+              "on_hold": false,
+              "hold_ids": [],
+              "deleted": false,
+              "deleted_at": null
+            },
+            {
+              "source_uri": "zoom://eng/3",
+              "title": "1:1 Ana Ruiz",
+              "item_time": "2026-10-02T15:00:00",
+              "item_type": "meeting_transcript",
+              "source_name": "Weekly",
+              "revision": 1,
+              "matched_names": ["Ana R.", "Ana Ruiz"],
+              "selected_names": ["Ana Ruiz"],
+              "match_basis": "email",
+              "turns": 1,
+              "turn_sha256s": ["cece8a9cecfb6c7e7ee4f3346d5e2544138bfb6e33bec6042a17333a4d3180b0"],
+              "participant_only": false,
+              "on_hold": false,
+              "hold_ids": [],
+              "deleted": false,
+              "deleted_at": null
+            }
+          ],
+          "documents_more": 0,
+          "unchecked": [],
+          "resolved": [
+            {
+              "email": "ana@acme.com",
+              "workspace": "acme",
+              "member_ids": ["U0123", "U0456"]
+            }
+          ],
+          "name_suggestions": [],
+          "titles_naming": [
+            {
+              "source_uri": "zoom://eng/1",
+              "title": "Interview: Ana Ruiz",
+              "matched_text": "Ana Ruiz",
+              "can_retitle": true,
+              "decisions_citing": 0
+            },
+            {
+              "source_uri": "zoom://eng/3",
+              "title": "1:1 Ana Ruiz",
+              "matched_text": "Ana Ruiz",
+              "can_retitle": true,
+              "decisions_citing": 1
+            }
+          ],
+          "held": [],
+          "decisions_quoting": [],
+          "decisions_naming": [],
+          "decisions_outside_scope": 0,
+          "mentions": 0,
+          "changes": []
+        },
+        {
+          "namespace": "support",
+          "documents": [
+            {
+              "source_uri": "slack://T1/C1/1700000000.000100",
+              "title": "ana-ruiz-onboarding",
+              "item_time": "2026-10-02T15:00:00",
+              "item_type": "slack_thread",
+              "source_name": "Slack",
+              "revision": 1,
+              "matched_names": ["Ana Ruiz"],
+              "selected_names": ["Ana Ruiz"],
+              "match_basis": "slack_id",
+              "turns": 1,
+              "turn_sha256s": ["a2f1a68a3cf7bab14245ba34e6a348b6822aceb4a9ec7ad04a86c2c93ca1a28a"],
+              "participant_only": false,
+              "on_hold": false,
+              "hold_ids": [],
+              "deleted": false,
+              "deleted_at": null
+            }
+          ],
+          "documents_more": 0,
+          "unchecked": [],
+          "resolved": [],
+          "name_suggestions": [],
+          "titles_naming": [
+            {
+              "source_uri": "slack://T1/C1/1700000000.000100",
+              "title": "ana-ruiz-onboarding",
+              "matched_text": "ana-ruiz",
+              "can_retitle": false,
+              "decisions_citing": 0
+            }
+          ],
+          "held": [],
+          "decisions_quoting": [],
+          "decisions_naming": [],
+          "decisions_outside_scope": 0,
+          "mentions": 0,
+          "changes": []
+        }
+      ],
+      "preview_sha256": "c8a4b55da7a4e90b993de0688ebddd5548c6ba535c7de146892e41012bc59b30",
+      "leads_with_unchecked": false,
+      "as_of": "2026-12-01T00:00:00",
+      "truncated": true,
+      "unchecked_namespaces": ["sales"]
+    }
+  },
+  "choices": {
+    "requester": "dana@acme.com",
+    "keep_titles": ["eng/zoom://eng/3"],
+    "include_naming_decisions": true,
+    "retitle_later": true,
+    "reference": "PRIV-4411"
+  },
+  "request": {
+    "scope_type": "speaker",
+    "scope_value": "{\"namespaces\":[\"eng\",\"support\"],\"identifiers\":{\"emails\":[\"ana@acme.com\"],\"slack_user_ids\":[\"U0123\",\"U0456\"],\"speaker_names\":[\"Ana R.\"]},\"selection\":{\"eng\":{\"zoom://eng/1\":[\"Ana Ruiz\"],\"zoom://eng/2\":[],\"zoom://eng/3\":[\"Ana Ruiz\"]},\"support\":{\"slack://T1/C1/1700000000.000100\":[\"Ana Ruiz\"]}},\"preview_turns\":{\"eng\":{\"zoom://eng/1\":[\"628b49d96dcde97a430dd4f597705899e09a968f793491e4b704cae33a40dc02\",\"c44474038d459e40e4714afefa7bf8dae9f9834b22f5e8ec1dd434ecb62b512e\"],\"zoom://eng/3\":[\"cece8a9cecfb6c7e7ee4f3346d5e2544138bfb6e33bec6042a17333a4d3180b0\"]},\"support\":{\"slack://T1/C1/1700000000.000100\":[\"a2f1a68a3cf7bab14245ba34e6a348b6822aceb4a9ec7ad04a86c2c93ca1a28a\"]}},\"titles\":{\"eng\":{\"zoom://eng/1\":\"retitle\",\"zoom://eng/3\":\"keep\"}},\"include_naming_decisions\":true,\"retitle_later\":true}",
+    "requester": "dana@acme.com",
+    "preview_sha256": "c8a4b55da7a4e90b993de0688ebddd5548c6ba535c7de146892e41012bc59b30",
+    "reference": "PRIV-4411"
+  }
+}
