@@ -14934,6 +14934,33 @@ export interface MemorySearchTraceLogOutput {
   empty_reason?: string;
 }
 
+export interface MemorySetAsideInput {
+  org: string;
+  namespace: string;
+  agent: string;
+  user_id?: string;
+  session_id?: string;
+  memory_key: string;
+  reason?: "priority" | "constraint" | "scope" | "premise" | "other" | null;
+  note?: string;
+  restore?: boolean;
+}
+
+export interface SetAsideRow {
+  memory_id: string;
+  agent: string;
+  user_id: string;
+  session_id: string;
+  changed: boolean;
+}
+
+export interface MemorySetAsideOutput {
+  memory_key: string;
+  rows: SetAsideRow[];
+  kind_state: KindState;
+  notes_settled?: SettledNote[];
+}
+
 export interface Message {
   role?: string;
   content: string;
@@ -20723,6 +20750,7 @@ export type OpName =
   | "memory.search_trace"
   | "memory.search_trace_log"
   | "memory.set"
+  | "memory.set_aside"
   | "memory.set_from_messages"
   | "memory.stack"
   | "memory.statuses"
@@ -21269,6 +21297,7 @@ export interface OpMap {
   "memory.search_trace": { input: MemorySearchTraceInput; output: MemorySearchTraceOutput };
   "memory.search_trace_log": { input: MemorySearchTraceLogInput; output: MemorySearchTraceLogOutput };
   "memory.set": { input: MemorySetInput; output: MemorySetOutput };
+  "memory.set_aside": { input: MemorySetAsideInput; output: MemorySetAsideOutput };
   "memory.set_from_messages": { input: MemorySetFromMessagesInput; output: MemorySetFromMessagesOutput };
   "memory.stack": { input: MemoryStackInput; output: MemoryStackOutput };
   "memory.statuses": { input: MemoryStatusesInput; output: MemoryStatusesOutput };
@@ -21815,6 +21844,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.search_trace", group: "memory", method: "searchTrace", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "memory.search_trace_log", group: "memory", method: "searchTraceLog", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "memory.set", group: "memory", method: "set", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: false },
+  { name: "memory.set_aside", group: "memory", method: "setAside", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 900, audit: true, readOnly: false },
   { name: "memory.set_from_messages", group: "memory", method: "setFromMessages", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 2700, audit: false, readOnly: false, appliedFields: {"source_class": ""} },
   { name: "memory.stack", group: "memory", method: "stack", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "memory.statuses", group: "memory", method: "statuses", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },

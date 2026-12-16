@@ -1,4 +1,5 @@
-"""The latency budgets of hypothesis.record and requirement.record against a live server.
+"""The latency budgets of hypothesis.record, requirement.record and memory.set_aside against a
+live server.
 
 Each case times 200 sequential calls after 20 warm-ups (`_op_timing`) and asserts their
 p99 within the op's budget. On ClickHouse it also counts the statements each call ran
@@ -8,7 +9,7 @@ base's median, a case without one the median itself, and no call may run more th
 median and the namespace's cached reads (more is a retry or a path the case did not
 mean). A repeated call is not the priced path, since a status already set writes
 nothing, so every call changes its rationale and a hypothesis call alternates its stated
-status. Under the Postgres authority only p99 is asserted: the Postgres commit is not in
+status, and a set-aside call alternates with a restore. Under the Postgres authority only p99 is asserted: the Postgres commit is not in
 `query_log`. Needs LOOM_BASE_URL (skips otherwise).
 """
 
@@ -48,7 +49,10 @@ ADDED = {("hypothesis.record", "status"): RECOMPUTE}
 # (1); the memory write, as memory.set's (31); the record write: the schema and its
 # fields, the writer's active record, the record, its fields and conflicts, and the
 # supersede (8); the two edge inserts (2); the read-back (1); the audit row (1).
-STATEMENTS = {("requirement.record", ""): 49}
+# memory.set_aside of a hypothesis with one depends_on, on ClickHouse: the kinds gate's
+# fleet read (1); the key's kind heads (1); the version write of the set-aside tags and
+# its vector-row mirror, as in a writing recompute (20); the audit row (1).
+STATEMENTS = {("requirement.record", ""): 49, ("memory.set_aside", ""): 23}
 # Registries a process reads again once its copy is older than a period, by whichever
 # request comes first after it: no statement of the op.
 REFRESH_READS = (
@@ -178,4 +182,26 @@ async def test_requirement_record_meets_its_budget(writer: _Writer, ch_client: A
         "derived_from": [SOURCE],
     }
     timing = await writer.timed(op, lambda n: {**fields, "rationale": f"measured on run {n}"})
+    _checked(writer, ch_client, op, "", timing, None)
+
+
+async def test_set_aside_meets_its_budget(writer: _Writer, ch_client: Any) -> None:
+    op = "memory.set_aside"
+    await writer.call("memory.set", memory_key=FACT, value="Deploys go out before noon.")
+    recorded = await writer.call(
+        "hypothesis.record", name="warm cache", claim=CLAIM, depends_on=[FACT]
+    )
+    key = recorded.json()["memory_key"]
+    # Each call writes: a set-aside follows a restore and a restore a set-aside.
+    timing = await writer.timed(
+        op,
+        lambda n: (
+            {"memory_key": key, "restore": True}
+            if n % 2
+            else {"memory_key": key, "reason": "priority"}
+        ),
+    )
+    # The timed run's last call restored the row; this one sets it aside again.
+    last = (await writer.call(op, memory_key=key, reason="priority")).json()
+    assert [r["changed"] for r in last["rows"]] == [True], last
     _checked(writer, ch_client, op, "", timing, None)

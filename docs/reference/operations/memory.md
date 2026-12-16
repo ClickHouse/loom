@@ -2660,6 +2660,31 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `advisories` | `list[str]` | One line per thing the writer should know about the write: a shape of the value to fix on the agent's side (base64, JSON inside a string, an oversized value), and `review_required: ...` when the namespace's review rule stored the write as… |
 | `chunks_written` | `int` | Verbatim chunk rows this write added to the chunk plane for a long searchable value (0 for a short value, a non-searchable type, a merge or a dry run). |
 
+## `memory.set_aside`
+
+Set aside a requirement, hypothesis, experiment or decision the team no longer pursues, with a reason (priority, constraint, scope, premise, other) and a note.
+
+`POST /v1/memory.set_aside` · MCP `loom_memory_set_aside` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `agent` | `str` | required | The caller's identity, for which rows it may change: team rows and its own. |
+| `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
+| `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
+| `memory_key` | `str` | required | The key of the requirement, hypothesis, experiment or decision to set aside. |
+| `reason` | `Literal['priority', 'constraint', 'scope', 'premise', 'other'] \| None` | `None` | Why: priority, constraint, scope, premise or other; required unless restore. |
+| `note` | `str` | `''` | A note kept on one line and cut to 300 characters; required with reason other. |
+| `restore` | `bool` | `False` | True takes the row back: its set-aside is removed and its status stays. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `memory_key` | `str` | The key sent. |
+| `rows` | `list[SetAsideRow]` | Every row at the key this call wrote or found already as asked: the team's rows and the caller's own. |
+| `kind_state` | `KindState` | The state of the caller's own row at the key as this call left it, else the first team row's. |
+| `notes_settled` | `list[SettledNote]` | Upstream notes on these rows that setting aside or restoring cleared. |
+
 ## `memory.set_from_messages`
 
 Run LLM extraction on `messages` and write the extracted facts.

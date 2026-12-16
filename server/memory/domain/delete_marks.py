@@ -37,7 +37,15 @@ read with the removal's cause (`decision_cascade:<cause>`), and the tombstone of
 removed for privacy, which its purge follows, with `decision_cascade:privacy:<cause>`. A
 restore and every other version drop the prefix (`carried_trace`).
 
-No caller may write any of the five prefixes, nor the move marker anywhere in a trace.
+memory.set_aside prefixes the trace of every version it writes, a restore included, with
+`memory.set_aside:` (`set_aside_trace`), and so does memory.move on the row it writes for
+a set-aside decision. A decision's kind state changes only on those versions, so the
+upstream rule reads a decision's state only where one carries the prefix. Every reader
+of the whole trace, a wire answer and a trace filter included, reads it without the
+prefix (`trace_body`, `TRACE_BODY_SQL`), and every other version drops it
+(`carried_trace`).
+
+No caller may write any of the six prefixes, nor the move marker anywhere in a trace.
 """
 
 from __future__ import annotations
@@ -50,9 +58,14 @@ CORRECTION_TRACE = "correction:"
 AMEND_TRACE = "amend:"
 CASCADE_TRACE = "decision_cascade:"
 CASCADE_PRIVACY_TRACE = "decision_cascade:privacy:"
+SET_ASIDE_TRACE = "memory.set_aside:"
 MOVE_MARK = "\nmoved:"
 # A row's `source_trace` as its writer stored it, in a statement: `trace_body`.
-TRACE_BODY_SQL = "splitByString('\\nmoved:', source_trace)[1]"
+TRACE_BODY_SQL = (
+    "splitByString('\\nmoved:', if(startsWith(source_trace, "
+    f"'{SET_ASIDE_TRACE}'), substring(source_trace, {len(SET_ASIDE_TRACE) + 1}), "
+    "source_trace))[1]"
+)
 
 
 def delete_version_trace(version: int) -> str:
@@ -128,9 +141,15 @@ def move_trace(trace: str, memory_id: str, memory_key: str) -> str:
     return f"{trace}{MOVE_MARK}{source}"
 
 
+def set_aside_trace(trace: str) -> str:
+    """`trace` behind the prefix memory.set_aside stores on every version it writes."""
+    return f"{SET_ASIDE_TRACE}{trace}"
+
+
 def trace_body(trace: str | None) -> str:
-    """`trace` without a move marker: what its writer stored before any move."""
-    return (trace or "").partition(MOVE_MARK)[0]
+    """`trace` without memory.set_aside's prefix and a move marker: what its writer stored
+    before any set-aside or move."""
+    return (trace or "").removeprefix(SET_ASIDE_TRACE).partition(MOVE_MARK)[0]
 
 
 def moved_from(trace: str | None) -> tuple[str, str] | None:
@@ -158,6 +177,7 @@ def caller_trace(trace: str) -> str:
         CORRECTION_TRACE,
         AMEND_TRACE,
         CASCADE_TRACE,
+        SET_ASIDE_TRACE,
     ):
         if trace.startswith(reserved):
             raise ValueError(f"`source_trace` may not start with {reserved!r}")
@@ -170,8 +190,8 @@ def carried_trace(trace: str | None) -> str:
     """A row's `source_trace` as a new version of the row carries it: the marker stays on
     memory.delete_version's own tombstone and the decision cascade's on its own
     tombstone, memory.amend's prefix on its own correction,
-    whose trace behind the prefix is carried, and memory.move's marker on the version the
-    move wrote."""
+    whose trace behind the prefix is carried, memory.move's marker on the version the
+    move wrote, and memory.set_aside's prefix on the versions it wrote."""
     trace = trace or ""
     if trace.startswith((DELETE_VERSION_TRACE, CASCADE_TRACE)):
         return ""

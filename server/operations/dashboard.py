@@ -250,6 +250,12 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
     dict.fromkeys(
         ("hypothesis.record", "requirement.record"), "recorded by agents through loom_op"
     ),
+    {
+        "memory.set_aside": (
+            "an agent sets a row aside through loom_op; no dashboard page calls it until the "
+            "Upstream changes tab offers it"
+        ),
+    },
     # ---- a pull request's description, edited on the forge
     {
         "decision.pr_block": (

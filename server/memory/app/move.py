@@ -22,7 +22,9 @@ key, so it carries no edge.
 
 A requirement, hypothesis, experiment or decision row's kind status and set-aside tags go
 with it: the destination holds the source's, never the caller's nor those of a row its
-writer already holds at the new key.
+writer already holds at the new key. A set-aside decision's destination trace carries
+memory.set_aside's prefix (`delete_marks.SET_ASIDE_TRACE`), as each version that changes
+a decision's state does.
 """
 
 from __future__ import annotations
@@ -56,9 +58,20 @@ from server.memory.app.kind_records import require_kinds_open
 from server.memory.domain import lock as _lock
 from server.memory.domain import provenance as _prov
 from server.memory.domain import review_policy
-from server.memory.domain.delete_marks import carried_trace, move_trace, moved_from
+from server.memory.domain.delete_marks import (
+    carried_trace,
+    move_trace,
+    moved_from,
+    set_aside_trace,
+)
 from server.memory.domain.memory_types import KIND_TYPES, is_searchable_type
-from server.memory.domain.record_kinds import RESERVED, holds_reserved, is_reserved, state_writer
+from server.memory.domain.record_kinds import (
+    RESERVED,
+    SET_ASIDE,
+    holds_reserved,
+    is_reserved,
+    state_writer,
+)
 from server.memory.domain.resolved_head import stale_hash_refusal
 from server.memory.domain.upstream import counted
 from server.memory.domain.webhook_events import memory_change
@@ -120,6 +133,13 @@ async def _load_source(input: MemoryMoveInput) -> MemoryRow:
 def _carries_state(source: MemoryRow) -> bool:
     """A kind row holding kind status or set-aside tags, which its destination keeps."""
     return source.memory_type in KIND_TYPES and holds_reserved(source.tags or ())
+
+
+def _set_aside_decision(set_input: MemorySetInput) -> bool:
+    """The destination is a decision that carries set-aside tags."""
+    return set_input.memory_type == "decision" and any(
+        t.startswith(SET_ASIDE) for t in set_input.tags
+    )
 
 
 def _destination_input(input: MemoryMoveInput, source: MemoryRow) -> Any:
@@ -389,10 +409,15 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
         await require_kinds_open()
     ch = get_client()
     edges = await _edge_move(source, input.to_key, ch)
+    trace = set_input.source_trace
     if edges.marked:
-        set_input._trace = move_trace(
-            set_input.source_trace, str(source.memory_id), source.memory_key
-        )
+        trace = move_trace(trace, str(source.memory_id), source.memory_key)
+    if _set_aside_decision(set_input):
+        # A decision's state changes only on a version that says so (`SET_ASIDE_TRACE`):
+        # the new key's first is this one.
+        trace = set_aside_trace(trace)
+    if trace != set_input.source_trace:
+        set_input._trace = trace
     try:
         # Without a redirect the source is deleted next: the move adds no head, so it
         # is admitted whatever the org holds.

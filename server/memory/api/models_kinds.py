@@ -6,8 +6,8 @@ decision while it is set aside. The state is read from the row's own tags
 reads its kind items' tags in one statement.
 
 Its own module, imported by every model that serves it, as `models_trust` is. It also holds
-the record ops' models (`hypothesis.record`, `requirement.record`), whose operations are in
-`ops_kinds`.
+the models of the record ops (`hypothesis.record`, `requirement.record`) and of
+`memory.set_aside`, whose operations are in `ops_kinds`.
 """
 
 from __future__ import annotations
@@ -219,3 +219,43 @@ class HypothesisRecordOutput(KindRecordOutput):
 
 class RequirementRecordOutput(KindRecordOutput):
     pass
+
+
+class MemorySetAsideInput(BaseModel):
+    org: str
+    namespace: str
+    # The caller's identity, for which rows it may change: team rows and its own.
+    agent: str
+    user_id: IdentityName = Field(default=SENTINEL)
+    session_id: IdentityName = Field(default=SENTINEL)
+    # The key of the requirement, hypothesis, experiment or decision to set aside.
+    memory_key: str = Field(min_length=1, max_length=1024)
+    # Why: priority, constraint, scope, premise or other; required unless restore.
+    reason: SetAsideReason | None = None
+    # A note kept on one line and cut to 300 characters; required with reason other.
+    note: str = Field(default="", max_length=2000)
+    # True takes the row back: its set-aside is removed and its status stays.
+    restore: bool = False
+
+
+class SetAsideRow(BaseModel):
+    # A row at the key this call set aside or restored, by id and writer identity.
+    memory_id: str
+    agent: str
+    user_id: str
+    session_id: str
+    # False when the row already read as asked, so nothing was written to it.
+    changed: bool
+
+
+class MemorySetAsideOutput(BaseModel):
+    # The key sent.
+    memory_key: str
+    # Every row at the key this call wrote or found already as asked: the team's rows and
+    # the caller's own.
+    rows: list[SetAsideRow]
+    # The state of the caller's own row at the key as this call left it, else the first
+    # team row's.
+    kind_state: KindState
+    # Upstream notes on these rows that setting aside or restoring cleared.
+    notes_settled: list[SettledNote] = Field(default_factory=list)

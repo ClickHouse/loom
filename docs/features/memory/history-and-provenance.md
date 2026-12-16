@@ -713,7 +713,7 @@ personal detail that leaked into an earlier version.
 
 | Where                                                                 | What happens                                                                                                                                                                                                               |
 | --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom.memory`, `loom.memory_versions`                                 | `value` becomes `"[REDACTED]"`; `value_json`, `evidence`, `rejection_reason`, `entities` and `concepts` are cleared.                                                                                                       |
+| `loom.memory`, `loom.memory_versions`                                 | `value` becomes `"[REDACTED]"`; `value_json`, `evidence`, `rejection_reason`, `entities` and `concepts` are cleared, and a set-aside note (its `set-aside-note:` tag) is dropped while every other tag stays.              |
 | `loom.memory_embeddings`, `loom.memory_chunks`                        | Rows whose excerpt or chunk hash is not the live head's are deleted; the live head's rows stay.                                                                                                                            |
 | The user's profile versions built from the memory                     | Every version whose trace names the memory is scrubbed the same way, the live head included, with its key's derived rows.                                                                                                  |
 | `loom.shared`, a copy promoted from the key                           | Every version whose `value` is the redacted text becomes `"[REDACTED]"`, and its search rows are deleted. A live copy stays promoted until an admin demotes it.                                                            |
@@ -743,6 +743,11 @@ redaction is made again: a repeat of `memory.redact` on the same `(memory_id, ve
 scrubs the named version again, and each copy or profile version it reaches that is
 redacted and still stores a reason. `memory.history` returns no reason for a redacted
 version, whatever is stored.
+
+A set-aside note (`memory.set_aside`) is free text a person wrote about the row, so a
+scrubbed version loses it and keeps its other set-aside tags. The live head keeps its
+note, as it keeps its text: to take a note out of what is served, set the row aside again
+with another note, or restore it.
 
 - When a decision's row was revised without a new record (`memory.update_by_id`), the
   key's active record is the one written with the older version. Redacting that version
