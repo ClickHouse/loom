@@ -676,7 +676,9 @@ async def test_a_cursor_below_its_floor_is_rescanned_once_when_it_passes_the_flo
     world.commit("o0", "n0")
     _handed_over(world)
     world.commit("o0", "n0", n=10)  # seqs 2 to 11, carried forward by a drop
-    world.owed.add(("o0", "n0", 2))  # so the watermark is not above the cursor
+    # before the fix this kept the watermark at the cursor, so each page below the floor
+    # read on and wrote the entry again
+    world.owed.add(("o0", "n0", 2))
     world.floors[("o0", "n0")] = 11
     world.stored = _ids("o0", "n0", 6)
     await _pass(world, batch=2)
