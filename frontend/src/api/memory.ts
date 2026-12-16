@@ -338,24 +338,6 @@ export async function pinMemory(
   return post<{ version: number; pinned: boolean }>("/v1/memory.pin", body);
 }
 
-/** POST /v1/memory.update with tags alone: a new version that keeps the row's value, pin,
- *  expiry and recheck time, and confirms nothing. `charLimit` is the row's cap, which a write
- *  that leaves it out drops. `updated: false` (reason `not_found`) means no live row carries
- *  the key. */
-export async function setMemoryTags(
-  id: Identity,
-  key: string,
-  tags: string[],
-  opts: { charLimit?: number | null } = {},
-): Promise<{ updated: boolean; reason: string; new_version: number }> {
-  return post("/v1/memory.update", {
-    ...id,
-    memory_key: key,
-    tags,
-    ...(opts.charLimit != null ? { char_limit: opts.charLimit } : {}),
-  });
-}
-
 /** Make a memory kept for one session, branch or person apply everywhere, as a new version,
  *  or with `undo` give it back the scope that removed. `ifMatchSha256` is the hash of the
  *  content the page shows: a memory changed since answers 409. A server a release behind

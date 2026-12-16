@@ -6936,7 +6936,7 @@ full stop covers it.
      `tests/integration/test_knowledge_uploads_pg.py` check the paths; the
      mixed-version gate does not check this rule.
 
-357. **A recheck time on a memory** (migration `260_memory_recheck.sql`: `recheck_at` and
+357. **A recheck time on a memory** (migration `259_memory_recheck.sql`: `recheck_at` and
      `recheck_after_seconds` on `loom.memory` and `loom.memory_versions`; the fields
      `recheck_at`, `recheck_after_seconds` and `clear_recheck` on `memory.set`,
      `memory.pin`, `memory.update` and `memory.update_by_id`; `recheck_due` on the reads,
