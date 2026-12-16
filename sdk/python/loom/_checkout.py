@@ -1,6 +1,7 @@
 """Facts of the git checkout a `loom docs`, `loom rename-plan`, `loom why`,
-`loom catch-up` or `loom pr decisions` command runs in, read with `git` itself, and the
-comparison of a marked repository section with the checkout's copy.
+`loom catch-up` or `loom pr decisions` command runs in, read with `git` itself, the
+comparison of a marked repository section with the checkout's copy, and the rule a
+repository reference, read from git or typed, is read by.
 
 Each read answers None or '' where git is missing, slow, or the directory is not a
 checkout: a command then acts as it would outside one."""
@@ -78,8 +79,9 @@ def toplevel(cwd: str | None = None) -> str | None:
 def without_user_info(reference: str) -> str:
     """A git remote as git prints it, or a repository reference a person typed, stripped,
     without the user info of a URL with a scheme, which can be a credential; nothing else
-    of the value changes. An option that takes a repository reference declares this as
-    its `type`, so what a command sends, prints and compares is the value read here."""
+    of the value changes. An option of this package's commands that takes a repository
+    reference declares this as its `type`, so what a command sends, prints and compares
+    is the value read here."""
     return USER_INFO.sub(r"\1", reference.strip())
 
 

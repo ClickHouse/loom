@@ -3,7 +3,8 @@ repository's id from (never a credential), the path from the checkout's root, th
 the lines are read at, and whether the file differs from it; the one rule that reads the
 origin's URL and a repository reference a person types without the user info of a URL;
 the repository a `--repo` names, never sent with a credential; and the options of the
-`loom` commands that take a repository reference, each read by that rule."""
+commands the SDK package serves that take a repository reference, each read by that
+rule."""
 
 from __future__ import annotations
 
@@ -66,6 +67,13 @@ TYPED = [
     ),
     ("ssh://git@git.example:2222/acme/api.git", "ssh://git.example:2222/acme/api.git"),
     ("helper::https://ci:made-up@git.example/acme/api", "helper::https://git.example/acme/api"),
+    ("a::b::https://ci:made-up@git.example/acme/api", "a::b::https://git.example/acme/api"),
+    ("HTTPS://ci:made-up@git.example/acme/api.git", "HTTPS://git.example/acme/api.git"),
+    (
+        "https://ci%40corp.example:made-up@git.example/acme/api.git",
+        "https://git.example/acme/api.git",
+    ),
+    ("https://ci:made-up@[2001:db8::1]/acme/api.git", "https://[2001:db8::1]/acme/api.git"),
     ("  https://ci:made-up@git.example/acme/api.git ", "https://git.example/acme/api.git"),
     ("acme/widgets", "acme/widgets"),
     (" widgets\n", "widgets"),
@@ -76,16 +84,19 @@ TYPED = [
     ("/srv/git/team@corp/api.git", "/srv/git/team@corp/api.git"),
     ("helper::address@thing", "helper::address@thing"),
     ("", ""),
+    ("  ", ""),
 ]
 
 
 @pytest.mark.parametrize(("typed", "read"), TYPED)
 def test_a_typed_reference_is_read_without_the_user_info_of_a_url(typed: str, read: str) -> None:
     """Fails when a reference read holds the user info of a URL with a scheme (its
-    authority up to the last `@`, after any remote-helper prefixes too) or the white space
-    around it, or when anything else of the value changes: a name, an id, a
-    host/owner/name, the SSH login name of `user@host:path`, an `@` after the authority, a
-    local path and a helper address that is no URL are read as typed."""
+    authority up to the last `@`, after any remote-helper prefixes too, a percent-encoded
+    `@` included) or the white space around it, or when anything else of the value
+    changes: the scheme as typed, a host in brackets, a name, an id, a host/owner/name,
+    the SSH login name of `user@host:path`, an `@` after the authority, a local path and a
+    helper address that is no URL are read as typed. A value of white space alone is read
+    as the empty value."""
     assert _checkout.without_user_info(typed) == read
 
 
@@ -131,10 +142,12 @@ def _repository_options(
 
 
 def test_every_option_that_takes_a_repository_reference_reads_it_by_the_one_rule() -> None:
-    """Fails when an option of a `loom` command named `--repo`, or whose name ends in
-    `-repo`, is declared without `type=_checkout.without_user_info`, or when the commands
-    that take one are not the ones listed here: a new one is declared the same way and
-    added. An option that names a repository under another spelling is not seen here."""
+    """Fails when an option of a command the SDK package serves (`cli.build_parser()`)
+    named `--repo`, or whose name ends in `-repo`, is declared without
+    `type=_checkout.without_user_info`, or when the commands that take one are not the
+    ones listed here: a new one is declared the same way and added. An option that names
+    a repository under another spelling is not seen here, nor is a command the server
+    package adds to the `loom` program."""
     options = list(_repository_options(cli.build_parser()))
     assert {command for command, _ in options} == {
         "catch-up",
