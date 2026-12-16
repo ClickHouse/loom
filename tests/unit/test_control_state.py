@@ -2156,3 +2156,81 @@ async def test_a_never_returning_predicate_is_cancelled_at_its_bound(
     )
     assert len(asyncio.all_tasks()) <= before, "the passes accumulated live tasks"
     assert not any("never retrieved" in str(w.message) for w in recwarn)
+
+
+async def test_cancelling_the_sweep_cancels_a_page_fetch_in_flight(
+    monkeypatch: pytest.MonkeyPatch, recwarn: pytest.WarningsRecorder
+) -> None:
+    """The shutdown drain while the sweep is inside its page fetch: cancelling the sweep
+    task cancels the inner read too (the `_fetch_page` CancelledError branch), so no page
+    read outlives the cancelled pass and the tracked map empties once it lands."""
+    monkeypatch.setattr(cs, "_DEAD", {})
+    monkeypatch.setattr(cs, "_sweep_deletes", {})
+    monkeypatch.setattr(cs, "_sweep_retry", {})
+    monkeypatch.setattr(cs, "_sweep_fetches", {})
+    inner: list[asyncio.Task[Any]] = []
+    started = asyncio.Event()
+
+    class _State:
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            task = asyncio.current_task()
+            assert task is not None
+            inner.append(task)
+            started.set()
+            await asyncio.sleep(100)  # cancellable: the drain's cancel must land
+            return []
+
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: _State())
+    cs.register_dead("f:", lambda doc: _true())
+    sweep = asyncio.create_task(cs.sweep_dead(budget_s=30.0))
+    await asyncio.wait_for(started.wait(), timeout=1.0)
+    sweep.cancel()  # what `_drain_dead_sweep` does at shutdown
+    with pytest.raises(asyncio.CancelledError):
+        await sweep
+    await asyncio.sleep(0)  # let done callbacks run
+    assert inner and inner[0].cancelled(), "the cancelled pass left its page fetch running"
+    assert cs._sweep_fetches == {}, "a cancelled page fetch stayed tracked"
+    assert not any("never retrieved" in str(w.message) for w in recwarn)
+
+
+async def test_two_stalled_page_reads_are_tracked_together_and_drained(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Boundary: two features' page reads stall in the same pass. Each prefix is tracked
+    once, repeated passes start no second copy of either, and one shutdown drain cancels
+    and empties both — one stuck backend hides no second."""
+    monkeypatch.setattr(cs, "_DEAD", {})
+    monkeypatch.setattr(cs, "_sweep_deletes", {})
+    monkeypatch.setattr(cs, "_sweep_retry", {})
+    fetches_map: dict[str, asyncio.Task[list[cs.Versioned]]] = {}
+    monkeypatch.setattr(cs, "_sweep_fetches", fetches_map)
+    release = asyncio.Event()
+    fetches: list[str] = []
+
+    class _State:
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            fetches.append(prefix)
+            while not release.is_set():
+                try:
+                    await asyncio.shield(release.wait())
+                except asyncio.CancelledError:
+                    pass  # a wedged driver await swallows the cancel
+            return []
+
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: _State())
+    cs.register_dead("a:", lambda doc: _true())
+    cs.register_dead("f:", lambda doc: _true())
+    try:
+        for _ in range(3):
+            assert await asyncio.wait_for(cs.sweep_dead(budget_s=0.05), timeout=2.0) == 0
+        assert fetches == ["a:", "f:"], f"a stalled read was re-fetched: {fetches}"
+        assert sorted(fetches_map) == ["a:", "f:"], "a stalled page read is untracked"
+        await asyncio.wait_for(cs.drain_dead_deletes(), timeout=6.0)
+        assert fetches_map == {}, "a drained page read stayed tracked"
+    finally:
+        release.set()
+        await asyncio.sleep(0.05)  # let the abandoned reads finish on the released gate
