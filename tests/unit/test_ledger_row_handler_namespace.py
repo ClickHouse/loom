@@ -1262,6 +1262,7 @@ _FINDS_IT_FOR = {
 _NOTES_NO_ROW = {
     "audit.list",
     "code.catch_up",
+    "code.draft_doc",
     "code.why",
     "erasure.list",
     "extraction_policy.get",
