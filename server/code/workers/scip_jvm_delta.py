@@ -633,7 +633,7 @@ def _full_pass_due(stored: _Inputs | None) -> bool:
       pass reads, whatever the entry's roots. The full pass writes a key at its
       watermark, so this happens again only after such a writer runs the entry again;
     - a key whose pass left sources out: when this pass can build more, its root rules
-      higher or a build tool that pass lacked. Lower stored rules never rebuild, so an
+      higher or a build tool that pass lacked. Higher stored rules never rebuild, so an
       older build that runs the entry during a roll leaves a newer build's key alone,
       and a lost tool can only build less.
     False when this host has no JVM toolchain (_tools gives none): a window then skips

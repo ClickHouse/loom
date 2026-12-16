@@ -430,7 +430,7 @@ async def test_a_pass_whose_lease_was_lost_leaves_the_gc_to_the_next(
         raise EntryLockLost("code_tier:jvm")
 
     monkeypatch.setattr("server.code.app.index.scip_delta.apply_delta", lost)
-    res = await _pass(repo := _Repo(git_head=HEAD, scip_commit_jvm=BASE))
+    res = await _pass(repo := _kept(git_head=HEAD, scip_commit_jvm=BASE))
     assert res.errors == ["code-jvm: EntryLockLost: code_tier:jvm"]
     assert repo.state["scip_commit_jvm"] == BASE and repo.record() is None
     w.gc_tier_checkout.assert_not_awaited()
