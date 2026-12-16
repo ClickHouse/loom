@@ -2184,10 +2184,10 @@ def test_the_export_refuses_a_session_erasure_no_receipt_follows(
     dropped unfinished, may have deleted turns the record would not name: its started row
     outlives the ledger's, and the export refuses until a request completes for it. A
     completed row the ledger still holds closes it only when later than its last start
-    by more than the erasure ledger's 60-second clock bound and the row's second: the recovery worker can run again
-    a saga it listed before a run completed it, and that run may delete before its first
-    checkpoint. Another org's is not this export's, and a
-    deleted org's goes with its deletion. One run again is closed by another request's
+    by more than the erasure ledger's 60-second clock bound and the row's second: the
+    recovery worker can run again a saga it listed before a run completed it, and that
+    run may delete before its first checkpoint. Another org's is not this export's, and
+    a deleted org's goes with its deletion. One run again is closed by another request's
     receipt only from 7 days after its last start."""
 
     scope = json.dumps({"namespace": "n", "session_id": "s1"})

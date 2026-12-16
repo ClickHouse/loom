@@ -217,6 +217,9 @@ _KEPT_HEADS = (
     "INNER JOIN (SELECT namespace, memory_id, version, "
     "toStringCutToZero(content_sha256) AS sha, {served} AS served, {quotes} AS quotes, "
     "{terms} AS terms FROM loom.memory FINAL WHERE org = {{org:String}} "
+    "AND memory_id IN (SELECT toUUIDOrNull(JSONExtractString(subject, 'memory_id')) "
+    "FROM loom.audit_log WHERE org = {{org:String}} AND event_type = 'memory.redact' "
+    "AND JSONExtractBool(subject, 'restore_carry')) "
     "AND redacted_at IS NULL AND tombstoned_at IS NULL) AS h "
     "ON a.namespace = h.namespace AND a.mid = h.memory_id AND a.v = h.version"
 )
@@ -779,11 +782,11 @@ async def _open_sessions(
     start. Another request's receipt stands for it only once it deletes no more
     (`_SESSIONS_OPEN`). A completed row the ledger read holds closes it only when it is
     later than its last start by more than the erasure ledger's bound on the clocks'
-    skew (`LEDGER_CLOCK_MARGIN_S`) and the row's second: the
-    recovery worker can run again a saga it listed before a run completed it, which
-    writes its start, on its own process's clock, and may delete before its first
-    checkpoint. A start a receipt of its own run follows is closed by the read. Each
-    names its org's `state` when the org is not active."""
+    skew (`LEDGER_CLOCK_MARGIN_S`) and the row's second: the recovery worker can run
+    again a saga it listed before a run completed it, which writes its start, on its own
+    process's clock, and may delete before its first checkpoint. A start older than the
+    id's latest receipt is closed by the read. Each names its org's `state` when the org
+    is not active."""
     from server.cli.instance_export import stream_rows
     from server.core import org_names
     from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S

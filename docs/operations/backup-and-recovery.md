@@ -873,8 +873,8 @@ replaced it was lost with the restore) unless the store's head still serves its 
 which a redaction leaves: that head keeps its value, and loses its evidence and
 rejection reason, and its extracted terms, each where the store's head holds others,
 since equal values need not share them, with the cached answers and precedents of its
-key. A redaction may have stopped when its call ended
-after the backup started, by the store's audit row of the version or of the version on its key
+key. A redaction may have stopped when its call ended after the backup started, by the
+store's audit row of the version or of the version on its key
 whose call gave it the same mark, else by its time; or when a failed apply's call marked
 it. The apply also writes each refusal fingerprint the copy does not hold for the
 identity that recorded it, adds a pattern the copy does not hold under its own id and
