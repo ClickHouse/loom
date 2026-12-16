@@ -3230,7 +3230,7 @@ async def heads_holding_ids(org: str, memory_ids: Sequence[str]) -> list[dict[st
     if not memory_ids or pg.unstorable(org):
         return []
     rows = await _read(
-        f"SELECT {_HEAD} FROM loom.memory_current c "
+        f"SELECT {HEAD_COLUMNS} FROM loom.memory_current c "
         "WHERE c.org = $1 AND c.memory_id = ANY($2::uuid[])",
         org,
         sorted({UUID(mid) for mid in memory_ids}),
@@ -3246,7 +3246,7 @@ async def heads_holding_ids_in(ids: Sequence[tuple[str, str, str]]) -> list[dict
     if not keys:
         return []
     rows = await _read(
-        f"SELECT {_HEAD} FROM unnest($1::text[], $2::text[], $3::uuid[]) "
+        f"SELECT {HEAD_COLUMNS} FROM unnest($1::text[], $2::text[], $3::uuid[]) "
         "AS k(org, namespace, memory_id) "
         # each triple's heads through `memory_current_by_id`; OFFSET 0 keeps the planner
         # from turning the probe into a join that may hash every head

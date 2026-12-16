@@ -33,7 +33,7 @@ def _mid(n: int) -> str:
 
 
 def _head(org: str, mid: str, *, key: str = "k", namespace: str = "n", **row: Any) -> dict:
-    """A `memory_current` row as a head read returns it (`pg_memory._HEAD`)."""
+    """A `memory_current` row as a head read returns it (`pg_memory.HEAD_COLUMNS`)."""
     return {
         "org": org,
         "namespace": namespace,
