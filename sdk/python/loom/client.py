@@ -339,6 +339,14 @@ class CodeOps:
             "_ops.CodeDiagramOutput", await self._agent.call("code.diagram", body, **options)
         )
 
+    async def draft_doc(
+        self, body: _ops.CodeDraftDocBody | None = None, /, **options: Any
+    ) -> _ops.CodeDraftDocOutput:
+        """`code.draft_doc`."""
+        return cast(
+            "_ops.CodeDraftDocOutput", await self._agent.call("code.draft_doc", body, **options)
+        )
+
     async def edit_context(
         self, body: _ops.CodeEditContextBody | None = None, /, **options: Any
     ) -> _ops.CodeSymbolOutput:

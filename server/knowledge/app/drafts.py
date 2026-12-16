@@ -766,14 +766,19 @@ def stored_note(source_uri: str, d: DraftStored) -> str:
     )
 
 
+def dashboard_origin() -> str:
+    """The dashboard's origin for a link a person opens: the org host the request came in
+    on, else the public base URL, else '' (a link is then a bare path)."""
+    org = org_host.current()
+    return org_host.origin(org) if org else settings.public_base_url.strip().rstrip("/")
+
+
 def review_link(namespace: str, source_uri: str, draft_id: str) -> str:
     """Where a person reviews the draft: the Library path on the host the write came in
     on, an org host or else the public base URL (a bare path when none is set), where
     the person's dashboard session is."""
     path = drafts.review_path(namespace, source_uri, draft_id, collection=is_collection(namespace))
-    org = org_host.current()
-    base = org_host.origin(org) if org else settings.public_base_url.strip().rstrip("/")
-    return f"{base}{path}"
+    return f"{dashboard_origin()}{path}"
 
 
 def _ordered(rows: Sequence[DraftRow], lives: Mapping[tuple[str, str], Live]) -> list[DraftRow]:
