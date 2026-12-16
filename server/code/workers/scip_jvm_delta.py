@@ -1,20 +1,21 @@
 """JVM compiler-tier deltas per merge.
 
 For a repository entry whose `scip_producer` is "jvm" (explicit, or inferred from its root
-Maven or Gradle build files) this worker compares the branch head with `scip_commit_jvm`
-and, when it moved, runs the repository's Maven or Gradle build as one repository job
-(`run_jvm_delta.sh` in job mode), converts the index to a delta bounded to the JVM files
-the window touched (a first run indexes the whole tree) and applies it in process. The
-build runs the repository's own plugins, so a self-registered entry gets the tier only
-inside the sandbox. Linux only.
+Maven, Gradle or sbt build files) this worker compares the branch head with
+`scip_commit_jvm` and, when it moved, runs the repository's Maven, Gradle and sbt builds
+as one repository job (`run_jvm_delta.sh` in job mode), converts the index to a delta
+bounded to the JVM files the window touched (a first run indexes the whole tree) and
+applies it in process. The build runs the repository's own plugins, so a self-registered
+entry gets the tier only inside the sandbox. Linux only.
 
 The tier's checkout is force-checked-out and cleaned before every build, so the worker
 takes only a tree it created or one at an exact path Loom derives for the entry
 (`tier_checkout.own_checkout`), and repacks only such a tree. Everything a pass writes
 outside the checkout lives in the entry's directory under `code_scip_jvm_cache`, marked
-as the tier's (`tier_caches`): the Maven repository, the Gradle user home and the
-wrappers' distributions stay there across passes until a full run empties the entry or
-the cache sweep removes it with the entry, and `work/` is removed after every pass.
+as the tier's (`tier_caches`): the Maven repository, the Gradle user home, the wrappers'
+distributions, sbt's directories and the coursier cache stay there across passes until a
+full run empties the entry or the cache sweep removes it with the entry, and `work/` is
+removed after every pass.
 
 A pass builds only what the entry keeps: the target's paths its prefixes and denylist
 take, listed in `work/kept.txt` for the harness (`JVM_KEPT`), which skips each root that
@@ -121,7 +122,7 @@ class _Tools(NamedTuple):
     java_home: Path  # the JDK _tools checked: the resolved java's bin/..
     path: str  # the job's PATH: <java_home>/bin, then the search path
     mounts: list[Path]  # read-only toolchain mounts
-    build_tools: tuple[str, ...]  # the build tools found on `path`: ("mvn",)
+    build_tools: tuple[str, ...]  # the build tools the job sees: ("mvn",) or ("mvn", "sbt")
 
 
 class JvmDirs(NamedTuple):
@@ -134,11 +135,13 @@ class JvmDirs(NamedTuple):
     m2: Path  # entry/m2: the Maven local repository
     m2_user: Path  # entry/m2-user: MAVEN_USER_HOME (the Maven wrapper's distributions)
     gradle: Path  # entry/gradle: GRADLE_USER_HOME (caches, wrapper distributions, JDKs)
+    sbt: Path  # entry/sbt: JVM_SBT_DIR (sbt's boot, global and Ivy directories)
+    coursier: Path  # entry/coursier: JVM_COURSIER (the cache sbt resolves into)
 
     def caches(self) -> list[Path]:
         """The cache directories outside work/, each a writable mount of the job's own:
         the entry directory, which holds the marker, never is."""
-        return [self.m2, self.m2_user, self.gradle]
+        return [self.m2, self.m2_user, self.gradle, self.sbt, self.coursier]
 
 
 def runs_here() -> bool:
@@ -231,7 +234,12 @@ def _jdk_major(java_home: Path, java: str) -> int | None:
 def _tools() -> tuple[_Tools | None, str]:
     """The toolchain the build runs with, or why the tier skips (sync: it reads the JDK).
     The job's PATH starts with the checked JDK's bin, so every java and javac the build
-    finds by name is that JDK's; Maven is required whatever the tree holds."""
+    finds by name is that JDK's; Maven is required whatever the tree holds, and sbt joins
+    the build tools when the search path has it and the job can mount both the directory
+    it is found in and its home (one under HOME, var/ or the install root, which
+    `tool_mounts` refuses, is not seen inside the sandbox): without it the harness skips
+    each sbt root, and the pass after it is installed where the job sees it rebuilds every
+    root."""
     if sys.platform != "linux":
         return None, "the JVM tier runs on Linux only"
     search = _search_path()
@@ -261,7 +269,20 @@ def _tools() -> tuple[_Tools | None, str]:
         scip_java.resolve().parent,
     )
     mounts = [m for d in tool_dirs for m in tool_mounts(d)]
-    return _Tools(scip_java, java_home, path, list(dict.fromkeys(mounts)), ("mvn",)), ""
+    # the job looks sbt up by name on its PATH, and the launcher script finds its jar from
+    # its own resolved path, sbt/bin/sbt: it counts as found only with both directories
+    # mounted, so the note's key agrees with the harness's --missing
+    sbt = shutil.which("sbt", path=path)
+    sbt_home, sbt_dir = (
+        (tool_mounts(Path(sbt).resolve().parent.parent), tool_mounts(Path(sbt).parent))
+        if sbt is not None
+        else ([], [])
+    )
+    build_tools: tuple[str, ...] = ("mvn",)
+    if sbt_home and sbt_dir:
+        mounts += [*sbt_home, *sbt_dir]
+        build_tools = ("mvn", "sbt")
+    return _Tools(scip_java, java_home, path, list(dict.fromkeys(mounts)), build_tools), ""
 
 
 def _resolve_paths(cfg: RepoConfig) -> tuple[Path, bool, _Tools | None, str]:
@@ -415,7 +436,16 @@ def prepare_jvm_dirs(cfg: RepoConfig, *, full: bool) -> JvmDirs:
     if full:
         tier_caches.empty_entry(entry)
     work = tier_caches.fresh_dir(entry / "work")
-    dirs = JvmDirs(entry, work, work / "home", entry / "m2", entry / "m2-user", entry / "gradle")
+    dirs = JvmDirs(
+        entry,
+        work,
+        work / "home",
+        entry / "m2",
+        entry / "m2-user",
+        entry / "gradle",
+        entry / "sbt",
+        entry / "coursier",
+    )
     for d in (dirs.home, *dirs.caches()):
         tier_caches.ensure_dir(d)
     return dirs
@@ -465,6 +495,8 @@ def _harness_env(
         "JVM_M2": str(dirs.m2),
         "MAVEN_USER_HOME": str(dirs.m2_user),
         "JVM_GRADLE_HOME": str(dirs.gradle),
+        "JVM_SBT_DIR": str(dirs.sbt),
+        "JVM_COURSIER": str(dirs.coursier),
         "JVM_HEAP_MB": str(_heap_mb()),
         "HOME": str(dirs.home),  # the sandbox replaces it with its scratch home
         "LANG": "C.UTF-8",

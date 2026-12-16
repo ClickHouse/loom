@@ -27,7 +27,8 @@ or operator tool reads or writes what they remove:
   when an earlier migration created `x` as a table and no file under those
   directories names it. The tools under `scripts/`, `bench/` and `dev/` run
   against the production service, and a read of a dropped table there fails
-  only when someone next runs the tool.
+  only when someone next runs the tool. The Postgres migrations
+  (`schemas/pg_migrations/`) drop a table under the same rule.
 
 A dropped skip index or projection costs the old colour an optimisation, not
 a column, but a setting that names it (`ignore_data_skipping_indices`, an
@@ -43,6 +44,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 MIGRATIONS = ROOT / "schemas" / "migrations"
+PG_MIGRATIONS = ROOT / "schemas" / "pg_migrations"
 # Where a reader of a loom object can live: the server and the operator tools.
 SOURCE_DIRS = ("server", "scripts", "bench", "dev")
 SOURCE_SUFFIXES = {".py", ".sh", ".sql"}
@@ -67,7 +69,7 @@ CREATED_MV = re.compile(
 )
 DROPPED_TABLE = re.compile(r"\bDROP\s+TABLE\s+IF\s+EXISTS\s+loom\.(\w+)\s*;", re.IGNORECASE)
 CREATED_TABLE = re.compile(
-    r"\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?loom\.(\w+)", re.IGNORECASE
+    r"\bCREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?loom\.(\w+)", re.IGNORECASE
 )
 
 
@@ -166,6 +168,10 @@ def drop_violations(migrations: list[tuple[str, str]], server_src: str) -> list[
 
 def test_every_drop_in_the_tree_is_of_an_object_no_build_names() -> None:
     assert drop_violations(_migrations(), _source()) == []
+
+
+def test_every_postgres_drop_is_of_a_table_no_build_names() -> None:
+    assert drop_violations(_migrations(PG_MIGRATIONS), _source()) == []
 
 
 def dropped_index_violations(migrations: list[tuple[str, str]], server_src: str) -> list[str]:

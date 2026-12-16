@@ -3174,20 +3174,20 @@ full stop covers it.
      `tests/unit/test_cli_curator.py` check how N reads N-1's answer; the mixed-version
      gate does not check this rule.
 
-164. **A namespace's write stamp** (`loom.namespace_write_stamps`, a Postgres table N-1
-     never reads, rules 1 and 9): N raises it before the commit of each clear of a searched
-     target, for the publication lanes' evidence rule, and no search reads it. Under the
-     Postgres authority a search of N decides read-your-writes from its barrier's one
-     statement over the deliveries still owed and the unconfirmed markers: N sets and reads
-     no KeeperMap write key and runs no fresh-hit re-read, and keeps the empty-pool retry. A
-     build before N left neither a stamp nor a marker for a write it cleared or wrote
-     directly, and covered it with the key; N is the first release after 1.4, whose upgrade
-     is a full stop, so no such process serves beside it. A ClickHouse-only deployment
-     raises no stamp and keeps the key, its table (`loom.namespace_write_keys`), the
+164. **A search's read-your-writes under Postgres** (migration
+     `071_drop_namespace_write_stamps.sql` drops `loom.namespace_write_stamps`, a table no
+     release carried): under the Postgres authority a search of N decides read-your-writes
+     from its barrier's one statement over the deliveries still owed and the unconfirmed
+     markers. N sets and reads no KeeperMap write key, runs no fresh-hit re-read, keeps the
+     empty-pool retry, and keeps no write stamp: the publication lanes judge a send with no
+     outcome by the landings of their own process. A build before N left no marker for a
+     write it cleared or wrote directly, and covered it with the key; N is the first release
+     after 1.4, whose upgrade is a full stop, so no such process serves beside it. A
+     ClickHouse-only deployment keeps the key, its table (`loom.namespace_write_keys`), the
      fresh-hit re-read and the empty-pool retry: they are a search's only read-your-writes
      check across replicas. A rollback is the full stop's restore.
-     `tests/unit/test_write_stamps.py` checks when N raises it,
-     `tests/unit/test_search_barrier.py` that a search reads none, and
+     `tests/unit/test_direct_write_markers.py` checks when N writes a marker,
+     `tests/unit/test_search_barrier.py` what a barrier reads, and
      `tests/unit/test_search_read_your_writes.py` that a search under Postgres reads no key;
      the mixed-version gate does not check this rule.
 
@@ -7229,13 +7229,15 @@ full stop covers it.
 
 375. **A content send takes no refusal fence** (Postgres authority; migration
      `068_content_deliveries.sql` in `schemas/pg_migrations/`, no setting and no gate): an
-     evidence, chunk or user-correction send commits a `loom.content_deliveries` row before
-     its checked transaction instead of taking `memory_refusal/` stripes, and deletes it
-     once its send answered. The `memory.refusals` step's drain therefore no longer waits
-     for these sends and the step reads neither `loom.memory_evidence` nor
-     `loom.memory_chunks`: `pg_memory.delete` waits until the rows of its scope are gone,
-     and `memory.refusals.delivered` (rule 153) captures both tables after it. A 1.4 process
-     fences these sends and reads both tables in its first capture, before any wait, so its
+     evidence, chunk or user-correction send, and a search document or vector retirement no
+     delivery owes (`inserts.insert_embedding_rows` without `delivered`), commits a
+     `loom.content_deliveries` row before its checked transaction instead of taking
+     `memory_refusal/` stripes, and deletes it once its send answered. The `memory.refusals`
+     step's drain therefore no longer waits for these sends and the step reads neither
+     `loom.memory_evidence` nor `loom.memory_chunks`: `pg_memory.delete` waits until the
+     rows of its scope are gone, and `memory.refusals.delivered` (rule 153) captures both
+     tables, with the search documents, after it. A 1.4 process fences these sends and reads
+     both tables and the search documents in its first capture, before any wait, so its
      saga would miss what N's unfenced send lands after its refusal step. N is the first
      release after 1.4, whose upgrade is a full stop, so no N-1 process serves beside it,
      and a saga a 1.4 process started and N resumes runs the wait and the capture in N's
@@ -7246,6 +7248,7 @@ full stop covers it.
      tables. A rollback is the full stop's restore, which leaves the table empty: N-1 reads
      nothing of it and fences these sends again. `tests/unit/test_content_deliveries.py`
      checks the send, its row and its fence under ClickHouse alone,
+     `tests/unit/test_refusal_fence_census.py` the senders that keep their stripes,
      `tests/unit/test_memory_refusals.py` the capture split,
      `tests/unit/test_decision_purge.py` the purge's wait, and
      `tests/integration/test_content_deliveries.py` the statements on a real Postgres; the
@@ -7349,7 +7352,18 @@ full stop covers it.
      `tests/unit/test_schema_checks_pg.py` and `tests/integration/test_schema_checks_pg.py`
      check the paths; the mixed-version gate does not check this rule.
 
-381. **What a process keeps for an MCP session is kept per caller on N** (`POST /mcp`,
+381. **The restricted-access audit row of a call addressed by a row's id** (no migration,
+     no stored form, no statement): on N a call addressed by a row's id that
+     [tokens and grants](../guides/tokens-and-grants.md#restricted-namespaces-classificationrestricted)
+     lists writes the `namespace.restricted_access` audit row of the namespace that holds
+     the row, once its handler has admitted the caller there, and the calls it lists whose
+     namespace only their handler checks write it for that namespace. A call is answered
+     by the build of the replica it reaches, so this holds for every call once every
+     replica runs N. The audit rows are ordinary ones: a rollback needs no step.
+     `tests/unit/test_restricted_access_row_by_id.py` checks N's side, and the
+     mixed-version gate does not check this rule.
+
+382. **What a process keeps for an MCP session is kept per caller on N** (`POST /mcp`,
      `DELETE /mcp`; no migration, no stored form): N keeps a session's agent and whether
      its reading rule was sent for the token's org and subject and the session id
      together. A client that sends one token on every request of a session is served

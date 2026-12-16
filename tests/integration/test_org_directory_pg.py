@@ -1240,7 +1240,7 @@ async def test_a_restore_that_rewound_a_suspension_carries_it_back(first_cell: A
 async def _seed(org: str, *, counters: int, audit: dict[str, Any] | None = None) -> None:
     """Rows of `org` in five of the cell's batch tables: one revision whose delivery owes
     its audit row (`audit`, else one naming only its hash), `counters` usage counters, the
-    16 shards of its memories count, a write stamp and an idempotency fence."""
+    16 shards of its memories count and an idempotency fence."""
     audit_sql = "coalesce($2::jsonb, jsonb_build_object('row_hash', $1 || '-1'))"
     committed_at = await pg.fetchval("SELECT now()")
     await pg.execute(
@@ -1271,10 +1271,6 @@ async def _seed(org: str, *, counters: int, audit: dict[str, Any] | None = None)
         "recall_count) SELECT $1, 'ns', gen_random_uuid(), 1, 1 FROM generate_series(1, $2)",
         org,
         counters,
-    )
-    await pg.execute(
-        "INSERT INTO loom.namespace_write_stamps (org, namespace, stamp) VALUES ($1, 'ns', now())",
-        org,
     )
     await pg.execute(
         "INSERT INTO loom.org_usage_counts (org, unit, shard, n) "

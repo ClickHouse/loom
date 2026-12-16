@@ -49,7 +49,6 @@ from server.core import (
     pg_lease,
     unconfirmed,
     usage_counts,
-    write_stamps,
 )
 from server.core.datetimes import to_naive_utc, to_naive_utc_second
 from server.core.error_summary import error_summary
@@ -1952,11 +1951,6 @@ async def _complete_in(
         done,
         LATE_DELIVERY_S,
     )
-    # A searched target cleared: the namespace's write stamp is raised before the commit,
-    # for the publication lanes' evidence rule (`write_stamps.newest_age`).
-    cleared = {(r["org"], r["namespace"]) for r in locked if int(r["targets"]) & done & SEARCHED}
-    if cleared and not write_stamps.note(cleared):
-        raise RuntimeError("a searched delivery was cleared outside pg.transaction()")
     marked = [r for r in locked if int(r["targets"]) & mark]
     if marked:
         model_of = dict(zip(seqs, models, strict=True)) if models else {}

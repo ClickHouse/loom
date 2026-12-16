@@ -511,10 +511,11 @@ parked, or, when all it still owes is its search document, gets a stub the embed
 fills.
 
 A send that ClickHouse does not answer by its deadline counts nothing unless the revision
-was sent alone and ClickHouse took other rows meanwhile, from any process (a namespace write
-stamp raised since the send started; `last_error` `no answer to a send of this row alone
-while other inserts landed`), so a ClickHouse that is down or hangs every insert parks no
-revision ([delivery](../architecture/storage-authority.md#delivery)).
+was sent alone and another send of the same process landed, in the same pass or after this
+one started (`last_error` `no answer to a send of this row alone while other inserts
+landed`). So a ClickHouse that is down, hangs every insert or is out of the process's reach
+parks no revision, even while other processes land rows
+([delivery](../architecture/storage-authority.md#delivery)).
 
 One parked with `last_error` `payload cleared, nothing to send` is a version whose
 payload the [payload clearing](../architecture/storage-authority.md#payload-clearing)

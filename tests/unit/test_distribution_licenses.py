@@ -80,6 +80,9 @@ def test_the_jvm_toolchain_in_the_image_has_its_notices(notices: Path) -> None:
     scip_java = _notice_entry(text, "scip-java")
     assert "License: Apache License 2.0" in scip_java
     assert "/opt/loom-jvm/lib/scip-java-0.14.2.jar" in scip_java
+    sbt = _notice_entry(text, "sbt")
+    assert "License: Apache License 2.0" in sbt and "Version: 1.13.2" in sbt
+    assert "/opt/loom-jvm/sbt/" in sbt and "bin/sbtn-*" in sbt
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="needs node")

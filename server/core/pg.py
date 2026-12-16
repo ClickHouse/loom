@@ -39,8 +39,8 @@ from server.core import (
     request_work,
     retirement,
     tenant_pool,
+    unconfirmed,
     write_deadline,
-    write_stamps,
 )
 from server.core.error_summary import error_summary
 from server.core.errors import LoomServerError, OverloadedError, ValidationError
@@ -1521,11 +1521,12 @@ async def transaction() -> AsyncIterator[Any]:
                 # Not rolled back here: the release rolls back a BEGIN whose answer was lost.
                 _raise_if_unavailable(e)
                 raise
-            with write_stamps.collecting() as noted:
+            with unconfirmed.collecting() as noted:
                 try:
                     yield conn
-                    # The last statement before the commit (`server.core.write_stamps`).
-                    await write_stamps.raise_noted(conn, noted)
+                    # The last statement before the commit: the markers of the block's
+                    # direct writes (`unconfirmed.mark_direct`).
+                    await unconfirmed.insert_noted(conn, noted)
                     write_deadline.check("a Postgres commit")
                 except BaseException as e:
                     lost = _lost(conn)

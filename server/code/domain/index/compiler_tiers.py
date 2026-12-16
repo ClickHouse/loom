@@ -66,9 +66,9 @@ TIERS: tuple[TierSpec, ...] = (
         "Java / Kotlin / Scala",
         "scip_commit_jvm",
         ("code_scip_jvm_delta", "code_scip_apply"),
-        "Per-merge delta in the tier's working tree, one build per Maven or Gradle root the "
-        "window touches; a first run indexes the tree. Uploads through code.scip_ingest move "
-        "it too.",
+        "Per-merge delta in the tier's working tree, one build per Maven, Gradle or sbt root "
+        "the window touches; a first run indexes the tree. Uploads through code.scip_ingest "
+        "move it too.",
     ),
 )
 WATERMARK_KEYS: tuple[str, ...] = tuple(t.watermark_key for t in TIERS)

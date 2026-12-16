@@ -39,7 +39,6 @@ TABLE_CLASSES: Mapping[str, str] = {
     "memory_redactions": "empty by design",
     "content_keys": "empty by design",
     "memory_usage_counters": "empty by design",
-    "namespace_write_stamps": "empty by design",
     "graph_inflight": "empty by design",
     "graph_writes": "empty by design",
     "org_scan_slots": "empty by design",
