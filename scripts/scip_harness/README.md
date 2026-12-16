@@ -483,11 +483,19 @@ way. A full backfill emits only the tracked JVM files
 sources, and those rows would never be re-emitted or tombstoned. Each
 `pom.xml` directory is a module; a module of `pom` packaging (a reactor's root,
 a parent) compiles nothing, so it claims no source and the harness runs no
-build there. An upload builds only a module the entry keeps a source of: one
+build there. A pass builds only a module the entry keeps a source of: one
 whose sources all lie outside the entry's `path_prefixes` or are refused by its
 path denylist (`exclude` globs, and the built-in `vendor/` and `build/` rules
 when `LOOM_CODE_INGEST_DENYLIST_BUILTIN` is on) is a skip line, since the apply
 drops every row of those paths, and gets no scip-java build of its own. The
+rule reads one list of the tracked paths the entry keeps, NUL-separated: an
+upload takes it over every tracked path at the head, the worker writes it from
+its mirror and passes it as `JVM_KEPT`, and an offline run reads `JVM_KEPT`
+when it is set and keeps every source when it is not. The harness sorts the
+list it is given, so a list written by hand need not be in byte order; a
+`JVM_KEPT` that names no readable file exits 2 before any build. The list
+decides what a pass builds and retires, not what a build can read: a kept
+module's build reads the whole tree. The
 root `mvn install` still builds every module the root pom's `<modules>` lists,
 refused or not: when a refused one fails there (an IT fixture's pom Maven
 cannot resolve), the failed install fails every kept Scala-only module, and a
@@ -499,14 +507,22 @@ list (every tracked source in a full run) that the pass index holds no
 document for (its pom deleted, a source outside every module, compiler
 excludes, a moved source directory, a module without the SemanticDB plugin)
 is retired: the delta lists it as deleted, which tombstones its compiler rows
-and leaves the fast tier's. A source a deleted pom left outside every module is
-retired by every pass whose change list holds it.
+and leaves the fast tier's. With a kept list, only a listed source is retired:
+one the list leaves out is no source of the pass. A source a deleted pom left
+outside every module is retired by every pass whose change list holds it.
 scip-java writes its own Java payloads to `--targetroot` in the build's
 temporary directory, so the payload scan of a module's `target/` reads only
-what the Scala plugin (or a declared `semanticdb-javac`) wrote there. The
-`MODULES` env runs named modules only (exempt from that retirement), in
-`DELTA_OUT` mode only: an upload refuses it before reading the store, since the
-watermark would pass the other modules.
+what the Scala plugin (or a declared `semanticdb-javac`) wrote there.
+To rebuild part of a tree offline, list the tracked paths of the part and pass
+the list as `JVM_KEPT`:
+
+```bash
+git -C <checkout> ls-files -z -- <dir> >kept.txt
+JVM_KEPT=kept.txt DELTA_OUT=delta.json run_jvm_delta.sh <checkout> --full <head>
+```
+
+The run builds only a module holding a listed source and retires nothing
+outside the list.
 A 431-file Scala module converts its 293,714 occurrences in about 3 s. The
 pass needs `mvn`, a JDK 17+ (scip-java 0.14's class files), and the protobuf
 runtime the converter already needs. The image carries JDK 21, Maven and

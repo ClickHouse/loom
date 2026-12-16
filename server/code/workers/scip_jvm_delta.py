@@ -12,6 +12,11 @@ takes only a tree it created or one at an exact path Loom derives for the entry
 (`tier_checkout.own_checkout`), and repacks only such a tree. Everything a pass writes
 outside the checkout lives in the entry's directory under `code_scip_jvm_cache`, marked
 as the tier's (`tier_caches`), and its `work/` is removed after every pass.
+
+A pass builds only what the entry keeps: the target's paths its prefixes and denylist
+take, listed in `work/kept.txt` for the harness (`JVM_KEPT`), which skips a module
+holding none of them. The list saves builds; the apply's own keep rules drop every row
+of a refused path whatever was built.
 """
 
 from __future__ import annotations
@@ -28,7 +33,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
-from server.code.app.index import tier_caches, tier_checkout, tier_health
+from server.code.app.index import gitrepo, tier_caches, tier_checkout, tier_health
 from server.code.app.index.compiler_tier import (
     checkout_fetch_args,
     compiler_target,
@@ -44,7 +49,7 @@ from server.code.app.index.compiler_tier import (
     run_harness,
     run_tier,
 )
-from server.code.app.index.gitrepo import git_config_env
+from server.code.app.index.denylist import denylist_for, takes_path
 from server.code.app.index.sandbox import tool_mounts
 from server.code.domain.index.repos import checkout_for
 from server.code.domain.index.state import written_at
@@ -279,8 +284,10 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipJvmDeltaRes
         await tier_checkout.move_checkout(checkout, target, timeout_s=fetch_s)
         dirs = await asyncio.to_thread(prepare_jvm_dirs, cfg, full=not scip_commit)
         try:
+            kept = dirs.work / "kept.txt"
+            await _write_kept(cfg, bare, target, kept)
             out = await _run_harness(
-                checkout, scip_commit or "--full", target, dirs, tools, cfg=cfg
+                checkout, scip_commit or "--full", target, dirs, tools, cfg=cfg, kept=kept
             )
             stats = await _apply(repo, cfg, scip_commit, target, dirs.work / "delta.json")
         finally:
@@ -367,13 +374,28 @@ def _after_pass(dirs: JvmDirs, checkout: Path, cfg: RepoConfig) -> None:
     tier_caches.remove_tree(dirs.work)
 
 
-def _harness_env(dirs: JvmDirs, tools: _Tools, cfg: RepoConfig) -> dict[str, str]:
+async def _write_kept(cfg: RepoConfig, bare: Path, target: str, path: Path) -> None:
+    """The target's paths the entry keeps by its path prefixes and denylist (the rule an
+    upload's list follows), NUL-separated in byte order, for the harness's JVM_KEPT.
+    Read from the mirror the checkout was just fetched from, which holds the target; a
+    mirror that cannot list it raises GitError, before the job. A name that is not UTF-8
+    reads with U+FFFD and matches no path the harness lists."""
+    deny, prefixes = denylist_for(cfg), tuple(cfg.path_prefixes)
+    names = await gitrepo.ls_tree(str(bare), target)
+    kept = sorted(p.encode() for p in names if takes_path(prefixes, deny, p, declared=False))
+    await asyncio.to_thread(path.write_bytes, b"".join(p + b"\0" for p in kept))
+
+
+def _harness_env(
+    dirs: JvmDirs, tools: _Tools, cfg: RepoConfig, kept: Path | None
+) -> dict[str, str]:
     """The harness's environment. No writer token, entry token or LOOM_* setting: the
     build runs the repository's own code. HOME is the pass's own, never the server's,
-    which a build would fill with ~/.m2 outside the sandbox."""
+    which a build would fill with ~/.m2 outside the sandbox. Without `kept` the harness
+    keeps every source."""
     return {
         **passthrough_env(cfg),
-        **git_config_env(),
+        **gitrepo.git_config_env(),
         "PATH": tools.path,
         "PYTHON": sys.executable,  # converter needs the server's venv (protobuf runtime)
         "DELTA_OUT": str(dirs.work / "delta.json"),
@@ -387,17 +409,26 @@ def _harness_env(dirs: JvmDirs, tools: _Tools, cfg: RepoConfig) -> dict[str, str
         "JVM_HEAP_MB": str(_heap_mb()),
         "HOME": str(dirs.home),  # the sandbox replaces it with its scratch home
         "LANG": "C.UTF-8",
+        **({"JVM_KEPT": str(kept)} if kept is not None else {}),
     }
 
 
 async def _run_harness(
-    checkout: Path, base: str, head: str, dirs: JvmDirs, tools: _Tools, *, cfg: RepoConfig
+    checkout: Path,
+    base: str,
+    head: str,
+    dirs: JvmDirs,
+    tools: _Tools,
+    *,
+    cfg: RepoConfig,
+    kept: Path | None = None,
 ) -> str:
     """`run_jvm_delta.sh` in job mode as one repository job: the builds run in the
     checkout, the delta goes to work/. Writable: the checkout and work/, never the entry
-    directory, which holds the marker. Returns the masked output, whose note lines
+    directory, which holds the marker. `kept`: the list `_write_kept` wrote; without it
+    (the docker smoke) every source is kept. Returns the masked output, whose note lines
     _run_repo reads."""
-    env = _harness_env(dirs, tools, cfg)
+    env = _harness_env(dirs, tools, cfg, kept)
     returncode, out, printed = await run_harness(
         _HARNESS,
         checkout,

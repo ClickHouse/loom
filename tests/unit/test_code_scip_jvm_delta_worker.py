@@ -3,7 +3,8 @@ reached `git_head`; a first run is a full index that retires the JVM documents i
 longer emits; the toolchain is checked before anything is written; the tier takes and
 cleans only a checkout it may own, and the entry's directory under `code_scip_jvm_cache`
 only when it is the tier's; nothing a pass wrote in `work/` stays; a tree no build root
-built is a note, not a failure, and a pass that finds the tier current keeps it."""
+built is a note, not a failure, and a pass that finds the tier current keeps it; the
+harness gets the list of the target's paths the entry's prefixes and denylist keep."""
 
 from __future__ import annotations
 
@@ -22,7 +23,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from server.code.app.index import compiler_tier, tier_caches, tier_checkout
+from server.code.app.index import compiler_tier, gitrepo, tier_caches, tier_checkout
 from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.scip_delta import ScipApplyStats
 from server.code.app.index.tier_checkout import CHECKOUT_MARKER
@@ -88,6 +89,8 @@ class _Host(SimpleNamespace):
     tools: w._Tools
     git: list[tuple[str, ...]]
     harness: list[tuple[str, str]]
+    tree: list[str]
+    kept: list[bytes]
     applied: list[Any]
     out: str
     on_harness: Any
@@ -137,6 +140,8 @@ def host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Host:
         tools=tools,
         git=[],
         harness=[],
+        tree=["pom.xml", "src/main/java/App.java"],
+        kept=[],
         applied=[],
         out="",
         on_harness=None,
@@ -150,10 +155,24 @@ def host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Host:
     monkeypatch.setattr(w, "git", fake_git)
     monkeypatch.setattr(compiler_tier, "git", fake_git)
 
+    async def fake_ls_tree(git_dir: str, sha: str) -> list[str]:
+        return list(h.tree)
+
+    monkeypatch.setattr(gitrepo, "ls_tree", fake_ls_tree)
+
     async def fake_harness(
-        checkout: Path, base: str, head: str, dirs: w.JvmDirs, tools: Any, *, cfg: Any
+        checkout: Path,
+        base: str,
+        head: str,
+        dirs: w.JvmDirs,
+        tools: Any,
+        *,
+        cfg: Any,
+        kept: Path | None = None,
     ) -> str:
         h.harness.append((base, head))
+        if kept is not None:
+            h.kept.append(await asyncio.to_thread(kept.read_bytes))
         if h.on_harness is not None:
             h.on_harness(checkout, base, head, dirs)
         return h.out
@@ -179,6 +198,7 @@ async def _pass(repo: _Repo, cfg: Any = None) -> w.CodeScipJvmDeltaResult:
 # the worker's own, before the fixture fakes them
 _REAL_RUN_HARNESS = w._run_harness
 _REAL_TOOLS = w._tools
+_REAL_LS_TREE = gitrepo.ls_tree
 
 
 async def _exit_with(monkeypatch: pytest.MonkeyPatch, host: _Host, code: int, out: str) -> None:
@@ -470,7 +490,8 @@ def test_scip_java_found_in_bin_dir(
     assert tools is not None, why
     assert tools.scip_java == bin_dir / "scip-java"
     dirs = w.JvmDirs(*(tmp_path / n for n in ("e", "e/work", "e/work/home", "m2", "m2u")))
-    assert w._harness_env(dirs, tools, repo_config())["SCIP_JAVA"] == str(bin_dir / "scip-java")
+    env = w._harness_env(dirs, tools, repo_config(), None)
+    assert env["SCIP_JAVA"] == str(bin_dir / "scip-java")
     (bin_dir / "scip-java").unlink()
     assert w._tools() == (
         None,
@@ -864,7 +885,7 @@ def test_harness_env_holds_no_secret(
     monkeypatch.setenv("LOOM_WRITER_TOKEN", "writer-token-value")
     monkeypatch.setenv("HOME", str(tmp_path / "server-home"))
     dirs = _dirs(tmp_path)
-    env = w._harness_env(dirs, host.tools, _cfg(github_token="ghp_entrytoken"))
+    env = w._harness_env(dirs, host.tools, _cfg(github_token="ghp_entrytoken"), None)
     assert not any(k.startswith("LOOM_") for k in env)
     for secret in ("loom-key-value", "writer-token-value", "ghp_entrytoken"):
         assert secret not in "\n".join(env.values())
@@ -893,7 +914,7 @@ def test_heap_capped(
     monkeypatch.setattr(settings, "code_scip_jvm_heap_mb", heap)
     monkeypatch.setattr(settings, "code_sandbox_memory_mb", sandbox)
     with caplog.at_level(logging.INFO, logger=w.logger.name):
-        env = w._harness_env(_dirs(tmp_path), host.tools, _cfg())
+        env = w._harness_env(_dirs(tmp_path), host.tools, _cfg(), None)
     assert env["JVM_HEAP_MB"] == job
     assert any("heap capped at 6144 MiB" in r.getMessage() for r in caplog.records) is logged
 
@@ -904,7 +925,7 @@ def test_operator_entry_gets_passthrough(
 ) -> None:
     monkeypatch.setattr(settings, "code_tier_env_passthrough", "REG_TOKEN")
     monkeypatch.setenv("REG_TOKEN", "registry-secret")
-    env = w._harness_env(_dirs(tmp_path), host.tools, _cfg(source=source))
+    env = w._harness_env(_dirs(tmp_path), host.tools, _cfg(source=source), None)
     assert (env.get("REG_TOKEN") == "registry-secret") is passed
     assert ("REG_TOKEN" in env) is passed
 
@@ -933,6 +954,20 @@ async def test_run_harness_mounts(
     assert dirs.entry not in seen["readonly"]
 
 
+def test_the_supervisor_paces_and_bounds_a_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pass runs every `code_scip_jvm_delta_interval_seconds`, and its deadline outlives
+    the harness timeout by the headroom and four git budgets: the fetch, the forced
+    checkout, the clean and its one retry."""
+    from server.workers import registry
+
+    monkeypatch.setattr(settings, "code_scip_jvm_delta_interval_seconds", 600)
+    monkeypatch.setattr(settings, "code_scip_jvm_delta_timeout_seconds", 7200)
+    monkeypatch.setattr(settings, "code_git_fetch_timeout_s", 300)
+    spec = registry.worker_spec("code_scip_jvm_delta")
+    assert spec.interval_seconds == 600
+    assert spec.deadline_seconds() == 7200 + registry._TIER_HEADROOM_S + 4 * 300
+
+
 @pytest.mark.asyncio
 async def test_self_registered_without_sandbox_skips(
     host: _Host, monkeypatch: pytest.MonkeyPatch
@@ -944,6 +979,124 @@ async def test_self_registered_without_sandbox_skips(
     res = await _pass(_Repo(git_head=HEAD, scip_commit_jvm=BASE), cfg)
     assert res.skipped == [f"code-jvm: {compiler_tier.UNSANDBOXED_SKIP}"]
     assert host.git == [] and host.harness == []
+
+
+# ---------------------------------------------------------------------------
+# the kept list
+# ---------------------------------------------------------------------------
+
+
+def _seen_by_harness(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The real _run_harness over a run_harness that records each call's env, out_dir
+    and the bytes of the file JVM_KEPT names, read while the pass still holds it."""
+    seen: list[dict[str, Any]] = []
+
+    async def harness(path: Path, checkout: Path, args: list[str], env: Any, **kw: Any) -> Any:
+        kept = env.get("JVM_KEPT")
+        listed = await asyncio.to_thread(Path(kept).read_bytes) if kept else None
+        seen.append({"env": env, "out_dir": kw["out_dir"], "kept": listed})
+        return 0, "done\n", Unmasked(b"done\n")
+
+    monkeypatch.setattr(w, "run_harness", harness)
+    monkeypatch.setattr(w, "_run_harness", _REAL_RUN_HARNESS)
+    return seen
+
+
+def _c_sorted(names: list[str]) -> bytes:
+    """`names` NUL-terminated in the order `LC_ALL=C sort -z` gives, the harness's."""
+    return subprocess.run(
+        ["sort", "-z"],
+        input=b"".join(p.encode() + b"\0" for p in names),
+        capture_output=True,
+        check=True,
+        env={"LC_ALL": "C"},
+    ).stdout
+
+
+def _mirror_with_a_name_not_utf8(host: _Host) -> str:
+    """host.bare a mirror of one commit holding `app/A.java` and `app/\\xff.java`; the
+    commit."""
+    work = host.root / "work"
+    (work / "app").mkdir(parents=True)
+    (work / "app" / "A.java").write_text("class A {}\n")
+    Path(os.fsdecode(os.fsencode(work / "app") + b"/\xff.java")).write_text("class B {}\n")
+    _git(work, "init", "-q", "-b", "main")
+    _git(work, "add", "-A")
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c1")
+    _mirror(work, host.bare)
+    return _git(work, "rev-parse", "HEAD")
+
+
+@pytest.mark.asyncio
+async def test_kept_list_follows_the_entry_s_rules(
+    host: _Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host.tree = [
+        "app/pom.xml",
+        "app/src/main/java/A.java",
+        "tools/src/main/java/T.java",
+        "vendor/lib/V.java",
+    ]
+    monkeypatch.setattr(settings, "code_ingest_denylist_builtin", True)
+    seen = _seen_by_harness(monkeypatch)
+    cfg = _cfg(path_prefixes=("app/", "vendor/"))
+    res = await _pass(_Repo(git_head=HEAD, scip_commit_jvm=BASE), cfg)
+    assert not res.errors, res.errors
+    (call,) = seen
+    assert call["env"]["JVM_KEPT"] == str(call["out_dir"] / "kept.txt")
+    assert call["kept"] == b"app/pom.xml\0app/src/main/java/A.java\0"
+
+
+@pytest.mark.asyncio
+async def test_kept_list_is_in_byte_order(host: _Host) -> None:
+    host.tree = ["b/B.java", "a/a.java", "é/E.java", "Z/Z.java", "a-b/C.java"]
+    res = await _pass(_Repo(git_head=HEAD, scip_commit_jvm=BASE))
+    assert not res.errors, res.errors
+    by_sort = _c_sorted(host.tree)
+    assert host.kept == [by_sort]
+    assert by_sort.startswith(b"Z/Z.java\0a-b/C.java\0a/a.java\0")
+
+
+@pytest.mark.asyncio
+async def test_kept_list_with_a_name_that_is_not_utf8(
+    host: _Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real ls_tree over a mirror whose commit holds `app/\\xff.java`: the name reads
+    with U+FFFD, which matches no path the harness lists, and nothing raises."""
+    head = _mirror_with_a_name_not_utf8(host)
+    monkeypatch.setattr(gitrepo, "ls_tree", _REAL_LS_TREE)
+    res = await _pass(_Repo(git_head=head))
+    assert not res.errors and len(host.harness) == 1, res.errors
+    assert host.kept == ["app/A.java\0app/\ufffd.java\0".encode()]
+
+
+@pytest.mark.asyncio
+async def test_a_mirror_that_cannot_list_fails_before_the_job(
+    host: _Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    error = f"git ls-tree -r -z rc=128: fatal: reference is not a tree: {HEAD}"
+
+    async def ls_tree(git_dir: str, sha: str) -> list[str]:
+        raise gitrepo.GitError(error, 128)
+
+    monkeypatch.setattr(gitrepo, "ls_tree", ls_tree)
+    repo = _Repo(git_head=HEAD, scip_commit_jvm=BASE)
+    res = await _pass(repo)
+    assert len(res.errors) == 1 and host.harness == []
+    record = repo.record()
+    assert (record.state, record.kind) == ("failing", "pin_missing")
+    assert record.kind == tier_health.classify(error)
+    assert repo.state["scip_commit_jvm"] == BASE
+    assert not (_entry(host) / "work").exists()
+
+
+@pytest.mark.asyncio
+async def test_the_smoke_passes_no_list(host: _Host, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = _seen_by_harness(monkeypatch)
+    dirs = _dirs(host.root)
+    await w._run_harness(host.checkout, "--full", HEAD, dirs, host.tools, cfg=_cfg())
+    (call,) = seen
+    assert "JVM_KEPT" not in call["env"] and call["kept"] is None
 
 
 # ---------------------------------------------------------------------------
