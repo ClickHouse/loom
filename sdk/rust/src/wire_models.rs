@@ -20412,6 +20412,8 @@ pub enum CodeRepoAddInputScipProducer {
     Clang,
     #[serde(rename = "python")]
     Python,
+    #[serde(rename = "jvm")]
+    Jvm,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

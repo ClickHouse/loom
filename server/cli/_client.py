@@ -5,14 +5,18 @@ error for what the server did not apply and what the answer is missing (`print_n
 a command that sends many calls and prints counts ends with each distinct line and the
 number of calls that carried it (`run_notes`, `count_notes`); and a command line printed
 for the person to run next (`printed_command`, `session_words`, `sdk_words`,
-`login_words`), a server address as a line shows it (`server_shown`, `server_stored`), and
-the refusal of a placeholder left as a value (`placeholder_left`)."""
+`login_words`), a server address as a line shows it (`server_shown`, `server_stored`),
+the refusal of a placeholder left as a value (`placeholder_left`) and of a value that is
+no address a request goes to (`address_refusal`), and the one opener of their requests,
+which follows no redirect (`open_request`)."""
 
 from __future__ import annotations
 
 import argparse
 import base64
 import contextlib
+import email.message
+import functools
 import http.client
 import json
 import os
@@ -27,12 +31,12 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Final, NoReturn, TextIO
+from typing import IO, Any, Final, NoReturn, TextIO
 
 DEFAULT_BASE_URL = "http://localhost:7777"
 # Where the local token lives, as help text prints it.
 TOKEN_FILE = "~/.loom/token"
-# The source label for values read from the client config file.
+# The source label for values read from the config file of the home (`config_source`).
 CONFIG_SOURCE = "~/.loom/config.json"
 # The source label of an agent's (no) token: see `resolve_token`.
 AGENT_SOURCE = "agent mode"
@@ -73,6 +77,13 @@ def config_file(home: Path | None = None, env: Mapping[str, str] | None = None) 
     return Path(override) if override else (home or Path.home()) / ".loom" / "config.json"
 
 
+def config_source(env: Mapping[str, str] | None = None) -> str:
+    """What a line names as the source of a value read from the client config file: the
+    path `LOOM_CONFIG_FILE` holds, else `CONFIG_SOURCE`."""
+    override = _env(env).get("LOOM_CONFIG_FILE")
+    return str(Path(override)) if override else CONFIG_SOURCE
+
+
 def loom_config(home: Path | None = None, env: Mapping[str, str] | None = None) -> dict[str, Any]:
     """The client config file's JSON object; {} when it is missing or not an object."""
     try:
@@ -93,7 +104,7 @@ def resolve_server_url(
         return from_env.rstrip("/"), "LOOM_BASE_URL"
     cfg = str(loom_config(home, env).get("url") or "").strip()
     if cfg:
-        return cfg.rstrip("/"), CONFIG_SOURCE
+        return cfg.rstrip("/"), config_source(env)
     return DEFAULT_BASE_URL, "default"
 
 
@@ -199,7 +210,7 @@ def _saved_token(home: Path | None, env: Mapping[str, str] | None) -> tuple[str,
     ('', 'none')."""
     cfg = str(loom_config(home, env).get("token") or "").strip()
     if cfg:
-        return cfg, CONFIG_SOURCE
+        return cfg, config_source(env)
     if _env(env).get("LOOM_API_KEY_FILE"):
         return "", "none"
     p = (home or Path.home()) / ".loom" / "token"
@@ -702,6 +713,17 @@ def option(flag: str, value: str) -> list[str]:
     return [f"{flag}={value}"] if value.startswith("-") else [flag, value]
 
 
+def http_address(url: str) -> bool:
+    """Whether `url` parses as an http(s) URL with a host."""
+    import httpx
+
+    try:
+        parsed = httpx.URL(url)
+    except httpx.InvalidURL:
+        return False
+    return parsed.scheme in ("http", "https") and bool(parsed.host)
+
+
 def server_shown(server: str) -> str:
     """A server address as a printed command repeats it: without `user:password@`, query
     or fragment, its path as given. An address that holds none of `@`, `?` and `#` is
@@ -712,16 +734,23 @@ def server_shown(server: str) -> str:
     that is no `http` or `https` address with a host and holds `@`, `?` or `#`."""
     if not any(mark in server for mark in _CREDENTIAL_MARKS):
         return server
+    if not http_address(server):
+        return SERVER_PLACEHOLDER
     import httpx
 
-    try:
-        parsed = httpx.URL(server)
-    except httpx.InvalidURL:
-        return SERVER_PLACEHOLDER
-    if parsed.scheme not in ("http", "https") or not parsed.host:
-        return SERVER_PLACEHOLDER
-    shown = str(parsed.copy_with(userinfo=b"")) if "@" in server else server
+    shown = str(httpx.URL(server).copy_with(userinfo=b"")) if "@" in server else server
     return SERVER_PLACEHOLDER if "@" in shown else re.split("[?#]", shown, maxsplit=1)[0]
+
+
+def address_refusal(address: str) -> str:
+    """The line that refuses `address` as where a request goes: it names the address as
+    `server_shown` shows it, on one line. '' for an `http` or `https` address with a
+    host. A sender asks it before it builds a request, and for an address it refuses
+    builds and sends none: the standard library also opens an `ftp:` or `file:` address,
+    and its error for a value it cannot open quotes part of the value."""
+    if http_address(address):
+        return ""
+    return f"{_shown(server_shown(address))} is not an http or https address with a host"
 
 
 # What a line says in place of a transport's reason for no answer, beside an address
@@ -992,11 +1021,75 @@ def _send(req: urllib.request.Request, timeout: float) -> tuple[int, dict[str, A
     return status, out
 
 
+# The statuses the standard library answers with a second request, to the address the
+# first one's `Location` names.
+REDIRECTS: Final = frozenset({301, 302, 303, 307, 308})
+# What a sender answers one of them with, as its detail or its reason: the answering
+# party's own reason phrase can name another address.
+REDIRECT_NOT_FOLLOWED: Final = (
+    "the address answers a redirect, which loom commands do not follow: "
+    "give the address it redirects to"
+)
+
+
+def answered_detail(out: Mapping[str, Any]) -> Any:
+    """The `detail` of a sender's answer to print beside a status that is not 200:
+    Loom's error object or list, and `REDIRECT_NOT_FOLLOWED`. Any other text is another
+    server's page (a proxy's), never printed."""
+    detail = out.get("detail")
+    return None if isinstance(detail, str) and detail != REDIRECT_NOT_FOLLOWED else detail
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is an answer with its status and `REDIRECT_NOT_FOLLOWED`. No request
+    goes to the address it names, and its reason phrase, its `Location`, its other
+    headers and its body, which can name that address, are dropped. The statuses are the
+    five the standard library follows: a 300 or a 305, which it does not, is answered as
+    any other status is."""
+
+    def http_error_302(
+        self,
+        req: urllib.request.Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: http.client.HTTPMessage,
+    ) -> NoReturn:
+        # A response left open holds its connection until it is collected.
+        fp.close()
+        raise urllib.error.HTTPError(
+            req.full_url, code, REDIRECT_NOT_FOLLOWED, email.message.Message(), None
+        )
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+@functools.cache
+def _opener() -> urllib.request.OpenerDirector:
+    """The standard library's handlers, the proxy handler included, with `_NoRedirect`
+    in place of the one that follows a redirect. Built at the first request, after
+    `loom` loaded the `.env` file that can hold a proxy variable."""
+    return urllib.request.build_opener(_NoRedirect)
+
+
+def open_request(req: urllib.request.Request, timeout: float) -> Any:
+    """Open `req`: one request, to its own address. Every request a client command of
+    this package sends through the standard library is opened here, so a token goes
+    nowhere but the address the command resolved. A request whose address
+    `address_refusal` refuses is not opened: the opener's other handlers read a `file:`,
+    `ftp:` or `data:` address."""
+    if refusal := address_refusal(req.full_url):
+        raise urllib.error.URLError(refusal)
+    return _opener().open(req, timeout=timeout)
+
+
 def _send_once(req: urllib.request.Request, timeout: float) -> tuple[int, dict[str, Any]]:
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with open_request(req, timeout=timeout) as r:
             status, raw = r.status, r.read()
     except urllib.error.HTTPError as e:
+        if e.code in REDIRECTS:
+            return e.code, {"detail": REDIRECT_NOT_FOLLOWED}
         return e.code, _read_error(e)
     except http.client.InvalidURL:
         # No request can be built from the address, and none was sent. The exception's
@@ -1012,19 +1105,28 @@ def _send_once(req: urllib.request.Request, timeout: float) -> tuple[int, dict[s
     return status, out if isinstance(out, dict) else {}
 
 
+def _ask(
+    url: str, headers: dict[str, str], data: bytes | None, timeout: float
+) -> tuple[int, dict[str, Any]]:
+    """Send one request to `url`, a POST when `data` is given. For an address
+    `address_refusal` refuses no request is built: status 0 with its line."""
+    refusal = address_refusal(url)
+    if refusal:
+        return 0, {"detail": refusal}
+    method = "GET" if data is None else "POST"
+    return _send(urllib.request.Request(url, data=data, method=method, headers=headers), timeout)
+
+
 def get_json(url: str, token: str, timeout: float = 5.0) -> tuple[int, dict[str, Any]]:
     """GET `url`. An error status still carries its JSON body."""
-    return _send(urllib.request.Request(url, headers=_headers(token)), timeout)
+    return _ask(url, _headers(token), None, timeout)
 
 
 def post_json(
     url: str, body: dict[str, Any], token: str, timeout: float = 90.0
 ) -> tuple[int, dict[str, Any]]:
     """POST `body` as JSON to `url`."""
-    req = urllib.request.Request(
-        url, data=json.dumps(body).encode("utf-8"), method="POST", headers=_headers(token)
-    )
-    return _send(req, timeout)
+    return _ask(url, _headers(token), json.dumps(body).encode("utf-8"), timeout)
 
 
 def post_bytes(
@@ -1032,7 +1134,7 @@ def post_bytes(
 ) -> tuple[int, dict[str, Any]]:
     """POST `data` as the raw body (`knowledge.upload`, which takes a file's bytes)."""
     headers = {**_headers(token), "Content-Type": "application/octet-stream"}
-    return _send(urllib.request.Request(url, data=data, method="POST", headers=headers), timeout)
+    return _ask(url, headers, data, timeout)
 
 
 def post_op(

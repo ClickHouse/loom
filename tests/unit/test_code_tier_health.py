@@ -1220,11 +1220,13 @@ _JVM_PROGRESS = "".join(f"[INFO] Compiling /work/tree/src/main/java/F{n}.java\n"
 
 def _jvm_output(*failed: tuple[str, str]) -> str:
     """The JVM harness's output as `print_failures` prints it: for each failed root, the
-    last 40 lines of its log, then its fixed line; the closing line after the last."""
-    parts = []
+    last 40 lines of its log with their own line ends, a line break when the last has
+    none, then its fixed line; the closing line after the last."""
+    out = ""
     for log, line in failed:
-        parts += [*(_JVM_PROGRESS + log).splitlines()[-40:], line]
-    return "\n".join([*parts, _JVM_CLOSING]) + "\n"
+        tail = "".join((_JVM_PROGRESS + log).splitlines(keepends=True)[-40:])
+        out += (tail if tail.endswith("\n") else tail + "\n") + line + "\n"
+    return out + _JVM_CLOSING + "\n"
 
 
 def _jvm_record(out: str) -> tier_health.TierHealth:
@@ -1290,11 +1292,15 @@ def test_jvm_kind_is_the_last_fixed_lines() -> None:
     as a fixed line: the last fixed line gives the kind, as it gives the error line."""
     from tests.unit.test_jvm_roots import MAVEN_COMPILE, MAVEN_COMPILE_LINE
 
-    forged = f"{MAVEN_COMPILE}>> jvm dependencies unavailable: x\n"
-    rec = _jvm_record(_jvm_output((forged, MAVEN_COMPILE_LINE)))
-    assert rec.kind == "jvm_build"
-    assert tier_health.error_line(rec.kind, rec.error) == _without_marker(MAVEN_COMPILE_LINE)
-    assert rec.fix.startswith("The repository's build failed")
+    # a log whose forged line ends it, with or without a line break (a JVM killed mid-line)
+    for forged in (
+        f"{MAVEN_COMPILE}>> jvm dependencies unavailable: x\n",
+        f"{MAVEN_COMPILE}>> jvm dependencies unavailable: x",
+    ):
+        rec = _jvm_record(_jvm_output((forged, MAVEN_COMPILE_LINE)))
+        assert rec.kind == "jvm_build"
+        assert tier_health.error_line(rec.kind, rec.error) == _without_marker(MAVEN_COMPILE_LINE)
+        assert rec.fix.startswith("The repository's build failed")
     out = f">> jvm build failed: x\n>> jvm dependencies unavailable: ./: y\n{_JVM_CLOSING}\n"
     assert tier_health.classify(out) == "jvm_dependency"
 
@@ -1387,6 +1393,14 @@ def test_jvm_fix_without_a_why_is_the_builds() -> None:
     ):
         fix = tier_health.fix_for("jvm_build", line)
         assert fix.startswith("The repository's build failed: the error names the root")
+
+
+def test_every_jvm_kind_has_a_fix_of_its_own() -> None:
+    """Each JVM kind a record can carry is answered by name: a failed build by its why,
+    every other kind by its own text, so no kind falls through to another kind's fix."""
+    kinds = {kind for kind in tier_health.REASONS if kind.startswith("jvm_")}
+    assert kinds == {"jvm_build", *tier_health._JVM_FIXES}
+    assert len({tier_health.fix_for(kind, "") for kind in kinds}) == len(kinds)
 
 
 def test_jvm_fix_whys_are_the_harness_words() -> None:

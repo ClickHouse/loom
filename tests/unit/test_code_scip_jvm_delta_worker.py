@@ -26,6 +26,7 @@ import pytest
 
 from server.code.app.index import compiler_tier, gitrepo, tier_caches, tier_checkout
 from server.code.app.index import tier_health as tier_health_app
+from server.code.app.index.entry_lock import EntryLockLost
 from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.scip_delta import ScipApplyStats
 from server.code.app.index.tier_checkout import CHECKOUT_MARKER
@@ -397,6 +398,25 @@ async def test_a_stopped_pass_leaves_the_gc_to_the_next(
     with pytest.raises(stop):
         await _pass(_Repo(git_head=HEAD, scip_commit_jvm=BASE))
     assert not (_entry(host) / "work").exists()  # _after_pass still ran
+    w.gc_tier_checkout.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_pass_whose_lease_was_lost_leaves_the_gc_to_the_next(
+    host: _Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lease lost mid-pass (the apply's check_held raises EntryLockLost) hands the entry
+    to another host: the pass runs no gc of a checkout that may be that host's now, and
+    writes no watermark or record."""
+    _delta_out(host, ["src/main/java/App.java"])
+
+    async def lost(*_a: Any, **_kw: Any) -> None:
+        raise EntryLockLost("code_tier:jvm")
+
+    monkeypatch.setattr("server.code.app.index.scip_delta.apply_delta", lost)
+    res = await _pass(repo := _Repo(git_head=HEAD, scip_commit_jvm=BASE))
+    assert res.errors == ["code-jvm: EntryLockLost: code_tier:jvm"]
+    assert repo.state["scip_commit_jvm"] == BASE and repo.record() is None
     w.gc_tier_checkout.assert_not_awaited()
 
 

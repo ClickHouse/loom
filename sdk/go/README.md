@@ -175,5 +175,5 @@ cd sdk/go && go test ./...
 ```
 
 The tests do not need a running Loom server. The session protection vector test
-reads `sdk/testdata/` of this repository and is skipped where the module is used
-without it.
+and the sign-in command test read `sdk/testdata/` of this repository and are
+skipped where the module is used without it.

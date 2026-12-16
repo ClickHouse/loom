@@ -63,6 +63,7 @@ from server.code.app.index.compiler_tier import (
     run_tier,
 )
 from server.code.app.index.denylist import denylist_for, takes_path
+from server.code.app.index.entry_lock import EntryLockLost
 from server.code.app.index.sandbox import tool_mounts
 from server.code.domain.index.repos import checkout_for
 from server.code.domain.index.state import written_at
@@ -416,9 +417,12 @@ async def _gc_after(cfg: RepoConfig) -> AsyncIterator[None]:
     """The tier's checkout repacked when due (`gc_tier_checkout`) once the work in it
     ends, whether the pass applied, noted or failed, so the objects a build that keeps
     failing fetches are packed too. A cancelled or stopped pass (a BaseException) leaves
-    the gc to the next one: no gc keeps a pass the supervisor cut running."""
+    the gc to the next one: no gc keeps a pass the supervisor cut running. A pass whose
+    lease was lost (EntryLockLost) runs none either: the entry may be another host's."""
     try:
         yield
+    except EntryLockLost:
+        raise
     except Exception:
         await gc_tier_checkout(cfg, PRODUCER)
         raise

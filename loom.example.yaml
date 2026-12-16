@@ -1936,8 +1936,10 @@ settings:
 
   # Root of the Go module caches kept across passes: one per entry beneath it
   # (<root>/<org>/<namespace>), never shared between repositories, removed with the
-  # entry. Give it its own directory, not one that holds HOME, the Loom install or
-  # Loom's data, nor one that is, holds or sits in code_scip_jvm_cache. [restart]
+  # entry. Give it its own directory, not one that holds HOME, the Loom install or the
+  # env file, nor one that is, holds or sits in code_repos_root, code_scip_checkout_dir,
+  # a tier checkout beside it (<code_scip_checkout_dir>.<tier>) or code_scip_jvm_cache.
+  # [restart]
   # code_scip_go_modcache: "var/gocache"
 
   # GOPRIVATE and GONOSUMDB for the Go delta harness: module paths fetched directly,
@@ -1979,8 +1981,9 @@ settings:
   # Root of the JVM build caches kept across passes: one directory per entry beneath it
   # (<root>/<org>/<namespace>), never shared between repositories, removed with the
   # entry. Typically 0.5 to 5 GB per JVM entry; give it its own directory, not one that
-  # holds HOME, the Loom install or Loom's data, nor one that is, holds or sits in
-  # code_scip_go_modcache. [restart]
+  # holds HOME, the Loom install or the env file, nor one that is, holds or sits in
+  # code_repos_root, code_scip_checkout_dir, a tier checkout beside it
+  # (<code_scip_checkout_dir>.<tier>) or code_scip_go_modcache. [restart]
   # code_scip_jvm_cache: "var/jvmcache"
 
   # --- PR history ---
@@ -6718,9 +6721,10 @@ settings:
   # Seconds the knowledge delivery worker holds a knowledge document's delivery before
   # another may take it; also the lease of each publish job the delivery worker's
   # publish loop claims, and half of it bounds that loop's pass; also the lease of a
-  # content send's delivery row (evidence, chunks, user corrections), which an erasure
-  # waits out when its sender stopped; also how long the conflict resolver sets aside a
-  # row whose flagged peer is not yet in ClickHouse. [restart]
+  # content send's delivery row (evidence, chunks, user corrections, search documents no
+  # delivery owes), which an erasure waits out when its sender stopped; also how long
+  # the conflict resolver sets aside a row whose flagged peer is not yet in ClickHouse.
+  # [restart]
   # pg_delivery_lease_seconds: 30
 
   # Publication of committed memory revisions (the publication lanes, which every
