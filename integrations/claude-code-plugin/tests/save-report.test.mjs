@@ -159,6 +159,27 @@ test("a denied save gives SV-DENIED and promises no retry", () => {
   assert.equal(/retry|again/.test(line), false);
 });
 
+test("two failed saves name only the oldest and tell both final", () => {
+  const events = [
+    save("a"),
+    { e: "failed", id: "a", reason: "HTTP 500", at: T0 + 100 },
+    save("b", T0 + 5),
+    { e: "failed", id: "b", reason: "HTTP 502", at: T0 + 100 },
+  ];
+  const due = dueNotices(events, T0 + 1000);
+  assert.equal(
+    due.person,
+    "Loom: the save failed (HTTP 500). Loom tries those turns again at this session's next capture; type loom: save to retry now.",
+  );
+  assert.deepEqual(
+    due.told.map((t) => [t.id, t.what]),
+    [
+      ["a", "final"],
+      ["b", "final"],
+    ],
+  );
+});
+
 test("review rows give the review line, one row the singular", () => {
   assert.equal(
     person([save("a"), done("a", 2, { proposed: 3, titles: titled("A", "B") })]),

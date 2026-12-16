@@ -217,6 +217,9 @@ const doneOf = (ev) => ({
  * `unknown`, no outcome past its flusher's exit plus UNCONFIRMED_GRACE_MS, or
  * no outcome and no `queued` while a later hand-off was sent reads
  * unconfirmed; otherwise it is pending, said once.
+ * One failed line per prompt: only the oldest due failed save is named, yet
+ * every due failed save is told final, so a later refusal due at the same
+ * prompt is never reported.
  * @returns {{person: string, agent: string, told: object[]}}
  */
 export function dueNotices(events, now, { agentKeys = true, skip = new Set() } = {}) {
