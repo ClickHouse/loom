@@ -144,7 +144,7 @@
     },
     {
       "name": "kelvin-sign",
-      "op": "memory.Keys",
+      "op": "memory.\u212aeys",
       "sent": false,
       "text": "the op name given: not an op name a request can carry"
     },
