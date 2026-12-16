@@ -439,10 +439,10 @@ Loom root so the deployment's settings (its `.env`, `LOOM_SETTINGS_FILE`) apply
 wherever the harness was started, and an operator's
 `LOOM_CODE_SANDBOX_REQUIRED` is honoured. The build sees only an allowlist of the
 harness's environment (`PATH`, `HOME`, `JAVA_HOME`, `MAVEN_OPTS`, `SCIP_JAVA_OPTS`,
-`JVM_TMP`, `JVM_HEAP_MB`, `LANG`, `TMPDIR` and the proxy variables), and its whole
-output is the root's log. Inside the sandbox it may write only the
-worktree, its own temporary directory and the Maven cache, never the pass's
-lists or index, and its one route out is the job's relay, which the command
+`JVM_TMP`, `JVM_HEAP_MB`, `LANG`, `TMPDIR` and the proxy variables), and the last MiB
+of its output (the job's output tail) is the root's log. Inside the sandbox it may
+write only the worktree, its own temporary directory and the Maven cache, never the
+pass's lists or index, and its one route out is the job's relay, which the command
 reaches behind `jvm_env.sh`. Maven reads no proxy variable, so `jvm_env.sh`
 writes the relay into a `settings.xml` of the job's own `HOME` and points
 `user.home` there; the JVM's own downloads (the Maven wrapper's downloader) read
@@ -463,9 +463,9 @@ job may run (default 7200). Every build resolves its dependencies into `JVM_M2` 
 it is set (default: a directory under the pass's temporary directory). With
 `JVM_HEAP_MB` set, an upload or `DELTA_OUT` run gives every JVM that heap and a
 temporary directory inside its root build's own directory, as job mode does (below),
-so a rerun by hand builds within the worker's limits. `JVM_LOG_DIR` keeps each root's
-whole log there as `build-<n>-<root, with / as _>.log` when the run ends; job mode
-ignores it.
+so a rerun by hand builds within the worker's limits. In these modes each root's log
+is the last MiB of its build's output; `JVM_LOG_DIR` keeps each there as
+`build-<n>-<root, with / as _>.log` when the run ends. Job mode ignores it.
 
 Job mode (`JVM_JOB=1`, which needs `DELTA_OUT`; without it the harness exits 2)
 is the worker's: it runs the whole harness as one repository job, and every build
@@ -535,10 +535,11 @@ has the kind the worker records. Only the closing line,
 last of them, so it stays inside the output tail the worker classifies, and inside
 the 600 characters its record keeps, however many roots and modules built. A merge
 failure fails the pass too. A module without semanticdb payloads after a successful
-build simply indexes Java-only (the plugin is not declared). A window of deletions only emits the tombstones without a rebuild; a
-window with no JVM change at all uploads one empty delta so the watermark still
-advances. A window that changes or deletes a build file carries every source of its
-root, and a pom every source of every Maven root that builds (_Build roots_ below).
+build simply indexes Java-only (the plugin is not declared). A window of deletions
+only emits the tombstones without a rebuild; a window with no JVM change at all
+uploads one empty delta so the watermark still advances. A window that changes or
+deletes a build file carries every source of its root, and a pom every source of every
+Maven root that builds (_Build roots_ below).
 A full backfill emits only the tracked JVM files — scip-java also indexes what javac
 compiles out of untracked derived sources, and those rows would never be re-emitted
 or tombstoned. Each `pom.xml` directory under a Maven root that built, outside a

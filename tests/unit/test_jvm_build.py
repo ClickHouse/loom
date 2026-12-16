@@ -1,8 +1,8 @@
 """jvm_build.py: a repository job shares one Maven local repository, mounts
 the whole checkout (a module build reads its parent pom), sees only an
 allowlist of the harness's environment, reaches the network inside the sandbox
-through the job's relay, and reports the whole merged output of a build, a failed
-one's with nothing after it."""
+through the job's relay, and reports the merged output of a build, its last MiB, a
+failed one's with nothing after it."""
 
 from __future__ import annotations
 
@@ -96,9 +96,9 @@ def test_a_failed_build_reports_its_diagnostic(tmp_path: Path) -> None:
     assert "cannot resolve sibling artifact" in done.stderr
 
 
-def test_a_failed_build_reports_its_whole_output_last(tmp_path: Path) -> None:
-    """A failed build's log is its whole output, with no line of the helper's after it,
-    where the harness reads the cause."""
+def test_a_failed_build_reports_its_output_last(tmp_path: Path) -> None:
+    """A failed build's log is its output, whole when under a MiB, with no line of the
+    helper's after it, where the harness reads the cause."""
     done = _run(
         tmp_path,
         sys.executable,

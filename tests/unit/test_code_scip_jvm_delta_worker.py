@@ -1240,10 +1240,10 @@ async def test_an_entry_never_builds_a_root_its_prefixes_exclude(
     host: _Host, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The real harness in job mode, without the sandbox, over a checkout the real git
-    steps move to the head and the kept list the real ls_tree gives: an entry whose prefixes keep `app/` builds the
-    root `app` alone; the Maven root `tools` is never built, the skipped Gradle root
-    `tools2` shows on its skip line alone, and no note stands for sources it does not
-    keep."""
+    steps move to the head and the kept list the real ls_tree gives: an entry whose
+    prefixes keep `app/` builds the root `app` alone; the Maven root `tools` is never
+    built, the skipped Gradle root `tools2` shows on its skip line alone, and no note
+    stands for sources it does not keep."""
     from server.code.app.index import sandbox
     from tests.unit.test_run_jvm_delta_upload_mode import (
         _FAKE_MVN,

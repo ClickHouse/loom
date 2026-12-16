@@ -1024,7 +1024,7 @@ the sandbox, the relay's `-Dhttp.proxyHost`, `-Dhttp.proxyPort`, `-Dhttps.proxyH
 directory at or above the root's directory and puts it before `MAVEN_OPTS`, so when that
 file sets `-Xmx` the root keeps its own heap and the tier's `-Xmx` is left out. The
 harness looks no higher than the repository's top, and reads the file only when neither
-it nor its `.mvn/` is a link. To read a failed build's whole log, rerun the pass by hand
+it nor its `.mvn/` is a link. To read a failed build's log, rerun the pass by hand
 (_When a build fails_ below).
 
 `<MAVEN_SKIPS>` turns off reports, signing, checks and the package-phase plugins that
@@ -1162,7 +1162,7 @@ operator's entry reads a registry credential from a variable
 `LOOM_CODE_TIER_ENV_PASSTHROUGH` names; otherwise the artifact is gone or the host did not
 answer. Every kind retries every pass.
 
-To read a failed build's whole log, rerun the pass by hand where the worker runs: on the
+To read a failed build's log, rerun the pass by hand where the worker runs: on the
 workers' host, or on Helm inside the workers pod that holds the tier's checkout
 (`kubectl exec -it <workers pod> -- bash`; under the Postgres memory authority only the
 pod whose shard owns the entry has it, [entry shards](#entry-shards)). Clone the tier's
@@ -1185,7 +1185,8 @@ environment, which the converter needs; a source install runs
 `JVM_HEAP_MB` set, every JVM gets the worker's heap, `maxmem` and `java.io.tmpdir`, in
 place of an inherited `MAVEN_OPTS`. The run builds each command through the repository
 sandbox, as an upload does, and downloads its dependencies into its own work directory,
-never the worker's cache. Each root's whole log is then
+never the worker's cache. As in any upload or offline run, each root's log is the last
+MiB of its build's output, which the repository job keeps; it is then
 `/app/var/jvm-rerun/logs/build-<n>-<root, with / as _>.log` (the repository root's is
 `build-<n>-..log`). Remove `/app/var/jvm-rerun` afterwards.
 

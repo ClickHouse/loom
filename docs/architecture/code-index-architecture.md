@@ -669,16 +669,18 @@ through a link. In the worker's job mode the whole pass is one repository job, a
 sandbox around the pass is the boundary. A failed root does not stop the next one, so a
 pass names every failed root; it then publishes nothing, and the fixed line of each failed
 root, followed only by the closing line, ends the output, inside the tail the worker
-classifies. The harness picks each failed root's cause from the root's whole log
-(`jvm_roots.py failure`): the class (a build that failed, or a download that did, kinds
-`jvm_build` and `jvm_dependency`), a why for the causes with words of their own (a sandbox
-limit, the heap, a JDK the tier does not have, an artifact the repository builds outside
-the root's default build) and the log line that says it, with the tree's path dropped, in
-a fixed line of at most 450 characters. The download lines print last, so the last fixed
-line has the record's kind. The record keeps the last 600 characters of the output, which
-hold that line, and it is the record's `error_line` and the source of its fix. A root
-whose nearest `.mvn/jvm.config` (the one the mvn launcher reads, at or above the root's
-directory) sets `-Xmx` keeps the repository's heap for Maven's JVM.
+classifies. The harness picks each failed root's cause from the root's log
+(`jvm_roots.py failure`), whole in job mode and the last MiB of the build's output in
+upload and offline runs, where the build's repository job keeps only that: the class (a
+build that failed, or a download that did, kinds `jvm_build` and `jvm_dependency`), a why
+for the causes with words of their own (a sandbox limit, the heap, a JDK the tier does not
+have, an artifact the repository builds outside the root's default build) and the log line
+that says it, with the tree's path dropped, in a fixed line of at most 450 characters. The
+download lines print last, so the last fixed line has the record's kind. The record keeps
+the last 600 characters of the output, which hold that line, and it is the record's
+`error_line` and the source of its fix. A root whose nearest `.mvn/jvm.config` (the one
+the mvn launcher reads, at or above the root's directory) sets `-Xmx` keeps the
+repository's heap for Maven's JVM.
 
 `scip_to_delta.py` writes `delta_version` 3 for any JVM producer (`scip-jvm`,
 `scip-java`, `jvm`), which a build that applies versions 1 and 2 only refuses instead of

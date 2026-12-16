@@ -582,8 +582,8 @@ class _Log(NamedTuple):
     own_project: bool  # a Gradle line names a project of the build itself
     compiler_error: str  # the first line a compiler wrote an error on
     wrong: list[str] | None  # the lines under Gradle's "What went wrong"; None: no heading
-    maven: list[str]  # the first lines of the last run of [ERROR] lines, trailer left out
-    sbt: str  # the first line of the last run of [error] lines that is no trailer
+    maven: list[str]  # the first lines of the last [ERROR] run with one past its trailer
+    sbt: str  # the first line that is no trailer, of the last [error] run that has one
     last: str  # the last line that is not blank
 
 
@@ -631,11 +631,13 @@ def _scan(lines: Iterable[str]) -> _Log:
             if len(maven_run) < 3 and not _MAVEN_TRAILER.match(line):
                 maven_run.append(line)
         elif maven_run is not None:
-            maven, maven_run = maven_run, None
+            # a run of trailer lines alone (Maven's -e puts a stack trace between the
+            # summary and its trailer) keeps the run before it
+            maven, maven_run = maven_run or maven, None
         if line.startswith("[error]"):
             sbt_run = sbt_run or ("" if _SBT_TRAILER.match(line) else line)
         elif sbt_run is not None:
-            sbt, sbt_run = sbt_run, None
+            sbt, sbt_run = sbt_run or sbt, None
     if wrapper:
         first.setdefault(KILLED_WHY, wrapper)
     return _Log(
@@ -645,8 +647,8 @@ def _scan(lines: Iterable[str]) -> _Log:
         own_project,
         compiler_error,
         wrong,
-        maven if maven_run is None else maven_run,
-        sbt if sbt_run is None else sbt_run,
+        maven_run or maven,
+        sbt_run or sbt,
         last,
     )
 
@@ -654,9 +656,10 @@ def _scan(lines: Iterable[str]) -> _Log:
 def _cause(log: _Log) -> str:
     """The line that says why by its tool's rule: Gradle's first compiler error, else the
     line under its "What went wrong" heading (the one under "Execution failed for task"
-    when it starts with `> `); Maven's last run of [ERROR] lines past its trailer, read
-    through "Compilation failure" and the javac wrapper to the compiler's own words;
-    sbt's last run of [error] lines; else the log's last line."""
+    when it starts with `> `); Maven's last run of [ERROR] lines with a line past its
+    trailer, read through "Compilation failure" and the javac wrapper to the compiler's
+    own words; sbt's last run of [error] lines with a line past its trailer; else the
+    log's last line."""
     if log.wrong is not None and (log.compiler_error or log.wrong):
         if log.compiler_error:
             return log.compiler_error
@@ -856,7 +859,6 @@ def _shown(args: argparse.Namespace) -> None:
 
 
 def _failure(args: argparse.Namespace) -> None:
-    paths = _tracked(args)
     # the tree as the harness names it and as a JVM does (its working directory, links
     # resolved), the longer first so neither leaves part of the other
     trees = sorted(
@@ -878,7 +880,7 @@ def _failure(args: argparse.Namespace) -> None:
                 args.why,
                 lines,
                 trees,
-                lambda: declared_artifacts(paths, reader.read),
+                lambda: declared_artifacts(_tracked(args), reader.read),
             )
         )
 

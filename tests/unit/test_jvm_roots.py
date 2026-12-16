@@ -1135,6 +1135,45 @@ def test_failure_maven_compile(tmp_path: Path) -> None:
     assert _failure(tmp_path, MAVEN_COMPILE) == MAVEN_COMPILE_LINE
 
 
+_STACK_TRACE = (
+    "org.apache.maven.lifecycle.LifecycleExecutionException: Failed to execute goal "
+    "org.apache.maven.plugins:maven-compiler-plugin:3.13.0:compile (default-compile) on "
+    "project app: Compilation failure\n"
+    "\tat org.apache.maven.lifecycle.internal.MojoExecutor.doExecute2 (MojoExecutor.java:333)\n"
+    "Caused by: org.apache.maven.plugin.compiler.CompilationFailureException: Compilation "
+    "failure\n"
+    "\tat org.apache.maven.plugin.compiler.AbstractCompilerMojo.execute "
+    "(AbstractCompilerMojo.java:1219)\n"
+)
+# Maven's -e, which a repository's .mvn/maven.config can add: the stack trace parts the
+# summary from a trailer that holds no line of its own
+MAVEN_COMPILE_E = MAVEN_COMPILE.replace(
+    "[ERROR] -> [Help 1]\n", f"[ERROR] -> [Help 1]\n{_STACK_TRACE}"
+).replace(
+    "[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.\n", ""
+)
+
+
+@pytest.mark.parametrize(
+    ("log", "line"),
+    [
+        (MAVEN_COMPILE_E, MAVEN_COMPILE_LINE),
+        (
+            # a line that is no [error] line between the errors and the trailer
+            SBT_COMPILE.replace("[error] (Compile", "\n[error] (Compile"),
+            FAILED_LOGS["sbt_compile"][1],
+        ),
+    ],
+    ids=["maven_e", "sbt_parted_trailer"],
+)
+def test_a_run_of_trailer_lines_alone_keeps_the_run_before_it(
+    tmp_path: Path, log: str, line: str
+) -> None:
+    """A run of [ERROR] or [error] lines that holds only its tool's trailer names no
+    cause: the last run that holds a line past its trailer still gives it."""
+    assert _failure(tmp_path, log) == line
+
+
 def test_failure_maven_dependency(tmp_path: Path) -> None:
     line = _failure(tmp_path, MAVEN_DEPENDENCY)
     assert line == f">> jvm dependencies unavailable: ./: {_DEPENDENCY_ERROR}"

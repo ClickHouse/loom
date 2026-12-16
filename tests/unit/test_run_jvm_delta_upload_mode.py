@@ -3060,6 +3060,39 @@ def test_fixed_lines_build_before_dependency(tmp_path: Path) -> None:
     assert tier_health.classify(tail) == "jvm_dependency"
 
 
+_SIBLING_FAILURE = (
+    "[ERROR] Failed to execute goal on project svc: Could not resolve dependencies for project "
+    "com.acme:svc:jar:1.0: Could not find artifact com.acme:core:jar:1.0-SNAPSHOT in central"
+)
+
+
+@pytest.mark.parametrize("kept", [False, True])
+def test_a_missing_artifact_a_tracked_pom_declares_is_a_sibling_line(
+    tmp_path: Path, kept: bool
+) -> None:
+    """An artifact Maven could not find that a pom of the commit declares is the
+    repository's own, built outside the failed root's default build: a build line that
+    names it, never a dependency line. The poms are read from the commit, and a kept list
+    that leaves out the declaring root's sources still keeps its pom."""
+    core_pom = _POM.replace("com.example", "com.acme").replace("__ARTIFACT__", "core")
+    files = {
+        "core/pom.xml": core_pom,
+        "core/src/main/java/Core.java": "class Core {}\n",
+        "svc/pom.xml": _POM.replace("__ARTIFACT__", "svc"),
+        "svc/src/main/java/Svc.java": "class Svc {}\n",
+    }
+    work, head = _tree(tmp_path, "sibling", files)
+    _bins(tmp_path, scip_java=_failing_in(_FAKE_SCIP_JAVA, "svc", output=_SIBLING_FAILURE))
+    env = {"JVM_KEPT": _kept(tmp_path, "svc/pom.xml", "svc/src/main/java/Svc.java")}
+    done = _offline_pass(tmp_path, work, "--full", head, **(env if kept else {}))
+    assert done.returncode == 1
+    assert done.stderr.splitlines()[-2:] == [
+        ">> jvm build failed: svc (com.acme:core is built in this repository, not by this "
+        f"root's default build): {_SIBLING_FAILURE}",
+        _CLOSING,
+    ]
+
+
 def test_failure_line_printed(tmp_path: Path) -> None:
     """The fixed line carries the line of the root's whole log that says why, with the
     tree's path dropped: it names the file as the repository does, never the host's

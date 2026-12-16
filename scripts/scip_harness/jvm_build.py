@@ -12,8 +12,9 @@ The harness runs this helper from the Loom root in its own environment, so the
 settings `run_job` reads resolve as the server's do (the `.env` there,
 `LOOM_SETTINGS_FILE`). The build itself sees only `build_env`'s allowlist of that
 environment: no writer token, no deployment credential. In the sandbox the command
-runs behind `jvm_env.sh`, which gives the JVM tools the relay. The job's whole output
-is printed: on stdout when the command passes, on stderr when it does not.
+runs behind `jvm_env.sh`, which gives the JVM tools the relay. The job's output, its
+last MiB (the sandbox's `_TAIL_BYTES`), is printed: on stdout when the command passes,
+on stderr when it does not.
 
     jvm_build.py --cwd DIR --checkout DIR [--readonly DIR] --writable DIR
         --m2 DIR --timeout SECONDS -- <command> [args...]
@@ -39,8 +40,9 @@ _PASSED = (
     "HOME",
     "JAVA_HOME",
     "MAVEN_OPTS",
-    # the worker's heap and temporary directory for scip-java's own JVM, set by the
-    # harness's jvm_opts in a run given JVM_HEAP_MB
+    # jvm_opts's per-build JVM options in a run given JVM_HEAP_MB: scip-java's own JVM
+    # options (SCIP_JAVA_OPTS), and the heap and temporary directory every JVM of the
+    # build gets (JVM_HEAP_MB, JVM_TMP)
     "SCIP_JAVA_OPTS",
     "JVM_TMP",
     "JVM_HEAP_MB",
@@ -149,11 +151,11 @@ def main() -> int:
             network=True,
         )
     )
-    # The job's whole output is the build's log, which the harness keeps per root and
-    # reads a failed build's cause from (`jvm_roots.py failure`), as in job mode: no line
-    # of this helper's own comes after it, where the cause is read. merge_stderr=True
-    # puts the merged stream on stdout; both are written, so the compiler diagnostic
-    # reaches the log either way.
+    # The job's output, its last MiB (the sandbox's `_TAIL_BYTES`), is the build's log,
+    # which the harness keeps per root and reads a failed build's cause from
+    # (`jvm_roots.py failure`), as in job mode: no line of this helper's own comes after
+    # it, where the cause is read. merge_stderr=True puts the merged stream on stdout;
+    # both are written, so the compiler diagnostic reaches the log either way.
     out = sys.stdout if result.returncode == 0 else sys.stderr
     out.flush()
     out.buffer.write(result.stdout)
