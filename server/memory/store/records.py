@@ -1,4 +1,4 @@
-"""Active typed records of loom.memory_records: reads, and the supersede and decision
+"""Active typed records of loom.memory_records: reads, and the supersede and kind record
 tombstone copies; and the reads of a decision key's record history, of its rows inside a
 read scope and of the namespaces holding it."""
 
@@ -29,23 +29,24 @@ _ACTIVE = """org = {org:String}
   AND status = 'active'
   AND tombstoned_at IS NULL"""
 
-# The FROM and WHERE both writer sets below share: each key's live decision rows.
-_LIVE_DECISION_ROWS = """
+# The FROM and WHERE both writer sets below share: each key's live rows of the kind whose
+# records are read, whose type is the schema's name.
+_LIVE_KIND_ROWS = """
     FROM loom.memory FINAL
     WHERE org = {org:String}
       AND namespace = {ns:String}
       AND memory_key IN {keys:Array(String)}
-      AND memory_type = 'decision'
+      AND memory_type = {schema:String}
       AND tombstoned_at IS NULL"""
 
-# Each key's identities with a live decision row under it.
+# Each key's identities with a live row of the kind under it.
 _LIVE_WRITERS = f"""
-    SELECT memory_key, agent, user_id, session_id{_LIVE_DECISION_ROWS}
+    SELECT memory_key, agent, user_id, session_id{_LIVE_KIND_ROWS}
   """
 
 # Each key's identities whose live decision row is tagged decision:proposed.
 _PROPOSED_WRITERS = f"""
-    SELECT memory_key, agent, user_id, session_id{_LIVE_DECISION_ROWS}
+    SELECT memory_key, agent, user_id, session_id{_LIVE_KIND_ROWS}
       AND has(tags, {{proposed:String}})
   """
 
@@ -70,8 +71,8 @@ WHERE {_ACTIVE}"""
 _CLOSE_ACTIVE_RECORD = f"""{_COPY_ACTIVE_RECORDS}
   AND memory_key = {{key:String}}"""
 
-# Retires each key's record unless its writer still has a live decision row under the key.
-_TOMBSTONE_DECISION_RECORDS = f"""{_COPY_ACTIVE_RECORDS}
+# Retires each key's record unless its writer still has a live row of the kind under the key.
+_TOMBSTONE_KIND_RECORDS = f"""{_COPY_ACTIVE_RECORDS}
   AND memory_key IN {{keys:Array(String)}}
   AND (memory_key, identity_agent, user_id, session_id) NOT IN ({_LIVE_WRITERS})
 {_SEQUENTIAL}"""
@@ -79,7 +80,7 @@ _TOMBSTONE_DECISION_RECORDS = f"""{_COPY_ACTIVE_RECORDS}
 # The same against the live writers the Postgres authority holds, read apart from the copy:
 # only records below a version drawn before that read, and starting by `start_by` (server
 # ms) like a carried insert, so it never lands after an erasure waited out its publisher.
-_TOMBSTONE_DECISION_RECORDS_EXCEPT_WRITERS = f"""{_COPY_ACTIVE_RECORDS}
+_TOMBSTONE_KIND_RECORDS_EXCEPT_WRITERS = f"""{_COPY_ACTIVE_RECORDS}
   AND memory_key IN {{keys:Array(String)}}
   AND (memory_key, identity_agent, user_id, session_id)
       NOT IN {{live:Array(Tuple(String, String, String, String))}}
@@ -336,18 +337,19 @@ async def supersede_active_record(
     )
 
 
-async def tombstone_decision_records(
+async def tombstone_kind_records(
     org: str,
     namespace: str,
     keys: list[str],
     *,
+    schema: str,
     version: int,
     ch: _CHClient | None = None,
     live: list[tuple[str, str, str, str]] | None = None,
 ) -> None:
-    """Tombstone each key's active decision record unless its writer still has a live
-    decision row there, in one statement. Stamps `tombstoned_at` and the closed
-    `valid_to` with the current time.
+    """Tombstone each key's active record of `schema`, a kind's (`record_kinds.KINDS`),
+    unless its writer still has a live row of that kind there, in one statement. Stamps
+    `tombstoned_at` and the closed `valid_to` with the current time.
 
     Under Postgres the live writers are the heads the authority holds (`live` when the
     caller read them), and only records below `version` are copied."""
@@ -356,7 +358,7 @@ async def tombstone_decision_records(
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
-        "schema": SCHEMA_NAME,
+        "schema": schema,
         "keys": keys,
         "status": "tombstoned",
         "close": now,
@@ -365,25 +367,27 @@ async def tombstone_decision_records(
         "tombstoned_at": now,
     }
     if not pg.enabled():
-        await ch.execute(_TOMBSTONE_DECISION_RECORDS, params=params)
+        await ch.execute(_TOMBSTONE_KIND_RECORDS, params=params)
         return
     from server.core import rmt_carry
     from server.memory.store import pg_memory
 
     if live is None:
         # Read durably: a writer's absence retires its record.
-        live = await pg_memory.live_decision_writers(org, namespace, keys, durable=True)
+        live = await pg_memory.live_kind_writers(
+            org, namespace, keys, memory_type=schema, durable=True
+        )
     params["live"] = live
     params["start_by"] = round(await rmt_carry.measured_send_deadline(ch) * 1000)
     try:
         await ch.execute(
-            _TOMBSTONE_DECISION_RECORDS_EXCEPT_WRITERS,
+            _TOMBSTONE_KIND_RECORDS_EXCEPT_WRITERS,
             params=params,
             # Bounded as `pg.insert_bound_s` counts it, a zero write timeout included.
             settings={"max_execution_time": write_limit_s()},
         )
     except Exception as e:
-        late = late_send(e, "a decision record retirement")
+        late = late_send(e, "a kind record retirement")
         if late is None:
             raise
         raise late from None
@@ -592,7 +596,9 @@ async def live_writer_record(
     if pg.enabled():
         from server.memory.store import pg_memory
 
-        params["live"] = await pg_memory.live_decision_writers(org, namespace, [memory_key])
+        params["live"] = await pg_memory.live_kind_writers(
+            org, namespace, [memory_key], memory_type=SCHEMA_NAME
+        )
         if not params["live"]:
             return None
         sql = _LIVE_WRITER_RECORD_AMONG

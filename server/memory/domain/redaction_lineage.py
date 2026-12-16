@@ -7,10 +7,10 @@ copies are scrubbed with it, so neither the history nor a restore of a deleted k
 brings the text back. The key's live head is the memory's present and is left alone, as
 the redacted version would be.
 
-A decision's version has one more copy: the typed record `decision.record` writes from
-the same payload, under the same key and writer. A record carries no memory version,
-so `records_of_versions` names the records of the redacted versions by their stamps
-and their text.
+A version of a kind's key (a decision, requirement, hypothesis or experiment) has one
+more copy: the typed record its record op writes from the same fields, under the same
+key and writer. A record carries no memory version, so `records_of_versions` names the
+records of the redacted versions by their stamps and their text.
 """
 
 from __future__ import annotations
@@ -20,7 +20,9 @@ from collections.abc import Sequence
 from typing import Any, NamedTuple
 
 from server.core.hashing import sha256_value
+from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.decision_statement import memory_value
+from server.memory.domain.record_kinds import row_text
 
 REDACTED_VALUE = '"[REDACTED]"'  # a JSON string, as memory.set stores a string value
 
@@ -56,12 +58,13 @@ def later_copies(history: Sequence[Version], version: int, *, live: int | None) 
 
 
 class RecordStamp(NamedTuple):
-    """A decision record of a key and writer: its id, the first version stamp it was
-    written at and its stored fields."""
+    """A kind's record of a key and writer: its id, the first version stamp it was
+    written at, its stored fields and its schema, the kind's."""
 
     record_id: str
     first_version: int
     record_json: str
+    schema: str
 
 
 def records_of_versions(
@@ -71,10 +74,10 @@ def records_of_versions(
     *,
     live: int | None,
 ) -> list[str]:
-    """The ids of the `records` that belong to the `redacted` versions of a decision's
-    key (the named version and its later copies). `history` holds every version of the
-    key and writer, in any order, and `records` that writer's decision records of the
-    key. A record belongs to a redacted version by either rule:
+    """The ids of the `records` that belong to the `redacted` versions of a kind's key
+    (the named version and its later copies). `history` holds every version of the key
+    and writer, in any order, and `records` that writer's records of the key. A record
+    belongs to a redacted version by either rule:
 
     - written with it: the record's first stamp is at or after the version's and before
       the key's next version (no next version: no upper bound). One call stamps the row,
@@ -83,8 +86,8 @@ def records_of_versions(
       redacted one, is that version's whatever its stamp: the other call's record of
       two overlapping writes, or the head's when its row was stamped above a head from
       a faster clock and its record on the writer's own.
-    - states it: the record's statement, as `decision.record` builds the row's text from
-      the same fields, has the version's content hash. Two overlapping writes of one key
+    - states it: the record's statement, as its record op builds the row's text from the
+      same fields, has the version's content hash. Two overlapping writes of one key
       can land a record after the other call's row; its text still names its version.
 
     The live head (`live`, its version, None for none) is not redacted, and neither is
@@ -106,7 +109,7 @@ def records_of_versions(
     head_from = _run_start(ordered, seen, live)
     out: list[str] = []
     for r in records:
-        stated = _statement_hashes(r.record_json)
+        stated = _statement_hashes(r.record_json, r.schema)
         states_redacted = bool(stated & hashes)
         if (
             head_from is not None
@@ -137,18 +140,20 @@ def _run_start(ordered: Sequence[int], hashes: dict[int, str], live: int | None)
     return start
 
 
-def _statement_hashes(record_json: str) -> set[str]:
-    """The content hashes a decision row written from the record's fields can carry: its
-    statement as decided and as proposed (the stage is on the row's tag, not the
-    record), hashed as `memory.set` hashes a value. Empty for a record that is not a
-    JSON object."""
+def _statement_hashes(record_json: str, schema: str) -> set[str]:
+    """The content hashes a row of the `schema` kind written from the record's fields can
+    carry, hashed as `memory.set` hashes a value: a decision's statement as decided and as
+    proposed (the stage is on the row's tag, not the record), another kind's `row_text`.
+    Empty for a record that is not a JSON object."""
     try:
         fields: Any = json.loads(record_json or "{}")
     except ValueError:
         return set()
     if not isinstance(fields, dict):
         return set()
-    return {sha256_value(memory_value(fields, proposed=p)) for p in (False, True)}
+    if schema == SCHEMA_NAME:
+        return {sha256_value(memory_value(fields, proposed=p)) for p in (False, True)}
+    return {sha256_value(row_text(schema, fields))}
 
 
 def is_content_hash(value: str) -> bool:

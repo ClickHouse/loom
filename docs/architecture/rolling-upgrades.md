@@ -2112,7 +2112,7 @@ full stop covers it.
      too; it does not run every recorded redaction again. N-1 needs nothing for a
      record N deleted: its record reads no longer find it. After a rollback N-1
      leaves the records of the redactions it serves.
-     `tests/unit/test_redact_decision_records.py` checks the purge and the replay
+     `tests/unit/test_redact_kind_records.py` checks the purge and the replay
      of a recorded redaction; the mixed-version gate does not check this rule.
 
 113. **The copies a turn names** (`document_ids` on `knowledge.source.worker.stored`):
@@ -6716,6 +6716,33 @@ full stop covers it.
      state with Retry. The op reads existing tables and writes nothing: a rollback leaves
      nothing behind, and no erasure is affected. The mixed-version gate does not check
      this rule.
+
+346. **Kind state carries through every write** (migration
+     `257_operator_edges_declared_at.sql`, `KINDS_MIGRATION` in
+     `server/memory/domain/record_kinds.py`): the migration adds the nullable
+     `operator_edges.declared_at` column, which N neither writes nor reads and N-1
+     ignores. N keeps a head's tags under `kind-status:`, `kind-status-by:`,
+     `kind-status-on:`, `set-aside:`, `set-aside-on:` and `set-aside-note:` through
+     `memory.set`, `memory.update`, `memory.update_by_id`, `memory.bulk_set` and
+     `memory.import`, and drops a caller's tag under one of them in any case, so a tag a
+     client stored there on an older build stays on its row. A `memory.move` of a
+     requirement, hypothesis, experiment or decision row that holds such a tag carries the
+     source's to the destination and waits for `fleet_at(ch, KINDS_MIGRATION)`: while a
+     live replica predates the migration it answers 503 `OVERLOADED` with `retry_after_s`
+     30 and writes nothing. Every later writer of those tags waits for the same gate,
+     since an N-1 write that names tags replaces the row's whole list. N deletes a kind
+     row's record under the row's own schema, on a delete, a tombstone by id and a
+     Postgres delivery (the `DECISION_RECORD` target covers every kind), and
+     `memory.redact` deletes the record of any kind's redacted version; N-1 does both for
+     decisions only, and no record of another kind exists until the gate opens.
+     `memory.consolidate` on N leaves a decision with an active record or such a tag,
+     which an N-1 replica's pass can still merge. **Rollback**: the column stays and is
+     ignored; reserved tags stay and an older build serves them as plain tags, and its
+     `memory.set`, bulk set or update with tags replaces the whole list, so the set-aside
+     tags and note on each kind row it rewrites are lost for good, and a status returns
+     only at the next recompute after the roll forward. `tests/unit/test_kind_state_carry.py`
+     checks each writer and the move, and `tests/unit/test_kinds_migration_constant.py`
+     the gate's migration; the mixed-version gate does not check this rule.
 
 ## What checks them
 
