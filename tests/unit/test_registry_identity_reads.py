@@ -7,10 +7,10 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
-from typing import Any
+from typing import Any, cast
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 
 from server import boot
 from server.auth import (
@@ -32,14 +32,20 @@ from server.identity.api.models import NamespaceJoinInput, NamespaceListInput
 from server.identity.app import (
     account_admin,
     grants,
+    me_callers,
+    me_routes,
     namespace,
     namespace_kinds,
     namespace_membership,
     namespace_visibility,
 )
 from server.identity.store import namespaces
+from server.memory.app import served_reads
 
 ORG = "acme"
+# The sharing summary's read of the caller's grants: it holds one, whose visibility the
+# summary then reads.
+_MY_GRANTS = "SELECT namespace, role, granted_at"
 
 
 class Seams:
@@ -75,6 +81,8 @@ def seams(monkeypatch: pytest.MonkeyPatch) -> Iterator[Seams]:
 
     async def query_all(client: Any, sql: str, *args: Any, **kwargs: Any) -> list[Any]:
         out.ch.append(sql)
+        if _MY_GRANTS in sql:
+            return [{"namespace": "ns", "role": "viewer", "granted_at": None}]
         return []
 
     monkeypatch.setattr(ch.CHClient, "query_one", query_one)
@@ -102,10 +110,26 @@ async def _refused(*args: Any, **kwargs: Any) -> bool:
     return False
 
 
+async def _caller(request: Any) -> tuple[str, str]:
+    return "ann", ORG
+
+
+async def _spellings(org: str, subject: str) -> list[str]:
+    return [subject]
+
+
+async def _none_served(org: str, namespaces: list[str]) -> dict[str, int]:
+    return {}
+
+
 @pytest.fixture(autouse=True)
 def quiet(monkeypatch: pytest.MonkeyPatch) -> None:
-    """What the reads call beside the registry: no password hash, claim, link or data."""
+    """What the reads call beside the registry: no password hash, claim, link or data, and
+    a caller of the sharing summary."""
     monkeypatch.setattr(login, "verify_as_unknown", _nothing)
+    monkeypatch.setattr(me_callers, "caller_identity", _caller)
+    monkeypatch.setattr(me_callers, "lowered_aliases", _spellings)
+    monkeypatch.setattr(served_reads, "served_7d_by_namespace", _none_served)
     monkeypatch.setattr(jit, "holds_state", _refused)
     monkeypatch.setattr(sso_links, "link", _nothing)
     monkeypatch.setattr(agents, "account_change", _held)
@@ -122,7 +146,7 @@ def _reads() -> dict[str, Callable[[], Awaitable[Any]]]:
         "namespaces.account_handle": lambda: namespaces.account_handle(ORG, "Ann"),
         "namespaces.holds_login_email": lambda: namespaces.holds_login_email(ORG, "a@x.io"),
         "namespaces.labels": lambda: namespaces.labels(ORG, ["ns"]),
-        "namespaces.user_corrections_switch": lambda: namespaces.user_corrections_switch(ORG, "ns"),
+        "namespaces.switch": lambda: namespaces.switch(ORG, "ns", "link_suggestions"),
         "identity_index.named": lambda: identity_index.named(ORG, "a@x.io"),
         "identity_index.holds_registry_rows": lambda: identity_index.holds_registry_rows(ORG),
         "jit.registry_row": lambda: jit.registry_row(ORG, "ns"),
@@ -156,6 +180,7 @@ def _reads() -> dict[str, Callable[[], Awaitable[Any]]]:
         ),
         "sso_links.link_live": lambda: sso_links.link_live("a@x.io", [(ORG, "ns")], "admin"),
         "sso_links.attest_domain": lambda: sso_links.attest_domain("a@x.io", ORG, "ann", {}),
+        "me_routes.me_sharing_summary": lambda: me_routes.me_sharing_summary(cast(Request, None)),
     }
 
 

@@ -146,12 +146,17 @@ async def named(org: str, email: str) -> bool:
 
     if pg.enabled():
         # Compared here, as the router keys an address: Postgres's lower() folds by the
-        # database's locale. Only a release, a delete or an unlink asks, so reading the
-        # org's addresses is rare.
+        # database's locale. A release, a delete, a relink, a deactivation and each email
+        # grant's revoke ask, so the head narrows the rows first: after NFKC only an ASCII
+        # character lower-cases to ASCII, so an ASCII key is part of every address it
+        # matches once that is NFKC'd with its ASCII letters lowered.
         key = index_email(email)
-        rows = await pg_registry.select(
-            ("contact_email",), "org = $1 AND active AND contact_email <> ''", org
-        )
+        where, args = "org = $1 AND active AND contact_email <> ''", [org]
+        if key.isascii():
+            address = pg_registry.folded("normalize(contact_email, NFKC)")
+            where += f" AND strpos({address}, $2) > 0"
+            args.append(key)
+        rows = await pg_registry.select(("contact_email",), where, *args)
         return any(index_email(str(r["contact_email"])) == key for r in rows)
     with own_write_reads():
         row = await get_client().query_one(

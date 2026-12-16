@@ -108,10 +108,12 @@ async def _warn_on_stranded_namespaces(ch: Any, org: str, namespace: str) -> Non
 async def _stranded_in_head(org: str, namespace: str) -> tuple[int, list[str]]:
     """How many active namespaces of `org` but `namespace` and the personal ones the head
     holds, and the first `_WARN_SAMPLE` of them."""
-    where = "org = $1 AND namespace <> $2 AND namespace NOT LIKE 'personal-%' AND active"
-    n = await pg_registry.count(where, org, namespace)
-    rows = await pg_registry.select(
-        ("namespace",), f"{where} ORDER BY namespace LIMIT {_WARN_SAMPLE}", org, namespace
+    n, rows = await pg_registry.count_first(
+        "namespace",
+        "org = $1 AND namespace <> $2 AND namespace NOT LIKE 'personal-%' AND active",
+        org,
+        namespace,
+        limit=_WARN_SAMPLE,
     )
     return n, [str(r["namespace"]) for r in rows]
 
@@ -139,7 +141,7 @@ async def ensure_default_namespace_cached() -> None:
             org = settings.self_signup_org
             ch = get_client()
             if pg.enabled():
-                existing = await pg_registry.row(org, namespace)
+                existing = await pg_registry.row(org, namespace, ("active",))
             else:
                 existing = await ch.query_one(
                     "SELECT active FROM loom.namespaces FINAL "

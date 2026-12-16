@@ -184,7 +184,7 @@ async def _account_naming(email: str) -> dict[str, Any] | None:
 
     if pg.enabled():
         rows = await pg_registry.select(
-            ("org", "namespace"), "contact_email = $1 AND active LIMIT 1", email
+            ("org", "namespace"), "contact_email = $1 AND active", email, limit=1
         )
         return rows[0] if rows else None
     return await get_client().query_one(

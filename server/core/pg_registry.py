@@ -216,11 +216,16 @@ async def fetch(
     return None if row is None else as_row(row)
 
 
-async def row(org: str, namespace: str) -> dict[str, Any] | None:
-    """The head row of (org, namespace), active or not; None for a name never registered."""
+async def row(org: str, namespace: str, columns: Sequence[str] = ()) -> dict[str, Any] | None:
+    """The head row of (org, namespace), active or not, every column or only `columns`;
+    None for a name never registered."""
     if pg.unstorable((org, namespace)):
         return None
-    found = await pg.fetchrow(_ROW, org, namespace)
+    sql = _ROW
+    if columns:
+        names = ", ".join(_column(c) for c in columns)
+        sql = f"SELECT {names} FROM loom.namespaces WHERE org = $1 AND namespace = $2"
+    found = await pg.fetchrow(sql, org, namespace)
     return None if found is None else as_row(found)
 
 
@@ -246,19 +251,21 @@ async def select(
     """`columns` of the head rows matching `where` (a predicate on the head's columns, its
     arguments `$1`...), sorted by the columns `order` names and at most `limit` of them, as
     a mirror read returns them. No row holds text Postgres cannot store (`head_values`):
-    a list argument leaves such an element out, and a text argument holding it, which every
-    caller matches for equality or a prefix, matches no row."""
-    args = _storable(args)
-    if args is None:
+    a list argument leaves such an element out, and a text argument holding it, which a
+    caller matches by equality, prefix or substring, ends the read with no rows. A text
+    argument compared any other way (a cursor, the configured default namespace) is a
+    stored or validated name, which holds none."""
+    bound = _storable(args)
+    if bound is None:
         return []
     names = ", ".join(_column(c) for c in columns)
     sql = f"SELECT {names} FROM loom.namespaces WHERE {where}"
     if order:
         sql += " ORDER BY " + ", ".join(_sort_key(c) for c in order)
     if limit is not None:
-        args = (*args, limit)
-        sql += f" LIMIT ${len(args)}"
-    return [as_row(r) for r in await pg.fetch(sql, *args)]
+        bound = (*bound, limit)
+        sql += f" LIMIT ${len(bound)}"
+    return [as_row(r) for r in await pg.fetch(sql, *bound)]
 
 
 async def orgs() -> list[str]:
@@ -269,10 +276,10 @@ async def orgs() -> list[str]:
 
 async def count(where: str, *args: Any) -> int:
     """How many head rows match `where`, its arguments read as `select` reads them."""
-    args = _storable(args)
-    if args is None:
+    bound = _storable(args)
+    if bound is None:
         return 0
-    return int(await pg.fetchval(f"SELECT count(*) FROM loom.namespaces WHERE {where}", *args))
+    return int(await pg.fetchval(f"SELECT count(*) FROM loom.namespaces WHERE {where}", *bound))
 
 
 async def count_first(
@@ -280,25 +287,25 @@ async def count_first(
 ) -> tuple[int, list[dict[str, Any]]]:
     """How many head rows match `where`, and `column` of the first `limit` of them in its
     order, from one statement (one snapshot); arguments as `select` reads them."""
-    args = _storable(args)
-    if args is None:
+    bound = _storable(args)
+    if bound is None:
         return 0, []
     name = _column(column)
     sql = (
         f"SELECT {name}, count(*) OVER () AS n FROM loom.namespaces WHERE {where} "
-        f"ORDER BY {_sort_key(name)} LIMIT ${len(args) + 1}"
+        f"ORDER BY {_sort_key(name)} LIMIT ${len(bound) + 1}"
     )
-    rows = await pg.fetch(sql, *args, limit)
+    rows = await pg.fetch(sql, *bound, limit)
     return (int(rows[0]["n"]) if rows else 0), [as_row(r) for r in rows]
 
 
 async def matches(where: str, *args: Any) -> bool:
     """Whether any head row matches `where`, its arguments read as `select` reads them."""
-    args = _storable(args)
-    if args is None:
+    bound = _storable(args)
+    if bound is None:
         return False
     sql = f"SELECT EXISTS (SELECT 1 FROM loom.namespaces WHERE {where})"
-    return bool(await pg.fetchval(sql, *args))
+    return bool(await pg.fetchval(sql, *bound))
 
 
 def _storable(args: tuple[Any, ...]) -> tuple[Any, ...] | None:
