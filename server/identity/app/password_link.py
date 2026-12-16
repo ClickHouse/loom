@@ -35,7 +35,7 @@ router = APIRouter()
 
 # The SSO accounts (no password) naming an email, active, in one org or, for '', any.
 _SSO_ACCOUNTS = """
-    SELECT org, namespace FROM {namespaces}
+    SELECT org, namespace FROM loom.namespaces FINAL
     WHERE contact_email = {email:String} AND active = 1 AND password_hash = ''
       AND ({org:String} = '' OR org = {org:String})
     ORDER BY org, namespace
@@ -46,15 +46,15 @@ async def sso_accounts(email: str, org: str = "") -> list[dict[str, Any]]:
     email = email.strip().lower()
     if not email:  # agents' rows name no email: "" would match each of them
         return []
-    params: dict[str, Any] = {"email": email, "org": org}
-    with pg_registry.patching(
-        ("org", "namespace", "contact_email", "active", "password_hash"),
-        "contact_email = $2 AND active AND password_hash = '' AND ($3 = '' OR org = $3)",
-        email,
-        org,
-    ) as registry:
-        sql = _SSO_ACCOUNTS.replace("{namespaces}", await registry.source(params))
-        return await get_client().query_all(sql, params=params)
+    if pg.enabled():
+        return await pg_registry.select(
+            ("org", "namespace"),
+            "contact_email = $1 AND active AND password_hash = '' AND ($2 = '' OR org = $2) "
+            "ORDER BY org, namespace",
+            email,
+            org,
+        )
+    return await get_client().query_all(_SSO_ACCOUNTS, params={"email": email, "org": org})
 
 
 async def make_link(email: str, accounts: list[dict[str, Any]], *, by: str) -> str:

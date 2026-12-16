@@ -33,7 +33,7 @@ from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
-from server.core import ch_params, leases, pg, pg_cursors, pg_mirrors
+from server.core import ch_params, leases, pg, pg_cursors, pg_mirrors, pg_registry
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import as_aware_utc, naive_utc_now_seconds, to_naive_utc
 from server.core.grant_sql import LIVE_GRANT
@@ -425,7 +425,9 @@ async def inactive_namespaces(
     """The (org, namespace) pairs among `pairs` whose directory row is inactive."""
     if not pairs:
         return set()
-    with pg_mirrors.reading(pg_mirrors.orgs(k[0] for k in pairs)):
+    if pg.enabled():
+        rows = await pg_registry.keyed(("org", "namespace"), pairs, "NOT active")
+    else:
         rows = await (ch or _default_client()).query_all(
             "SELECT org, namespace FROM loom.namespaces FINAL "
             "WHERE (org, namespace) IN {keys:Array(Tuple(String, String))} AND active = false",
@@ -444,16 +446,20 @@ class DirectoryRow(NamedTuple):
 
 async def directory_row(org: str, namespace: str, *, ch: _CHClient | None = None) -> DirectoryRow:
     """The namespace's directory row as a source's refusal reads it; no row is neither."""
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+    if pg.enabled():
+        row = await pg_registry.row(org, namespace, ("active", "owner_email"))
+        claimed = row is not None and row["owner_email"] == namespace
+    else:
         row = await (ch or _default_client()).query_one(
             "SELECT active, owner_email = namespace AS claimed FROM loom.namespaces FINAL "
             "WHERE org = {org:String} AND namespace = {ns:String} LIMIT 1",
             params={"org": org, "ns": namespace},
         )
+        claimed = row is not None and bool(row["claimed"])
     if row is None:
         return DirectoryRow(inactive=False, claimed_at_signup=False)
     active = bool(row["active"])
-    return DirectoryRow(inactive=not active, claimed_at_signup=active and bool(row["claimed"]))
+    return DirectoryRow(inactive=not active, claimed_at_signup=active and claimed)
 
 
 async def get_source(
@@ -672,13 +678,20 @@ async def is_agent_home(
     """Whether the namespace's directory row is active, carries `tag` and names `agent`
     as its owner: the row `auth.agents.ensure_namespace` writes for an agent's own
     namespace."""
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
-        row = await (ch or _default_client()).query_one(
-            "SELECT 1 AS x FROM loom.namespaces FINAL "
-            "WHERE org = {org:String} AND namespace = {ns:String} AND active "
-            "AND has(tags, {tag:String}) AND owner_email = {agent:String} LIMIT 1",
-            params={"org": org, "ns": namespace, "tag": tag, "agent": agent},
+    if pg.enabled():
+        return await pg_registry.matches(
+            "org = $1 AND namespace = $2 AND active AND $3 = ANY(tags) AND owner_email = $4",
+            org,
+            namespace,
+            tag,
+            agent,
         )
+    row = await (ch or _default_client()).query_one(
+        "SELECT 1 AS x FROM loom.namespaces FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND active "
+        "AND has(tags, {tag:String}) AND owner_email = {agent:String} LIMIT 1",
+        params={"org": org, "ns": namespace, "tag": tag, "agent": agent},
+    )
     return row is not None
 
 
@@ -689,14 +702,22 @@ async def trust_made(
     starts with `prefix` and is not `claim_tag`: the mark a workload trust leaves on
     each agent's own namespace (`auth.agents.tag`), which no caller can set. An agent
     claim's mark starts the same way and names no trust."""
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
-        row = await (ch or _default_client()).query_one(
-            "SELECT 1 AS x FROM loom.namespaces FINAL "
-            "WHERE org = {org:String} AND namespace = {ns:String} "
-            "AND arrayExists(t -> startsWith(t, {prefix:String}) AND t != {claim:String}, tags) "
-            "LIMIT 1",
-            params={"org": org, "ns": namespace, "prefix": prefix, "claim": claim_tag},
+    if pg.enabled():
+        return await pg_registry.matches(
+            "org = $1 AND namespace = $2 AND EXISTS (SELECT 1 FROM unnest(tags) AS t(tag) "
+            "WHERE starts_with(tag, $3) AND tag <> $4)",
+            org,
+            namespace,
+            prefix,
+            claim_tag,
         )
+    row = await (ch or _default_client()).query_one(
+        "SELECT 1 AS x FROM loom.namespaces FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND arrayExists(t -> startsWith(t, {prefix:String}) AND t != {claim:String}, tags) "
+        "LIMIT 1",
+        params={"org": org, "ns": namespace, "prefix": prefix, "claim": claim_tag},
+    )
     return row is not None
 
 

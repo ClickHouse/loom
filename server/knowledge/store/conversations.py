@@ -16,7 +16,7 @@ from typing import Any, NotRequired, TypedDict, cast
 
 from pydantic import BaseModel, ConfigDict
 
-from server.core import org_registry, pg_mirrors, pg_registry
+from server.core import org_registry, pg, pg_mirrors, pg_registry
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.ch_errors import WIDTH_MISMATCH_CODE, error_code
 from server.core.ch_params import chunks
@@ -712,19 +712,22 @@ async def namespace_logging_enabled(
     are both "nobody has expressed a preference": defaulting those to on would
     keep transcripts for a namespace whose owner never answered the question.
 
-    Turn it on per namespace with `conversation.set_logging` or that switch.
+    Turn it on per namespace with `conversation.set_logging` or that switch. Under the
+    Postgres authority it reads the registry's head.
     """
+    if pg.enabled():
+        row = await pg_registry.row(org, namespace, ("conversation_logging_enabled",))
+        return bool(row and row["conversation_logging_enabled"])
     ch = ch or _default_client()
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
-        r = await ch.query_one(
-            """
-            SELECT conversation_logging_enabled AS e
-            FROM loom.namespaces FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-            LIMIT 1
-            """,
-            params={"org": org, "ns": namespace},
-        )
+    r = await ch.query_one(
+        """
+        SELECT conversation_logging_enabled AS e
+        FROM loom.namespaces FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+        LIMIT 1
+        """,
+        params={"org": org, "ns": namespace},
+    )
     if r is None or r.get("e") is None:
         return False
     return bool(r["e"])
