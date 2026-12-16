@@ -115,10 +115,9 @@ def test_supersedes_marks_d_superseded_with_d2_as_successor(loom: _Loom) -> None
     state = run(lambda: key_states(loom.org, loom.ns, [d]))[d]
     assert not state.live
     assert state.departure == "superseded" and state.successor_key == d2
-    # A retry finds no live row left at the key.
+    # The same call again finds D's row behind D2's and answers as the first call did.
     again = loom.record("How is a failed charge recovered?", supersedes=[d])
-    assert again["superseded_keys"] == []
-    assert [s["reason"] for s in again["supersedes_skipped"]] == ["unknown"]
+    assert again["superseded_keys"] == [d] and again["supersedes_skipped"] == []
 
 
 def test_record_d2_returns_s_in_resting_documents(loom: _Loom) -> None:

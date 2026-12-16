@@ -423,9 +423,9 @@ async def _checked_statement(
 
 
 def _write_status(e: BaseException) -> int:
-    """The status a failed edge write answers under: a server error's own, 503 when
-    ClickHouse did not answer or timed out, else 500; never a 4xx, which would read as the
-    request's fault."""
+    """The status a write that failed once the decision was recorded (an edge, a
+    supersede) answers under: a server error's own, 503 when ClickHouse did not answer or
+    timed out, else 500; never a 4xx, which would read as the request's fault."""
     if isinstance(e, LoomServerError) and e.status_code >= 500:
         return e.status_code
     if isinstance(e, TimeoutError) or is_connection_failure(e):
@@ -613,13 +613,9 @@ async def _supersede(
         result = await supersede_keys(
             input, new_key=key, new_memory_id=written.memory_id, follows=follows
         )
-    except Exception as e:
+    except Exception as e:  # re-raised: the decision is recorded, and the answer names it
         log.warning("decision.record: superseding %s failed for %s: %s", input.supersedes, key, e)
-        raise BackendUnavailableError(
-            f"decision {key} is recorded; superseding {', '.join(input.supersedes)} failed: "
-            "call decision.record again with the same fields",
-            operation="decision.record",
-        ) from e
+        raise _supersede_failed(e, key, input.supersedes) from e
     finally:
         follow_beside_response(
             org=input.org,
@@ -630,6 +626,24 @@ async def _supersede(
             user_id=input.user_id,
         )
     return result.superseded_keys, result.skipped
+
+
+def _supersede_failed(e: BaseException, key: str, keys: list[str]) -> LoomServerError:
+    """The answer to a supersede that failed once the decision `key` was recorded, naming
+    it: 503 BACKEND_UNAVAILABLE when the store did not answer, a server error's own code
+    and status, else 500 (`_write_status`)."""
+    message = (
+        f"decision {key} is recorded; superseding {', '.join(keys)} failed: call "
+        "decision.record again with the same fields"
+    )
+    status = _write_status(e)
+    if status == 503:
+        return BackendUnavailableError(message, operation="decision.record")
+    failed = LoomServerError(message)
+    if isinstance(e, LoomServerError) and e.status_code == status:
+        failed.code = e.code
+    failed.status_code = status
+    return failed
 
 
 async def _resting(org: str, namespace: str, keys: list[str]) -> RestingDocuments:

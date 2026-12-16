@@ -6585,6 +6585,7 @@ full stop covers it.
      `document_open_marks`, `document_marks` and `document_mark_events`. Loom
      ships no statement that deletes those rows: they hold documents' declared links and
      their mark history. The mixed-version gate does not check this rule.
+
 337. **Kind state on reads, and kind rows judged alone** (no migration): N serves
      `kind_state` on a requirement, hypothesis or experiment row, and on a decision while
      it is set aside, on `memory.get`, `memory.get_by_id`, `memory.list` (a
@@ -6601,6 +6602,7 @@ full stop covers it.
      `memory.consolidate` merge; the row stays retired after the rollout until a person
      restores it. N stores nothing N-1 does not read, and a rollback leaves nothing
      behind but such a retirement. The mixed-version gate does not check this rule.
+
 338. **Brief saves commit under a claim per brief** (`session.brief_save`; no migration):
      N reads the brief's head again under a claim on the brief, checks `if_revision`
      against it, and rebases its revision onto a head another save wrote since its first
@@ -6629,18 +6631,6 @@ full stop covers it.
      `tests/unit/test_latch_boot.py` and `tests/unit/test_mirror_latch_pg.py` check the
      copy and the proofs, and `tests/integration/test_mirror_latch_pg.py` checks them on a
      live ClickHouse and Postgres; the mixed-version gate does not check this rule.
-340. **`decision.record` supersedes the decisions it names** (no migration): N retires
-     the rows of each key in `supersedes` through the same steps as same-key supersession
-     and closes a key's record `superseded` once no row of it stands. N-1 names
-     `supersedes` in `ignored_args` and supersedes nothing; `APPLIED_FIELDS` names the
-     field, so the Python SDK raises `NotAppliedError` on such an answer. N-1 reads a
-     superseded record and a row with the audit reason `decision_supersedes` as it reads
-     any other: the record as closed, the reason as stored. N's answers carry
-     `superseded_keys`, `supersedes_skipped`, `resting_documents` and
-     `resting_documents_total` on `decision.record`, the two resting fields on
-     `decision.outcome` and `memory.backlinks`; N-1's answers lack them, which a reader
-     takes as none. **Rollback** is safe: the rows and records N retired are ordinary
-     superseded rows and records. The mixed-version gate does not check this rule.
 
 340. **A verified digest's send takes no refusal fence** (Postgres authority; migration
      `057_summary_deliveries.sql`, no setting and no gate): the transaction that checks a
@@ -7113,6 +7103,19 @@ full stop covers it.
      view of the ledger holds the rows of both builds for the window. A rollback leaves
      the rows where they are. `tests/unit/test_ledger_row_unchecked_namespace.py` checks
      N's rows and buckets. The mixed-version gate does not check this rule.
+
+368. **`decision.record` supersedes the decisions it names** (no migration): N retires
+     the rows of each key in `supersedes` through the same steps as same-key supersession
+     and closes a key's record `superseded` once no row of it stands. N-1 names
+     `supersedes` in `ignored_args` and supersedes nothing; `APPLIED_FIELDS` names the
+     field, so the Python SDK raises `NotAppliedError` on such an answer. N-1 reads a
+     superseded record and a row with the audit reason `decision_supersedes` as it reads
+     any other: the record as closed, the reason as stored. N's answers carry
+     `superseded_keys`, `supersedes_skipped`, `resting_documents` and
+     `resting_documents_total` on `decision.record`, the two resting fields on
+     `decision.outcome` and `memory.backlinks`; N-1's answers lack them, which a reader
+     takes as none. **Rollback** is safe: the rows and records N retired are ordinary
+     superseded rows and records. The mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -222,38 +222,52 @@ async def _live_same_key_rows(
 
 
 async def live_rows(
-    org: str, namespace: str, keys: list[str], *, ch: Any, scope: ReadFilters
+    org: str,
+    namespace: str,
+    keys: list[str],
+    *,
+    ch: Any,
+    scope: ReadFilters,
+    superseded_by: str = "",
 ) -> list[dict[str, Any]]:
     """The live rows of `keys` inside `scope` that a supersession may retire, each with its
-    identity, type, value, `pinned` and `tags`; under Postgres the authority's heads."""
+    identity, type, status, value, `pinned` and `tags`; with `superseded_by`, also the rows
+    already superseded behind that row. Under Postgres the authority's heads."""
     if pg.enabled():
         heads = await pg_memory.live_key_heads(org, namespace, keys, scope=scope)
+        behind = ("superseded", superseded_by) if superseded_by else None
         return [
             {
                 "memory_id": str(h["memory_id"]),
                 **{c: h[c] for c in ("namespace", "agent", "user_id", "session_id")},
                 "memory_key": h["memory_key"],
                 "memory_type": h["memory_type"],
+                "status": h.get("status"),
                 "value": h.get("value"),
                 "pinned": h.get("pinned"),
                 "tags": h.get("tags"),
             }
             for h in heads
             if h.get("status") in _SUPERSEDABLE
+            or (h.get("status"), h.get("superseded_by")) == behind
         ]
     # The rows this write inserted moments ago must be visible so they are recognised as
     # the new rows and not retired themselves (CH Cloud replicas; no-op on plain
     # MergeTree).
     params: dict[str, Any] = {"org": org, "ns": namespace, "keys": keys}
     in_scope = scope_and(scope, params)
+    statuses = "status IN ('active', 'duplicate', 'conflicted')"
+    if superseded_by:
+        params["by"] = superseded_by
+        statuses = f"({statuses} OR (status = 'superseded' AND superseded_by = {{by:String}}))"
     rows: list[dict[str, Any]] = await ch.query_all(
         f"""
         SELECT toString(memory_id) AS memory_id, namespace, agent, user_id, session_id,
-               memory_key, memory_type, value, pinned, tags
+               memory_key, memory_type, status, value, pinned, tags
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL
-          AND status IN ('active', 'duplicate', 'conflicted'){in_scope}
+          AND {statuses}{in_scope}
         SETTINGS select_sequential_consistency = 1
         """,
         params=params,

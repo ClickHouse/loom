@@ -440,6 +440,36 @@ async def test_a_supersede_closes_the_record_once_its_writers_row_stands_no_more
 
 
 @pytest.mark.asyncio
+async def test_the_supersede_read_takes_live_rows_and_those_behind_the_new_row(
+    local: KeptCH,
+) -> None:
+    # decision.record `supersedes` sent again reads the rows its first call retired behind
+    # its decision's row; a row retired behind another row is none of them.
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.app import key_supersession
+
+    rows = []
+    for agent, status, by in (
+        ("live", "active", ""),
+        ("behind", "superseded", "new-row"),
+        ("other", "superseded", "another-row"),
+    ):
+        row = _memory_row(agent, "decision", 1)
+        row.update(status=status, superseded_by=by)
+        rows.append(row)
+    await local.insert("loom.memory", rows)
+
+    async def read(superseded_by: str = "") -> set[tuple[str, str]]:
+        found = await key_supersession.live_rows(
+            "o", "n", [_KEY], ch=local, scope=WHOLE_NAMESPACE, superseded_by=superseded_by
+        )
+        return {(r["agent"], r["status"]) for r in found}
+
+    assert await read() == {("live", "active")}
+    assert await read("new-row") == {("live", "active"), ("behind", "superseded")}
+
+
+@pytest.mark.asyncio
 async def test_a_refused_memory_row_leaves_no_active_record(
     local: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:

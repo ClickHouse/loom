@@ -1,6 +1,7 @@
 """decision.record `supersedes` over stubbed stores: which named decisions retire behind
-the new one, how each other key is answered, and the refusals before and after the
-write. The record's close is in test_decision_retirement.py (clickhouse-local)."""
+the new one, how each other key is answered, the refusals before and after the write,
+and the same call sent again after a failure. The record's close and the read of rows
+already behind the new one are in test_decision_retirement.py (clickhouse-local)."""
 
 from __future__ import annotations
 
@@ -9,7 +10,14 @@ from typing import Any
 
 import pytest
 
-from server.core.errors import AuthInsufficientError, BackendUnavailableError, ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    BackendTimeoutError,
+    BackendUnavailableError,
+    LoomServerError,
+    NotFoundError,
+    ValidationError,
+)
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import decision_supersede as ds
 from server.memory.app import decisions as svc
@@ -32,6 +40,7 @@ def _row(mid: str, key: str, *, user: str = "-", session: str = "-", **kw: Any) 
         "memory_key": key,
         "memory_type": "decision",
         "value": f"text of {mid}",
+        "status": "active",
         "pinned": 0,
         "tags": [],
         **kw,
@@ -39,20 +48,23 @@ def _row(mid: str, key: str, *, user: str = "-", session: str = "-", **kw: Any) 
 
 
 class _World:
-    """The stores supersede_keys reads and writes: the live rows (each as written), which
-    of them are locked, the standing of the successor each would retire behind, and what
-    was retired, recorded and closed."""
+    """The stores supersede_keys reads and writes: the rows (each as written), which of
+    them are locked or retyped since the read, the standing of the successor each would
+    retire behind, what was retired, recorded and closed, and how the retirement fails
+    (`fail`, raised before the write or, with `fail_after_write`, after it)."""
 
     def __init__(self, rows: list[dict]) -> None:
         self.rows = rows
         self.locked: set[str] = set()
+        self.retyped: dict[str, str] = {}
         self.behind: dict[str, float] = {}
         self.retired: list[str] = []
         self.planned: list[dict] = []
         self.settled: list[dict] = []
         self.kept: list[dict] = []
         self.closed: list[tuple[list[str], str]] = []
-        self.fail = False
+        self.fail: BaseException | None = None
+        self.fail_after_write = False
         self.scope_refused = False
 
 
@@ -61,7 +73,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     from server.memory import store
     from server.memory.app import key_supersession
     from server.memory.app import standing as row_standing
-    from server.memory.domain import lock
 
     w = _World([])
 
@@ -70,8 +81,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             raise AuthInsufficientError("the token's scope does not resolve")
         return WHOLE_NAMESPACE
 
-    async def live_rows(org, namespace, keys, *, ch, scope):
-        return [dict(r) for r in w.rows if r["memory_key"] in keys]
+    async def live_rows(org, namespace, keys, *, ch, scope, superseded_by=""):
+        def read(r: dict) -> bool:
+            if r["status"] == "superseded":
+                return bool(superseded_by) and r.get("superseded_by") == superseded_by
+            return True
+
+        return [dict(r) for r in w.rows if r["memory_key"] in keys and read(r)]
 
     async def behind(org, namespace, victims, *, ch=None, known=()):
         assert all(v["superseded_by"] == _NEW_ID for v in victims)
@@ -84,22 +100,28 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     async def supersede(org, victims, *, namespace, ch=None, skip=None, strong=False, **kw):
         assert strong, "the retirement reads read-your-writes"
-        if w.fail:
-            raise RuntimeError("insert failed")
+        if w.fail is not None and not w.fail_after_write:
+            raise w.fail
         stored = {r["memory_id"]: r for r in w.rows}
         heads = [
             SimpleNamespace(
-                memory_id=v["memory_id"],
-                status="active",
-                pinned=bool(stored[v["memory_id"]]["pinned"]),
-                source_class=stored[v["memory_id"]].get("source_class", "asserted"),
+                memory_id=mid,
+                memory_type=w.retyped.get(mid, stored[mid]["memory_type"]),
+                status=stored[mid]["status"],
+                pinned=bool(stored[mid]["pinned"]),
+                lock_mode="read_only" if mid in w.locked else "",
+                source_class=stored[mid].get("source_class", "asserted"),
                 version=1,
             )
-            for v in victims
+            for mid in (v["memory_id"] for v in victims)
         ]
         written = [h for h in heads if not skip(h)]
+        for h in written:
+            stored[h.memory_id].update(status="superseded", superseded_by=_NEW_ID)
         w.retired += [h.memory_id for h in written]
         kw["on_written"]([{"memory_id": h.memory_id, "version": 2} for h in written])
+        if w.fail is not None:
+            raise w.fail  # the embeddings mirror, after loom.memory took the write
         return len(written)
 
     async def settle(*, org, namespace, retired, reason, follows, agent="", intent=None):
@@ -117,7 +139,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(ds, "get_client", lambda: object())
     monkeypatch.setattr(key_supersession, "live_rows", live_rows)
     monkeypatch.setattr(row_standing, "behind", behind)
-    monkeypatch.setattr(lock, "refuses_retirement", lambda row: row.memory_id in w.locked)
     monkeypatch.setattr(ds, "owe_retirements", owe)
     monkeypatch.setattr(store, "supersede_duplicates", supersede)
     monkeypatch.setattr(ds, "settle_retirements", settle)
@@ -207,7 +228,7 @@ async def test_pinned_row_is_not_permitted_with_the_unpin_message(world: _World)
         _E: ("not_permitted", ds._PINNED_OR_LOCKED),
         _F: ("not_permitted", ds._OUTRANKED),
     }
-    assert "memory.unpin" in ds._PINNED_OR_LOCKED
+    assert "memory.unpin" in ds._PINNED_OR_LOCKED and "memory.unlock" in ds._PINNED_OR_LOCKED
     assert result.superseded_keys == [] and world.closed == []
 
 
@@ -225,21 +246,70 @@ async def test_proposed_with_supersedes_is_refused(monkeypatch: pytest.MonkeyPat
     assert "stage decided" in refused.value.message
 
 
+@pytest.mark.parametrize(
+    ("failure", "status", "code"),
+    [
+        (TimeoutError("ClickHouse did not answer"), 503, "BACKEND_UNAVAILABLE"),
+        (BackendTimeoutError("the write ran past 60 s"), 504, "BACKEND_TIMEOUT"),
+        (NotFoundError("no such schema"), 500, "INTERNAL_ERROR"),
+        (KeyError("memory_id"), 500, "INTERNAL_ERROR"),
+    ],
+)
 async def test_supersede_failure_names_the_recorded_key(
-    world: _World, monkeypatch: pytest.MonkeyPatch
+    world: _World, monkeypatch: pytest.MonkeyPatch, failure: Exception, status: int, code: str
 ) -> None:
+    # 503 only when the store did not answer: a defect answers 500, never a 4xx.
     from server.memory.app import decision as h
 
     followed: list[Any] = []
     monkeypatch.setattr(h, "follow_beside_response", lambda **kw: followed.append(kw))
     world.rows = [_row("team-d", _D)]
-    world.fail = True
+    world.fail = failure
     written = h.WrittenDecision(record_id="rec-1", memory_id=_NEW_ID)
-    with pytest.raises(BackendUnavailableError) as failed:
+    with pytest.raises(LoomServerError) as failed:
         await h._supersede(record_input(supersedes=[_D]), _NEW, written)
+    assert (failed.value.status_code, failed.value.code) == (status, code)
     message = failed.value.message
     assert f"decision {_NEW} is recorded" in message and _D in message
     assert "call decision.record again with the same fields" in message
     # What did retire before the failure is still followed.
     assert [kw["op"] for kw in followed] == ["decision.record"]
     assert world.closed == []
+
+
+async def test_the_same_call_again_supersedes_what_a_failed_call_retired(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The rows retired, then the call failed before the records closed. The same call
+    # again finds them behind its decision's row: it retires nothing more, answers the key
+    # as the first call would have, and closes its record.
+    from server.memory.app import decision as h
+
+    monkeypatch.setattr(h, "follow_beside_response", lambda **kw: None)
+    world.rows = [
+        _row("team-d", _D),
+        _row("team-e", _E),
+        _row("other-e", _E, user="u2"),
+        _row("old-f", _F, status="superseded", superseded_by="another-row"),
+    ]
+    world.fail, world.fail_after_write = TimeoutError("the mirror did not answer"), True
+    inp = record_input(supersedes=[_D, _E, _F], user_id="u1", session_id="s1")
+    written = h.WrittenDecision(record_id="rec-1", memory_id=_NEW_ID)
+    with pytest.raises(BackendUnavailableError):
+        await h._supersede(inp, _NEW, written)
+    assert sorted(world.retired) == ["team-d", "team-e"] and world.closed == []
+    world.fail = None
+    superseded, skipped = await h._supersede(inp, _NEW, written)
+    assert superseded == [_D] and world.closed == [([_D], "superseded")]
+    assert {s.key: s.reason for s in skipped} == {_E: "not_permitted", _F: "unknown"}
+    assert sorted(world.retired) == ["team-d", "team-e"]
+
+
+async def test_a_row_retyped_since_the_read_is_left_and_its_key_unknown(world: _World) -> None:
+    # A row retyped to a requirement is judged alone: no retirement across keys takes it,
+    # and the key no longer holds a decision.
+    world.rows = [_row("team-d", _D)]
+    world.retyped = {"team-d": "requirement"}
+    result = await _supersede(_D)
+    assert world.retired == [] and result.superseded_keys == []
+    assert [s.reason for s in result.skipped] == ["unknown"]

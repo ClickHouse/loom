@@ -107,7 +107,7 @@ class MemoryBacklinksInput(_Identity):
     """What points at one memory: its version chain, the
     digests whose lineage names it, the typed links in and out of it, how
     many evidence turns support it, and the memories that share its
-    entities."""
+    entities. For a decision key, also the documents that rest on it."""
 
     # The memory whose inbound references are read.
     memory_key: str

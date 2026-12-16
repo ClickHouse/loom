@@ -1223,7 +1223,9 @@ class BackendUnavailableError(LoomServerError):
     another time answers it when each of its three readings of a page met an erasure the
     reading before it lacked: resend once the erasures have landed. `cost.summary` answers
     it when the cost rollup refreshed between its two reads three times running: resend
-    the call.
+    the call. `decision.record` answers it when the store did not answer while it retired
+    the decisions `supersedes` names, once the decision itself was recorded: resend the
+    same call, which supersedes them.
     A read of several memory keys answers it when each of its four fetches lacked the
     version its locate had just named for a key, because the key was written again and
     that version merged away, or the fetch's replica trails the locate's: resend the

@@ -164,8 +164,8 @@ Record a DECISION as a first-class object — call it whenever you choose betwee
 | `notes_settled` | `list[SettledNote]` | Each upstream change this call cleared, with every row it cleared it on: a depends_on edge written again clears its note on every row at the decision's key, and new decision text clears every note on the decision's own row. |
 | `answered_via` | `str` | How the answer came, as stored: `in_session` when the call's run is the caller's own, `mcp` over MCP, `agent_http` for a call whose consumer is `loom-cli-agent`; '' otherwise. |
 | `addressed_to` | `str` | The person the decision is for, set by the server (the run's person for an `in_session` decision); '' for anyone. |
-| `superseded_keys` | `list[str]` | The `supersedes` keys this call superseded, in the order sent; a retry finds them superseded already and answers them `unknown`. |
-| `supersedes_skipped` | `list[SupersedeSkipped]` | The `supersedes` keys left as they were, each with why. |
+| `superseded_keys` | `list[str]` | The `supersedes` keys superseded behind this decision, in the order sent; the same call sent again answers them here again. |
+| `supersedes_skipped` | `list[SupersedeSkipped]` | The `supersedes` keys not superseded, each with why. |
 | `resting_documents` | `list[RestingDocumentOut]` | Documents you can read that rest on a decision this call changed (one it superseded, or this key when its claims changed); they will be marked possibly stale. |
 | `resting_documents_total` | `int` | How many such documents you can read, counted up to 1000. |
 | `ignored_args` | `list[str]` | Request fields not applied: `answered_via` when it was not stored as sent. |

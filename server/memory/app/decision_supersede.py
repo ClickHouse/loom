@@ -2,7 +2,9 @@
 decision their successor. Same-key supersession's steps
 (`key_supersession.supersede_same_key_rows`) over other keys, with the caller's authority:
 team rows and the caller's own rows retire; another person's row, a pinned or locked one,
-or one that outranks the new row is reported and stays live."""
+or one that outranks the new row is reported and stays live. The same call sent again
+answers a key whose rows already left behind its decision as superseded, so a call that
+failed after rows retired closes their records when it is sent again."""
 
 from __future__ import annotations
 
@@ -32,12 +34,14 @@ from server.memory.domain.decision_schema import SCHEMA_NAME, is_decision_key
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.store import MemoryRow, next_version, tombstone_kind_records
 
-_PINNED_OR_LOCKED = "pinned or locked; an admin unpins it with memory.unpin"
+_PINNED_OR_LOCKED = (
+    "pinned or locked; an admin unpins it with memory.unpin or unlocks it with memory.unlock"
+)
 _OUTRANKED = (
     "it stands above this decision (attested, or from a more trusted source); both are "
     "flagged for review"
 )
-_OTHERS = "a decision of another person or session; its writer or an admin supersedes it"
+_OTHERS = "a decision of another person or session; its writer supersedes it"
 _UNKNOWN = "no live decision you can read at this key in {namespace}"
 _SAME = "this is the key this call records"
 
@@ -49,17 +53,16 @@ class SupersedeResult:
 
 
 class _Tracker(RetirementTracker):
-    """A retirement tracker that also keeps the rows it refused while they were live
-    (pinned or locked; `outranked` keeps those of higher standing)."""
+    """A retirement tracker over rows of other keys that also keeps the live rows a pin or
+    a lock held (`outranked` keeps those of higher standing)."""
 
     def __init__(self, behind: Mapping[str, float]) -> None:
-        super().__init__(lock.refuses_retirement, behind=behind)
+        super().__init__(lock.refuses_cross_key_retirement, behind=behind)
         self.held: set[str] = set()
 
     def skip(self, row: MemoryRow) -> bool:
-        outranked = len(self.outranked)
         refused = super().skip(row)
-        if refused and row.status in LIVE_STATUSES and len(self.outranked) == outranked:
+        if refused and row.status in LIVE_STATUSES and (row.pinned or lock.effective_mode(row)):
             self.held.add(str(row.memory_id))
         return refused
 
@@ -77,22 +80,26 @@ async def supersede_keys(
     """Retire the live decision rows of `input.supersedes` the caller may retire behind
     `new_memory_id`, the row of the decision `new_key` this call wrote, and close the
     records of the keys left with no live row; each key not superseded is answered with
-    why. The retired pairs go to `follows`. A key outside the caller's read scope answers
-    as one that holds no live decision."""
+    why. The retired pairs go to `follows`. A key whose rows already left behind
+    `new_memory_id` (the same call, sent again after it failed) answers as superseded, and
+    its record closes too. A key outside the caller's read scope answers as one that holds
+    no live decision."""
     keys = list(dict.fromkeys(k.strip() for k in input.supersedes))
     unknown = _UNKNOWN.format(namespace=input.namespace)
     wanted = [k for k in keys if k != new_key and is_decision_key(k)]
-    rows = await _live_decisions(input, wanted)
+    rows = await _decision_rows(input, wanted, new_memory_id)
+    done = {r["memory_key"] for r in rows if r["status"] == "superseded"}
+    live = [r for r in rows if r["status"] != "superseded"]
     planned = [
         {**key_supersession.victim(r, new_memory_id), "superseded_by_key": new_key}
-        for r in rows
+        for r in live
         if _may_retire(r, input.user_id, input.session_id) and not r.get("pinned")
     ]
     retired, held, outranked = await _retire(input, planned, follows)
     superseded: list[str] = []
     skipped: list[SupersedeSkipped] = []
     for key in keys:
-        at = [r for r in rows if r["memory_key"] == key]
+        at = [r for r in live if r["memory_key"] == key]
         mine = [r for r in at if _may_retire(r, input.user_id, input.session_id)]
         ids = {str(r["memory_id"]) for r in mine}
         if key == new_key:
@@ -103,10 +110,10 @@ async def supersede_keys(
             skipped.append(_not_permitted(key, _OUTRANKED))
         elif len(mine) < len(at):
             skipped.append(_not_permitted(key, _OTHERS))
-        elif not ids & retired:  # nothing live, or every row retired since the read
-            skipped.append(SupersedeSkipped(key=key, reason="unknown", message=unknown))
-        else:
+        elif ids & retired or key in done:
             superseded.append(key)
+        else:  # nothing live, or every row retired since the read
+            skipped.append(SupersedeSkipped(key=key, reason="unknown", message=unknown))
     if superseded:
         await tombstone_kind_records(
             input.org,
@@ -123,9 +130,11 @@ def _not_permitted(key: str, message: str) -> SupersedeSkipped:
     return SupersedeSkipped(key=key, reason="not_permitted", message=message)
 
 
-async def _live_decisions(input: DecisionRecordInput, keys: list[str]) -> list[dict[str, Any]]:
-    """The live decision rows of `keys` inside the caller's read scope; none when that
-    scope does not resolve."""
+async def _decision_rows(
+    input: DecisionRecordInput, keys: list[str], new_memory_id: str
+) -> list[dict[str, Any]]:
+    """The decision rows of `keys` inside the caller's read scope that are live or already
+    superseded behind `new_memory_id`; none when that scope does not resolve."""
     if not keys:
         return []
     try:
@@ -133,7 +142,7 @@ async def _live_decisions(input: DecisionRecordInput, keys: list[str]) -> list[d
     except (AuthInsufficientError, IdentityIncompleteError):
         return []
     rows = await key_supersession.live_rows(
-        input.org, input.namespace, keys, ch=get_client(), scope=scope
+        input.org, input.namespace, keys, ch=get_client(), scope=scope, superseded_by=new_memory_id
     )
     return [r for r in rows if r["memory_type"] == "decision"]
 

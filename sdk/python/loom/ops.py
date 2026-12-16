@@ -14680,7 +14680,7 @@ class SettledRow(TypedDict, total=False):
 
 
 class SupersedeSkipped(TypedDict, total=False):
-    "A `supersedes` key left as it was."
+    "A `supersedes` key not superseded: it holds a live decision, or none you may retire."
 
     key: Required[str]
     reason: Required[Literal["unknown", "same_key", "not_permitted"]]

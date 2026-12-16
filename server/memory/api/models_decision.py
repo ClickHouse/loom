@@ -105,7 +105,7 @@ class DecisionRecordInput(BaseModel):
 
 
 class SupersedeSkipped(BaseModel):
-    """A `supersedes` key left as it was."""
+    """A `supersedes` key not superseded: it holds a live decision, or none you may retire."""
 
     key: str
     # `unknown` (no live decision you can read at the key), `same_key` (the key this call
@@ -159,10 +159,10 @@ class DecisionRecordOutput(BaseModel):
     # The person the decision is for, set by the server (the run's person for an
     # `in_session` decision); '' for anyone.
     addressed_to: str = ""
-    # The `supersedes` keys this call superseded, in the order sent; a retry finds them
-    # superseded already and answers them `unknown`.
+    # The `supersedes` keys superseded behind this decision, in the order sent; the same
+    # call sent again answers them here again.
     superseded_keys: list[str] = Field(default_factory=list)
-    # The `supersedes` keys left as they were, each with why.
+    # The `supersedes` keys not superseded, each with why.
     supersedes_skipped: list[SupersedeSkipped] = Field(default_factory=list)
     # Documents you can read that rest on a decision this call changed (one it superseded,
     # or this key when its claims changed); they will be marked possibly stale. At most 20.

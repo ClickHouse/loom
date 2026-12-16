@@ -631,6 +631,43 @@ def test_outcome_answers_resting_documents_when_the_outcome_digest_moves(env) ->
     assert again.resting_documents == [] and again.next == ""
 
 
+def test_a_failed_resting_read_lists_none_and_the_decision_stands(env, monkeypatch) -> None:
+    from server.memory.api.models_decision import DecisionOutcomeInput
+    from server.memory.app.decision_supersede import SupersedeResult
+    from server.observability import degradations
+
+    ch, calls, h = env
+    old = svc.decision_key("Deploy", "Hotfix forward on a bad image?")
+
+    async def supersede(input, *, new_key, new_memory_id, follows):
+        return SupersedeResult([old], [])
+
+    async def unread(org, ns, keys, *, cap=20):
+        raise TimeoutError("the link table did not answer")
+
+    monkeypatch.setattr(h, "supersede_keys", supersede)
+    monkeypatch.setattr(h, "resting_documents", unread)
+    degradations.begin()
+    out = asyncio.run(h.handle_decision_record(record_input(supersedes=[old])))
+    assert out.superseded_keys == [old] and out.record_id
+    assert out.resting_documents == [] and out.resting_documents_total == 0
+    assert "rests on" not in out.next
+    outcome = asyncio.run(
+        h.handle_decision_outcome(
+            DecisionOutcomeInput(
+                org="o",
+                namespace="n",
+                memory_key=out.memory_key,
+                realized_outcome="rollback took 90s",
+                success=True,
+            )
+        )
+    )
+    assert outcome.updated and outcome.resting_documents == []
+    assert outcome.resting_documents_total == 0 and outcome.next == ""
+    assert degradations.current() == ["decision: resting_documents_unread (TimeoutError)"]
+
+
 def test_the_writer_read_and_the_tombstone_are_sequential() -> None:
     # Pinned by text: a single-node engine treats the setting as a no-op, so no local
     # test can show a replica missing the delete's tombstone.

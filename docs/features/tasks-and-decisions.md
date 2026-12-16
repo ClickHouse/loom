@@ -456,11 +456,11 @@ own rows (no user and no session) and their own (their user, in no session or th
 the keys it superseded in `superseded_keys`, and each other key in `supersedes_skipped` with a `reason` and a
 `message`:
 
-| `reason`        | When                                                                                                                                                                                                                                                                                                  |
-| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `unknown`       | No live decision you can read is at the key: none was recorded, every row is retired or deleted, the key is outside your read scope, or the text is no decision key. One message covers each case, so the answer never says that a decision you cannot read exists.                                   |
-| `same_key`      | The key this call records.                                                                                                                                                                                                                                                                            |
-| `not_permitted` | A decision of another person, or of another of your sessions, is live at the key (its writer or an admin supersedes it); a row is pinned or locked (an admin unpins it with `memory.unpin`); or a row stands above the new decision (attested, or from a more trusted source), and both go to review. |
+| `reason`        | When                                                                                                                                                                                                                                                                                                                         |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `unknown`       | No live decision you can read is at the key: none was recorded, every row is deleted or retired other than behind this decision, the key is outside your read scope, or the text is no decision key. One message covers each case, so the answer never says that a decision you cannot read exists.                          |
+| `same_key`      | The key this call records.                                                                                                                                                                                                                                                                                                   |
+| `not_permitted` | A decision of another person, or of another of your sessions, is live at the key (its writer supersedes it); a row is pinned or locked (an admin unpins it with `memory.unpin` or unlocks it with `memory.unlock`); or a row stands above the new decision (attested, or from a more trusted source), and both go to review. |
 
 The rows that may retire do even when another writer's row keeps the key live; that key is answered `not_permitted`
 and its record stays active. Each retirement is recorded as `memory.auto_supersede` with reason
@@ -468,10 +468,11 @@ and its record stays active. Each retirement is recorded as `memory.auto_superse
 
 - **A proposal**: with `stage: "proposed"` the call is refused with 422 `VALIDATION_FAILED`, reason
   `supersedes_proposed`, and nothing is written. A proposal supersedes nothing.
-- **A failure after the write**: the call answers 503 `BACKEND_UNAVAILABLE` naming the recorded key. The same call
-  again re-records the same text, which changes nothing, and supersedes.
-- **A retry after a success**: the keys the first call superseded hold no live row, so the retry answers them
-  `unknown`.
+- **A failure after the write**: the call answers a 5xx naming the recorded key: 503 `BACKEND_UNAVAILABLE` when the
+  store did not answer, otherwise the failure's own server status or 500. The same call again re-records the same
+  text, which changes nothing, and supersedes.
+- **The same call again**: a key whose rows already left behind this decision is answered in `superseded_keys` again,
+  so a call that failed after some rows retired still closes the key's record and names its resting documents.
 - **A server a release behind** names `supersedes` in `ignored_args` and supersedes nothing; the Python SDK raises
   `NotAppliedError` for it.
 

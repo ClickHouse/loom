@@ -667,17 +667,20 @@ tracker's `skip`, the `memory.auto_supersede` record of what retired, with reaso
 authority bounds what retires.
 
 - **The read**: the live decision rows of the keys inside the caller's read scope
-  (`key_supersession.live_rows`). A key outside it, with no live row, or not shaped as a
-  decision key answers `unknown`, worded as one, so the answer never says that a decision
-  the caller cannot read exists.
+  (`key_supersession.live_rows`), and the rows there already superseded behind the new
+  decision's row. A key outside it, with no live row, or not shaped as a decision key
+  answers `unknown`, worded as one, so the answer never says that a decision the caller
+  cannot read exists. A key whose rows already left behind the new decision answers as
+  superseded, so the same call sent again after it failed partway still closes the key's
+  record and names its resting documents.
 - **The permission**: the writer role on the namespace, the role of every Revise. A row
   retires when it is the namespace's (no user and no session) or the caller's (their
   user, in no session or the call's). Another person's row, or the caller's from another
-  session, is answered `not_permitted` and stays live; its writer or an admin supersedes
-  it. A pin or a lock holds as it does against every automatic
-  retirement, and a row that outranks the new decision goes to review beside it. The
-  rows that may retire do even when another writer's row keeps the key live; the key
-  is then answered `not_permitted`.
+  session, is answered `not_permitted` and stays live; its writer supersedes it. A pin
+  or a lock holds as it does against every retirement across keys
+  (`lock.refuses_cross_key_retirement`), and a row that outranks the new decision goes to
+  review beside it. The rows that may retire do even when another writer's row keeps the
+  key live; the key is then answered `not_permitted`.
 - **The record**: once no row of a key stands, its record closes `superseded`
   (`tombstone_kind_records(status="superseded")`), not deleted. That close counts
   only rows in a live status as writers; a delete's close counts a superseded row as
@@ -700,4 +703,4 @@ nor writes the table, and the worker backfills the rows N-1 mined
 ClickHouse under both authorities; the removal records, the document purge and the purge
 window are N's (rule 311). The cascade, the deleted list and the decisions a restore
 brings back are N's (rule 320). `supersedes` and the resting documents of an answer are N's
-(rule 340).
+(rule 359).
