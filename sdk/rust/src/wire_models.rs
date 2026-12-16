@@ -4160,6 +4160,37 @@ pub struct LinkWarningOut {
     pub message: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DecisionWarningOutCode {
+    #[serde(rename = "unknown")]
+    Unknown,
+    #[serde(rename = "not_live")]
+    NotLive,
+    #[serde(rename = "not_a_key")]
+    NotAKey,
+    #[serde(rename = "not_linked_yet")]
+    NotLinkedYet,
+    #[serde(rename = "own_namespace_only")]
+    OwnNamespaceOnly,
+    #[serde(rename = "still_names_changed")]
+    StillNamesChanged,
+    #[serde(rename = "decision_key_in_supersedes")]
+    DecisionKeyInSupersedes,
+    #[serde(rename = "limit_exceeded")]
+    LimitExceeded,
+    #[serde(rename = "not_merged")]
+    NotMerged,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DecisionWarningOut {
+    pub key: String,
+    pub code: DecisionWarningOutCode,
+    pub message: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeAddOutput {
@@ -4199,6 +4230,8 @@ pub struct KnowledgeAddOutput {
     pub properties_skipped: Vec<String>,
     #[serde(default = "default_knowledge_add_output_link_warnings")]
     pub link_warnings: Vec<LinkWarningOut>,
+    #[serde(default = "default_knowledge_add_output_decision_warnings")]
+    pub decision_warnings: Vec<DecisionWarningOut>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4343,6 +4376,12 @@ pub struct KnowledgeAddInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub decisions: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub change_note: Option<String>,
     #[serde(
         default,
@@ -4373,6 +4412,7 @@ impl KnowledgeAddInput {
             expected_revision: None,
             derived_from: None,
             replaces: None,
+            decisions: None,
             change_note: None,
             expected_draft_sha256: None,
         }
@@ -4471,6 +4511,10 @@ impl KnowledgeAddInput {
     }
     pub fn replaces_null(mut self) -> Self {
         self.replaces = Some(None);
+        self
+    }
+    pub fn decisions(mut self, decisions: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.decisions = Some(decisions.into_iter().map(Into::into).collect());
         self
     }
     pub fn change_note(mut self, change_note: impl Into<String>) -> Self {
@@ -41881,6 +41925,12 @@ pub struct KnowledgeListEntry {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub decision_warnings: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub properties: Option<Option<std::collections::HashMap<String, String>>>,
@@ -51744,6 +51794,8 @@ pub struct KnowledgeUpsertOutput {
     pub properties_skipped: Vec<String>,
     #[serde(default = "default_knowledge_upsert_output_link_warnings")]
     pub link_warnings: Vec<LinkWarningOut>,
+    #[serde(default = "default_knowledge_upsert_output_decision_warnings")]
+    pub decision_warnings: Vec<DecisionWarningOut>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -51858,6 +51910,12 @@ pub struct KnowledgeUpsertInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub decisions: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub change_note: Option<String>,
     #[serde(
         default,
@@ -51888,6 +51946,7 @@ impl KnowledgeUpsertInput {
             expected_revision: None,
             derived_from: None,
             replaces: None,
+            decisions: None,
             change_note: None,
             expected_draft_sha256: None,
         }
@@ -51986,6 +52045,10 @@ impl KnowledgeUpsertInput {
     }
     pub fn replaces_null(mut self) -> Self {
         self.replaces = Some(None);
+        self
+    }
+    pub fn decisions(mut self, decisions: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.decisions = Some(decisions.into_iter().map(Into::into).collect());
         self
     }
     pub fn change_note(mut self, change_note: impl Into<String>) -> Self {
@@ -98142,6 +98205,9 @@ fn default_link_warning_out_detail() -> String {
 fn default_knowledge_add_output_link_warnings() -> Vec<LinkWarningOut> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_knowledge_add_output_decision_warnings() -> Vec<DecisionWarningOut> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_knowledge_get_output_title() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -106966,6 +107032,9 @@ fn default_knowledge_upsert_output_properties_skipped() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_upsert_output_link_warnings() -> Vec<LinkWarningOut> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_upsert_output_decision_warnings() -> Vec<DecisionWarningOut> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_vector_search_set_output_reason() -> VectorSearchSetOutputReason {

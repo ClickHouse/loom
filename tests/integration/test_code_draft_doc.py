@@ -8,8 +8,8 @@ document may show them, with the undecided ones counted; and a published draft m
 when its code changes.
 
 The halves that rest on later behaviour are written after a named skip, which goes once
-that behaviour exists: the rests_on links a published draft's decisions make, and the
-decision marks a change to them opens. Skips without LOOM_CH_HOST (house rule)."""
+that behaviour exists: the decision marks a change to a published draft's decisions
+opens. Skips without LOOM_CH_HOST (house rule)."""
 
 from __future__ import annotations
 
@@ -386,7 +386,7 @@ async def test_a_tree_drafts_ten_and_stops_at_the_author_cap(space: _Space) -> N
 async def test_two_repositories_into_one_namespace(space: _Space) -> None:
     """AC 8: two repositories' src drafted into one namespace of documents: each address
     names its repository, and the frontmatter names each decision with its trunk; once
-    published, the document rests on that decision."""
+    published by a writer who reads that trunk, the document rests on that decision."""
     src = {"src/app.py": "def start():\n    return 1\n"}
     a, b = await space.repo(src), await space.repo(src)
     key = await _record(a.trunk, "How the app starts", files=("src/app.py",))
@@ -401,8 +401,7 @@ async def test_two_repositories_into_one_namespace(space: _Space) -> None:
     assert rb.source_uri == f"code-doc:github.com/{b.name}/src"
     assert _frontmatter_decisions(text) == [f"{a.trunk}/{key}"]
     assert "Held as a draft; nobody's search returns it until a writer of" in ra.note
-    pytest.skip("rests_on links from a document's decisions are not written yet")
-    with acting(MAINTAINER, team, role="writer"):
+    with acting(MAINTAINER, team, a.trunk, role="writer"):
         await _decide(team, ra, "publish")
         got = await _live(team, ra.source_uri)
     assert [(e.namespace, e.key, e.state) for e in got.rests_on or []] == [

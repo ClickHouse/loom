@@ -594,6 +594,69 @@ with `cause: "decision"`, one part per changed decision, which the stale list co
 mark, and `rests_on` lists the documents that rest on one decision
 ([the stale list](#the-stale-list)).
 
+### Naming the decisions
+
+A document names the decisions it rests on in the `decisions:` list of its frontmatter:
+
+```markdown
+---
+title: Upload retries
+decisions:
+  - decision:3f9a0c2e7b1d4a55 # retry policy
+  - code-shop/decision:77c2d1e09a4b6f18
+  - memory:code-shop/decision:0a1b2c3d4e5f6071
+---
+```
+
+A bare `decision:<hex>` names a decision in the document's own namespace;
+`<namespace>/decision:<hex>` and `memory:<namespace>/decision:<hex>` name one in any
+namespace. A `#` after a space starts a comment, which is kept in the text and names
+nothing. One key as a single value (`decisions: decision:3f9a0c2e7b1d4a55`) names that
+decision; any other single value, such as `decisions: We chose Postgres`, is a property.
+Two forms of one key name one decision, and only the first 20 keys are read.
+
+`knowledge.add` and `knowledge.upsert` also take `decisions`, up to 20 keys in the same
+forms, each optionally followed by its comment, sent with `content`. Each key the text
+does not name yet is added after the last entry of its `decisions:` list, in the list's
+indentation and line endings, and a frontmatter is added to text that has none; every
+other byte of the text, comments included, is kept. The stored text then names the keys,
+so the argument only adds: to remove a key, edit the list. `decisions` with empty
+`content` answers 422 `decisions_need_text`.
+
+A write links a decision its writer can read. A key Loom cannot find and a key in a
+namespace the writer cannot read get the same warning. A repository's document and a
+copy of a synced source link only decisions in their own namespace, since their text is
+changed outside Loom. Decisions link only from text written with `knowledge.add` or
+`knowledge.upsert` (the Library's Paste text, or Replace… with text), or from the
+`decisions` argument with `content`: an uploaded file's frontmatter is stored as text
+and links nothing. Links start once every server runs a build that writes them; until
+then each key is stored `not_linked_yet`, and the reconcile pass after the upgrade links
+the documents written meanwhile.
+
+The answer's `decision_warnings` holds one entry per key that was stored and not linked,
+or that stays linked to a decision that changed, each with `key` (as written), `code`
+and `message`; the document is stored either way. `knowledge.list` counts them on each
+row in `decision_warnings`, and `knowledge.get` shows them in
+[the Rests on list](#the-rests-on-list).
+
+| `code`                       | When                                                                                                                                                                                            |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `unknown`                    | the key is not in its namespace, or the writer cannot read that namespace; for a bare key another namespace the writer reads holds, the message ends ` Write <namespace>/decision:<hex>.`       |
+| `not_live`                   | the decision was superseded, withdrawn or expired before it was named; ` Name <successor> instead.` when the writer reads its successor                                                         |
+| `not_a_key`                  | the entry, or a `decisions` argument key, is no decision key                                                                                                                                    |
+| `own_namespace_only`         | a repository's or synced document names a decision of another namespace                                                                                                                         |
+| `not_linked_yet`             | the server upgrade has not finished                                                                                                                                                             |
+| `still_names_changed`        | a revision still names a decision that was superseded, withdrawn or expired while linked: the link and the mark stay until the list names its successor, drops it, or the document is confirmed |
+| `decision_key_in_supersedes` | `replaces:` or `supersedes:` names a decision key, which names documents there                                                                                                                  |
+| `limit_exceeded`             | more than 20 keys                                                                                                                                                                               |
+| `not_merged`                 | a `decisions` argument key was not added: `decisions:` is a single value, an entry spans lines, or the frontmatter could not be read                                                            |
+
+When the reconcile pass parses a document's text again, as it does for the documents
+written before the upgrade finished, it links a key of another namespace only when the
+write that stored the text could read it. Otherwise the key's Rests on entry reads
+`Not linked: Loom could not check access to <namespace> for this revision.`, and saving
+the text again links it when whoever saves can read that namespace.
+
 ### What the note says
 
 The decision's text and the kind of its change are read when the mark is served, in the

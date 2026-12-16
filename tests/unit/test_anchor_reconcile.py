@@ -19,8 +19,10 @@ failure, an org's failure that stops the other orgs or leaves its text out of th
 document parsed before frontmatter links whose `replaces` never gets its edge, or whose
 key an older build's edit dropped keeping its edge, a replaced document whose marks stay
 open, a worker that links another namespace's document, a failed links plan that writes
-the records anyway, and a failed close of the replaced documents' marks that loses the
-wave's counts."""
+the records anyway, a failed close of the replaced documents' marks that loses the
+wave's counts, and a record naming decisions that a closed decision links gate parsed
+which re-parses while the gate stays closed, or waits for a resting org's next cycle once
+it opens."""
 
 from __future__ import annotations
 
@@ -190,7 +192,7 @@ async def test_an_org_that_fails_joins_the_errors_by_kind_and_the_next_org_is_se
     and the org after it still gets its turn."""
     served: list[str] = []
 
-    async def org(org: str, result: Any, *, until: float) -> bool:
+    async def org(org: str, result: Any, *, until: float, links_open: bool) -> bool:
         served.append(org)
         if org == ORG:
             raise RuntimeError("cursor unread")
@@ -341,6 +343,106 @@ async def test_a_repository_focus_item_pages_on_its_scoped_keys(
     assert await code.worker_cursors(f"focus/{ORG}/r/", namespace="code_doc_anchors") == {}
 
 
+def _gate(monkeypatch: pytest.MonkeyPatch, state: dict[str, bool]) -> None:
+    async def links_open() -> bool:
+        return state["open"]
+
+    monkeypatch.setattr(anchor_reconcile.decision_gate, "links_open", links_open)
+
+
+async def test_the_gate_opening_queues_one_decisions_item_per_org(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when records a closed gate parsed at version 6 wait for their org's next
+    cycle once it opens, or when every pass queues another scan of the org's records."""
+    for org in (ORG, "o2"):
+        await anchor_reconcile.reconcile_cursor(org).write(
+            {"after": None, "rest_until": "2999-01-01T00:00:00.000+00:00"}
+        )
+    queued: list[tuple[str, str]] = []
+    real_item = anchor_reconcile._focus_item
+
+    async def focus_item(org: str, kind: str, value: dict[str, Any]) -> None:
+        queued.append((org, kind))
+        await real_item(org, kind, value)
+
+    async def orgs() -> list[str]:
+        return [ORG, "o2"]
+
+    async def refused() -> list[str]:
+        return []
+
+    async def nothing(*_: Any, **__: Any) -> list[Any]:
+        return []
+
+    async def no_probe(org: str, result: Any) -> None:
+        return None
+
+    gate = {"open": False}
+    _gate(monkeypatch, gate)
+    monkeypatch.setattr(anchor_reconcile, "_DECISIONS_QUEUED", set())
+    monkeypatch.setattr(anchor_reconcile, "_focus_item", focus_item)
+    monkeypatch.setattr(anchor_reconcile, "_orgs", orgs)
+    monkeypatch.setattr(org_registry, "work_refused", refused)
+    monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: True)
+    monkeypatch.setattr(anchor_reconcile, "_probe_if_due", no_probe)
+    monkeypatch.setattr(document_parses, "decisions_behind_page", nothing)
+    monkeypatch.setattr(documents, "reconcile_rows", nothing)
+
+    async def passes(n: int) -> None:
+        for _ in range(n):
+            await anchor_reconcile.reconcile(AnchorPassResult(), until=float("inf"))
+
+    await passes(1)
+    assert queued == []
+    gate["open"] = True
+    await passes(3)
+    assert sorted(queued) == [(ORG, "c"), ("o2", "c")]
+    gate["open"] = False
+    await passes(1)
+    gate["open"] = True
+    await passes(1)
+    assert sorted(queued) == [(ORG, "c"), (ORG, "c"), ("o2", "c"), ("o2", "c")]
+    # each item ended on its short page
+    assert await code.worker_cursors(f"focus/{ORG}/c/", namespace="code_doc_anchors") == {}
+
+
+async def test_the_gate_opening_links_records_of_a_resting_org(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a resting org's version-6 records naming decisions stay unlinked until
+    its rest ends, or when serving them moves its rest."""
+    rest = "2999-01-01T00:00:00.000+00:00"
+    await anchor_reconcile.reconcile_cursor(ORG).write({"after": None, "rest_until": rest})
+    paged: list[dict[str, Any]] = []
+
+    async def behind(org: str, after: Any, *, batch: int, version: int) -> list[tuple[str, str]]:
+        paged.append({"after": after, "version": version})
+        return [("docs", "doc://named.md")]
+
+    async def rows(org: str, ks: Any, **_: Any) -> list[dict[str, Any]]:
+        return [_row(ns, uri) for ns, uri in ks]
+
+    async def no_probe(org: str, result: Any) -> None:
+        return None
+
+    monkeypatch.setattr(anchor_reconcile, "_DECISIONS_QUEUED", set())
+    monkeypatch.setattr(document_parses, "decisions_behind_page", behind)
+    monkeypatch.setattr(documents, "reconcile_rows", rows)
+    monkeypatch.setattr(anchor_reconcile, "_probe_if_due", no_probe)
+    result = AnchorPassResult()
+    assert await anchor_reconcile._org(ORG, result, until=float("inf"), links_open=True) is False
+    assert paged == [
+        {
+            "after": None,
+            "version": anchor_reconcile.anchor_grammar.DECISIONS_SINCE_PARSE_VERSION - 1,
+        }
+    ]
+    assert world["reparsed"] == [[("docs", "doc://named.md")]]
+    assert await code.worker_cursors(f"focus/{ORG}/c/", namespace="code_doc_anchors") == {}
+    assert (await anchor_reconcile.reconcile_cursor(ORG).read())["rest_until"] == rest
+
+
 async def test_a_scope_item_reads_with_sequential_consistency_and_another_kind_waits(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -425,7 +527,9 @@ _PLANNED = _Planned(
     fm_links=(),
     previous_fm_links=(),
     older_record=False,
-    drops_decisions=False,
+    fm_decisions=None,
+    previous_decisions=False,
+    verified=frozenset(),
 )
 
 
@@ -657,6 +761,7 @@ async def test_rows_pick_a_live_document_behind_and_a_deleted_one_whose_record_l
             "scope_via": "none",
             "scope_ref": "",
             "tombstoned_at": None,
+            "names_decisions": False,
         } | kw
 
     current = {
@@ -734,6 +839,7 @@ async def test_a_loom_repo_name_configured_later_is_rescoped(
         "scope_via": "frontmatter",
         "scope_ref": "acme/widgets",
         "tombstoned_at": None,
+        "names_decisions": False,
     }
     doc: Any = {
         "namespace": "docs",
@@ -744,15 +850,72 @@ async def test_a_loom_repo_name_configured_later_is_rescoped(
         "hidden_json": "",
     }
     rules = anchor_reconcile._Rules(ORG)
-    assert await anchor_reconcile.needs(ORG, cur, doc, rules) is False
+    assert await anchor_reconcile.needs(ORG, cur, doc, rules, links_open=True) is False
     known["acme/widgets"] = "0123456789"
-    assert await anchor_reconcile.needs(ORG, cur, doc, rules) is True
+    assert await anchor_reconcile.needs(ORG, cur, doc, rules, links_open=True) is True
     assert (
-        await anchor_reconcile.needs(ORG, cur | {"repo_ids": ["0123456789"]}, doc, rules) is False
+        await anchor_reconcile.needs(
+            ORG, cur | {"repo_ids": ["0123456789"]}, doc, rules, links_open=True
+        )
+        is False
     )
     known["unread"] = ""
     with pytest.raises(RegistryUnread):
-        await anchor_reconcile.needs(ORG, cur, doc, rules)
+        await anchor_reconcile.needs(ORG, cur, doc, rules, links_open=True)
+
+
+def _v6(names_decisions: bool) -> tuple[Any, Any]:
+    cur: Any = {
+        "content_sha256": "h",
+        "doc_version": 1,
+        "parse_version": anchor_reconcile.anchor_grammar.DECISIONS_SINCE_PARSE_VERSION - 1,
+        "rules_digest": "",
+        "inputs_sha256": anchor_reconcile.anchor_grammar.row_inputs([], 0, ""),
+        "repo_ids": [],
+        "scope_via": "none",
+        "scope_ref": "",
+        "tombstoned_at": None,
+        "names_decisions": names_decisions,
+    }
+    doc: Any = {
+        "namespace": "docs",
+        "content_sha256": "h",
+        "version": 1,
+        "tags": [],
+        "auto_anchors_off": 0,
+        "hidden_json": "",
+    }
+    return cur, doc
+
+
+@pytest.fixture
+def no_rules(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def rules_now(org: str, namespace: str, repo_ids: Any) -> Any:
+        return SimpleNamespace(digest=lambda: "")
+
+    monkeypatch.setattr(anchor_reconcile.anchoring, "rules_now", rules_now)
+
+
+@pytest.mark.usefixtures("no_rules")
+async def test_needs_reparses_version_6_only_once_the_gate_opens() -> None:
+    """Fails when a record a closed gate parsed re-parses on every pass while the gate
+    stays closed, or stays unlinked once it opens."""
+    cur, doc = _v6(names_decisions=True)
+    rules = anchor_reconcile._Rules(ORG)
+    assert await anchor_reconcile.needs(ORG, cur, doc, rules, links_open=False) is False
+    assert await anchor_reconcile.needs(ORG, cur, doc, rules, links_open=True) is True
+
+
+@pytest.mark.usefixtures("no_rules")
+async def test_version_6_without_decisions_stays_current() -> None:
+    """Fails when the gate opening re-parses every document an org holds, not only those
+    naming decisions."""
+    cur, doc = _v6(names_decisions=False)
+    rules = anchor_reconcile._Rules(ORG)
+    assert await anchor_reconcile.needs(ORG, cur, doc, rules, links_open=True) is False
+    assert anchor_reconcile.anchor_grammar.parse_current(
+        cur["parse_version"], names_decisions=False, links_open=True
+    )
 
 
 async def test_the_probe_repairs_a_write_a_crash_cut_while_the_org_rests(

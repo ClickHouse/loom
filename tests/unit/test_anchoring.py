@@ -9,6 +9,7 @@ import asyncio
 import json
 import time
 from collections.abc import Callable, Sequence
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -817,6 +818,7 @@ async def test_the_fast_path_parses_again_when_an_input_changed(
     world: _World, change: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     text = "---\npaths: [src/billing.py]\n---\n# Guide\n"
+    monkeypatch.setattr(anchoring.decision_gate, "links_open", _gate(True))
     if change == "indexed_now":
         world.heads[BILLING.repo_id] = ""
     first = _doc(text)
@@ -861,6 +863,7 @@ async def test_a_re_parse_at_a_raised_parse_version_writes_the_record_alone(
 ) -> None:
     """Fails when a parse version raised for new record facts writes an anchor row or
     opens or closes a mark for unchanged text."""
+    monkeypatch.setattr(anchoring.decision_gate, "links_open", _gate(True))
     first = _doc(GUIDE)
     world.store(await _plan(first))
     monkeypatch.setattr(anchoring.grammar, "PARSE_VERSION", anchoring.grammar.PARSE_VERSION + 1)
@@ -951,6 +954,7 @@ async def test_a_text_over_an_older_parse_versions_record_says_so(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An older build kept no frontmatter edge in step with the text its record holds."""
+    monkeypatch.setattr(anchoring.decision_gate, "links_open", _gate(True))
     first = _doc("# Guide\n")
     world.store(await _plan(first))
     edited = _doc("# Guide\n\nMore.\n", version=2)
@@ -1436,7 +1440,7 @@ async def test_a_record_parsed_before_automatic_anchors_is_parsed_again_quietly(
     narrowed = _by_declared(again)["src/billing.py"]
     assert (narrowed["cited_names"], narrowed["tracks"], narrowed["mark_id"]) == ([], 0, "m1")
     assert again.marks.transitions == []
-    assert again.parse is not None and again.parse["parse_version"] == PARSE_VERSION
+    assert again.parse is not None and again.parse["parse_version"] == PARSE_VERSION - 1
 
 
 async def test_a_waiting_name_is_kept_in_the_index_that_trails_its_tip(world: _World) -> None:
@@ -1769,33 +1773,38 @@ def _decision_mark(doc: DocumentRow) -> Mark:
     return mark
 
 
-async def test_drops_decisions_only_when_the_previous_record_named_them(world: _World) -> None:
-    """Fails when a revision that removed the `decisions` key leaves a later build's edges
-    live, or when a document that never named decisions, or a write over a deleted one,
-    stops taking the quick path."""
+async def test_a_plan_names_its_decisions_and_whether_the_previous_record_did(
+    world: _World,
+) -> None:
+    """Fails when a revision that removed the `decisions` key does not say the record
+    before it named decisions, in any form a build stored (pairs, the property the build
+    before stored, a warning a closed gate stored), so its edges stay live; or when a
+    document that never named decisions, or a write over a deleted one, stops taking the
+    quick path."""
     first = _doc("---\ndecisions:\n  - decision:" + "a" * 16 + "\n---\n# Guide\n", namespace="docs")
     named = await _plan(first)
-    assert named.parse is not None
-    as_skipped = named.parse  # this build stores a list as a skipped property
+    assert named.fm_decisions == ("decision:" + "a" * 16,) and named.parse is not None
+    waited = named.parse  # stored while the gate is closed: a not_linked_yet warning
     plain = (await _plan(_doc("# Guide\n", namespace="docs"))).parse
     assert plain is not None
-    with_pairs = {
-        **plain,
-        "parse_version": PARSE_VERSION + 1,
-        "fm_links": [("decisions", DECISION_ADDRESS)],
-    }
-    without = _doc("# Guide\n\nEdited.\n", namespace="docs").model_copy(update={"version": 2})
-    fm_without = read_frontmatter(without.content)
-    fm_with = read_frontmatter(first.content)
+    with_pairs = {**plain, "fm_links": [("decisions", DECISION_ADDRESS)]}
+    as_skipped = {**plain, "properties_skipped": ["decisions: not a single value"]}
     got = [
-        anchoring.drops_decisions(fm_without, rec)  # type: ignore[arg-type]
+        anchoring.previous_decisions(rec)  # type: ignore[arg-type]
         for rec in (with_pairs, as_skipped, plain, {**as_skipped, "tombstoned_at": T0})
     ]
     assert got == [True, True, False, False]
-    assert not anchoring.drops_decisions(fm_with, with_pairs)  # type: ignore[arg-type]
-    world.records[first.source_uri] = as_skipped
+    world.records[first.source_uri] = {
+        **waited,
+        "link_warnings": json.dumps(
+            [asdict(LinkWarning("not_linked_yet", "decisions", "decision:" + "a" * 16))]
+        ),
+    }
+    without = _doc("# Guide\n\nEdited.\n", namespace="docs").model_copy(update={"version": 2})
     plan = await _plan(without, prior=first, at=T0 + timedelta(minutes=1))
-    assert plan.drops_decisions
+    assert plan.fm_decisions == () and plan.previous_decisions
+    world.records[first.source_uri] = plain
+    assert not (await _plan(without, prior=first, at=T0 + timedelta(minutes=2))).previous_decisions
 
 
 _DECISIONS_YAML = "decisions:\n  - decision:" + "a" * 16 + "\n"
@@ -1809,35 +1818,64 @@ _DECISIONS_YAML = "decisions:\n  - decision:" + "a" * 16 + "\n"
     ],
     ids=["refused", "oversize"],
 )
-async def test_an_unread_frontmatter_drops_no_decisions(
-    world: _World, block: str, detail: str
+async def test_an_unread_frontmatter_plans_no_decisions(
+    world: _World, monkeypatch: pytest.MonkeyPatch, block: str, detail: str
 ) -> None:
     """Fails when a revision whose frontmatter YAML is refused, or over the size bound,
-    ends the rests_on edges and closes the decision mark of the record before it, or when
-    the next revision, read and naming no decisions, leaves the edges that revision kept."""
+    plans the rests_on edges of the record before it (ending them) or drops its pairs,
+    or when the next revision, read and naming no decisions, does not plan the edges
+    that revision kept."""
+    monkeypatch.setattr(anchoring.decision_gate, "links_open", _gate(True))
     first = _doc(f"---\n{_DECISIONS_YAML}---\n# Guide\n", namespace="docs")
-    as_skipped = (await _plan(first)).parse
-    assert as_skipped is not None
-    with_pairs = {
-        **as_skipped,
-        "parse_version": PARSE_VERSION + 1,
-        "properties_skipped": [],
-        "fm_links": [("decisions", DECISION_ADDRESS)],
-    }
+    linked = (await _plan(first)).parse
+    assert linked is not None and linked["parse_version"] == PARSE_VERSION
+    assert linked["fm_links"] == [("decisions", "docs/decision:" + "a" * 16)]
+    world.records[first.source_uri] = linked
     faulty = _doc(f"---\n{block}---\n# Guide\n", namespace="docs", version=2)
-    fm_faulty = read_frontmatter(faulty.content)
-    assert fm_faulty.fault
-    for rec in (with_pairs, as_skipped):
-        assert not anchoring.drops_decisions(fm_faulty, rec)  # type: ignore[arg-type]
-    world.records[first.source_uri] = as_skipped
+    assert read_frontmatter(faulty.content).fault
     kept = await _plan(faulty, prior=first, at=T0 + timedelta(minutes=1))
-    assert not kept.drops_decisions and kept.parse is not None
+    assert kept.fm_decisions is None and kept.parse is not None
+    assert kept.parse["fm_links"] == linked["fm_links"]
     stored = anchoring.decode_warnings(kept.parse["anchor_warnings"])
     assert [w.detail for w in stored if w.channel == "frontmatter"] == [detail]
-    world.records[first.source_uri] = kept.parse
+    world.records[first.source_uri] = {**kept.parse, "fm_links": []}
     without = _doc("# Guide\n\nEdited.\n", namespace="docs", version=3)
     plan = await _plan(without, prior=faulty, at=T0 + timedelta(minutes=2))
-    assert plan.drops_decisions
+    assert plan.fm_decisions == () and plan.previous_decisions
+
+
+def _gate(state: bool) -> Callable[[], Any]:
+    async def links_open() -> bool:
+        return state
+
+    return links_open
+
+
+async def test_a_closed_gate_writes_version_6_without_pairs_and_an_open_one_7_with_them(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a parse writes `decisions` pairs, or the version that reads them, before
+    every replica reads them; or when, once they do, a version-6 record naming decisions
+    reads as current (it would never link), or one naming none is parsed again."""
+    doc = _doc(f"---\n{_DECISIONS_YAML}---\n# Guide\n", namespace="docs")
+    closed = (await _plan(doc)).parse
+    assert closed is not None and closed["parse_version"] == PARSE_VERSION - 1
+    assert closed["fm_links"] == []
+    plain = _doc("# Guide\n", namespace="docs", source_uri="kb/plain.md")
+    plain_rec = (await _plan(plain)).parse
+    assert plain_rec is not None
+    monkeypatch.setattr(anchoring.decision_gate, "links_open", _gate(True))
+    world.records[plain.source_uri] = plain_rec
+    assert (await _plan(plain.model_copy(update={"version": 2}), prior=plain)).parse is None
+    world.records[doc.source_uri] = {
+        **closed,
+        "link_warnings": json.dumps(
+            [asdict(LinkWarning("not_linked_yet", "decisions", "decision:" + "a" * 16))]
+        ),
+    }
+    opened = (await _plan(doc.model_copy(update={"version": 2}), prior=doc)).parse
+    assert opened is not None and opened["parse_version"] == PARSE_VERSION
+    assert opened["fm_links"] == [("decisions", "docs/decision:" + "a" * 16)]
 
 
 async def test_links_skip_decisions_pairs(world: _World) -> None:

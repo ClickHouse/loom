@@ -7,9 +7,10 @@ between a publish and its effects, and what makes a rules change take effect.
 Each org keeps a cursor; after a cycle that re-parsed nothing it rests, and a probe of the
 documents written since a watermark repairs a crash meanwhile: a cycle covered every
 document written before it started, so the watermark starts there. Focus items are
-served first: documents a caller names, and the documents of a namespace or in a
-repository's scope whose rules a setter changed. A re-parse of unchanged text writes
-nothing.
+served first: documents a caller names, the documents of a namespace or in a
+repository's scope whose rules a setter changed, and, once the decision links gate
+opens, the records naming decisions that were parsed while it was closed. A re-parse of
+unchanged text writes nothing.
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ import uuid
 from collections import defaultdict
 from collections.abc import Iterator, Sequence
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Final
 
 from server.code.app import memory_links as code
 from server.code.app.anchor_reads import Cursor
@@ -32,7 +33,14 @@ from server.core.background import bounded_gather
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms
 from server.core.errors import caller_text
-from server.knowledge.app import anchoring, link_effects, link_pass, link_targets, mark_writes
+from server.knowledge.app import (
+    anchoring,
+    decision_gate,
+    link_effects,
+    link_pass,
+    link_targets,
+    mark_writes,
+)
 from server.knowledge.app.anchor_pass import DIRTY_GRACE_S, AnchorPassResult
 from server.knowledge.app.anchoring import RevisionPlan, WaveReads
 from server.knowledge.app.document_effects import WAVE_MAX
@@ -57,6 +65,12 @@ RECONCILE_WAVE_BYTES = 32 << 20  # not a setting: text one claim wave may read
 # orgs with documents, re-read at most every PROBE_EVERY_S: (read at, monotonic; orgs)
 _ORGS: tuple[float, list[str]] = (float("-inf"), [])
 _turns = itertools.count()  # each pass starts one org further on
+# Orgs whose version-6 records naming decisions this process queued since it last read
+# the decision links gate closed, or since it started. One item an org: a restart, or a
+# gate that read closed and opens again, queues one more, which finds nothing once every
+# such record is version 7, after one scan of the org's parse records.
+_DECISIONS_QUEUED: set[str] = set()
+DECISIONS_ITEM: Final = "c"  # focus item kind: {"decisions_behind": True, "after": [ns, uri]}
 
 
 def reconcile_cursor(org: str) -> Cursor[dict[str, Any]]:
@@ -105,6 +119,18 @@ async def _focus_item(org: str, kind: str, value: dict[str, Any]) -> None:
     await Cursor[dict[str, Any]](item, {}, namespace=CURSOR_NS).write(value)
 
 
+async def _queue_decisions_behind(org: str, links_open: bool) -> None:
+    """On the first pass that reads the decision links gate open for `org`, a focus item
+    paging its version-6 records whose frontmatter names decisions, unless one is
+    pending: the crash probe read them as current while the gate was closed, and a
+    resting org would reach them only at its next cycle."""
+    if not links_open or org in _DECISIONS_QUEUED:
+        return
+    if not await code.worker_cursors(f"{FOCUS_PREFIX}{org}/{DECISIONS_ITEM}/", namespace=CURSOR_NS):
+        await _focus_item(org, DECISIONS_ITEM, {"decisions_behind": True, "after": None})
+    _DECISIONS_QUEUED.add(org)
+
+
 def _by_namespace(keys: Sequence[tuple[str, str]]) -> dict[str, list[str]]:
     out: dict[str, list[str]] = defaultdict(list)
     for ns, uri in keys:
@@ -128,6 +154,9 @@ async def reconcile(result: AnchorPassResult, *, until: float) -> None:
     refused = await org_registry.work_refused()
     if refused is None:
         return
+    links_open = await decision_gate.links_open()
+    if not links_open:
+        _DECISIONS_QUEUED.clear()
     orgs = await _orgs()
     start = next(_turns) % max(1, len(orgs))
     turn = [o for o in orgs[start:] + orgs[:start] if org_registry.takes_work(o, refused)]
@@ -137,7 +166,7 @@ async def reconcile(result: AnchorPassResult, *, until: float) -> None:
             if time.monotonic() >= until:
                 return
             try:
-                if await _org(org, result, until=until):
+                if await _org(org, result, until=until, links_open=links_open):
                     paging.append(org)
             except Exception as e:  # noqa: BLE001 — one org's failure never stops the others
                 log.warning(
@@ -147,10 +176,14 @@ async def reconcile(result: AnchorPassResult, *, until: float) -> None:
         turn = paging
 
 
-async def _org(org: str, result: AnchorPassResult, *, until: float) -> bool:
+async def _org(
+    org: str, result: AnchorPassResult, *, until: float, links_open: bool = False
+) -> bool:
     """Serve the org's focus items until `until`, then its next page, or the probe while
-    it rests. Whether its cycle has a page left, or True when `until` came first: the
-    focus items left wait for the next pass."""
+    it rests; first, once the decision links gate reads open, queue the records naming
+    decisions parsed while it was closed. Whether its cycle has a page left, or True when
+    `until` came first: the focus items left wait for the next pass."""
+    await _queue_decisions_behind(org, links_open)
     if not await _focused(org, result, until=until):
         return True
     cursor = reconcile_cursor(org)
@@ -198,9 +231,9 @@ async def _org(org: str, result: AnchorPassResult, *, until: float) -> bool:
 
 async def _focused(org: str, result: AnchorPassResult, *, until: float) -> bool:
     """Serve the org's focus items until `until`: a documents item whole, its documents'
-    edges and the pages built from them observed too; a namespace or repository item one
-    page. An item of a kind this build does not know is left to the build that wrote it.
-    False when `until` came first."""
+    edges and the pages built from them observed too; a namespace, repository or
+    decisions item one page. An item of a kind this build does not know is left to the
+    build that wrote it. False when `until` came first."""
     items = await code.worker_cursors(f"{FOCUS_PREFIX}{org}/", namespace=CURSOR_NS)
     for name, raw in sorted(items.items()):
         if time.monotonic() >= until:
@@ -211,16 +244,16 @@ async def _focused(org: str, result: AnchorPassResult, *, until: float) -> bool:
             await _reconcile_rows(org, await documents.reconcile_rows(org, keys), result)
             await link_pass.observe_documents(org, keys, result)
             await code.delete_worker_cursors([name], namespace=CURSOR_NS)
-        elif "namespace" in item or "repo_id" in item:
+        elif "namespace" in item or "repo_id" in item or "decisions_behind" in item:
             await _scope_page(org, name, item, result)
     return True
 
 
 async def _scope_page(org: str, name: str, item: dict[str, Any], result: AnchorPassResult) -> None:
-    """One page of a namespace or repository item, kept with its position until a short
-    page ends it. Read with sequential consistency: the setter stored its rules before
-    the item, and a replica that has the item but not yet the rules would find every
-    record current and end the item."""
+    """One page of a namespace, repository or decisions item, kept with its position until
+    a short page ends it. Read with sequential consistency: the setter stored its rules
+    before the item, and a replica that has the item but not yet the rules would find
+    every record current and end the item."""
     batch = int(settings.code_doc_anchors_reconcile_batch)
     after = (str(item["after"][0]), str(item["after"][1])) if item.get("after") else None
     with sequential_reads():
@@ -229,8 +262,13 @@ async def _scope_page(org: str, name: str, item: dict[str, Any], result: AnchorP
                 org, after, batch=batch, namespaces=[str(item["namespace"])]
             )
             keys = [(d["namespace"], d["source_uri"]) for d in rows]
-        else:
+        elif "repo_id" in item:
             keys = await document_parses.scoped_page(org, str(item["repo_id"]), after, batch=batch)
+            rows = await documents.reconcile_rows(org, keys)
+        else:  # the records naming decisions that a closed gate left at version 6
+            keys = await document_parses.decisions_behind_page(
+                org, after, batch=batch, version=anchor_grammar.DECISIONS_SINCE_PARSE_VERSION - 1
+            )
             rows = await documents.reconcile_rows(org, keys)
         await _reconcile_rows(org, rows, result)
     # a page ends where the keys it paged end: a scoped key may have no documents row
@@ -273,15 +311,20 @@ class _Rules:
         return self._digests[key]
 
 
-async def needs(org: str, cur: Currency | None, doc: ReconcileRow, rules: _Rules) -> bool:
-    """Whether a live document's parse record is behind it: none, another text, an older
-    parse version, other inputs or rules, or a `loom-repo:` name no repository held at
-    the parse that one holds now."""
+async def needs(
+    org: str, cur: Currency | None, doc: ReconcileRow, rules: _Rules, *, links_open: bool
+) -> bool:
+    """Whether a live document's parse record is behind it: none, another text, a parse
+    version that does not yield what a parse now would (`anchor_grammar.parse_current`,
+    with the decision links gate as `links_open`), other inputs or rules, or a
+    `loom-repo:` name no repository held at the parse that one holds now."""
     if cur is None or not document_parses.is_current(
         cur, content_sha256=doc["content_sha256"], version=doc["version"]
     ):
         return True
-    if cur["parse_version"] < anchor_grammar.PARSE_VERSION:
+    if not anchor_grammar.parse_current(
+        cur["parse_version"], names_decisions=cur["names_decisions"], links_open=links_open
+    ):
         return True
     inputs = anchor_grammar.row_inputs(doc["tags"], doc["auto_anchors_off"], doc["hidden_json"])
     if cur["inputs_sha256"] != inputs:
@@ -301,6 +344,7 @@ async def _reconcile_rows(org: str, rows: Sequence[ReconcileRow], result: Anchor
     claims. Returns the documents re-parsed."""
     keys = [(d["namespace"], d["source_uri"]) for d in rows]
     current = await document_parses.currency(org, keys)
+    links_open = await decision_gate.links_open()
     rules = _Rules(org)
     stale: list[ReconcileRow] = []
     for d in rows:
@@ -308,7 +352,7 @@ async def _reconcile_rows(org: str, rows: Sequence[ReconcileRow], result: Anchor
         if d["superseded_at"] is not None:
             if cur is not None and cur["tombstoned_at"] is None:
                 stale.append(d)
-        elif await needs(org, cur, d, rules):
+        elif await needs(org, cur, d, rules, links_open=links_open):
             stale.append(d)
     done = 0
     for wave in _waves(stale):
@@ -371,8 +415,8 @@ async def _wave(org: str, docs: list[ReconcileRow], result: AnchorPassResult) ->
 
 
 def _item(row: DocumentRow, p: RevisionPlan) -> link_effects.LinkItem:
-    """A re-parse as `plan_links` sees it: its frontmatter replaces, or a deleted
-    document's end of its replaces, in its writer's name through the worker."""
+    """A re-parse as `plan_links` sees it: its frontmatter replaces and decisions, or a
+    deleted document's end of its edges, in its writer's name through the worker."""
     key = (row.namespace, row.source_uri)
     live = row if row.superseded_at is None else None
     return link_effects.LinkItem(
@@ -385,7 +429,9 @@ def _item(row: DocumentRow, p: RevisionPlan) -> link_effects.LinkItem:
         fm_links=p.fm_links,
         previous_fm_links=p.previous_fm_links,
         older_record=p.older_record,
-        drops_decisions=p.drops_decisions,
+        fm_decisions=p.fm_decisions,
+        previous_decisions=p.previous_decisions,
+        verified=p.verified,
     )
 
 
@@ -401,7 +447,7 @@ async def _links(
     links = link_effects.LinkWave(org, at)
     try:
         items = [_item(row, p) for row, p in ok]
-        await link_effects.plan_links(links, items, wave.marks_of(org))
+        await link_effects.plan_links(links, items, wave.marks_of(org), links_open=wave.links_open)
     except Exception as e:  # noqa: BLE001 — one wave's links must not stop the reconcile
         result.failed(f"reconcile {org} links: {caller_text(e)}", e, f"{org}:reconcile")
         return None

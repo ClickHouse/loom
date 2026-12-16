@@ -6541,14 +6541,14 @@ full stop covers it.
      and the planners of the other kinds leave them alone, so a revision that keeps the
      `decisions` key keeps them (its version-6 parse record names decisions, which a
      writer re-parses once); a revision that removes the whole key ends them and closes
-     the decision parts `decision_dropped` (`LinkItem.drops_decisions`), since a writer
+     the decision parts `decision_dropped` (`LinkItem.plans_decisions`), since a writer
      reads that record as current; a revision whose frontmatter cannot be read keeps
      them and the mark, and a record whose frontmatter was not read
      (`anchor_grammar.frontmatter_unread`) counts as naming decisions, so the next
      revision that is read and names none ends them (a writer applies the same two
      tests: a record N wrote outlives the rollout); a delete ends them, a new document
      written over a deleted one ends any the delete left live when its effects did not
-     land and closes their parts `decision_dropped` (`LinkItem.drops_rests_on`), a
+     land and closes their parts `decision_dropped` (`link_effects._decision_closes`), a
      restore that revives the parse record revives the edges the delete ended, and an
      identity move and a `knowledge.move` carry them. N writes a `rests_on` edge only on an edge a writer
      made: those tolerances, a confirm of a decision mark (`seen_decision`), which closes
@@ -6980,6 +6980,27 @@ full stop covers it.
      on the other. Nothing else is stored, and the audit rows are ordinary ones: a
      rollback needs no step. `tests/unit/test_admin_users_restricted_namespace.py` checks
      N's side, and the mixed-version gate does not check this rule.
+
+361. **Documents link the decisions they name once the whole fleet reads the links**
+     (parse version 7; no migration): N reads the `decisions:` frontmatter list and the
+     `decisions` argument of `knowledge.add` and `knowledge.upsert`, and writes
+     `decisions` pairs on parse records and new `rests_on` edges only while
+     `decision_gate.links_open` reads `fleet_at(ch, DECISION_LINKS_MIGRATION)` true.
+     Before, it writes parse version 6 with each entry stored `not_linked_yet` and no
+     pair or new edge. The gate opens once every replica holds migration 255, so the
+     build beside N may be any build at or above rule 336, which carries the reader-side
+     tolerances N relies on: it skips `decisions` pairs, keeps `rests_on` edges on a
+     revision that keeps the `decisions` key (writing a version-6 record that names
+     decisions, which N parses again once: the crash probe reads one written after its
+     watermark, and the `decisions_behind` focus item those written before the gate
+     opened), ends them and closes their parts on a revision that removes the key (whose
+     version-6 record N reads as current), ends them on a delete and carries them on a
+     move. It reads a version-7 record as current and does not rewrite it. A server
+     without `decisions` names it in `ignored_args` (`APPLIED_FIELDS`), and the SDKs
+     raise `NotAppliedError`. **Rollback** to any build at or above rule 336 is safe,
+     also after the gate opened: the edits made there are parsed again once when N
+     returns. No rollback goes below rule 336 once any `rests_on` or `decision` mark row
+     exists, as rule 336 says. The mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -7,14 +7,21 @@ from datetime import date
 
 import pytest
 
-from server.core.yaml_shape import YamlLoadError, YamlShapeError, load_mapping
+from server.core.yaml_shape import (
+    FRONTMATTER_BYTES_MAX,
+    YamlLoadError,
+    YamlShapeError,
+    load_mapping,
+)
 from server.knowledge.app import link_targets
 from server.knowledge.domain.frontmatter import (
     NO_FRONTMATTER,
     PROPERTIES_MAX,
     PROPERTY_VALUE_CHARS_MAX,
     TOO_LARGE,
+    Refused,
     entries,
+    merge_decisions,
     property_text,
     read_frontmatter,
 )
@@ -174,3 +181,163 @@ def test_load_mapping_answers_the_root_node_and_the_mapping() -> None:
     root, data = load_mapping("b: 1\na: two")
     assert [k.value for k, _ in root.value] == ["b", "a"]
     assert data == {"b": 1, "a": "two"}
+
+
+_D1 = "decision:3f9a0c2e7b1d4a55"
+_D2 = "decision:77c2d1e09a4b6f18"
+
+
+def test_decisions_scalar_property_list_and_key_shaped_scalar() -> None:
+    """Fails when a `decisions:` sentence stops being a property, a list item that is no
+    key stops being named (it warns not_a_key), or a single key written as a scalar is
+    not read as one entry."""
+    prose = read_frontmatter(_fm("decisions: We chose Postgres"))
+    assert prose.properties == {"decisions": "We chose Postgres"} and prose.decisions == ()
+    listed = read_frontmatter(_fm(f"decisions:\n  - We chose Postgres\n  - {_D1}\n  - [a]"))
+    assert listed.decisions == ("We chose Postgres", _D1, "")
+    assert "decisions" not in listed.properties and listed.skipped == ()
+    one = read_frontmatter(_fm(f"decisions: memory:code-shop/{_D1}"))
+    assert one.decisions == (f"memory:code-shop/{_D1}",) and one.properties == {}
+    none = read_frontmatter(_fm("decisions:"))
+    assert none.decisions == () and none.properties == {} and none.skipped == ()
+
+
+_MERGE_CASES = [
+    ("body only\n", f"---\ndecisions:\n  - {_D2}\n---\nbody only\n"),
+    (
+        "﻿# Title\r\nbody\r\n",
+        f"﻿---\r\ndecisions:\r\n  - {_D2}\r\n---\r\n# Title\r\nbody\r\n",
+    ),
+    (
+        "---\ntitle: x  # kept\n---\nbody\n",
+        f"---\ntitle: x  # kept\ndecisions:\n  - {_D2}\n---\nbody\n",
+    ),
+    (
+        f"---\ndecisions:\n  - {_D1}  # c\ntitle: x\n---\nbody\n",
+        f"---\ndecisions:\n  - {_D1}  # c\n  - {_D2}\ntitle: x\n---\nbody\n",
+    ),
+    (
+        f"---\ndecisions: [{_D1}, other/{_D1}]  # c\ntitle: x\n---\n",
+        f"---\ndecisions:  # c\n  - {_D1}\n  - other/{_D1}\n  - {_D2}\ntitle: x\n---\n",
+    ),
+    (
+        f"---\ndecisions: {_D1}  # why\ntitle: x\n---\n",
+        f"---\ndecisions:\n  - {_D1}  # why\n  - {_D2}\ntitle: x\n---\n",
+    ),
+    (
+        "---\ndecisions:  # none yet\ntitle: x\n---\n",
+        f"---\ndecisions:  # none yet\n  - {_D2}\ntitle: x\n---\n",
+    ),
+    ("---\ndecisions: ~\ntitle: x\n---\n", f"---\ndecisions:\n  - {_D2}\ntitle: x\n---\n"),
+]
+
+
+@pytest.mark.parametrize(("text", "merged"), _MERGE_CASES)
+def test_merge_decisions_cases(text: str, merged: str) -> None:
+    """Fails when an item merged into any form of frontmatter changes another byte of the
+    text, drops a comment, or leaves a list that does not read back as the entries before
+    it and then the item."""
+    out = merge_decisions(text, [_D2], home_ns="ns")
+    assert (out.text, out.added, out.refused) == (merged, (_D2,), ())
+    assert read_frontmatter(out.text).decisions[-1] == _D2
+
+
+@pytest.mark.parametrize(
+    ("text", "detail"),
+    [
+        ("---\ndecisions: We chose Postgres\n---\n", "property"),
+        ("---\ntitle: [\n---\n", "the YAML parser raised ParserError"),
+        ("---\n" + "a: " + "x" * (FRONTMATTER_BYTES_MAX + 1) + "\n---\n", TOO_LARGE),
+    ],
+    ids=["property", "unreadable", "oversize"],
+)
+def test_a_frontmatter_that_cannot_take_the_list_refuses_every_item(text: str, detail: str) -> None:
+    """Fails when an item is written into a frontmatter that holds `decisions:` as a
+    single value or cannot be read, or when the refusal does not say why."""
+    out = merge_decisions(text, [_D1, f"x/{_D2}"], home_ns="ns")
+    assert out.text == text and out.added == ()
+    assert out.refused == (
+        Refused(_D1, "not_merged", detail),
+        Refused(f"x/{_D2}", "not_merged", detail),
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "merged"),
+    [
+        (
+            f"---\ndecisions:\n  - {_D1}  # c\ntitle: x\n---\n",
+            f"---\ndecisions:\n  - {_D1}  # c\n  - {_D2}\ntitle: x\n---\n",
+        ),
+        (
+            f"---\ndecisions:\n  - {_D1}\n\n# note\ntitle: x\n---\n",
+            f"---\ndecisions:\n  - {_D1}\n  - {_D2}\n\n# note\ntitle: x\n---\n",
+        ),
+        (
+            f"---\ntitle: x\ndecisions:\n    - {_D1}\n---\nbody\n",
+            f"---\ntitle: x\ndecisions:\n    - {_D1}\n    - {_D2}\n---\nbody\n",
+        ),
+        (
+            f"---\ndecisions:\n- {_D1}\ntitle: x\n---\n",
+            f"---\ndecisions:\n- {_D1}\n- {_D2}\ntitle: x\n---\n",
+        ),
+        (
+            f"---\r\ndecisions:\r\n  - {_D1}\r\ntitle: x\r\n---\r\n",
+            f"---\r\ndecisions:\r\n  - {_D1}\r\n  - {_D2}\r\ntitle: x\r\n---\r\n",
+        ),
+        (
+            "---\ndecisions:\n  - |\n    text\ntitle: x\n---\n",
+            f"---\ndecisions:\n  - |\n    text\n  - {_D2}\ntitle: x\n---\n",
+        ),
+    ],
+    ids=["key-after", "blank-and-comment", "last-key", "indentless", "crlf", "block-scalar"],
+)
+def test_merge_into_a_block_list_inserts_after_its_last_item(text: str, merged: str) -> None:
+    """Fails when the new item is not the line right after the list's last item, at its
+    dash column: past the blank and comment lines that follow the list, before them, on
+    the item's comment line, in another newline style, or as a line the loader reads
+    into another key."""
+    out = merge_decisions(text, [_D2], home_ns="ns")
+    assert out.text == merged
+    _, data = load_mapping(out.text[4 : out.text.rindex("---")])
+    assert data["decisions"][-1] == _D2
+
+
+def test_merge_dedupes_bare_and_qualified() -> None:
+    """Fails when a key the list names bare is added again in its qualified form (or
+    memory: form): one address, one entry."""
+    text = f"---\ndecisions:\n  - {_D1}\n---\n"
+    for sent in (f"ns/{_D1}", f"memory:ns/{_D1}", f"{_D1}  # again"):
+        out = merge_decisions(text, [sent], home_ns="ns")
+        assert (out.text, out.added, out.refused) == (text, (), ())
+    out = merge_decisions("body\n", [_D1, f"ns/{_D1}"], home_ns="ns")
+    assert out.added == (_D1,)
+
+
+def test_merge_keeps_an_items_comment() -> None:
+    """Fails when an item's trailing comment is dropped, or written so YAML reads it as
+    part of the key."""
+    out = merge_decisions("body\n", [f"{_D1}  # retry policy"], home_ns="ns")
+    line = out.text.splitlines()[2]
+    assert line == f"  - {_D1}  # retry policy"
+    assert read_frontmatter(out.text).decisions == (_D1,)
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        "We chose Postgres",
+        f"{_D1}  # a\n- {_D2}",
+        f"{_D1}  # a - {_D2}",
+        f"*alias/{_D1}",
+        f"Upper/{_D1}",
+        f"{_D1}  # a\tb",
+    ],
+    ids=["prose", "newline", "line-separator", "indicator", "bad-namespace", "control"],
+)
+def test_an_item_that_could_write_other_yaml_is_refused_not_a_key(item: str) -> None:
+    """Fails when an item that is no key, or one whose text could end its line or open
+    a YAML indicator, is written into the frontmatter."""
+    text = "---\ntitle: x\n---\n"
+    out = merge_decisions(text, [item], home_ns="ns")
+    assert (out.text, out.added, out.refused) == (text, (), (Refused(item, "not_a_key"),))

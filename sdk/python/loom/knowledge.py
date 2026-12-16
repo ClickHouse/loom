@@ -9,6 +9,7 @@ import asyncio
 import builtins
 import hashlib
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -193,6 +194,12 @@ def _draft_fields(change_note: str | None, expected_draft_sha256: str | None) ->
     return {name: value for name, value in given.items() if value is not None}
 
 
+def _decisions(decisions: Sequence[str] | None) -> dict[str, list[str]]:
+    """The `decisions` of a text write, sent only when given, so a write without them
+    carries no field a server a release behind would name in `ignored_args`."""
+    return {"decisions": list(decisions)} if decisions is not None else {}
+
+
 def _date_range(since: datetime | str | None, until: datetime | str | None) -> dict[str, str]:
     """The `since` and `until` of a search or a list, each sent only when given: a
     datetime as its ISO 8601 text, a text as it is."""
@@ -237,6 +244,7 @@ class KnowledgeClient:
         replaces: list[str] | None = None,
         change_note: str | None = None,
         expected_draft_sha256: str | None = None,
+        decisions: Sequence[str] | None = None,
     ) -> dict[str, Any]:
         """Add a document. `description` is stored with the title in each chunk's
         context; `source_link` is an https link to where it came from;
@@ -244,7 +252,8 @@ class KnowledgeClient:
         `expected_revision=0` stores only when no document is live at `source_uri`.
         `derived_from` names the documents it was built from, each
         `{"source_uri", "revision"}` (and `"namespace"` for another namespace's), and
-        `replaces` the documents it replaces, as `upsert` takes them.
+        `replaces` the documents it replaces, and `decisions` the decisions it rests
+        on, as `upsert` takes them.
         `change_note` says what the write changes and why (up to 500 characters), kept
         on the revision or the draft.
 
@@ -271,6 +280,7 @@ class KnowledgeClient:
         payload.update(_guard(expected_revision))
         payload.update(_links(derived_from, replaces))
         payload.update(_draft_fields(change_note, expected_draft_sha256))
+        payload.update(_decisions(decisions))
         return await self._agent.transport.post("/v1/knowledge.add", payload)
 
     async def dedup_list(
@@ -327,6 +337,7 @@ class KnowledgeClient:
         replaces: list[str] | None = None,
         change_note: str | None = None,
         expected_draft_sha256: str | None = None,
+        decisions: Sequence[str] | None = None,
     ) -> dict[str, Any]:
         """Insert (or replace) content for a source_uri. Prior chunks are
         soft-superseded; search returns the latest content by default. The title,
@@ -347,6 +358,13 @@ class KnowledgeClient:
         Their open marks close, and search and `get` point their readers here. Omitted
         keeps the stored list; `[]` ends every link it declared. To rename a document,
         write it at the new address with `replaces=[old]`, then delete the old one.
+
+        `decisions` names up to 20 decisions this document rests on
+        (`decision:<16 hex>` in this namespace, `<namespace>/decision:<16 hex>` or
+        `memory:<namespace>/decision:<16 hex>`, each optionally followed by a `#`
+        comment), merged into the `decisions:` list of its frontmatter: each key once,
+        comments kept. It only adds keys; remove one by editing the text. A key that
+        cannot be linked is stored and named in the answer's `decision_warnings`.
 
         `expected_revision` stores only over that live revision: the `revision` your
         `get` returned (0 creates only), sent with the `title`, `description`, `tags`
@@ -371,6 +389,7 @@ class KnowledgeClient:
         payload.update(_guard(expected_revision))
         payload.update(_links(derived_from, replaces))
         payload.update(_draft_fields(change_note, expected_draft_sha256))
+        payload.update(_decisions(decisions))
         return await self._agent.transport.post("/v1/knowledge.upsert", payload)
 
     async def bulk_delete(

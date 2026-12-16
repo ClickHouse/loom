@@ -31,6 +31,7 @@ from server.knowledge.api.models_anchors import (
     ClientChannelIn,
     ConfirmIn,
     ConfirmResultOut,
+    DecisionWarningOut,
     DerivedFromIn,
     DerivedFromOut,
     DraftOut,
@@ -55,7 +56,7 @@ from server.knowledge.api.models_query import (
 from server.knowledge.domain.anchor_grammar import ScopeVia
 from server.knowledge.domain.answer_plan import CALCULATION_SOURCE
 from server.knowledge.domain.datasets import DatasetType
-from server.knowledge.domain.decision_links import ChangeKind
+from server.knowledge.domain.decision_links import DECISIONS_MAX, ChangeKind
 from server.knowledge.domain.deleted_reasons import DeletedReason
 from server.knowledge.domain.discussion import TURNS_CURSOR_CHARS, CitedSpan, Kind
 from server.knowledge.domain.document_links import DERIVED_FROM_MAX, REPLACES_MAX
@@ -99,6 +100,8 @@ SectionCodeState = Literal["", "fresh", "moved", "changed", "unresolved", "missi
 
 # One `replaces` entry: a document's address as written.
 ReplacesEntry = Annotated[str, Field(min_length=1, max_length=2048)]
+# One `decisions` entry: a decision key as written, with an optional trailing comment.
+DecisionEntry = Annotated[str, Field(min_length=1, max_length=300)]
 
 
 class KnowledgeAddInput(BaseModel):
@@ -163,6 +166,13 @@ class KnowledgeAddInput(BaseModel):
     # marks close and readers see this document as their replacement. Sending it replaces
     # the list the field declared; omitting it keeps it.
     replaces: list[ReplacesEntry] | None = Field(default=None, max_length=REPLACES_MAX)
+    # Decisions this document rests on, merged into the decisions: list of its frontmatter
+    # (each once, comments kept): decision:<16 hex> (this namespace),
+    # <namespace>/decision:<16 hex> or memory:<namespace>/decision:<16 hex>, optionally
+    # followed by a # comment. A key that cannot be linked is stored and named in
+    # decision_warnings. It only adds keys: remove one from the frontmatter text. 422
+    # decisions_need_text without content.
+    decisions: list[DecisionEntry] = Field(default_factory=list, max_length=DECISIONS_MAX)
 
     # Agent drafts
 
@@ -256,6 +266,9 @@ class KnowledgeAddOutput(_TextWriteAnswer):
     # Frontmatter `replaces` or `supersedes` entries stored but not linked; the document
     # is stored either way.
     link_warnings: list[LinkWarningOut] = Field(default_factory=list)
+    # decisions: entries stored but not linked, or still linked to a decision that left,
+    # and decisions argument items not merged; the document is stored either way.
+    decision_warnings: list[DecisionWarningOut] = Field(default_factory=list)
 
 
 class KnowledgeUpsertInput(KnowledgeAddInput):
@@ -294,6 +307,9 @@ class KnowledgeUpsertOutput(_TextWriteAnswer):
     # Frontmatter `replaces` or `supersedes` entries stored but not linked; the document
     # is stored either way.
     link_warnings: list[LinkWarningOut] = Field(default_factory=list)
+    # decisions: entries stored but not linked, or still linked to a decision that left,
+    # and decisions argument items not merged; the document is stored either way.
+    decision_warnings: list[DecisionWarningOut] = Field(default_factory=list)
 
 
 class _SyncedFrom(BaseModel):
@@ -1570,6 +1586,9 @@ class _KnowledgeListEntry(ProjectedRow):
     # How many anchor warnings the document's latest parse record holds, 0 without one;
     # the record can be of an older text (knowledge.outline's `anchors_current`).
     anchor_warnings: int = 0
+    # How many decisions: entries the document's latest parse record could not link, 0
+    # without one.
+    decision_warnings: int = 0
     # The document's frontmatter properties, as `knowledge.get` serves them, `{}` when it
     # has none; None while its text is not parsed yet (written by an older server), for a
     # deleted document and for a copy of a source. Rides whatever `fields` names unless
