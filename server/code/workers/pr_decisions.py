@@ -63,7 +63,7 @@ log = logging.getLogger("loom.workers.code_pr_decisions")
 
 WORKER: Final = "code_pr_decisions"
 OPERATION: Final = "worker.pr_decisions"  # the cost events' operation and the cap's
-PER_PASS: Final = 20  # not a setting: the PRs read per repository per pass
+PER_PASS: Final = 20  # not a setting: reads started per trunk per pass, failed ones included
 DUE_READ: Final = 100  # not a setting: queued rows read per trunk per pass; skips call no model
 RETRY_DAYS: Final = 7  # not a setting: how long a queued PR waits or is retried
 READ_S: Final = 180.0  # not a setting: one PR's model reads; a PR is 1-3 windows
@@ -157,7 +157,7 @@ async def _run(result: PassResult) -> None:
         except Exception as e:  # noqa: BLE001 — one trunk's failure must not stop the others
             # The type only: a failed mark of a queued row may quote its title and body.
             result.errors.append(f"{cfg.label}: {type(e).__name__}")
-            pass_context.note_failure(e, cfg.namespace)
+            pass_context.note_failure(RuntimeError(type(e).__name__), cfg.namespace)
 
 
 async def _trunk(
@@ -311,8 +311,7 @@ async def _read_one(cfg: Any, row: ReadRow, lease: Any, result: PassResult) -> N
         raise report.held  # the org's calls are held: the trunk stops, nothing counted
     if (report is not None and report.write_stopped) or pass_context.stop_requested():
         return  # the lease or the pass ended: the next holder reads it again
-    # A raise after the report came back, such as from its writes, fails the read too:
-    # the retry reconciles what they left.
+    # Any raise fails the read, whether or not the extractor returned a report.
     failed = raised or ("" if report is None else _failure(report))
     if report is None or failed:
         if naive_utc_now() - row.queued_at >= timedelta(days=RETRY_DAYS):

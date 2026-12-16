@@ -34,6 +34,7 @@ from server.llm import customer
 from server.memory.app.decision_extract import Dropped, ExtractReport, RecordReport
 from server.observability import cost_accumulator
 from server.settings import settings
+from server.workers import pass_context
 from tests.unit.code_fixtures import repo_config
 
 pytestmark = pytest.mark.asyncio
@@ -443,9 +444,8 @@ async def test_a_raising_read_counts_an_attempt_and_the_next_pr_is_read(
 async def test_a_raise_after_the_report_fails_the_read(
     world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Fails when a read whose writes raised after the extractor reported success is
-    marked read: the PR would never be read again, and what its writes left would never
-    be reconciled."""
+    """Fails when a read that raised after the extractor returned its report is marked
+    read: the PR would never be read again."""
 
     async def finish(writes: Any) -> None:
         raise RuntimeError("quote of the body")
@@ -464,19 +464,21 @@ async def test_a_trunk_error_records_no_pr_text(
     world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Fails when a trunk's failure, such as a mark of a queued row that still holds its
-    text, puts the error's message, which may quote the description, in the pass's errors
-    or the log."""
+    text, puts the error's message, which may quote the title or description, in the
+    pass's errors, its noted failures (the supervisor's log and ledger row) or the log."""
 
     async def mark(ch: Any, row: ReadRow, **changes: Any) -> ReadRow:
-        raise RuntimeError(f"cannot insert {row.body}")
+        raise RuntimeError(f"cannot insert {row.title}: {row.body}")
 
     monkeypatch.setattr(store, "mark", mark)
     world.switch = replace(world.switch, read_back=False)
     world.queue.add(1)
-    with caplog.at_level(logging.DEBUG):
+    with caplog.at_level(logging.DEBUG), pass_context.ensure_pass(worker.WORKER) as ctx:
         result = await worker.run_pass()
     assert result.errors == [f"{world.entries[0].label}: RuntimeError"]
-    assert "fixed delay" not in caplog.text
+    assert ctx.count == 1
+    assert not any("Retry with backoff" in msg for _, _, msg in ctx.failures)
+    assert "Retry with backoff" not in caplog.text
 
 
 async def test_a_raising_read_ages_out_retries_over(world: World) -> None:
