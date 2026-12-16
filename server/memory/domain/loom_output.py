@@ -35,6 +35,11 @@ LOOM_OUTPUT_RE = re.compile(
     r"Loom could not record this durably|so every session is off the record|"
     r"Loom switches:|Keep the rest of a session out of Loom|"
     r"# Loom: asked not to save or recall something|"
+    # What a save kept, reported at a later prompt
+    r"memories from your save|memory from your save|Loom: nothing new to keep from your save|"
+    r"wait for your review; other sessions see them|waits for your review; other sessions see it|"
+    r"Loom: your save is still being processed|Loom: the save failed \(|"
+    r"Loom could not confirm what your save kept|Loom, from your last|"
     # The session-start attention section's header
     r"## Loom: needs attention|"
     # The native memory line and notice session start prints

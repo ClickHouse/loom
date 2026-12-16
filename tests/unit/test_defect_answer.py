@@ -189,7 +189,7 @@ def test_a_code_hook_refusal_is_loom_output() -> None:
 
 
 # The prefixes of the off-the-record switches' answers, notices, primer line and tool
-# hold.
+# hold, and of the lines that report what a save kept.
 SWITCH_MARKERS = (
     "Loom: off the record",
     "Loom: still off the record",
@@ -204,6 +204,15 @@ SWITCH_MARKERS = (
     "Keep the rest of a session out of Loom",
     "# Loom: asked not to save or recall something",
     "## Loom: needs attention",
+    "memories from your save",
+    "memory from your save",
+    "Loom: nothing new to keep from your save",
+    "wait for your review; other sessions see them",
+    "waits for your review; other sessions see it",
+    "Loom: your save is still being processed",
+    "Loom: the save failed (",
+    "Loom could not confirm what your save kept",
+    "Loom, from your last",
 )
 
 

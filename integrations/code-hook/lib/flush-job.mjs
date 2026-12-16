@@ -9,12 +9,16 @@
 //       moves the cursor to advanceTo only when every append landed
 //   { posts: [{ op, body, headers? }] }
 //       any wire op, no cursor; `headers` are added to that request alone
-//   { posts, cursorPath, advanceTo, rollbackTo, lease? }
+//   { posts, cursorPath, advanceTo, rollbackTo, lease?, notice?, report? }
 //       the sender already moved the cursor. A post the server refused or
 //       never got restores rollbackTo; one whose outcome is unknown keeps the
 //       moved cursor and is not resent (outcomeOf). `lease` ({path, id}) is
 //       the sender's cursor lease (lib/cursor-lease.mjs), released once the
-//       cursor is settled.
+//       cursor is settled. `notice` ({path, id}) names the session's notices
+//       file (lib/save-report.mjs) and the window, whose deferred reply's
+//       queue id goes there. `report` (reportFor) makes the window a save:
+//       once the cursor is settled, the flusher learns what the save kept and
+//       writes that there too (runReport).
 //
 // hooks/loom-record.mjs hands a whole hook payload to a detached copy of
 // itself the same way (spawnDetached). That file is not a flusher job: the
@@ -31,6 +35,15 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { releaseLease } from "./cursor-lease.mjs";
+import { redactSecrets } from "./loom-client.mjs";
+import {
+  LIST_POLL_MS,
+  QUEUE_IDS_MAX,
+  REPORT_REQUEST_MS,
+  STATUS_POLL_MS,
+  appendNotice,
+  keptOf,
+} from "./save-report.mjs";
 import { writePrivateFile } from "./tmp-state.mjs";
 
 const FLUSHER = fileURLToPath(new URL("../hooks/loom-flush.mjs", import.meta.url));
@@ -181,12 +194,30 @@ export function bodyOf(res) {
   return outcomeOf(res) === "ok" ? res.body : null;
 }
 
+const REASON_CHARS = 120;
+
+/** Why a refused or unreached post failed, in words the person reads:
+ *  redacted, on one line, at most 120 characters. */
+export function reasonOf(res) {
+  const code = String(res?.code ?? "");
+  if (code === "NO_TOKEN") return "no Loom token";
+  if (code === "OFF_RECORD") return "off the record";
+  if (outcomeOf(res) === "unreached") return "could not reach the server";
+  const status = Number(res?.status) || 0;
+  if (status === 429) return "too many requests";
+  const detail = res?.body?.detail;
+  const said = (typeof detail === "string" ? detail : detail?.message || detail?.code) || `HTTP ${status}`;
+  return [...redactSecrets(String(said)).replace(/\s+/g, " ").trim()].slice(0, REASON_CHARS).join("");
+}
+
 /** The answer of a post that threw before it was sent. */
 const CLIENT_ERROR = { status: 0, body: null, code: "CLIENT_ERROR" };
 
+const isPathId = (v) => typeof v?.path === "string" && typeof v.id === "string";
+
 /**
  * Deliver one job; the flusher's policy, with its I/O injected:
- *   post(op, body, headers) → a WireResult
+ *   post(op, body, headers, timeoutMs) → a WireResult
  *   cursor.read(path)       → the cursor file's text ("" when missing)
  *   cursor.write(path, n)
  *   release(path, id)       — removes the job's cursor lease
@@ -206,6 +237,12 @@ export async function runFlushJob(
   );
   const outcomes = results.map(outcomeOf);
   const postsOk = outcomes.length > 0 && outcomes.every((o) => o === "ok");
+  // A deferred window's queue id, for its save's report and for a later save
+  // that must not overtake it.
+  const queueId = bodyOf(results[0])?.queue_id;
+  if (isPathId(job.notice) && typeof queueId === "string" && queueId) {
+    appendNotice(job.notice.path, { e: "queued", id: job.notice.id, queue_id: queueId, at: Date.now() });
+  }
   // A sender that moved its cursor ahead optimistically names rollbackTo: a
   // post the server refused or never got puts it back, unless a later job has
   // moved it on since. An unknown outcome keeps it, since the post may have
@@ -215,7 +252,7 @@ export async function runFlushJob(
     if (cursor.read(job.cursorPath).trim() === String(job.advanceTo)) cursor.write(job.cursorPath, job.rollbackTo);
   }
   // The cursor is settled: the next hand-off may read it.
-  if (typeof job.lease?.path === "string" && typeof job.lease.id === "string") release(job.lease.path, job.lease.id);
+  if (isPathId(job.lease)) release(job.lease.path, job.lease.id);
 
   let appendsOk = false;
   if (appends.length) {
@@ -227,4 +264,106 @@ export async function runFlushJob(
     if (appendsOk && job.cursorPath && Number.isInteger(job.advanceTo)) cursor.write(job.cursorPath, job.advanceTo);
   }
   return { postsOk, appendsOk, outcomes, results };
+}
+
+/** A save's JobReport: its id and the identity of the window body `body`
+ *  it posts, user_id only when the body has one. */
+export function reportFor(id, body) {
+  return {
+    id,
+    org: body.org,
+    namespace: body.namespace,
+    agent: body.agent,
+    ...("user_id" in body && { user_id: body.user_id }),
+    session_id: body.session_id,
+  };
+}
+
+const NOT_EXTRACTED = new Set(["pending", "running", "held"]);
+
+/** One memory.extraction_status_mine of `queueIds`: whether any is not
+ *  extracted yet (a held batch included) and the done and failed ids, or null
+ *  when the call failed. */
+export async function queueStatus(post, report, queueIds, headers) {
+  const body = { org: report.org, namespace: report.namespace, queue_ids: queueIds.slice(0, QUEUE_IDS_MAX) };
+  const out = bodyOf(await post("memory.extraction_status_mine", body, headers, REPORT_REQUEST_MS).catch(() => null));
+  if (!Array.isArray(out?.batches)) return null;
+  const ids = (status) => out.batches.filter((b) => b?.status === status).map((b) => b.queue_id);
+  return { pending: out.batches.some((b) => NOT_EXTRACTED.has(b?.status)), done: ids("done"), failed: ids("failed") };
+}
+
+/** One memory.list of the rows a save inserted, the only rows its tag is on:
+ *  keptOf's {n, proposed, titles, keys}, or null when the call failed. It
+ *  reads the window's own identity, never "*": extracted rows carry the
+ *  capture's session id, and a user_id the window did not send reads as the
+ *  same default on both. Held rows are included, or the review line would
+ *  never show. */
+export async function listSaved(post, report, headers) {
+  const body = {
+    org: report.org,
+    namespace: report.namespace,
+    agent: report.agent,
+    ...("user_id" in report && { user_id: report.user_id }),
+    session_id: report.session_id,
+    tags: [`save:${report.id}`],
+    include_proposed: true,
+    limit: 50,
+    preview_chars: 120,
+  };
+  const out = bodyOf(await post("memory.list", body, headers, REPORT_REQUEST_MS).catch(() => null));
+  return Array.isArray(out?.entries) ? keptOf(out.entries) : null;
+}
+
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Call `poll` every `everyMs` while a call can start by `deadline`; its
+ *  first answer other than undefined. */
+async function pollUntil(everyMs, deadline, { now, sleep }, poll) {
+  while (now() + everyMs <= deadline) {
+    await sleep(everyMs);
+    const answer = await poll();
+    if (answer !== undefined) return answer;
+  }
+  return undefined;
+}
+
+/**
+ * After the post of a save (`result`), learn what it kept and write its
+ * outcome to the job's notices file:
+ *   failed   the server refused the post or was never reached; `denied` for a 401 or 403
+ *   done     what the save's rows are: listed at once after an inline reply, or once a
+ *            deferred batch is done (asked every STATUS_POLL_MS); after a post whose
+ *            outcome is unknown, at the first list (every LIST_POLL_MS) that finds any,
+ *            since the inline write lands as one bulk write
+ *   unknown  none of that by `deadline`, a list that failed, or a failed batch, whose
+ *            turns are in the queue, not after the cursor
+ */
+export async function runReport(job, result, { post, now = Date.now, sleep = delay, deadline }) {
+  const { report, notice } = job ?? {};
+  if (!isPathId(notice) || typeof report?.id !== "string") return;
+  const headers = job.posts?.[0]?.headers;
+  const write = ({ e, ...rest }) => appendNotice(notice.path, { e, id: report.id, ...rest, at: now() });
+  const clock = { now, sleep };
+  const o = outcomeOf(result);
+  if (o === "refused" || o === "unreached") {
+    const denied = o === "refused" && (result.status === 401 || result.status === 403);
+    return write({ e: "failed", reason: reasonOf(result), ...(denied && { denied: true }) });
+  }
+  let listed = null;
+  if (o === "unknown") {
+    listed = await pollUntil(LIST_POLL_MS, deadline, clock, async () => {
+      const found = await listSaved(post, report, headers);
+      return found && found.n + found.proposed > 0 ? found : undefined;
+    });
+  } else if (result.body.deferred === true || result.body.queue_id) {
+    const queueId = String(result.body.queue_id || "");
+    const status =
+      queueId &&
+      (await pollUntil(STATUS_POLL_MS, deadline, clock, async () => {
+        const s = await queueStatus(post, report, [queueId], headers);
+        return s?.done.length ? "done" : s?.failed.length ? "failed" : undefined;
+      }));
+    if (status === "done") listed = await listSaved(post, report, headers);
+  } else listed = await listSaved(post, report, headers);
+  write(listed ? { e: "done", ...listed } : { e: "unknown" });
 }

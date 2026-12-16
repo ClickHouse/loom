@@ -6,7 +6,18 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { assertMode } from "./host-env.mjs";
-import { bodyOf, dispatchFlush, jobPath, outcomeOf, runFlushJob, spawnDetached } from "../lib/flush-job.mjs";
+import {
+  bodyOf,
+  dispatchFlush,
+  jobPath,
+  listSaved,
+  outcomeOf,
+  reasonOf,
+  reportFor,
+  runFlushJob,
+  runReport,
+  spawnDetached,
+} from "../lib/flush-job.mjs";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "loom-flushjob-"));
 /** A post's answer as requestJson gives it. */
@@ -301,4 +312,268 @@ test("malformed jobs deliver nothing", async () => {
   await runFlushJob({ posts: [null, { op: 1, body: {} }, { op: "x" }], appends: "no" }, { post, cursor: memCursor() });
   await runFlushJob(null, { post, cursor: memCursor() });
   assert.deepEqual(calls, []);
+});
+
+// --- a save's report -------------------------------------------------------
+
+const T0 = 1_700_000_000_000;
+const SAVE_ID = "abcabcabcabc";
+const window = { org: "o", namespace: "coding", agent: "claude-code", session_id: "s1", run_id: "r1", messages: [] };
+const SAVE_HEADERS = { "x-loom-hook-name": "loom-save" };
+
+/** A save's job, whose notices go to a fresh file; `events()` reads them back. */
+function saveJob(report = reportFor(SAVE_ID, window)) {
+  const file = path.join(tmp(), "loom-notices-test.jsonl");
+  return {
+    job: {
+      posts: [{ op: "memory.set_from_messages", body: window, headers: SAVE_HEADERS }],
+      notice: { path: file, id: SAVE_ID },
+      report,
+    },
+    events: () =>
+      fs.existsSync(file)
+        ? fs
+            .readFileSync(file, "utf8")
+            .trim()
+            .split("\n")
+            .map((l) => JSON.parse(l))
+        : [],
+  };
+}
+
+/** A post answering each op from `answers[op]` (a function of the body), recording every call. */
+function fakePost(answers) {
+  const calls = [];
+  const post = async (op, body, headers, timeoutMs) => {
+    calls.push({ op, body, headers, timeoutMs });
+    return answers[op](body);
+  };
+  return { calls, post };
+}
+
+/** A clock whose sleep moves it on, recording each sleep. */
+function fakeClock() {
+  const clock = { t: T0, sleeps: [] };
+  clock.now = () => clock.t;
+  clock.sleep = async (ms) => {
+    clock.sleeps.push(ms);
+    clock.t += ms;
+  };
+  return clock;
+}
+
+const row = (memory_key, value, extra = {}) => ({ memory_key, value, status: "active", ...extra });
+const listed = (...entries) => answer(200, { entries, truncated: false });
+const report = (job, result, post, clock = fakeClock(), deadline = T0 + 600_000) =>
+  runReport(job, result, { post, now: clock.now, sleep: clock.sleep, deadline });
+
+test("an inline ok lists by the save tag and writes done", async () => {
+  const { job, events } = saveJob();
+  const { calls, post } = fakePost({
+    "memory.list": () => listed(row("k1", "Use one header a line"), row("k2", "Held", { status: "proposed" })),
+  });
+  await report(job, answer(200, { written: ["k1"] }), post);
+  assert.deepEqual(events(), [
+    {
+      e: "done",
+      id: SAVE_ID,
+      n: 1,
+      proposed: 1,
+      titles: [{ t: "Use one header a line", scope: "" }],
+      keys: ["k1"],
+      at: T0,
+    },
+  ]);
+  assert.deepEqual(calls, [
+    {
+      op: "memory.list",
+      body: {
+        org: "o",
+        namespace: "coding",
+        agent: "claude-code",
+        session_id: "s1",
+        tags: [`save:${SAVE_ID}`],
+        include_proposed: true,
+        limit: 50,
+        preview_chars: 120,
+      },
+      headers: SAVE_HEADERS,
+      timeoutMs: 15_000,
+    },
+  ]);
+});
+
+test("the list body carries the window's identity and finds rows written under the capture's session_id", async () => {
+  const { job, events } = saveJob();
+  // The server holds the save's row under the capture's identity: a list
+  // with another agent or session, or a wildcard, finds nothing.
+  const { calls, post } = fakePost({
+    "memory.list": (b) =>
+      b.agent === window.agent && b.session_id === window.session_id && !Object.values(b).includes("*")
+        ? listed(row("k1", "Kept"))
+        : listed(),
+  });
+  await report(job, answer(200, {}), post);
+  assert.deepEqual(
+    events().map((e) => [e.e, e.n]),
+    [["done", 1]],
+  );
+  assert.equal(calls.length, 1);
+});
+
+test("the list sends user_id only when the window body sent one", async () => {
+  assert.equal("user_id" in reportFor(SAVE_ID, window), false);
+  assert.deepEqual(reportFor(SAVE_ID, { ...window, user_id: "u1" }), {
+    id: SAVE_ID,
+    org: "o",
+    namespace: "coding",
+    agent: "claude-code",
+    user_id: "u1",
+    session_id: "s1",
+  });
+  const { calls, post } = fakePost({ "memory.list": () => listed() });
+  await listSaved(post, reportFor(SAVE_ID, window), SAVE_HEADERS);
+  await listSaved(post, reportFor(SAVE_ID, { ...window, user_id: "u1" }), SAVE_HEADERS);
+  assert.equal("user_id" in calls[0].body, false);
+  assert.equal(calls[1].body.user_id, "u1");
+});
+
+test("a deferred reply writes queued, polls status every 15 s, then lists", async () => {
+  const { job, events } = saveJob();
+  const states = ["pending", "held", "done"];
+  const { calls, post } = fakePost({
+    "memory.set_from_messages": () => answer(200, { deferred: true, queue_id: "q1", written: [] }),
+    "memory.extraction_status_mine": (b) =>
+      answer(200, { batches: [{ queue_id: b.queue_ids[0], status: states.shift() }] }),
+    "memory.list": () => listed(row("k1", "Kept")),
+  });
+  const { results } = await runFlushJob(job, { post, cursor: memCursor() });
+  assert.deepEqual(
+    events().map((e) => [e.e, e.id, e.queue_id]),
+    [["queued", SAVE_ID, "q1"]],
+  );
+  const clock = fakeClock();
+  await report(job, results[0], post, clock);
+  assert.deepEqual(clock.sleeps, [15_000, 15_000, 15_000]);
+  const status = calls.filter((c) => c.op === "memory.extraction_status_mine");
+  assert.deepEqual(status[0].body, { org: "o", namespace: "coding", queue_ids: ["q1"] });
+  assert.deepEqual(
+    status.map((c) => [c.headers, c.timeoutMs]),
+    Array(3).fill([SAVE_HEADERS, 15_000]),
+  );
+  assert.deepEqual(
+    events().map((e) => [e.e, e.n]),
+    [
+      ["queued", undefined],
+      ["done", 1],
+    ],
+  );
+});
+
+test("a failed batch writes unknown", async () => {
+  const { job, events } = saveJob();
+  const { calls, post } = fakePost({
+    "memory.extraction_status_mine": () => answer(200, { batches: [{ queue_id: "q1", status: "failed" }] }),
+  });
+  await report(job, answer(200, { deferred: true, queue_id: "q1" }), post);
+  assert.deepEqual(
+    events().map((e) => e.e),
+    ["unknown"],
+  );
+  assert.equal(calls.length, 1, "no list for a batch that failed");
+});
+
+test("an unknown outcome polls the list every 30 s and stops at the first rows", async () => {
+  const { job, events } = saveJob();
+  const pages = [listed(), answer(503), listed(row("k1", "Kept"))];
+  const { calls, post } = fakePost({ "memory.list": () => pages.shift() });
+  const clock = fakeClock();
+  await report(job, answer(0, null, "TIMEOUT"), post, clock);
+  assert.deepEqual(clock.sleeps, [30_000, 30_000, 30_000]);
+  assert.equal(calls.length, 3);
+  assert.deepEqual(
+    events().map((e) => [e.e, e.n, e.at]),
+    [["done", 1, T0 + 90_000]],
+  );
+});
+
+test("polling stops at the deadline with unknown", async () => {
+  const empty = saveJob();
+  const lists = fakePost({ "memory.list": () => listed() });
+  await report(empty.job, answer(502), lists.post, fakeClock(), T0 + 100_000);
+  assert.equal(lists.calls.length, 3);
+  assert.deepEqual(
+    empty.events().map((e) => e.e),
+    ["unknown"],
+  );
+  const waiting = saveJob();
+  const status = fakePost({
+    "memory.extraction_status_mine": () => answer(200, { batches: [{ queue_id: "q1", status: "running" }] }),
+  });
+  const clock = fakeClock();
+  await report(waiting.job, answer(200, { deferred: true, queue_id: "q1" }), status.post, clock, T0 + 40_000);
+  assert.deepEqual(clock.sleeps, [15_000, 15_000]);
+  assert.deepEqual(
+    waiting.events().map((e) => e.e),
+    ["unknown"],
+  );
+  // An inline reply whose list fails is unknown too: nothing says what it kept.
+  const failing = saveJob();
+  await report(failing.job, answer(200, {}), fakePost({ "memory.list": () => answer(500) }).post);
+  assert.deepEqual(
+    failing.events().map((e) => e.e),
+    ["unknown"],
+  );
+});
+
+test("a refused post writes failed with the server's reason, redacted", async () => {
+  const cases = [
+    [
+      answer(422, { detail: { code: "X", message: "bad token=sekrit123 in\n the  request" } }),
+      "bad token=[redacted] in the request",
+    ],
+    [
+      answer(403, { detail: { code: "FORBIDDEN", message: "Requires the writer role." } }),
+      "Requires the writer role.",
+      true,
+    ],
+    [answer(401, { detail: "Not authenticated" }), "Not authenticated", true],
+    [answer(400, { detail: { code: "VALIDATION" } }), "VALIDATION"],
+    [answer(404), "HTTP 404"],
+    [answer(429, { detail: { code: "RATE_LIMITED", message: "slow down" } }), "too many requests"],
+    [answer(500, { detail: { code: "INTERNAL", message: "x".repeat(200) } }), "x".repeat(120)],
+    [answer(0, null, "ECONNREFUSED"), "could not reach the server"],
+    [answer(0, null, "NO_TOKEN"), "no Loom token"],
+    [answer(0, null, "OFF_RECORD"), "off the record"],
+  ];
+  for (const [res, reason, denied] of cases) {
+    const { job, events } = saveJob();
+    const { calls, post } = fakePost({});
+    await report(job, res, post);
+    assert.deepEqual(events(), [{ e: "failed", id: SAVE_ID, reason, ...(denied && { denied: true }), at: T0 }], reason);
+    assert.equal(reasonOf(res), reason);
+    assert.deepEqual(calls, [], "a failed save asks nothing more");
+  }
+});
+
+test("every deferred memory reply writes queued once", async () => {
+  const deferred = (queue_id) => async () => answer(200, { deferred: true, queue_id });
+  // An automatic hand-off's job carries a notice and no report.
+  const automatic = saveJob();
+  delete automatic.job.report;
+  await runFlushJob(automatic.job, { post: deferred("q2"), cursor: memCursor() });
+  const save = saveJob();
+  await runFlushJob(save.job, { post: deferred("q3"), cursor: memCursor() });
+  assert.deepEqual(
+    [automatic.events(), save.events()].map((evs) => evs.map((e) => [e.e, e.id, e.queue_id])),
+    [[["queued", SAVE_ID, "q2"]], [["queued", SAVE_ID, "q3"]]],
+  );
+  // An inline reply, a refused one, and a job without a notice write none.
+  const inline = saveJob();
+  await runFlushJob(inline.job, { post: async () => answer(200, { written: [] }), cursor: memCursor() });
+  const refused = saveJob();
+  await runFlushJob(refused.job, { post: async () => answer(422, { queue_id: "q4" }), cursor: memCursor() });
+  const { notice, ...noNotice } = saveJob().job;
+  await runFlushJob(noNotice, { post: deferred("q5"), cursor: memCursor() });
+  assert.deepEqual([inline.events(), refused.events(), fs.existsSync(notice.path)], [[], [], false]);
 });

@@ -275,6 +275,9 @@ own answer. Where no launcher runs, `loom-run` and `loom-capture` stamp the
 run's turn and wait themselves.
 `hooks/loom-flush.mjs` is not wired to an event: the hooks above spawn it
 detached (`lib/flush-job.mjs` holds its job shapes and delivery policy).
+After a save's post it also reads what the save kept, through
+memory.extraction_status_mine and memory.list (**loom-session-memory**,
+below).
 
 ### Host events
 
@@ -3254,7 +3257,20 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   too: while the server's host drops packets instead of refusing the
   connection (a server name that resolves to an address off the current
   network, a firewall that drops), each memory and brief window handed off is
-  lost until the server answers again. The
+  lost until the server answers again. Each window handed off before the
+  session ends adds a line to the session's notices file
+  (`loom-notices-*.jsonl`, mode 0600, each line under 4 KB): the window's id,
+  trigger, turn count and time, and, from its flusher, the queue id of a
+  deferred reply. A save's flusher, once the post's outcome is known and the
+  lease released, also learns what the save kept: one memory.list of the rows
+  carrying the save's `save:<id>` tag, with the window's own organization,
+  namespace, agent and session id and the rows held for review included,
+  right after an inline reply, once memory.extraction_status_mine (asked every
+  15 seconds) says a deferred batch is done, or every 30 seconds after a post
+  whose outcome is unknown until one finds rows, for at most 10 minutes, each
+  request bounded at 15 seconds. It writes the counts kept and held, the first
+  three titles and the first 20 keys, or why the save failed, or that its
+  outcome could not be learned. SessionEnd removes the file. The
   server keeps the facts of a session's earlier windows
   ahead of a later one's in the session summary; one that predates windows
   writes each window's own, so the summary there holds the last window's
