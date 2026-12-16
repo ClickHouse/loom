@@ -408,16 +408,18 @@ export async function afterToolProgress(
 }
 
 /** The context line that gives a Codex agent its session's run id: Codex's
- *  MCP connection names no session, so the agent passes the id itself to the
- *  run's own ops. Another op reads a `run_id` as a filter or a scope, not as
- *  the session's run, so the line names only these, and question.ask only
- *  where no person attends the session (`unattended`): a person in the
- *  conversation is asked there. */
+ *  MCP connection names no session and sends no run header, so the agent
+ *  passes the id itself to the run's own ops, and to decision.record, whose
+ *  decision otherwise carries the MCP session's own run, not this one.
+ *  Another op reads a `run_id` as a filter or a scope, not as the session's
+ *  run, so the line names only these, and question.ask only where no person
+ *  attends the session (`unattended`): a person in the conversation is asked
+ *  there. */
 export function codexRunLine(runId, { unattended = false } = {}) {
   const ask = unattended
     ? "This run is unattended: ask with question.ask, passing it."
     : "Pass it to question.ask only in a headless run; when your person is in this conversation, ask them here.";
-  return `# Loom: this session's run id is ${runId}; pass it as run_id to run.complete, run.progress and run.intent. ${ask}`;
+  return `# Loom: this session's run id is ${runId}; pass it as run_id to run.complete, run.progress, run.intent and decision.record. ${ask}`;
 }
 
 /** Remove the session's live-state files at its end. */

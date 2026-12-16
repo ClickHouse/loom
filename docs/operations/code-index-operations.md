@@ -1756,7 +1756,7 @@ nor `context_text` and needs no column addition.
 
 **After upgrading to a build with a new language lane**, the files of that language
 indexed before it are still text rows. `--languages LANG[,LANG]` (`csharp`, `php`,
-`kotlin`, `swift`) is repair mode over every file of those languages under the entry's
+`kotlin`, `swift`, `scala`) is repair mode over every file of those languages under the entry's
 `path_prefixes` at the tip, listed from the commit, with the edge second pass over them
 (`--no-edges-second-pass` declines it). Every re-read chunk is new, so pass `--embed`:
 without it the chunks are stubs until `--phase embed` runs. Run it once per namespace:
@@ -1803,7 +1803,13 @@ owes `--contract-facets` (below), once, whether or not the cross-repository leg 
 repository: a repository that also holds TypeScript, Python, Go or IDL code is not named.
 That step re-reads every contract file at the watermark, every Java file included. When
 this paragraph's step runs after every replica runs such a build, it already writes the
-Java files' client facts, and `--contract-facets` is then not needed.
+Java files' client facts, and `--contract-facets` is then not needed. A build that reads
+Scala owes this step after `--languages scala` in a repository that also holds `.java`,
+`.kt` or `.kts` files: `--languages` derives edges only for the Scala files, so a Java or
+Kotlin call or base that names a Scala definition binds only when its own file is read
+again. The re-read command `code.coverage` and the Health tab give for Scala covers the
+Scala files only. On a build that also owes this step for another reason, one run after
+`--languages scala` covers both.
 
 **Contract facts.** The [contract facts](../architecture/code-index-architecture.md#contract-facets)
 that tie a call in one repository to what another defines or publishes (HTTP client

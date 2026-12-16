@@ -126,9 +126,8 @@ LABELS: dict[str, Text] = {
             "memory.record.write memory.set memory.set_from_messages memory.update",
             "memory.update_by_id memory.verify memory_schema.register namespace.audit",
             "namespace.browse namespace.guide_get namespace.guide_set namespace.validate",
-            "policy.check search.query tracker.duplicate_check working_memory.set",
-            "loom_memory_delete loom_memory_get loom_memory_set loom_memory_update loom_op",
-            "loom_search",
+            "policy.check search.query working_memory.set loom_memory_delete loom_memory_get",
+            "loom_memory_set loom_memory_update loom_op loom_search",
         ),
         # An example value: a memory key that carries its project's name.
         not_an_operation=_names("loom_deploy_window"),
@@ -190,10 +189,12 @@ LABELS: dict[str, Text] = {
             "loom_code_rename_plan loom_code_search loom_code_symbol loom_op",
         ),
     ),
-    # The served copy drops the plugin's passages, and `code.repos` with them.
+    # The served copy drops the plugin's passages; it names `code.repos` for the trunk
+    # and `run.begin` for a run in place of the session start.
     "server/transport/served_skills/loom-memory": Text(
         operation=_names(
-            "blacklist.add conflicts.resolve context.offload context.pack decision.record",
+            "blacklist.add code.repos conflicts.resolve context.offload context.pack",
+            "decision.record",
             "knowledge.corrections.open knowledge.covering knowledge.delete knowledge.get",
             "knowledge.reports.submit knowledge.search knowledge.synthesize knowledge.upsert",
             "memory.apply_everywhere memory.delete memory.get memory.get_by_id memory.health",
@@ -201,9 +202,9 @@ LABELS: dict[str, Text] = {
             "memory.record.write memory.set",
             "memory.set_from_messages memory.update memory.update_by_id memory.verify",
             "memory_schema.register namespace.audit namespace.browse namespace.guide_get",
-            "namespace.guide_set namespace.validate policy.check search.query",
-            "tracker.duplicate_check working_memory.set loom_memory_delete loom_memory_get",
-            "loom_memory_set loom_memory_update loom_op loom_search",
+            "namespace.guide_set namespace.validate policy.check run.begin search.query",
+            "working_memory.set loom_memory_delete loom_memory_get loom_memory_set",
+            "loom_memory_update loom_op loom_search",
         ),
         # An example value, as in the plugin's text.
         not_an_operation=_names("loom_deploy_window"),
@@ -268,9 +269,9 @@ LABELS: dict[str, Text] = {
             "memory.record.write memory.set memory.set_from_messages memory.update",
             "memory.update_by_id memory.verify memory_schema.register mentor.guide",
             "namespace.audit namespace.browse namespace.guide_get namespace.guide_set",
-            "namespace.validate policy.check search.query tracker.duplicate_check",
-            "working_memory.set loom_memory_delete loom_memory_get loom_memory_set",
-            "loom_memory_update loom_op loom_search",
+            "namespace.validate policy.check run.begin search.query working_memory.set",
+            "loom_memory_delete loom_memory_get loom_memory_set loom_memory_update loom_op",
+            "loom_search",
         ),
         # An example value, as in the plugin's text.
         not_an_operation=_names("loom_deploy_window"),

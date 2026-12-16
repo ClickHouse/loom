@@ -21,7 +21,9 @@ from typing import Any, Literal
 
 from server.code.domain.time_window import iso_z
 from server.core.datetimes import as_aware_utc, to_naive_utc_second
+from server.core.errors import ValidationError
 
+OP = "code.catch_up"
 # The window a call reads when no position of the caller's is kept and `since` names none.
 DEFAULT_WINDOW_DAYS = 30  # not a setting: the wire documents `default` as the last 30 days
 _SHIFT = 32
@@ -66,37 +68,45 @@ class Bound:
     sha: str = ""
 
 
+def _refused(message: str) -> ValidationError:
+    """A `since` or `until` in no form the op reads: its 422, which quotes the caller's
+    own value."""
+    return ValidationError(f"{OP}: {message}")
+
+
 def _time(text: str, *, day_end: bool = False) -> datetime:
     """`YYYY-MM-DD[THH:MM[:SS]]`, with `Z` or an offset, as naive UTC. A bare date is its
-    first second, or with `day_end` its last. ValueError for anything else."""
-    if not _DATED.match(text):
-        raise ValueError(f"{text!r} is not a date (YYYY-MM-DD) or a date and time")
-    try:
-        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except ValueError:
-        raise ValueError(f"{text!r} is not a date (YYYY-MM-DD) or a date and time") from None
-    if day_end and len(text) == 10:
-        parsed = datetime.combine(parsed.date(), time(23, 59, 59))
-    return to_naive_utc_second(parsed)
+    first second, or with `day_end` its last. Refused for anything else."""
+    if _DATED.match(text):
+        try:
+            parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+            if day_end and len(text) == 10:
+                parsed = datetime.combine(parsed.date(), time(23, 59, 59))
+            # OverflowError: an offset that moves year 1 or 9999 out of a datetime's range.
+            return to_naive_utc_second(parsed)
+        except (ValueError, OverflowError):
+            pass
+    raise _refused(f"{text!r} is not a date (YYYY-MM-DD) or a date and time")
 
 
 def parse_since(text: str) -> Bound:
     """`last` (or ''), a date or a date and time (from its first second), a `next_since`
     token `<time>#<pr>` (after that pull request), or a commit of 7 to 40 hex characters.
-    A dashed date is a date, so `20241203` is a commit. ValueError for anything else."""
+    A dashed date is a date, so `20241203` is a commit. Refused for anything else."""
     text = text.strip()
     if text in ("", "last"):
         return Bound("last")
     if "#" in text:
         at, _, pr = text.rpartition("#")
-        if not pr.isdigit() or int(pr) > _PR_MASK:
-            raise ValueError(f"{text!r}: a next_since token is <time>#<pr number>")
+        # ASCII only: `isdigit` also admits digits `int` refuses, such as '²'.
+        if not (pr.isascii() and pr.isdigit()) or int(pr) > _PR_MASK:
+            raise _refused(f"{text!r}: a next_since token is <time>#<pr number>")
         return Bound("cursor", _time(at), int(pr))
     if _DATED.match(text):
         return Bound("date", _time(text))
     if _COMMIT.fullmatch(text):
         return Bound("commit", sha=text.lower())
-    raise ValueError(
+    raise _refused(
         f"{text!r}: since is last, a date (YYYY-MM-DD), a date and time, a next_since token "
         "or a commit"
     )
@@ -104,7 +114,7 @@ def parse_since(text: str) -> Bound:
 
 def parse_until(text: str) -> Bound:
     """'' (the indexed head), a date (through its last second) or a date and time, or a
-    commit of 7 to 40 hex characters. ValueError for anything else."""
+    commit of 7 to 40 hex characters. Refused for anything else."""
     text = text.strip()
     if not text:
         return Bound("head")
@@ -112,7 +122,7 @@ def parse_until(text: str) -> Bound:
         return Bound("date", _time(text, day_end=True))
     if _COMMIT.fullmatch(text):
         return Bound("commit", sha=text.lower())
-    raise ValueError(f"{text!r}: until is '', a date (YYYY-MM-DD), a date and time or a commit")
+    raise _refused(f"{text!r}: until is '', a date (YYYY-MM-DD), a date and time or a commit")
 
 
 def default_since(now: datetime) -> datetime:

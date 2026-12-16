@@ -2403,6 +2403,7 @@ export interface CodeRepoRemoveOutput {
   erasure_id?: string;
   mirror_removed?: boolean;
   sources_deactivated?: string[];
+  namespace_under_legal_hold?: boolean;
 }
 
 export interface CodeRepoRemoveAllInput {
@@ -5025,6 +5026,16 @@ export interface ErasureListRow {
   reversals_count?: number;
   residue_count?: number;
   verified_at?: string | null;
+  held_skipped?: number | null;
+  waiting_on_holds?: WaitingOnHold[] | null;
+  holds_partial?: boolean | null;
+}
+
+export interface WaitingOnHold {
+  hold_id: string | null;
+  namespace: string;
+  documents: number;
+  turns?: number;
 }
 
 export interface ErasureListOutput {
@@ -5096,6 +5107,9 @@ export interface ErasureStatusOutput {
   purge?: boolean;
   sources_without_reader?: SourceWithoutReader[] | null;
   sources_without_reader_truncated?: boolean;
+  held_skipped?: number | null;
+  waiting_on_holds?: WaitingOnHold[] | null;
+  holds_partial?: boolean | null;
 }
 
 export interface ExtractionPolicyClearInput {
@@ -7693,6 +7707,7 @@ export interface Hold {
   coverage: TargetCoverage[];
   documents: number;
   deferred_deletions?: Record<string, number> | null;
+  waiting_erasures?: WaitingErasure[] | null;
 }
 
 export interface HoldTargetOut {
@@ -7707,6 +7722,13 @@ export interface TargetCoverage {
   documents: number;
 }
 
+export interface WaitingErasure {
+  erasure_id: string;
+  reference?: string;
+  documents: number;
+  turns?: number;
+}
+
 export interface HeldDocument {
   source_uri: string;
   title: string;
@@ -7714,6 +7736,7 @@ export interface HeldDocument {
   target: string;
   deferred_cause?: string | null;
   also_held_by?: string[];
+  waiting_erasure?: string | null;
 }
 
 export interface KnowledgeLegalHoldGetOutput {
@@ -8859,7 +8882,14 @@ export interface KnowledgeSourceSync {
   verified_gap_seconds?: number;
   /** `withhold` when the source's sync passes arrive less often than the bound past which its copies are withheld, `delete` when less often than the bound past which */
   outside_bound?: string;
+  /** For a source assigned to a worker subject: when its next sync pass is due, ISO UTC; empty while it waits for a person or is paused. For a source whose last sync */
   next_due_at?: string;
+  /** Slack only: every change Slack's history shows (a message deleted or edited, a thread deleted, a reply added or deleted) made before this time is reflected in L */
+  slack_changes_reflected_at?: string;
+  /** Slack only: every edit of a reply made before this time, in a thread with a message in the last 7 days, is reflected in Loom, ISO UTC; usually about 20 hours be */
+  slack_reply_edits_reflected_at?: string;
+  /** Slack only: the same for threads with no message in the last 7 days; usually 7 days or more behind now. */
+  slack_old_reply_edits_reflected_at?: string;
   documents_seen?: number;
   changed?: number;
   removed?: number;
@@ -9228,8 +9258,10 @@ export interface KnowledgeSourceUpdateInput {
   paused?: boolean | null;
   /** Shared source only: the repository its documents describe, as add takes it; '' clears it and None keeps it. Its live documents are tagged again over the next sy */
   repo?: string | null;
-  /** slack only: true says the caller posted the notice in each channel added; required with add_items or add_links on a slack source (without it the call checks the */
+  /** slack only: true says the caller posted the notice in each channel added or read again; required with add_items, add_links or read_again on a slack source (with */
   members_notified?: boolean | null;
+  /** slack only: channel ids the source holds to check and read again from now, each with its backfill_days before; after a channel turned private, was shared, delet */
+  read_again?: string[];
 }
 
 export interface KnowledgeSourceUpdateOutput {
@@ -18904,6 +18936,7 @@ export interface TrackerSourceRemoveOutput {
   name: string;
   deactivated?: boolean;
   namespaces_retired?: string[];
+  namespaces_under_legal_hold?: string[];
 }
 
 export interface TrackerSourceRotateInput {
@@ -20559,7 +20592,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.remove", group: "knowledge", method: "sourceRemove", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "knowledge.source.rotate", group: "knowledge", method: "sourceRotate", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "knowledge.source.sync_now", group: "knowledge", method: "sourceSyncNow", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
-  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": ""} },
+  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "read_again": ""} },
   { name: "knowledge.source.worker.claim", group: "knowledge", method: "sourceWorkerClaim", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false },
   { name: "knowledge.source.worker.commit", group: "knowledge", method: "sourceWorkerCommit", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.source.worker.put", group: "knowledge", method: "sourceWorkerPut", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false },

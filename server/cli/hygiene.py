@@ -533,6 +533,12 @@ def _re_verify_scope(row: Mapping[str, Any]) -> tuple[str, str | list[str], bool
     return (census_scope_type(scope_type), scope_value, True)
 
 
+def _held_user(scope_type: str, scope: str | Sequence[str]) -> str:
+    """The user whose held documents a re-verify keeps (`beside_holds`); '' for a
+    namespace scope."""
+    return "" if scope_type == "namespace" else str(scope)
+
+
 def _re_verify_input(row: Mapping[str, Any], *, skip_external: bool) -> Any:
     """The request the saga resumes with. `--skip-external` rewrites the
     `namespace_list` scope object (the ledger's copy wins over the field, so
@@ -623,7 +629,9 @@ async def _re_verify_completed(ch: Any, row: Mapping[str, Any], *, resume: bool)
             drafts = await _document_drafts_left(
                 ch, row, scope_type, scope, spellings, cut, resume=resume
             )
-            people = await _document_people_left(ch, row, scope_type, spellings, cut, resume=resume)
+            people = await _document_people_left(
+                ch, row, scope_type, scope, spellings, cut, resume=resume
+            )
             lineage = await _decision_sources_left(ch, row, scope_type, scope, cut, resume=resume)
             turns = await _discussion_turns_left(
                 ch, row, scope_type, scope, spellings, cut, resume=resume
@@ -663,18 +671,28 @@ async def _living_documents_left(
     if not found or not resume:
         print(f"    parse records, anchors, marks and links before the census: {found}")
         return found
+    from server.erasure.app.saga_steps import beside_holds
+
+    documents: set[tuple[str, str]] = set()
+
+    async def delete() -> int:
+        if scope_type == "namespace":
+            n, docs = await steps_living_documents.delete_by_namespace(
+                org, scope, before=cut, ch=ch
+            )
+        else:
+            n, docs = await steps_living_documents.delete_by_user(org, spellings, before=cut, ch=ch)
+        documents.update(docs)
+        return n
+
     with (
         erasure_mutations.saga_scope(str(row["id"])),
         erasure_mutations.step_scope("living_documents.delete"),
     ):
-        if scope_type == "namespace":
-            deleted, documents = await steps_living_documents.delete_by_namespace(
-                org, scope, before=cut, ch=ch
-            )
-        else:
-            deleted, documents = await steps_living_documents.delete_by_user(
-                org, spellings, before=cut, ch=ch
-            )
+        # A document under legal hold keeps its rows, as the saga's step keeps them.
+        deleted = await beside_holds(
+            org, scope_type, scope, delete, user_id=_held_user(scope_type, scope), ch=ch
+        )
         await anchor_reconcile.focus(org, documents=sorted(documents), live_only=True)
     left = await count()
     print(
@@ -741,6 +759,7 @@ async def _discussion_turns_left(
     """The turn maps in the saga's scope written before its census, which an erasure run
     by a build with no step for them leaves: counted, and with `resume` deleted up to the
     census, so a map written since keeps its own versions. How many are left."""
+    from server.erasure.app.saga_steps import beside_holds
     from server.erasure.store import mutations as erasure_mutations
     from server.erasure.store import steps_discussion_turns
 
@@ -763,12 +782,18 @@ async def _discussion_turns_left(
             else "discussion_turns.delete_by_user"
         ),
     ):
-        if scope_type == "namespace":
-            deleted = await steps_discussion_turns.delete_by_namespace(
-                org, scope, before=cut, ch=ch
-            )
-        else:
-            deleted = await steps_discussion_turns.delete_by_user(org, spellings, before=cut, ch=ch)
+
+        async def delete() -> int:
+            if scope_type == "namespace":
+                return await steps_discussion_turns.delete_by_namespace(
+                    org, scope, before=cut, ch=ch
+                )
+            return await steps_discussion_turns.delete_by_user(org, spellings, before=cut, ch=ch)
+
+        # A document under legal hold keeps its maps, as the saga's step keeps them.
+        deleted = await beside_holds(
+            org, scope_type, scope, delete, user_id=_held_user(scope_type, scope), ch=ch
+        )
     left = await count()
     print(f"    turn maps before the census: deleted {deleted}; left {left}")
     return left
@@ -779,7 +804,7 @@ async def _re_verify_purge(ch: Any, row: Mapping[str, Any], *, resume: bool) -> 
     at or before its census are counted, and with `resume` deleted
     (`server/erasure/store/stamped.py`). What the scope holds from then on, served or
     stamped later, is not the saga's and stays. 1 while any are left, else 0."""
-    from server.erasure.app.saga_steps import erased_scope
+    from server.erasure.app.saga_steps import beside_holds, erased_scope
     from server.erasure.store import mutations as erasure_mutations
     from server.erasure.store import stamped
 
@@ -804,7 +829,15 @@ async def _re_verify_purge(ch: Any, row: Mapping[str, Any], *, resume: bool) -> 
             erasure_mutations.saga_scope(str(row["id"])),
             erasure_mutations.step_scope("stamped.delete"),
         ):
-            deleted = await stamped.delete_stamped(org, scope_type, scope, before=cut, ch=ch)
+            # A document under legal hold keeps its rows, as the saga's steps keep them.
+            deleted = await beside_holds(
+                org,
+                scope_type,
+                scope,
+                lambda: stamped.delete_stamped(org, scope_type, scope, before=cut, ch=ch),
+                user_id=_held_user(scope_type, scope),
+                ch=ch,
+            )
         found = await stamped.count_stamped(org, scope_type, scope, before=cut, ch=ch)
     print(f"    deleted {deleted}; left {sum(found.values())}")
     return 1 if any(found.values()) else 0
@@ -839,18 +872,23 @@ async def _document_drafts_left(
     if not found or not resume:
         print(f"    document drafts before the census: {found}")
         return found
+    from server.erasure.app.saga_steps import beside_holds
+
+    async def delete() -> int:
+        if scope_type == "namespace":
+            return await steps_living_documents.delete_drafts_by_namespace(
+                org, scope, before=cut, ch=ch
+            )
+        return await steps_living_documents.delete_drafts_by_user(org, spellings, before=cut, ch=ch)
+
     with (
         erasure_mutations.saga_scope(str(row["id"])),
         erasure_mutations.step_scope("document_drafts.delete"),
     ):
-        if scope_type == "namespace":
-            deleted = await steps_living_documents.delete_drafts_by_namespace(
-                org, scope, before=cut, ch=ch
-            )
-        else:
-            deleted = await steps_living_documents.delete_drafts_by_user(
-                org, spellings, before=cut, ch=ch
-            )
+        # A document under legal hold keeps its drafts, as the saga's step keeps them.
+        deleted = await beside_holds(
+            org, scope_type, scope, delete, user_id=_held_user(scope_type, scope), ch=ch
+        )
     left = await count()
     print(f"    document drafts before the census: deleted {deleted}; left {left}")
     return left
@@ -860,6 +898,7 @@ async def _document_people_left(
     ch: Any,
     row: Mapping[str, Any],
     scope_type: str,
+    scope: str | Sequence[str],
     spellings: Sequence[str],
     cut: datetime,
     *,
@@ -871,7 +910,9 @@ async def _document_people_left(
     rewrite for them leaves: counted, and with `resume` rewritten under the saga's
     documents step, in the Postgres authority's heads and owed rows first, as the step
     does: a head still naming the user would carry the name into the next version written
-    from it. How many are left; 0 for a namespace, whose documents are erased whole."""
+    from it. A document under legal hold keeps the name, as the step keeps it. How many
+    are left; 0 for a namespace, whose documents are erased whole."""
+    from server.erasure.app.saga_steps import beside_holds
     from server.erasure.store import mutations as erasure_mutations
     from server.erasure.store import steps_living_documents, steps_pg
 
@@ -888,13 +929,17 @@ async def _document_people_left(
     if not found or not resume:
         print(f"    documents naming the user before the census: {found}")
         return found
+
+    async def scrub() -> int:
+        await steps_pg.scrub_pg_document_people(org, spellings, before=cut)
+        return await steps_living_documents.scrub_document_people(org, spellings, before=cut, ch=ch)
+
     with (
         erasure_mutations.saga_scope(str(row["id"])),
         erasure_mutations.step_scope("documents.tombstone"),
     ):
-        await steps_pg.scrub_pg_document_people(org, spellings, before=cut)
-        rewritten = await steps_living_documents.scrub_document_people(
-            org, spellings, before=cut, ch=ch
+        rewritten = await beside_holds(
+            org, scope_type, scope, scrub, user_id=_held_user(scope_type, scope), ch=ch
         )
     left = await count()
     print(f"    documents naming the user before the census: rewrote {rewritten}; left {left}")

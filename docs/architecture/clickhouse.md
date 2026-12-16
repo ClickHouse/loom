@@ -150,9 +150,10 @@ two groups:
   `entity_edge_rows` and `entity_triple_rows` row links those writes send before their edges
   and triples, `memory.bulk_set`'s `entity_type_rows`, a follow plan's successor inserts
   (`entity_triple_memories`, `entity_triple_rows`, `entity_triples`), the
-  `memory_served_daily` rows of an agent read, and the read batch's sender, which sends the
-  `read_receipts` and `memory_exposures` rows of each half second per process in one insert
-  a table and so holds one connection whatever the read rate
+  `memory_served_daily` rows of an agent read, the `read_receipts` row of a catch-up
+  position ([catch-up cursors](read-receipts.md#catch-up-cursors)), and the read batch's
+  sender, which sends the `read_receipts` and `memory_exposures` rows of each half second
+  per process in one insert a table and so holds one connection whatever the read rate
   ([read receipts](read-receipts.md#cost)).
 
 ClickHouse collects the concurrent inserts into one table in one part per partition and

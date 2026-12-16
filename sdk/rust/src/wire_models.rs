@@ -19849,6 +19849,8 @@ pub struct CodeRepoRemoveOutput {
     pub mirror_removed: bool,
     #[serde(default = "default_code_repo_remove_output_sources_deactivated")]
     pub sources_deactivated: Vec<String>,
+    #[serde(default = "default_code_repo_remove_output_namespace_under_legal_hold")]
+    pub namespace_under_legal_hold: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -19927,6 +19929,10 @@ pub struct CodeRepoRemoveAllOutputCodeRepoRemoveOutput {
         default = "default_code_repo_remove_all_output_code_repo_remove_output_sources_deactivated"
     )]
     pub sources_deactivated: Vec<String>,
+    #[serde(
+        default = "default_code_repo_remove_all_output_code_repo_remove_output_namespace_under_legal_hold"
+    )]
+    pub namespace_under_legal_hold: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -31389,6 +31395,17 @@ pub enum ErasureListRowStatus {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct WaitingOnHold {
+    #[serde(deserialize_with = "required_nullable")]
+    pub hold_id: Option<String>,
+    pub namespace: String,
+    pub documents: Integer,
+    #[serde(default = "default_waiting_on_hold_turns")]
+    pub turns: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ErasureListRow {
     pub erasure_id: String,
     pub scope_type: String,
@@ -31408,6 +31425,12 @@ pub struct ErasureListRow {
     pub residue_count: Integer,
     #[serde(default = "default_erasure_list_row_verified_at")]
     pub verified_at: Option<String>,
+    #[serde(default = "default_erasure_list_row_held_skipped")]
+    pub held_skipped: Option<Integer>,
+    #[serde(default = "default_erasure_list_row_waiting_on_holds")]
+    pub waiting_on_holds: Option<Vec<WaitingOnHold>>,
+    #[serde(default = "default_erasure_list_row_holds_partial")]
+    pub holds_partial: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -31705,6 +31728,12 @@ pub struct ErasureStatusOutput {
     pub sources_without_reader: Option<Vec<SourceWithoutReader>>,
     #[serde(default = "default_erasure_status_output_sources_without_reader_truncated")]
     pub sources_without_reader_truncated: bool,
+    #[serde(default = "default_erasure_status_output_held_skipped")]
+    pub held_skipped: Option<Integer>,
+    #[serde(default = "default_erasure_status_output_waiting_on_holds")]
+    pub waiting_on_holds: Option<Vec<WaitingOnHold>>,
+    #[serde(default = "default_erasure_status_output_holds_partial")]
+    pub holds_partial: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -39795,6 +39824,17 @@ pub struct TargetCoverage {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct WaitingErasure {
+    pub erasure_id: String,
+    #[serde(default = "default_waiting_erasure_reference")]
+    pub reference: String,
+    pub documents: Integer,
+    #[serde(default = "default_waiting_erasure_turns")]
+    pub turns: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Hold {
     pub hold_id: String,
     pub namespace: String,
@@ -39816,6 +39856,8 @@ pub struct Hold {
     pub documents: Integer,
     #[serde(default = "default_hold_deferred_deletions")]
     pub deferred_deletions: Option<std::collections::HashMap<String, Integer>>,
+    #[serde(default = "default_hold_waiting_erasures")]
+    pub waiting_erasures: Option<Vec<WaitingErasure>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -39830,6 +39872,8 @@ pub struct HeldDocument {
     pub deferred_cause: Option<String>,
     #[serde(default = "default_held_document_also_held_by")]
     pub also_held_by: Vec<String>,
+    #[serde(default = "default_held_document_waiting_erasure")]
+    pub waiting_erasure: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -44808,6 +44852,12 @@ pub struct KnowledgeSourceSync {
     pub outside_bound: String,
     #[serde(default = "default_knowledge_source_sync_next_due_at")]
     pub next_due_at: String,
+    #[serde(default = "default_knowledge_source_sync_slack_changes_reflected_at")]
+    pub slack_changes_reflected_at: String,
+    #[serde(default = "default_knowledge_source_sync_slack_reply_edits_reflected_at")]
+    pub slack_reply_edits_reflected_at: String,
+    #[serde(default = "default_knowledge_source_sync_slack_old_reply_edits_reflected_at")]
+    pub slack_old_reply_edits_reflected_at: String,
     #[serde(default = "default_knowledge_source_sync_documents_seen")]
     pub documents_seen: Integer,
     #[serde(default = "default_knowledge_source_sync_changed")]
@@ -45935,6 +45985,12 @@ pub struct KnowledgeSourceUpdateInput {
         deserialize_with = "present_nullable"
     )]
     pub members_notified: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub read_again: Option<Vec<String>>,
 }
 impl KnowledgeSourceUpdateInput {
     pub fn new(name: impl Into<String>) -> Self {
@@ -45952,6 +46008,7 @@ impl KnowledgeSourceUpdateInput {
             paused: None,
             repo: None,
             members_notified: None,
+            read_again: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -46030,6 +46087,10 @@ impl KnowledgeSourceUpdateInput {
     }
     pub fn members_notified_null(mut self) -> Self {
         self.members_notified = Some(None);
+        self
+    }
+    pub fn read_again(mut self, read_again: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.read_again = Some(read_again.into_iter().map(Into::into).collect());
         self
     }
     pub async fn send(
@@ -93756,6 +93817,8 @@ pub struct TrackerSourceRemoveOutput {
     pub deactivated: bool,
     #[serde(default = "default_tracker_source_remove_output_namespaces_retired")]
     pub namespaces_retired: Vec<String>,
+    #[serde(default = "default_tracker_source_remove_output_namespaces_under_legal_hold")]
+    pub namespaces_under_legal_hold: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -99352,6 +99415,9 @@ fn default_code_repo_remove_output_mirror_removed() -> bool {
 fn default_code_repo_remove_output_sources_deactivated() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_code_repo_remove_output_namespace_under_legal_hold() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_code_repo_remove_all_output_code_repo_remove_output_erasure_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -99361,6 +99427,10 @@ fn default_code_repo_remove_all_output_code_repo_remove_output_mirror_removed() 
 fn default_code_repo_remove_all_output_code_repo_remove_output_sources_deactivated() -> Vec<String>
 {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_repo_remove_all_output_code_repo_remove_output_namespace_under_legal_hold() -> bool
+{
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_code_repo_remove_all_output_removed() -> Vec<CodeRepoRemoveAllOutputCodeRepoRemoveOutput>
 {
@@ -101127,6 +101197,18 @@ fn default_erasure_list_row_residue_count() -> Integer {
 fn default_erasure_list_row_verified_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_erasure_list_row_held_skipped() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_waiting_on_hold_turns() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_erasure_list_row_waiting_on_holds() -> Option<Vec<WaitingOnHold>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_list_row_holds_partial() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_erasure_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -101213,6 +101295,15 @@ fn default_erasure_status_output_sources_without_reader() -> Option<Vec<SourceWi
 }
 fn default_erasure_status_output_sources_without_reader_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_erasure_status_output_held_skipped() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_waiting_on_holds() -> Option<Vec<WaitingOnHold>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_holds_partial() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_extraction_policy_output_namespace() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -102634,6 +102725,15 @@ fn default_hold_released_at() -> Option<String> {
 fn default_hold_deferred_deletions() -> Option<std::collections::HashMap<String, Integer>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_waiting_erasure_reference() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_waiting_erasure_turns() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_hold_waiting_erasures() -> Option<Vec<WaitingErasure>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_held_document_item_time() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -102642,6 +102742,9 @@ fn default_held_document_deferred_cause() -> Option<String> {
 }
 fn default_held_document_also_held_by() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_held_document_waiting_erasure() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_legal_hold_get_output_documents() -> Vec<HeldDocument> {
     serde_json::from_str("[]").expect("schema default")
@@ -103237,6 +103340,15 @@ fn default_knowledge_source_sync_outside_bound() -> String {
 fn default_knowledge_source_sync_next_due_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_source_sync_slack_changes_reflected_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_sync_slack_reply_edits_reflected_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_sync_slack_old_reply_edits_reflected_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_source_sync_documents_seen() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -103287,7 +103399,7 @@ fn default_knowledge_source_sync_extract_error() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_document_title() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -103459,7 +103571,7 @@ fn default_knowledge_source_entry_created_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_entry_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_entry_access_rule() -> Option<KnowledgeSourceAccessRule> {
     serde_json::from_str("null").expect("schema default")
@@ -110461,6 +110573,9 @@ fn default_tracker_source_remove_output_deactivated() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_tracker_source_remove_output_namespaces_retired() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_tracker_source_remove_output_namespaces_under_legal_hold() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_tracker_source_rotate_output_contract() -> std::collections::HashMap<String, Value> {

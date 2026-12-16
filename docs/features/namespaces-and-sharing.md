@@ -116,7 +116,10 @@ the data, run an erasure first
 [retention and erasure](memory/retention-and-erasure.md)). An `all_mine` search skips a
 soft-deleted namespace, and a call that names no namespace never lands in one, so its
 memories stop reaching an agent's recall; a call that addresses it still reads it.
-`namespace.register` with `active=true` reactivates it.
+`namespace.register` with `active=true` reactivates it. A namespace with an active
+[legal hold](memory/retention-and-erasure.md#legal-holds) is not deleted:
+`namespace.delete` and `collection.delete` answer 423 `LEGAL_HOLD` naming the holds until
+they are released.
 
 ## Membership and grants
 
@@ -1922,6 +1925,10 @@ command conventions row (key `repo:<id>/command-flags/shell`) and command cost r
 the ladder below counts them, as rows the ledger records under the agent.
 `context.pack` renders up to three hints at session start, and a successful response carries at most one (`hint` on
 MCP, `X-Loom-Hint` on HTTP), capped by `LOOM_MENTOR_MAX_HINTS_PER_SESSION`.
+Only a call whose namespace the role gate checked carries a hint: an op the gate checks no namespace for, such as
+`memory.verify` or `code.repos`, carries none.
+A session's hints are counted per namespace and user, so a session that works in two namespaces, or for two users of
+one, can be told a code once in each and the cap applies in each.
 `loom mentor --org … --namespace … --agent …` prints the whole brief. See the
 [mentor ops](../reference/operations/mentor.md).
 

@@ -145,6 +145,7 @@ _SECRET_PURPOSE = "knowledge_sources.secret"
 _ITEMS_MIGRATION = 96
 # Unreadable links a BAD_LINK message names, at most; the rest are counted.
 _LINKS_NAMED = 10  # not a setting: a bound on one message
+SOURCES_LEASE_WAIT_S = 5.0  # not a setting: how long a caller waits for a namespace's sources lease
 _MIRRORED_REPO = "repo: a mirrored source's documents take no repository tag"
 
 
@@ -1219,7 +1220,7 @@ def _busy(namespace: str) -> OverloadedError:
 
 @contextlib.asynccontextmanager
 async def sources_lease(
-    org: str, namespace: str, *, wait_s: float = 5.0, ch: Any = None
+    org: str, namespace: str, *, wait_s: float = SOURCES_LEASE_WAIT_S, ch: Any = None
 ) -> AsyncIterator[None]:
     """Hold the lease that serializes every write of a namespace's sources. Busy
     past `wait_s`: OVERLOADED, retry; a lease store that cannot answer refuses
@@ -1602,8 +1603,8 @@ async def _source_to_update(input: KnowledgeSourceUpdateInput) -> KnowledgeSourc
     """The source an update names, refused first when it is sent an option of another
     kind, whatever else it asks."""
     src = await _source_or_404(input.org, input.namespace, input.name)
-    if src.kind != "slack" and input.members_notified is not None:
-        raise BadConfigError("members_notified: an option of a slack source")
+    if src.kind != "slack" and (input.members_notified is not None or input.read_again):
+        raise BadConfigError("members_notified and read_again: options of a slack source")
     return src
 
 
@@ -2498,6 +2499,8 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
         attested["members_notified"] = input.members_notified
         if input.members_notified:
             attested["notice_sha256"] = sha256_text(response["notice"])
+    if input.read_again:
+        attested["read_again"] = domain.channel_ids(input.read_again)  # as the update applied them
     return {
         "org": input.org,
         "namespace": input.namespace,

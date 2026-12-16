@@ -1555,6 +1555,12 @@ async def _revisions(
         "JSONExtractString(metadata, 'source_revision') AS source_revision, "
         "JSONExtractString(metadata, 'read_at') AS read_at, "
         "JSONExtractString(metadata, 'text_sha256') AS text_sha256, "
+        # A Slack copy's figures (JSON numbers: JSONExtractString would answer '').
+        "toString(JSONExtractInt(metadata, 'source_message_count')) AS message_count, "
+        "toString(JSONExtractInt(metadata, 'source_reply_count')) AS reply_count, "
+        "JSONExtractString(metadata, 'source_last_message_ts') AS last_message_ts, "
+        "JSONExtractString(metadata, 'source_first_message_at') AS first_message_at, "
+        "JSONExtractString(metadata, 'source_listing_sha256') AS listing_sha256, "
         f"{flag}{checks} "
         "FROM loom.documents FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND has(tags, {tag:String}) "
@@ -1586,6 +1592,11 @@ async def _revisions(
             "source_revision": str(r.get("source_revision") or ""),
             "read_at": str(r.get("read_at") or ""),
             "text_sha256": str(r.get("text_sha256") or ""),
+            "message_count": str(r.get("message_count") or "0"),
+            "reply_count": str(r.get("reply_count") or "0"),
+            "last_message_ts": str(r.get("last_message_ts") or ""),
+            "first_message_at": str(r.get("first_message_at") or ""),
+            "listing_sha256": str(r.get("listing_sha256") or ""),
             "inline_pictures": "1" if r.get("inline_pictures") else "",
             "stored_content_sha256": str(r.get("stored_content_sha256") or ""),
         }

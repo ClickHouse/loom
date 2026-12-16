@@ -66,7 +66,7 @@ from server.tasks.app.linked_runs import LinkedViews
 
 logger = logging.getLogger(__name__)
 
-_OP = "code.catch_up"
+_OP = cu.OP
 # The bounds of one answer, not settings, as code.why keeps its own: the runs listed for
 # one pull request and in all, the runs whose newest decisions are read and how many of
 # each, the decisions one pull request lists, the files whose linked decisions are read
@@ -102,10 +102,7 @@ async def handle_code_catch_up(input: CodeCatchUpInput) -> CodeCatchUpOutput:
     require_code_intel()
     started = time.monotonic()
     kind, scope = _scope(input)
-    try:
-        since, until = cu.parse_since(input.since), cu.parse_until(input.until)
-    except ValueError as e:
-        raise ValidationError(f"{_OP}: {e}") from None
+    since, until = cu.parse_since(input.since), cu.parse_until(input.until)
     org, target = await requested_repository(input)
     now = _now()
     out = CodeCatchUpOutput(

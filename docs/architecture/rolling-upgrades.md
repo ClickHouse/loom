@@ -6313,6 +6313,64 @@ full stop covers it.
      answer every other read alike, a rollback leaves nothing behind and no erasure is
      affected. The mixed-version gate does not check this rule.
 
+327. **Erasures skip held documents, and placement opens** (`loom.erasure_hold_waits`,
+     migration `253_erasure_hold_waits.sql`): N's erasure document steps skip the
+     documents an active legal hold covers and record them in `loom.erasure_hold_waits`,
+     and N's release leg finishes them once no hold keeps them; N-1's steps do not skip
+     them. So N places holds only once every server is at `HOLD_WAITS_MIGRATION`
+     (`legal_holds.place_ready()`, `machines.fleet_at`): before, `knowledge.legal_hold.place`
+     and `update` with `add_targets` answer 503 `OVERLOADED` `retry_after_s` 30
+     `detail.reason` `holds_not_ready`, and `list` answers `placement` `rolling_out`; a
+     request an N-1 server serves still answers `holds_not_in_release`, and both refuse.
+     An `erasure.request`, and the namespace erasure of a removal, whose scope holds a held
+     document answers 503 `OVERLOADED` `retry_after_s` 30 until the fleet is at the
+     migration, so no saga that skips a document starts while an N-1 server could resume
+     it; a scope with no held document is not gated. N-1's saga has no step for the new
+     table. `erasure.status` and `erasure.list` gain `held_skipped`, `waiting_on_holds` and
+     `holds_partial` (admins only), `knowledge.legal_hold.get` gains `waiting_erasures` and
+     a document's `waiting_erasure`, `code.repo.remove` gains `namespace_under_legal_hold`
+     and `tracker.source.remove` `namespaces_under_legal_hold`; N-1 answers none of them.
+     `namespace.delete`, `collection.delete` and `code.repo.remove` answer 423
+     `LEGAL_HOLD` on a held namespace; no hold exists while N-1 serves. A rollback below
+     the migration leaves the wait rows, which N-1 neither reads nor finishes, and N-1's
+     deletes and erasures do not skip held documents: release holds before rolling back.
+     The file follows rule 295's numbers rule. `tests/unit/test_legal_holds_place_ready.py`
+     and `tests/unit/test_erasure_holds.py` check the gates; the mixed-version gate does not
+     check this rule.
+
+328. **A Slack source reads its channels** (no migration): N writes each thread and
+     channel-day with its turn map, and keeps new keys in the source's sync state: each
+     channel entry's `since`, `before`, `walk_started_at` and `walked_at`, and
+     `slack_channel_cursor`, `slack_walk_cursor`, `slack_recheck_recent`,
+     `slack_recheck_older`, `slack_purge_below`, `slack_purge_whole` and the three follow
+     times. An N-1 replica of rule 284's build beside N:
+     - runs a Slack turn that checks the token and the channels and reads no message.
+       Its `channel_entry` and `_write_state` keep the keys it does not know, so N's next
+       turn goes on with the walks, reply rounds and purge queues N left. A request that
+       turn serves is settled with nothing read; N's leg 1 lists the last two days at
+       its next turn and its daily walk the rest, so the request costs one turn of
+       freshness and drops nothing.
+     - does not read `read_again`. An update that changes nothing else, which is what
+       the dashboard's Read again and the usual `--read-again` call send, names no change
+       N-1 knows: it is refused with `BAD_CONFIG` "name a channel to add or remove,
+       mine_decisions or repo" and writes nothing. The SDKs raise their `BAD_CONFIG`
+       error, the server CLI prints the refusal and exits 1, and the dashboard's Read
+       again knows those words and says an older build answered. An update with another
+       change N-1 applies is served and names `read_again` in `ignored_args`;
+       `APPLIED_FIELDS` names it, so the SDKs raise `NotAppliedError` and the server CLI
+       exits 1. Either way no channel is read again.
+     - mines a Slack document N wrote without the six quiet hours. The mined revision is
+       recorded as for any document, and N mines the document again at its next
+       revision, so a conversation still going is mined once early, never left unmined.
+     - has no `("slack", "store_deleted")` or `("slack", "channel_change")` evaluator in
+       its release leg, and a cause with no evaluator keeps its records
+       (`hold_release`): a Slack removal a released hold deferred stays deferred until a
+       leg on N runs. Nothing is removed by guesswork.
+
+     A rollback to N-1 leaves the Slack documents and turn maps searchable and the state
+     keys unread: Slack edits, deletions and stopped channels are followed again once N
+     serves. The mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../api";
 import type { AuditEntry } from "../../api";
 import { useStore } from "../../lib/state";
-import { Audit, eventLabel, summarize } from "./Audit";
+import { Audit, eventLabel, slackAudit, summarize } from "./Audit";
 import { ProblemsBanner } from "../../components/ProblemsBanner";
 import { ApiError } from "../../lib/errors";
 
@@ -1107,5 +1107,21 @@ describe("Audit: the incomplete-log notice", () => {
     fireEvent.mouseDown(screen.getByRole("tab", { name: /Erasures/ }));
     await screen.findByText("No erasures yet");
     expect(screen.queryByText(FIRST)).toBeNull();
+  });
+});
+
+describe("Slack rows", () => {
+  it("words a channel read again with the person's statement", () => {
+    const subject = { name: "eng-slack", added: [], members_notified: true, read_again: ["C0123ABCD"] };
+    expect(slackAudit("knowledge.source.update", subject, "ada")).toEqual({
+      label: "Channel read again",
+      summary: "Read 1 Slack channel again in eng-slack; ada confirmed their members were told",
+    });
+    const two = { ...subject, read_again: ["C0123ABCD", "C0456EFGH"] };
+    expect(summarize("knowledge.source.update", two, "ada")).toBe(
+      "Read 2 Slack channels again in eng-slack; ada confirmed their members were told",
+    );
+    // The check that wrote nothing carries no statement and has no Slack row.
+    expect(slackAudit("knowledge.source.update", { ...subject, members_notified: false }, "ada")).toBeNull();
   });
 });
