@@ -479,6 +479,31 @@ def test_delta_matches_a_trailing_slash_double_star_directory_glob(tmp_path: Pat
     assert select_projects_for_delta(projects, ["root.ts"], checkout=tmp_path) == []
 
 
+def test_delta_matches_a_trailing_slash_single_star_directory_glob(tmp_path: Path) -> None:
+    """`../../shared/*/` is a directory glob: it names directories, so it owns
+    the files under a single-level subdirectory of `shared` at any depth — not
+    a literal trailing `/` and not a bare one-component file match."""
+    projects = ["packages/app", "packages/other"]
+    _write(
+        tmp_path,
+        "packages/app/tsconfig.json",
+        json.dumps({"include": ["src", "../../shared/*/"]}),
+    )
+    _write(tmp_path, "packages/other/tsconfig.json", json.dumps({"include": ["src"]}))
+    assert select_projects_for_delta(projects, ["shared/a/x.ts"], checkout=tmp_path) == [
+        "packages/app"
+    ]
+    assert select_projects_for_delta(projects, ["shared/a/b/x.ts"], checkout=tmp_path) == [
+        "packages/app"
+    ]
+    # the star names a directory component, not a file beside the member
+    assert select_projects_for_delta(projects, ["shared/x.ts"], checkout=tmp_path) == []
+    assert select_projects_for_delta(projects, ["root.ts"], checkout=tmp_path) == []
+    # the bare `**` branch spans a newline-containing path as `**/` does
+    assert _MOD._entry_matches("shared/a\nb.ts", "shared/**")
+    assert _MOD._entry_matches("shared/a\nb/x.ts", "shared/**/*.ts")
+
+
 def test_delta_does_not_select_a_member_whose_directory_has_no_tsconfig(
     tmp_path: Path,
 ) -> None:

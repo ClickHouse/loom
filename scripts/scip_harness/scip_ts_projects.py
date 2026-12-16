@@ -88,7 +88,7 @@ def _glob_regex(pattern: str) -> re.Pattern[str]:
             else:
                 parts.append(re.escape(pattern[i]))
                 i += 1
-        regex = re.compile("^" + "".join(parts) + "$")
+        regex = re.compile("^" + "".join(parts) + "$", re.DOTALL)
         _GLOB_RE[pattern] = regex
     return regex
 
@@ -408,6 +408,10 @@ def _outside_entries(
         pattern = posix_path(os.path.normpath(f"{prefix}{rest}")).lstrip("/")
         if pattern in ("", "."):
             pattern = ""
+        if _GLOB_CHARS.search(entry) and entry.endswith(("/", os.sep)) and pattern not in ("", "."):
+            # a glob entry ending in a separator names directories: the files
+            # under every directory it matches are included, at any depth
+            pattern = f"{pattern}/**/*"
         if pattern not in out:
             out.append(pattern)
     extends = data.get("extends") or []
