@@ -865,9 +865,9 @@ async def _rebuilt_whole(
     one the window `handed` on, or one with compiler rows that it deleted with that module
     (`answers` under the window's base holds both). A module added after that base and
     removed again holds no `go.mod` in the base's diff, so that run would neither hand
-    its files on nor delete the ones the window deleted with it, and their rows, the
-    removed module's build, would read as current; the module's full run applies or
-    retires each."""
+    its files on, whose rows, the removed module's build, would read as current, nor
+    delete the ones the window deleted with it, whose rows would stay; the module's full
+    run applies or retires each."""
     scip_commit, target = window
     reached = answers[scip_commit]
     if all(base in ("", scip_commit) for base in retry.values()):

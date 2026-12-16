@@ -7282,8 +7282,9 @@ full stop covers it.
      the module above it, which N runs in full when it retries that module from a base
      before the window and the base's run would not apply them, or retire those the
      window deleted with the removed module (N-1 runs it from that base, so a module
-     added and removed since leaves its rows of such a file reading as current on both
-     builds until N's next run of the module that applies or retires the file). N-1
+     added and removed since leaves its rows of a file it handed on reading as current on
+     both builds, and those of a file deleted with it in place, reading stale, until N's
+     next run of the module that applies or retires the file). N-1
      reads such a mark as in force and empties it when it applies the file. A window N-1
      runs writes none of these: it leaves those rows unmarked, reading as current on
      both builds, as they do on N-1 alone, until N's next full run or a window N runs
