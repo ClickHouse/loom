@@ -29,10 +29,10 @@ VIEW = "memory_code_link_queue_mv"
 # the worker's state namespace (`memory_links.MEMORY_CURSOR_NS`).
 STATE_NAMESPACE = "memory_code_links"
 MARKER = "revisions"
-# The boot's and a migrate run's wait for the replicas. Not a setting: a boot holds its
-# readiness for it, and a view a replica did not drop in time is dropped by the next boot
-# or migrate run.
-STEP_WAIT_S = 10
+# The boot's and a migrate run's wait for the replicas. On a timeout the DROP stays queued
+# in the database log, so a replica that did not answer in time drops the view when it
+# catches up.
+STEP_WAIT_S = 10  # not a setting: a boot holds its readiness for it
 
 LISTED_SQL = (
     "SELECT count() AS n FROM system.tables WHERE database = currentDatabase() "

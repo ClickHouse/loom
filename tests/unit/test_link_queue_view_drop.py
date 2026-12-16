@@ -176,8 +176,9 @@ def test_a_failed_drop_is_reported_and_the_run_succeeds(run, mig_dir: Path, caps
     ch = _CH(_ledger(mig_dir, pending=False), listed=True, marked=True)
     ch.fail = RuntimeError("replica down")
     assert run(ch)[0] == 0
-    assert "not dropped (RuntimeError); the next run drops it" in capsys.readouterr().err
-    assert "memory_code_link_queue_mv not dropped: replica down" in caplog.text
+    err = capsys.readouterr().err
+    assert "drop did not finish (RuntimeError); a later run drops it if it is still there" in err
+    assert "memory_code_link_queue_mv: drop did not finish: replica down" in caplog.text
 
 
 @pytest.mark.parametrize("pending", [False, True])

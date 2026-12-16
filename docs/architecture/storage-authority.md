@@ -1799,10 +1799,11 @@ view as the marker. Under the Postgres authority, a boot with no migration file 
 whether the view is listed and the marker written, and drop the view when both are: one a
 ClickHouse restore brought back, or one the worker failed to drop, which costs a part per
 insert until then. That step takes no lease: two processes that drop the view at once both
-succeed. Its drop waits for the replicas 10 s at most, and the boot or run goes on: a view a
-replica did not drop in time goes at the next one. The worker sends its drop from a thread,
-and waits for the replicas `LOOM_MEMORY_CODE_LINKS_INTERVAL_SECONDS` or
-`LOOM_MEMORY_CODE_LINKS_MAX_PASS_SECONDS` at most, whichever is shorter.
+succeed. Its drop waits for the replicas 10 s at most, and the boot or run goes on: the DROP
+stays queued, so a replica that did not answer in time drops the view when it catches up.
+The worker sends its drop from a thread, and waits for the replicas
+`LOOM_MEMORY_CODE_LINKS_INTERVAL_SECONDS` or `LOOM_MEMORY_CODE_LINKS_MAX_PASS_SECONDS` at
+most, whichever is shorter.
 `/v1/admin/schema.status` does not count the dropped view as drift. The queue table stays,
 under erasure, and is empty once its TTL has passed. ClickHouse-only keeps the view.
 

@@ -1215,8 +1215,8 @@ def drop_link_queue_view() -> None:
 def _drop_link_queue_view(ch: Client, *, dry: bool) -> None:
     """Under the Postgres authority, drop the code-link queue's view once the worker's first
     pass has run (`link_queue_view`), outside the migration lease: one idempotent statement.
-    A dry run says it would. A failure is reported and leaves the view to the next run,
-    since the view costs a part per insert and changes no answer."""
+    A dry run says it would. A failure is reported, and a later run drops a view still
+    there, since the view costs a part per insert and changes no answer."""
     from server.core import pg
 
     if not pg.enabled():
@@ -1232,9 +1232,12 @@ def _drop_link_queue_view(ch: Client, *, dry: bool) -> None:
         if link_queue_view.drop(ch):
             print(f"  ✓ dropped {view}: the code-link worker reads revisions by seq")
     except Exception as e:  # noqa: BLE001 — a view left in place only costs parts; the next run drops it
-        logging.getLogger(__name__).warning("%s not dropped: %s", view, e)
+        # on a timeout the DROP stays queued, and a replica behind drops the view itself
+        logging.getLogger(__name__).warning("%s: drop did not finish: %s", view, e)
         print(
-            f"  ! {view} not dropped ({type(e).__name__}); the next run drops it", file=sys.stderr
+            f"  ! {view}: drop did not finish ({type(e).__name__}); a later run drops it if it"
+            " is still there",
+            file=sys.stderr,
         )
 
 

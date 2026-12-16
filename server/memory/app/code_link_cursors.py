@@ -277,13 +277,14 @@ async def _at_watermarks(
 async def _drop_queue_view() -> None:
     """Drop the queue's view right after the marker is written. The statement is
     synchronous and on a Replicated database waits for the replicas, so it runs in a
-    thread, never on the workers' loop, its wait bounded (`link_queue_view.wait_s`). A
-    failure leaves the view to the next boot or migrate run: the marker is written, and
-    the view only costs a part per insert."""
+    thread, never on the workers' loop, its wait bounded (`link_queue_view.wait_s`). On a
+    timeout the DROP stays queued for the replicas that did not answer; another failure
+    leaves the view to the next boot or migrate run: the marker is written, and the view
+    only costs a part per insert."""
     try:
         await asyncio.to_thread(link_queue_view.drop_within, link_queue_view.wait_s())
     except Exception as e:  # noqa: BLE001 — the pass goes on; the next boot or migrate run drops the view
-        log.warning("memory_code_links: the queue's view was not dropped: %s", e)
+        log.warning("memory_code_links: the queue's view drop did not finish: %s", e)
 
 
 async def rewind_after_restore() -> int:
