@@ -955,9 +955,32 @@ build's rows. In this release the build is the harness's Maven build: a root
 `scripts/scip_harness/README.md` describes. A failed build moves no watermark and fails
 the entry's `jvm` record, with kind `harness` unless its output names another cause (a
 full disk, a timeout), and every pass downloads the dependencies again into a Maven
-repository of its own. Gradle, sbt, Bazel, Mill and Ant
-builds are not built: an entry that names `jvm` for a tree with Java or Scala sources and
-no `pom.xml` fails the same way.
+repository of its own. Gradle, sbt, Bazel, Mill and Ant builds are not built
+(_Build roots_ below).
+
+**Build roots.** A pass builds by build root, read from the commit: each directory that
+holds a `pom.xml`, a Gradle settings or build script or a `build.sbt` with no such file in
+a directory above it, except under a directory named `src`. A Maven root builds. A Gradle
+or sbt root is skipped with the reason `not built by this Loom version`, on a
+`>> jvm root skipped: <dir> (<tool>: <reason>)` line of the pass's output (`./` is the
+repository root). Nothing nested inside a root builds on its own: a `pom.xml` below a
+Maven root, outside a directory named `src`, is one of its modules, and every build below
+a skipped Gradle or sbt root, Maven poms included, is skipped with it and its sources
+retired. A source belongs to the deepest root above it, or to none. A commit that changes
+a root's build files (a `mvnw` or file under a `.mvn/` directory below it, or a root file
+of any tool in its own directory) re-reads every source of that root at the next pass. A
+changed or deleted `pom.xml` anywhere, which a module of any root can name as its parent
+by `<relativePath>`, and a `mvnw` or `.mvn/` file outside every root re-read every source
+of every Maven root that builds. Sources under a skipped root or under no root are
+retired: their compiler rows are tombstoned and the fast tier's stay. Only the sources the
+entry keeps count, so a root whose sources the entry's `path_prefixes` or denylist refuse
+is not built and is named in no note line. When no root that builds owns a source, the
+harness prints
+`>> jvm: no build root builds this tree:` with each skipped root and its reason, and the
+sources under no root: the worker records it as the note below, and an upload exits 1 with
+nothing uploaded and the watermark where it was. When a root builds and other sources are
+left out, the harness prints `>> jvm: sources left out of the build:` with the same
+entries; the worker logs that line at info, and the entry's record reads ok.
 
 | Setting                                     | Default        | What it does                                                                                                 |
 | ------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------ |
@@ -1944,7 +1967,8 @@ Scala owes this step after `--languages scala` in a repository that also holds `
 Kotlin call or base that names a Scala definition binds only when its own file is read
 again. The re-read command `code.coverage` and the Health tab give for Scala covers the
 Scala files only. On a build that also owes this step for another reason, one run after
-`--languages scala` covers both.
+`--languages scala` covers both. A build that resolves Scala imports owes
+`--languages scala` once more (`--embed` is harmless).
 
 **Contract facts.** The [contract facts](../architecture/code-index-architecture.md#contract-facets)
 that tie a call in one repository to what another defines or publishes (HTTP client

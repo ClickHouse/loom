@@ -115,9 +115,9 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
         "arrive by `loom code backfill --languages swift --embed`"
     ),
     "lang_scala.py": (
-        "Scala types, objects, traits, functions, call sites, constructions and supertypes — "
-        "a lane module outside the stamp like lang_kotlin.py; rows arrive by `loom code "
-        "backfill --languages scala --embed`"
+        "Scala types, objects, traits, functions, call sites, constructions, supertypes and "
+        "imports — a lane module outside the stamp like lang_kotlin.py; rows arrive by `loom "
+        "code backfill --languages scala --embed`"
     ),
     "lane_tree.py": (
         "the iterative walk the grammar lanes outside the stamp share (lang_csharp.py, "
@@ -182,9 +182,10 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
         "never a heal"
     ),
     "jvm_imports.py": (
-        "the JVM import ladder of lang_java.py and lang_kotlin.py: source roots and "
-        "candidate files, and the files a type name can come from (F1); rows arrive with "
-        "those lanes' re-reads (`loom code backfill --paths-file`)"
+        "the JVM import ladder of lang_java.py, lang_kotlin.py and lang_scala.py: source "
+        "roots and candidate files, and the files a type name can come from (F1); rows "
+        "arrive with those lanes' re-reads (`loom code backfill --paths-file`, "
+        "`--languages scala`)"
     ),
     "lang_sql_columns.py": (
         "column-level lineage — column symbols, column_read / column_write "

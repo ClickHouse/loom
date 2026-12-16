@@ -329,6 +329,7 @@ def test_a_repo_other_than_the_checkouts_reads_as_outside_it(
     for named, sent in (
         ("github.com/acme/other", "github.com/acme/other"),
         ("https://user:s3cret@github.com/Acme/Other.git", "github.com/acme/other"),
+        ("https://sam@corp.example:s3cret@github.com/Acme/Other.git", "github.com/acme/other"),
         ("acme/other", "acme/other"),
         ("code-acme", "code-acme"),
     ):

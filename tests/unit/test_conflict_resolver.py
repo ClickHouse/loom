@@ -1155,6 +1155,16 @@ async def test_a_definition_is_stamped_without_a_call_however_it_was_queued(row_
     assert row_env.llm_calls == 0 and row_env.acted == [] and row_env.stamped == ["office_city"]
 
 
+@pytest.mark.parametrize("kind", ["requirement", "hypothesis", "experiment"])
+async def test_a_queued_kind_row_is_stamped_without_a_model_call(row_env: NS, kind: str) -> None:
+    # Judged against no row under another key, as a definition is: the resolver neither
+    # flags nor retires one, and an LLM update never changes a hypothesis's evidence.
+    row_env.mem.memory_type = kind
+    row_env.mem.status, row_env.mem.conflict_with = "conflicted", ["m2"]
+    await _resolve()
+    assert row_env.llm_calls == 0 and row_env.acted == [] and row_env.stamped == ["office_city"]
+
+
 async def test_a_row_rewritten_as_a_definition_before_its_prompt_costs_no_call(
     row_env: NS,
 ) -> None:

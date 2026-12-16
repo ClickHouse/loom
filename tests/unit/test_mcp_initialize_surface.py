@@ -164,7 +164,7 @@ def test_initialize_instructions_gate_profile_on_auth(monkeypatch: pytest.Monkey
     async def _no_defaults(*a: Any, **k: Any) -> None:
         return None
 
-    monkeypatch.setattr(mcp_primer, "_loom_rules", _rules)
+    monkeypatch.setattr(mcp_primer, "_initialize_rules", _rules)
     monkeypatch.setattr(mcp_primer, "_profile_section", _profile)
     monkeypatch.setattr(mcp_primer, "_caller_default_context", _ctx)
     monkeypatch.setattr(mcp_primer, "_caller_defaults", _no_defaults)
@@ -566,15 +566,13 @@ def test_the_primer_names_the_scratchpad_route_each_listing_has() -> None:
         assert "leases and pointers go to `loom_working_memory_set`" in rules, toolset
 
 
-def test_the_guide_is_named_at_initialize_except_on_the_compact_coding_form() -> None:
+def test_the_guide_is_named_by_the_primer_a_client_asks_for() -> None:
+    """`initialize` carries the short rules, which leave the guide to `loom_op` help; the
+    full primer (the `loom` prompt, `loom://primer`, loom_activate) still names it."""
     guide = "`mentor.guide` (via loom_op)"
-    for toolset in ("core", "readonly", None):
-        assert guide in asyncio.run(mcp._initialize_instructions(None, toolset)), toolset
-    # A coding agent re-reads its instructions every turn and its plugin carries the
-    # same guidance; the full primer (loom_activate, the prompt) still names the guide.
-    assert guide not in asyncio.run(mcp._initialize_instructions(None, "coding"))
-    full = mcp_primer._loom_rules("coding", None)
-    assert guide in full
+    for toolset in ("core", "readonly", "coding", None):
+        assert guide not in asyncio.run(mcp._initialize_instructions(None, toolset)), toolset
+        assert guide in mcp_primer._loom_rules(toolset, None), toolset
 
 
 @pytest.mark.parametrize(("toolset", "writes"), [("readonly", False), ("coding", True)])
@@ -600,7 +598,7 @@ def test_coding_toolset_initialize_instructions_are_the_compact_form() -> None:
     from server.transport.mcp_primer import _initialize_instructions
 
     coding = asyncio.run(_initialize_instructions(None, "coding"))
-    full = asyncio.run(_initialize_instructions(None, "core"))
+    full = mcp_primer._loom_rules("core", None)
     assert "loom_code_symbol" in coding and "loom_search" in coding
     assert "Loom-first mode" not in coding and "Loom-first mode" in full
     assert len(coding) < len(full)

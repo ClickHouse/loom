@@ -162,6 +162,7 @@
   "scala/billing/src/main/scala/com/acme/billing/Billing.scala | calls | function": 1,
   "scala/billing/src/main/scala/com/acme/billing/Folio.scala | calls | class": 2,
   "scala/billing/src/main/scala/com/acme/billing/Folio.scala | calls | function": 1,
+  "scala/billing/src/main/scala/com/acme/billing/Folio.scala | includes | file": 1,
   "scala/billing/src/main/scala/com/acme/billing/Folio.scala | inherits | interface": 1,
   "scala/billing/src/test/scala/com/acme/billing/FolioSpec.scala | calls | function": 1,
   "shell/bats-core/test/cat-formatter.bats | includes | file": 1,
@@ -1834,7 +1835,9 @@
   },
   "scala/billing/src/main/scala/com/acme/billing/Folio.scala": {
    "facets": {},
-   "includes": [],
+   "includes": [
+    "scala/billing/src/main/java/com/acme/billing/legacy/Daybook.java"
+   ],
    "lang": "scala",
    "symbols": {
     "class": 3,

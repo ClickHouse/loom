@@ -322,7 +322,17 @@ that tenant's: its SLIs, the cost rollup and `subject_last_seen` see it there, a
 history policy's counts and the namespace's cost cap. A call that names no namespace is
 admitted against `-`, or against the deployment's code namespace when it is a code op, and
 so is every call to an op whose input has no `namespace` field. The history policy and a
-namespace's cost cap read no row filed under namespace `-`. An `org` or a `namespace` in the
+namespace's cost cap read no row filed under namespace `-`. A call addressed by a row's id
+(`memory.get_by_id`, `memory.update_by_id`, `memory.verify` and `memory.apply_everywhere` by
+id, `memory.redact`, `decision.review`, `blacklist.remove` of a namespace's pattern,
+`erasure.status` of the erasure of a namespace or of a session, read with a token) is
+recorded under the namespace that holds the row once the handler has admitted the caller on
+it, and `memory.copy_to` and `memory.cross_promote` under the namespace they write to, so
+that namespace's counts and cost cap include them. A call the handler admitted on no
+namespace, one answered as for an id no namespace holds (a row outside the caller's read
+scope, past its retention or gone), one answered from a stored result, and the row of a call
+that ended with no answer (`REQUEST_INTERRUPTED`) are recorded where the gate admitted them:
+under `-` for an op whose input has no `namespace` field. An `org` or a `namespace` in the
 body of an op whose input has no such field names nothing on the row. A call that names no
 org and is refused before the gate is recorded under the token's org, or with no token under
 the install's own org on a single-user server, so `cost.summary`, the connected-agents view
@@ -616,6 +626,17 @@ to `LOOM_CH_POOL_WAIT_MS` for a pooled connection: the first statement to find t
 pending-migration set a minute old makes it, and that statement may be a proof's. Under
 `ensure`, `statements` also counts the latch write between its two sessions, which does
 wait for a pooled connection.
+
+Under the Postgres authority a proof opens no session, and the stages and attributes keep
+their names with these meanings: `gate_wait` is the wait for the process's one proof
+connection, which only proofs take, outside the deadline; `channel_open` is taking that
+pooled connection (idle, or a new one when none is) and, for `ensure`, its `BEGIN`;
+`statements` is an `enabled` proof's one read, or an `ensure` proof's write, logical
+message and commit with its wait for the synchronous standbys. `ensure` holds the
+connection once and enters no session. A high `gate_wait` is proofs slower than their
+rate, a high `channel_open` a Postgres slow to accept connections, and a high `statements`
+a busy Postgres or, for `ensure`, a slow synchronous standby; the migration-ledger read and
+the latch write between two sessions are the ClickHouse authority's alone.
 
 ### Retrieval quality
 

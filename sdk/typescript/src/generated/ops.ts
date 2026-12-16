@@ -3665,6 +3665,7 @@ export interface ContextBlock {
 }
 
 export interface ContextUseGuidance {
+  kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
@@ -3674,6 +3675,20 @@ export interface ContextUseGuidance {
   item_index: number;
   use_guidance: UseGuidance;
   upstream_changed?: boolean | null;
+}
+
+export interface KindState {
+  kind: "requirement" | "hypothesis" | "experiment" | "decision";
+  status?: string;
+  status_by?: string;
+  status_on?: string;
+  set_aside?: SetAside | null;
+}
+
+export interface SetAside {
+  reason: "priority" | "constraint" | "scope" | "premise" | "other";
+  note?: string;
+  on: string;
 }
 
 export interface ContextDiscussion {
@@ -5941,7 +5956,7 @@ export interface DocumentCurrent {
 export interface MarkRef {
   mark_id: string;
   section: string;
-  cause: "code" | "source";
+  cause: "code" | "source" | "decision";
   parts?: string[];
 }
 
@@ -6634,7 +6649,7 @@ export interface CoveringAnchor {
 
 export interface MarkOut {
   mark_id: string;
-  cause: "code" | "source";
+  cause: "code" | "source" | "decision";
   section: string;
   section_path?: string[];
   state: "moved" | "changed" | "unresolved" | "missing" | "returned" | "revised" | "deleted" | "gone";
@@ -6658,7 +6673,7 @@ export interface MarkOut {
 
 export interface PartOut {
   key: string;
-  kind: "symbol" | "file" | "glob" | "derived_from";
+  kind: "symbol" | "file" | "glob" | "derived_from" | "decision";
   channel?: "frontmatter" | "inline" | "automatic" | "";
   declared?: string;
   declared_in?: string;
@@ -6687,7 +6702,7 @@ export interface PlaceOut {
 
 export interface CloseOut {
   at: string; // date-time
-  how: "text_changed" | "anchor_changed" | "auto_anchors_off" | "confirmed" | "replaced" | "section_removed" | "document_deleted" | "source_dropped" | "rebuilt" | "moved" | "scope_changed" | "interrupted";
+  how: "text_changed" | "anchor_changed" | "auto_anchors_off" | "confirmed" | "replaced" | "section_removed" | "document_deleted" | "source_dropped" | "rebuilt" | "moved" | "scope_changed" | "decision_dropped" | "decision_returned" | "decision_gone" | "interrupted";
   by: string;
   by_kind: "person" | "agent" | "worker" | "";
   by_channel?: string;
@@ -7871,6 +7886,8 @@ export interface KnowledgeListInput {
   protected?: boolean;
   stale?: boolean;
   repo?: string;
+  cause?: "code" | "source" | "decision" | null;
+  rests_on?: string;
   mine?: boolean;
   holds_hidden_text?: boolean;
   hidden_not_checked?: boolean;
@@ -10299,6 +10316,7 @@ export interface ConfirmIn {
   seen_commit?: string;
   seen_source?: SeenSource | null;
   mark_id?: string;
+  seen_decision?: SeenDecision | null;
 }
 
 export interface SeenSource {
@@ -10306,6 +10324,12 @@ export interface SeenSource {
   source_uri: string;
   revision: number;
   deleted?: boolean;
+}
+
+export interface SeenDecision {
+  namespace: string;
+  key: string;
+  version: number;
 }
 
 export interface KnowledgeUpdateMetadataInput {
@@ -10904,6 +10928,7 @@ export interface MemoryAskInput {
 }
 
 export interface MemorySearchHit {
+  kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
@@ -11201,6 +11226,7 @@ export interface MemoryBulkGetInput {
 }
 
 export interface MemoryGetOutput {
+  kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
@@ -12208,6 +12234,7 @@ export interface MemoryForFileInput {
 }
 
 export interface MemoryForFileHit {
+  kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
@@ -12389,6 +12416,7 @@ export interface MemoryGetByIdInput {
 }
 
 export interface MemoryGetByIdOutput {
+  kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
@@ -13071,6 +13099,7 @@ export interface MemoryListInput {
 }
 
 export interface MemoryListEntry {
+  kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
@@ -13878,7 +13907,7 @@ export interface MemorySearchInput {
   agent?: string;
   render?: "" | "reader";
   query: string;
-  memory_type?: "semantic" | "procedural" | "preference" | "reflection" | "decision" | null;
+  memory_type?: "semantic" | "procedural" | "preference" | "reflection" | "decision" | "requirement" | "hypothesis" | "experiment" | null;
   tags?: string[];
   scope?: "private" | "shared";
   namespace_scope?: "this" | "all_mine" | "taken_up" | null;
@@ -14017,7 +14046,7 @@ export interface MemorySearchTraceInput {
   agent?: string;
   render?: "" | "reader";
   query: string;
-  memory_type?: "semantic" | "procedural" | "preference" | "reflection" | "decision" | null;
+  memory_type?: "semantic" | "procedural" | "preference" | "reflection" | "decision" | "requirement" | "hypothesis" | "experiment" | null;
   tags?: string[];
   scope?: "private" | "shared";
   namespace_scope?: "this" | "all_mine" | null;
@@ -14258,6 +14287,7 @@ export interface MemoryStackInput {
 }
 
 export interface StackEntry {
+  kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
@@ -15784,6 +15814,7 @@ export interface WorklistKind {
 }
 
 export interface WorklistItem {
+  kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
@@ -20729,7 +20760,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.legal_hold.place", group: "knowledge", method: "legalHoldPlace", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "knowledge.legal_hold.release", group: "knowledge", method: "legalHoldRelease", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "knowledge.legal_hold.update", group: "knowledge", method: "legalHoldUpdate", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
-  { name: "knowledge.list", group: "knowledge", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"deleted_only": "", "delimiter": "", "exclude_replaced": "", "has_open_draft": "", "hidden_not_checked": "", "holds_hidden_text": "", "mine": "", "my_drafts": "", "property_equals": "", "protected": "", "repo": "", "stale": ""} },
+  { name: "knowledge.list", group: "knowledge", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"cause": "", "deleted_only": "", "delimiter": "", "exclude_replaced": "", "has_open_draft": "", "hidden_not_checked": "", "holds_hidden_text": "", "mine": "", "my_drafts": "", "property_equals": "", "protected": "", "repo": "", "rests_on": "", "stale": ""} },
   { name: "knowledge.move", group: "knowledge", method: "move", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 8000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "knowledge.outline", group: "knowledge", method: "outline", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"include_hidden": ""} },
   { name: "knowledge.query", group: "knowledge", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },

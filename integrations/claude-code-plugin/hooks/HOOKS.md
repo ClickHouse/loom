@@ -136,8 +136,14 @@ is JSON on stdin.
 - **Conversation capture has exactly one path**: `loom-conversation`. The
   primer tells the model never to call `conversation.append` itself.
 - **Hooks do not retry.** A write that must land (conversation turns, a
-  session brief) goes through the detached flusher and a cursor: the cursor
-  moves only when the write landed, so the next event re-sends.
+  session hand-off, a session brief) goes through the detached flusher and a
+  cursor, so a later event sends what did not land. Conversation turns move
+  the cursor only once they landed. A session hand-off or brief moves it
+  before the post, with one window per session in flight under a cursor
+  lease, and the flusher puts it back only when the server refused the post
+  or was never reached: a post whose outcome is unknown (no answer in time, a
+  reset, a 5xx that may have kept it) is not sent again, since a resend could
+  extract the window twice.
 - **Conversation turns land in transcript order.** The server stamps a turn
   when its `conversation.append` arrives, so the flusher sends a Stop's turns
   one at a time, starts none after four request bounds, and stops at the
@@ -396,7 +402,7 @@ record: the run, the code it changes and its usage counters.
 | loom-prompt-rows       | memory                                                                                                                                                                                                                                     |
 | loom-record            | ledger (the run's begin, turn, wait, store writes); memory (a late run's cost, shell command runs); each script it starts checks its own plane                                                                                             |
 | loom-run               | ledger                                                                                                                                                                                                                                     |
-| loom-session-brief     | memory (the brief); ledger (the run the brief names)                                                                                                                                                                                       |
+| loom-session-brief     | memory (the brief; it names the session's run when runs are recorded)                                                                                                                                                                      |
 | loom-session-memory    | memory                                                                                                                                                                                                                                     |
 | loom-session-start     | memory (pack, tag, task, brief, collections, recording and attention lines, the question and capture notices, command conventions state); code (scope, map); ledger (store writes, the run flags, the presence notice and the run id line) |
 | loom-session-switch    | ledger: applies a switch to the session record and sends nothing                                                                                                                                                                           |
@@ -3200,11 +3206,17 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   window's first 2 MB and last 6 MB when larger), turns it into typed events
   (asks, replies, edits, commands, errors, reads, todos, checks with the
   output lines that name what failed, printed PR and commit identifiers) and
-  posts them to session.brief_save through the flusher; the
-  server revises auto/<project>/<branch>. The save names the session's run
+  posts them to session.brief_save through the flusher, saved to
+  LOOM_SESSION_BRIEF_KEY, else the session's workstream work/<name>, else
+  auto/<project>/<branch> (`resolveBriefKey`). The save names the session's run
   (`run_id`, none with `LOOM_RUN_LEDGER=off`), whose change summary takes
-  the done items and dead ends it adds to the brief. The cursor moves before the post
-  and the flusher restores it if the save fails. A first save needs a user
+  the done items and dead ends it adds to the brief. The cursor moves before
+  the post, under the session's brief cursor lease (`loom-brief-lease-*`),
+  which a save holds until its flusher knows the outcome, so a PreCompact
+  while a save is in flight sends nothing and SessionEnd sends only the newer
+  events. The flusher restores the cursor when the server refused the save or
+  was never reached; a save whose outcome is unknown is not sent again, as
+  for loom-session-memory below. A first save needs a user
   ask plus an edit or a dozen events. Recording off skips the window, and so
   does a window that touches an off-the-record span; its switch lines are
   never sent, and an `off-record` line in it that no span accounts for is
@@ -3224,12 +3236,26 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   at SessionEnd, which sends the rest and removes the cursor and the recalled
   stash. A session that is never ended, or whose host is killed, has had its
   turns extracted up to its last window. The cursor moves before the post
-  goes to the flusher, which restores it when the post fails; a hook that
-  reads the cursor after another moved it sends nothing for those turns. No
-  lock is taken: a flusher killed after a failed post and before its restore
-  loses that window, and two hooks of one session that overlap between the
-  read and the move send one window twice, which the write path's duplicate
-  handling absorbs. The server keeps the facts of a session's earlier windows
+  goes to the flusher, with one window per session in flight: a hand-off
+  takes the session's cursor lease (`loom-memory-lease-*`, mode 0600) before
+  it reads the cursor and its flusher releases it once the post's outcome is
+  known, so a Stop or PreCompact that finds it held sends nothing and its
+  turns join the next window; SessionEnd sends the rest without it. A lease
+  whose flusher died is taken over 10 seconds past its request bound. The
+  flusher restores the cursor when the server refused the post (a 3xx, which
+  is never followed, a 4xx, or a 5xx with a Loom error code) or was never
+  reached (a refused connection, a host or network that is unreachable or
+  down, a failed name lookup or TLS handshake, no token, a server URL or
+  header that Node refused before connecting). A post
+  whose outcome is unknown (no answer in time, a reset, a 5xx without a Loom
+  error body, `EXTRACTION_QUEUE_UNAVAILABLE` or `outcome_unknown`) keeps the
+  moved cursor and is not sent again, since a resend could extract the window
+  twice. A connect that never completes within the bound is no answer in time
+  too: while the server's host drops packets instead of refusing the
+  connection (a server name that resolves to an address off the current
+  network, a firewall that drops), each memory and brief window handed off is
+  lost until the server answers again. The
+  server keeps the facts of a session's earlier windows
   ahead of a later one's in the session summary; one that predates windows
   writes each window's own, so the summary there holds the last window's
   facts. A hook's feedback, which the client
@@ -3423,7 +3449,7 @@ Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 | `LOOM_COLLECTIONS_LINE` (on)                                                                                                                  | session-start                                                       | the collections line                                                                                                                                 |
 | `LOOM_SETUP_LINE` (on)                                                                                                                        | session-start                                                       | the setup line                                                                                                                                       |
 | `LOOM_NATIVE_MEMORY` (unset), the `native_memory` option / config key                                                                         | session-start, loom-client-status                                   | both: no session-start line about native memory, and its notice only once it is newly turned on or written while off; loom-status says so on its row |
-| `LOOM_SESSION_BRIEF` (on), `LOOM_SESSION_BRIEF_PRIMER` (off), `LOOM_SESSION_BRIEF_KEY`, `LOOM_SESSION_BRIEF_TIMEOUT_MS` (90000)               | session-brief, session-start                                        | briefs, the primer line, a fixed key, the flusher's bound                                                                                            |
+| `LOOM_SESSION_BRIEF` (on), `LOOM_SESSION_BRIEF_PRIMER` (off), `LOOM_SESSION_BRIEF_KEY`, `LOOM_SESSION_BRIEF_TIMEOUT_MS` (90000)               | session-brief, session-start                                        | briefs, the primer line, a fixed key for the hooks and the loom-brief helper, the flusher's bound                                                    |
 | `LOOM_PROMPT_CONTEXT` (on)                                                                                                                    | prompt-pack, prompt-rows, prompt-recall, loom-record, session-start | off: the plugin adds nothing to a prompt and notes no command conventions and no command cost                                                        |
 | `LOOM_PROMPT_RECALL` (first)                                                                                                                  | prompt-recall                                                       | first, on or off; a value that names none is off; off leaves the memory search to the primer                                                         |
 | `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), `LOOM_PROMPT_RECALL_TOP_K` (3), `LOOM_PROMPT_RECALL_BUDGET` (600), `LOOM_PROMPT_RECALL_MAX_CHARS` (1600) | prompt-recall                                                       | the confidence bar, hits per plane, pack budget, injected cap                                                                                        |

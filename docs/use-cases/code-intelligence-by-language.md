@@ -93,11 +93,12 @@ of its own whose members read as the extended type's. Both have the fast tier on
 
 ## Scala
 
-Scala (`.scala`, `.sc`) gets calls (constructions included) and inheritance, with members
-named as its compiler tier names them (`Type.member`). A type name binds only to a type in a
-file it can come from: its own package's, or a repository package's it imports with a
-wildcard. Its compiler tier is a `semanticdb-scalac` run over a Maven build, by the
-`code_scip_jvm_delta` worker where an operator turned it on, else uploaded.
+Scala (`.scala`, `.sc`) gets calls (constructions included), inheritance and `import`
+includes to Scala, Java and Kotlin files, with members named as its compiler tier names them
+(`Type.member`). A type name binds only to a type in a file it can come from: the file its
+import names, its own package's, or a repository package's it imports with a wildcard. Its
+compiler tier is a `semanticdb-scalac` run over a Maven build, by the `code_scip_jvm_delta`
+worker where an operator turned it on, else uploaded.
 
 ## Files indexed before an upgrade
 

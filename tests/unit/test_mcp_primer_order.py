@@ -59,7 +59,7 @@ def _split(text: str) -> tuple[str, str]:
 @pytest.mark.parametrize(
     ("toolset", "expected_before"),
     [
-        (None, ["**7. Using Loom.**", "\n\nWORKSPACE", "MENTOR", "Code index scope"]),
+        (None, ["Loom-first mode", "\n\nWORKSPACE", "MENTOR", "Code index scope"]),
         ("coding", ["one plain-text claim", "default memory namespace", "repository bound"]),
     ],
 )
@@ -130,7 +130,7 @@ def test_a_plugin_connection_gets_one_paragraph_and_the_profile(
     core = asyncio.run(
         mcp_primer._initialize_instructions(object(), "core", schema_profile="plugin")
     )
-    assert "**7. Using Loom.**" in core
+    assert "Loom-first mode" in core
 
     async def no_default(*_a: Any, **_k: Any) -> dict[str, Any]:
         return {"org": "acme", "namespace": "", "agent": "a", "readable": ["code-a", "mem-b"]}
@@ -205,6 +205,26 @@ def test_mcp_primer_skills_sentence(toolset: str, profile: str | None, said: str
         mcp_primer._loom_primer_text(object(), toolset=toolset, schema_profile=profile)
     )
     assert said in _split(activation)[0]
+
+
+def test_a_core_connection_reads_each_rule_that_decides_a_call_at_initialize() -> None:
+    """Fails when `initialize` drops a rule that decides a call: a client that defers tool
+    schemas reads no tool description, so the pack's own text cannot carry it."""
+    started = _split(asyncio.run(mcp_primer._initialize_instructions(object(), "core")))[0]
+    for rule in (
+        "call `loom_context_pack` first in a task",
+        "skip it when a Loom hook already put Loom's context in this session",
+        "search after it only for what it lacks",
+        "call `loom_search` once",
+        "say so and answer from this conversation",
+        "On a remember/save/store intent, call `loom_memory_set`; Loom holds the durable facts",
+        "`loom_memory_set` takes one plain-text claim",
+        "a document or anything over ~2 KB goes to `knowledge.add`",
+        "load it with `skill.get` (via loom_op) before you start",
+    ):
+        assert rule in started, rule
+    assert "**1. Task context.**" not in started
+    assert len(started) < len(mcp_primer._loom_rules("core", None))
 
 
 def test_the_skills_sentence_goes_only_where_the_connection_reaches_the_op(
@@ -579,3 +599,14 @@ def test_primer_names_loom_for_durable_facts(toolset: str, save: bool) -> None:
     assert ("share; save them here." in rules) is save
     assert "say so and answer from this conversation" in rules
     assert "native memory" not in rules.lower()
+
+
+@pytest.mark.parametrize(
+    "toolset", ["core", "atomic", "readonly", "all", "tasks", "tracker", "core,tracker"]
+)
+def test_every_non_coding_connection_reads_the_first_call_rule_at_initialize(
+    toolset: str,
+) -> None:
+    rules = mcp_primer._initialize_rules(toolset, None)
+    assert "first in a task" in rules
+    assert ("On a remember/save/store intent" in rules) != ("read-only" in rules)

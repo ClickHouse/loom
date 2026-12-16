@@ -61,7 +61,12 @@ adding one costs a statement, not a second system.
 
 **The vector legs scan, with no vector index.** The scan is exact, or, where
 [codes-first reads](../architecture/clickhouse.md#vector-storage) apply, a pass over
-quantized codes keeps a candidate pool and rescores it at full precision.
+quantized codes keeps a candidate pool and rescores it at full precision. The fact read
+of `bm25_hybrid` is exact wherever its predicate tests a distance in the WHERE. Past
+`LOOM_MEMORY_SEARCH_BM25_CODES_MIN_ROWS` a search that reads the namespace whole asks
+that test of the nearest rows, and the read is codes first where codes-first reads apply
+([search cost per
+tenant](../architecture/failure-and-recovery.md#search-cost-per-tenant)).
 
 **The key axis** is on per namespace when its keys are reused (`LOOM_MEMORY_SEARCH_KEY_AXIS=auto`,
 threshold `LOOM_MEMORY_SEARCH_KEY_AXIS_AUTO_REUSE_SHARE`): reading two vector columns

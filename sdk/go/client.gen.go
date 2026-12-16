@@ -2024,6 +2024,9 @@ type KeptOldEdge = wire.KeptOldEdge
 // KindCoverage is a model used by Loom operations.
 type KindCoverage = wire.KindCoverage
 
+// KindState is a model used by Loom operations.
+type KindState = wire.KindState
+
 // KnowledgeAddInput is the request to knowledge.add.
 type KnowledgeAddInput = wire.KnowledgeAddInput
 
@@ -4715,6 +4718,9 @@ type SearchTraceLogOutput = wire.SearchTraceLogOutput
 // SearchTraceLogRow is a model used by Loom operations.
 type SearchTraceLogRow = wire.SearchTraceLogRow
 
+// SeenDecision is a model used by Loom operations.
+type SeenDecision = wire.SeenDecision
+
 // SeenSource is a model used by Loom operations.
 type SeenSource = wire.SeenSource
 
@@ -4756,6 +4762,9 @@ type SessionRow = wire.SessionRow
 
 // SessionTurn is a model used by Loom operations.
 type SessionTurn = wire.SessionTurn
+
+// SetAside is a model used by Loom operations.
+type SetAside = wire.SetAside
 
 // SettledNote is a model used by Loom operations.
 type SettledNote = wire.SettledNote

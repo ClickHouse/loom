@@ -7617,6 +7617,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "section_budget_bytes": "",
     },
     "knowledge.list": {
+        "cause": "",
         "deleted_only": "",
         "delimiter": "",
         "exclude_replaced": "",
@@ -7628,6 +7629,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "property_equals": "",
         "protected": "",
         "repo": "",
+        "rests_on": "",
         "stale": "",
     },
     "knowledge.ingest": {"recheck_hidden": ""},
@@ -12750,6 +12752,7 @@ class ContextBlock(TypedDict, total=False):
 
 
 class ContextUseGuidance(TypedDict, total=False):
+    kind_state: NotRequired[Optional["KindState"]]
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
@@ -12758,6 +12761,20 @@ class ContextUseGuidance(TypedDict, total=False):
     item_index: Required[int]
     use_guidance: Required["UseGuidance"]
     upstream_changed: NotRequired[Optional[bool]]
+
+
+class KindState(TypedDict, total=False):
+    kind: Required[Literal["requirement", "hypothesis", "experiment", "decision"]]
+    status: NotRequired[str]
+    status_by: NotRequired[str]
+    status_on: NotRequired[str]
+    set_aside: NotRequired[Optional["SetAside"]]
+
+
+class SetAside(TypedDict, total=False):
+    reason: Required[Literal["priority", "constraint", "scope", "premise", "other"]]
+    note: NotRequired[str]
+    on: Required[str]
 
 
 class ContextDiscussion(TypedDict, total=False):
@@ -16041,7 +16058,7 @@ class MarkRef(TypedDict, total=False):
 
     mark_id: Required[str]
     section: Required[str]
-    cause: Required[Literal["code", "source"]]
+    cause: Required[Literal["code", "source", "decision"]]
     parts: NotRequired[list[str]]
 
 
@@ -16792,7 +16809,7 @@ class MarkOut(TypedDict, total=False):
     "One stale episode of one section for one cause."
 
     mark_id: Required[str]
-    cause: Required[Literal["code", "source"]]
+    cause: Required[Literal["code", "source", "decision"]]
     section: Required[str]
     section_path: NotRequired[list[str]]
     state: Required[
@@ -16819,10 +16836,10 @@ class MarkOut(TypedDict, total=False):
 
 
 class PartOut(TypedDict, total=False):
-    "One anchor of a code mark, or one source of a built-from mark. `key` is opaque: it"
+    "One anchor of a code mark, one source of a built-from mark, or one decision of a"
 
     key: Required[str]
-    kind: Required[Literal["symbol", "file", "glob", "derived_from"]]
+    kind: Required[Literal["symbol", "file", "glob", "derived_from", "decision"]]
     channel: NotRequired[Literal["frontmatter", "inline", "automatic", ""]]
     declared: NotRequired[str]
     declared_in: NotRequired[str]
@@ -16873,6 +16890,9 @@ class CloseOut(TypedDict, total=False):
                 "rebuilt",
                 "moved",
                 "scope_changed",
+                "decision_dropped",
+                "decision_returned",
+                "decision_gone",
             ],
             Literal["interrupted"],
         ]
@@ -18419,6 +18439,8 @@ class KnowledgeListInput(TypedDict, total=False):
     protected: NotRequired[bool]
     stale: NotRequired[bool]
     repo: NotRequired[str]
+    cause: NotRequired[Optional[Literal["code", "source", "decision"]]]
+    rests_on: NotRequired[str]
     mine: NotRequired[bool]
     holds_hidden_text: NotRequired[bool]
     hidden_not_checked: NotRequired[bool]
@@ -18450,6 +18472,8 @@ class KnowledgeListBody(TypedDict, total=False):
     protected: NotRequired[bool]
     stale: NotRequired[bool]
     repo: NotRequired[str]
+    cause: NotRequired[Optional[Literal["code", "source", "decision"]]]
+    rests_on: NotRequired[str]
     mine: NotRequired[bool]
     holds_hidden_text: NotRequired[bool]
     hidden_not_checked: NotRequired[bool]
@@ -21409,12 +21433,13 @@ class KnowledgeUpdateMetadataInput(TypedDict, total=False):
 
 
 class ConfirmIn(TypedDict, total=False):
-    "One section to confirm still holds after its code changed, or one source of a page"
+    "One section to confirm still holds after its code changed, one source of a page"
 
     section: Required[str]
     seen_commit: NotRequired[str]
     seen_source: NotRequired[Optional["SeenSource"]]
     mark_id: NotRequired[str]
+    seen_decision: NotRequired[Optional["SeenDecision"]]
 
 
 class SeenSource(TypedDict, total=False):
@@ -21424,6 +21449,14 @@ class SeenSource(TypedDict, total=False):
     source_uri: Required[str]
     revision: Required[int]
     deleted: NotRequired[bool]
+
+
+class SeenDecision(TypedDict, total=False):
+    "The version of a changed decision you read before confirming a document that"
+
+    namespace: Required[str]
+    key: Required[str]
+    version: Required[int]
 
 
 class KnowledgeUpdateMetadataBody(TypedDict, total=False):
@@ -22391,6 +22424,7 @@ class MemoryAskOutput(TypedDict, total=False):
 
 
 class MemorySearchHit(TypedDict, total=False):
+    kind_state: NotRequired[Optional["KindState"]]
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
@@ -22701,6 +22735,7 @@ class MemoryBulkGetOutput(TypedDict, total=False):
 
 
 class MemoryGetOutput(TypedDict, total=False):
+    kind_state: NotRequired[Optional["KindState"]]
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
@@ -24126,6 +24161,7 @@ class MemoryForFileOutput(TypedDict, total=False):
 
 
 class MemoryForFileHit(TypedDict, total=False):
+    kind_state: NotRequired[Optional["KindState"]]
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
@@ -24337,6 +24373,7 @@ class MemoryGetByIdBody(TypedDict, total=False):
 
 
 class MemoryGetByIdOutput(TypedDict, total=False):
+    kind_state: NotRequired[Optional["KindState"]]
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
@@ -25349,6 +25386,7 @@ class MemoryListOutput(TypedDict, total=False):
 
 
 class MemoryListEntry(TypedDict, total=False):
+    kind_state: NotRequired[Optional["KindState"]]
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
@@ -26495,7 +26533,18 @@ class MemorySearchInput(TypedDict, total=False):
     render: NotRequired[Literal["", "reader"]]
     query: Required[str]
     memory_type: NotRequired[
-        Optional[Literal["semantic", "procedural", "preference", "reflection", "decision"]]
+        Optional[
+            Literal[
+                "semantic",
+                "procedural",
+                "preference",
+                "reflection",
+                "decision",
+                "requirement",
+                "hypothesis",
+                "experiment",
+            ]
+        ]
     ]
     tags: NotRequired[list[str]]
     scope: NotRequired[Literal["private", "shared"]]
@@ -26590,7 +26639,18 @@ class MemorySearchBody(TypedDict, total=False):
     render: NotRequired[Literal["", "reader"]]
     query: Required[str]
     memory_type: NotRequired[
-        Optional[Literal["semantic", "procedural", "preference", "reflection", "decision"]]
+        Optional[
+            Literal[
+                "semantic",
+                "procedural",
+                "preference",
+                "reflection",
+                "decision",
+                "requirement",
+                "hypothesis",
+                "experiment",
+            ]
+        ]
     ]
     tags: NotRequired[list[str]]
     scope: NotRequired[Literal["private", "shared"]]
@@ -26744,7 +26804,18 @@ class MemorySearchTraceInput(TypedDict, total=False):
     render: NotRequired[Literal["", "reader"]]
     query: Required[str]
     memory_type: NotRequired[
-        Optional[Literal["semantic", "procedural", "preference", "reflection", "decision"]]
+        Optional[
+            Literal[
+                "semantic",
+                "procedural",
+                "preference",
+                "reflection",
+                "decision",
+                "requirement",
+                "hypothesis",
+                "experiment",
+            ]
+        ]
     ]
     tags: NotRequired[list[str]]
     scope: NotRequired[Literal["private", "shared"]]
@@ -26839,7 +26910,18 @@ class MemorySearchTraceBody(TypedDict, total=False):
     render: NotRequired[Literal["", "reader"]]
     query: Required[str]
     memory_type: NotRequired[
-        Optional[Literal["semantic", "procedural", "preference", "reflection", "decision"]]
+        Optional[
+            Literal[
+                "semantic",
+                "procedural",
+                "preference",
+                "reflection",
+                "decision",
+                "requirement",
+                "hypothesis",
+                "experiment",
+            ]
+        ]
     ]
     tags: NotRequired[list[str]]
     scope: NotRequired[Literal["private", "shared"]]
@@ -27163,6 +27245,7 @@ class MemoryStackOutput(TypedDict, total=False):
 
 
 class StackEntry(TypedDict, total=False):
+    kind_state: NotRequired[Optional["KindState"]]
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
@@ -29354,6 +29437,7 @@ class WorklistKind(TypedDict, total=False):
 class WorklistItem(TypedDict, total=False):
     "One waiting row under one kind. A key with several live copies lists each copy."
 
+    kind_state: NotRequired[Optional["KindState"]]
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]

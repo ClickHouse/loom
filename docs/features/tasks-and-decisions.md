@@ -930,8 +930,9 @@ after a blank line, and `changed`; the client writes that to the forge. Without 
   (`more` counts it), down to an empty block when the sent block has entries to remove, so the removals still apply;
   the emptied block's last line counts the entries it does not show, as a footer does. When only the sent entries are
   left, or the one new entry left does not fit and the sent block has nothing to remove, and the description is still
-  too long, `degraded` holds `body_too_long` and `body` is the sent description. Markers that do not make one block
-  answer `block_markers_broken` with the description unchanged.
+  too long, `degraded` holds `body_too_long` and `body` is the sent description. Markers that do not make one block,
+  and an end comment that does not close or closes only after another comment's `<!--`, answer
+  `block_markers_broken` with the description unchanged.
 - **Empty state.** With no decision to show and none left out for length, a description that holds a block keeps its
   markers around the line `No current decisions to show here.` and the runs it names; a description without one gets
   none. `not_current` counts how the runs' decisions left (`superseded`, `retired`, `expired`).
