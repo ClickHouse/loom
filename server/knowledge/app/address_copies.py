@@ -1,6 +1,7 @@
-"""The stored documents of one address range, as a pipeline that keeps one document a
-file compares them with its source: the code plane's repository documents leg
-(`server.code.app.index.repo_documents`).
+"""The stored documents a pipeline that keeps one document a file compares with its
+source: the documents of one address range, and the pipeline's own documents under a
+wider range outside the prefix it keeps. Its caller is the code plane's repository
+documents leg (`server.code.app.index.repo_documents`).
 
 Every read is sequentially consistent: a replica behind the pipeline's own write would
 answer that the address is free, and the pipeline would write the document again.
@@ -18,6 +19,16 @@ async def page(org: str, namespace: str, prefix: str, after: str, limit: int) ->
     order past `after` (`documents.copies_under`)."""
     with sequential_reads():
         return await documents.copies_under(org, namespace, prefix, after, limit)
+
+
+async def outside(
+    org: str, namespace: str, prefix: str, keep: str, actor: str, after: str, limit: int
+) -> list[str]:
+    """One page of the addresses of the live documents `actor` wrote under `prefix` and
+    not under `keep` ('' keeps nothing), in address order past `after`
+    (`documents.written_outside`)."""
+    with sequential_reads():
+        return await documents.written_outside(org, namespace, prefix, keep, actor, after, limit)
 
 
 async def held(org: str, namespace: str, uri: str) -> DocumentRow | None:

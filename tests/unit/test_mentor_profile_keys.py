@@ -169,7 +169,7 @@ def test_every_profile_fact_is_a_number_a_flag_or_a_named_list(
 ) -> None:
     """A fact a later read keeps as text fails here, also when the fake answers it empty."""
     # Hint codes, and names from the server's configuration.
-    named_lists = ("shown_codes", "tracker_sources", "repo_names")
+    named_lists = ("shown_codes", "tracker_sources")
     _wired(monkeypatch, repos=2)
     profile = tm._profile()
     assert profile is not None and "coordination_loop" in tm._codes(profile)
