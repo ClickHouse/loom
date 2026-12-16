@@ -135,3 +135,39 @@ def test_a_changed_upstream_asks_for_a_recheck_and_survives_a_rebuild() -> None:
         assert guidance.next_step == guidance_for_row(ROW, code_state="fresh").next_step
     plain = guidance_for_row(ROW, code_state="fresh").model_dump()
     assert "upstream" not in plain["freshness"]
+
+
+def test_a_refuted_row_is_inspect_only_with_evidence_refuted() -> None:
+    """Fails when a refuted hypothesis is offered as a lead or rule: the evidence went
+    against it, so it is read, never followed, whatever its review says."""
+    opts: dict[str, Any] = dict(source_state="unchanged", code_state="fresh", dispute="none")
+    refuted = guidance_for_row(ROW | REVIEW, pursuit="refuted", **opts)
+    assert (refuted.next_step, refuted.reasons[0]) == ("inspect_only", "evidence_refuted")
+    assert "not_pursued" not in refuted.reasons
+    # the reasons the other facts give still follow
+    assert "human_review_current" in refuted.reasons
+
+
+def test_a_set_aside_row_is_inspect_only_with_not_pursued() -> None:
+    opts: dict[str, Any] = dict(source_state="unchanged", code_state="fresh", dispute="none")
+    aside = guidance_for_row(ROW, pursuit="set_aside", **opts)
+    assert (aside.next_step, aside.reasons[0]) == ("inspect_only", "not_pursued")
+    assert "evidence_refuted" not in aside.reasons
+    current = guidance_for_row(ROW, **opts)
+    assert not {"evidence_refuted", "not_pursued"} & set(current.reasons)
+    # a retired row says so first
+    retired = guidance_for_row(ROW | {"status": "superseded"}, pursuit="set_aside", **opts)
+    assert retired.reasons[:2] == ["diagnostic_only", "not_pursued"]
+
+
+@pytest.mark.parametrize(
+    ("pursuit", "reason"), [("refuted", "evidence_refuted"), ("set_aside", "not_pursued")]
+)
+def test_re_deciding_keeps_the_pursuit_reason(pursuit: str, reason: str) -> None:
+    """Fails when a guidance decided again for another code state or dispute drops the
+    row's refuted or set-aside reason: the row would read as a lead again."""
+    from server.memory.domain.use_guidance import at_code_state, with_dispute
+
+    guidance = guidance_for_row(ROW, code_state="fresh", pursuit=pursuit)
+    for again in (at_code_state(guidance, "changed"), with_dispute(guidance, "none", None)):
+        assert (again.next_step, again.reasons[0]) == ("inspect_only", reason)

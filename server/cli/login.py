@@ -1,8 +1,8 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |
-sources | memory | namespace | instructions | repo-group | docs | agent-use | rename-plan |
-suites | definitions | learnings | stewardship | tasks | git-hook | runs | guardrails | why |
-pr | catch-up | questions`:
+erasure | sources | memory | namespace | instructions | repo-group | docs | agent-use |
+rename-plan | suites | definitions | learnings | stewardship | tasks | git-hook | runs |
+guardrails | why | pr | catch-up | questions`:
 use a Loom server from the terminal with the session `loom login` stores. They are the
 Python SDK's commands (`loom.cli`), so the CLI and `loom.login()` share one implementation and one
 credentials file; `main` hands their arguments straight to the SDK's parser.
@@ -45,9 +45,12 @@ SDK_COMMANDS = {
     "holds": "Place, change, list, read and release a namespace's legal holds, with what each "
     "covers and what a release lets run (`loom holds --help`).",
     "audit": "Check whether and why one document was deleted (`loom audit --help`).",
-    "sources": "Read and change one source's retention, previewed and confirmed, and turn a "
-    "Zoom source's recording links on or off (`loom sources --help`); adding a source or its "
-    "channels is the server CLI's `loom knowledge source`.",
+    "erasure": "Preview one person's words in a namespace's meetings and chats, with what "
+    "could not be checked, names they may appear under and titles that name them "
+    "(`loom erasure --help`).",
+    "sources": "Read and change one source's retention and exclusion rules, previewed and "
+    "confirmed, and turn a Zoom source's recording links on or off (`loom sources --help`); "
+    "adding a source or its channels is the server CLI's `loom knowledge source`.",
     "memory": "Preview one change over a set of memories and apply a plan file; preview the "
     "merges of an agent's near-duplicates and merge the clusters named by hash; make a "
     "memory kept for one session, branch or person apply everywhere; list, dismiss and "

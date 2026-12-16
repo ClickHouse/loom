@@ -164,10 +164,13 @@ const LEAD_LATE = "Tell the user this line, word for word: ";
  *  prompt, so the person's line goes through the agent: the agent's line,
  *  then the person's line with an instruction to reply with it word for word,
  *  and nothing else when the prompt was only the switch (`sw`) or must not
- *  run (`block`); "" for neither line. */
-export function relayContext({ sw, block, person, agent }, client) {
-  const instruction = sw.kind && !sw.rest ? LEAD_ONLY : block ? LEAD_HELD : client === "cline" ? LEAD_LATE : LEAD_FIRST;
-  const lines = person ? [agent, instruction + person] : [agent];
+ *  run (`block`), then any workstream `briefs` due; "" for none of them. A
+ *  person's line of several lines (the workstream list) is relayed as "these
+ *  lines": told "this line", an agent relays the first alone. */
+export function relayContext({ sw, block, person, agent, briefs = [] }, client) {
+  const lead = sw.kind && !sw.rest ? LEAD_ONLY : block ? LEAD_HELD : client === "cline" ? LEAD_LATE : LEAD_FIRST;
+  const instruction = person.includes("\n") ? lead.replace("this line", "these lines") : lead;
+  const lines = person ? [agent, instruction + person, ...briefs] : [agent, ...briefs];
   return lines.filter(Boolean).join("\n");
 }
 
@@ -176,7 +179,11 @@ export function relayContext({ sw, block, person, agent }, client) {
  *  relayContext's; `block` and `person`, as applyPromptSwitch gives them, for
  *  a client that can stop the prompt later. */
 export function promptSwitchAnswer(payload, client = hookClient()) {
-  const switched = applyPromptSwitch(payload, { client, context: () => switchContext(payload, client) });
+  const switched = applyPromptSwitch(payload, {
+    client,
+    runsActions: false,
+    context: () => switchContext(payload, client),
+  });
   return { context: relayContext(switched, client), block: switched.block, person: switched.person };
 }
 

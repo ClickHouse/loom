@@ -178,7 +178,10 @@ unless the client declares [session protection](#session-protection).
   [Session protection](#session-protection)).
 - `Loom::Generated::OPS` holds every op's spec: idempotency, read-only, role, maturity,
   its fields and the required ones. `client.call("some.op", { ... })` calls an op this
-  version of the gem does not know yet.
+  version of the gem does not know yet. An op name is a String of two or more parts joined
+  by a dot, each an ASCII letter followed by ASCII letters, digits and underscores. Any
+  other name raises `ArgumentError` and nothing is sent; the message repeats the name only
+  when it is 1 to 64 characters of printable ASCII. The client calls ops only.
 
 `client.search` with no argument is the `search.*` group (`client.search.query(...)`).
 
@@ -302,12 +305,16 @@ end
 
 `LOOM_LOG_LEVEL` takes the same names as the server and the Python SDK (`warning`,
 `critical`, ...); a value it can't read is logged as a warning and `:warn` applies. The
-API key never reaches the logger: a credential header (`Authorization`,
-`Proxy-Authorization`, `X-Api-Key`, `Cookie`, `Set-Cookie`) is logged as `…` followed by
-the last four characters of the last word of its value, and by none when that word is
-eight characters or fewer; `Authorization` and `Proxy-Authorization` keep their scheme
-word when it is `Bearer`, `Basic` or `Token` in any letter case (`Bearer …1234`), a
-`Basic` credential shows no character, and a value of one word is all secret. Any bearer
+API key never reaches the logger: a credential header is one whose name ends in
+`Authorization`, `Cookie`, `Key`, `Secret` or `Token` in any letter case (`X-Api-Key`,
+`Proxy-Authorization`, `X-Auth-Token`), `Idempotency-Key` excepted; it is logged as `…`
+followed by the last four characters of the last word of its value, and by none when
+that word is eight characters or fewer or those characters are not ASCII; a name that
+ends in `Authorization` keeps its scheme word when it is `Bearer`, `Basic` or `Token`
+in any letter case (`Bearer …1234`), and a `Basic` credential shows no character; a
+header whose name is neither a String nor a Symbol, and a credential header's value
+that is not a String, are logged as `…` alone; any other header is logged as given.
+Any bearer
 token in a line is rewritten the same way (`Loom::Logging.redact_headers`,
 `Loom::Logging.redact_text`).
 The `debug` line names the server and the op, not the request address. It,
@@ -354,6 +361,6 @@ unit suite) fails when they are stale.
 cd sdk/ruby && bundle install && bundle exec rake test
 ```
 
-The tests run against a local fake server and need no running Loom. The session
-protection vector test reads `sdk/testdata/session_protection_vectors.json`, so the tests
-run from a checkout that holds `sdk/testdata/`.
+The tests run against a local fake server and need no running Loom. The two vector tests
+read `sdk/testdata/session_protection_vectors.json` and `sdk/testdata/op_name_vectors.json`,
+so the tests run from a checkout that holds `sdk/testdata/`.

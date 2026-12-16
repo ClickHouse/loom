@@ -2260,22 +2260,74 @@ them: `anchoring._links` keeps only the `LINK_KEYS` pairs of a parse record and
 again with the record's `decisions` link warnings beside its own
 (`RevisionPlan.with_link_warnings`); `LinkWave.load` reads `rests_on` edges, and the
 planners of `replaces` and `derived_from` read only their kind, so a revision that keeps
-the `decisions` frontmatter key leaves the edges as they are. A revision that removes the
-whole key (`anchoring.drops_decisions`: the previous live record named decisions, the
-new parse names none) ends them and closes the decision parts `decision_dropped`
-(`LinkItem.drops_decisions`, `LinkWave.close_decisions`). A revision whose frontmatter
-cannot be read removes nothing: the edges and the mark stay, and its record counts as
-naming decisions, so the next revision that is read and names none ends them. A delete
-ends them, a new document written over a deleted one ends any the delete left live when
-its effects did not land, and closes their parts the same way
-(`LinkItem.drops_rests_on`), and a restore that revives the parse record revives the
-edges the delete ended (`anchoring.revive`), since every build reads that record as
-current and none links them again. An identity
-move carries them to the new identity (`_item_diff`), and a `knowledge.move` copies them
-to the destination with its derived_from edges (`link_effects.carry_on_move`). The links
-leg observes no `rests_on` edge against a document head: it only writes one again whose
-reverse row is missing (`link_pass._page_effects`). The tombstone purge and the erasure
-bind the three-value enums (`document_purge._KIND`, `steps_living_documents._EDGE_KEY`).
+the `decisions` frontmatter key leaves them to the decisions planner. A revision whose
+parse names no decision after a record that named them (`anchoring.previous_decisions`)
+ends them and closes the decision parts `decision_dropped` (`LinkItem.plans_decisions`,
+`LinkWave.close_decisions`). A revision whose frontmatter cannot be read removes
+nothing: the edges and the mark stay, its record carries the previous record's
+`decisions` pairs and warnings whatever the gate reads (`anchoring.record_of`) and counts
+as naming decisions, so the next revision that is read and names none ends them. A
+delete ends them, a new document written over a deleted one ends any the delete left
+live when its effects did not land, and closes their parts the same way
+(`link_effects._decision_closes`), and a restore that revives the parse record revives
+the edges the delete ended (`anchoring.revive`), since every build reads that record as
+current and none links them again. An identity move carries them to the new identity
+(`_item_diff`), and a `knowledge.move` copies them to the destination with its
+derived_from edges (`link_effects.carry_on_move`). The links leg observes no `rests_on`
+edge against a document head: it only writes one again whose reverse row is missing
+(`link_pass._page_effects`). The tombstone purge and the erasure bind the three-value
+enums (`document_purge._KIND`, `steps_living_documents._EDGE_KEY`).
+
+**Writing links.** Parse version 7 reads the `decisions:` list
+(`frontmatter.Frontmatter.decisions`: a list, or one key as a single value), and the
+effects wave resolves it inside the document's claim (`link_effects.plan_links`, then
+`decision_links.resolve_for_write`): one `decision_targets.resolve_refs` read per
+document, at most `DECISION_READS` documents at once. A request (a bound transport,
+`invocation.call_transport`) resolves with its writer's grants
+(`decision_mark_reads.reads_namespace`), and a missing key and an unreadable one warn
+alike (`unknown`). A worker's re-parse resolves each namespace's keys as that namespace
+and links a key of another namespace only when the request that stored the text verified
+it (the `verified` detail of its `not_linked_yet` warning); otherwise it stores `unknown`
+with detail `unverified`, which the Rests on list words as a check that could not run. A
+repository's document and a source's copy (`text_owner.owned_outside_loom`) link only
+their own namespace on both paths (`own_namespace_only`). `document_links.plan_rests_on`
+keeps a declared live edge as it is, ends an undeclared, scrubbed or duplicate one, and
+adds one per new linkable address at the decision's ordinal and digest, its
+`target_user_id` from `edge_user`; a kept edge whose decision left is named in
+`still_names_changed`. A decision part is keyed by its address,
+`<namespace>/decision:<hex>`, an opaque key that holds no decision text: migration 229's
+principle that a target's address lives only on edge rows yields here, since a confirm
+must address a part with no edge. The part keeps that key until the document drops the
+address (`decision_dropped`) or its decision holds no row (`decision_gone`).
+`knowledge.add` and `knowledge.upsert` merge their `decisions` argument into the text
+before the review verdict (`writes._with_decisions`, `frontmatter.merge_decisions`), so
+a draft carries the keys; a merge whose result does not read back with every key stores
+the text unchanged and answers `not_merged`.
+
+**The gate.** No new `decisions` pair or `rests_on` edge is written before every replica
+reads the kind and the cause: `decision_gate.links_open` reads
+`fleet_at(ch, DECISION_LINKS_MIGRATION)` at most every 30 seconds per process and reads
+closed on any error. Closed, a parse writes version 6 (`anchor_grammar.parse_version_for`)
+with no new pair, each entry `not_linked_yet`, and adds no edge; an undeclared edge still
+ends and a dropped part still closes, so a version-6 record never sits beside an edge its
+text no longer names. A version-6 record whose frontmatter cannot be read keeps the pairs
+of the record before it, so they still name its live edges when the gate opens and the
+record reads current. Open, a version-6 record whose frontmatter names decisions
+(`anchor_grammar.names_decisions`: a `decisions` property, a skipped one or a
+`decisions` link warning) is behind its text (`anchor_grammar.parse_current`), and every
+other version-6 record stays current. The reconcile queues one `decisions_behind` focus
+item per org (`anchor_reconcile._queue_decisions_behind`, on the org's first turn that
+reads the gate open, and again after a page of the org reads it closed), served before
+the org's rest, so a resting org links them within a pass. In place of a second item, a
+pending one moves back to its start: while the gate read closed, the crash probe may have
+read records before its position as current. A page of the reconcile reads the gate once,
+for which records are behind and the version its waves write; the decisions item waits
+while the gate reads closed. The item pages those records with
+`document_parses.decisions_behind_page`, which names `org` and `parse_version` in an
+explicit `PREWHERE`, since ClickHouse moves no condition of a `FINAL` read there; a key it
+returns from an older version is read again by `needs`.
+Once every such record is version 7, an item costs one scan of the org's prefix of
+`document_parses` before its short page ends it.
 
 **Confirm.** A confirm entry with `seen_decision` (or a `mark_id` of a decision mark) is
 planned by `decision_confirm.plan` under the document's claim. It refuses a `section`

@@ -816,6 +816,26 @@ Draft a cited document of a directory, a file or a tree of modules.
 | `degraded` | `list[str]` | Parts left out: purpose_model_skipped, files_truncated, called_by_unread, calls_into_unread, tests_unread, decisions_truncated, protected_skipped and paths_refused_skipped. |
 | `cost_usd` | `float` | Model spend of the call, USD. |
 
+## `code.draft_targets`
+
+The scopes Explore offers to draft for the file a person views.
+
+`POST /v1/code.draft_targets` · MCP `loom_code_draft_targets` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | `''` | Your org; '' takes the deployment's code org (LOOM_CODE_ORG). |
+| `repo` | `str` | required | The repository: owner/name, host/owner/name, repo:<id>, a git remote or one of its code namespaces. |
+| `path` | `str` | required | The file viewed, from the repository root, as the code index names it. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `repo` | `str` | The repository, owner/name. |
+| `namespace` | `str` | Its trunk code namespace, where the dashboard drafts. |
+| `may_draft` | `bool` | Whether the caller may draft into the trunk: a maintainer of the repository. |
+| `targets` | `list[DraftTarget]` | The file's directory, then its module when that is a directory above it, each holding a file of a code language; empty when the file is not in the trunk's index. |
+| `degraded` | `list[str]` | Parts left out: drafts_unread. |
+
 ## `code.edit_context`
 
 Before editing, read source, tests and notes.
@@ -1766,6 +1786,27 @@ A maintainer turns a repository's Markdown files into documents, or off again.
 | `previous_auto_anchor_exclude` | `list[str]` |  |
 | `body_marks` | `Literal['demote', 'label']` | How a body-only change marks a section, as stored and before this call. |
 | `previous_body_marks` | `Literal['demote', 'label']` |  |
+
+## `code.repo.set_pr_decisions`
+
+A maintainer turns decision offers on or off for one repository.
+
+`POST /v1/code.repo.set_pr_decisions` · MCP `loom_code_repo_set_pr_decisions` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `offers` | `bool \| None` | `None` | True offers decisions blocks for this repository's PRs; false stops; null keeps the stored value. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | The namespace the op reads or writes. |
+| `offers` | `bool` | Whether offers are on, as stored. |
+| `previous_offers` | `bool` | Whether offers were on before this call. |
+| `effects` | `CodeRepoPrDecisionsEffects` | Each switch's effect sentence. |
+| `set_at` | `str` | When the switches were last set, ISO-8601 UTC to the millisecond: this call's time when it changed them, else the stored one (empty before the first set). |
 
 ## `code.repo.set_source`
 

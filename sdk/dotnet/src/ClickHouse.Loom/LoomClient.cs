@@ -25,6 +25,9 @@ public sealed class LoomClient : IDisposable
 
     internal const string UserAgent = "loom-dotnet/0.1.0";
 
+    // The longest op name a refusal repeats: a line of a log holds it whole.
+    private const int MaxOpNameShown = 64;
+
     // Each op whose answer carries the coverage block, with the request fields that ask it for another time.
     // The block is `coverage`, and `history_coverage` on knowledge.get, whose `coverage` says how much of
     // the text was returned.
@@ -259,7 +262,12 @@ public sealed class LoomClient : IDisposable
     /// Call any op by name over the bound identity; the answer is the op's JSON object. This is how to
     /// reach an op this client has no typed method for.
     /// </summary>
-    /// <param name="op">The op's name, for example <c>memory.list</c>.</param>
+    /// <param name="op">
+    /// The op's name, for example <c>memory.list</c>: two or more parts joined by a dot, each an ASCII letter
+    /// followed by ASCII letters, digits and underscores. Any other name throws <see cref="ArgumentException"/>
+    /// from this call and nothing is sent; its message repeats the name only when it is 1 to 64 characters of
+    /// printable ASCII.
+    /// </param>
     /// <param name="input">
     /// The op's input fields, named as its page under docs/reference/operations/ names them. The arrays
     /// and objects of each nest at most 256 inside one another: a deeper field, or one that holds itself,
@@ -272,7 +280,21 @@ public sealed class LoomClient : IDisposable
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(op);
+        if (!IsOpName(op))
+        {
+            var shown = op.Length is >= 1 and <= MaxOpNameShown && PrintableAscii(op);
+            throw new ArgumentException($"{(shown ? op : "the op name given")}: not an op name a request can carry", nameof(op));
+        }
         return PostAsync(op, Body(input), cancellationToken);
+    }
+
+    // An op name: two or more parts joined by a dot, each an ASCII letter followed by ASCII letters, digits and
+    // underscores. The ASCII tests, since char.IsLetter and char.IsDigit read the letters and digits of every script.
+    private static bool IsOpName(string op)
+    {
+        var parts = op.Split('.');
+        return parts.Length >= 2 && parts.All(part =>
+            part.Length > 0 && char.IsAsciiLetter(part[0]) && part.All(c => char.IsAsciiLetterOrDigit(c) || c == '_'));
     }
 
     /// <summary>Semantic search over the namespace's memories; at most <paramref name="topK"/> hits.</summary>

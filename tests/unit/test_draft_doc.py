@@ -754,3 +754,16 @@ def test_notes_name_the_publisher_and_the_one_path_command() -> None:
         "Held as a draft; nobody's search returns it until a writer of team-arch publishes it. "
         "Ask them to review it: /library?x"
     )
+
+
+@pytest.mark.parametrize(
+    ("path", "targets"),
+    [
+        ("src/pkg/storage/s3.py", [("src/pkg/storage", "directory"), ("src/pkg", "module")]),
+        ("src/pkg/x.py", [("src/pkg", "directory")]),
+        ("src/a.py", [("src", "directory")]),  # its module is the file itself
+        ("a.py", [("", "directory")]),
+    ],
+)
+def test_targets_of(path: str, targets: list[tuple[str, str]]) -> None:
+    assert dd.targets_of(path) == targets

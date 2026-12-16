@@ -4,7 +4,8 @@ person keeps it (`source_gone`), whether a person stands behind it (`confirmatio
 from its review records) and the words to check against the recording (`check_flags`). A
 read of one decision also serves the review actions the caller may take on it
 (`review_actions`, `review_refusals` with their sentences, `caller_participant`,
-`caller_review`).
+`caller_review`), and how to use it (`use_guidance`, `decision_guidance`): an unconfirmed
+meeting or chat decision is a lead, and one whose document is gone has no source to check.
 
 One read round per page, never per row: the edges of the extractor's rows, the review
 records of every decision, and for a quote's link the facts of the documents they cite,
@@ -31,6 +32,7 @@ from server.auth.authz import row_reach
 from server.core.datetimes import as_aware_utc
 from server.knowledge.app import discussion_reads
 from server.knowledge.app.discussion_reads import ItemFacts
+from server.memory.api.models_crud import MemoryGetByIdOutput, MemoryGetOutput
 from server.memory.api.models_trust import (
     CheckFlagOut,
     Confirmation,
@@ -38,8 +40,12 @@ from server.memory.api.models_trust import (
     QuoteOut,
     ReviewEntry,
 )
+from server.memory.app.code_link_reads import guidance_code_states
+from server.memory.app.event_ref_reads import guidance_event_flags
 from server.memory.app.provenance import deciding_actor
-from server.memory.domain import trust
+from server.memory.app.use_guidance import guidance_source_states
+from server.memory.domain import memory_stage, trust
+from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.lineage import (
     EXTRACTOR_AGENT,
     REMOVAL_CAUSES,
@@ -50,6 +56,7 @@ from server.memory.domain.lineage import (
     pick_cited,
 )
 from server.memory.domain.quote_turns import (
+    flag_quote,
     precision_of,
     quote_link,
     quote_offset_text,
@@ -67,7 +74,9 @@ from server.memory.domain.review_state import (
     derive_confirmation,
     own_reject,
     own_standing,
+    unconfirmed_kind,
 )
+from server.memory.domain.use_guidance import DiscussionFacts, UseGuidance, guidance_for_row
 from server.memory.store import MemoryRow, decision_reviews, decision_sources
 from server.memory.store.reads import guidance_heads
 from server.observability import degradations
@@ -89,8 +98,12 @@ TRUST_WIRE: Final = (
     frozenset({"origin", "check_flags", "quote", "source_gone", "confirmation", "reviews"})
     | ACTION_WIRE
 )
-# The fields read from a decision's review records.
-REVIEW_WIRE: Final = frozenset({"confirmation", "reviews"}) | ACTION_WIRE
+# The fields read from a decision's review records: a check flag's `reviewed` is.
+REVIEW_WIRE: Final = frozenset({"confirmation", "reviews", "check_flags"}) | ACTION_WIRE
+# The trust fields a decision's use guidance is decided with (`facts_of`).
+GUIDANCE_WIRE: Final = frozenset({"origin", "confirmation", "check_flags", "source_gone"})
+# not a setting: the bound of a single-row read's guidance reads (memory.get, get_by_id)
+ROW_GUIDANCE_TIMEOUT_S: Final = 0.05
 # The head columns `row_facts` reads: a row served without them is read again for them.
 _FACT_COLUMNS: Final = (
     "content_sha256",
@@ -223,13 +236,31 @@ def review_choice(
     )
 
 
-def check_flags_out(edge: LineageEdge, confirmation: Confirmation) -> list[CheckFlagOut]:
-    """The served check flags of a meeting decision's edge, checked once a person confirmed
-    or edited it at its current content; [] for any other origin."""
+def check_flags_out(
+    edge: LineageEdge, confirmation: Confirmation, *, files: int
+) -> list[CheckFlagOut]:
+    """The served check flags of a meeting decision's edge, in their stored order: each
+    with the recording file of the quote its time comes from (`flag_quote`) and where to
+    listen in it, read against the item's `files` recording files (0 when not known), and
+    checked once a person confirmed or edited the decision at its current content; [] for
+    any other origin."""
     if edge.origin != "meeting":
         return []
     checked = confirmation.state in ("confirmed", "corrected")
-    return [CheckFlagOut(**asdict(f), reviewed=checked) for f in edge.check_flags]
+    out = []
+    for f in edge.check_flags:
+        q = flag_quote(f, edge.quotes)
+        file = q.recording_file if q is not None else 0
+        precision = precision_of("meeting", q) if q is not None else "section"
+        out.append(
+            CheckFlagOut(
+                **asdict(f),
+                reviewed=checked,
+                recording_file=file,
+                offset_text=quote_offset_text(f.offset_ms, precision, file=file, files=files),
+            )
+        )
+    return out
 
 
 def cited_facts(
@@ -576,6 +607,12 @@ async def trust_fields(
         await _apply_reviews(
             org, out, decisions, reviews, with_reviews=with_reviews, row_docs=row_docs
         )
+    if "check_flags" in wanted:
+        for mid, edge in own.items():
+            if edge is not None and mid in out:
+                t = out[mid]
+                files = t.quote.recording_files if t.quote is not None else 0
+                t.check_flags = check_flags_out(edge, t.confirmation, files=files)
     return out
 
 
@@ -851,8 +888,14 @@ def _edge_fields(
         if edge.quotes
         else None
     )
-    gone = edge.state == "kept" and edge.cause in REMOVAL_CAUSES
-    return TrustFields(origin=edge.origin, quote=quote, source_gone=gone)
+    return TrustFields(origin=edge.origin, quote=quote, source_gone=source_gone_of(edge))
+
+
+def source_gone_of(edge: LineageEdge | None) -> bool:
+    """Whether a mined decision's own edge says its document is gone while a person keeps
+    it: kept with a removal cause, which every keep by the cascade, the backfill or
+    memory.restore carries."""
+    return edge is not None and edge.state == "kept" and edge.cause in REMOVAL_CAUSES
 
 
 async def apply_page_trust(
@@ -915,55 +958,211 @@ async def unread_row_origins(org: str, keys: Iterable[MemoryKey]) -> dict[Memory
     return out
 
 
+def facts_of(t: TrustFields | None) -> DiscussionFacts | None:
+    """What a decision's trust fields say of how far to rely on it; None for a row that
+    is no decision (no trust fields)."""
+    if t is None:
+        return None
+    state = t.confirmation.state
+    return DiscussionFacts(
+        unconfirmed=unconfirmed_kind(t.origin, state) != "",
+        flags_open=bool(t.check_flags) and state not in ("confirmed", "corrected"),
+        source_gone=t.source_gone,
+    )
+
+
+def guidance_head(row: Row) -> Mapping[str, Any]:
+    """`row` as the guidance reads take it: a head dict as it is, a MemoryRow's dump with
+    its live hash."""
+    if isinstance(row, Mapping):
+        return row
+    return row.model_dump() | {"content_sha256": trust.row_content_sha256(row)}
+
+
+class _GuidanceReads(NamedTuple):
+    """Each head's code state, source state and event flag, aligned with the heads."""
+
+    code: list[str]
+    source: list[str]
+    events: list[EventFlag | None]
+
+
+async def _guidance_reads(
+    org: str, heads: Sequence[Mapping[str, Any]], *, timeout_s: float, op: str
+) -> _GuidanceReads:
+    """The code states, source states and event flags of `heads`, side by side, each
+    under `timeout_s`. A code or source read past its bound, or a source read that
+    fails, leaves its states `unknown` and names `guidance_unread` under `op` in
+    `degraded`. The other reads degrade on their own: a code read that fails reads
+    `unknown` and names `use_guidance: code_state_unknown`, and an event read past its
+    bound or failing reads no event and names `use_guidance: event_state_unknown`."""
+    code, source, events = await asyncio.gather(
+        asyncio.wait_for(guidance_code_states(org, heads), timeout_s),
+        asyncio.wait_for(guidance_source_states(org, heads), timeout_s),
+        guidance_event_flags(org, heads, timeout_s=timeout_s),
+        return_exceptions=True,
+    )
+    unknown = ["unknown"] * len(heads)
+    for failed in (code, source, events):
+        if isinstance(failed, BaseException):
+            degradations.partial(op, "guidance_unread", failed)
+    return _GuidanceReads(
+        unknown if isinstance(code, BaseException) else code,
+        unknown if isinstance(source, BaseException) else source,
+        [None] * len(heads) if isinstance(events, BaseException) else events,
+    )
+
+
+def _guided(
+    head: Mapping[str, Any],
+    code: str,
+    source: str,
+    event: EventFlag | None,
+    t: TrustFields | None,
+    upstream_state: str = "not_applicable",
+) -> UseGuidance:
+    """The guidance of `head` from its guidance reads, decided with its trust fields `t`
+    and its upstream state."""
+    return guidance_for_row(
+        head,
+        code_state=code,
+        source_state=source,
+        stage=memory_stage.row_stage(head),
+        event_state="closed" if event else "not_applicable",
+        upstream_state=upstream_state,
+        discussion=facts_of(t),
+    )
+
+
+async def decision_guidance(
+    org: str,
+    rows: Sequence[Row],
+    trust: Mapping[str, TrustFields],
+    *,
+    timeout_s: float,
+    op: str,
+) -> dict[str, UseGuidance]:
+    """memory_id -> how to use each decision among `rows` (MemoryRows or head dicts),
+    decided with its trust fields (`trust`, by memory_id): a lead to validate while no
+    person confirmed a meeting or chat decision, and no source to recheck once its
+    document is gone. A search hit's guidance also reads a dispute and the row's upstream
+    state; these rows read neither (the review queue's page; a row read alone adds the
+    upstream state its answer read, `RowTrust.guidance`). Never raises."""
+    heads = [guidance_head(r) for r in rows if _field(r, "memory_type") == "decision"]
+    if not heads:
+        return {}
+    reads = await _guidance_reads(org, heads, timeout_s=timeout_s, op=op)
+    return {
+        str(h["memory_id"]): _guided(h, code, source, event, trust.get(str(h["memory_id"])))
+        for h, code, source, event in zip(
+            heads, reads.code, reads.source, reads.events, strict=True
+        )
+    }
+
+
+class RowTrust(NamedTuple):
+    """A row read alone: its trust fields, and its guidance reads with the head they read
+    when its use guidance is wanted; each None when the read serves none (a row that is
+    no decision, or `fields` that name none)."""
+
+    fields: TrustFields | None = None
+    head: Mapping[str, Any] | None = None
+    reads: _GuidanceReads | None = None
+
+    def guidance(self, upstream_state: str = "not_applicable") -> UseGuidance | None:
+        """The row's use guidance, decided with its upstream state as the same answer's
+        `upstream_changes` read it (`upstream.RowUpstream.state`), so a row a memory it
+        rests on changed reads `upstream_recheck_needed` as its search hit does; None
+        when the read serves none."""
+        if self.head is None or self.reads is None:
+            return None
+        (code,), (source,), (event,) = self.reads
+        return _guided(self.head, code, source, event, self.fields, upstream_state)
+
+
+def apply_row_trust(
+    out: MemoryGetOutput | MemoryGetByIdOutput, read: RowTrust, *, upstream_state: str
+) -> None:
+    """Set what `row_trust` read on a single-row read's output: its trust fields
+    (`apply_trust`) and its `use_guidance`, decided with the row's upstream state."""
+    apply_trust(out, read.fields)
+    out.use_guidance = read.guidance(upstream_state)
+
+
 def _reads_trust(row: MemoryRow, want: frozenset[str] | None) -> bool:
     """Whether `row_trust` reads for `row`: a decision whose read wants a trust field."""
     return row.memory_type == "decision" and want != frozenset()
 
 
 def row_trust(
-    org: str, row: MemoryRow, want: frozenset[str] | None = None, *, with_reviews: bool = False
-) -> Coroutine[Any, Any, TrustFields | None]:
-    """The read of the trust fields of a row read alone (memory.get, memory.get_by_id),
-    with the cited document's facts and the review actions the caller may take, and with
-    `with_reviews` its review records: None for a row that is no decision or a read that
-    wants none of them. The request is priced as
-    its decision shape when the call is made, not when the read runs: a shape noted
-    inside a task `asyncio.gather` makes is lost to the request, so this is no coroutine
-    function."""
+    org: str,
+    row: MemoryRow,
+    fields: Sequence[str] | None = None,
+    *,
+    with_reviews: bool = False,
+    guidance_op: str = "",
+) -> Coroutine[Any, Any, RowTrust]:
+    """The read of the trust fields a `fields` whitelist serves (all without one) of a row
+    read alone (memory.get, memory.get_by_id), with the cited document's facts and the
+    review actions the caller may take, and with `with_reviews` its review records; with
+    `guidance_op`, the op name, the reads its use guidance is decided from too
+    (`RowTrust.guidance`) when `fields` names it or is unset, run beside them. Nothing
+    for a row that is no decision or a read that wants none of them. The request is
+    priced as its decision shape when the call is made, not when the read runs: a shape
+    noted inside a task `asyncio.gather` makes is lost to the request, so this is no
+    coroutine function."""
+    want = wanted_trust_fields(fields)
+    if fields and "use_guidance" not in fields:
+        guidance_op = ""
+    if guidance_op and want is not None:
+        want |= GUIDANCE_WIRE
     if _reads_trust(row, want):
         audited = current_budget_shape() == "audited"
         shape = "decision_reviews" if with_reviews else "decision"
         note_budget_shape(f"audited_{shape}" if audited and not with_reviews else shape)
-    return _row_trust(org, row, want, with_reviews)
+    return _row_trust(org, row, want, with_reviews, guidance_op)
 
 
 async def _row_trust(
-    org: str, row: MemoryRow, want: frozenset[str] | None, with_reviews: bool
-) -> TrustFields | None:
-    if row.memory_type != "decision" or want == frozenset():
-        return None
-    found = await trust_fields(
+    org: str, row: MemoryRow, want: frozenset[str] | None, with_reviews: bool, guidance_op: str
+) -> RowTrust:
+    if not _reads_trust(row, want):
+        return RowTrust()
+    found = trust_fields(
         org, [row], with_links=True, with_reviews=with_reviews, with_actions=True, want=want
     )
-    return found.get(str(row.memory_id))
+    if not guidance_op:
+        return RowTrust((await found).get(str(row.memory_id)))
+    head = guidance_head(row)
+    trust, reads = await asyncio.gather(
+        found, _guidance_reads(org, [head], timeout_s=ROW_GUIDANCE_TIMEOUT_S, op=guidance_op)
+    )
+    return RowTrust(trust.get(str(row.memory_id)), head, reads)
 
 
 __all__ = [
     "ACTION_WIRE",
+    "GUIDANCE_WIRE",
+    "ROW_GUIDANCE_TIMEOUT_S",
     "TRUST_WIRE",
     "CitedDocs",
     "ReviewChoice",
     "ReviewOffer",
+    "RowTrust",
     "TrustFields",
     "apply_head_trust",
     "apply_page_trust",
+    "apply_row_trust",
     "apply_trust",
     "caller_aliases",
     "check_flags_out",
     "cited_documents",
     "cited_facts",
+    "decision_guidance",
     "declared_trust_fields",
+    "facts_of",
     "fallback_origins",
+    "guidance_head",
     "is_mined",
     "own_edge",
     "quote_out",
@@ -973,6 +1172,7 @@ __all__ = [
     "row_facts",
     "row_trust",
     "skipped",
+    "source_gone_of",
     "trust_fields",
     "unread_row_origins",
     "wanted_trust_fields",

@@ -8,7 +8,10 @@ run unlocked; the head read, the revision check and the insert run under a
 claim per brief, and a head another save wrote meanwhile is rebased onto, so
 two concurrent saves keep both sessions' history.
 `session.brief_close` records a person's close or reopen of a workstream brief
-as a mark beside it, which `session.brief_get` reads.
+as a mark beside it, which `session.brief_get` and `session.brief_list` read.
+`session.brief_list` reads in three phases: narrow columns of each brief's newest
+version, filtered and cut to the page, then the page's sections, branch history and
+marks by key.
 """
 
 from __future__ import annotations
@@ -69,6 +72,9 @@ _MAX_SOURCE_SESSIONS = 20
 SAVE_CLAIM_TTL_S = 30
 # not a setting: the 10 s wait the OVERLOADED answer and its docs name
 SAVE_CLAIM_WAIT_S = 10
+# A list summary names at most this many branches and repositories, first reached first.
+_LIST_BRANCHES = 10
+_LIST_REPOS = 5
 
 
 def resolve_key(inp: Any) -> str:
@@ -613,17 +619,14 @@ async def _find(inp: SessionBriefGetInput) -> dict[str, Any] | None:
         else:
             key = _stored_key(inp.brief_key, scope)
         return await repo.current(ch, inp.org, inp.namespace, key, scope=scope)
-    rows = await repo.listing(
-        ch,
-        inp.org,
-        inp.namespace,
-        project=inp.project,
-        from_session=inp.from_session,
-        limit=1,
-        scope=scope,
-        key_prefix=_key_prefix(scope),
+    filters = repo.ListFilters(
+        owner_prefix=_key_prefix(scope), project=inp.project, from_session=inp.from_session
     )
-    return rows[0] if rows else None
+    heads = await repo.listing(ch, inp.org, inp.namespace, filters=filters, limit=1, scope=scope)
+    if not heads:
+        return None
+    # The listing reads narrow columns; the get serves the whole row.
+    return await repo.current(ch, inp.org, inp.namespace, heads[0]["brief_key"], scope=scope)
 
 
 async def handle_session_brief_get(inp: SessionBriefGetInput) -> SessionBriefGetOutput:
@@ -721,44 +724,85 @@ async def handle_session_brief_get(inp: SessionBriefGetInput) -> SessionBriefGet
     )
 
 
+async def _listed(
+    ch: Any, org: str, namespace: str, heads: list[dict[str, Any]], scope: ReadFilters
+) -> list[SessionBriefSummary]:
+    """The summaries of the briefs phase 1 listed, from one read each of their sections,
+    branch history and marks (phases 2 and 3)."""
+    from server.memory.app.provenance import others_writer
+
+    keys = [str(h["brief_key"]) for h in heads]
+    created = {str(h["brief_key"]): h["created_at"] for h in heads}
+    sections, rows, marks = await asyncio.gather(
+        repo.sections_for(ch, org, namespace, keys),
+        repo.branch_rows(ch, org, namespace, created),
+        # Only a workstream brief can hold a mark.
+        repo.marks_for(ch, org, namespace, [k for k in keys if sb.work_name(k)]),
+    )
+    by_key: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        by_key.setdefault(str(r["brief_key"]), []).append(r)
+    items: list[SessionBriefSummary] = []
+    for h in heads:
+        key = str(h["brief_key"])
+        branches, repos = sb.branch_history(by_key.get(key, []), h)
+        closed_at, closed_by = sb.closed_mark(marks.get(key), h)
+        status = sb_render.sections_from_json(sections.get(key, "{}")).status
+        items.append(
+            SessionBriefSummary(
+                brief_key=_shown_key(key, scope),
+                revision=int(h["revision"]),
+                project=str(h["project"]),
+                branch=str(h["branch"]),
+                agent=str(h["agent"]),
+                goal=sb_render.one_line(str(h["goal"]), 160),
+                status=sb_render.one_line(status, 200),
+                author=str(h["author"]),
+                actor=str(h["actor"]),
+                updated_at=h["updated_at"],
+                age_seconds=_age(h["updated_at"]),
+                brief_chars=int(h["brief_chars"]),
+                repo=str(h["repo"]),
+                branches_count=len(branches),
+                branches=branches[:_LIST_BRANCHES],
+                repos=repos[:_LIST_REPOS],
+                closed_at=closed_at,
+                closed_by=closed_by,
+                # Phase 1's join: the newest revision from the branch, never one from history.
+                branch_saved_at=h.get("branch_saved_at"),
+                # The caller's save, and on a server without sign-in every save.
+                mine=others_writer(str(h["actor"])) == "",
+            )
+        )
+    return items
+
+
 async def handle_session_brief_list(inp: SessionBriefListInput) -> SessionBriefListOutput:
+    ch = get_client()
     scope = request_scope()
-    rows = await repo.listing(
-        get_client(),
-        inp.org,
-        inp.namespace,
+    filters = repo.ListFilters(
+        owner_prefix=_key_prefix(scope),
+        key_prefixes=tuple(inp.key_prefixes),
         project=inp.project,
         agent=inp.agent if inp.mine_only else "",
         from_session=inp.from_session,
-        limit=inp.limit,
-        scope=scope,
-        key_prefix=_key_prefix(scope),
+        repo=inp.repo,
+        branch=inp.branch,
+        saved_within_days=inp.saved_within_days,
+        state=inp.state,
     )
-    items: list[SessionBriefSummary] = []
-    lines: list[str] = []
-    for r in rows:
-        secs = sb_render.sections_from_json(str(r.get("sections") or "{}"))
-        age = _age(r.get("updated_at"))
-        item = SessionBriefSummary(
-            brief_key=_shown_key(str(r["brief_key"]), scope),
-            revision=int(r.get("revision") or 0),
-            project=str(r.get("project") or ""),
-            branch=str(r.get("branch") or ""),
-            agent=str(r.get("agent") or ""),
-            goal=sb_render.one_line(secs.goal, 160),
-            status=sb_render.one_line(secs.status, 200),
-            author=str(r.get("author") or ""),
-            actor=str(r.get("actor") or ""),
-            updated_at=r.get("updated_at"),
-            age_seconds=age,
-            brief_chars=int(r.get("brief_chars") or 0),
-        )
-        items.append(item)
-        lines.append(
-            f"- {item.brief_key} (rev {item.revision}, {ago(age)}"
-            + (f", {item.agent}" if item.agent and item.agent != "-" else "")
-            + f"): {item.goal or item.status or '(no goal recorded)'}"
-        )
+    heads = await repo.listing(
+        ch, inp.org, inp.namespace, filters=filters, limit=inp.limit, scope=scope
+    )
+    if not heads:
+        return SessionBriefListOutput()
+    items = await _listed(ch, inp.org, inp.namespace, heads, scope)
+    lines = [
+        f"- {item.brief_key} (rev {item.revision}, {ago(item.age_seconds)}"
+        + (f", {item.agent}" if item.agent and item.agent != "-" else "")
+        + f"): {item.goal or item.status or '(no goal recorded)'}"
+        for item in items
+    ]
     return SessionBriefListOutput(briefs=items, rendered="\n".join(lines))
 
 

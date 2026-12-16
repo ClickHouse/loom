@@ -77,10 +77,9 @@ each turn to `conversation.append`:
 | Aider, Continue (no longer actively maintained), OpenCode, JetBrains AI | `integrations/generic/ingest.sh`             | run after the session on the exported transcript ([README](../../../integrations/generic/README.md)) | `generic`            |
 
 Both need `LOOM_NAMESPACE`; `LOOM_BIN` defaults to `loom` on `PATH`. Neither passes the
-command a server or a token, so the command resolves both
-([where it runs](../../reference/cli.md#where-it-runs)). The Cursor template sends nothing
-unless it finds a token in `LOOM_API_KEY`, `~/.loom/token` or the config file's `token`; the
-generic script makes no token check of its own. Limits, exit codes and the dry run are in
+command a server or a token and neither makes a token check of its own: the command
+resolves both ([where it runs](../../reference/cli.md#where-it-runs)) and refuses a run it
+finds no token for. The generic script's limits, exit codes and dry run are in
 [`integrations/generic/README.md`](../../../integrations/generic/README.md).
 
 A transcript is a `.json` array of `{role, content}` objects or a `.md` file with

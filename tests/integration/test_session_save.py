@@ -3,7 +3,8 @@ brief, and the next prompt says what the save kept. One session per scenario
 (`integrations/claude-code-plugin/tests/e2e/save-session.mjs`) types the switch in a
 checkout on `feat/save` whose transcript holds three prompts and three replies, waits for
 the save's outcome, searches for what it kept as another session would, then types
-another prompt.
+another prompt. `loom: save "<sentence>"` keeps that sentence as a memory the person
+said, and a resend names the same key.
 
 Runs against a real Control Plane + ClickHouse (LOOM_BASE_URL, LOOM_CH_*), with node and
 git on PATH for the plugin session.
@@ -31,6 +32,8 @@ KEPT = re.compile(r"Loom kept (?:1 memory|\d+ memories) from your save: ")
 REVIEW = re.compile(r"Loom: (?:1 memory|\d+ memories) from your save waits? for your review")
 NONE = "Loom: nothing new to keep from your save."
 STILL_OFF = "Loom: still off the record; nothing was saved."
+# The driver's SAID, which scenario `verbatim` keeps as written.
+SAID = "Use FINAL only in the admin path"
 # A saved fact is findable from another session within this long of the switch.
 FINDABLE_MS = 60_000
 
@@ -184,3 +187,47 @@ def test_an_off_record_save_sends_nothing(control_plane_url: str, tmp_path_facto
     )
     rows = listed["entries"]
     assert not [r for r in rows if any(t.startswith("save:") for t in r.get("tags", []))], rows
+
+
+def test_a_verbatim_save_reads_back_as_said_by_the_person(
+    control_plane_url: str, tmp_path_factory: Any
+) -> None:
+    session = _run(control_plane_url, "verbatim", user=None, tmp=tmp_path_factory.mktemp("said"))
+    out = session["outputs"]["save"]
+    assert out.get("decision") == "block", out
+    assert out.get("reason", "").startswith(f'Loom kept: "{SAID}" ('), out
+    first, again = _posts(session, "/v1/memory.set")
+    body = first["body"]
+    key = body["memory_key"]
+    assert key in out["reason"], out
+    assert first["headers"].get("x-loom-hook-name") == "loom-save"
+    assert not _posts(session, "/v1/memory.set_from_messages")
+    sid = session["session_id"]
+    assert body["session_id"] == sid and body["run_id"], body
+    read = {**session["scope"], "agent": body["agent"], "memory_key": key}
+    got = _call(control_plane_url, session["token"], "memory.get", read)
+    assert got["found"], got
+    assert (got["value"], got["memory_type"], got["said_by"], got["stage"]) == (
+        SAID,
+        "semantic",
+        "user",
+        "decided",
+    ), got
+    assert (got["agent"], got["session_id"], got["status"], got["pinned"]) == (
+        body["agent"],
+        sid,
+        "active",
+        False,
+    ), got
+    # The server stamps the writer from the token and the class from the op.
+    assert (got["actor"], got["source_class"]) == ("process:save-verbatim", "asserted"), got
+    # The resend restates the same key with its own save id, and its answer names the key.
+    resent = again["body"]
+    assert {**resent, "tags": []} == {**body, "tags": []}, (body, resent)
+    assert key in session["outputs"]["again"].get("reason", ""), session["outputs"]
+    assert sorted(got["tags"]) == sorted(t.lower() for t in resent["tags"]), got
+    assert "source_role:user" in got["tags"] and "source:claude-code" in got["tags"], got
+    prov = _call(
+        control_plane_url, session["token"], "memory.provenance", {**read, "session_id": sid}
+    )
+    assert (prov["session_id"], prov["run_id"]) == (sid, body["run_id"]), prov

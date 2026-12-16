@@ -148,6 +148,24 @@ def test_a_bad_remove_item_names_its_own_flag(
             "knowledge.source.list → HTTP 422 validation_error: body.links: "
             "List should have at most 300 items",
         ),
+        # What the server answers for an op: the errors listed on an object, with the
+        # count of those it left out.
+        (
+            422,
+            {
+                "detail": {
+                    "code": "VALIDATION_FAILED",
+                    "message": "Input validation failed",
+                    "errors": [
+                        {"loc": ["links"], "msg": "List should have at most 300 items"},
+                        {"loc": ["name"], "msg": "Field required"},
+                    ],
+                    "errors_more": 3,
+                }
+            },
+            "knowledge.source.list → HTTP 422 VALIDATION_FAILED: links: "
+            "List should have at most 300 items; and 4 more not listed",
+        ),
     ],
 )
 def test_a_failed_call_prints_one_line_and_exits_1(
@@ -1567,3 +1585,20 @@ def test_rotate_sends_the_name_and_the_credential_read_from_its_file(
     ]
     missing = str(tmp_path / "missing.json")
     assert _run([*argv, "--credential-file", missing]) == 2 and len(sent) == 1
+
+
+def test_the_server_cli_takes_no_rules_and_exclude_keeps_its_flags() -> None:
+    """Exclusion rules are the SDK CLI's (`loom sources rules`); the server CLI's `exclude`
+    keeps its restorable form, with no confirm and no let-back-in flag."""
+    root = argparse.ArgumentParser()
+    cli.register_knowledge_source_cli(root.add_subparsers())
+    source = next(
+        a
+        for a in root._subparsers._group_actions
+        if isinstance(a, argparse._SubParsersAction)  # type: ignore[union-attr]
+    ).choices["source"]
+    commands = next(a for a in source._actions if isinstance(a, argparse._SubParsersAction)).choices
+    assert "rules" not in commands
+    flags = set(commands["exclude"]._option_string_actions)
+    assert {"--name", "--id", "--remove"} <= flags
+    assert not {"--confirm", "--let-back-in"} & flags

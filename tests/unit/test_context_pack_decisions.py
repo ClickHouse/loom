@@ -7,6 +7,7 @@ One memory.search feeds two planes on the wire: facts stay in
 from __future__ import annotations
 
 import asyncio
+import re
 from types import SimpleNamespace as NS
 from typing import Any
 
@@ -541,7 +542,7 @@ def test_undecided_hits_are_labelled_and_the_reply_explains_each_label_once(
 def test_startup_leaves_undecided_hits_out_and_asks_for_more(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from server.memory.app.context_pack import OUT_OF_LINE_SLACK, STARTUP_UNDECIDED_SLACK
+    from server.memory.app.context_pack import OUT_OF_LINE_SLACK, STARTUP_SLACK
 
     _dead_other_sections(monkeypatch)
     idea = _undecided(_FACT, memory_key="idea", content_excerpt="an idea")
@@ -558,7 +559,7 @@ def test_startup_leaves_undecided_hits_out_and_asks_for_more(
             ContextPackInput(org="o", namespace="ns", agent="a", query="q", mode="startup", top_k=2)
         )
     )
-    assert asked == [2 + OUT_OF_LINE_SLACK + STARTUP_UNDECIDED_SLACK]
+    assert asked == [2 + OUT_OF_LINE_SLACK + STARTUP_SLACK]
     memories = out.sections["memories"]
     assert "an idea" not in memories and "undecided" not in memories
     assert [line.split("]")[0] for line in memories.splitlines()] == [
@@ -583,7 +584,9 @@ _MINED = NS(
 _RECORDED_AT = "2026-11-05T09:00:00"
 
 
-def _mined_world(monkeypatch: pytest.MonkeyPatch, quote: Any, files: int) -> None:
+def _mined_world(
+    monkeypatch: pytest.MonkeyPatch, quote: Any, files: int, check_flags: tuple[Any, ...] = ()
+) -> None:
     """d1, mined from a meeting whose outcome quote is `quote`, with the meeting's facts."""
     from datetime import UTC, datetime
 
@@ -618,7 +621,7 @@ def _mined_world(monkeypatch: pytest.MonkeyPatch, quote: Any, files: int) -> Non
         item_time=None,
         quotes=(quote,),
         outcome_quote_sha256="",
-        check_flags=(),
+        check_flags=check_flags,
         state="live",
         cause="",
         kept_by="",
@@ -739,3 +742,248 @@ def test_a_recorded_decision_line_is_unchanged(monkeypatch: pytest.MonkeyPatch) 
     assert "- [ns/d1 by=unknown] 2026-11-03 " in dec
     assert "date=" not in dec
     assert "speaker=" not in dec and served_label.SPEAKER_PART not in dec
+
+
+# ------------------------------------------------------------------ unconfirmed leads
+
+
+def test_an_unconfirmed_meeting_decision_reads_as_a_lead(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a meeting decision no person confirmed reads as a decision to follow, or
+    when its legend part prints after the turn parts or with a "; " or a quote in it."""
+    from datetime import UTC, datetime
+
+    later = _quote(
+        speaker="Ana Ruiz",
+        offset_start_ms=5_000,
+        said_at=datetime(2026, 11, 3, 14, 20, tzinfo=UTC),
+        recording_file=2,
+    )
+    _mined_world(monkeypatch, later, files=2)
+    dec = _pack().sections["decisions"]
+    assert dec.count("(unconfirmed meeting)") == 1
+    assert "speaker=Ana%20Ruiz at=14:20Z offset=2/0:05 " in dec
+    legend = dec.splitlines()[0]
+    order = [
+        legend.index(part)
+        for part in (
+            served_label.UNCONFIRMED_PART,
+            served_label.SPEAKER_PART,
+            served_label.AT_PART,
+            served_label.OFFSET_PART,
+        )
+    ]
+    assert order == sorted(order)
+    assert "N/m:ss" in served_label.OFFSET_PART
+    assert served_label.SOURCE_GONE_PART not in dec
+    for part in (served_label.UNCONFIRMED_PART, served_label.SOURCE_GONE_PART):
+        assert "; " not in part and not re.search(r"[\"']", part), part
+
+
+def test_a_kept_decision_whose_document_left_says_source_gone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a decision a person kept after its document was removed prints no
+    `source_gone=true`, or its legend part prints after the turn parts."""
+    from dataclasses import replace
+
+    from server.memory.app import decision_trust
+    from server.memory.domain.lineage import REMOVAL_CAUSES
+
+    _mined_world(monkeypatch, _quote(), files=1)
+    read = decision_trust.decision_sources.edges_of_decisions
+
+    async def kept(org: str, keys: list[Any]) -> dict[Any, Any]:
+        out = await read(org, keys)
+        return {
+            k: [replace(e, state="kept", cause=REMOVAL_CAUSES[0]) for e in edges]
+            for k, edges in out.items()
+        }
+
+    monkeypatch.setattr(decision_trust.decision_sources, "edges_of_decisions", kept)
+    dec = _pack().sections["decisions"]
+    assert " link=https://zoom.us/rec/share/x source_gone=true]" in dec
+    legend = dec.splitlines()[0]
+    assert legend.index(served_label.SOURCE_GONE_PART) < legend.index(served_label.SPEAKER_PART)
+
+
+def test_a_confirmed_or_corrected_meeting_decision_prints_no_label(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a meeting decision a person confirmed, or corrected and confirmed in one
+    review, still reads as a lead."""
+    from dataclasses import replace
+
+    from server.memory.app import context_pack
+    from server.memory.domain.review_state import Confirmation
+
+    _mined_world(monkeypatch, _quote(), files=1)
+    read = context_pack._decision_trust
+    for state in ("confirmed", "corrected"):
+
+        async def reviewed(input: Any, hits: list[Any], state: str = state) -> list[Any]:
+            found = await read(input, hits)
+            return [t and replace(t, confirmation=Confirmation(state=state)) for t in found]
+
+        monkeypatch.setattr(context_pack, "_decision_trust", reviewed)
+        dec = _pack().sections["decisions"]
+        assert "unconfirmed" not in dec, state
+        assert served_label.UNCONFIRMED_PART not in dec, state
+
+
+def test_a_cut_from_the_end_keeps_the_source_gone_bracket(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bracket and the label print before the text: a section cut inside the line's
+    text keeps both."""
+    from dataclasses import replace
+
+    from server.memory.app import decision_trust
+    from server.memory.domain.lineage import REMOVAL_CAUSES
+
+    _mined_world(monkeypatch, _quote(), files=1)
+    read = decision_trust.decision_sources.edges_of_decisions
+
+    async def kept(org: str, keys: list[Any]) -> dict[Any, Any]:
+        out = await read(org, keys)
+        return {
+            k: [replace(e, state="kept", cause=REMOVAL_CAUSES[0]) for e in edges]
+            for k, edges in out.items()
+        }
+
+    monkeypatch.setattr(decision_trust.decision_sources, "edges_of_decisions", kept)
+    whole = _pack().sections["decisions"]
+    kept_to = whole.index("(unconfirmed meeting)") + len("(unconfirmed meeting)")
+    tokens = (kept_to + 16) // 4 + 2  # the cut keeps the budget less its marker
+    assert tokens * 4 < len(whole)
+    cut = asyncio.run(
+        handle_context_pack(
+            ContextPackInput(
+                org="o",
+                namespace="ns",
+                agent="a",
+                query="store",
+                section_token_budgets={"decisions": tokens},
+            )
+        )
+    ).sections["decisions"]
+    assert cut.endswith("[truncated]") and len(cut) < len(whole)
+    assert " source_gone=true] (unconfirmed meeting)" in cut
+
+
+# ------------------------------------------------------------------ check lines
+
+_CHECK_NUMBER = "Check the number 18% at 12:34 into the recording"
+_CHECK_NAME = "Check the name Russia at 12:34 into the recording, it may be Rusk"
+
+
+def _flagged_world(monkeypatch: pytest.MonkeyPatch, *, flagged: bool = True) -> None:
+    """d0, a recorded decision, then d1, mined from a meeting, whose outcome has a number,
+    a name and a near-term flag unless `flagged` is False."""
+    from server.memory.domain.lineage import CheckFlag
+
+    def flag(category: str, text: str, start: int, suggestion: str = "") -> CheckFlag:
+        return CheckFlag(
+            category=category,
+            text=text,
+            field="outcome",
+            quote_index=None,
+            char_start=start,
+            char_end=start + len(text),
+            offset_ms=754_000,
+            said_at=None,
+            suggestion=suggestion,
+        )
+
+    flags = (
+        flag("number", "18%", 30),
+        flag("name", "Russia", 20),
+        flag("term_near", "Russia", 20, "Rusk"),
+    )
+    _mined_world(monkeypatch, _quote(), files=1, check_flags=flags if flagged else ())
+    first = NS(**{**vars(_DECISION), "memory_key": "d0", "rank_score": 0.95})
+    monkeypatch.setattr(
+        "server.memory.app.search.handle_memory_search", _search_stub([first, _MINED])
+    )
+
+
+def _decisions(**budget: Any) -> Any:
+    return asyncio.run(
+        handle_context_pack(
+            ContextPackInput(org="o", namespace="ns", agent="a", query="store", **budget)
+        )
+    )
+
+
+def _assert_no_line_without_its_checks(text: str) -> None:
+    """Every printed line of d1 is followed, past its continuation lines, by its two
+    check lines; d0's line prints whole."""
+    lines = text.splitlines()
+    assert any(line.startswith("- [ns/d0 by=unknown]") for line in lines)
+    assert "we chose clickhouse" in text
+    for i, line in enumerate(lines):
+        if line.startswith("- [ns/d1"):
+            rest = [ln for ln in lines[i + 1 :] if not ln.startswith("  ")]
+            assert rest[:2] == [_CHECK_NUMBER, _CHECK_NAME], text
+
+
+def test_a_flagged_decision_prints_its_check_lines_under_its_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _flagged_world(monkeypatch)
+    dec = _decisions().sections["decisions"]
+    lines = dec.splitlines()
+    at = next(i for i, line in enumerate(lines) if line.startswith("- [ns/d1"))
+    assert lines[at + 1 : at + 3] == [_CHECK_NUMBER, _CHECK_NAME]
+    _assert_no_line_without_its_checks(dec)
+
+
+@pytest.mark.parametrize(
+    ("where", "offset"),
+    [
+        ("holding the line but not its check lines", lambda dec: dec.index(_CHECK_NUMBER) - 2),
+        ("ending inside the second check line", lambda dec: dec.index(_CHECK_NAME) + 30),
+    ],
+)
+def test_a_section_cut_drops_a_flagged_line_with_its_check_lines(
+    monkeypatch: pytest.MonkeyPatch, where: str, offset: Any
+) -> None:
+    _flagged_world(monkeypatch)
+    whole = _decisions(section_token_budgets={"decisions": 3000}).sections["decisions"]
+    tokens = (offset(whole) + 16) // 4  # the cut keeps the budget less its marker
+    out = _decisions(section_token_budgets={"decisions": tokens})
+    cut = out.sections["decisions"]
+    assert cut.endswith("[truncated]"), where
+    assert "ns/d1" not in cut and _CHECK_NUMBER not in cut and _CHECK_NAME not in cut, where
+    _assert_no_line_without_its_checks(cut)
+    assert out.section_meta["decisions"]["truncated"]
+
+
+def test_an_unflagged_decisions_line_is_cut_as_before(monkeypatch: pytest.MonkeyPatch) -> None:
+    _flagged_world(monkeypatch, flagged=False)
+    whole = _decisions(section_token_budgets={"decisions": 3000}).sections["decisions"]
+    assert "Check the " not in whole
+    inside = whole.index("pick a store") + 4
+    tokens = (inside + 16) // 4
+    cut = _decisions(section_token_budgets={"decisions": tokens}).sections["decisions"]
+    assert cut.endswith("[truncated]")
+    assert "- [ns/d1" in cut
+
+
+def test_a_pack_cut_in_a_decisions_check_lines_drops_it_from_the_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.domain.context_layout import served_item_counts
+
+    _flagged_world(monkeypatch)
+    big = {"section_token_budgets": {"decisions": 3000}}
+    whole = _decisions(**big, token_budget=4000).rendered
+    assert served_item_counts(whole, ["decisions"])["decisions"] == 2
+    cut_at = whole.index(_CHECK_NAME) + 20
+    # The pack's budget ends inside d1's second check line; the section's holds it all.
+    tokens = (cut_at + 16) // 4
+    assert tokens >= 200
+    out = _decisions(**big, token_budget=tokens)
+    assert out.truncated and out.rendered.endswith("[truncated]")
+    assert "ns/d1" not in out.rendered and "Check the " not in out.rendered
+    _assert_no_line_without_its_checks(out.rendered)
+    assert served_item_counts(out.rendered, ["decisions"])["decisions"] == 1

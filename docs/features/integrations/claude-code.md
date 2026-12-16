@@ -351,13 +351,16 @@ Type a switch as the first line of a prompt, alone or with the prompt after it, 
 line (`loom: off the record, fix the login bug`) or on the next. Plugin 1.2.274 and later
 read them, in Claude Code and in Codex:
 
-| Switch             | What it does                                                                              |
-| ------------------ | ----------------------------------------------------------------------------------------- |
-| `loom: off-record` | keeps the rest of this session out of Loom, from this prompt on                           |
-| `loom: on-record`  | puts the session back on the record from this prompt                                      |
-| `loom: no-recall`  | answers this prompt, or the next one when typed alone, with no recall and no file context |
-| `loom: save`       | hands this session's recent turns to Loom now; the next prompt says what was kept         |
-| `loom: help`       | says what the switches do and where this session stands                                   |
+| Switch                    | What it does                                                                                   |
+| ------------------------- | ---------------------------------------------------------------------------------------------- |
+| `loom: off-record`        | keeps the rest of this session out of Loom, from this prompt on                                |
+| `loom: on-record`         | puts the session back on the record from this prompt                                           |
+| `loom: no-recall`         | answers this prompt, or the next one when typed alone, with no recall and no file context      |
+| `loom: save`              | hands this session's recent turns to Loom now; the next prompt says what was kept              |
+| `loom: save "<sentence>"` | keeps that sentence as you wrote it, as a memory you said, and answers with its key            |
+| `loom: work <name>`       | binds this session to a named workstream; `work new <name>` starts one, `work close` closes it |
+| `loom: work`              | lists the open workstreams                                                                     |
+| `loom: help`              | says what the switches do and where this session stands, its workstream included               |
 
 `/clickhouse-loom:loom-switch <switch>` in Claude Code and `$loom-switch <switch>` in
 Codex do the same. Only the person sets a switch: no op and no tool sets it, and the agent
@@ -382,10 +385,11 @@ typed.
 `loom: save` (plugin 1.2.512 and later) hands Loom the turns since its last hand-off
 at once, instead of at the next compaction, a later Stop or the end of the session, and
 moves the session's brief with them. Type it alone on its line: `save` with more text
-after it is refused with how to save, and a one-edit typo of it typed alone, such as
-`loom: sve`, is refused like any near miss. The answer says how many turns went, and the
-next prompt that reaches the agent carries what the save kept: how many memories and
-their first titles, how many wait for your review, or why the save failed. Where Loom
+after it that is not one quoted sentence is refused with how to save, and a one-edit typo
+of it typed alone, such as `loom: sve`, is refused like any near miss. The answer says
+how many turns went, and the next prompt that reaches the agent carries what the save
+kept: how many memories and their first titles, how many wait for your review, or why the
+save failed. Where Loom
 took the session's turns a moment ago, or the session has fewer than two, the answer says
 there is nothing to save; off the record, it says nothing was saved. Cline, and a client
 on the generic wiring, answer that save is not available. A save that starts while an
@@ -393,6 +397,44 @@ earlier window of the session still waits for extraction is queued behind it, so
 session's facts land in the order they were said. A `loom: save` line that
 reaches the agent with no Loom answer was not applied, and the `loom-memory` skill tells
 the agent never to say Loom saved it.
+
+`loom: save "<sentence>"` (plugin 1.2.523 and later) keeps the quoted text, up to 2,000
+characters, as one memory you said, at once and with no model call: the answer names its
+key and first words, and how to delete it. The text goes from the first quote to the
+last, in straight or curly quotes, on the switch's line. It is tagged as the session's
+captures are (repository, branch and workstream), and capture review does not hold it,
+though a namespace that reviews every write does; the blacklist, the sensitivity check and
+a secret check on the client still apply, and a refusal says why. Sending the same text
+again restates the same key, so after "Loom could not reach the server; nothing was kept.
+Send it again." a resend is safe; text the store already holds under another key keeps
+nothing new and names that key. The quoted text never reaches the agent in Claude Code,
+nor any capture, so it is not extracted a second time. In Claude Code a prompt that starts
+with a verbatim save does not run the lines after it, and in Codex the agent is told not
+to carry them out: send them again without the save line. `LOOM_SESSION_MEMORY=off` does
+not stop this form, since you write the memory yourself; off the record, no token or the
+memory plane off do. It works on the generic wiring too; Cline answers that save is not
+available.
+
+`loom: work <name>` (plugin 1.2.524 and later, with the server release that serves
+`session.brief_close`) binds the session to the workstream `work/<name>`: its brief saves
+go there, across branches, and the agent gets the workstream's brief with the next prompt
+([workstreams](../plans-and-handoffs.md#workstreams)). `loom: work new <name>` starts one,
+and `loom: work close` closes the session's workstream and unbinds it. A `work` line that
+holds anything else, such as `loom: work in progress`, is refused with the forms and the
+name rule. Right after loom: save, a compaction or another work switch, a work switch can
+answer that Loom is still saving the brief; send it again in a minute.
+
+`loom: work` alone (plugin 1.2.527 and later, with a server that serves the
+`session.brief_list` filters `key_prefixes` and `state`) lists the open workstreams you can
+read, most recently saved first, up to 10, one line each: its name, marked `(this session)`
+for this session's; its last branch, with the repository when it is not this one and the
+branch count when it has several; who saved it last, unless you did; how long ago; and its
+goal's first line. `loom: help` names this session's workstream and says `(closed)` when it
+is. A new session on a branch other than the default, bound to none, is pointed at the
+workstream saved from that branch in the last 30 days when there is exactly one and the
+branch's own brief is not newer: the start shows the line to type, at most once a day for
+one workstream. A resumed, compacted or forked session that is bound shows the workstream
+it continues; a fork also says that `loom: work new <name>` starts separate work.
 
 While a session is off the record, its hooks send nothing it says or does: no capture,
 no conversation turn, no recall or file context, no session memory, brief, working-memory
@@ -3171,8 +3213,10 @@ Run it if the user asked you to open or edit this PR, then tell the user which d
 - **Silent** while the session is off the record, with no Loom token, for a pull request
   of another repository (a fork's), when `gh pr view` fails or the changed paths are not
   read whole, when the server does not serve `decision.pr_block` or answers that a part
-  could not be read, for a repository on another host than github.com
-  (`loom pr decisions` prints the block to paste there), and past 5 seconds.
+  could not be read, when the repository's maintainers turned its decisions blocks off
+  ([decisions in pull requests](../tasks-and-decisions.md#decisions-in-pull-requests)),
+  for a repository on another host than github.com (`loom pr decisions` prints the block
+  to paste there), and past 5 seconds.
 - **The helper.** `bin/loom-pr-decisions.mjs` takes `[<n>] [--repo host/owner/name]
 [--apply] [--expect <hash>] [--overwrite] [--raw]` and prints and exits as
   [`loom pr decisions`](../../reference/cli.md#decisions-in-a-pull-request) does, with
@@ -3311,18 +3355,18 @@ counts per repository ([agent use and session timelines](../code-index/agent-use
 
 ## Skills
 
-| Skill                      | Loads when                                                                 | Does                                                                                                                                                                                                                                               |
-| -------------------------- | -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom-code`                | about to grep or open files in an indexed repository                       | which `code.*` op replaces the reflex and how to read its answer; the op for why a line exists, the evidence for a pull request under review and what changed in an area since the person last caught up                                           |
-| `loom-memory`              | a fact is stated, decided or corrected; the end of a substantial task      | what is durable memory and what is scratchpad, how to write a fact a later session can trust, a choice between options as a `decision.record` under the session's run, the end-of-task review                                                      |
-| `loom-mentor`              | which operation serves documents or records; a hint; "what can Loom do"    | the situation → plane → op map and what each hint code means                                                                                                                                                                                       |
-| `loom-optimize`            | "optimize my namespace", "memory search is bad", a namespace-health line   | `namespace.audit`, a plan the owner approves, `memory.move` with redirects ([guide](../../guides/optimize-namespace.md))                                                                                                                           |
-| `loom-session`             | "save this session", "resume", "where was I on this branch"                | lists the saved briefs, restores the one the user picks (the brief with the client's compaction summary, or with `--transcript` every recorded turn as well), or saves one; it never loads a brief unasked                                         |
-| `loom-setup`               | only when you run `/clickhouse-loom:loom-setup`; the model cannot load it  | writes, updates or removes [the instruction block](#the-instruction-block) in `CLAUDE.md`, or in the `AGENTS.md` that Claude Code reads (`bin/loom-setup.mjs`); where prompts get the index's pointers it writes none and removes the one it finds |
-| `loom-status`              | a tool says unauthenticated, the primer is missing, "is Loom working?"     | checks the Node runtime (installs it only on your yes), runs the client check, names the one fix                                                                                                                                                   |
-| `loom-switch`              | only when you run `/clickhouse-loom:loom-switch`; the model cannot load it | relays the answer of the [switch](#off-the-record) the prompt hook applied, then answers the prompt that followed it                                                                                                                               |
-| `loom-runs`                | only when you run `/clickhouse-loom:loom-runs`; the model cannot load it   | lists your active runs and the questions waiting for you in this session's namespace, and counts those in the other namespaces you read without naming them (`bin/loom-runs.mjs`); never answers one                                               |
-| `improve-loom-for-my-repo` | the end of a session in which the code tools missed                        | turns the session's misses into reproducible findings for maintainers                                                                                                                                                                              |
+| Skill                      | Loads when                                                                 | Does                                                                                                                                                                                                                                                                                      |
+| -------------------------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom-code`                | about to grep or open files in an indexed repository                       | which `code.*` op replaces the reflex and how to read its answer; the op for why a line exists, the evidence for a pull request under review, what changed in an area since the person last caught up, and a cited draft of a module's document (`code.draft_doc`, `loom docs from-code`) |
+| `loom-memory`              | a fact is stated, decided or corrected; the end of a substantial task      | what is durable memory and what is scratchpad, how to write a fact a later session can trust, a choice between options as a `decision.record` under the session's run, the decisions a spec, plan or runbook rests on in `decisions`, the end-of-task review                              |
+| `loom-mentor`              | which operation serves documents or records; a hint; "what can Loom do"    | the situation → plane → op map and what each hint code means                                                                                                                                                                                                                              |
+| `loom-optimize`            | "optimize my namespace", "memory search is bad", a namespace-health line   | `namespace.audit`, a plan the owner approves, `memory.move` with redirects ([guide](../../guides/optimize-namespace.md))                                                                                                                                                                  |
+| `loom-session`             | "save this session", "resume", "where was I on this branch"                | lists the saved briefs, restores the one the user picks (the brief with the client's compaction summary, or with `--transcript` every recorded turn as well), or saves one; it never loads a brief unasked                                                                                |
+| `loom-setup`               | only when you run `/clickhouse-loom:loom-setup`; the model cannot load it  | writes, updates or removes [the instruction block](#the-instruction-block) in `CLAUDE.md`, or in the `AGENTS.md` that Claude Code reads (`bin/loom-setup.mjs`); where prompts get the index's pointers it writes none and removes the one it finds                                        |
+| `loom-status`              | a tool says unauthenticated, the primer is missing, "is Loom working?"     | checks the Node runtime (installs it only on your yes), runs the client check, names the one fix                                                                                                                                                                                          |
+| `loom-switch`              | only when you run `/clickhouse-loom:loom-switch`; the model cannot load it | relays the answer of the [switch](#off-the-record) the prompt hook applied, then answers the prompt that followed it                                                                                                                                                                      |
+| `loom-runs`                | only when you run `/clickhouse-loom:loom-runs`; the model cannot load it   | lists your active runs and the questions waiting for you in this session's namespace, and counts those in the other namespaces you read without naming them (`bin/loom-runs.mjs`); never answers one                                                                                      |
+| `improve-loom-for-my-repo` | the end of a session in which the code tools missed                        | turns the session's misses into reproducible findings for maintainers                                                                                                                                                                                                                     |
 
 `loom-session` runs `bin/loom-brief.mjs` (`list`, `get [N | KEY] [--transcript]`,
 `save`); nothing in it runs on its own.

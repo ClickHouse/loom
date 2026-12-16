@@ -77,16 +77,16 @@ class _BulkSetEntry(BaseModel):
     # server decides the rest.
     source_class: str | None = None
     ttl_seconds: int | None = None
-    tags: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list, fail_fast=True)
     # Extracted named things for memory.related + search entity_filter. Normally
     # populated by the entity worker; set_from_messages gets them from extraction.
-    entities: list[str] = Field(default_factory=list)
+    entities: list[str] = Field(default_factory=list, fail_fast=True)
     # Typed (subject, relation, object) triples → loom.entity_triples; boost
     # memories whose stored triples match query-extracted triples.
-    relations: list[tuple[str, str, str]] = Field(default_factory=list)
+    relations: list[tuple[str, str, str]] = Field(default_factory=list, fail_fast=True)
     # Per-occurrence operands (count/sum/date-diff) for multi-hop derived answers
     # → loom.derived_facts. Each: {predicate, object, category, numeric_value, unit, occurred_at}.
-    derived: list[dict[str, Any]] = Field(default_factory=list)
+    derived: list[dict[str, Any]] = Field(default_factory=list, fail_fast=True)
     # ISO date the fact is ABOUT (distinct from created_at); read by date-overlap
     # rank fusion in graph mode. None = no anchor.
     temporal_anchor: str | None = None
@@ -108,8 +108,8 @@ class _BulkSetEntry(BaseModel):
     # Code facets: file paths + code concepts (functions/symbols/libraries/error
     # tokens) from the extraction path, persisted as array filters for
     # "what touches this file" / "what fixed this error".
-    files: list[str] = Field(default_factory=list)
-    concepts: list[str] = Field(default_factory=list)
+    files: list[str] = Field(default_factory=list, fail_fast=True)
+    concepts: list[str] = Field(default_factory=list, fail_fast=True)
     # Concept phrases the fact is ABOUT (extractor `topics`).
     # Graph-only: they become co-occurrence nodes and `about` triples, not a
     # memory column.
@@ -153,7 +153,9 @@ class MemoryBulkSetInput(_Identity):
 
     # The entries to write, each with its own key, value and per-entry fields; all
     # share the caller's identity.
-    entries: list[_BulkSetEntry] = Field(..., min_length=1, max_length=MAX_BULK_ENTRIES)
+    entries: list[_BulkSetEntry] = Field(
+        ..., min_length=1, max_length=MAX_BULK_ENTRIES, fail_fast=True
+    )
     # Treat this call's entries as one document and prepend a
     # model-written one-line context to what each entry EMBEDS and to its
     # content_excerpt (value untouched). One model call per entry; gated by
@@ -220,7 +222,7 @@ class MemorySetFromMessagesInput(_Identity):
     # to split exactly that into topic-sized extraction calls.
     messages: list[_Message] = Field(..., min_length=1, max_length=400)
     # Applied to every extracted fact, merged with the LLM-extracted tags.
-    extra_tags: list[str] = Field(default_factory=list)
+    extra_tags: list[str] = Field(default_factory=list, fail_fast=True)
     # A downgrade every extracted fact is stored with in place of `extracted`: `imported`
     # for a transcript an importer brought in. Refused while the deployment setting
     # memory_extract_declared_source_class is off, and `imported` while the namespace
@@ -262,7 +264,9 @@ class MemorySetFromMessagesInput(_Identity):
     # LLM must pick one; use for category fields so aggregate doesn't fragment).
     # Validated; retries once with a stricter prompt on failure. Requires
     # `memory_key`; recovered fields land in `value` as a JSON object.
-    record_schema: dict[str, str | list[str]] | None = None
+    record_schema: dict[str, str | Annotated[list[str], Field(fail_fast=True)]] | None = Field(
+        default=None, fail_fast=True
+    )
     memory_key: str | None = None  # required iff record_schema is set
     # ISO YYYY-MM-DD anchor for relative time references ("yesterday", "last week").
     # Empty = keep relative references verbatim.
@@ -675,7 +679,7 @@ class MemoryImportCuratedInput(BaseModel):
     # Heading depth to split on; h2 is the typical AGENTS.md / CLAUDE.md layout.
     heading_level: int = Field(default=2, ge=1, le=6)
     # Applied to every imported memory, on top of the auto source-kind + heading tags.
-    extra_tags: list[str] = Field(default_factory=list)
+    extra_tags: list[str] = Field(default_factory=list, fail_fast=True)
 
 
 class MemoryImportCuratedRow(BaseModel):

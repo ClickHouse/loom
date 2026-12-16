@@ -35,6 +35,7 @@ const sources = vi.hoisted(() => ({
   assignSource: vi.fn(),
   removeKnowledgeSource: vi.fn(),
   setSourceRetention: vi.fn(),
+  setSourceRules: vi.fn(),
   // Unanswered, as on a deployment with no source worker: the Worker accounts entry is hidden.
   listWorkerAccounts: vi.fn(),
   workerCapabilities: vi.fn(),
@@ -3016,7 +3017,7 @@ describe("a source's retention", () => {
       [
         "exclusion_rules_unreadable",
         "Sync stopped: Loom couldn't read the exclusion rules, so it reads nothing that a rule might exclude.",
-        null,
+        "Save the exclusion rules again",
       ],
     ];
     for (const [reason, line, action] of cases) {
@@ -3073,6 +3074,59 @@ describe("a source's retention", () => {
     for (const radio of within(dialog).getAllByRole("radio")) expect(radio).not.toBeChecked();
     expect(within(dialog).getByRole("button", { name: "Save" })).toBeDisabled();
     expect(sources.setSourceRetention).not.toHaveBeenCalled();
+  });
+
+  // Fails when Save the exclusion rules again writes anything by itself, or opens anything
+  // but Privacy and retention… at its Exclusion rules section with the rules Loom couldn't
+  // read and their removal.
+  it("Save the exclusion rules again opens Privacy and retention… at the exclusion rules", async () => {
+    admin();
+    const blocked = listed({
+      sync: { ...LISTED.sources[0]!.sync, status: "blocked", reason: "exclusion_rules_unreadable" },
+    });
+    sources.listKnowledgeSources.mockResolvedValue(blocked);
+    const unread = {
+      rule_id: "r_9",
+      kind: "unreadable",
+      value: {},
+      note: "",
+      created_by: "",
+      created_at: null,
+      removed: 0,
+      excluded: 0,
+      unchecked: 0,
+      pending_change: "",
+    };
+    sources.inspectKnowledgeSource.mockResolvedValue({ ...blocked.sources[0]!, documents: [], rules: [unread] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const user = userEvent.setup();
+    await user.click(within(await row()).getByRole("button", { name: "Save the exclusion rules again" }));
+    const dialog = await screen.findByRole("dialog", { name: "Privacy and retention" });
+    const heading = await within(dialog).findByRole("heading", { name: "Exclusion rules" });
+    await waitFor(() => expect(heading).toHaveFocus());
+    expect(within(dialog).getByRole("button", { name: "Remove the rules Loom couldn't read" })).toBeInTheDocument();
+    expect(sources.setSourceRules).not.toHaveBeenCalled();
+  });
+
+  // Fails when an exclusion rule's pending change offers no Cancel, is stopped through
+  // set_retention (which refuses it), or its dialog says retention goes back.
+  it("a rule's pending change is stopped through set_rules", async () => {
+    admin();
+    const change = { ...PENDING, id: "pc_40", cause: "rule:r_14", previous: null, next: null };
+    sources.listKnowledgeSources.mockResolvedValue(listed({ pending_changes: [change] }));
+    sources.setSourceRules.mockResolvedValue({ removed: "Removed rule r_14; nothing is deleted." });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const user = userEvent.setup();
+    await user.click(within(await row()).getByRole("button", { name: /^Cancel the deletion/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Stop the pending deletion?" });
+    expect(dialog).toHaveTextContent("The rule is removed, and nothing is deleted.");
+    await user.click(within(dialog).getByRole("button", { name: "Stop the deletion" }));
+    await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(2));
+    expect(sources.setSourceRules).toHaveBeenCalledExactlyOnceWith({ org: "acme", namespace: "docs" }, "board-calls", {
+      cancel_pending: "pc_40",
+    });
+    expect(sources.setSourceRetention).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith("Removed rule r_14; nothing is deleted.", "ok");
   });
 
   // Fails when a source with no retention says nothing of what keeps its documents, says

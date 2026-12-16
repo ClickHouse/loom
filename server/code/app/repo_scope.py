@@ -190,13 +190,16 @@ class ReadableRepository:
     cfg: Any  # repo_for_namespace(org, namespace)
 
 
-async def readable_repository(org: str, *, repo: str, namespace: str) -> ReadableRepository | None:
+async def readable_repository(
+    org: str, *, repo: str, namespace: str, files_row: bool = False
+) -> ReadableRepository | None:
     """The configured repository `repo` (any reference `resolve_repository` takes) or the
     code namespace `namespace` names, when the caller may read the namespace read: with
     `repo`, `namespace` when it is a branch namespace of that repository, else the trunk.
     None for an unknown name, an unread registry (noted) or a refusal, verified or not:
     a caller answers each alike, so the answer never tells an unreadable repository from
-    an unknown one."""
+    an unknown one. `files_row`: the namespace read is the one the call's ledger row is
+    filed in once the caller is admitted on it (`authz.row_in_scope`)."""
     named = namespace_repo_tag(org, namespace).removeprefix("repo:")
     try:
         found = resolve_repository(org, repo) if repo else repositories_by_id(org).get(named)
@@ -207,7 +210,7 @@ async def readable_repository(org: str, *, repo: str, namespace: str) -> Readabl
     except RegistryUnread as e:  # unread: closed, as an unknown name
         degradations.partial("identity", "repo_registry_unread", e)
         return None
-    if cfg is None or not await row_in_scope(org, read, Role.VIEWER):
+    if cfg is None or not await row_in_scope(org, read, Role.VIEWER, files_row=files_row):
         return None
     return ReadableRepository(found, read, cfg)
 
@@ -220,7 +223,7 @@ async def requested_repository(input: Any) -> tuple[str, ReadableRepository | No
     named = input.named_namespace
     if not input.repo and not named:
         org, named = resolve_code_identity(input.org, input.namespace)
-    return org, await readable_repository(org, repo=input.repo, namespace=named)
+    return org, await readable_repository(org, repo=input.repo, namespace=named, files_row=True)
 
 
 async def anchor_targets(org: str, repo_ids: Sequence[str]) -> dict[str, AnchorTarget]:
