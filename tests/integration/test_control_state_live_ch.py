@@ -22,6 +22,7 @@ from typing import Any
 
 import pytest
 
+from server.core import election_fence
 from server.core.control_state import (
     TOMBSTONE_BODY,
     Change,
@@ -253,7 +254,10 @@ async def test_a_feature_sweeps_the_keys_it_lets_die(store: ControlStore) -> Non
         original = cs.control_state
         cs.control_state = lambda _ch=None: store  # type: ignore[assignment]
         try:
-            assert await sweep_dead() >= 1
+            # the sweep is leader-only code: the Postgres backend fences its deletes
+            # by the term, so this test elects the unfenced shape explicitly (the
+            # production default stays the fail-closed NO_TERM).
+            assert await sweep_dead(term=election_fence.UNFENCED) >= 1
         finally:
             cs.control_state = original
     finally:
@@ -299,7 +303,7 @@ async def test_a_sweep_continues_past_a_live_page_into_the_next_prefix(
     cs.register_dead(prefix1, is_dead)
     cs.register_dead(prefix2, is_dead)
     for _ in range(6):
-        await cs.sweep_dead(max_docs=2, budget_s=30.0)
+        await cs.sweep_dead(max_docs=2, budget_s=30.0, term=election_fence.UNFENCED)
     assert await store.read(dead1) is None and await store.read(dead2) is None
     for key in live:
         assert await store.read(key) is not None
