@@ -235,12 +235,13 @@ async def test_pr_history_skips_every_github_leg_for_other_providers(
         path_prefixes=(),
         github_token="",
     )
-    synced = AsyncMock(return_value=False)
+    synced = AsyncMock()
     monkeypatch.setattr(repos, "configured_repos", lambda: [cfg])
     monkeypatch.setattr(
         "server.code.app.index.bootstrap.awaits_first_index", AsyncMock(return_value=False)
     )
-    monkeypatch.setattr(w, "_sync_repo", synced)
+    monkeypatch.setattr(w, "sync_git", synced)
+    monkeypatch.setattr(w, "_sync_repo", lambda *_args: pytest.fail("GitHub sync called"))
     monkeypatch.setattr(w.run_links, "resolve_pending", AsyncMock())
     monkeypatch.setattr(w, "_sync_items", lambda *_args: pytest.fail("GitHub items called"))
     monkeypatch.setattr(w, "_fill_pr_heads", lambda *_args: pytest.fail("GitHub heads called"))

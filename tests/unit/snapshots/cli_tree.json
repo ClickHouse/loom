@@ -1501,7 +1501,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": "stop after this many PRs; checked between days, so the last day's PRs are all written and can take the total past it",
+           "help": "stop after this many PRs; checked between days, so the last day's PRs are all written and can take the total past it (GitHub and Forgejo)",
            "metavar": null
           }
          ]

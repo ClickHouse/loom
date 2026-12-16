@@ -559,7 +559,7 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_CODE_PR_HISTORY_ENABLED` | `bool` | `False` |  | Merged-PR history sync (GitHub REST, the REST API of a Forgejo host, or for any other host the mirror's first-parent history; cursor-resumable). |
+| `LOOM_CODE_PR_HISTORY_ENABLED` | `bool` | `False` |  | Merged-PR history sync (GitHub REST, the REST API of a Forgejo host, or for a self-hosted server the mirror's first-parent history; cursor-resumable). |
 | `LOOM_CODE_PR_HISTORY_INTERVAL_SECONDS` | `int` | `900` |  | Seconds between PR-history sync passes. |
 
 ### The set-wide backport report

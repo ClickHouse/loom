@@ -121,10 +121,8 @@ def test_api_url_needs_an_owner_and_a_repository() -> None:
 
 def test_pr_web_url_per_host() -> None:
     assert pr_web_url("acme/widgets", 7) == "https://github.com/acme/widgets/pull/7"
-    assert (
-        pr_web_url("forgejo.example.org/acme/widgets", 7)
-        == "https://forgejo.example.org/acme/widgets/pulls/7"
-    )
+    # Without the entry's forge, the server and so its link form are unknown.
+    assert pr_web_url("forgejo.example.org/acme/widgets", 7) == ""
     assert pr_web_url("", 7) == "" and pr_web_url("acme/widgets", 0) == ""
 
 

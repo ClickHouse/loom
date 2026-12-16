@@ -1,272 +1,344 @@
 """Merged-PR history from the mirror's first-parent git history.
 
-An entry on a host Loom reads no PR API from (GitLab, Bitbucket, a self-hosted server)
-fills `code_pr_history` from the numbers each forge writes into the commits it lands,
-up to the indexed head. The parser is pure; the reader runs real git on a throwaway
-repository. CH-free.
+An entry on a self-hosted server Loom reads no PR API from (GitHub Enterprise, Gitea,
+Bitbucket Server, a plain git server) fills `code_pr_history` from the numbers the server
+writes into the commits it lands, up to the indexed head. The parser is pure; the reader
+runs real git on a throwaway repository. CH-free.
 """
 
 from __future__ import annotations
 
-import os
-import subprocess
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from server.code.domain.index.git_history import host_kind, merged_change, parse_log
+from server.code.domain.index.git_history import merged_change, parse_list, parse_numstat
 from server.code.domain.index.remote import pr_web_url
 from server.memory.app.pr_block import _forge
 from tests.unit.code_fixtures import repo_config
+from tests.unit.git_repo import git
 
-GITLAB = "https://gitlab.com/acme/widgets.git"
+REMOTE = "https://git.example.org/acme/widgets.git"
+GITLAB = "https://gitlab.com/acme/w.git"
+SINCE = datetime(2025, 1, 1)
 
 
-# ---- which commits name a merged change ----------------------------------------------
+# ---- which commits name a merged pull request ----------------------------------------
 
 
 @pytest.mark.parametrize(
-    ("subject", "body", "provider", "want"),
+    ("subject", "body", "want"),
     [
         (
             "Merge pull request #12 from acme/feat-x",
             "Add the x option\n\nIt does y.",
-            "git",
             (12, "Add the x option", "It does y."),
-        ),
-        (
-            "Merge pull request #7 in PROJ/widgets from feature/y to main",
-            "Speed up z",
-            "git",
-            (7, "Speed up z", ""),
         ),
         (
             "Merge pull request 'Fix the parser' (#31) from fix into main",
             "",
-            "git",
             (31, "Fix the parser", ""),
         ),
         (
-            "Merged in feature/q (pull request #4)",
-            "Teach q\n\nApproved-by: someone",
-            "bitbucket",
-            (4, "Teach q", "Approved-by: someone"),
-        ),
-        ("Merged PR 88: Retry the upload", "", "git", (88, "Retry the upload", "")),
-        (
-            "Merge branch 'feat' into 'main'",
-            "Add feat\n\nDetails.\n\nSee merge request acme/widgets!19",
-            "gitlab",
-            (19, "Add feat", "Details.\n\nSee merge request acme/widgets!19"),
+            "Pull request #9: Speed up z",
+            "Merge in PROJ/widgets from feature/z to main",
+            (9, "Speed up z", "Merge in PROJ/widgets from feature/z to main"),
         ),
         (
-            "Add feat",
-            "See merge request acme/widgets!20",
-            "gitlab",
-            (20, "Add feat", "See merge request acme/widgets!20"),
+            "Merge pull request #7 in PROJ/widgets from feature/y to main",
+            "* commit 'abc'",
+            (7, "Merge pull request #7 in PROJ/widgets from feature/y to main", "* commit 'abc'"),
         ),
-        (
-            'Revert "Add w (#5)" (#6)',
-            "body",
-            "git",
-            (6, 'Revert "Add w (#5)"', "body"),
-        ),
-        # `(#N)` names an issue on GitLab and Bitbucket.
-        ("Fix the crash (#41)", "", "gitlab", None),
-        ("Fix the crash (#41)", "", "bitbucket", None),
-        # A direct push or a commit that only mentions a number.
-        ("Fix #41: the crash", "", "git", None),
-        ("Bump the version", "", "git", None),
+        ('Revert "Add w (#5)" (#6)', "body", (6, 'Revert "Add w (#5)"', "body")),
+        # A direct push, a commit that only mentions a number, a GitLab merge.
+        ("Fix #41: the crash", "", None),
+        ("Bump the version", "", None),
+        ("Merge branch 'feat' into 'main'", "See merge request acme/widgets!19", None),
     ],
 )
-def test_merged_change_reads_each_forges_message(
-    subject: str, body: str, provider: str, want: tuple[int, str, str] | None
+def test_merged_change_reads_each_servers_message(
+    subject: str, body: str, want: tuple[int, str, str] | None
 ) -> None:
-    assert merged_change(subject, body, provider=provider) == want
+    assert merged_change(subject, body) == want
 
 
-def test_a_self_hosted_gitlab_is_known_by_its_merges() -> None:
-    (merge, push) = parse_log(
-        "\x1ea\x1fA\x1f1\x1fMerge branch 'f' into 'main'\x1fF\n\nSee merge request g/p!3\x1f\n"
-        "\x1eb\x1fA\x1f1\x1fFix the crash (#41)\x1f\x1f\n"
+def test_a_separator_in_a_message_stays_in_it() -> None:
+    (commit,) = parse_list(
+        "aaa\x1fp1 p2\x1f1700000000\x1fAna\x1fAdd x (#3)\x1fone\x1ftwo\x1ethree\x00"
+        "broken\x1frecord\x00"
     )
-    assert host_kind("git", [merge, push]) == "gitlab"
-    assert host_kind("git", [push]) == "git" and host_kind("github", [merge]) == "github"
-
-
-def test_parse_log_reads_each_commit_and_its_line_counts() -> None:
-    text = (
-        "\x1eaaa\x1fAna\x1f1700000000\x1fAdd x (#3)\x1fbody line\x1f\n\n"
-        "3\t1\tsrc/x.py\n-\t-\tlogo.png\n"
-        "\x1ebbb\x1fBo\x1f1690000000\x1fMerge pull request #2 from a/b\x1fTitle\x1f\n\n"
-        "10\t0\tsrc/y.py\n"
-    )
-    first, second = parse_log(text)
-    assert (first.sha, first.author, first.at, first.subject, first.body) == (
+    assert (commit.sha, commit.parents, commit.at, commit.author) == (
         "aaa",
-        "Ana",
+        ("p1", "p2"),
         1700000000,
-        "Add x (#3)",
-        "body line",
+        "Ana",
     )
-    assert (first.files, first.additions, first.deletions) == (("src/x.py", "logo.png"), 3, 1)
-    assert (second.files, second.additions, second.deletions) == (("src/y.py",), 10, 0)
+    assert (commit.subject, commit.body) == ("Add x (#3)", "one\x1ftwo\x1ethree")
+    assert parse_numstat("\x1eaaa\n\n3\t1\tsrc/x.py\n-\t-\tlogo.png\n\x1ebbb\n") == {
+        "aaa": (["src/x.py", "logo.png"], 3, 1),
+        "bbb": ([], 0, 0),
+    }
 
 
 # ---- choosing the source and linking to it -------------------------------------------
 
 
-def test_any_host_this_deployment_indexes_reads_its_git_history() -> None:
-    assert repo_config(git_remote=GITLAB).pr_source == "git"
+def test_only_a_self_hosted_server_this_deployment_indexes_reads_git() -> None:
+    assert repo_config(git_remote=REMOTE).pr_source == "git"
     assert repo_config(git_remote="git@git.example.org:acme/w.git").pr_source == "git"
-    assert repo_config(git_remote=GITLAB, indexer="external").pr_source == ""
+    assert repo_config(git_remote=REMOTE, indexer="external").pr_source == ""
+    # Their `#N` names an issue, never a pull request.
+    assert repo_config(git_remote=GITLAB).pr_source == ""
+    assert repo_config(git_remote="https://bitbucket.org/acme/w.git").pr_source == ""
     assert repo_config(repo="acme/widgets").pr_source == "github"
 
 
-def test_a_git_history_entry_names_no_forge_on_the_pr_block() -> None:
-    readable: Any = type("R", (), {"cfg": repo_config(git_remote=GITLAB)})()
+def test_a_git_history_entry_names_no_forge_and_no_link() -> None:
+    readable: Any = SimpleNamespace(cfg=repo_config(git_remote=REMOTE))
     assert _forge(readable, "") == ""
-
-
-def test_pr_links_follow_gitlab_and_bitbucket() -> None:
-    assert (
-        pr_web_url("gitlab.com/acme/widgets", 19)
-        == "https://gitlab.com/acme/widgets/-/merge_requests/19"
-    )
-    assert (
-        pr_web_url("bitbucket.org/acme/widgets", 4)
-        == "https://bitbucket.org/acme/widgets/pull-requests/4"
-    )
-    assert pr_web_url("git.example.org/acme/w", 2) == "https://git.example.org/acme/w/pulls/2"
+    assert pr_web_url("git.example.org/acme/widgets", 2) == ""
 
 
 # ---- reading the mirror --------------------------------------------------------------
 
 
-def _commit(work: Path, message: str, path: str, when: str, *, merge_from: str = "") -> str:
-    env = {
-        **os.environ,
-        "GIT_AUTHOR_NAME": "Ana",
-        "GIT_AUTHOR_EMAIL": "ana@example.org",
-        "GIT_COMMITTER_NAME": "Ana",
-        "GIT_COMMITTER_EMAIL": "ana@example.org",
-        "GIT_AUTHOR_DATE": when,
-        "GIT_COMMITTER_DATE": when,
-    }
-
-    def git(*args: str) -> str:
-        return subprocess.run(
-            ["git", "-C", str(work), *args], check=True, capture_output=True, text=True, env=env
-        ).stdout.strip()
-
-    if merge_from:
-        git("checkout", "-q", "-b", merge_from)
+def _commit(
+    work: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    message: str,
+    path: str,
+    day: str,
+    *,
+    branch: str = "",
+    author: str = "Ana",
+) -> str:
+    """A commit of `path` on `day`, on main, or by `author` on `branch` and merged into
+    main with `message`."""
+    for var in ("GIT_COMMITTER_DATE", "GIT_AUTHOR_DATE"):
+        monkeypatch.setenv(var, f"{day}T00:00:00+00:00")
+    if branch:
+        git(work, "checkout", "-q", "-b", branch)
     (work / path).parent.mkdir(parents=True, exist_ok=True)
     (work / path).write_text(f"{path}\n")
-    git("add", path)
-    git("commit", "-q", "-m", message if not merge_from else f"work on {path}")
-    if merge_from:
-        git("checkout", "-q", "main")
-        git("merge", "-q", "--no-ff", merge_from, "-m", message)
-    return git("rev-parse", "HEAD")
+    git(work, "add", path)
+    git(
+        work,
+        "commit",
+        "-q",
+        f"--author={author} <a@example.org>",
+        "-m",
+        path if branch else message,
+    )
+    if branch:
+        git(work, "checkout", "-q", "main")
+        git(work, "merge", "-q", "--no-ff", branch, "-m", message)
+    return git(work, "rev-parse", "HEAD").strip()
+
+
+def _init(work: Path) -> Path:
+    work.mkdir()
+    git(work, "init", "-q", "-b", "main")
+    return work
 
 
 @pytest.fixture
-def mirror(tmp_path: Path) -> tuple[Path, dict[str, str]]:
-    work = tmp_path / "w"
-    subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True)
+def mirror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, dict[str, str]]:
+    work = _init(tmp_path / "w")
+
+    def commit(message: str, path: str, day: str, **kw: str) -> str:
+        return _commit(work, monkeypatch, message, path, day, **kw)
+
     shas = {
-        "old": _commit(work, "Old change (#1)", "a.py", "2020-01-01T00:00:00+00:00"),
-        "direct": _commit(work, "Direct push", "b.py", "2026-01-02T00:00:00+00:00"),
-        "merge": _commit(
-            work,
-            "Merge branch 'feat' into 'main'\n\nAdd feat\n\nSee merge request acme/widgets!19",
+        "old": commit("Old change (#1)", "a.py", "2020-01-01"),
+        "direct": commit("Direct push", "b.py", "2026-01-02"),
+        "merge": commit(
+            "Merge pull request #12 from bo/feat\n\nAdd feat\n\nDetails.",
             "src/feat.py",
-            "2026-01-03T00:00:00+00:00",
-            merge_from="feat",
+            "2026-01-03",
+            branch="feat",
+            author="Bo",
         ),
-        "issue": _commit(work, "Fix the crash (#41)", "c.py", "2026-01-04T00:00:00+00:00"),
-        "after": _commit(
-            work,
-            "Merge branch 'late' into 'main'\n\nLate\n\nSee merge request acme/widgets!20",
-            "late.py",
-            "2026-01-05T00:00:00+00:00",
-            merge_from="late",
-        ),
+        "squash": commit("Fix the crash (#41)", "c.py", "2026-01-04"),
+        "again": commit("Fix the crash again (#41)", "c2.py", "2026-01-05"),
+        "late": commit("Late (#50)", "late.py", "2026-01-06"),
     }
     return work / ".git", shas
 
 
-def _state(head: str, cursor: str = "") -> AsyncMock:
+def _cfg(git_dir: Path, **kw: Any) -> Any:
+    return repo_config(
+        **{"git_remote": REMOTE, "git_dir": str(git_dir), "git_branch": "main", **kw}
+    )
+
+
+def _repo(state: dict[str, str], held: dict[int, str] | None = None) -> AsyncMock:
     repo = AsyncMock()
-    repo.get_state.side_effect = lambda org, ns, key: {"git_head": head, "pr_cursor": cursor}[key]
+    repo.get_state.side_effect = lambda org, ns, key: state.get(f"{ns}:{key}", "")
+    repo.set_state.side_effect = lambda org, ns, key, value: state.__setitem__(f"{ns}:{key}", value)
+    repo.merge_commits_of.return_value = held or {}
     repo.gh_item_titles.return_value = {}
     return repo
 
 
-@pytest.mark.asyncio
-async def test_git_history_stops_at_the_indexed_head_and_the_window(
-    mirror: tuple[Path, dict[str, str]],
-) -> None:
+async def _prs(cfg: Any, repo: Any, head: str) -> list[Any]:
     from server.code.workers.pr_history import git_merged_prs
 
-    git_dir, shas = mirror
-    cfg = repo_config(git_remote=GITLAB, git_dir=str(git_dir), git_branch="main")
-    prs = await git_merged_prs(cfg, _state(shas["issue"]), datetime(2025, 1, 1))
-    # The merge only: the direct push names nothing, `(#41)` is an issue on GitLab, the
-    # 2020 change is before the window and MR 20 after the indexed head.
-    assert [p.number for p in prs] == [19]
-    (pr,) = prs
-    assert (pr.title, pr.body, pr.author, pr.labels) == (
-        "Add feat",
-        "See merge request acme/widgets!19",
-        "Ana",
-        [],
-    )
-    assert (pr.files, pr.additions, pr.deletions) == (["src/feat.py"], 1, 0)
-    assert pr.merge_commit_sha == shas["merge"]
-    assert pr.merged_at == pr.updated_at == datetime(2026, 1, 3)
-    assert (pr.target_branch, pr.head_ref, pr.opened_at) == ("main", "", None)
-    assert await git_merged_prs(cfg, _state(""), datetime(2025, 1, 1)) == []
+    batches = git_merged_prs(cfg, repo, head=head, last="", since=SINCE)
+    return [pr async for batch in batches for pr in batch]
+
+
+@contextmanager
+def _worker_at(now: datetime) -> Iterator[None]:
+    """The worker's clock at `now`, with no run trailers to record."""
+    from server.code.workers import pr_history as w
+
+    marks = AsyncMock(return_value=w.run_links.TrailerMarks())
+    with (
+        patch.object(w, "naive_utc_now", return_value=now),
+        patch.object(w.run_links, "record_trailers", marks),
+    ):
+        yield
 
 
 @pytest.mark.asyncio
-async def test_the_worker_writes_git_history_rows_and_moves_its_cursor(
+async def test_git_history_reads_the_window_up_to_the_indexed_head(
+    mirror: tuple[Path, dict[str, str]],
+) -> None:
+    git_dir, shas = mirror
+    cfg = _cfg(git_dir)
+    prs = await _prs(cfg, _repo({}), shas["again"])
+    # The direct push names nothing, the 2020 change is before the window, #50 is past
+    # the indexed head, and #41 is the first commit that names it.
+    assert [p.number for p in prs] == [12, 41]
+    merge, squash = prs
+    assert (merge.title, merge.body, merge.author, merge.labels) == (
+        "Add feat",
+        "Details.",
+        "Bo",
+        [],
+    )
+    assert (merge.files, merge.additions, merge.deletions) == (["src/feat.py"], 1, 0)
+    assert (merge.merge_commit_sha, merge.target_branch) == (shas["merge"], "main")
+    assert merge.merged_at == merge.updated_at == datetime(2026, 1, 3)
+    assert (squash.merge_commit_sha, squash.title, squash.author, squash.files) == (
+        shas["squash"],
+        "Fix the crash",
+        "Ana",
+        ["c.py"],
+    )
+    # A number the ledger holds is not read again.
+    assert [p.number for p in await _prs(cfg, _repo({}, {41: "x"}), shas["again"])] == [12]
+
+
+@pytest.mark.asyncio
+async def test_the_worker_reads_from_its_cursor_and_moves_it(
     mirror: tuple[Path, dict[str, str]],
 ) -> None:
     from server.code.workers import pr_history as w
 
     git_dir, shas = mirror
-    cfg = repo_config(git_remote=GITLAB, git_dir=str(git_dir), git_branch="main")
-    repo = _state(shas["after"], cursor="2026-01-03T00:00:00")
-    with patch.object(
-        w.run_links, "record_trailers", AsyncMock(return_value=w.run_links.TrailerMarks())
-    ):
-        assert await w._sync_repo(cfg, repo, w.CodePrHistoryResult())
+    cfg = _cfg(git_dir)
+    ns = cfg.namespace
+    state = {f"{ns}:git_head": shas["direct"]}
+    repo = _repo(state)
+    with _worker_at(datetime(2026, 2, 1)):
+        # Nothing in the window names a PR: no rows, and the cursor still moves.
+        await w.sync_git(cfg, repo, w.CodePrHistoryResult())
+        assert not repo.insert_rows.called and state[f"{ns}:pr_git_head"] == shas["direct"]
+        state[f"{ns}:git_head"] = shas["late"]
+        await w.sync_git(cfg, repo, result := w.CodePrHistoryResult())
+        # At the cursor: nothing to read.
+        await w.sync_git(cfg, repo, w.CodePrHistoryResult())
     ((table, rows),) = [c.args for c in repo.insert_rows.call_args_list]
-    assert table == "code_pr_history"
-    assert sorted(r["pr_number"] for r in rows) == [19, 20]
-    late = next(r for r in rows if r["pr_number"] == 20)
-    assert (late["title"], late["files"], late["merge_commit_sha"]) == (
-        "Late",
-        ["late.py"],
-        shas["after"],
-    )
-    assert (late["namespace"], late["target_branch"]) == (cfg.namespace, "main")
-    assert repo.set_state.call_args.args[2:] == ("pr_cursor", "2026-01-05T00:00:00")
+    assert table == "code_pr_history" and result.prs_upserted == 3
+    assert sorted(r["pr_number"] for r in rows) == [12, 41, 50]
+    late = next(r for r in rows if r["pr_number"] == 50)
+    assert (late["title"], late["files"], late["namespace"]) == ("Late", ["late.py"], ns)
+    assert state[f"{ns}:pr_git_head"] == result.cursor == shas["late"]
 
 
 @pytest.mark.asyncio
-async def test_the_worker_skips_an_entry_another_loom_indexes() -> None:
+async def test_a_release_branch_leaves_out_its_trunks_history(
+    mirror: tuple[Path, dict[str, str]],
+) -> None:
+    git_dir, shas = mirror
+    work = git_dir.parent
+    git(work, "checkout", "-q", "-b", "release-1", shas["squash"])
+    (work / "fix.py").write_text("fix\n")
+    git(work, "add", "fix.py")
+    git(work, "commit", "-q", "-m", "Backport the fix (#60)")
+    head = git(work, "rev-parse", "HEAD").strip()
+    trunk, release = _cfg(git_dir), _cfg(git_dir, namespace="code-r", git_branch="release-1")
+    repo = _repo({f"{trunk.namespace}:git_head": shas["late"]})
+    with patch("server.code.domain.index.repos.configured_repos", return_value=[trunk, release]):
+        assert [p.number for p in await _prs(release, repo, head)] == [60]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "merge",
+    [
+        "Merge branch 'f' into 'main'\n\nAdd f\n\nSee merge request acme/w!3",
+        "Merged PR 3: Add f",
+    ],
+    ids=["gitlab", "azure-devops"],
+)
+async def test_a_history_whose_number_names_an_issue_is_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, merge: str
+) -> None:
+    work = _init(tmp_path / "g")
+    _commit(work, monkeypatch, "Fix the crash (#41)", "c.py", "2026-01-02")
+    head = _commit(work, monkeypatch, merge, "f.py", "2026-01-03", branch="f")
+    assert await _prs(_cfg(work / ".git"), _repo({}), head) == []
+
+
+@pytest.mark.asyncio
+async def test_the_worker_notes_a_host_with_no_pr_source() -> None:
     from server.code.workers import pr_history as w
 
-    cfg = repo_config(git_remote=GITLAB, indexer="external")
     with (
         patch("server.code.store.index.CodeRepo", return_value=AsyncMock()),
-        patch("server.code.domain.index.repos.configured_repos", return_value=[cfg]),
+        patch(
+            "server.code.domain.index.repos.configured_repos",
+            return_value=[repo_config(git_remote=GITLAB)],
+        ),
     ):
         result = await w.run_pass()
-    assert result.note == "PR history is not available for gitlab remotes indexed elsewhere"
+    assert result.note == "PR history is not available for gitlab remotes"
+
+
+# ---- the backfill command ------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_backfill_prs_rereads_the_window_or_refuses_a_host_with_no_source(
+    mirror: tuple[Path, dict[str, str]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    from server.cli import code_prs
+
+    git_dir, shas = mirror
+    cfg = _cfg(git_dir)
+    ns = cfg.namespace
+    # The worker already read to the head; the backfill reads the window again.
+    repo = _repo({f"{ns}:git_head": shas["late"], f"{ns}:pr_git_head": shas["late"]})
+    args = SimpleNamespace(months=None)
+    with (
+        patch.object(code_prs, "connect_code_plane", AsyncMock()),
+        patch("server.code.store.index.CodeRepo", return_value=repo),
+        _worker_at(datetime(2026, 2, 1)),
+    ):
+        with patch.object(code_prs, "_repo_cfg", return_value=cfg):
+            assert await code_prs._backfill_prs(args) == 0
+        with patch.object(code_prs, "_repo_cfg", return_value=repo_config(git_remote=GITLAB)):
+            assert await code_prs._backfill_prs(args) == 2
+    ((_, rows),) = [c.args for c in repo.insert_rows.call_args_list]
+    assert sorted(r["pr_number"] for r in rows) == [12, 41, 50]
+    out = capsys.readouterr()
+    assert f"backfill-prs: 3 PRs from the git history, read to {shas['late'][:12]}" in out.out
+    assert "backfill-prs: no PR history for gitlab remotes" in out.err

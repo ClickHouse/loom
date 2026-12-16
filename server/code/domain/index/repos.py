@@ -144,7 +144,7 @@ class RepoConfig:
     # settings.code_git_proxy_identity. Not a secret.
     git_proxy_identity: str = ""
     # `forgejo` when the entry's remote is a Forgejo host: its pull requests are then
-    # read from that host's REST API. '' = the host says (GitHub) or has no PR source.
+    # read from that host's REST API. '' = the host says (`pr_source`).
     forge: str = ""
     # Who builds this entry's index: "local" (this deployment's workers clone, fetch and
     # index it) or "external" (another Loom instance ships the index, and this deployment
@@ -171,13 +171,15 @@ class RepoConfig:
     @property
     def pr_source(self) -> str:
         """Where the entry's merged-PR history is read from: `github`, `forgejo`, `git`
-        (the mirror's first-parent history, for any other host this deployment indexes
-        itself), or '' for an entry on such a host that another Loom indexes."""
+        (the mirror's first-parent history, for a self-hosted server this deployment
+        indexes itself), or '' for none."""
         if self.forge == "forgejo":
             return "forgejo"
         if self.provider == "github":
             return "github"
-        return "git" if self.indexer == "local" else ""
+        # gitlab.com and bitbucket.org number pull requests apart from the issues their
+        # `#N` names, which every reader of the ledger takes for a PR.
+        return "git" if self.provider == "git" and self.indexer == "local" else ""
 
     @property
     def profile(self) -> str:

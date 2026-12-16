@@ -48,7 +48,7 @@
  ],
  "loom code backfill-prs": [
   "usage: loom code backfill-prs [-h] [--org ORG] [--namespace NAMESPACE] [--months MONTHS] [--max-prs MAX_PRS]",
-  "options: -h, --help show this help message and exit --org ORG default: LOOM_CODE_ORG --namespace NAMESPACE default: LOOM_CODE_NAMESPACE --months MONTHS how many months back to fetch merged PRs (default: the code_pr_backfill_months setting) --max-prs MAX_PRS stop after this many PRs; checked between days, so the last day's PRs are all written and can take the total past it"
+  "options: -h, --help show this help message and exit --org ORG default: LOOM_CODE_ORG --namespace NAMESPACE default: LOOM_CODE_NAMESPACE --months MONTHS how many months back to fetch merged PRs (default: the code_pr_backfill_months setting) --max-prs MAX_PRS stop after this many PRs; checked between days, so the last day's PRs are all written and can take the total past it (GitHub and Forgejo)"
  ],
  "loom code repack": [
   "usage: loom code repack [-h] [--org ORG] [--namespace NAMESPACE] [--days DAYS] [--limit LIMIT] [--dry-run]",

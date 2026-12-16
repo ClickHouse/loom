@@ -26,7 +26,7 @@ async def _backfill_prs(args: argparse.Namespace) -> int:
         return await _backfill_prs_git(args, cfg)
     if not cfg.pr_source:
         print(
-            f"backfill-prs: no PR history for {cfg.provider} remotes indexed elsewhere",
+            f"backfill-prs: no PR history for {cfg.provider} remotes",
             file=sys.stderr,
         )
         return 2
@@ -62,24 +62,20 @@ async def _backfill_prs(args: argparse.Namespace) -> int:
 
 
 async def _backfill_prs_git(args: argparse.Namespace, cfg: Any) -> int:
-    """The newest `--max-prs` changes merged back to `--months` that the mirror's
-    first-parent history names, up to the indexed head; a re-run writes the same rows."""
-    from datetime import timedelta
-
+    """The worker's git-history read over the whole window back `--months`, up to the
+    indexed head."""
     from server.code.store.index import CodeRepo
-    from server.code.workers.pr_history import git_merged_prs, pr_rows
+    from server.code.workers.pr_history import CodePrHistoryResult, sync_git
     from server.core.ch import get_client
     from server.settings import settings
 
     await connect_code_plane(get_client(), args)
-    repo = CodeRepo()
+    result = CodePrHistoryResult()
     months = args.months or settings.code_pr_backfill_months
-    oldest = naive_utc_now() - timedelta(days=30 * months)
-    prs = (await git_merged_prs(cfg, repo, oldest))[: args.max_prs]
-    if prs:
-        await repo.insert_rows("code_pr_history", await pr_rows(repo, cfg.org, cfg.namespace, prs))
-    print(f"backfill-prs: {len(prs)} PRs from git history back to {oldest.date()}")
-    _note(prs=len(prs))
+    await sync_git(cfg, CodeRepo(), result, months=months)
+    read_to = result.cursor[:12] or "nothing"
+    print(f"backfill-prs: {result.prs_upserted} PRs from the git history, read to {read_to}")
+    _note(prs=result.prs_upserted)
     return 0
 
 

@@ -622,7 +622,7 @@ def _register_backfill_prs(csub: argparse._SubParsersAction[argparse.ArgumentPar
         type=int,
         default=100000,
         help="stop after this many PRs; checked between days, so the last day's PRs are "
-        "all written and can take the total past it",
+        "all written and can take the total past it (GitHub and Forgejo)",
     )
     p_prs.set_defaults(func=_cmd_backfill_prs)
 
