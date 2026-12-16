@@ -675,8 +675,12 @@ classification cannot be read, access is denied.
   namespaces it was admitted on, never two for one, and one answered as for an id no
   namespace holds writes none. A call its handler admitted there writes the row whether
   it is then served, fails, or is refused by a [history policy](#add-history-policy)
-  rule of that namespace, as a call that names the namespace does. A call answered from
-  a stored idempotent result runs no handler and writes none from a handler's check.
+  rule of that namespace, as a call does that names a namespace the role gate checks.
+  `memory.verify`, `decision.review`, `audit.list`, `code.why`, `code.catch_up` and
+  `code.draft_targets` are judged first, before their handler's check, by the rules of
+  the namespace the call names, or of its default when it names none, and one a rule
+  refuses there writes none. A call answered from a stored idempotent result runs no
+  handler and writes none from a handler's check.
   Code search traces keep only the query digest.
 - A restricted namespace cannot be made public; its directory row changes only for a caller
   who passes the four checks at `admin`.
