@@ -7395,7 +7395,23 @@ full stop covers it.
      and `tests/unit/test_chunk_vector_state_boot.py` check the reads, writes, copy and
      erasure; the mixed-version gate does not check this rule.
 
-384. **The platform-admin listings and diagnostics keep to what the caller may read** (no
+384. **The jobs table's identity columns, summary and indexes by kind** (Postgres migration
+     `072_jobs_identity.sql`): `loom.jobs` gains `agent`, `user_id`, `session_id` (each
+     `'-'` by default) and `summary` (`'{}'`), and indexes each holding the kinds that read
+     it, and `jobs_by_namespace_kind` replaces `jobs_by_namespace`. N's `claim` finds the
+     next org by a skip scan, and N adds `enqueue_many`, `copy`, `claim_keys`, `claim_ids`,
+     `withdraw` and an erasure's batched first phase over finished jobs (`erase_finished`),
+     which no kind calls yet but the erasure step. N-1 writes and claims every kind it has
+     (`instance_transfer`, `delete_version_check` and `conversation_threads.publish`) with
+     the statements it runs today, among them `enqueue_all`, `claim_spread` and
+     `fence_thread`. None of them names a new column, so the columns' defaults serve them: a
+     row N-1 writes reads as a job of no identity and an empty summary. N is the first
+     release after 1.4, whose upgrade is a full stop, so no N-1 process runs beside N
+     anyway. Under the ClickHouse authority there is no such table. A rollback is the full
+     stop's restore; N-1 ignores the new columns and indexes.
+     `tests/integration/test_jobs_kinds_pg.py` checks the statements and the plans; the
+
+385. **The platform-admin listings and diagnostics keep to what the caller may read** (no
      migration): N's `/v1/admin/bots.list` lists the bots of the orgs that admit the
      caller, its `revocations` leaves out the rows that name an org that refuses the
      caller, and its `workers.status` lists the repositories of the orgs that admit the
