@@ -1146,6 +1146,151 @@ def test_notes_are_the_sdk_packages_lines() -> None:
     assert _client.notes(NOTED) == NOTES.splitlines()
 
 
+# ---- a refusal's line -------------------------------------------------------------------
+# An op answers a refused body with an object: its code, a fixed message, the errors it
+# lists and the count of those it left out. A route that is not an op answers the list.
+
+_INVALID = {"code": "VALIDATION_FAILED", "message": "Input validation failed"}
+_WRONG = "Input should be a valid string"
+
+
+def _wrong_tags(n: int) -> list[dict[str, Any]]:
+    return [{"type": "string_type", "loc": ["tags", i], "msg": _WRONG} for i in range(n)]
+
+
+@pytest.mark.parametrize(
+    ("detail", "line"),
+    [
+        (
+            {**_INVALID, "errors": _wrong_tags(20), "errors_more": 5},
+            f"HTTP 422 VALIDATION_FAILED: tags.0: {_WRONG}; and 24 more not listed",
+        ),
+        (
+            {
+                **_INVALID,
+                "errors": [{"loc": ["limit"], "msg": "Input should be less than or equal to 100"}],
+            },
+            "HTTP 422 VALIDATION_FAILED: limit: Input should be less than or equal to 100",
+        ),
+        # A server one release behind lists every error and sends no count.
+        (
+            {**_INVALID, "errors": _wrong_tags(3)},
+            f"HTTP 422 VALIDATION_FAILED: tags.0: {_WRONG}; and 2 more not listed",
+        ),
+        # An error that names no field is its message alone.
+        (
+            {**_INVALID, "errors": [{"loc": [], "msg": "Value error, pick one"}], "errors_more": 1},
+            "HTTP 422 VALIDATION_FAILED: Value error, pick one; and 1 more not listed",
+        ),
+        (
+            [{"loc": ["body", c], "msg": "Field required"} for c in "abc"],
+            "HTTP 422 validation_error: body.a: Field required; and 2 more not listed",
+        ),
+    ],
+)
+def test_a_refusal_that_lists_its_errors_names_the_first_and_counts_the_others(
+    detail: Any, line: str
+) -> None:
+    """Fails when the line of an op's validation refusal is the fixed message and names no
+    field, or when a line that names one error says nothing of the others."""
+    assert _client.detail_line(422, "Unprocessable Entity", detail) == line
+    raw = json.dumps({"detail": detail}).encode()
+    assert _client.error_line(422, "Unprocessable Entity", raw) == line
+
+
+@pytest.mark.parametrize(
+    ("status", "detail", "line"),
+    [
+        (
+            422,
+            [{"loc": ["body", "a"], "msg": "Field required"}],
+            "HTTP 422 validation_error: body.a: Field required",
+        ),
+        # A count that is no whole number of 1 or more counts nothing.
+        *(
+            (
+                422,
+                {**_INVALID, "errors": _wrong_tags(1), "errors_more": n},
+                f"HTTP 422 VALIDATION_FAILED: tags.0: {_WRONG}",
+            )
+            for n in (0, -1, True, "5", 2.5, None)
+        ),
+        # A policy refusal whose check could not run lists texts.
+        (
+            403,
+            {
+                "code": "POLICY_FORBIDDEN",
+                "message": "the history policy could not be checked",
+                "errors": ["policy gate: x"],
+            },
+            "HTTP 403 POLICY_FORBIDDEN: the history policy could not be checked",
+        ),
+        (
+            422,
+            {
+                "code": "BAD_LINK",
+                "message": "unreadable links: x",
+                "errors": [{"loc": ["links", 0], "msg": "not a link"}],
+                "errors_more": 3,
+            },
+            "HTTP 422 BAD_LINK: unreadable links: x",
+        ),
+        # An entry that says nothing never takes the message's place.
+        (
+            422,
+            {**_INVALID, "errors": [{}, *_wrong_tags(2)], "errors_more": 5},
+            "HTTP 422 VALIDATION_FAILED: Input validation failed",
+        ),
+        (
+            422,
+            {**_INVALID, "errors": ["a text", *_wrong_tags(2)]},
+            "HTTP 422 VALIDATION_FAILED: Input validation failed",
+        ),
+        (422, {**_INVALID, "errors": []}, "HTTP 422 VALIDATION_FAILED: Input validation failed"),
+        (422, {**_INVALID, "errors": "x"}, "HTTP 422 VALIDATION_FAILED: Input validation failed"),
+        (422, [{}, {"loc": ["a"], "msg": "b"}], "HTTP 422 validation_error"),
+        (422, ["a text"], "HTTP 422 Unprocessable Entity"),
+        (422, [], "HTTP 422 Unprocessable Entity"),
+        (502, "upstream said no", "HTTP 502 Bad Gateway: upstream said no"),
+        (502, None, "HTTP 502 Bad Gateway"),
+    ],
+)
+def test_any_other_detail_reads_as_its_own_line(status: int, detail: Any, line: str) -> None:
+    """Fails when a detail that lists no error an object names loses its message, gains a
+    count, or raises."""
+    reason = {422: "Unprocessable Entity", 403: "Forbidden", 502: "Bad Gateway"}[status]
+    assert _client.detail_line(status, reason, detail) == line
+
+
+def test_a_refusals_words_are_cut_and_escaped_and_its_count_is_kept() -> None:
+    """Fails when the count is lost to the 200-character cut, or when a character of the
+    server's text that is not printable reaches the terminal as it is."""
+    long = {**_INVALID, "errors": [{"loc": ["value"], "msg": "x" * 300}], "errors_more": 2}
+    assert _client.detail_line(422, "", long) == (
+        f"HTTP 422 VALIDATION_FAILED: value: {'x' * 193}; and 2 more not listed"
+    )
+    listed = [{"loc": ["value"], "msg": "x" * 300}, {"loc": ["b"], "msg": "y"}]
+    assert _client.detail_line(422, "", listed) == (
+        f"HTTP 422 validation_error: value: {'x' * 193}; and 1 more not listed"
+    )
+    hostile = [{"loc": ["ta\x1b[2Jgs", 0], "msg": "red \x1b[31m\nsecond line"}]
+    shown = "ta\\x1b[2Jgs.0: red \\x1b[31m\\nsecond line"
+    assert _client.detail_line(422, "", {**_INVALID, "errors": hostile}) == (
+        f"HTTP 422 VALIDATION_FAILED: {shown}"
+    )
+    assert _client.detail_line(422, "", hostile) == f"HTTP 422 validation_error: {shown}"
+
+
+def test_every_surface_counts_the_errors_left_out_in_the_same_words() -> None:
+    """Fails when the `loom` command line, a client command of this package and the
+    dashboard count the errors a refusal leaves out in different words."""
+    from loom.cli_docs import CLI_TEXT
+
+    assert _client.MORE_ERRORS == CLI_TEXT["cli.refused_more"].strip() == "and {n} more not listed"
+    dashboard = Path(__file__).resolve().parents[2] / "frontend/src/lib/errorWords.ts"
+    assert f'const MORE_ERRORS = "{_client.MORE_ERRORS}";' in dashboard.read_text(encoding="utf-8")
+
+
 def test_print_notes_prints_each_line_once_after_the_output(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

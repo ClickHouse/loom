@@ -148,6 +148,24 @@ def test_a_bad_remove_item_names_its_own_flag(
             "knowledge.source.list → HTTP 422 validation_error: body.links: "
             "List should have at most 300 items",
         ),
+        # What the server answers for an op: the errors listed on an object, with the
+        # count of those it left out.
+        (
+            422,
+            {
+                "detail": {
+                    "code": "VALIDATION_FAILED",
+                    "message": "Input validation failed",
+                    "errors": [
+                        {"loc": ["links"], "msg": "List should have at most 300 items"},
+                        {"loc": ["name"], "msg": "Field required"},
+                    ],
+                    "errors_more": 3,
+                }
+            },
+            "knowledge.source.list → HTTP 422 VALIDATION_FAILED: links: "
+            "List should have at most 300 items; and 4 more not listed",
+        ),
     ],
 )
 def test_a_failed_call_prints_one_line_and_exits_1(

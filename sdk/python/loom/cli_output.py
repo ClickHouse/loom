@@ -47,7 +47,7 @@ import httpx
 
 from loom._address import server_shown
 from loom.cli_declaration import WITHHELD_HINT, refusal_hint
-from loom.cli_docs import _escaped
+from loom.cli_docs import _escaped, refused_lines
 from loom.credentials import signed_in_server
 from loom.errors import LoomError
 from loom.session_protection import SessionProtectionUnavailable
@@ -189,8 +189,8 @@ def print_notes(*answers: object) -> None:
 
 def report(cmd: str, e: Exception) -> None:
     """Why `loom <cmd>` failed, on standard error: one line, then what the refusal's
-    detail adds, then the hint of an answer withheld or of a call refused for want of a
-    declaration."""
+    detail adds (its reason, each error it lists and how many more it counted), then the
+    hint of an answer withheld or of a call refused for want of a declaration."""
     print(f"loom {cmd}: {_escaped(e)}", file=sys.stderr)
     if isinstance(e, SessionProtectionUnavailable):
         print(WITHHELD_HINT, file=sys.stderr)
@@ -199,8 +199,7 @@ def report(cmd: str, e: Exception) -> None:
     if isinstance(reason, str) and reason:
         # The detail's `reason`: on a refused resolve the code a script reads.
         print(f"  reason: {_escaped(reason)}", file=sys.stderr)
-    for err in detail.get("errors") or []:
-        where = ".".join(str(part) for part in err.get("loc", []))
-        print(f"  {_escaped(where)}: {_escaped(err.get('msg', err))}", file=sys.stderr)
+    for named in refused_lines(detail):
+        print(named, file=sys.stderr)
     if hint := refusal_hint(str(getattr(e, "code", ""))):
         print(hint, file=sys.stderr)

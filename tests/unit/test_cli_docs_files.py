@@ -367,6 +367,31 @@ def test_a_refused_field_is_named(wired: Wire, capsys: pytest.CaptureFixture[str
     )
 
 
+@pytest.mark.parametrize("flags", [(), ("--json",)])
+def test_a_refusal_counts_the_errors_it_leaves_out(
+    wired: Wire, capsys: pytest.CaptureFixture[str], flags: tuple[str, ...]
+) -> None:
+    """Fails when a refusal that lists 20 errors and counts 5 more prints the 20 alone, or
+    when `--json` prints other lines or anything on standard output."""
+    wrong = "Input should be a valid string"
+    refusal = {
+        "detail": {
+            "code": "VALIDATION_FAILED",
+            "message": "Input validation failed",
+            "errors": [{"loc": ["uri_prefix", i], "msg": wrong} for i in range(20)],
+            "errors_more": 5,
+        }
+    }
+    wired(ScriptedServer(knowledge_grep=[(422, refusal)]))
+    code, out, err = _docs(capsys, "grep", "x", *flags)
+    assert (code, out) == (2, "")
+    assert err.splitlines() == [
+        "loom docs grep: Input validation failed (VALIDATION_FAILED)",
+        *(f"  uri_prefix.{i}: {wrong}" for i in range(20)),
+        "  and 5 more not listed",
+    ]
+
+
 def test_ls_stops_after_its_entry_bound(
     wired: Wire,
     capsys: pytest.CaptureFixture[str],

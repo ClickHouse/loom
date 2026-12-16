@@ -7,8 +7,10 @@
 //   1. the code's own sentence, where it says more than its category or status;
 //   2. the body's category, unless `input` (the server's word for any other 4xx);
 //   3. the HTTP status;
-// then the server's words, then one tail from the body: when it can go again, that it may
-// have saved (a write; `read` drops it), or that only a change to the setup helps.
+// then the server's words (for a validation refusal that lists its errors, the first four
+// as `field: message` and a count of the others), then one tail from the body: when it can
+// go again, that it may have saved (a write; `read` drops it), or that only a change to
+// the setup helps.
 import {
   ApiError,
   isLostConnection,
@@ -20,6 +22,7 @@ import {
   TIMED_OUT,
   errorRequestId,
 } from "./errors";
+import { isRecord } from "./guards";
 import { toastError, toastWithId, type ToastOpts } from "../components/Toast";
 
 /** Sentences for the server's error codes (`server/core/errors.py` and the
@@ -247,6 +250,36 @@ function codeSentence(err: ApiError): string | undefined {
   return ERROR_CODE_PREFIXES[err.code];
 }
 
+/** How many errors of a validation refusal a line names: as many as the MCP tool error. */
+const LISTED_ERRORS = 4;
+/** How a line counts the errors it does not name. The command lines count in the same
+ *  words (`cli.refused_more`, sdk/python/loom/cli_docs.py); a unit test holds them equal. */
+const MORE_ERRORS = "and {n} more not listed";
+
+/** The words of a validation refusal that lists its errors (`detail.errors`,
+ *  docs/reference/errors.md): the first four that say something, each `field: message`,
+ *  then how many others there are, listed or counted by the server (`detail.errors_more`).
+ *  "" for any other error and for a list that says nothing. "" too for an error built with
+ *  words that are not the body's message: a dialog that puts the first error under its
+ *  field words it itself, and keeps those words. */
+function listedErrors(err: ApiError): string {
+  const { errors, errors_more: more, message } = err.detail;
+  if (err.code !== "VALIDATION_FAILED" || !Array.isArray(errors)) return "";
+  if (err.serverMessage !== (typeof message === "string" ? message : "")) return "";
+  const said: string[] = [];
+  for (const named of errors) {
+    if (said.length === LISTED_ERRORS) break;
+    if (!isRecord(named) || typeof named.msg !== "string" || !named.msg.trim()) continue;
+    const field = Array.isArray(named.loc) ? named.loc.join(".") : "";
+    said.push(field ? `${field}: ${named.msg}` : named.msg);
+  }
+  if (said.length === 0) return "";
+  const counted = typeof more === "number" && Number.isInteger(more) && more >= 1 ? more : 0;
+  const others = errors.length - said.length + counted;
+  if (others > 0) said.push(MORE_ERRORS.replace("{n}", String(others)));
+  return said.join("; ");
+}
+
 function humanizeApiError(err: ApiError, bare: boolean, read: boolean): string {
   // A page that read while its session was away says so plainly (the dashboard's card
   // offers the sign-in), not as a rejected credential. Behind a proxy, or with auth off,
@@ -269,11 +302,12 @@ function humanizeApiError(err: ApiError, bare: boolean, read: boolean): string {
   }
   const own = codeSentence(err);
   const lead = own ?? CATEGORY_SENTENCES[categoryOf(err)] ?? sentenceForStatus(err.status);
+  const said = listedErrors(err) || err.serverMessage;
   let text: string;
-  if (err.serverMessage && bare) {
+  if (said && bare) {
     // The caller's lead-in replaces a generic one; a code's sentence stays.
-    text = own ? bareJoin(own, err.serverMessage) : asSentence(err.serverMessage);
-  } else if (err.serverMessage) text = joinSentence(lead, err.serverMessage);
+    text = own ? bareJoin(own, said) : asSentence(said);
+  } else if (said) text = joinSentence(lead, said);
   // With no message the code is all the server said: kept for support, never the sentence.
   // A generic lead-in says little, so the code goes with it; after a caller's own lead-in a
   // category's words still say what happened, a status's do not. A code's own sentence

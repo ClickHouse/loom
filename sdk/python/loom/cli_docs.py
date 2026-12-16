@@ -59,11 +59,15 @@ if TYPE_CHECKING:
 
 EXIT_OK, EXIT_NEGATIVE, EXIT_FAILED = 0, 1, 2
 # Every string a `loom docs` command prints of its own, by key; `loom call` prints
-# `cli.no_terminal` and `cli.declined` too.
+# `cli.no_terminal` and `cli.declined` too, and every command that prints a refusal of
+# the server prints `cli.refused_field` and `cli.refused_more` under it (`refused_lines`).
 CLI_TEXT: Mapping[str, str] = {
     "cli.refused": "loom docs {cmd}: {message} ({reason})",
     # One line a field of a refused request, under the refusal.
     "cli.refused_field": "  {where}: {message}",
+    # After the field lines: how many errors the server counted and did not list. The
+    # server package's commands and the dashboard count in the same words.
+    "cli.refused_more": "  and {n} more not listed",
     # What a command refuses before it sends a request.
     "cli.usage": "loom docs {cmd}: {message}",
     "cli.not_supported": "this server does not support {field}; nothing was {what}",
@@ -817,16 +821,32 @@ def print_text(args: argparse.Namespace, text: object) -> None:
 
 def fail(cmd: str, err: LoomError) -> int:
     """Print a refusal of the server, or why it could not be reached, with its reason (the
-    error code when it names none), then each field a refused request names with what
-    is wrong with it; exit 2."""
+    error code when it names none), then the `refused_lines` of its detail; exit 2."""
     message = err.detail.get("message") or str(err)
     reason = err.detail.get("reason") or err.code
     warn("cli.refused", cmd=cmd, message=message, reason=reason)
-    for named in err.detail.get("errors") or []:
+    for named in refused_lines(err.detail):
+        print(named, file=sys.stderr)
+    return EXIT_FAILED
+
+
+def refused_lines(detail: Mapping[str, Any]) -> list[str]:
+    """What a command prints under a refusal's first line, escaped: each error the
+    refusal lists, in the server's order, as its field and what is wrong with it, then how
+    many errors the server counted and did not list (`errors_more`, a whole number of 1 or
+    more). An entry of `errors` that is not an object (a policy refusal lists texts) has
+    no line."""
+    listed = detail.get("errors")
+    lines = []
+    for named in listed if isinstance(listed, list) else []:
         if isinstance(named, Mapping):
             where = ".".join(str(part) for part in named.get("loc") or [])
-            warn("cli.refused_field", where=where, message=named.get("msg") or "")
-    return EXIT_FAILED
+            message = named.get("msg") or ""
+            lines.append(CLI_TEXT["cli.refused_field"].format(where=where, message=message))
+    more = detail.get("errors_more")
+    if isinstance(more, int) and not isinstance(more, bool) and more >= 1:
+        lines.append(CLI_TEXT["cli.refused_more"].format(n=more))
+    return [_escaped(text) for text in lines]
 
 
 def refuse_not_applied(fields: Sequence[str], *, what: Done) -> int:

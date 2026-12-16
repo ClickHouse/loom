@@ -90,7 +90,15 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
   `msg` and each text of `ctx` are at most 500 characters. `loc` is at most 16 segments,
   and a segment that is a key at most 64 characters. A longer text is cut and ends in
   `…`, and a longer `loc` is its first 15 segments and `"…"`. `detail.errors_more` is
-  the number of errors left out, present only when there are some. A list or object of
+  the number of errors left out, present only when there are some. The `loom` command
+  line prints each listed error on its own line under the refusal, as
+  `<field>: <message>`, and then `and <n> more not listed` when errors were left out, on
+  standard error with or without `--json`; a command that words a refusal in one line of
+  its own prints that line alone. A client command of the server package, which prints
+  one line, names the first error and counts the others in the same words, and the
+  dashboard's line names the first four and counts the others the same way. The Python,
+  TypeScript, Ruby, Rust, Java and .NET clients keep both fields on the error's
+  `detail`; the Go client's error carries the code and the message. A list or object of
   an op's input that states no maximum length, and an object whose values are checked,
   stops at its first invalid item, so the errors listed for it are that item's; so does
   the widest list of an input whose stated maxima multiply past 20,000 errors, such as

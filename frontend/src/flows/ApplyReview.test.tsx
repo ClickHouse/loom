@@ -946,7 +946,9 @@ describe("ApplyReview, a label, a lock or a lowered confidence", () => {
     await choose("Mode", "Replace all");
     reason("quarter close");
     await userEvent.click(previewButton());
-    expect(await screen.findByRole("alert", {}, WAIT)).toHaveTextContent("Input validation failed");
+    expect(await screen.findByRole("alert", {}, WAIT)).toHaveTextContent(
+      "Not accepted: label.tags.0: String should have at most 64 characters.",
+    );
     expect(screen.getByLabelText(TAGS)).toHaveValue("q3, stale");
     expect(choice("Mode", "Replace all")).toBeChecked();
     expect(screen.getByLabelText("Reason")).toHaveValue("quarter close");
