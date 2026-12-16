@@ -465,6 +465,80 @@ def test_scip_java_scheme_names_a_maven_package_symbol(tmp_path: Path):
     ]
 
 
+# the package an sbt root's documents carry: sbt/<the root's directory, percent-encoded>
+_SBT = "scip maven sbt/. 0 "
+
+
+@pytest.mark.parametrize(
+    ("rel", "descriptor", "name"),
+    [
+        (
+            "scala-mod/src/main/scala/example/User.scala",
+            "example/User#greet().",
+            "scala-mod.src.main.scala.example.User::User.greet",
+        ),
+        (
+            "src/main/scala/com/acme/billing/Folio.scala",
+            "com/acme/billing/Folio.blank().",
+            "src.main.scala.com.acme.billing.Folio::Folio.blank",
+        ),
+        (
+            "src/main/scala/com/acme/billing/package.scala",
+            "com/acme/billing/package.toPence().",
+            "src.main.scala.com.acme.billing.package::package.toPence",
+        ),
+        # Scala 3 wraps a file's top-level definitions in `<File>$package`, which the fast
+        # tier never names
+        (
+            "src/main/scala/example/Util.scala",
+            "example/Util$package.helper().",
+            "src.main.scala.example.Util::helper",
+        ),
+        ("Build.scala", "Build.x().", "root.Build::Build.x"),
+        # Java keeps its undotted root-level scope, as the fast tier's Java lane has it
+        ("App.java", "App#main().", "App::App.main"),
+    ],
+    ids=["class", "object", "package-object", "scala3-top-level", "root-scala", "root-java"],
+)
+def test_scala_names_fold_with_the_fast_tier(
+    tmp_path: Path, rel: str, descriptor: str, name: str
+) -> None:
+    """A Scala definition is named as the fast tier's Scala lane names it: the document's
+    `dotted_scope` (`root.` before an undotted one), then the chain joined by `.`."""
+    (entry,) = _converted(tmp_path, _document(rel, [_occ(_SBT + descriptor, 0, 0, 1, 1)]))
+    assert [(s["qualified_name"], s["signature"]) for s in entry["symbols"]] == [(name, descriptor)]
+
+
+def test_a_scala_3_top_level_reference_resolves_to_the_file_scope() -> None:
+    """A reference to a Scala 3 top-level `def` from another file lands on the row its
+    definition converts to."""
+    helper = "example/Util$package.helper()."
+    data = _index(
+        _document("src/main/scala/example/Util.scala", [_occ(_SBT + helper, 1, 4, 10, 1)]),
+        _document("src/main/scala/example/User.scala", [_occ(_SBT + helper, 3, 2, 8, 0)]),
+    )
+    run = c._prepare(
+        data, pb, source_root=None, exclude_generated=False, path_prefix="", skips=c._Skips()
+    )
+    assert run.is_jvm
+    assert c._parse_symbol(_SBT + helper) == (
+        "src.main.scala.example.Util::helper",
+        "function",
+        helper,
+    )
+
+
+def test_sbt_package_with_a_space(tmp_path: Path) -> None:
+    """The sbt root `my dir` names its package `sbt/my%20dir`, version `0`: the symbol
+    keeps its five fields, so the name and signature come from the descriptor."""
+    symbol = "scip maven sbt/my%20dir 0 example/User#greet()."
+    rel = "my dir/src/main/scala/example/User.scala"
+    (entry,) = _converted(tmp_path, _document(rel, [_occ(symbol, 0, 0, 1, 1)]))
+    assert [(s["qualified_name"], s["signature"]) for s in entry["symbols"]] == [
+        ("my dir.src.main.scala.example.User::User.greet", "example/User#greet().")
+    ]
+
+
 def test_scip_java_unknown_package_symbol(tmp_path: Path):
     """scip-java writes `.` for a package and version it does not know: the name comes
     from the defining document and the descriptor alone."""

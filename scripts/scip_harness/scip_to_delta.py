@@ -599,7 +599,9 @@ def _parse_jvm_chain(
     Kotlin with `::`, without the file's facade class of its top-level members (`facade`,
     `_kotlin_facade`) and without a `Companion` after a type, whose members are the
     class's. A companion object's own symbols (its class, its instance field, its
-    constructor) name nothing in the source: None."""
+    constructor) name nothing in the source: None. Scala joins with `.`, without a term
+    entry ending `$package`, the object Scala 3 wraps a file's top-level definitions in:
+    the fast tier names a top-level `def` by the file scope alone."""
     matches = list(_TS_DESC_RE.finditer(descriptor))
     if not matches or "".join(match[0] for match in matches) != descriptor:
         return None
@@ -638,6 +640,8 @@ def _parse_jvm_chain(
             type_name = name
             shape = "class"
             after_type, companion = True, False
+        elif lang == "scala" and term == "." and name.endswith("$package"):
+            continue
         else:
             chain.append(name)
             shape = "field"

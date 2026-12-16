@@ -87,7 +87,7 @@ describe("tierCards", () => {
     expect(cards[0].title).toBe("Compiler tier · not configured");
     expect(cards[0].icon).toBe("none");
     expect(cards[0].lag).toBe(-1);
-    // a root pom.xml or Gradle build file decides the JVM tier, as the other manifests decide theirs
-    expect(cards[0].note).toContain("pyproject.toml, pom.xml, settings.gradle(.kts), build.gradle(.kts))");
+    // a root pom.xml, Gradle build file or build.sbt decides the JVM tier, as the other manifests decide theirs
+    expect(cards[0].note).toContain("pyproject.toml, pom.xml, settings.gradle(.kts), build.gradle(.kts), build.sbt)");
   });
 });

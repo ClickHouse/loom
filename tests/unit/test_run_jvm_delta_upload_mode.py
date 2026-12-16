@@ -7,7 +7,8 @@ producer, builds one index for the whole pass (the builds run as repository jobs
 and never see the writer token), and fails the whole pass when a root's
 build fails. Build roots decide what a pass builds and re-reads: a window builds each
 Maven root that owns a changed source, once, in a directory of its own, scip-java for a
-root with Java and plain Maven for one with Scala alone; a tree no root builds has its
+root with Java and plain Maven for one with Scala alone, and each sbt root that owns one
+with sbt, skipped where sbt is not on the PATH; a tree no root builds has its
 sources retired with the nothing-built line, and an upload of it fails. In job mode, the
 in-server worker's, it builds in the checkout itself, which must be at head, with no
 worktree and no build job, and gives every JVM a heap and a temporary directory. The
@@ -19,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -1428,12 +1430,12 @@ def test_the_build_commands_see_only_an_allowlisted_environment(tmp_path: Path) 
     assert "CREDENTIAL LEAK" not in calls
 
 
-# What a build may see: jvm_build.py's allowlist and what bash sets in every process
-# it starts.
-# GRADLE_USER_HOME is jvm_build.py's own, the pass's Gradle home, never an inherited one
+# What a build may see: jvm_build.py's allowlist, the pass's Gradle home, sbt and
+# coursier directories it names (GRADLE_USER_HOME never an inherited one), and what bash
+# sets in every process it starts.
 _BUILD_ENV_NAMES = (
     {"PATH", "HOME", "JAVA_HOME", "MAVEN_OPTS", "LANG", "TMPDIR"}
-    | {"GRADLE_USER_HOME"}
+    | {"GRADLE_USER_HOME", "JVM_SBT_DIR", "COURSIER_CACHE"}
     | {
         name
         for proxy in ("http_proxy", "https_proxy", "no_proxy", "all_proxy")
@@ -3472,3 +3474,245 @@ def test_gradle_user_home_is_never_inherited(tmp_path: Path, mode: str) -> None:
     ]
     assert Path(home).name == "gradle" and not Path(home).is_relative_to(operator)
     assert not operator.exists()
+
+
+# ---- sbt roots ----------------------------------------------------------------------------
+
+# sbt over one root: logs where it runs, each argument on a line of its own and the
+# coursier cache it sees, then leaves a payload for each Scala source of the root, named
+# from the root as sbt's SemanticDB names it, under the target/ of its project (the
+# directory above its src/, the root's own for a top-level src/), and one for a
+# meta-build source under project/target/, named from project/.
+_FAKE_SBT = """#!/usr/bin/env bash
+log="$(dirname "$0")/../calls"
+echo "sbt in $PWD" >>"$log"
+printf 'sbt-arg %s\\n' "$@" >>"$log"
+echo "sbt COURSIER_CACHE=${COURSIER_CACHE:-}" >>"$log"
+[[ -n "${LOOM_API_KEY:-}" ]] && echo "TOKEN LEAK sbt" >>"$log"
+while IFS= read -r -d '' src; do
+  if [[ "$src" == project/* ]]; then
+    payload="project/target/scala-2.12/sbt-1.0/meta/META-INF/semanticdb/${src#project/}.semanticdb"
+  elif [[ "$src" == */src/* ]]; then
+    payload="${src%%/src/*}/target/scala-2.13/meta/META-INF/semanticdb/$src.semanticdb"
+  else
+    payload="target/scala-2.13/meta/META-INF/semanticdb/$src.semanticdb"
+  fi
+  mkdir -p "$(dirname "$payload")" && : >"$payload"
+done < <(find . -name '*.scala' -not -path '*/target/*' -printf '%P\\0')
+"""
+
+_SBT_MISSING = "sbt is not installed for the tier; LOOM_CODE_SCIP_JVM_BIN_DIR"
+
+
+def _with_sbt(tmp_path: Path, sbt: str = _FAKE_SBT) -> str:
+    """The stub bins with `sbt` among them; the PATH that finds it first."""
+    bins = _bins(tmp_path)
+    (bins / "sbt").write_text(sbt)
+    (bins / "sbt").chmod(0o755)
+    return f"{bins}{os.pathsep}{os.environ['PATH']}"
+
+
+def _path_without_sbt(tmp_path: Path) -> str:
+    """This process's PATH with no `sbt` on it: a directory holding one is replaced by a
+    directory of links to everything else in it, so the harness finds every other tool."""
+    dirs = []
+    for n, d in enumerate(os.environ["PATH"].split(os.pathsep)):
+        if not d or shutil.which("sbt", path=d) is None:
+            dirs.append(d)
+            continue
+        farm = tmp_path / f"path-{n}"
+        farm.mkdir()
+        for entry in Path(d).iterdir():
+            if entry.name != "sbt":
+                (farm / entry.name).symlink_to(entry)
+        dirs.append(str(farm))
+    return os.pathsep.join(dirs)
+
+
+def _sbt_args(calls: str) -> list[str]:
+    return [
+        line.removeprefix("sbt-arg ") for line in calls.splitlines() if line.startswith("sbt-arg ")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("directory", "token"),
+    [
+        ("my dir", "my%20dir"),
+        (".", "."),
+        ("a/b-c_d.e~f", "a/b-c_d.e~f"),
+        ("x,y", "x%2Cy"),
+        ("café", "caf%C3%A9"),
+    ],
+)
+def test_pkg_token(directory: str, token: str) -> None:
+    """An sbt project's directory as its SCIP package's last part: a byte outside
+    [A-Za-z0-9._~/-] percent-encoded, so no space splits the symbol's fields."""
+    script = f'source <(sed -n "/^pkg_token() {{/,/^}}/p" "{_SCRIPT}"); pkg_token "$1"'
+    done = subprocess.run(
+        ["bash", "-c", script, "pkg_token", directory], capture_output=True, text=True, check=True
+    )
+    assert done.stdout == f"{token}\n"
+
+
+def _sbt_tree(tmp_path: Path, name: str, root: str = "my dir") -> tuple[Path, str]:
+    """An sbt root at `root` with a Scala source and a meta-build source, beside a Maven
+    root `app` with a Java one."""
+    return _tree(
+        tmp_path,
+        name,
+        {
+            f"{root}/build.sbt": 'scalaVersion := "2.13.16"\n',
+            f"{root}/project/build.properties": "sbt.version=1.10.11\n",
+            f"{root}/project/Deps.scala": "object Deps\n",
+            f"{root}/src/main/scala/example/User.scala": "package example\nclass User\n",
+            **_java_roots("app"),
+        },
+    )
+
+
+def test_an_sbt_root_builds_with_semanticdb_and_converts_its_payloads(tmp_path: Path) -> None:
+    """sbt runs `Test/compile` in the root's directory with SemanticDB on, its directories
+    under JVM_SBT_DIR and the coursier cache JVM_COURSIER names in COURSIER_CACHE; each
+    payload directory under the root's target/ converts into the root's package,
+    `sbt/<dir>` percent-encoded at version 0, under the root's prefix. The meta-build's
+    payloads convert into nothing, so its source retires, and the Maven root beside it
+    builds as before."""
+    work, head = _sbt_tree(tmp_path, "sbt-work")
+    path = _with_sbt(tmp_path)
+    sbt_dir, cache = tmp_path / "sbt-dir", tmp_path / "coursier"
+    calls = _offline(
+        tmp_path,
+        work,
+        "--full",
+        head,
+        PATH=path,
+        JVM_SBT_DIR=str(sbt_dir),
+        JVM_COURSIER=str(cache),
+    )
+    [where] = [
+        line.removeprefix("sbt in ") for line in calls.splitlines() if line.startswith("sbt in ")
+    ]
+    assert where.endswith("/my dir")
+    assert _sbt_args(calls) == [
+        "-batch",
+        "-no-colors",
+        "-Dsbt.semanticdb=true",
+        "-Dsbt.server.autostart=false",
+        "-Dsbt.server.forcestart=true",
+        f"-Dsbt.boot.directory={sbt_dir}/boot",
+        f"-Dsbt.global.base={sbt_dir}/global",
+        f"-Dsbt.ivy.home={sbt_dir}/ivy2",
+        'set Global / semanticdbVersion := "4.15.2"',
+        "Test/compile",
+    ]
+    assert f"sbt COURSIER_CACHE={cache}" in calls
+    assert "TOKEN LEAK" not in calls
+    [conversion] = [
+        line
+        for line in calls.splitlines()
+        if "semanticdb_to_scip.py" in line and "--package-name=sbt/" in line
+    ]
+    assert "--package-name=sbt/my%20dir --package-version=0" in conversion
+    assert "--prefix=my dir" in conversion
+    assert "--semanticdb-dir ./target/scala-2.13/meta/META-INF/semanticdb" in conversion
+    assert "changed my dir/src/main/scala/example/User.scala" in calls
+    assert "deleted my dir/src/main/scala/example/User.scala" not in calls
+    assert "deleted my dir/project/Deps.scala" in calls  # the meta-build documents nothing
+    assert "scip-java index" in calls  # the Maven root beside it
+
+
+@pytest.mark.parametrize(
+    ("root", "package"), [(".", "sbt/"), ("my dir", "sbt/my%20dir/")], ids=["top", "subdir"]
+)
+def test_each_sbt_project_converts_under_its_own_package(
+    tmp_path: Path, root: str, package: str
+) -> None:
+    """Each project of an sbt build writes its payloads under its own target/, and each
+    converts under the package of its directory joined to the root's, `.` for the root's
+    own target/, as each Maven module converts under its own coordinate: two projects
+    that define one name keep a symbol each, and the names depend on directories alone."""
+    top = "" if root == "." else f"{root}/"
+    work, head = _tree(
+        tmp_path,
+        "sbt-projects",
+        {
+            f"{top}build.sbt": "lazy val a = project\nlazy val b = project\n",
+            f"{top}a/src/main/scala/app/Main.scala": "package app\nobject Main\n",
+            f"{top}b/src/main/scala/app/Main.scala": "package app\nobject Main\n",
+            f"{top}src/main/scala/Root.scala": "object Root\n",
+        },
+    )
+    calls = _offline(tmp_path, work, "--full", head, PATH=_with_sbt(tmp_path))
+    conversions = sorted(
+        (found[1], found[2])
+        for line in calls.splitlines()
+        if (found := re.search(r"--semanticdb-dir (\S+) --package-name=(\S+) ", line))
+    )
+    payload = "target/scala-2.13/meta/META-INF/semanticdb"
+    assert conversions == [
+        (f"./a/{payload}", f"{package}a"),
+        (f"./b/{payload}", f"{package}b"),
+        (f"./{payload}", "sbt/." if root == "." else package.rstrip("/")),
+    ]
+
+
+def test_an_sbt_root_takes_the_pass_s_directories_by_default(tmp_path: Path) -> None:
+    """Without JVM_SBT_DIR and JVM_COURSIER each is a directory of its own in the pass's
+    temporary directory, and an inherited COURSIER_CACHE, an operator's own cache, is never
+    used, so the build gets no write access to it. The repository root's package is
+    `sbt/.`, and the Java under it, a Maven root no longer, gets no document from sbt and
+    retires."""
+    work, head = _sbt_tree(tmp_path, "sbt-defaults", root=".")
+    path = _with_sbt(tmp_path)
+    operator = tmp_path / "operator"
+    calls = _offline(tmp_path, work, "--full", head, PATH=path, COURSIER_CACHE=str(operator))
+    args = _sbt_args(calls)
+    [boot] = [a.removeprefix("-Dsbt.boot.directory=") for a in args if "boot.directory" in a]
+    assert boot.endswith("/sbt/boot")
+    [cache] = [
+        line.split("=", 1)[1] for line in calls.splitlines() if "sbt COURSIER_CACHE=" in line
+    ]
+    assert Path(cache).name == "coursier" and Path(cache).parent == Path(boot).parent.parent
+    assert not operator.exists()
+    [conversion] = [line for line in calls.splitlines() if "--package-name=sbt/" in line]
+    assert "--package-name=sbt/. --package-version=0" in conversion
+    assert conversion.endswith(" --prefix=")
+    assert "deleted app/src/main/java/App.java" in calls.splitlines()
+
+
+def test_without_sbt_an_sbt_root_is_skipped_and_a_maven_root_builds(tmp_path: Path) -> None:
+    """With no sbt on the job's PATH the harness passes `--missing sbt`: the sbt root is
+    skipped with the operator's remedy and named in the note, sbt never runs, and the
+    Maven root builds."""
+    work, head = _sbt_tree(tmp_path, "sbt-missing")
+    _bins(tmp_path)
+    done = _offline_pass(tmp_path, work, "--full", head, PATH=_path_without_sbt(tmp_path))
+    assert done.returncode == 0, done.stderr
+    lines = done.stdout.splitlines()
+    assert f">> jvm root skipped: my dir (sbt: {_SBT_MISSING})" in lines
+    assert f">> jvm: sources left out of the build: my dir (sbt: {_SBT_MISSING})" in lines
+    calls = (tmp_path / "calls").read_text()
+    assert "sbt in " not in calls and "sbt-arg" not in calls
+    assert "scip-java index" in calls
+    assert "deleted my dir/src/main/scala/example/User.scala" in calls
+
+
+def test_a_failed_sbt_build_fails_the_pass_with_its_why(tmp_path: Path) -> None:
+    """sbt's unresolved line for the plugin the tier asks for is the tenant's build
+    failure, with the why the fix reads; nothing is converted."""
+    failing = _FAKE_SBT.replace(
+        'echo "sbt in $PWD" >>"$log"\n',
+        'echo "sbt in $PWD" >>"$log"\n'
+        'echo "[error] sbt.librarymanagement.ResolveException: unresolved dependency: '
+        'org.scalameta#semanticdb-scalac_2.13.99;4.15.2: not found"; exit 1\n',
+        1,
+    )
+    work, head = _sbt_tree(tmp_path, "sbt-fails")
+    done = _offline_pass(tmp_path, work, "--full", head, PATH=_with_sbt(tmp_path, failing))
+    assert done.returncode == 1
+    assert (
+        ">> jvm build failed: my dir (semanticdb-scalac has no release for this Scala version): "
+        in done.stderr
+    )
+    assert "--package-name=sbt/" not in (tmp_path / "calls").read_text()

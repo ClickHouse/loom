@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Run one JVM build command as a repository job.
 
-The JVM harness executes the repository's own Maven build plugins,
-so the build is a repository job: `run_job` puts it inside the sandbox when
+The JVM harness executes the repository's own Maven build plugins, Gradle builds and
+sbt builds, so the build is a repository job: `run_job` puts it inside the sandbox when
 the host has one, and refuses it when `LOOM_CODE_SANDBOX_REQUIRED` is set and
 the host does not. The tree the pass builds is mounted writable (a root's build
 writes each module's target/); its `.git` and each `--readonly` path
@@ -17,8 +17,13 @@ last MiB (the sandbox's `_TAIL_BYTES`), is printed: on stdout when the command p
 on stderr when it does not. A job that runs past `--timeout` is stopped, and one line
 naming the limit is printed in place of its output.
 
+The Maven repository (`--m2`), the Gradle user home (`--gradle-home`), sbt's directories
+(`--sbt-dir`) and the coursier cache (`--coursier`) are shared by every build of the pass
+and writable to each.
+
     jvm_build.py --cwd DIR --checkout DIR [--readonly DIR] --writable DIR
-        --m2 DIR --gradle-home DIR --timeout SECONDS -- <command> [args...]
+        --m2 DIR --gradle-home DIR --sbt-dir DIR --coursier DIR --timeout SECONDS
+        -- <command> [args...]
 """
 
 from __future__ import annotations
@@ -100,6 +105,12 @@ def main() -> int:
         required=True,
         help="the Gradle user home, shared by every build: never an inherited GRADLE_USER_HOME",
     )
+    ap.add_argument(
+        "--sbt-dir", required=True, help="sbt's boot, global and Ivy directories (JVM_SBT_DIR)"
+    )
+    ap.add_argument(
+        "--coursier", required=True, help="the coursier cache sbt resolves into (COURSIER_CACHE)"
+    )
     ap.add_argument("--timeout", type=float, default=7200.0)
     ap.add_argument("command", nargs=argparse.REMAINDER)
     args = ap.parse_args()
@@ -134,6 +145,10 @@ def main() -> int:
     if sandboxed:
         # the sandbox's scratch home is the job's own, so jvm_env.sh may write there
         env["JVM_OWN_HOME"] = "1"
+    # sbt's directories and coursier's cache, named on its command line and read from
+    # COURSIER_CACHE, are the pass's, as the Maven repository is
+    env["JVM_SBT_DIR"], env["COURSIER_CACHE"] = args.sbt_dir, args.coursier
+    writable += [Path(args.sbt_dir), Path(args.coursier)]
     # Every build in the pass resolves its dependencies into one local
     # repository. An operator's -Dmaven.repo.local in MAVEN_OPTS wins, and that
     # path must be mounted too, or the sandbox hides it from Maven.

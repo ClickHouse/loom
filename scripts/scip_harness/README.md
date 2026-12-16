@@ -274,9 +274,9 @@ packages. Measured on langfuse: 4,603 files, ~4 min, a 384 MB index.
 ONE delta under producer `scip-jvm`; the watermark is `scip_commit_jvm`, and
 it advances only when the whole window's batch applied — a partial
 application cannot strand an un-indexed module. The tree's build roots (below)
-decide what builds: a window builds each Maven or Gradle root that owns a changed
-source its build indexes, a full run each root that owns a source, each once and
-whole, on a `>> jvm build: <dir> (<tool>)` line. A Maven root builds its default
+decide what builds: a window builds each Maven, Gradle or sbt root that owns a
+changed source its build indexes, a full run each root that owns a source, each once
+and whole, on a `>> jvm build: <dir> (<tool>)` line. A Maven root builds its default
 reactor, the poms its own pom reaches through `<modules>` and Maven 4's
 `<subprojects>`, never through a profile, and never one module of it with `-pl`. A
 root with Java runs scip-java over Maven's `package`:
@@ -388,6 +388,47 @@ Kotlin, its `settings.gradle.kts.template` and `build.gradle.kts.template` named
 way; it carries no wrapper, which `scripts/gates/docker_jvm_smoke.py` writes from the
 distribution it downloads and checks.
 
+An sbt root (a `build.sbt` with no root file above it) builds with sbt, on a
+`>> jvm build: <dir> (sbt)` line, in its directory, when the pass's change list holds
+one of its Scala sources outside its `project/` and resources, the only sources its
+build documents:
+
+```bash
+sbt -batch -no-colors -Dsbt.semanticdb=true -Dsbt.server.autostart=false \
+  -Dsbt.server.forcestart=true -Dsbt.boot.directory=$JVM_SBT_DIR/boot \
+  -Dsbt.global.base=$JVM_SBT_DIR/global -Dsbt.ivy.home=$JVM_SBT_DIR/ivy2 \
+  'set Global / semanticdbVersion := "4.15.2"' Test/compile
+```
+
+`JVM_SBT_DIR` and `JVM_COURSIER` (the coursier cache, which the build sees as
+`COURSIER_CACHE`) default to directories of their own in the pass's temporary
+directory; `jvm_build.py` mounts each writable (`--sbt-dir`, `--coursier`). An inherited
+`COURSIER_CACHE` is never used, so a build never writes an operator's own cache.
+Inside the sandbox `jvm_env.sh` gives sbt's JVM its heap, `java.io.tmpdir`,
+`user.home` and the relay in `SBT_OPTS`, and unsets `XDG_RUNTIME_DIR`, so sbt's boot
+server socket goes under that `java.io.tmpdir`, which the job writes;
+`-Dsbt.server.forcestart=true` runs the build without the socket where its path is too
+long for a socket's name. A build that sets `semanticdbVersion` keeps it. Every
+`META-INF/semanticdb` directory under a `target/` of the root, outside its `project/`
+(the meta-build), converts with `--prefix <dir>`, since sbt's source root is the root,
+and `--package-name sbt/<project> --package-version 0`, where `<project>` is the
+directory of the sbt project that wrote it (the payload's path before its last
+`target/`) joined to the root's, `.` for the root's own, percent-encoded (`pkg_token`):
+`a/target/…` under the root `svc` converts as `sbt/svc/a`. Each project has its own
+package, as each Maven module has its coordinate, so two projects that define one name
+keep a symbol each; the name depends on directories alone, so it holds from pass to
+pass. The root's `project/build.properties` decides whether it builds: sbt 1.9.0 to
+1.x, or none pinned; sbt 2, an older sbt (a pre-release of 1.9.0 among them) or an
+unreadable pin skips it with its reason, and so does owning no Scala source outside its
+`project/` and resources (a Java project built with sbt, or Scala only in the
+meta-build). Without `sbt` on the harness's `PATH` the harness passes `--missing sbt` to
+`jvm_roots.py roots`, and every sbt root is skipped with
+`sbt is not installed for the tier; LOOM_CODE_SCIP_JVM_BIN_DIR`. A Scala document's
+qualified name is its path's dotted scope (`root.` before an undotted one) and the
+descriptor chain joined by `.`, without the `<File>$package` object Scala 3 wraps
+top-level definitions in, as the fast tier's Scala lane names it;
+`tests/fixtures/scip_jvm/sbt2` and `sbt3` are a Scala 2 and a Scala 3 build.
+
 What the converter makes of a maven symbol — scip-java's
 `scip-java maven maven/<group>/<artifact> <version> example/App#main().`
 (older releases spell the scheme `semanticdb`; the package is `jdk` for a JDK
@@ -486,8 +527,8 @@ batches, waits out the status poll and exits nonzero with nothing applied.
 The `code_scip_jvm_delta` worker, on by default, runs the JVM harness in job
 mode (below). An upload yields to it: when the worker of the install whose
 settings the harness reads runs the entry (switched on, on Linux, and the worker
-owns the entry: it names `jvm`, or names no producer and has a `pom.xml` or a
-Gradle settings or build script at the root), the harness prints
+owns the entry: it names `jvm`, or names no producer and has a `pom.xml`, a Gradle
+settings or build script, or a `build.sbt` at the root), the harness prints
 `>> <namespace>: the code_scip_jvm_delta worker owns the jvm tier — skipping` as
 its last line and exits 0 before it fetches or builds anything, and
 `loom code entry-lock --tier jvm` records nothing for that run, so the worker's
@@ -499,10 +540,11 @@ wherever the harness was started, and an operator's
 `LOOM_CODE_SANDBOX_REQUIRED` is honoured. The build sees only an allowlist of the
 harness's environment (`PATH`, `HOME`, `JAVA_HOME`, `MAVEN_OPTS`, `SCIP_JAVA_OPTS`,
 `JVM_TMP`, `JVM_HEAP_MB`, `JVM_GRADLE_JVMARGS`, `LANG`, `TMPDIR` and the proxy
-variables) and `GRADLE_USER_HOME`, the pass's Gradle user home, and the last MiB
+variables) and `GRADLE_USER_HOME`, the pass's Gradle user home, with the pass's
+`JVM_SBT_DIR` and `COURSIER_CACHE`, and the last MiB
 of its output (the job's output tail) is the root's log. Inside the sandbox it may
-write only the worktree, its own temporary directory, the Maven cache and the Gradle
-user home, never the
+write only the worktree, its own temporary directory, the Maven cache, the Gradle user
+home and sbt's directories, never the
 pass's lists or index, and its one route out is the job's relay, which the command
 reaches behind `jvm_env.sh`. Maven reads no proxy variable, so `jvm_env.sh`
 writes the relay into a `settings.xml` of the job's own `HOME` and points
@@ -519,7 +561,7 @@ operator's `~/.m2/settings.xml`, so a build that resolves through a private
 mirror or a repository that needs credentials fails, and nothing uploads. A
 host without the sandbox, where `LOOM_CODE_SANDBOX_REQUIRED` is not set, runs
 the build as a plain child process of the harness's user, which sees only that
-allowlist. `JVM_BUILD_TIMEOUT` is the seconds each Maven, Gradle or scip-java
+allowlist. `JVM_BUILD_TIMEOUT` is the seconds each Maven, Gradle, scip-java or sbt
 job may run (default 7200); a job past it is stopped, and its root's log is one line
 that names the limit. Every build resolves its dependencies into `JVM_M2` when
 it is set (default: a directory under the pass's temporary directory); the worker sets
@@ -527,8 +569,9 @@ it to the entry's `m2/`, which it keeps across passes. Maven runs with `-U`, so 
 build looks again for a dependency an earlier pass of the entry did not find and
 for a newer snapshot instead of reusing what Maven cached there. With
 `JVM_HEAP_MB` set, an upload or `DELTA_OUT` run gives every JVM that heap and a
-temporary directory inside its root build's own directory, as job mode does (below),
-so a rerun by hand builds within the worker's limits. In these modes each root's log
+temporary directory inside its root build's own directory (sbt's only inside the
+sandbox, where `jvm_env.sh` builds `SBT_OPTS`), as job mode does (below), so a rerun by
+hand builds within the worker's limits. In these modes each root's log
 is the last MiB of its build's output; `JVM_LOG_DIR` keeps each there as
 `build-<n>-<root, with / as _>.log` when the run ends. Job mode ignores it.
 
@@ -550,7 +593,9 @@ directory it builds in and puts it before `MAVEN_OPTS`, where the tier's `-Xmx`,
 first word, would win, so the harness leaves that word out of the root's build and
 keeps the rest. The harness walks no higher than the tree's top, and reads the file
 only when neither it nor its `.mvn/` is a link. A Gradle root keeps its own heap the
-same way, through the `org.gradle.jvmargs` of its `gradle.properties`. The builds see the job's
+same way, through the `org.gradle.jvmargs` of its `gradle.properties`. sbt's launcher
+puts the root's `.jvmopts`, and the `-J` options of its `.sbtopts`, before `SBT_OPTS`, so
+`jvm_env.sh` leaves the tier's `-Xmx` out of `SBT_OPTS` where either sets one. The builds see the job's
 environment, so `JVM_OWN_HOME=1` belongs only in a job whose `HOME` is the pass's
 own.
 
@@ -663,12 +708,13 @@ directory holding root files of several tools takes the first of Maven, Gradle a
 sbt as its tool, whether that one builds or is skipped, and the other tool's file
 gets a line such as `>> jvm root skipped: ./ (gradle: maven takes this directory)`.
 A Maven root builds unless its default reactor holds no Java or Scala source, a
-Gradle root unless one of its skips above holds; an sbt root is skipped. Each skipped
-root gets a line of its own, `>> jvm root skipped: <dir> (<tool>: <reason>)`, with `./`
-for the repository root: the reason is `no Java or Scala source in its default reactor`
-for such a Maven root, the skip's own words for a Gradle root (such as
-`no gradlew wrapper; Gradle is not installed for the tier`) and
-`not built by this Loom version` for an sbt root. A source belongs to
+Gradle root unless one of its skips above holds, and an sbt root unless its sbt is not
+supported or not installed, or it holds no Scala outside its `project/` (above). Each
+skipped root gets a line of its own, `>> jvm root skipped: <dir> (<tool>: <reason>)`,
+with `./` for the repository root: the reason is
+`no Java or Scala source in its default reactor` for such a Maven root, and the skip's
+own words for a Gradle or sbt root (such as
+`no gradlew wrapper; Gradle is not installed for the tier`). A source belongs to
 the deepest root above it, or to none, and nothing nested under a root builds on its
 own: a `pom.xml` below a Maven root builds only as a module of the root's default
 reactor, a Gradle build below a Gradle root only as the root's build reaches it, and a
@@ -680,10 +726,11 @@ refused `pom.xml` still decides which directory is the root.
 
 A window re-reads by root. A changed or deleted build file of a Maven root (a `mvnw`
 or file under a `.mvn/` directory below it: a root builds in its own directory,
-where Maven finds the nearest `.mvn/` and scip-java the root's `mvnw`) or of a Gradle
+where Maven finds the nearest `.mvn/` and scip-java the root's `mvnw`), of a Gradle
 root (a `*.gradle` or `*.gradle.kts` script or `gradle.properties` below it, its
 `gradlew`, or a file under its `gradle/`, its `buildSrc/` or a build its settings file
-includes) puts every source of that root in the change list, so each document is re-emitted and the
+includes) or of an sbt root (a `.sbt` file below it, or a file directly in its
+`project/`) puts every source of that root in the change list, so each document is re-emitted and the
 retirement rule retires a source no build documents any more. So does a changed or
 deleted root file of any tool in the root's own directory, which can change the
 root's tool (a `pom.xml` deleted beside a `build.gradle`) or make it the root of
@@ -697,9 +744,9 @@ it as its parent by `<relativePath>`; so does a `mvnw` or `.mvn/` file outside e
 root, which the launcher finds by walking up from the directory it builds in. Which
 builds read such a file shows only in their poms, and the roots step reads none. A
 changed source under a skipped root or under no root moves to the deletions, and so
-does one its root's build does not index: Kotlin under Maven, Scala under Gradle, a
-source under `src/<set>/resources/`, and Gradle's build logic. A window that changes
-only such sources builds no root.
+does one its root's build does not index: Kotlin under Maven, Scala under Gradle, Java
+and the meta-build's Scala under sbt, a source under `src/<set>/resources/`, and
+Gradle's build logic. A window that changes only such sources builds no root.
 
 After its skip lines the roots step prints at most one note line, naming what no
 build covers:

@@ -561,17 +561,21 @@ def test_every_compiler_tier_whose_worker_is_off_is_switched_off(
 
 def _assert_root_needs(fix: str) -> None:
     """A JVM note's fix says what each skip reason needs: Gradle's wrapper and version,
-    the layouts no action makes indexable, and that sbt roots wait for a later version."""
+    sbt's version and its Scala, who installs sbt, and the layouts no action makes
+    indexable; no tool waits for a later Loom version."""
     for words in (
         "A Gradle root needs its wrapper (gradlew) for Gradle 8.5 or newer",
         "outside src/*/resources, buildSrc and its included builds",
         "an Android build and Scala under Gradle are not indexed and need no action",
         "Kotlin under Maven is not indexed and needs no action",
-        "a pom.xml or a Gradle settings or build file in a directory above them",
-        "sbt roots are not built by this Loom version",
+        "An sbt root needs sbt 1.9.0 or newer in project/build.properties and a Scala "
+        "source outside project/ and src/*/resources",
+        "sbt 2 is not supported and Java under sbt is not indexed, and neither needs action",
+        "sbt is not installed for the tier is the operator's: run the toolchain install",
+        "a pom.xml, a Gradle settings or build file, or a build.sbt in a directory above them",
     ):
         assert words in fix, words
-    assert "Gradle and sbt roots are not built" not in fix
+    assert "not built by this Loom version" not in fix
 
 
 def test_a_jvm_note_is_unavailable_with_its_own_kind_reason_owner_and_fix() -> None:
@@ -1303,15 +1307,27 @@ def test_jvm_kinds_win_over_later_kinds() -> None:
         ("exit 152: a process used its CPU time limit", ["LOOM_CODE_SANDBOX_CPU_SECONDS"]),
         (
             "exit 137: killed, often out of memory",
-            ["LOOM_CODE_SCIP_JVM_HEAP_MB", ".mvn/jvm.config", "org.gradle.jvmargs", "lowers it"],
+            [
+                "LOOM_CODE_SCIP_JVM_HEAP_MB",
+                ".mvn/jvm.config",
+                "org.gradle.jvmargs",
+                ".jvmopts",
+                "lowers it",
+            ],
         ),
         (
             "a JVM ran out of heap",
-            ["LOOM_CODE_SCIP_JVM_HEAP_MB", ".mvn/jvm.config", "org.gradle.jvmargs", "raises"],
+            [
+                "LOOM_CODE_SCIP_JVM_HEAP_MB",
+                ".mvn/jvm.config",
+                "org.gradle.jvmargs",
+                ".jvmopts",
+                "raises",
+            ],
         ),
         (
             "a JVM could not reserve its memory",
-            ["LOOM_CODE_SANDBOX_MEMORY_MB", "org.gradle.jvmargs"],
+            ["LOOM_CODE_SANDBOX_MEMORY_MB", "org.gradle.jvmargs", ".jvmopts"],
         ),
         ("a JVM the build started was killed", ["the javac Maven forks", "Gradle's build JVM"]),
         ("a thread could not start", ["LOOM_CODE_SANDBOX_MAX_PIDS"]),
@@ -1326,7 +1342,7 @@ def test_jvm_kinds_win_over_later_kinds() -> None:
         ),
         (
             "semanticdb-scalac has no release for this Scala version",
-            ["the plugin's version in the pom"],
+            ["the plugin's version in the pom", "ThisBuild / semanticdbVersion", "4.15.2"],
         ),
         (
             "com.acme:core is built in this repository, not by this root's default build",

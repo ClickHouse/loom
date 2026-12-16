@@ -439,11 +439,15 @@ _JVM_ROOT_NEEDS = (
     "not only in a profile's modules; Kotlin under Maven is not indexed and needs no "
     "action. A Gradle root needs its wrapper (gradlew) for Gradle 8.5 or newer and a Java "
     "or Kotlin source outside src/*/resources, buildSrc and its included builds; an "
-    "Android build and Scala under Gradle are not indexed and need no action. A Bazel, "
-    "Mill or Ant build is not indexed and needs no action; other sources in no build root "
-    "need a pom.xml or a Gradle settings or build file in a directory above them. sbt "
-    "roots are not built by this Loom version; the first pass of a version that builds "
-    "them rebuilds every root."
+    "Android build and Scala under Gradle are not indexed and need no action. An sbt root "
+    "needs sbt 1.9.0 or newer in project/build.properties and a Scala source outside "
+    "project/ and src/*/resources; sbt 2 is not supported and Java under sbt is not "
+    "indexed, and neither needs action. A root skipped because sbt is not installed for "
+    "the tier is the operator's: run the toolchain install script again, or point "
+    "LOOM_CODE_SCIP_JVM_BIN_DIR at a toolchain with sbt; the next pass then rebuilds every "
+    "root. A Bazel, Mill or Ant build is not indexed and needs no action; other sources in "
+    "no build root need a pom.xml, a Gradle settings or build file, or a build.sbt in a "
+    "directory above them."
 )
 
 
@@ -463,23 +467,23 @@ _JVM_FIX_BY_WHY: tuple[tuple[re.Pattern[str], str], ...] = (
         "A process of the JVM build was killed, most often because the host or its "
         "container ran out of memory. The operator lowers LOOM_CODE_SCIP_JVM_HEAP_MB or "
         "gives the host more memory: a pass can run several JVMs with that heap at once. A "
-        "repository that sets its own heap (-Xmx in .mvn/jvm.config or org.gradle.jvmargs) "
-        "lowers it there. The tier retries every pass.",
+        "repository that sets its own heap (-Xmx in .mvn/jvm.config, org.gradle.jvmargs, or "
+        ".jvmopts for sbt) lowers it there. The tier retries every pass.",
     ),
     (
         re.compile(r"\(a JVM ran out of heap\)"),
         "A JVM of the build ran out of heap. A repository that sets its own heap (-Xmx in "
-        ".mvn/jvm.config or org.gradle.jvmargs) raises it there; otherwise the operator raises "
-        "LOOM_CODE_SCIP_JVM_HEAP_MB, which the tier holds to three quarters of "
-        "LOOM_CODE_SANDBOX_MEMORY_MB. The tier retries every pass.",
+        ".mvn/jvm.config, org.gradle.jvmargs, or .jvmopts for sbt) raises it there; "
+        "otherwise the operator raises LOOM_CODE_SCIP_JVM_HEAP_MB, which the tier holds to "
+        "three quarters of LOOM_CODE_SANDBOX_MEMORY_MB. The tier retries every pass.",
     ),
     (
         re.compile(r"\(a JVM could not reserve its memory\)"),
         "A JVM of the build could not reserve its memory within LOOM_CODE_SANDBOX_MEMORY_MB, "
         "the data limit of each process in the repository sandbox. The operator raises that "
         "limit or lowers LOOM_CODE_SCIP_JVM_HEAP_MB; a repository whose own heap (-Xmx in "
-        ".mvn/jvm.config or org.gradle.jvmargs) is above the limit lowers it. The tier "
-        "retries every pass.",
+        ".mvn/jvm.config, org.gradle.jvmargs, or .jvmopts for sbt) is above the limit "
+        "lowers it. The tier retries every pass.",
     ),
     (
         re.compile(r"\(a JVM the build started was killed\)"),
@@ -511,7 +515,9 @@ _JVM_FIX_BY_WHY: tuple[tuple[re.Pattern[str], str], ...] = (
         re.compile(r"\(semanticdb-scalac has no release for this Scala version\)"),
         "The build's semanticdb-scalac compiler plugin has no release for its Scala "
         "version: set the plugin's version in the pom to a scalameta release that "
-        "publishes semanticdb-scalac for that Scala version. The tier retries every pass.",
+        "publishes semanticdb-scalac for that Scala version. Under sbt, set ThisBuild / "
+        "semanticdbVersion to such a release; the tier asks for 4.15.2 when the build sets "
+        "none. The tier retries every pass.",
     ),
     (
         re.compile(r"\([^()]* is built in this repository, not by this root's default build\)"),

@@ -89,13 +89,14 @@ Structure is extracted twice. Each symbol and edge names its tier (`tier`: `scip
   `scip-python` and `scip-go`, run by the `code_scip_*_delta` workers, with
   `code_scip_full` seeding and re-indexing C/C++ entries (see
   [code index operations](../../operations/code-index-operations.md#compiler-tier)). An
-  external producer can upload with `code.scip_ingest`. Java and Scala under Maven, and
-  Java and Kotlin under Gradle, get theirs from the `code_scip_jvm_delta` worker, on by
-  default, or, where it does not run, from an upload: `scripts/scip_harness/run_jvm_delta.sh`
-  builds each Maven or Gradle root the window touches once, whole, each in a directory of
-  its own (`scip-java` where a Maven root's default reactor holds Java and over a Gradle
-  root's wrapper, plain Maven with the SemanticDB compiler plugin where a Maven root holds
-  only Scala), as the worker does, and uploads the result (see the [JVM tier](../../operations/code-index-operations.md#jvm-tier)).
+  external producer can upload with `code.scip_ingest`. Java and Scala under Maven, Java
+  and Kotlin under Gradle, and Scala under sbt get theirs from the `code_scip_jvm_delta`
+  worker, on by default, or, where it does not run, from an upload:
+  `scripts/scip_harness/run_jvm_delta.sh` builds each Maven, Gradle or sbt root the window
+  touches once, whole, each in a directory of its own (`scip-java` where a Maven root's
+  default reactor holds Java and over a Gradle root's wrapper, plain Maven with the
+  SemanticDB compiler plugin where a Maven root holds only Scala, sbt `Test/compile` with
+  SemanticDB on for an sbt root), as the worker does, and uploads the result (see the [JVM tier](../../operations/code-index-operations.md#jvm-tier)).
   It gives exact call, override and inheritance edges. Its C/C++, Go and TypeScript
   steps and the JVM builds execute the repository's own build code; they run inside the
   [repository-job sandbox](../../operations/code-index-operations.md#repository-job-sandbox).
@@ -161,7 +162,7 @@ still gets file-level impact.
 | Ruby (`.rb`, `.rake`, `.gemspec`, `Gemfile`, `Rakefile`)                               | yes                   | calls, `require` includes, inherits (superclasses, mixins); SQL islands                                                                                  | —                                      |
 | C# (`.cs`)                                                                             | yes                   | calls (including `new`), inherits (base lists); no import edges                                                                                          | —                                      |
 | Kotlin (`.kt`, `.kts`)                                                                 | yes                   | calls, `import` includes (Kotlin, Java and Scala files), inherits                                                                                        | `scip-java`, Gradle (worker or upload) |
-| Scala (`.scala`, `.sc`)                                                                | yes                   | calls (including constructions), `import` includes (Scala, Java and Kotlin files), inherits                                                              | `semanticdb-scalac` (worker or upload) |
+| Scala (`.scala`, `.sc`)                                                                | yes                   | calls (including constructions), `import` includes (Scala, Java and Kotlin files), inherits                                                              | SemanticDB: `semanticdb-scalac` or the Scala 3 compiler (worker or upload) |
 | Swift (`.swift`)                                                                       | yes                   | calls, inherits (superclasses, protocols, extensions); no import edges                                                                                   | —                                      |
 | PHP (`.php`)                                                                           | yes                   | calls (including `new`), `use`/`require` includes, inherits (bases, traits)                                                                              | —                                      |
 | GraphQL schemas (`.graphql`, `.gql`)                                                   | yes                   | type uses, inherits (`implements`)                                                                                                                       | —                                      |
@@ -257,7 +258,8 @@ Scala (`.scala`, `.sc`) definitions are named by the file's dotted path, `::`, t
 enclosing types and the name joined by `.`: in `src/main/scala/com/acme/billing/Folio.scala`,
 the method `blank` of `object Folio` is `src.main.scala.com.acme.billing.Folio::Folio.blank`,
 and a case class and its companion object share one name as two symbols. The JVM tier's
-`semanticdb-scalac` run names them the same way, so the two tiers' rows fold.
+SemanticDB documents name them the same way, a Scala 3 top-level definition by its file's
+scope, so the two tiers' rows fold.
 `code.coverage` lists Scala at the `fast` tier, or `compiler` while the JVM tier's
 symbols for its files are live. Every `.sc` file reads as Scala: a SuperCollider file, which
 shares the extension, parses into few or no symbols and keeps its chunks of text. A Scala
