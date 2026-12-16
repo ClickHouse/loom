@@ -178,6 +178,8 @@ async def test_history_reads_the_version_list_then_the_listed_values() -> None:
         (5, "v5", '{"a":1}'),
     ]
     listing, values = ch.sqls
+    assert _select_list(listing).startswith("memory_id, version, confidence")
+    assert not re.search(r"\bvalue(?:_json)?\b", listing), "listing has no value column"
     assert (
         not _selects_value(listing)
         and "memory_versions" in listing
@@ -249,10 +251,6 @@ def test_bulk_and_history_statements_never_select_value_under_final() -> None:
     text = open(history.__file__, encoding="utf-8").read()
     start = text.index("async def list_history(")
     body = text[start : text.index("\nasync def ", start + 1)]
-    listing = body.split("if not rows")[0]
-    assert re.search(r"cols = \"\"\"memory_id, version, confidence", listing), (
-        "listing has no value column"
-    )
     assert "FINAL" not in body
 
 
