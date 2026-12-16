@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 # JVM compiler-tier pass: one index for the whole checkout, one delta, one
-# batch. Each `pom.xml` directory's scip-java output (scip-java drives a
-# single module's Maven build — from a multi-module root it builds but writes
-# no index) and each module's semanticdb-scalac documents merge into the pass
-# index, the module's directory prefixed onto every document path, so the
-# delta's paths are repository-relative like the parser tier's. The root
-# `mvn install -DskipTests` puts sibling artifacts in the local repository
-# where a module's build resolves them, and emits the .semanticdb files
-# wherever a pom declares the plugin. Every build runs in a worktree of the
-# indexed commit under the pass's temp dir, never in the checkout, except in job
-# mode, where the checkout is the tier's own.
+# batch. The tree's build roots (jvm_roots.py: the top-most directories holding a
+# pom.xml, a Gradle or an sbt root file) decide what builds: each `pom.xml`
+# directory under a Maven root that builds is a module. Each module's scip-java
+# output (scip-java drives a single module's Maven build — from a multi-module
+# root it builds but writes no index) and each module's semanticdb-scalac
+# documents merge into the pass index, the module's directory prefixed onto
+# every document path, so the delta's paths are repository-relative like the
+# parser tier's. The root `mvn install -DskipTests` puts sibling artifacts in the
+# local repository where a module's build resolves them, and emits the
+# .semanticdb files wherever a pom declares the plugin. Every build runs in a
+# worktree of the indexed commit under the pass's temp dir, never in the
+# checkout, except in job mode, where the checkout is the tier's own.
 #
 # One batch means the watermark advances only when the whole window applied —
 # a partial application cannot strand an un-indexed module behind an advanced
@@ -29,7 +31,9 @@
 # they never see LOOM_API_KEY — the writer credential stays with the
 # uploader. A window with no JVM change uploads one empty delta (the
 # watermark still advances); a module's missing semanticdb payloads (no
-# plugin declared) are a skip line, Java-only indexing.
+# plugin declared) are a skip line, Java-only indexing. A tree no build root
+# builds prints `>> jvm: no build root builds this tree: …`: the DELTA_OUT modes
+# retire its sources and exit 0, and an upload exits 1 before the window.
 #
 # Every path list is NUL-separated (`git_paths`), so a name holding a
 # newline or a tab is carried whole.
@@ -37,9 +41,10 @@
 # Env: LOOM_API_KEY (writer; upload mode), SCIP_JAVA (the scip-java command:
 #      a launcher on PATH or the release jar's), MAVEN (mvn), PYTHON (venv
 #      python), JVM_KEPT (the DELTA_OUT modes: a file of the tracked paths to
-#      build, NUL-separated; a module holding none of them is not built and the
-#      run retires nothing outside them; without it every source is kept; an
-#      upload computes the list from the entry's prefixes and denylist),
+#      build, NUL-separated; a source not on it is no source of the run, so a
+#      module holding none of them is not built, a root owning none is named in no
+#      note line and the run retires nothing outside them; without it every source
+#      is kept; an upload computes the list from the entry's prefixes and denylist),
 #      JVM_BUILD_TIMEOUT (the seconds each Maven or scip-java job
 #      may run, default 7200), JVM_JOB (job mode), JVM_M2 (the Maven local
 #      repository, default one in the pass's temp dir). In job mode the builds
@@ -236,9 +241,10 @@ run_build() {
     --m2 "$M2" --timeout "${JVM_BUILD_TIMEOUT:-7200}" -- "$@")
 }
 
-# parent_dir <path>: the directory a repository path sits in, "." at the root.
-parent_dir() {
-  if [[ "$1" == */* ]]; then printf '%s' "${1%/*}"; else printf '.'; fi
+# shown <dir>: a root's or module's directory as every line prints it, ./ for the
+# repository root, as jvm_roots.py prints it.
+shown() {
+  if [[ "$1" == "." ]]; then printf './'; else printf '%s' "$1"; fi
 }
 
 # a window's base must be a commit here, or the window reads empty
@@ -251,14 +257,11 @@ if ! git -C "$CHECKOUT" cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null; then
   exit 2
 fi
 
-# head_files <pathspec...>: HEAD_SHA's files that match, as git_paths lists
-# them, read from the commit before any worktree exists: a diff from the empty
-# tree takes the same pathspecs as ls-files.
+# Every path of HEAD_SHA, as git_paths lists them, read from the commit before any
+# worktree exists: a diff from the empty tree lists what ls-files would.
 EMPTY_TREE=$(git -C "$CHECKOUT" hash-object -t tree /dev/null)
-head_files() {
-  git_paths -C "$CHECKOUT" diff --name-only -z --no-renames --end-of-options \
-    "$EMPTY_TREE" "$HEAD_SHA" -- "$@"
-}
+git_paths -C "$CHECKOUT" diff --name-only -z --no-renames --end-of-options \
+  "$EMPTY_TREE" "$HEAD_SHA" -- >"$WORK/tracked_all.txt"
 
 # An upload builds only what the entry keeps: the apply drops every row of a path
 # outside the entry's prefixes or refused by its denylist (an `exclude` glob, or
@@ -267,7 +270,7 @@ head_files() {
 # holds every tracked path of the commit the entry keeps.
 if [[ -z "${DELTA_OUT:-}" ]]; then
   KEPT_FILE=$WORK/kept.txt
-  head_files | (cd "$LOOM_ROOT" && KEEP="$KEEP" "$PYTHON" -c '
+  (cd "$LOOM_ROOT" && KEEP="$KEEP" "$PYTHON" -c '
 import json, os, sys
 from server.code.app.index.denylist import Denylist, takes_path
 rules = json.loads(os.environ["KEEP"])
@@ -276,17 +279,41 @@ deny = Denylist(**{k: tuple(v) if isinstance(v, list) else v for k, v in rules.i
 for name in sys.stdin.buffer.read().split(b"\0")[:-1]:
     if takes_path(prefixes, deny, name.decode("utf-8", "surrogateescape"), declared=False):
         sys.stdout.buffer.write(name + b"\0")
-') | LC_ALL=C sort -z >"$KEPT_FILE"
+' <"$WORK/tracked_all.txt") | LC_ALL=C sort -z >"$KEPT_FILE"
+fi
+# every jvm_roots.py call that reads the paths reads the kept list too: a source
+# not on it is no source of the pass (no list: every source is kept)
+KEPT_ARGS=()
+if [[ -n "$KEPT_FILE" ]]; then KEPT_ARGS=(--kept "$KEPT_FILE"); fi
+
+# The build roots, from the commit, before any tree exists: one line per skipped
+# root, then at most one note line, which the worker records. A tree in which no
+# root that builds owns a source is retired in the DELTA_OUT modes; an upload has
+# no note to record (entry-lock --tier would record ok), so it fails and the
+# watermark holds.
+"$PYTHON" "$HARNESS_DIR/jvm_roots.py" roots --repo "$CHECKOUT" --commit "$HEAD_SHA" \
+  --paths "$WORK/tracked_all.txt" "${KEPT_ARGS[@]}" --out "$WORK/roots.bin" | tee "$WORK/roots.out"
+NOTHING_BUILT=0
+if grep -q '^>> jvm: no build root builds this tree: ' "$WORK/roots.out"; then NOTHING_BUILT=1; fi
+if ((NOTHING_BUILT)) && [[ -z "${DELTA_OUT:-}" ]]; then
+  echo "jvm harness: no build root builds this tree — nothing uploaded, the watermark holds" >&2
+  exit 1
 fi
 
-# A window with no JVM change at all: no module would contribute, and without
-# a batch the watermark never reaches head — each pass would rebuild the root
+# The window's sources: a changed or deleted build file re-reads every source of
+# its root (a pom can change what the compiler emits from UNCHANGED sources:
+# declaring or removing the semanticdb plugin, compiler excludes), and a source
+# no root that builds owns moves to the deletions, which retire its rows. A
+# window with no JVM change at all: no module would contribute, and without a
+# batch the watermark never reaches head — each pass would rebuild the root
 # build again. An upload carries one empty delta (the python tier's
 # mechanism), whose apply moves the watermark; offline output writes none.
 # The window and its exits read the two commits alone: a pass that builds
 # nothing checks nothing out.
 if [[ -n "$BASE" ]]; then
-  (cd "$CHECKOUT" && window_files "$WORK" "$BASE" "$HEAD_SHA" '*.java' '*.scala' 'pom.xml' '**/pom.xml')
+  (cd "$CHECKOUT" && window_files "$WORK" "$BASE" "$HEAD_SHA")
+  "$PYTHON" "$HARNESS_DIR/jvm_roots.py" expand --roots "$WORK/roots.bin" \
+    --paths "$WORK/tracked_all.txt" "${KEPT_ARGS[@]}" --changed "$WORK/changed.txt" --deleted "$WORK/deleted.txt"
   if [[ ! -s "$WORK/changed.txt" && ! -s "$WORK/deleted.txt" ]]; then
     echo ">> no jvm changes in $BASE..$HEAD_SHA — advancing watermark via empty delta"
     if [[ -n "${DELTA_OUT:-}" ]]; then exit 0; fi
@@ -295,30 +322,10 @@ if [[ -n "$BASE" ]]; then
       --changed-files "$WORK/changed.txt" --deleted-files "$WORK/deleted.txt" --producer scip-jvm
     exit 0
   fi
-  # A pom can change what the compiler emits from UNCHANGED sources
-  # (declaring or removing the semanticdb plugin, compiler excludes), and not
-  # only below it: a child names its parent by <relativePath>, anywhere in the
-  # tree. A changed or deleted pom puts every tracked JVM source in the change
-  # list, so each document is re-emitted and the retirement rule after the
-  # merge retires a source no build documents any more, one a deleted pom left
-  # outside every module included. The pass builds the same modules either way;
-  # only the delta grows.
-  if grep -qzE '(^|/)pom\.xml$' "$WORK/changed.txt" "$WORK/deleted.txt"; then
-    head_files '*.java' '*.scala' >>"$WORK/changed.txt"
-    LC_ALL=C sort -zu "$WORK/changed.txt" -o "$WORK/changed.txt"
-  fi
   CHANGE_LIST=$WORK/changed.txt
-  # no changed file can yield a document (a docs file): a full rebuild's
-  # output would be discarded by the filter. Deletions still tombstone; a
-  # source-less window advances.
-  if ! grep -qzE '\.(java|scala)$' "$WORK/changed.txt"; then
-    if [[ -s "$WORK/deleted.txt" ]]; then
-      echo ">> deletions only in $BASE..$HEAD_SHA — tombstones, no rebuild"
-    else
-      echo ">> no jvm source changes in $BASE..$HEAD_SHA — advancing watermark via empty delta"
-      # offline output: no delta, and nothing advances
-      if [[ -n "${DELTA_OUT:-}" ]]; then exit 0; fi
-    fi
+  # no source to read, only deletions: they tombstone without a build
+  if [[ ! -s "$WORK/changed.txt" ]]; then
+    echo ">> deletions only in $BASE..$HEAD_SHA — tombstones, no rebuild"
     : >"$WORK/index.scip"
     convert_delta --indexed-at "$INDEXED_AT" --index "$WORK/index.scip" --commit "$HEAD_SHA" --base "$BASE" \
       --changed-files "$WORK/changed.txt" --deleted-files "$WORK/deleted.txt" --producer scip-jvm
@@ -329,10 +336,12 @@ else
   # a full run emits only the tracked JVM files: scip-java also indexes what
   # javac compiles out of untracked derived sources (target/generated-sources),
   # and those rows would land and never be re-emitted or tombstoned
-  head_files '*.java' '*.scala' >"$WORK/tracked.txt"
+  "$PYTHON" "$HARNESS_DIR/jvm_roots.py" sources --paths "$WORK/tracked_all.txt" "${KEPT_ARGS[@]}" \
+    --out "$WORK/tracked.txt"
   : >"$WORK/deleted.txt" # the retirement rule adds to it
   # every tracked source is the change list, so the retirement rule after the
-  # merge still retires one no build documents (a module without the plugin)
+  # merge still retires one no build documents (a module without the plugin, a
+  # source under a skipped root or under none)
   CHANGE_LIST=$WORK/tracked.txt
 fi
 
@@ -361,23 +370,14 @@ else
   GIT_COMMON=$(cd "$CHECKOUT" && cd "$(git rev-parse --git-common-dir)" && pwd)
 fi
 
-# Each pom.xml directory is a module. A module deleted with its last source is
-# not in this list — its files ride the window's deletions, and the pass delta
-# tombstones them.
+# Each pom.xml directory under a Maven root that builds is a module. A module
+# deleted with its last source is not in this list — its files ride the window's
+# deletions, and the pass delta tombstones them.
 git_paths -C "$TREE" ls-files -z -- '*.java' '*.scala' >"$WORK/jvm_files.txt"
 jvm_files=$(path_count "$WORK/jvm_files.txt")
-mapfile -d '' -t DIRS < <(
-  git_paths -C "$TREE" ls-files -z -- '**/pom.xml' 'pom.xml' \
-    | while IFS= read -r -d '' m; do printf '%s\0' "$(parent_dir "$m")"; done | LC_ALL=C sort -zu
-)
-# JVM sources and no pom at all (an sbt or Gradle build, or a Maven build whose
-# last pom was deleted): the Maven harness has nothing to build, and failing
-# holds the watermark rather than retiring every source. A source outside every
-# module in a tree that has one is not built, and the retirement rule retires it.
-if ((jvm_files > 0 && ${#DIRS[@]} == 0)); then
-  echo "jvm harness: JVM sources and no pom.xml in the tree — nothing for the Maven harness to build" >&2
-  exit 1
-fi
+"$PYTHON" "$HARNESS_DIR/jvm_roots.py" modules --roots "$WORK/roots.bin" \
+  --paths "$WORK/tracked_all.txt" "${KEPT_ARGS[@]}" --out "$WORK/modules.txt"
+mapfile -d '' -t DIRS <"$WORK/modules.txt"
 
 # The root build: sibling artifacts into the local repository (a module's
 # scip-java build resolves them from there, not from the reactor), and the
@@ -385,9 +385,10 @@ fi
 # the root pom lists, those the entry refuses included: one that fails there
 # fails every Scala-only module, and a module that resolves a sibling the failed
 # install left out fails its own build. A tree without JVM sources skips it —
-# no module below has anything to index either.
+# no module below has anything to index either — and so does a tree in which no
+# root that builds owns a source.
 ROOT_BUILD_OK=1
-if ((jvm_files > 0)); then
+if ((jvm_files > 0 && NOTHING_BUILT == 0)); then
   if ! run_build "$TREE" "$(mktemp -d)" "$MAVEN" -B -ntp install -DskipTests \
     >"$WORK/mvn.log" 2>&1; then
     echo "jvm harness: the root mvn install failed ($(tail -1 "$WORK/mvn.log")); it builds every module the root pom lists, kept or not, and a Scala-only module, or one that resolves a sibling it left out, fails the pass" >&2
@@ -451,7 +452,7 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
   # module has no sources of its own, so one a deleted child pom left in its
   # tree is built by no module and the retirement rule retires it.
   if [[ "$packaging" == "pom" ]]; then
-    echo "skip $dir (pom packaging)"
+    echo "skip $(shown "$dir") (pom packaging)"
     return 0
   fi
   work=$(mktemp -d)
@@ -466,14 +467,14 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
   n_java=$(grep -zc '\.java$' "$WORK/module_sources.txt" || true)
   n_scala=$(grep -zc '\.scala$' "$WORK/module_sources.txt" || true)
   if ((n_java == 0 && n_scala == 0)); then
-    echo "skip $dir (no JVM sources)"
+    echo "skip $(shown "$dir") (no JVM sources)"
     return 0
   fi
   if [[ -n "$KEPT_FILE" ]]; then
     local n_kept
     n_kept=$(LC_ALL=C comm -z -12 "$KEPT_FILE" "$WORK/module_sources.txt" | tr -cd '\0' | wc -c)
     if ((n_kept == 0)); then
-      echo "skip $dir (the entry keeps none of its sources)"
+      echo "skip $(shown "$dir") (the entry keeps none of its sources)"
       return 0
     fi
   fi
@@ -492,12 +493,12 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
       if ! "$PYTHON" "$HARNESS_DIR/semanticdb_to_scip.py" \
         --sourceroot "$TREE" --out "$PART" --merge-from "$work/mod.scip" \
         --prefix "$prefix" >"$work/merge.log" 2>&1; then
-        echo "fail $dir: index merge failed: $(tail -1 "$work/merge.log")" >&2
+        echo "fail $(shown "$dir"): index merge failed: $(tail -1 "$work/merge.log")" >&2
         FAIL=1
         return 0
       fi
     else
-      echo "fail $dir: scip-java failed: $(tail -1 "$work/scip-java.log" 2>&1)" >&2
+      echo "fail $(shown "$dir"): scip-java failed: $(tail -1 "$work/scip-java.log" 2>&1)" >&2
       FAIL=1
       return 0
     fi
@@ -506,7 +507,7 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
     # the root build is this module's only payload producer, and it failed:
     # the payloads it left, if any, cover part of the module. Failing holds
     # the watermark; the next pass retries the window.
-    echo "fail $dir: the root build failed and this Scala-only module's payloads cannot be refreshed" >&2
+    echo "fail $(shown "$dir"): the root build failed and this Scala-only module's payloads cannot be refreshed" >&2
     FAIL=1
     return 0
   fi
@@ -559,14 +560,14 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
       --package-name "$pkg" --package-version "$ver" \
       --out "$PART" --prefix "$prefix" "${excludes[@]}" \
       >"$work/converter.log" 2>&1); then
-      echo "fail $dir: semanticdb conversion failed: $(tail -1 "$work/converter.log")" >&2
+      echo "fail $(shown "$dir"): semanticdb conversion failed: $(tail -1 "$work/converter.log")" >&2
       FAIL=1
       return 0
     fi
   done
 
   if ((n_scala > 0 && ${#semdirs[@]} == 0)); then
-    echo "skip $dir: no semanticdb payloads (is the plugin declared? Java-only)"
+    echo "skip $(shown "$dir"): no semanticdb payloads (is the plugin declared? Java-only)"
   fi
 }
 
@@ -593,17 +594,15 @@ fi
 
 # The one retirement rule: a Java or Scala source of the pass's change list
 # that the pass index holds no document for retires, whatever kept it out
-# (its pom deleted, a source outside every module, compiler <excludes>, a
-# moved source directory, a module without the SemanticDB plugin): its earlier
-# compiler rows would otherwise read as current. The apply tombstones only
-# the compiler tier's rows of a deleted path; the fast tier's stay. A failed
-# module never gets here: the pass exited above.
-# A kept list bounds what a pass retires: a source outside it is no source of this pass.
-retirable() {
-  grep -zE '\.(java|scala)$' "$CHANGE_LIST" | LC_ALL=C sort -zu \
-    | if [[ -n "$KEPT_FILE" ]]; then LC_ALL=C comm -z -12 - "$KEPT_FILE"; else cat; fi
-}
-LC_ALL=C comm -z -23 <(retirable) <(LC_ALL=C sort -zu "$WORK/indexed.txt") >>"$WORK/deleted.txt"
+# (its pom deleted, a source outside every module, a source under a skipped
+# root or under none, compiler <excludes>, a moved source directory, a module
+# without the SemanticDB plugin): its earlier compiler rows would otherwise read
+# as current. The apply tombstones only the compiler tier's rows of a deleted
+# path; the fast tier's stay. A failed module never gets here: the pass exited
+# above. The change list holds only the sources the pass keeps, so a kept list
+# bounds what it retires.
+LC_ALL=C comm -z -23 <(grep -zE '\.(java|scala)$' "$CHANGE_LIST" | LC_ALL=C sort -zu) \
+  <(LC_ALL=C sort -zu "$WORK/indexed.txt") >>"$WORK/deleted.txt"
 LC_ALL=C sort -zu "$WORK/deleted.txt" -o "$WORK/deleted.txt"
 
 # upload mode addresses the entry the watermark was read for (ORG / NS)

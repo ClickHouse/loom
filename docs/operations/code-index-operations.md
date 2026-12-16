@@ -955,9 +955,27 @@ build's rows. In this release the build is the harness's Maven build: a root
 `scripts/scip_harness/README.md` describes. A failed build moves no watermark and fails
 the entry's `jvm` record, with kind `harness` unless its output names another cause (a
 full disk, a timeout), and every pass downloads the dependencies again into a Maven
-repository of its own. Gradle, sbt, Bazel, Mill and Ant
-builds are not built: an entry that names `jvm` for a tree with Java or Scala sources and
-no `pom.xml` fails the same way.
+repository of its own. Gradle, sbt, Bazel, Mill and Ant builds are not built
+(_Build roots_ below).
+
+**Build roots.** A pass builds by build root, read from the commit: each directory that
+holds a `pom.xml`, a Gradle settings or build script or a `build.sbt` with no such file in
+a directory above it, except under a directory named `src`. A Maven root builds. A Gradle
+or sbt root is skipped with the reason `not built by this Loom version`, on a
+`>> jvm root skipped: <dir> (<tool>: <reason>)` line of the pass's output (`./` is the
+repository root), and a build nested inside a root is not built. A source belongs to the
+deepest root above it, or to none. A commit that changes a root's build files (a `pom.xml`
+under it, `.mvn/`, `mvnw`, or a root file of any tool in its own directory) re-reads every
+source of that root at the next pass. Sources
+under a skipped root or under no root are retired: their compiler rows are tombstoned and
+the fast tier's stay. Only the sources the entry keeps count, so a root whose sources the
+entry's `path_prefixes` or denylist refuse is not built and is named in no note line.
+When no root that builds owns a source, the harness prints
+`>> jvm: no build root builds this tree:` with each skipped root and its reason, and the
+sources under no root: the worker records it as the note below, and an upload exits 1 with
+nothing uploaded and the watermark where it was. When a root builds and other sources are
+left out, the harness prints `>> jvm: sources left out of the build:` with the same
+entries; the worker logs that line at info, and the entry's record reads ok.
 
 | Setting                                     | Default        | What it does                                                                                                 |
 | ------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------ |
@@ -1048,7 +1066,9 @@ What each place shows for the tier:
 
 Limits: the build's output is not removed after a pass; there is no weekly full JVM run;
 Kotlin is not indexed; modules a Maven profile adds and Java no javac compiles get no
-compiler rows; registries on private addresses and credentials for self-registered
+compiler rows; a change to a parent pom in a sibling directory, with no aggregator pom
+above both, re-reads only the parent's root, so a module that names it by `<relativePath>`
+keeps its rows until its own root's files change; registries on private addresses and credentials for self-registered
 entries are not reachable; the image carries one JDK (21), so a Maven toolchain
 (`toolchains.xml`) and a build for Java 7 or older, or for a release above the tier's JDK,
 fail, and a build that runs `jlink` fails since the image's JDK has no `jmods/`; the

@@ -5,11 +5,13 @@ builds a worktree of it, leaving the checkout as it was, stays quiet when the
 watermark is already there, leaves alone an entry that names no jvm
 producer, builds one index for the whole pass (the builds run as repository jobs
 and never see the writer token), and fails the whole pass when a module's
-producer fails. In job mode, the in-server worker's, it builds in the checkout
+producer fails. Build roots decide what a pass builds and re-reads: a tree no root
+builds has its sources retired with the nothing-built line, and an upload of it
+fails. In job mode, the in-server worker's, it builds in the checkout
 itself, which must be at head, with no worktree and no build job, and gives every
 JVM a heap and a temporary directory. The server-side reads are a stub `python`
-that answers the identity line; the build helper is the real one on a host
-without the sandbox; scip-java and mvn run as stubs."""
+that answers the identity line; the build roots and the build helper are the real
+ones, the helper on a host without the sandbox; scip-java and mvn run as stubs."""
 
 from __future__ import annotations
 
@@ -36,9 +38,9 @@ from tests.unit.code_fixtures import repo_config
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "run_jvm_delta.sh"
 
 _FAKE_PYTHON = """#!/usr/bin/env bash
-# the path-list filter, the pom reader and the build helper are real; the
-# converters and the identity query are stubbed
-if [[ "$1" == *utf8_paths.py || "$1" == "-c" ]]; then exec "__REAL_PYTHON__" "$@"; fi
+# the path-list filter, the build roots, the pom reader and the build helper are
+# real; the converters and the identity query are stubbed
+if [[ "$1" == *utf8_paths.py || "$1" == *jvm_roots.py || "$1" == "-c" ]]; then exec "__REAL_PYTHON__" "$@"; fi
 if [[ "$1" == *jvm_build.py ]]; then
   # The real helper, in the directory the harness runs it from, on a host
   # without the sandbox: it starts the build as a plain child with its
@@ -928,11 +930,18 @@ def test_stale_payloads_after_a_failed_root_build_fail_the_pass(tmp_path: Path) 
     assert not delta.exists()
 
 
-def test_jvm_sources_without_any_pom_fail_the_pass(tmp_path: Path) -> None:
-    """A tree with JVM sources and no pom.xml at all (an sbt or Gradle build
-    with the producer set) cannot be indexed by the Maven harness: the pass
-    fails before any build, rather than retiring every source and advancing the
-    watermark."""
+def _no_build_call(calls: Path) -> bool:
+    text = calls.read_text() if calls.exists() else ""
+    return "mvn " not in text and "scip-java" not in text
+
+
+def test_jvm_sources_under_no_root_are_retired_with_the_nothing_built_line(
+    tmp_path: Path,
+) -> None:
+    """A tree whose JVM sources lie under no build root (a Mill, Bazel or Ant build, or
+    a Maven build whose last pom was deleted) builds nothing: the offline pass says so
+    in the nothing-built line, retires every source and exits 0, so the worker records
+    a note rather than a failure that would hold the watermark on every pass."""
     work = tmp_path / "work"
     work.mkdir()
     _git(work, "init", "-q", "-b", "main")
@@ -940,15 +949,19 @@ def test_jvm_sources_without_any_pom_fail_the_pass(tmp_path: Path) -> None:
     head = _commit_all(work, "init")
     _bins(tmp_path)
     done = _offline_pass(tmp_path, work, "--full", head)
-    assert done.returncode != 0
-    assert "no pom.xml" in done.stderr
-    assert not (tmp_path / "calls").exists()  # no build ran and no converter
+    assert done.returncode == 0, done.stderr
+    assert (
+        ">> jvm: no build root builds this tree: 1 source in no build root (no pom.xml, "
+        "Gradle or sbt build file above it; first: a.scala)\n"
+    ) in done.stdout
+    assert _no_build_call(tmp_path / "calls")
+    assert "deleted a.scala" in (tmp_path / "calls").read_text()
 
 
 def test_a_jvm_source_outside_every_module_is_retired(tmp_path: Path) -> None:
     """A module tree plus a JVM source under no pom: no build compiles it, so the
     pass retires its compiler rows as it does for any source no build documents,
-    and the module's own source keeps its document."""
+    names it in the left-out line, and the module's own source keeps its document."""
     work = tmp_path / "work"
     work.mkdir()
     _git(work, "init", "-q", "-b", "main")
@@ -958,16 +971,23 @@ def test_a_jvm_source_outside_every_module_is_retired(tmp_path: Path) -> None:
     (work / "stray.scala").write_text("object S {}\n")
     head = _commit_all(work, "init")
     _bins(tmp_path)
-    calls = _offline(tmp_path, work, "--full", head)
+    done = _offline_pass(tmp_path, work, "--full", head)
+    assert done.returncode == 0, done.stderr
+    assert (
+        ">> jvm: sources left out of the build: 1 source in no build root (no pom.xml, "
+        "Gradle or sbt build file above it; first: stray.scala)\n"
+    ) in done.stdout
+    assert "no build root builds" not in done.stdout
+    calls = (tmp_path / "calls").read_text()
     assert "deleted stray.scala" in calls
     assert "deleted mod/a.java" not in calls
 
 
-def test_a_pom_only_change_reindexes_the_modules_it_touches(tmp_path: Path) -> None:
-    """Enabling the semanticdb plugin in a pom makes the module's unchanged
-    Scala sources indexable. A pom-only window must therefore emit the whole
-    module's documents, not an empty delta that advances the watermark past
-    sources whose rows never land."""
+def test_a_pom_only_change_reindexes_the_root_it_belongs_to(tmp_path: Path) -> None:
+    """Enabling the semanticdb plugin in a pom makes the unchanged Scala sources of its
+    root indexable. A pom-only window must therefore emit the whole root's documents,
+    not an empty delta that advances the watermark past sources whose rows never land.
+    The sibling root `other`, whose build files did not change, is not re-read."""
     work = tmp_path / "work"
     work.mkdir()
     _git(work, "init", "-q", "-b", "main")
@@ -975,6 +995,9 @@ def test_a_pom_only_change_reindexes_the_modules_it_touches(tmp_path: Path) -> N
     (work / "mod" / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "mod"))
     (work / "mod" / "a.scala").write_text("object A {}\n")
     (work / "mod" / "b.scala").write_text("object B {}\n")
+    (work / "other").mkdir()
+    (work / "other" / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "other"))
+    (work / "other" / "c.java").write_text("class C {}\n")
     _git(work, "add", "-A")
     _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
     base = _git(work, "rev-parse", "HEAD")
@@ -990,14 +1013,15 @@ def test_a_pom_only_change_reindexes_the_modules_it_touches(tmp_path: Path) -> N
     assert "mod/src/main/java" not in str(changed)  # paths are tracked as written
     assert any(c.endswith("a.scala") for c in changed), changed
     assert any(c.endswith("b.scala") for c in changed), changed
+    assert "changed other/c.java" not in calls
     assert "semanticdb_to_scip.py" in calls  # the module was actually rebuilt
 
 
 def test_a_root_pom_only_change_reindexes_the_whole_tree(tmp_path: Path) -> None:
-    """A single-module tree keeps its pom at the root (dirname '.'). A
-    plugin declaration or compiler setting there affects every source, so
-    the pom-only window must expand to all of them — skipping dirname '.' is
-    the common Maven layout being left unindexed."""
+    """A single-module tree keeps its pom at the repository root, the build root
+    `.`, which owns every source. A plugin declaration or compiler setting there
+    affects every source, so the pom-only window must expand to all of them —
+    skipping `.` is the common Maven layout being left unindexed."""
     work = tmp_path / "work"
     work.mkdir()
     _git(work, "init", "-q", "-b", "main")
@@ -1070,10 +1094,9 @@ def test_a_non_root_parent_does_not_convert_its_child_payloads(tmp_path: Path) -
     assert any("--prefix parent/child" in line for line in calls.splitlines())
 
 
-def test_a_tree_whose_last_pom_is_deleted_fails_every_pass(tmp_path: Path) -> None:
-    """The only pom is deleted while its source remains: the tree has JVM sources
-    and no pom, so the deletion pass fails, and so does a later window that changes
-    the source. Nothing is written and the watermark holds."""
+def _last_pom_deleted(tmp_path: Path) -> tuple[Path, str, str, str]:
+    """`mod/pom.xml` and `mod/A.java` at the first commit, the pom deleted at the second,
+    the source edited at the third."""
     work = tmp_path / "deletion-work"
     work.mkdir()
     _git(work, "init", "-q", "-b", "main")
@@ -1084,13 +1107,45 @@ def test_a_tree_whose_last_pom_is_deleted_fails_every_pass(tmp_path: Path) -> No
     (work / "mod" / "pom.xml").unlink()
     head = _commit_all(work, "pom gone")
     (work / "mod" / "A.java").write_text("class A { int n; }\n")
-    later = _commit_all(work, "edit A")
+    return work, base, head, _commit_all(work, "edit A")
+
+
+def test_a_tree_whose_last_pom_is_deleted_retires_its_sources_on_every_pass(
+    tmp_path: Path,
+) -> None:
+    """The only pom is deleted while its source remains: the source lies under no root,
+    so the deletion pass and a later window that changes the source each build nothing,
+    print the nothing-built line, retire the source and exit 0."""
+    work, base, head, later = _last_pom_deleted(tmp_path)
     _bins(tmp_path)
     for window in ((base, head), (head, later)):
+        (tmp_path / "calls").unlink(missing_ok=True)
         done = _offline_pass(tmp_path, work, *window)
-        assert done.returncode != 0, window
-        assert "no pom.xml" in done.stderr
-        assert not (tmp_path / "delta.json").exists()
+        assert done.returncode == 0, (window, done.stderr)
+        assert (
+            ">> jvm: no build root builds this tree: 1 source in no build root (no pom.xml, "
+            "Gradle or sbt build file above it; first: mod/A.java)\n"
+        ) in done.stdout
+        assert _no_build_call(tmp_path / "calls"), window
+        calls = (tmp_path / "calls").read_text()
+        assert "deleted mod/A.java" in calls and "changed mod/A.java" not in calls
+
+
+def test_an_upload_of_a_tree_no_root_builds_uploads_nothing(tmp_path: Path) -> None:
+    """An upload has no note to record, and `entry-lock --tier` would record ok: the
+    nothing-built line ends it with exit 1 before the window, with nothing uploaded and
+    no worktree added, so the watermark holds."""
+    work, base, head, _ = _last_pom_deleted(tmp_path)
+    r = {"checkout": work, "bin": _bins(tmp_path), "calls": tmp_path / "calls"}
+    done = _script(r, FAKE_IDENT=_ident(base, head, ""))
+    assert done.returncode == 1
+    assert ">> jvm: no build root builds this tree: " in done.stdout
+    assert (
+        "jvm harness: no build root builds this tree — nothing uploaded, the watermark holds"
+        in done.stderr
+    )
+    assert not (tmp_path / "calls").exists()  # no build, no converter, no upload
+    assert _git(work, "worktree", "list", "--porcelain").count("worktree ") == 1
 
 
 def test_the_build_commands_see_only_an_allowlisted_environment(tmp_path: Path) -> None:
@@ -1200,11 +1255,12 @@ def test_no_hook_of_the_checkout_runs_in_a_pass(tmp_path: Path) -> None:
 
 
 def test_a_deleted_parent_pom_does_not_retire_a_surviving_child_module(tmp_path: Path) -> None:
-    """The parent pom is deleted, but the child module still has its own pom
-    and its Java source is live: the child's source is rebuilt, not retired.
-    `Root.java`, which no module claims any more, is retired on the deletion
-    pass and again by a later window that changes it, which succeeds as the
-    deletion pass did."""
+    """The root's pom is deleted, so no root holds the top any more and `child` is a
+    root of its own. Every source under the deleted pom's directory is re-read: the
+    child's live Java source is rebuilt from its new root, not retired. `Root.java`,
+    which lies under no root now, is retired on the deletion pass, named in the
+    left-out line, and retired again by a later window that changes it, which succeeds
+    as the deletion pass did."""
     work = _payload_work(
         tmp_path,
         "parent-work",
@@ -1218,7 +1274,11 @@ def test_a_deleted_parent_pom_does_not_retire_a_surviving_child_module(tmp_path:
     (work / "pom.xml").unlink()
     head = _commit_all(work, "parent pom gone")
     _bins(tmp_path)
-    text = _offline(tmp_path, work, base, head)
+    done = _offline_pass(tmp_path, work, base, head)
+    assert done.returncode == 0, done.stderr
+    assert "sources left out of the build: 1 source in no build root" in done.stdout
+    assert "first: Root.java)" in done.stdout
+    text = (tmp_path / "calls").read_text()
     assert "changed child/A.java" in text  # the live child is rebuilt
     assert "deleted child/A.java" not in text
     assert "deleted Root.java" in text
@@ -1629,7 +1689,8 @@ done
 def test_a_deleted_child_pom_under_a_surviving_parent_retires_the_child_s_sources(
     tmp_path: Path,
 ) -> None:
-    """`a/b/pom.xml` is deleted and `a/pom.xml`, a jar module, survives. `a`'s build
+    """`a/b/pom.xml` is deleted and `a/pom.xml`, a jar module, survives. The deleted pom
+    is a build file of the root `.`, so every source of the root is re-read. `a`'s build
     compiles `a/src/main/java`, not its former child's sources, so the child's source
     is retired rather than left with the rows `b` wrote; `a`'s own source is rebuilt."""
     work = _payload_work(
@@ -1716,9 +1777,12 @@ def test_two_deleted_poms_leave_a_surviving_module_s_unchanged_source_live(
     tmp_path: Path, deleted_poms: tuple[str, ...], survivor: str, retired: tuple[str, ...]
 ) -> None:
     """Whichever deleted pom the window lists last, a module that still has its
-    pom keeps its unchanged source: it is rebuilt, not retired. The sources no
-    surviving module claims are retired, on the deletion pass and again by a
-    later window that changes them, which succeeds as the deletion pass did."""
+    pom keeps its unchanged source: it is rebuilt, not retired. Under a surviving
+    root `.` the deleted poms are its build files, so every source of the root is
+    re-read; with the root's own pom deleted, every source under it is re-read and
+    `core` builds as a root of its own. The sources no surviving module claims are
+    retired, on the deletion pass and again by a later window that changes them,
+    which succeeds as the deletion pass did."""
     files = {
         f"{survivor}/pom.xml": _POM.replace("__ARTIFACT__", "survivor"),
         f"{survivor}/src/main/java/B.java": "class B {}\n",
@@ -1836,7 +1900,8 @@ def test_a_changed_parent_pom_beside_its_child_re_emits_the_child_s_sources(
 ) -> None:
     """`app/pom.xml` names `parent/pom.xml` by `<relativePath>`, so a change to the
     parent (the Scala plugin removed) reaches `app`'s unchanged sources from outside
-    its directory. Every tracked source joins the change list: the Scala source no
+    its directory. Both sit under the root `.`, so the parent is a build file of that
+    root and every source of the root joins the change list: the Scala source no
     build documents any more is retired, and the Java source scip-java documents is
     re-emitted."""
     work = _payload_work(
@@ -1870,9 +1935,9 @@ _SAME_IN_EN_US = ("\ue000", "\ue001")
 
 def test_names_a_locale_collates_equal_both_reach_the_converter(tmp_path: Path) -> None:
     """In en_US.UTF-8 two distinct names can compare equal, and `sort -u` keeps one.
-    A pom change puts every tracked source in the change list and the window deletes
-    two sources: each list keeps both names of a pair, so every source is re-emitted
-    or retired, whatever locale the harness runs in."""
+    A change to the root pom puts every source of the root in the change list and the
+    window deletes two sources: each list keeps both names of a pair, so every source
+    is re-emitted or retired, whatever locale the harness runs in."""
     locale = {"LC_ALL": "en_US.UTF-8"}
     pair = "".join(f"{c}\0" for c in _SAME_IN_EN_US).encode()
     kept = subprocess.run(["sort", "-zu"], input=pair, capture_output=True, env=locale)
@@ -1896,10 +1961,12 @@ def test_names_a_locale_collates_equal_both_reach_the_converter(tmp_path: Path) 
 
 
 def test_an_upload_builds_only_the_modules_the_entry_keeps(tmp_path: Path) -> None:
-    """`vendor/lib` (the built-in denylist) and `src/it/fixture` (an `exclude` glob,
-    an IT fixture whose pom Maven cannot resolve) hold sources the apply refuses, and
-    their builds fail. The upload skips both with a skip line, builds `app`, and
-    uploads its documents: the pass stays green."""
+    """`vendor/lib` (the built-in denylist) holds sources the apply refuses, and its
+    build fails: the upload skips it with a skip line, builds `app`, and uploads its
+    documents, so the pass stays green. `src/it/fixture` (an `exclude` glob, an IT
+    fixture whose pom Maven cannot resolve) has a `src` segment, so its pom is no root
+    and no module; its refused source is no source of the pass, so no note line names
+    it, and the root module, which holds it, is skipped as keeping none of its own."""
     work = _payload_work(
         tmp_path,
         "keep-work",
@@ -1923,10 +1990,74 @@ def test_an_upload_builds_only_the_modules_the_entry_keeps(tmp_path: Path) -> No
     done = _script(r, FAKE_IDENT=_ident("", head, "", keep=keep))
     assert done.returncode == 0, done.stderr
     assert "skip vendor/lib (the entry keeps none of its sources)" in done.stdout
-    assert "skip src/it/fixture (the entry keeps none of its sources)" in done.stdout
+    assert "skip ./ (the entry keeps none of its sources)" in done.stdout
+    assert "src/it/fixture" not in done.stdout
+    assert ">> jvm:" not in done.stdout  # no note line
     calls = (tmp_path / "calls").read_text()
     assert calls.count("scip-java index") == 1  # app's build alone
     assert "--prefix app" in calls
+
+
+def _tree(tmp_path: Path, name: str, files: dict[str, str]) -> tuple[Path, str]:
+    """A repository holding `files` alone, committed, and its commit."""
+    work = tmp_path / name
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "main")
+    for rel, text in files.items():
+        (work / rel).parent.mkdir(parents=True, exist_ok=True)
+        (work / rel).write_text(text)
+    return work, _commit_all(work, "init")
+
+
+def test_a_refused_root_is_in_no_note(tmp_path: Path) -> None:
+    """An entry indexing `app/` only, beside a Gradle root `tools` with a source: the
+    root gets its skip line, as every skipped root does, but the entry keeps none of
+    its sources, so no note line names it and the pass reads as fully built."""
+    work, head = _tree(
+        tmp_path,
+        "refused-root",
+        {
+            "app/pom.xml": _POM.replace("__ARTIFACT__", "app"),
+            "app/src/main/java/A.java": "class A {}\n",
+            "tools/settings.gradle": "rootProject.name = 'tools'\n",
+            "tools/src/main/java/T.java": "class T {}\n",
+        },
+    )
+    r = {"checkout": work, "bin": _bins(tmp_path), "calls": "calls"}
+    done = _script(r, FAKE_IDENT=_ident("", head, "", keep=json.dumps({"path_prefixes": ["app/"]})))
+    assert done.returncode == 0, done.stderr
+    assert ">> jvm root skipped: tools (gradle: not built by this Loom version)\n" in done.stdout
+    assert ">> jvm:" not in done.stdout
+    calls = (tmp_path / "calls").read_text()
+    assert calls.count("scip-java index") == 1
+    assert "tools/src/main/java/T.java" not in calls  # in no change list, not retired
+
+
+def test_roots_known_before_a_tree(tmp_path: Path) -> None:
+    """The roots are read from the commit: an upload whose window holds no JVM change
+    prints them (a skipped Gradle root beside a Maven one, and the left-out line naming
+    it) and adds no worktree."""
+    work, base = _tree(
+        tmp_path,
+        "roots-work",
+        {
+            "svc/pom.xml": _POM.replace("__ARTIFACT__", "svc"),
+            "svc/A.java": "class A {}\n",
+            "g/build.gradle": "plugins { id 'java' }\n",
+            "g/G.java": "class G {}\n",
+        },
+    )
+    (work / "readme.txt").write_text("docs\n")
+    head = _commit_all(work, "docs")
+    r = {"checkout": work, "bin": _bins(tmp_path), "calls": tmp_path / "calls"}
+    done = _script(r, FAKE_IDENT=_ident(base, head, ""))
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.startswith(
+        ">> jvm root skipped: g (gradle: not built by this Loom version)\n"
+        ">> jvm: sources left out of the build: g (gradle: not built by this Loom version)\n"
+        ">> no jvm changes in "
+    ), done.stdout
+    assert _git(work, "worktree", "list", "--porcelain").count("worktree ") == 1
 
 
 def test_an_upload_builds_no_module_outside_the_entry_s_prefixes(tmp_path: Path) -> None:
@@ -2206,8 +2337,8 @@ def test_job_mode_writes_delta_version_3(tmp_path: Path) -> None:
     """The real converter on a Scala tree no payload documents: its source retires."""
     work, head = _job_tree(tmp_path, "a.scala", "object A {}\n")
     real_converter = _FAKE_PYTHON.replace(
-        'if [[ "$1" == *utf8_paths.py || "$1" == "-c" ]]',
-        'if [[ "$1" == *utf8_paths.py || "$1" == *scip_to_delta.py || "$1" == "-c" ]]',
+        'if [[ "$1" == *utf8_paths.py || "$1" == *jvm_roots.py || "$1" == "-c" ]]',
+        'if [[ "$1" == *utf8_paths.py || "$1" == *jvm_roots.py || "$1" == *scip_to_delta.py || "$1" == "-c" ]]',
     )
     _bins(
         tmp_path,
