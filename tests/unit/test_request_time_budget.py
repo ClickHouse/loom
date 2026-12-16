@@ -19,7 +19,7 @@ from server.transport import gates, mcp_call
 from server.transport import http as http_mod
 from server.transport import mcp as mcp_mod
 from server.transport.request_scope import HTTPApplication
-from tests.unit.mcp_probe import FLAT_PATH, FLAT_TOOL, serve_probe
+from tests.unit.mcp_probe import FLAT_PATH, FLAT_TOOL, _Out, serve_probe
 
 _DELAY_S = 0.06
 # The probe serves with `gates.admitted` stubbed; the gate-wait tests put it back.
@@ -38,11 +38,10 @@ class _Delay:
         await self.app(scope, receive, send)
 
 
-@pytest.fixture
-def rows(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+def _recorded(monkeypatch: pytest.MonkeyPatch, handler: Any = None) -> dict[str, Any]:
     """The probe op on both transports with a 50 ms budget, recording each ledger row's
-    latency and each budget violation."""
-    probe = serve_probe(monkeypatch)
+    latency and each budget violation; `handler` in place of the probe's own."""
+    probe = serve_probe(monkeypatch, handler)
     monkeypatch.setitem(OP_BUDGETS_P99_MS, "test.refusal_probe", 50)
     seen: dict[str, Any] = {"latency": [], "violations": [], "tokens": probe["tokens"]}
 
@@ -59,6 +58,11 @@ def rows(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(mcp_outcome, "_emit_mcp_event", _mcp_row)
     monkeypatch.setattr(common, "emit_budget_violation", _violation)
     return seen
+
+
+@pytest.fixture
+def rows(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    return _recorded(monkeypatch)
 
 
 def _timing(header: str) -> dict[str, int]:
@@ -127,6 +131,46 @@ def test_the_admitted_calls_waits_do_not_count_against_the_op(
     (latency,) = rows["latency"]
     assert latency >= _DELAY_S * 1000
     assert rows["violations"] == []
+
+
+@pytest.mark.parametrize("transport", ["http", "mcp"])
+def test_the_wait_for_the_row_of_a_namespace_the_handler_admitted_does_not_count_against_the_op(
+    monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    """The audit row of a restricted namespace the handler's own check admitted the caller
+    on is written once the handler has answered, and is a wait the op's budget does not
+    price: it counts in the request's latency, and its budget gains it."""
+    from fastapi.testclient import TestClient
+
+    async def _notes(_inp: Any) -> _Out:
+        # Another pair than the one the call names, whose row is the gate's.
+        request_work.note_row_namespace("acme", "held")
+        return _Out()
+
+    async def _waits(*_: Any, **__: Any) -> bool:
+        await asyncio.sleep(_DELAY_S)
+        return True
+
+    seen = _recorded(monkeypatch, _notes)
+    monkeypatch.setattr("server.identity.app.restricted_access.note_restricted_access", _waits)
+    body = {"org": "acme", "namespace": "n"}
+    if transport == "http":
+        app = HTTPApplication()
+        app.include_router(http_mod.build_router())
+        r = TestClient(app).post(FLAT_PATH, json=body, headers={"Authorization": "Bearer alice"})
+        assert r.status_code == 200, r.text
+    else:
+
+        async def _call() -> dict[str, Any]:
+            params = {"name": FLAT_TOOL, "arguments": body}
+            with request_work.http_owner({}):
+                return await mcp_call._call_tool(1, params, auth=seen["tokens"]["alice"])
+
+        out = asyncio.run(_call())
+        assert out["result"]["isError"] is False, out
+    (latency,) = seen["latency"]
+    assert latency >= _DELAY_S * 1000
+    assert seen["violations"] == []
 
 
 async def test_a_history_policy_wait_does_not_count_against_the_op(

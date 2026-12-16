@@ -2148,7 +2148,7 @@
         "code_scip_jvm_bin_dir": {
           "default": "",
           "type": "string",
-          "description": "Directory holding java, javac, mvn and scip-java, searched before PATH; empty = PATH only."
+          "description": "Directory holding java, javac, mvn, sbt and scip-java, searched before PATH; empty = PATH only."
         },
         "code_scip_jvm_cache": {
           "default": "var/jvmcache",
@@ -2158,7 +2158,7 @@
         "code_scip_jvm_delta_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "JVM compiler-tier deltas: the repository's Maven or Gradle build as one repository job (sandboxed for a self-registered entry), indexed by scip-java (and SemanticDB for Scala), for an entry whose scip_producer is \"jvm\" (explicit, or inferred from a root pom.xml, settings.gradle(.kts) or build.gradle(.kts)). Linux only. Needs a JDK 17 or newer (JDK 21 in the image), Maven and scip-java (scripts/install-jvm-toolchain.sh; in the image)."
+          "description": "JVM compiler-tier deltas: the repository's Maven, Gradle or sbt build as one repository job (sandboxed for a self-registered entry), indexed by scip-java (and SemanticDB for Scala), for an entry whose scip_producer is \"jvm\" (explicit, or inferred from a root pom.xml, settings.gradle(.kts), build.gradle(.kts) or build.sbt). Linux only. Needs a JDK 17 or newer (JDK 21 in the image), Maven and scip-java, and sbt for sbt builds (scripts/install-jvm-toolchain.sh; in the image)."
         },
         "code_scip_jvm_delta_interval_seconds": {
           "default": 900,
@@ -2174,7 +2174,7 @@
           "default": 4096,
           "minimum": 512,
           "type": "integer",
-          "description": "Heap (MiB) of each JVM the build starts: Maven's, the javac it forks, scip-java's, and Gradle's build JVM when the repository's org.gradle.jvmargs sets no -Xmx. Capped at three quarters of code_sandbox_memory_mb, which bounds each process's data memory. Maven keeps a -Xmx that the repository's .mvn/jvm.config sets."
+          "description": "Heap (MiB) of each JVM the build starts: Maven's, the javac it forks, scip-java's, sbt's, and Gradle's build JVM when the repository's org.gradle.jvmargs sets no -Xmx. Capped at three quarters of code_sandbox_memory_mb, which bounds each process's data memory. Maven keeps a -Xmx that the repository's .mvn/jvm.config sets, and sbt one that its .jvmopts, or a -J option of its .sbtopts, sets."
         },
         "code_scip_lock_dir": {
           "default": "var/cron/locks",
@@ -7121,7 +7121,7 @@
           "default": 30,
           "minimum": 5,
           "type": "integer",
-          "description": "Seconds the knowledge delivery worker holds a knowledge document's delivery before another may take it; also the lease of each publish job the delivery worker's publish loop claims, and half of it bounds that loop's pass; also the lease of a content send's delivery row (evidence, chunks, user corrections), which an erasure waits out when its sender stopped; also how long the conflict resolver sets aside a row whose flagged peer is not yet in ClickHouse."
+          "description": "Seconds the knowledge delivery worker holds a knowledge document's delivery before another may take it; also the lease of each publish job the delivery worker's publish loop claims, and half of it bounds that loop's pass; also the lease of a content send's delivery row (evidence, chunks, user corrections, search documents no delivery owes), which an erasure waits out when its sender stopped; also how long the conflict resolver sets aside a row whose flagged peer is not yet in ClickHouse."
         },
         "pg_delivery_max_attempts": {
           "default": 10,

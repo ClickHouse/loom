@@ -831,7 +831,9 @@ parses its output. Editing a prompt needs a deploy.
 Provider clients report available usage to a per-op accumulator
 (`server/observability/cost_accumulator.py`). Both transports bind it per request; the
 worker supervisor binds it per pass. Prices come from `PRICE_PER_1K_TOKENS` in the same
-module, with cache-read and cache-write multipliers. An unlisted model contributes a
+module, with cache-read and cache-write multipliers. A request past its model's
+long-context threshold (`_LONG_CONTEXT`, cached input counted) bills every token at that
+tier's multiples of those rates. An unlisted model contributes a
 zero cost estimate and logs one warning. Missing embedding usage also leaves the
 numeric ledger incomplete. These zeros do not establish zero provider spend.
 

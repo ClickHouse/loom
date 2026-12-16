@@ -1698,25 +1698,27 @@ class CodeSettings(BaseModel):
     # GOPRIVATE and GONOSUMDB for the Go delta harness: module paths fetched directly,
     # without the proxy or checksum database (a vanity import host). Empty = none.
     code_scip_go_private: str = ""
-    # JVM compiler-tier deltas: the repository's Maven or Gradle build as one repository
-    # job (sandboxed for a self-registered entry), indexed by scip-java (and SemanticDB for
-    # Scala), for an entry whose scip_producer is "jvm" (explicit, or inferred from a root
-    # pom.xml, settings.gradle(.kts) or build.gradle(.kts)). Linux only. Needs a JDK 17 or
-    # newer (JDK 21 in the image), Maven and scip-java (scripts/install-jvm-toolchain.sh;
-    # in the image).
+    # JVM compiler-tier deltas: the repository's Maven, Gradle or sbt build as one
+    # repository job (sandboxed for a self-registered entry), indexed by scip-java (and
+    # SemanticDB for Scala), for an entry whose scip_producer is "jvm" (explicit, or
+    # inferred from a root pom.xml, settings.gradle(.kts), build.gradle(.kts) or
+    # build.sbt). Linux only. Needs a JDK 17 or newer (JDK 21 in the image), Maven and
+    # scip-java, and sbt for sbt builds (scripts/install-jvm-toolchain.sh; in the image).
     code_scip_jvm_delta_enabled: bool = True
     # Seconds between JVM delta passes.
     code_scip_jvm_delta_interval_seconds: int = 900
     # The scip-java launcher: a name looked up in code_scip_jvm_bin_dir, then on PATH; or a path.
     code_scip_java_path: str = "scip-java"
-    # Directory holding java, javac, mvn and scip-java, searched before PATH; empty = PATH only.
+    # Directory holding java, javac, mvn, sbt and scip-java, searched before PATH; empty =
+    # PATH only.
     code_scip_jvm_bin_dir: str = ""
     # Seconds the JVM delta harness may run before it is killed; also the pass deadline.
     code_scip_jvm_delta_timeout_seconds: int = 7200
-    # Heap (MiB) of each JVM the build starts: Maven's, the javac it forks, scip-java's, and
-    # Gradle's build JVM when the repository's org.gradle.jvmargs sets no -Xmx. Capped at
-    # three quarters of code_sandbox_memory_mb, which bounds each process's data memory.
-    # Maven keeps a -Xmx that the repository's .mvn/jvm.config sets.
+    # Heap (MiB) of each JVM the build starts: Maven's, the javac it forks, scip-java's,
+    # sbt's, and Gradle's build JVM when the repository's org.gradle.jvmargs sets no -Xmx.
+    # Capped at three quarters of code_sandbox_memory_mb, which bounds each process's data
+    # memory. Maven keeps a -Xmx that the repository's .mvn/jvm.config sets, and sbt one
+    # that its .jvmopts, or a -J option of its .sbtopts, sets.
     code_scip_jvm_heap_mb: int = Field(default=4096, ge=512)
     # Root of the JVM build caches kept across passes: one directory per entry beneath it
     # (<root>/<org>/<namespace>), never shared between repositories, removed with the
@@ -6773,9 +6775,9 @@ class StorageSettings(BaseModel):
     # Seconds the knowledge delivery worker holds a knowledge document's delivery before
     # another may take it; also the lease of each publish job the delivery worker's publish
     # loop claims, and half of it bounds that loop's pass; also the lease of a content
-    # send's delivery row (evidence, chunks, user corrections), which an erasure waits out
-    # when its sender stopped; also how long the conflict resolver sets aside a row whose
-    # flagged peer is not yet in ClickHouse.
+    # send's delivery row (evidence, chunks, user corrections, search documents no delivery
+    # owes), which an erasure waits out when its sender stopped; also how long the conflict
+    # resolver sets aside a row whose flagged peer is not yet in ClickHouse.
     pg_delivery_lease_seconds: int = Field(default=30, ge=5)
     # Publication of committed memory revisions (the publication lanes, which every
     # serving process runs) and knowledge documents a request did not publish (the

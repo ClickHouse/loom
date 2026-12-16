@@ -13,6 +13,9 @@ from typing import Any
 import pydantic
 import pytest
 
+from server.auth import authz
+from server.auth.jwt import AuthInfo
+from server.core import request_work
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.insights.api.models_audit import AuditListInput
 from server.insights.app import audit as handler
@@ -21,12 +24,19 @@ from server.knowledge.app import sources
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.source_links import document_addresses
 from server.knowledge.store import sources as sources_store
+from server.operations.registry import OPERATIONS_BY_NAME
+from server.transport import gates
 from tests.unit.ch_fake import RecordingCH
 
 ORG, NS = "acme", "legal"
 TEAM, CHANNEL = "T0123ABCD", "C0123ABCD"
 PERMALINK = f"https://acme.slack.com/archives/{CHANNEL}/p1701234567123456"
 DOC = "https://docs.google.com/document/d/1AbC/edit"
+# The scope gate itself, before the `admin` fixture stubs it.
+_ROW_IN_SCOPE = authz.row_in_scope
+_ADMIN = AuthInfo(
+    subject="ann", org=ORG, namespaces=(NS,), roles=(handler.Role.ADMIN,), is_service_account=False
+)
 
 
 @pytest.fixture()
@@ -152,9 +162,19 @@ async def test_a_day_with_no_document_reads_no_page(
         noted.append(at)
 
     monkeypatch.setattr(restricted, "note_restricted_access", note)
+    # The scope gate over the fixture's role check: it notes the namespace it admits the
+    # caller on, and the transport writes the row once the handler has answered.
+    monkeypatch.setattr(authz, "row_in_scope", _ROW_IN_SCOPE)
     fake = RecordingCH().on("AS h", []).install(monkeypatch, "server.insights.app.audit")
     day = {"document_source": "board-calls", "document_day": date(2026, 11, 4)}
-    out = await handler.handle_audit_list(_check(namespace=NS, **day))
+    request_work.begin()
+    out = await gates.handled(
+        OPERATIONS_BY_NAME["audit.list"],
+        _ADMIN,
+        None,
+        _check(namespace=NS, **day),
+        transport="http",
+    )
     assert out.rows == [] and out.next_cursor is None and out.document_sha256s == []
     assert len(fake.calls) == 1
     assert [(n["op"], n["namespace"]) for n in noted] == [("audit.list", NS)]
