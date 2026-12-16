@@ -99,6 +99,7 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
     after = decode_bound_key(input.cursor, scope) if input.cursor else ""
     narrowed = await _namespace_filter(input)
     if narrowed is None:
+        # not a setting: `total` counts the users listed, none with the restricted set unread
         return AdminUsersOutput(users=[], total=0, platform_admins_configured=platform_admins)
     ns_filter, ns_params = narrowed
     params: dict[str, Any] = {
