@@ -855,6 +855,18 @@ maintainer words on a trunk. Until every replica runs a build that reads drafts 
 documents, the op answers 503 with `retry_after_s`
 ([rolling upgrades](../../architecture/rolling-upgrades.md), rule 350).
 
+`code.draft_targets` is the read behind the dashboard's draft buttons: for one indexed
+file of the repository's trunk it lists the file's directory and, when the file sits
+deeper, the module above it (`code_files.module`), each with its live file count, its
+document address and the `loom docs from-code` command that drafts it into the trunk. A
+scope with no code file is left out, and an unindexed file gets none. `may_draft` says
+whether the caller maintains the repository; only then does each scope's `state` say
+whether a draft of it waits (`waiting`, with its `draft_id` and `review_url`) or not
+(`none`). A reader gets `unknown` for every scope, so the answer never tells a reader
+whether a draft waits; when the drafts could not be read, a maintainer gets `unknown` and
+`degraded: ["drafts_unread"]`. A repository the caller cannot read answers 404 as a
+missing one, and a role that could not be checked answers 503.
+
 ## Structure and change
 
 | Op                      | Use it when                                                                                                                                                                                                                            |

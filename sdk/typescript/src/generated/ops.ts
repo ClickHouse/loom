@@ -1473,6 +1473,34 @@ export interface CodeDraftDocOutput {
   cost_usd?: number;
 }
 
+export interface CodeDraftTargetsInput {
+  /** Your org; '' takes the deployment's code org (LOOM_CODE_ORG). */
+  org?: string;
+  /** The repository: owner/name, host/owner/name, repo:<id>, a git remote or one of its code namespaces. */
+  repo: string;
+  /** The file viewed, from the repository root, as the code index names it. */
+  path: string;
+}
+
+export interface DraftTarget {
+  path: string;
+  kind: "directory" | "module";
+  files: number;
+  source_uri: string;
+  state: "none" | "waiting" | "unknown";
+  draft_id?: string;
+  review_url?: string;
+  command: string;
+}
+
+export interface CodeDraftTargetsOutput {
+  repo: string;
+  namespace: string;
+  may_draft: boolean;
+  targets?: DraftTarget[];
+  degraded?: string[];
+}
+
 export interface CodeEditContextInput {
   include_lessons?: boolean;
   lesson_namespaces?: string[];
@@ -6781,6 +6809,7 @@ export interface TextOwner {
   link?: string;
   source_name?: string;
   source_link?: string;
+  redraft?: string;
 }
 
 export interface CoveringAnchor {
@@ -14566,6 +14595,52 @@ export interface MemoryStatusesOutput {
   rows?: MemoryStatus[];
 }
 
+export interface MemorySuggestionsInput {
+  org: string;
+  namespace: string;
+  mine?: boolean;
+  since?: string | null;
+  memory_keys?: string[];
+  workstream?: string;
+  count_only?: boolean;
+  limit?: number;
+  cursor?: string;
+}
+
+export interface Suggestion {
+  id: string;
+  content_sha256: string;
+  type: "kind" | "link";
+  memory_key: string;
+  memory_excerpt?: string;
+  suggested_kind?: string;
+  suggested_status?: string;
+  relation?: string;
+  direction?: "out" | "in" | null;
+  target_key?: string;
+  target_excerpt?: string;
+  target_kind?: string;
+  target_status?: string;
+  target_set_aside?: string;
+  reason: string;
+  quote?: string;
+  said_by: "user" | "assistant" | "mixed";
+  said_by_person?: string;
+  said_by_you?: boolean;
+  workstream?: string;
+  held?: boolean;
+  needs_kind?: string[];
+  suggested_at: string; // date-time
+  expires_at: string; // date-time
+}
+
+export interface MemorySuggestionsOutput {
+  suggestions?: Suggestion[];
+  total?: number;
+  next_cursor?: string;
+  hidden?: number;
+}
+
 export interface MemorySweepExpiredInput {
   org: string;
   namespace: string;
@@ -19808,6 +19883,7 @@ export type OpName =
   | "code.coverage_claim"
   | "code.diagram"
   | "code.draft_doc"
+  | "code.draft_targets"
   | "code.edit_context"
   | "code.enclosing"
   | "code.examples"
@@ -20127,6 +20203,7 @@ export type OpName =
   | "memory.set_from_messages"
   | "memory.stack"
   | "memory.statuses"
+  | "memory.suggestions"
   | "memory.sweep_expired"
   | "memory.timeline"
   | "memory.touch"
@@ -20344,6 +20421,7 @@ export interface OpMap {
   "code.coverage_claim": { input: CodeCoverageClaimInput; output: CodeCoverageClaimOutput };
   "code.diagram": { input: CodeDiagramInput; output: CodeDiagramOutput };
   "code.draft_doc": { input: CodeDraftDocInput; output: CodeDraftDocOutput };
+  "code.draft_targets": { input: CodeDraftTargetsInput; output: CodeDraftTargetsOutput };
   "code.edit_context": { input: CodeEditContextInput; output: CodeSymbolOutput };
   "code.enclosing": { input: CodeEnclosingInput; output: CodeEnclosingOutput };
   "code.examples": { input: CodeExamplesInput; output: CodeExamplesOutput };
@@ -20663,6 +20741,7 @@ export interface OpMap {
   "memory.set_from_messages": { input: MemorySetFromMessagesInput; output: MemorySetFromMessagesOutput };
   "memory.stack": { input: MemoryStackInput; output: MemoryStackOutput };
   "memory.statuses": { input: MemoryStatusesInput; output: MemoryStatusesOutput };
+  "memory.suggestions": { input: MemorySuggestionsInput; output: MemorySuggestionsOutput };
   "memory.sweep_expired": { input: MemorySweepExpiredInput; output: MemorySweepExpiredOutput };
   "memory.timeline": { input: MemoryTimelineInput; output: MemoryTimelineOutput };
   "memory.touch": { input: MemoryTouchInput; output: MemoryTouchOutput };
@@ -20880,6 +20959,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.coverage_claim", group: "code", method: "coverageClaim", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1200, audit: false, readOnly: true },
   { name: "code.diagram", group: "code", method: "diagram", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2500, audit: false, readOnly: true },
   { name: "code.draft_doc", group: "code", method: "draftDoc", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, clientTimeoutMs: 150000 },
+  { name: "code.draft_targets", group: "code", method: "draftTargets", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: true },
   { name: "code.edit_context", group: "code", method: "editContext", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: true },
   { name: "code.enclosing", group: "code", method: "enclosing", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 800, audit: false, readOnly: true },
   { name: "code.examples", group: "code", method: "examples", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
@@ -21199,6 +21279,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.set_from_messages", group: "memory", method: "setFromMessages", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 2700, audit: false, readOnly: false, appliedFields: {"source_class": ""} },
   { name: "memory.stack", group: "memory", method: "stack", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "memory.statuses", group: "memory", method: "statuses", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
+  { name: "memory.suggestions", group: "memory", method: "suggestions", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "memory.sweep_expired", group: "memory", method: "sweepExpired", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
   { name: "memory.timeline", group: "memory", method: "timeline", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 120, audit: false, readOnly: true },
   { name: "memory.touch", group: "memory", method: "touch", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 40, audit: false, readOnly: false },

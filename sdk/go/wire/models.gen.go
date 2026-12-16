@@ -2044,6 +2044,25 @@ type CodeDraftDocOutput struct {
 	CostUsd             *float64                    `json:"cost_usd,omitempty"`
 }
 
+// CodeDraftTargetsInput is the request to code.draft_targets.
+type CodeDraftTargetsInput struct {
+	Org  *string `json:"org,omitempty"`
+	Repo string  `json:"repo"`
+	Path string  `json:"path"`
+}
+
+// CodeDraftTargetsOutput is the response from code.draft_targets.
+type CodeDraftTargetsOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Repo        string             `json:"repo"`
+	Namespace   string             `json:"namespace"`
+	MayDraft    bool               `json:"may_draft"`
+	Targets     *[]DraftTarget     `json:"targets,omitempty"`
+}
+
 // CodeEdgeWire is a model used by Loom operations.
 type CodeEdgeWire struct {
 	EdgeKind     string  `json:"edge_kind"`
@@ -6638,6 +6657,18 @@ type DraftReviewOut struct {
 	PublishedAuthor     *string           `json:"published_author,omitempty"`
 	PublishedAuthorKind *string           `json:"published_author_kind,omitempty"`
 	PublishedAt         Optional[string]  `json:"published_at,omitempty"`
+}
+
+// DraftTarget is a model used by Loom operations.
+type DraftTarget struct {
+	Path      string  `json:"path"`
+	Kind      string  `json:"kind"`
+	Files     int64   `json:"files"`
+	SourceURI string  `json:"source_uri"`
+	State     string  `json:"state"`
+	DraftID   *string `json:"draft_id,omitempty"`
+	ReviewURL *string `json:"review_url,omitempty"`
+	Command   string  `json:"command"`
 }
 
 // EffectiveRetention is a model used by Loom operations.
@@ -14587,6 +14618,31 @@ type MemoryStatusesOutput struct {
 	Rows        *[]MemoryStatus    `json:"rows,omitempty"`
 }
 
+// MemorySuggestionsInput is the request to memory.suggestions.
+type MemorySuggestionsInput struct {
+	Org        string           `json:"org"`
+	Namespace  string           `json:"namespace"`
+	Mine       *bool            `json:"mine,omitempty"`
+	Since      Optional[string] `json:"since,omitempty"`
+	MemoryKeys *[]string        `json:"memory_keys,omitempty"`
+	Workstream *string          `json:"workstream,omitempty"`
+	CountOnly  *bool            `json:"count_only,omitempty"`
+	Limit      *int64           `json:"limit,omitempty"`
+	Cursor     *string          `json:"cursor,omitempty"`
+}
+
+// MemorySuggestionsOutput is the response from memory.suggestions.
+type MemorySuggestionsOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Suggestions *[]Suggestion      `json:"suggestions,omitempty"`
+	Total       *int64             `json:"total,omitempty"`
+	NextCursor  *string            `json:"next_cursor,omitempty"`
+	Hidden      *int64             `json:"hidden,omitempty"`
+}
+
 // MemorySweepExpiredInput is the request to memory.sweep_expired.
 type MemorySweepExpiredInput struct {
 	Org       string `json:"org"`
@@ -20470,6 +20526,34 @@ type SuccessorRef struct {
 	SessionID string `json:"session_id"`
 }
 
+// Suggestion is a model used by Loom operations.
+type Suggestion struct {
+	ID              string           `json:"id"`
+	ContentSHA256   string           `json:"content_sha256"`
+	Type            string           `json:"type"`
+	MemoryKey       string           `json:"memory_key"`
+	MemoryExcerpt   *string          `json:"memory_excerpt,omitempty"`
+	SuggestedKind   *string          `json:"suggested_kind,omitempty"`
+	SuggestedStatus *string          `json:"suggested_status,omitempty"`
+	Relation        *string          `json:"relation,omitempty"`
+	Direction       Optional[string] `json:"direction,omitempty"`
+	TargetKey       *string          `json:"target_key,omitempty"`
+	TargetExcerpt   *string          `json:"target_excerpt,omitempty"`
+	TargetKind      *string          `json:"target_kind,omitempty"`
+	TargetStatus    *string          `json:"target_status,omitempty"`
+	TargetSetAside  *string          `json:"target_set_aside,omitempty"`
+	Reason          string           `json:"reason"`
+	Quote           *string          `json:"quote,omitempty"`
+	SaidBy          string           `json:"said_by"`
+	SaidByPerson    *string          `json:"said_by_person,omitempty"`
+	SaidByYou       *bool            `json:"said_by_you,omitempty"`
+	Workstream      *string          `json:"workstream,omitempty"`
+	Held            *bool            `json:"held,omitempty"`
+	NeedsKind       *[]string        `json:"needs_kind,omitempty"`
+	SuggestedAt     string           `json:"suggested_at"`
+	ExpiresAt       string           `json:"expires_at"`
+}
+
 // SuiteCase is a model used by Loom operations.
 type SuiteCase struct {
 	CaseID      string         `json:"case_id"`
@@ -21016,6 +21100,7 @@ type TextOwner struct {
 	Link       *string `json:"link,omitempty"`
 	SourceName *string `json:"source_name,omitempty"`
 	SourceLink *string `json:"source_link,omitempty"`
+	Redraft    *string `json:"redraft,omitempty"`
 }
 
 // TimelineStep is a model used by Loom operations.

@@ -6936,7 +6936,37 @@ full stop covers it.
      `tests/integration/test_knowledge_uploads_pg.py` check the paths; the
      mixed-version gate does not check this rule.
 
-357. **A recheck time on a memory** (migration `259_memory_recheck.sql`: `recheck_at` and
+357. **Explore's draft buttons and the redraft a note names are N's only**
+     (`code.draft_targets`, no migration): N serves the op, and N's dashboard calls it and
+     `code.draft_doc`. An N-1 replica answers both with a 404 that carries no code, which
+     the Explore panel reads as an absent op: it shows no button, or after a click says
+     the server does not draft documents from code. `code.draft_doc` keeps rule 350's
+     gate. A mark note of N names the command that drafts a code document again while its
+     live text is the drafted text; N-1's names the usual fix, so only the text differs.
+     N reads the drafted hash from the document's existing `metadata` and
+     `content_sha256` columns; nothing is stored. The mixed-version gate does not check
+     this rule.
+
+358. **`memory.suggestions` is served by N only** (no migration): N-1 answers it as an
+     unknown operation, 404 on `/v1/memory.suggestions` and through `loom_op`, which a
+     client reads as a server that predates the op, and the SDK methods raise `NotFound`.
+     The op reads the suggestion tables of rule 347 and writes nothing. Its cursor is new
+     in N, so no N-1 reader of it exists: it is sealed under the root secret and bound to
+     the caller's read scope, so any replica of N reads it back, and rotating the secret
+     retires it with a 422 `bad_cursor`, after which a client reads the first page again.
+     A rollback leaves nothing behind. The mixed-version gate does not check this rule.
+
+359. **A distilled event disputes nothing** (no migration): N lands the `conflict` or
+     `refines` verdict of an event `observe_extract` writes (source trace
+     `observe.extract:event:…`) `clear` with no peers (`memory_stage.disputes_nothing`),
+     so neither the event nor its peers are marked `conflicted`; its revision probes no
+     restatement, and it owes the conflict resolver no judgement. N-1 still marks both
+     for the events it writes, and the conflict resolver judges those rows as before. A
+     rollback changes no data. `tests/unit/test_memory_stage.py` and
+     `tests/integration/test_conflicts_stage.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+360. **A recheck time on a memory** (migration `259_memory_recheck.sql`: `recheck_at` and
      `recheck_after_seconds` on `loom.memory` and `loom.memory_versions`; the fields
      `recheck_at`, `recheck_after_seconds` and `clear_recheck` on `memory.set`,
      `memory.pin`, `memory.update` and `memory.update_by_id`; `recheck_due` on the reads,
@@ -7012,7 +7042,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a column added as N+1's migration would survives a version write by each build, made
   as soon as every process has acknowledged the column (rule 2);
 - a recheck time this build set survives a tags write by a base build without the
-  recheck columns (rule 357);
+  recheck columns (rule 360);
 - a lexical `knowledge.search` with `order: "recent"` over one document is answered with
   that document as one unscored hit by a build that knows `order` and named in
   `ignored_args` by one that does not, and neither refuses it (rule 117);

@@ -96,7 +96,14 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "code.draft_doc": ("sdk_method",),
+    "code.draft_doc": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "code.draft_targets": (
+        "sdk_method",
+        "dashboard",
+    ),
     "code.edit_context": ("sdk_method",),
     "code.enclosing": (
         "sdk_method",
@@ -1231,6 +1238,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "memory.suggestions": ("sdk_method",),
     "memory.sweep_expired": (
         "sdk_method",
         "dashboard",

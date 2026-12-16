@@ -75,6 +75,7 @@ OpName = Literal[
     "code.coverage_claim",
     "code.diagram",
     "code.draft_doc",
+    "code.draft_targets",
     "code.edit_context",
     "code.enclosing",
     "code.examples",
@@ -394,6 +395,7 @@ OpName = Literal[
     "memory.set_from_messages",
     "memory.stack",
     "memory.statuses",
+    "memory.suggestions",
     "memory.sweep_expired",
     "memory.timeline",
     "memory.touch",
@@ -611,6 +613,7 @@ OP_NAMES: tuple[str, ...] = (
     "code.coverage_claim",
     "code.diagram",
     "code.draft_doc",
+    "code.draft_targets",
     "code.edit_context",
     "code.enclosing",
     "code.examples",
@@ -930,6 +933,7 @@ OP_NAMES: tuple[str, ...] = (
     "memory.set_from_messages",
     "memory.stack",
     "memory.statuses",
+    "memory.suggestions",
     "memory.sweep_expired",
     "memory.timeline",
     "memory.touch",
@@ -1488,6 +1492,18 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
         client_timeout_s=150,
+    ),
+    "code.draft_targets": OpSpec(
+        "code.draft_targets",
+        "CodeDraftTargetsInput",
+        "CodeDraftTargetsBody",
+        "CodeDraftTargetsOutput",
+        True,
+        "viewer",
+        "experimental",
+        1000,
+        False,
+        True,
     ),
     "code.edit_context": OpSpec(
         "code.edit_context",
@@ -5323,6 +5339,18 @@ OPS: dict[str, OpSpec] = {
         "viewer",
         "experimental",
         80,
+        False,
+        True,
+    ),
+    "memory.suggestions": OpSpec(
+        "memory.suggestions",
+        "MemorySuggestionsInput",
+        "MemorySuggestionsBody",
+        "MemorySuggestionsOutput",
+        True,
+        "viewer",
+        "experimental",
+        300,
         False,
         True,
     ),
@@ -9625,6 +9653,41 @@ class DraftDocRejection(TypedDict, total=False):
     by: Required[str]
     at: Required[str]
     note: Required[str]
+
+
+class CodeDraftTargetsInput(TypedDict, total=False):
+    "The scopes Explore offers to draft for the file a person views."
+
+    org: NotRequired[str]
+    repo: Required[str]
+    path: Required[str]
+
+
+class CodeDraftTargetsBody(TypedDict, total=False):
+    "The scopes Explore offers to draft for the file a person views."
+
+    org: NotRequired[str]
+    repo: Required[str]
+    path: Required[str]
+
+
+class CodeDraftTargetsOutput(TypedDict, total=False):
+    repo: Required[str]
+    namespace: Required[str]
+    may_draft: Required[bool]
+    targets: NotRequired[list["DraftTarget"]]
+    degraded: NotRequired[list[str]]
+
+
+class DraftTarget(TypedDict, total=False):
+    path: Required[str]
+    kind: Required[Literal["directory", "module"]]
+    files: Required[int]
+    source_uri: Required[str]
+    state: Required[Literal["none", "waiting", "unknown"]]
+    draft_id: NotRequired[str]
+    review_url: NotRequired[str]
+    command: Required[str]
 
 
 class CodeEditContextInput(TypedDict, total=False):
@@ -17027,6 +17090,7 @@ class TextOwner(TypedDict, total=False):
     link: NotRequired[str]
     source_name: NotRequired[str]
     source_link: NotRequired[str]
+    redraft: NotRequired[str]
 
 
 class CoveringAnchor(TypedDict, total=False):
@@ -27629,6 +27693,68 @@ class MemoryStatus(TypedDict, total=False):
     memory_id: Required[str]
     status: Required[str]
     superseded_by: NotRequired[str]
+
+
+class MemorySuggestionsInput(TypedDict, total=False):
+    "Pending link and kind suggestions in the caller's read scope, newest first."
+
+    org: Required[str]
+    namespace: Required[str]
+    mine: NotRequired[bool]
+    since: NotRequired[Optional[str]]
+    memory_keys: NotRequired[list[str]]
+    workstream: NotRequired[str]
+    count_only: NotRequired[bool]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+
+
+class MemorySuggestionsBody(TypedDict, total=False):
+    "Pending link and kind suggestions in the caller's read scope, newest first."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    mine: NotRequired[bool]
+    since: NotRequired[Optional[str]]
+    memory_keys: NotRequired[list[str]]
+    workstream: NotRequired[str]
+    count_only: NotRequired[bool]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+
+
+class MemorySuggestionsOutput(TypedDict, total=False):
+    suggestions: NotRequired[list["Suggestion"]]
+    total: NotRequired[int]
+    next_cursor: NotRequired[str]
+    hidden: NotRequired[int]
+
+
+class Suggestion(TypedDict, total=False):
+    id: Required[str]
+    content_sha256: Required[str]
+    type: Required[Literal["kind", "link"]]
+    memory_key: Required[str]
+    memory_excerpt: NotRequired[str]
+    suggested_kind: NotRequired[str]
+    suggested_status: NotRequired[str]
+    relation: NotRequired[str]
+    direction: NotRequired[Optional[Literal["out", "in"]]]
+    target_key: NotRequired[str]
+    target_excerpt: NotRequired[str]
+    target_kind: NotRequired[str]
+    target_status: NotRequired[str]
+    target_set_aside: NotRequired[str]
+    reason: Required[str]
+    quote: NotRequired[str]
+    said_by: Required[Literal["user", "assistant", "mixed"]]
+    said_by_person: NotRequired[str]
+    said_by_you: NotRequired[bool]
+    workstream: NotRequired[str]
+    held: NotRequired[bool]
+    needs_kind: NotRequired[list[str]]
+    suggested_at: Required[str]  # date-time as ISO-8601 text
+    expires_at: Required[str]  # date-time as ISO-8601 text
 
 
 class MemorySweepExpiredInput(TypedDict, total=False):
