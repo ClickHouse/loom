@@ -2,6 +2,13 @@
 the embeddings mirror: version rows by id, supersession and its inverse,
 consolidated dependents of a deleted source, scope clears and by-id
 tombstone cascades.
+
+Every version written over a head passes `insert_versions_over_heads`, which hears the
+writes that change a hypothesis's evidence: an experiment row that starts or stops
+counting as evidence (`counts_as_evidence`), and a hypothesis row made live over no live
+head or brought back by a rollback, whose status tags were set against other evidence.
+It hands them to the hook `on_experiment_liveness` registered (the status recompute,
+which this layer may not import).
 """
 
 from __future__ import annotations
@@ -12,7 +19,7 @@ import logging
 import math
 from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from datetime import datetime
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 from server.core import jobs, pg, pg_lease
 from server.core.ch import sequential_reads, set_query_tag
@@ -23,7 +30,7 @@ from server.core.repo_base import _CHClient, _default_client
 from server.core.shielded import finish_cleanup
 from server.memory.domain.lock import assert_unlocked
 from server.memory.domain.memory_types import KIND_TYPES
-from server.memory.domain.record_kinds import KINDS
+from server.memory.domain.record_kinds import KINDS, planned_experiment
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.webhook_events import memory_change
@@ -73,6 +80,92 @@ def is_live(status: str, tombstoned_at: datetime | None) -> bool:
 # not a setting: tries of an `exact` write by its caller, each over the heads it read
 # again, before the caller answers 503 ADMISSION_CONTENDED because they keep moving
 CONTENDED_TRIES: Final = 3
+
+
+def counts_as_evidence(
+    memory_type: str, status: str, tombstoned_at: datetime | None, tags: Sequence[str]
+) -> bool:
+    """Whether a row's evidence edges assess the hypotheses they point at: a live
+    experiment row that is not planned."""
+    return (
+        memory_type == "experiment"
+        and is_live(status, tombstoned_at)
+        and not planned_experiment(memory_type, tags)
+    )
+
+
+# (org, namespace, experiment keys, *, hypotheses, actor) -> the hypothesis rows changed.
+ExperimentHook = Callable[..., Awaitable[int]]
+_experiment_hook: ExperimentHook | None = None
+
+
+def on_experiment_liveness(hook: ExperimentHook) -> None:
+    """Register what hears the writes that change a hypothesis's evidence
+    (`kind_status.after_experiments`, set when it is imported)."""
+    global _experiment_hook
+    _experiment_hook = hook
+
+
+class KindChange(NamedTuple):
+    """The keys one namespace's writes changed the evidence of, and who wrote first."""
+
+    experiments: list[str]
+    hypotheses: list[str]
+    actor: str
+
+
+def kind_changes(
+    rows: Sequence[Mapping[str, Any]],
+    heads: Sequence[Any],
+    *,
+    revives: Callable[[Mapping[str, Any], Any], bool],
+) -> dict[tuple[str, str], KindChange]:
+    """By (org, namespace), what the version `rows`, each written over the head beside it
+    in `heads` (None for none), changed: the keys of experiment rows that started or
+    stopped counting as evidence, and of live hypothesis rows `revives(row, head)` says
+    hold status tags set against other evidence. A row that names no status is written
+    `active`, the column's default. Empty for rows of no kind."""
+    found: dict[tuple[str, str], tuple[set[str], set[str], str]] = {}
+    for r, h in zip(rows, heads, strict=True):
+        status, tombstoned_at = r.get("status") or "active", r.get("tombstoned_at")
+        flipped = counts_as_evidence(r["memory_type"], status, tombstoned_at, r["tags"]) != (
+            h is not None and counts_as_evidence(h.memory_type, h.status, h.tombstoned_at, h.tags)
+        )
+        revived = (
+            r["memory_type"] == "hypothesis" and is_live(status, tombstoned_at) and revives(r, h)
+        )
+        if flipped or revived:
+            exps, hyps, _ = found.setdefault(
+                (str(r["org"]), str(r["namespace"])), (set(), set(), str(r["actor"] or ""))
+            )
+            (exps if flipped else hyps).add(str(r["memory_key"]))
+    return {
+        scope: KindChange(sorted(exps), sorted(hyps), actor)
+        for scope, (exps, hyps, actor) in found.items()
+    }
+
+
+async def hear_kind_changes(changes: Mapping[tuple[str, str], KindChange]) -> None:
+    """Hand each namespace's `changes` to the registered hook. A failure is logged: the
+    versions stand, and the next evidence write on the hypotheses sets their status."""
+    if _experiment_hook is None:
+        return
+    for (org, namespace), change in changes.items():
+        try:
+            await _experiment_hook(
+                org,
+                namespace,
+                change.experiments,
+                hypotheses=change.hypotheses,
+                actor=change.actor,
+            )
+        except Exception as e:  # noqa: BLE001 — the versions stand; the next evidence write converges
+            _log.warning(
+                "hypothesis status after a write in %s/%s failed: %s",
+                org,
+                namespace,
+                error_summary(e),
+            )
 
 
 async def write_versions_by_ids(
@@ -406,6 +499,7 @@ async def insert_versions_over_heads(
     refuse_values: bool = False,
     guard_heads: Mapping[IdentityKey, MemoryRow | None] | None = None,
     caused: Sequence[jobs.Spec] = (),
+    reinstates: bool = False,
 ) -> int:
     """Write `rows`, each a copy of the authority's head beside it in `read`, drawn above
     it (`rows.version_over`) or, to yield to a write since, before the read: a copy below
@@ -431,11 +525,16 @@ async def insert_versions_over_heads(
     `live_sources` each still its key's live head. `on_commit` is called once the rows
     are in, before holder cleanup or publication can fail. A commit whose publication is
     pending is done. `caused`, under Postgres: the jobs the rows cause, enqueued in their
-    commit, so both land or neither does."""
+    commit, so both land or neither does. `reinstates`: the rows bring back older versions
+    whole (`namespace.rollback`), so a hypothesis row among them holds the status tags of
+    its old version even over a live head.
+
+    Once the rows are in, the writes that change a hypothesis's evidence are heard
+    (`kind_changes`, `hear_kind_changes`)."""
     if not pg.enabled() or not rows:
         if caused:
             raise ValueError("only a Postgres commit enqueues the jobs it causes")
-        return await _insert_clickhouse_copies(
+        count = await _insert_clickhouse_copies(
             rows,
             read,
             ch=ch,
@@ -446,6 +545,8 @@ async def insert_versions_over_heads(
             refuse_values=refuse_values,
             guard_heads=guard_heads,
         )
+        await _hear_evidence(rows, read, reinstates=reinstates)
+        return count
     check_memory_rows(rows)
     heads = {identity_key(r): e for r, e in zip(rows, read, strict=True)}
     heads.update(guard_heads or {})
@@ -498,9 +599,27 @@ async def insert_versions_over_heads(
         _log.info("committed %d version row(s) left for the publication lanes", len(rows))
     if landed is not None:
         await landed()
+    await _hear_evidence(rows, read, reinstates=reinstates)
     if failed is not None:
         raise failed
     return answer
+
+
+async def _hear_evidence(
+    rows: list[dict[str, Any]], read: Sequence[MemoryRow | None], *, reinstates: bool
+) -> None:
+    """The evidence changes of version rows written over `read`. A hypothesis row is
+    revived when it is live over no live head (a restore, an accepted copy) or reinstated;
+    a status write over a live row revives nothing, so a recompute never hears itself."""
+    await hear_kind_changes(
+        kind_changes(
+            rows,
+            read,
+            revives=lambda _row, head: (
+                reinstates or head is None or not is_live(head.status, head.tombstoned_at)
+            ),
+        )
+    )
 
 
 async def insert_documented_versions(

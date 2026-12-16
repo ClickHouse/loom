@@ -5,7 +5,9 @@ is checked by the next, and one whose rows are gone by its write ends the call; 
 names each status the call wrote; a status that keeps moving answers 503; an experiment a
 reader of the hypothesis cannot read assesses nothing; the reads take the whole namespace,
 the calling writer's row first; and the records read hold the newest of every hypothesis
-row's writer, however many write a key."""
+row's writer, however many write a key. A planned experiment assesses nothing, and
+`after_experiments` recomputes what the live evidence edges out of its experiments reach,
+a slice of keys at a time, only while the kinds gate is open."""
 
 from __future__ import annotations
 
@@ -360,3 +362,86 @@ def test_recompute_refuses_more_than_edge_keys(world: _World) -> None:
     with pytest.raises(ValueError):
         _recompute(keys)
     assert world.passes == 0
+
+
+def test_a_planned_experiments_outcome_edge_assesses_nothing(world: _World) -> None:
+    world.heads["exp:a"] = head("experiment", ("kind-status:planned",), memory_key="exp:a")
+    world.edges = [_edge("exp:a", "refutes")]
+    assert _recompute() == []
+    assert world.hypothesis().tags == ("perf",)
+    # An experiment row with no status tag reads done.
+    world.heads["exp:a"] = _exp("exp:a")
+    assert [(s.status, s.status_by) for s in _recompute()] == [("refuted", "exp:a")]
+
+
+def test_a_key_with_a_planned_and_a_done_row_counts_through_the_done_row(world: _World) -> None:
+    world.heads["exp:a"] = head(
+        "experiment", ("kind-status:planned",), memory_key="exp:a", memory_id="p", agent="b"
+    )
+    world.heads["exp:a-done"] = head(
+        "experiment", ("kind-status:done",), memory_key="exp:a", memory_id="d"
+    )
+    world.edges = [_edge("exp:a", "refutes")]
+    assert [(s.status, s.status_by) for s in _recompute()] == [("refuted", "exp:a")]
+
+
+class _After:
+    def __init__(self) -> None:
+        self.open = True
+        self.edge_reads: list[list[str]] = []
+        self.recomputed: list[list[str]] = []
+
+
+@pytest.fixture
+def after(monkeypatch: pytest.MonkeyPatch) -> _After:
+    from server.memory.app import kind_records
+
+    w = _After()
+    edges = [
+        {"to_key": f"hyp:{i:03d}", "relation": "refutes", "tombstoned_at": None} for i in range(250)
+    ]
+    edges.append({"to_key": "hyp:removed", "relation": "supports", "tombstoned_at": T0})
+
+    async def kinds_open() -> bool:
+        return w.open
+
+    async def edge_rows_out(
+        org: str, ns: str, keys: list[str], *, relations: Any, ch: Any = None
+    ) -> list[dict[str, Any]]:
+        assert relations == kind_status.EVIDENCE_RELATIONS
+        w.edge_reads.append(list(keys))
+        return edges
+
+    async def recompute(org: str, ns: str, keys: Any, *, actor: str) -> list[Any]:
+        w.recomputed.append(list(keys))
+        return [object()] * len(keys)
+
+    monkeypatch.setattr(kind_records, "kinds_open", kinds_open)
+    monkeypatch.setattr(operator_edges, "edge_rows_out", edge_rows_out)
+    monkeypatch.setattr(kind_status, "recompute", recompute)
+    return w
+
+
+def _after(keys: list[str], hypotheses: tuple[str, ...] = ()) -> int:
+    return asyncio.run(
+        kind_status.after_experiments("o", "n", keys, actor="agent:a", hypotheses=hypotheses)
+    )
+
+
+def test_after_experiments_recomputes_targets_in_batches_of_edge_keys(after: _After) -> None:
+    assert _after(["exp:a"]) == 250
+    assert after.edge_reads == [["exp:a"]]
+    assert [len(part) for part in after.recomputed] == [100, 100, 50]
+    # Every live edge's hypothesis once, in key order; a removed edge reaches none.
+    flat = [k for part in after.recomputed for k in part]
+    assert flat == sorted(flat) and len(set(flat)) == 250 and "hyp:removed" not in flat
+
+
+def test_after_experiments_recomputes_hypotheses_without_an_edge_read(after: _After) -> None:
+    assert _after([], (HYP,)) == 1
+    assert after.edge_reads == [] and after.recomputed == [[HYP]]
+    # With the gate closed nothing is read or written.
+    after.open = False
+    after.recomputed.clear()
+    assert _after(["exp:a"], (HYP,)) == 0
+    assert after.edge_reads == [] and after.recomputed == []

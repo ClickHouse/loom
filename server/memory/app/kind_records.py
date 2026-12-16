@@ -3,13 +3,19 @@
 live rows of a key's record writers and the checks a record's text passes before it is
 written.
 
-`requirement.record` and `hypothesis.record` write, in order, the writer's row (its value
-is `record_kinds.row_text` of the record's fields), the writer's own record at the key
-(restated whole, superseding only that writer's active record), and the watched edges to
-the keys it rests on. A hypothesis's status is then written through
+`requirement.record`, `hypothesis.record` and `experiment.record` write, in order, the
+writer's row (its value is `record_kinds.row_text` of the record's fields), the writer's
+own record at the key (restated whole, superseding only that writer's active record), and
+the watched edges to the keys it rests on. A hypothesis's status is then written through
 `kind_status.recompute` when its writer stated one, or when its row was not live and
 assessed before: a first record, or one over a deleted or retired row, reads the evidence
 already at its key.
+
+An experiment's row holds its status (`kind-status:planned` or `done`). It then writes, in
+one insert, an evidence edge to each hypothesis it tests that the caller can read
+(`supports`, `refutes`, or `tests` for an inconclusive outcome), removing any other
+evidence edge it held to that hypothesis, and recomputes the status of each hypothesis
+whose edge it wrote. A planned experiment supports or refutes nothing.
 
 `memory.set_aside` writes the set-aside tags, or with `restore` removes them, on every live
 row at a key that the caller may change: a team row or one of the caller's own user. The
@@ -22,6 +28,7 @@ would drop the kind status and set-aside tags it does not know.
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
@@ -38,6 +45,8 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_kinds import (
+    ExperimentRecordInput,
+    ExperimentRecordOutput,
     HypothesisRecordInput,
     HypothesisRecordOutput,
     KindRecordInput,
@@ -55,8 +64,8 @@ from server.memory.api.models_records import (
     RecordFieldInput,
     SchemaFieldInput,
 )
-from server.memory.app import upstream_settle
-from server.memory.app.kind_edges import edge_keys, link_structural, not_linked
+from server.memory.app import kind_status, upstream_settle
+from server.memory.app.kind_edges import edge_input, edge_keys, link_structural, not_linked
 from server.memory.app.provenance import writer_actor
 from server.memory.app.sensitivity_level import decoded_text, detect_level, resolve_level
 from server.memory.app.set_commit import count_attribute_tags, count_write
@@ -64,10 +73,14 @@ from server.memory.app.upstream import RowRef
 from server.memory.domain.delete_marks import carried_trace, set_aside_trace
 from server.memory.domain.memory_types import KIND_TYPES
 from server.memory.domain.record_kinds import (
+    EVIDENCE_RELATIONS,
     KINDS,
     KINDS_MIGRATION,
+    OUTCOME_RELATION,
+    OUTCOME_RELATIONS,
     SCHEMA_FIELDS,
     STATED_FIELDS,
+    STATUS,
     STATUS_BY,
     STATUS_FAMILY,
     KindSpec,
@@ -87,6 +100,7 @@ from server.memory.store import (
     MemoryRow,
     memory_rows_by_identity_keys,
     next_version,
+    operator_edges,
     tombstone_kind_records,
     write_versions_by_ids,
 )
@@ -232,27 +246,13 @@ class RecordedKind(NamedTuple):
     watches_upstream: bool
     kind_state: KindState
     status_set: list[StatusSet]
+    # The fields of the writer's own record this call superseded; None for none.
+    prior_fields: dict[str, Any] | None
 
 
-async def record_kind(
-    spec: KindSpec,
-    input: KindRecordInput,
-    fields: dict[str, str],
-    *,
-    op: str,
-    edges: Mapping[str, Sequence[str]],
-    status: str | None = None,
-) -> RecordedKind:
-    """Write a requirement or hypothesis from `fields` (its record's, by schema field):
-    the writer's row, then the writer's own record, then the watched edges `edges` names
-    by relation, then for a hypothesis its status (`status` is the one its writer states;
-    None keeps the stated one). Nothing is written while the kinds gate is closed, nor for
-    a key the writer holds a row of another type at."""
-    from server.memory.app.kind_status import recompute
-    from server.memory.app.records import write_record
-    from server.memory.app.write import handle_memory_set
-
-    await require_kinds_open()
+def kind_key(spec: KindSpec, input: KindRecordInput) -> str:
+    """The key a record op writes: the caller's, else the kind's prefix and the name's
+    words. A name with none and no key refuses the call."""
     key = record_key(spec, input.memory_key, input.name)
     if not key:
         raise HTTPException(
@@ -263,6 +263,30 @@ async def record_kind(
                 "fields": ["name"],
             },
         )
+    return key
+
+
+async def record_kind(
+    spec: KindSpec,
+    input: KindRecordInput,
+    fields: dict[str, str],
+    *,
+    op: str,
+    edges: Mapping[str, Sequence[str]],
+    status: str | None = None,
+    status_tags: Sequence[str] = (),
+) -> RecordedKind:
+    """Write a requirement, hypothesis or experiment from `fields` (its record's, by
+    schema field): the writer's row, then the writer's own record, then the watched edges
+    `edges` names by relation, then for a hypothesis its status (`status` is the one its
+    writer states; None keeps the stated one). `status_tags` are the row's own status tags
+    (an experiment's), which replace the head's. Nothing is written for a key the writer
+    holds a row of another type at. The caller has checked the kinds gate
+    (`require_kinds_open`)."""
+    from server.memory.app.records import write_record
+    from server.memory.app.write import handle_memory_set
+
+    key = kind_key(spec, input)
     by_relation = {rel: edge_keys(keys, key, field=rel) for rel, keys in edges.items()}
     wanted = [(k, rel) for rel, keys in by_relation.items() for k in keys]
     org, namespace = input.org, input.namespace
@@ -301,8 +325,12 @@ async def record_kind(
     run_id = named(input.run_id)
     # A hypothesis over no live row drops that row's status tags, set against older
     # evidence: the row holds none until the recompute below writes them.
-    owned = STATUS_FAMILY if spec.kind == "hypothesis" and not live else ()
-    with state_writer(owned):
+    if spec.kind == "hypothesis" and not live:
+        owned: tuple[str, ...] = STATUS_FAMILY
+    else:
+        owned = (STATUS,) if status_tags else ()
+    # This call sets its hypothesis's status below, after its record and edges.
+    with state_writer(owned), kind_status.caller_sets_status():
         written = await handle_memory_set(
             MemorySetInput(
                 org=org,
@@ -314,7 +342,7 @@ async def record_kind(
                 memory_key=key,
                 memory_type=spec.kind,
                 value=text,
-                tags=[*tags, *added],
+                tags=[*tags, *added, *status_tags],
                 source_trace=f"run:{run_id}" if run_id else spec.kind,
                 sensitivity=sensitivity,
             )
@@ -371,7 +399,7 @@ async def record_kind(
     # or a live row never assessed, as a failed recompute leaves it. A re-record of a live,
     # assessed row keeps its tags.
     status_set = (
-        await recompute(org, namespace, [key], actor=writer_actor(), writer=identity)
+        await kind_status.recompute(org, namespace, [key], actor=writer_actor(), writer=identity)
         if spec.kind == "hypothesis" and (status is not None or not assessed)
         else []
     )
@@ -398,6 +426,7 @@ async def record_kind(
         ),
         kind_state=await _written_state(org, namespace, key, identity, spec.kind),
         status_set=status_set,
+        prior_fields=record._prior_fields,
     )
 
 
@@ -443,6 +472,7 @@ def _answer(done: RecordedKind) -> dict[str, Any]:
 async def handle_hypothesis_record(input: HypothesisRecordInput) -> HypothesisRecordOutput:
     """Record a hypothesis: its row, its writer's record and its depends_on edges, and the
     status its writer states or its evidence gives."""
+    await require_kinds_open()
     done = await record_kind(
         KINDS["hypothesis"],
         input,
@@ -459,8 +489,9 @@ async def handle_hypothesis_record(input: HypothesisRecordInput) -> HypothesisRe
     return HypothesisRecordOutput(
         **_answer(done),
         next=(
-            f"hypothesis {done.memory_key} recorded. Once a result supports or refutes it, "
-            "record it again with status supported or refuted."
+            f"hypothesis {done.memory_key} recorded. Record an experiment that tests it with "
+            "experiment.record(tests=[{key, outcome}]); its status follows the latest "
+            "assessment."
         ),
     )
 
@@ -468,6 +499,7 @@ async def handle_hypothesis_record(input: HypothesisRecordInput) -> HypothesisRe
 async def handle_requirement_record(input: RequirementRecordInput) -> RequirementRecordOutput:
     """Record a standing requirement: its row, its writer's record and its depends_on and
     derived_from edges."""
+    await require_kinds_open()
     done = await record_kind(
         KINDS["requirement"],
         input,
@@ -626,4 +658,122 @@ def _missing(key: str) -> HTTPException:
     says whether the key holds a row outside the caller's read scope."""
     return HTTPException(
         status_code=404, detail={"code": "NOT_FOUND", "message": f"no live row under {key!r}"}
+    )
+
+
+_PLANNED = (
+    "a planned experiment cannot support or refute a hypothesis; record it as done with its result"
+)
+
+
+async def handle_experiment_record(input: ExperimentRecordInput) -> ExperimentRecordOutput:
+    """Record an experiment: its row with its status, its writer's record and its
+    depends_on edges, then an evidence edge to each hypothesis it tests that the caller can
+    read, and the status of each hypothesis whose edge it wrote. A planned experiment
+    takes only inconclusive outcomes, and is refused over a live outcome edge of its own."""
+    from server.memory.app.ops import edge_author, edge_row, link_edge
+
+    await require_kinds_open()
+    spec = KINDS["experiment"]
+    if input.status == "planned" and any(t.outcome != "inconclusive" for t in input.tests):
+        raise ValidationError(_PLANNED, reason="planned_has_outcome", field="tests")
+    key = kind_key(spec, input)
+    tested = [t.key for t in input.tests]
+    if again := sorted({k for k in tested if k == key or tested.count(k) > 1}):
+        raise ValidationError(
+            "tests names each hypothesis once, never the experiment's own key; nothing was written",
+            reason="field_invalid",
+            field="tests",
+            keys=again,
+        )
+    org, namespace = input.org, input.namespace
+    # The experiment's live evidence edges by hypothesis, before anything is written.
+    held: dict[str, list[str]] = {}
+    for r in await operator_edges.edge_rows_out(
+        org, namespace, [key], relations=EVIDENCE_RELATIONS
+    ):
+        if r["tombstoned_at"] is None:
+            held.setdefault(str(r["to_key"]), []).append(str(r["relation"]))
+    if input.status == "planned" and any(
+        rel in OUTCOME_RELATIONS for rels in held.values() for rel in rels
+    ):
+        # The stored outcome stands until its link is removed.
+        raise ValidationError(
+            f"{_PLANNED}; or remove its supports, validates or refutes links first with "
+            "memory.link(tombstone=true)",
+            reason="planned_has_outcome",
+            field="status",
+        )
+    fields = {
+        "name": input.name,
+        "tried": input.tried,
+        "conditions": input.conditions,
+        "result": input.result,
+        "status": input.status,
+        "tests": json.dumps([t.model_dump() for t in input.tests]),
+        "evidence_refs": "\n".join(input.evidence_refs),
+    }
+    done = await record_kind(
+        spec,
+        input,
+        fields,
+        op="experiment.record",
+        edges={"depends_on": input.depends_on},
+        status_tags=[f"{STATUS}{input.status}"],
+    )
+    # A done experiment recorded again with a new result or new evidence ran again: each
+    # outcome it restates is a new assessment, declared now.
+    prior = done.prior_fields or {}
+    rerun = (
+        done.prior_fields is not None
+        and prior.get("status") == input.status == "done"
+        and (prior.get("result") or "", prior.get("evidence_refs") or "")
+        != (fields["result"], fields["evidence_refs"])
+    )
+    heads = await kind_heads(org, namespace, tested, scope=request_scope())
+    readable = {h.memory_key for h in heads}
+    author, run_id = edge_author(), named(input.run_id) or SENTINEL
+    rows: list[dict[str, Any]] = []
+    written: list[str] = []
+    for t in input.tests:
+        if t.key not in readable:
+            continue
+        want, live = OUTCOME_RELATION[t.outcome], held.get(t.key, [])
+        if want in live and not rerun:
+            continue
+        for rel in [*(r for r in live if r != want), want]:
+            link = edge_input(
+                org,
+                namespace,
+                from_key=key,
+                to_key=t.key,
+                relation=rel,
+                explanation="",
+                evidence=["experiment.record"],
+                confidence=1.0,
+                run_id=run_id,
+                tombstone=rel != want,
+            )
+            rows.append(edge_row(link, key, t.key, rel, author))
+        written.append(t.key)
+    if rows:
+        # One insert: each outcome removed lands with the edge that replaces it.
+        await link_edge(*rows)
+    status_set = (
+        await kind_status.recompute(org, namespace, written, actor=writer_actor())
+        if written
+        else []
+    )
+    return ExperimentRecordOutput(
+        **_answer(done) | {"status_set": status_set, "edges_written": len(written)},
+        tests_missing=[k for k in tested if k not in readable],
+        next=(
+            f"experiment {done.memory_key} recorded. A supports or refutes outcome sets the "
+            "status of the hypothesis it tests; record it again with status done and its "
+            "result once it has run."
+            if input.status == "planned"
+            else f"experiment {done.memory_key} recorded. Each hypothesis it supports or "
+            "refutes now reads that status, naming this experiment, until a later "
+            "assessment."
+        ),
     )

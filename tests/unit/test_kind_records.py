@@ -1,14 +1,17 @@
-"""`hypothesis.record` and `requirement.record` over stubbed planes: the row, then the
-writer's own record, then the watched edges, in that order; a re-record that states no
-status names no stated field, which the record write keeps; reserved caller tags dropped;
-the gate and a key of another type refused before any write; and a hypothesis's status
-recomputed when it was stated, or when the writer's row was not live and assessed before.
-The memory.set stub stores the tags `carry_state` gives over the head, so the state a
-write carries is what is checked."""
+"""`hypothesis.record`, `requirement.record` and `experiment.record` over stubbed planes:
+the row, then the writer's own record, then the watched edges, in that order; a re-record
+that states no status names no stated field, which the record write keeps; reserved caller
+tags dropped; the gate and a key of another type refused before any write; and a
+hypothesis's status recomputed when it was stated, or when the writer's row was not live
+and assessed before. An experiment's evidence edges: one insert for every change, a
+planned experiment refused an outcome, and a tested key the caller cannot read reported
+missing. The memory.set stub stores the tags `carry_state` gives over the head, so the
+state a write carries is what is checked."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -20,12 +23,14 @@ from pydantic import ValidationError as PydanticValidationError
 from server.core.ch import sequential_reads_active
 from server.core.errors import OverloadedError, ValidationError
 from server.memory.api.models_kinds import (
+    ExperimentRecordInput,
     HypothesisRecordInput,
     RequirementRecordInput,
     StatusSet,
 )
 from server.memory.app import kind_records, upstream_settle
 from server.memory.domain import record_kinds as rk
+from server.memory.store import operator_edges
 
 KEY = "hyp:ledger-latency"
 
@@ -47,6 +52,11 @@ class _World:
         self.recompute_fails = 0
         self.recompute_tags: list[str] | None = None  # the status tags a recompute writes
         self.head_reads: list[tuple[Any, bool]] = []  # each head read's identity, sequential
+        self.prior_fields: dict[str, Any] | None = None  # the record the write superseded
+        self.held: list[dict[str, Any]] = []  # stored evidence edges out of the experiment
+        self.unreadable: set[str] = set()  # tested keys the caller cannot read
+        self.link_calls: list[list[dict[str, Any]]] = []
+        self.link_fails = False
 
 
 def _row(
@@ -89,20 +99,35 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         # What memory.set stores over the writer's head.
         tags = rk.carry_state(inp.tags, w.head.tags if w.head is not None else ())
         w.stored_tags.append(tags)
-        w.head = _row(tags)
+        w.head = _row(tags, memory_type=inp.memory_type)
         return SimpleNamespace(memory_id="m-1")
 
     async def record_write(inp: Any) -> Any:
         w.events.append("record")
         w.records.append(inp)
-        return SimpleNamespace(record_id="rec-1", superseded_record_id="rec-0" if w.prior else "")
+        return SimpleNamespace(
+            record_id="rec-1",
+            superseded_record_id="rec-0" if w.prior else "",
+            _prior_fields=w.prior_fields,
+        )
 
     async def link_edge(*rows: dict[str, Any]) -> None:
         w.events.append("edge")
+        w.link_calls.append(list(rows))
+        if w.link_fails:
+            raise RuntimeError("ClickHouse is down")
         w.edges += rows
 
+    async def edge_rows_out(
+        org: str, ns: str, keys: list[str], *, relations: Any, ch: Any = None
+    ) -> list[dict[str, Any]]:
+        return [r for r in w.held if r["from_key"] in keys and r["relation"] in relations]
+
+    async def kind_heads(org: str, ns: str, keys: list[str], *, scope: Any) -> list[Any]:
+        return [SimpleNamespace(memory_key=k) for k in keys if k not in w.unreadable]
+
     async def recompute(
-        org: str, ns: str, keys: list[str], *, actor: str, writer: Any
+        org: str, ns: str, keys: list[str], *, actor: str, writer: Any = None
     ) -> list[StatusSet]:
         w.events.append("recompute")
         w.recomputed.append(list(keys))
@@ -124,6 +149,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(records, "write_record", record_write)
     monkeypatch.setattr(ops, "link_edge", link_edge)
     monkeypatch.setattr(kind_status, "recompute", recompute)
+    monkeypatch.setattr(operator_edges, "edge_rows_out", edge_rows_out)
+    monkeypatch.setattr(kind_records, "kind_heads", kind_heads)
     return w
 
 
@@ -150,6 +177,39 @@ def _requirement(**kw: Any) -> Any:
         **kw,
     }
     return asyncio.run(kind_records.handle_requirement_record(RequirementRecordInput(**body)))
+
+
+EXP = "exp:latency-run"
+
+
+def _experiment(**kw: Any) -> Any:
+    body = {
+        "org": "o",
+        "namespace": "n",
+        "agent": "a",
+        "name": "Latency run",
+        "tried": "Replayed the ledger trace at 2,000 rps",
+        "result": "p99 was 80 ms",
+        "status": "done",
+        **kw,
+    }
+    return asyncio.run(kind_records.handle_experiment_record(ExperimentRecordInput(**body)))
+
+
+def _held(to_key: str, relation: str, *, tombstoned: bool = False) -> dict[str, Any]:
+    at = datetime(2026, 1, 1)
+    return {
+        "from_key": EXP,
+        "to_key": to_key,
+        "relation": relation,
+        "created_at": at,
+        "declared_at": at,
+        "tombstoned_at": at if tombstoned else None,
+    }
+
+
+def _edges(rows: list[dict[str, Any]]) -> list[tuple[str, str, bool]]:
+    return [(r["to_key"], r["relation"], r["tombstoned_at"] is not None) for r in rows]
 
 
 def _record_values(w: _World) -> dict[str, Any]:
@@ -245,7 +305,7 @@ def test_the_gate_refuses_before_any_write(world: _World, monkeypatch: pytest.Mo
         return False
 
     monkeypatch.setattr(kind_records, "kinds_open", closed)
-    for record in (_hypothesis, _requirement):
+    for record in (_hypothesis, _requirement, _experiment):
         with pytest.raises(OverloadedError) as e:
             record()
         assert e.value.status_code == 503 and e.value.extra["retry_after_s"] == 30
@@ -267,6 +327,7 @@ def test_requirement_record_writes_derived_from_edges(world: _World) -> None:
 
 def test_record_edges_carry_no_explanation(world: _World) -> None:
     _requirement(depends_on=["fact:sla"], derived_from=["doc:contract"])
+    world.head = None  # the hypothesis is recorded at a key of its own
     _hypothesis(depends_on=["fact:sla"])
     assert {e["explanation"] for e in world.edges} == {""}
     assert [e["evidence"] for e in world.edges] == [
@@ -334,3 +395,128 @@ def test_a_stated_status_is_the_servers_time_and_writer(
     values = _record_values(world)
     assert values["stated_by"] == "user:maya"
     assert datetime.fromisoformat(values["stated_at"]) >= before.replace(microsecond=0)
+
+
+def test_an_experiment_row_holds_its_status_and_writes_its_evidence(world: _World) -> None:
+    world.head = _row(["kind-status:planned", "set-aside:scope"], memory_type="experiment")
+    out = _experiment(tests=[{"key": "hyp:a", "outcome": "refutes"}], evidence_refs=["run-7"])
+    assert world.events == ["set", "record", "edge", "recompute"]
+    # The row's status replaces the head's; its set-aside tag is kept.
+    assert world.owned[0] == frozenset({rk.STATUS})
+    assert sorted(world.stored_tags[0]) == ["kind-status:done", "set-aside:scope"]
+    assert (world.sets[0].memory_key, world.sets[0].memory_type) == (EXP, "experiment")
+    values = _record_values(world)
+    assert values["status"] == "done" and values["evidence_refs"] == "run-7"
+    assert values["tests"] == '[{"key": "hyp:a", "outcome": "refutes"}]'
+    assert _edges(world.edges) == [("hyp:a", "refutes", False)]
+    assert world.edges[0]["evidence"] == ["experiment.record"]
+    assert world.recomputed == [["hyp:a"]]
+    assert out.edges_written == 1 and out.tests_missing == []
+
+
+def test_an_inconclusive_outcome_is_a_tests_edge(world: _World) -> None:
+    _experiment(status="planned", result="", tests=[{"key": "hyp:a", "outcome": "inconclusive"}])
+    assert _edges(world.edges) == [("hyp:a", "tests", False)]
+
+
+def test_planned_with_an_outcome_is_refused(world: _World) -> None:
+    for outcome in ("supports", "refutes"):
+        with pytest.raises(ValidationError) as e:
+            _experiment(status="planned", tests=[{"key": "hyp:a", "outcome": outcome}])
+        assert e.value.status_code == 422
+        assert (e.value.extra["reason"], e.value.extra["field"]) == ("planned_has_outcome", "tests")
+    assert world.events == []
+
+
+def test_a_planned_re_record_over_a_live_outcome_is_refused(world: _World) -> None:
+    world.held = [_held("hyp:a", "refutes")]
+    with pytest.raises(ValidationError) as e:
+        _experiment(status="planned")
+    assert (e.value.extra["reason"], e.value.extra["field"]) == ("planned_has_outcome", "status")
+    assert "memory.link(tombstone=true)" in e.value.message
+    assert world.events == []
+    # A removed outcome, or an inconclusive one, leaves nothing to stand.
+    world.held = [_held("hyp:a", "refutes", tombstoned=True), _held("hyp:b", "tests")]
+    _experiment(status="planned")
+    assert world.events[:2] == ["set", "record"]
+
+
+def test_a_tested_key_named_twice_or_the_experiments_own_is_refused(world: _World) -> None:
+    for tests in (
+        [{"key": "hyp:a", "outcome": "supports"}, {"key": "hyp:a", "outcome": "refutes"}],
+        [{"key": EXP, "outcome": "supports"}],
+    ):
+        with pytest.raises(ValidationError) as e:
+            _experiment(tests=tests)
+        assert (e.value.extra["reason"], e.value.extra["field"]) == ("field_invalid", "tests")
+    assert world.events == []
+
+
+def test_a_repeated_outcome_with_the_same_result_writes_no_edge(world: _World) -> None:
+    world.held = [_held("hyp:a", "refutes")]
+    world.prior = True
+    world.prior_fields = {"status": "done", "result": "p99 was 80 ms", "evidence_refs": ""}
+    out = _experiment(conditions="Staging", tests=[{"key": "hyp:a", "outcome": "refutes"}])
+    assert world.link_calls == [] and world.recomputed == []
+    assert out.edges_written == 0 and out.status_set == []
+
+
+def test_a_rerun_with_a_new_result_reasserts_its_outcome(world: _World) -> None:
+    # A refuted H; another experiment supported it later. A runs again: its outcome is a
+    # new assessment, written again and declared now, so H reads refuted by A.
+    world.held = [_held("hyp:a", "refutes")]
+    world.prior = True
+    world.prior_fields = {"status": "done", "result": "p99 was 80 ms", "evidence_refs": ""}
+    out = _experiment(result="p99 was 95 ms", tests=[{"key": "hyp:a", "outcome": "refutes"}])
+    assert _edges(world.edges) == [("hyp:a", "refutes", False)]
+    assert world.edges[0]["declared_at"] > world.held[0]["declared_at"]
+    assert world.recomputed == [["hyp:a"]] and out.edges_written == 1
+    # New evidence behind the same result is a rerun too; a planned prior is not.
+    world.edges.clear()
+    world.prior_fields = {"status": "done", "result": "p99 was 95 ms", "evidence_refs": ""}
+    _experiment(
+        result="p99 was 95 ms",
+        evidence_refs=["run-8"],
+        tests=[{"key": "hyp:a", "outcome": "refutes"}],
+    )
+    assert _edges(world.edges) == [("hyp:a", "refutes", False)]
+
+
+def test_a_changed_outcome_tombstones_and_writes_in_one_insert(world: _World) -> None:
+    world.held = [_held("hyp:a", "refutes"), _held("hyp:b", "supports")]
+    tests = [{"key": "hyp:a", "outcome": "supports"}, {"key": "hyp:b", "outcome": "refutes"}]
+    _experiment(tests=tests)
+    assert [_edges(call) for call in world.link_calls] == [
+        [
+            ("hyp:a", "refutes", True),
+            ("hyp:a", "supports", False),
+            ("hyp:b", "supports", True),
+            ("hyp:b", "refutes", False),
+        ]
+    ]
+    assert world.recomputed == [["hyp:a", "hyp:b"]]
+    # A failed insert lands none of its rows and sets no status.
+    world.link_calls.clear()
+    world.recomputed.clear()
+    world.link_fails = True
+    with pytest.raises(RuntimeError):
+        _experiment(tests=tests)
+    assert len(world.link_calls) == 1 and world.recomputed == []
+
+
+def test_unlisted_hypotheses_keep_their_edges(world: _World) -> None:
+    world.held = [_held("hyp:a", "refutes")]
+    out = _experiment(tests=[{"key": "hyp:b", "outcome": "supports"}])
+    assert _edges(world.edges) == [("hyp:b", "supports", False)]
+    assert world.recomputed == [["hyp:b"]] and out.edges_written == 1
+
+
+def test_an_unreadable_tested_key_is_missing(world: _World) -> None:
+    world.unreadable = {"hyp:hidden"}
+    tests = [{"key": "hyp:hidden", "outcome": "refutes"}, {"key": "hyp:a", "outcome": "supports"}]
+    out = _experiment(tests=tests)
+    assert out.tests_missing == ["hyp:hidden"]
+    assert _edges(world.edges) == [("hyp:a", "supports", False)]
+    assert world.recomputed == [["hyp:a"]]
+    # The record keeps the writer's statement as given.
+    assert [t["key"] for t in json.loads(_record_values(world)["tests"])] == ["hyp:hidden", "hyp:a"]

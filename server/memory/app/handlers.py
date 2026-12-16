@@ -902,6 +902,11 @@ async def handle_memory_delete(
         assert_head_at(existing, expected_version)
     _lock.assert_unlocked(existing, "delete", op="memory.delete")
     assert_own_row(existing, op="memory.delete")
+    # An experiment's tombstone recomputes the hypotheses it assessed (the liveness hook
+    # of `insert_versions_over_heads`), which its delete is priced with.
+    experiment = existing.memory_type == "experiment"
+    if experiment:
+        note_budget_shape("experiment")
     # The version is drawn here, right before the insert: the vector retire skips rows at
     # or above it, so the later it is drawn the fewer late vector writes it leaves live.
     version = version_over(existing)
@@ -917,7 +922,8 @@ async def handle_memory_delete(
         # The tombstone is in: a retry finds no live row and returns found=False, so the
         # event is recorded whatever fails while retiring what was derived from it.
         if await webhooks.announce([("memory.tombstoned", memory_change(existing, version))]):
-            note_budget_shape("webhook")
+            # The last shape noted is the one judged: name the recompute's too.
+            note_budget_shape("webhook_experiment" if experiment else "webhook")
     return MemoryDeleteOutput(
         tombstoned=True,
         version=version,

@@ -147,7 +147,10 @@ blocks every namespace of the organization: its refusals also bind the writers o
 derived copies, which its capture finds only as it runs. A session erasure blocks only
 intake of its own session's rows. The policy read leaves out erasures of other single
 namespaces and other namespaces' sessions; a scope it cannot parse, or a full page of 100
-of the remaining unfinished erasures, blocks the organization too. It filters the
+of the remaining unfinished erasures, blocks the organization too. A user erasure's own
+`kinds.recompute` step writes past that erasure alone: it sets again the status of other
+writers' hypotheses that the user's experiments assessed, and the values it writes are
+still checked against the policy. It filters the
 organization and scope in `PREWHERE`, before `FINAL`, so a write reads its organization's
 ledger rows and only the `org` column of the others. A failed policy read refuses
 intake. Raw evidence, deferred extraction, canonical writes, embeddings and shared

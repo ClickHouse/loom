@@ -10,6 +10,9 @@ hypothesis row gets the status of its latest assessment (`record_kinds.status_fr
 read the experiment (`record_kinds.reaches`), so no label names an experiment its reader
 cannot read.
 
+An experiment assesses only while it is done (`record_kinds.planned_experiment`): the
+outcome edges of a planned one stand and set nothing until it is recorded done.
+
 One pass reads, derives and writes, over the heads it read: a head that moved before the
 write starts the pass again, so an older pass never overwrites a newer status, and a pass
 that wrote is checked by the next. The call ends at the first pass that writes nothing,
@@ -17,21 +20,36 @@ whether every row holds its status or the rows it would write are gone, and answ
 status it wrote, though a concurrent write may have set another since. A status that keeps
 moving answers 503, retryable, and what was written stands. A status version carries the
 head's `source_class`, since the claim is unchanged, and the caller's `actor`.
+
+What calls it: `experiment.record`, `hypothesis.record` and `memory.link` for the keys
+they wrote evidence or a status for; and `after_experiments` for every other write that
+changes a hypothesis's evidence: a version written over a head (`lifecycle`'s hook, which
+this module registers), `memory.set` and bulk set (`after_set`), and the user erasure
+saga (`after_erased_user`). A record op and `memory.move` set or carry their hypothesis's
+status themselves, so their `memory.set` runs inside `caller_sets_status`.
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Sequence
+import logging
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
+from itertools import batched
+from typing import Any
 
 from server.core.ch import sequential_reads
 from server.core.datetimes import end_of_second
+from server.core.error_summary import error_summary
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_kinds import StatusSet
 from server.memory.domain.record_kinds import (
     EVIDENCE,
+    EVIDENCE_RELATIONS,
     KINDS,
     Assessment,
     KindHead,
+    planned_experiment,
     reaches,
     state_of,
     status_from,
@@ -43,12 +61,16 @@ from server.memory.store import (
     KindRecord,
     MemoryRow,
     active_kind_records,
+    lifecycle,
     operator_edges,
     pg_memory,
+    refusals,
     write_versions_by_ids,
 )
 from server.memory.store.lifecycle import CONTENDED_TRIES
-from server.memory.store.reads import kind_heads
+from server.memory.store.reads import experiment_keys_of_user, kind_heads
+
+log = logging.getLogger(__name__)
 
 
 class _HeadMoved(Exception):
@@ -160,7 +182,7 @@ def _winners(
     """The assessment that sets each of the live `hypotheses` rows, by memory id."""
     experiments: dict[str, list[tuple[str, str]]] = {}
     for h in heads:
-        if h.memory_type == "experiment":
+        if h.memory_type == "experiment" and not planned_experiment(h.memory_type, h.tags):
             experiments.setdefault(h.memory_key, []).append((h.user_id, h.session_id))
     # Each writer's stated status, by key and writer.
     told = {
@@ -202,4 +224,99 @@ def _status_set(row: MemoryRow, tags: list[str]) -> StatusSet:
         status=state.status,
         status_by=state.status_by,
         status_on=state.status_on,
+    )
+
+
+async def after_experiments(
+    org: str,
+    namespace: str,
+    keys: Collection[str],
+    *,
+    actor: str,
+    hypotheses: Collection[str] = (),
+) -> int:
+    """Recompute the hypotheses the live evidence edges out of the experiment `keys`
+    point at, and the hypothesis keys `hypotheses` (rows made live at their identity, or
+    retyped, over status tags set against other evidence), `operator_edges.EDGE_KEYS` keys
+    a recompute; the rows changed. Nothing while the kinds gate is closed: the next
+    evidence write once it opens sets the status."""
+    from server.memory.app.kind_records import kinds_open
+
+    if not await kinds_open():
+        return 0
+    targets = set(hypotheses)
+    if keys:
+        rows = await operator_edges.edge_rows_out(
+            org, namespace, list(keys), relations=EVIDENCE_RELATIONS
+        )
+        targets |= {str(r["to_key"]) for r in rows if r["tombstoned_at"] is None}
+    changed = 0
+    for part in batched(sorted(targets), operator_edges.EDGE_KEYS):
+        changed += len(await recompute(org, namespace, part, actor=actor))
+    return changed
+
+
+lifecycle.on_experiment_liveness(after_experiments)
+
+
+async def after_erased_user(org: str, user_id: str, *, actor: str) -> int:
+    """Recompute the hypotheses an erased user's experiments assessed, namespace by
+    namespace, once the user's rows are tombstoned: their assessments no longer count. The
+    rows changed. Called by that user's erasure saga, while the erasure is unfinished: its
+    status versions, of other writers' rows, do not wait for it (`refusals.within_erasure`)."""
+    changed = 0
+    for namespace, keys in await experiment_keys_of_user(org, user_id):
+        try:
+            with refusals.within_erasure("user_id", user_id):
+                changed += await after_experiments(org, namespace, keys, actor=actor)
+        except Exception as e:  # noqa: BLE001 — one namespace's status never stops the erasure
+            log.warning(
+                "hypothesis status after erasing %s in %s/%s failed: %s",
+                user_id,
+                org,
+                namespace,
+                error_summary(e),
+            )
+    return changed
+
+
+# Inside `caller_sets_status`: the running write's caller sets its hypothesis's status.
+_CALLER_SETS_STATUS: ContextVar[bool] = ContextVar("kind_status_caller_sets_status", default=False)
+
+
+@contextmanager
+def caller_sets_status() -> Iterator[None]:
+    """Inside, a `memory.set` or bulk set leaves the status of the hypothesis rows it
+    writes to its caller: a record op recomputes after its record, and `memory.move`
+    carries the source row's. The experiments it makes start or stop counting are still
+    heard."""
+    token = _CALLER_SETS_STATUS.set(True)
+    try:
+        yield
+    finally:
+        _CALLER_SETS_STATUS.reset(token)
+
+
+async def after_set(rows: Sequence[Mapping[str, Any]], heads: Sequence[Any]) -> None:
+    """What a `memory.set` or bulk set of `rows`, each over its identity's prior head in
+    `heads` (None for none), changed of a hypothesis's evidence, recomputed: an experiment
+    row that starts or stops counting (a retype, a new row where an older one's edges
+    outlived it, a planned experiment recorded done), and a hypothesis row live over no
+    live row of its identity (none, deleted, or retired by a later write or a review) or
+    over a row of another type, whose status tags were set against other evidence or are
+    none. A write of no kind reads nothing."""
+    own = _CALLER_SETS_STATUS.get()
+    await lifecycle.hear_kind_changes(
+        lifecycle.kind_changes(
+            rows,
+            heads,
+            revives=lambda _row, head: (
+                not own
+                and (
+                    head is None
+                    or not lifecycle.is_live(head.status, head.tombstoned_at)
+                    or head.memory_type != "hypothesis"
+                )
+            ),
+        )
     )

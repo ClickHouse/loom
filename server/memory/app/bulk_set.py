@@ -42,6 +42,7 @@ from server.memory.app import (
     blacklist_guard,
     capture_review,
     graph_write_marks,
+    kind_status,
     pg_admission,
     restates,
     scan_ceiling,
@@ -1808,6 +1809,11 @@ async def _bulk_phases(
     except Exception as e:
         _raise_unpublished(state, e)
         raise
+    # Once per batch: the status of the hypotheses its rows' evidence or retypes change.
+    await kind_status.after_set(
+        state.memory_rows,
+        [state.existing_rows.get(str(r["memory_key"])) for r in state.memory_rows],
+    )
     if state.unpublished is not None:
         raise state.unpublished
     _bulk_clock.finish()

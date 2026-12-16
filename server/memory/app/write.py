@@ -27,7 +27,7 @@ from server.memory.api.models_crud import (
     MemorySetInput,
     MemorySetOutput,
 )
-from server.memory.app import blacklist_guard, pg_admission, scan_ceiling
+from server.memory.app import blacklist_guard, kind_status, pg_admission, scan_ceiling
 from server.memory.app import provenance as app_provenance
 from server.memory.app.reused_vectors import ReusedVectors
 from server.memory.app.set_commit import (
@@ -796,6 +796,8 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
         out = await _set_decided(w, ch, _cfg_task, embedder, review=review)
     if not out.noop:
         out._row = w.memory_row
+        # The status of the hypotheses this row's evidence or retype changes.
+        await kind_status.after_set([w.memory_row], [head])
     if review and _waits_for_review(out):
         out.advisories = [review_policy.SET_ADVISORY, *out.advisories]
     return out

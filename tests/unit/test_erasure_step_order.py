@@ -399,6 +399,9 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.memory_event_refs"),
         ),
     ),
+    # The status of the hypotheses the user's experiments assessed: new versions, inserted,
+    # never an ALTER (test_experiment_liveness.py).
+    ("kinds.recompute", _SILENT),
     # the user's search rows, the summaries' and the shared copies'
     ("memory_embeddings.tombstone", ((L, "loom.memory_embeddings"),) * 3),
     ("code_links.delete", _CODE_LINKS),

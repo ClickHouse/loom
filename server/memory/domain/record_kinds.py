@@ -32,6 +32,8 @@ from server.memory.domain.memory_types import KIND_TYPES
 
 Kind = Literal["requirement", "hypothesis", "experiment", "decision"]
 SetAsideReason = Literal["priority", "constraint", "scope", "premise", "other"]
+# What an experiment found for one hypothesis it tests.
+Outcome = Literal["supports", "refutes", "inconclusive"]
 # What keeps a row from being pursued: refuted wins over set aside.
 Pursuit = Literal["refuted", "set_aside", ""]
 
@@ -101,6 +103,15 @@ EVIDENCE: Final[Mapping[str, str | None]] = {
     "tests": None,
 }
 EVIDENCE_RELATIONS: Final = frozenset(EVIDENCE)
+# The evidence relations that set a status: every one but `tests`, and only from an
+# experiment that is done (`planned_experiment`).
+OUTCOME_RELATIONS: Final = frozenset(r for r, status in EVIDENCE.items() if status)
+# The edge an experiment's outcome for a hypothesis is written as.
+OUTCOME_RELATION: Final[Mapping[str, str]] = {
+    "supports": "supports",
+    "refutes": "refutes",
+    "inconclusive": "tests",
+}
 # A hypothesis record's stated status, when and by whom: only `hypothesis.record` writes
 # them, at the server's time and as the caller's actor from its token (`writer_actor`).
 STATED_FIELDS: Final = ("stated_status", "stated_at", "stated_by")
@@ -231,6 +242,12 @@ _RANK: Final[Mapping[str, int]] = {"refuted": 3, "supported": 2, "open": 1}
 def tag_value(tags: Iterable[str], prefix: str) -> str:
     """The rest of the first tag that starts with `prefix` (exact case), else ''."""
     return next((t[len(prefix) :] for t in tags if t.startswith(prefix)), "")
+
+
+def planned_experiment(memory_type: str, tags: Iterable[str]) -> bool:
+    """Whether a row is an experiment still planned, whose outcome edges assess nothing
+    until it is done. An experiment row with no status tag reads done, so it assesses."""
+    return memory_type == "experiment" and tag_value(tags, STATUS) == "planned"
 
 
 def row_text(kind: str, fields: Mapping[str, Any]) -> str:

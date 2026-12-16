@@ -42,13 +42,15 @@ from server.memory.api.models_temporal import (
     MemoryOutcomeRunInput,
     MemoryOutcomeRunOutput,
 )
-from server.memory.app.provenance import label_actor
+from server.memory.app.provenance import label_actor, writer_actor
 from server.memory.domain.lock import refuses_retirement
 from server.memory.store import ReindexPosition, categories
 from server.memory.store.lifecycle import reject_by_identity
 from server.memory.store.pg_memory import AdmissionContendedError
+from server.memory.store.reads import kind_heads
 from server.memory.store.rows import identity_key
 from server.memory.store.usage import rejection_count
+from server.observability.budget_shape import note_budget_shape
 from server.observability.run_context import current_ledger_run, ledger_run_for
 
 log = logging.getLogger(__name__)
@@ -704,9 +706,18 @@ async def handle_memory_link(input: MemoryLinkInput) -> MemoryLinkOutput:
     (explanation / evidence / confidence / run_id) and a canonical verb; a
     `contradicts` edge between two memories also opens a conflict. A watched edge
     (`depends_on`, `derived_from`) and a re-affirm read the stored edges and the keys' rows
-    first, to answer what the write settles (`upstream_settle`)."""
-    from server.memory.app import upstream_settle
+    first, to answer what the write settles (`upstream_settle`). An evidence edge
+    (`supports`, `validates`, `refutes`, `tests`) written or removed sets the status of the
+    hypothesis it points at (`kind_status.recompute`), once every replica keeps it; an
+    outcome edge from an experiment whose readable rows are all planned is refused."""
+    from server.memory.app import kind_status, upstream_settle
+    from server.memory.app.kind_records import kinds_open
     from server.memory.domain.edge_relations import canonical_edge
+    from server.memory.domain.record_kinds import (
+        EVIDENCE_RELATIONS,
+        OUTCOME_RELATIONS,
+        planned_experiment,
+    )
     from server.memory.domain.upstream import watches_upstream
 
     # An edge without a verb is a co-occurrence, which loom.entity_edges already records, and
@@ -722,6 +733,22 @@ async def handle_memory_link(input: MemoryLinkInput) -> MemoryLinkOutput:
         to_key=to_key,
         successor_key=successor_key,
     )
+    evidence = relation in EVIDENCE_RELATIONS
+    gate = evidence and await kinds_open()
+    if gate and relation in OUTCOME_RELATIONS and not input.tombstone:
+        # Only the rows the caller can read: a refusal never tells of another's row.
+        rows = [
+            h
+            for h in await kind_heads(input.org, input.namespace, [from_key], scope=request_scope())
+            if h.memory_type == "experiment"
+        ]
+        if rows and all(planned_experiment(h.memory_type, h.tags) for h in rows):
+            raise ValidationError(
+                "a planned experiment cannot support or refute a hypothesis; record it as done "
+                "with its result",
+                reason="planned_has_outcome",
+                field="relation",
+            )
     row = edge_row(input, from_key, to_key, relation, edge_author())
     out = MemoryLinkOutput(
         linked=not input.tombstone,
@@ -737,12 +764,21 @@ async def handle_memory_link(input: MemoryLinkInput) -> MemoryLinkOutput:
         )
         for written in plan.writes:
             await link_edge(written)
+        # No evidence edge takes this path: a re-affirm of one is refused before any write.
         return plan.answer(out)
     await link_edge(row)
     if relation == "contradicts" and not input.tombstone and from_key != to_key:
         out.conflict_opened = await _open_conflict_for_edge(
             input.org, input.namespace, from_key, to_key
         )
+    if evidence:
+        note_budget_shape("evidence")
+        if gate:
+            out.status_set = await kind_status.recompute(
+                input.org, input.namespace, [to_key], actor=writer_actor()
+            )
+        else:
+            out.status_deferred = True
     return out
 
 

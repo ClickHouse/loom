@@ -7734,6 +7734,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "erasure.suppressions_list": 1000,
     # A point read of the entry and a synchronous insert of its next version.
     "erasure.suppressions_remove": 1000,
+    # As decision.record, plus the kinds gate's fleet read, the reads of the edges the
+    # experiment holds and of the tested keys' heads, and the tests' edge insert; a call
+    # whose outcome or result changed adds one writing recompute of the tested keys (26
+    # statements on ClickHouse, 74 in all for one tested key). Against a local server,
+    # timed over HTTP after 20 warm-up calls, 200 reruns alternating the outcome measured
+    # p50 1,038 ms and p99 1,850 ms, at a statement p99 of 40 ms. Priced as statements
+    # times the statement p99: 74 at 40 ms, about 3,000 ms.
+    "experiment.record": 3000,
     # A point read, a sync insert when the scope holds a policy, the audit row, then two
     # point reads, or for scope org one point read and the org's namespace policies.
     "extraction_policy.clear": 100,
@@ -8707,8 +8715,26 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "memory.append_batch": {"webhook": 350},
     "memory.apply_everywhere": {"webhook": 300},
     "memory.bulk_set": {"webhook": 350},
-    "memory.delete": {"webhook": 80},
+    # "experiment": the deleted row is an experiment, so the liveness hook reads the kinds
+    # gate and the experiment's evidence edges and recomputes the hypotheses they point
+    # at: one writing recompute, 27 statements on ClickHouse in a namespace that holds
+    # earlier deletes' refusal rows (the status mirror's refusal check reads their
+    # anchors), 67 in all. "webhook_experiment": the same delete announced to a webhook.
+    # Against a local server, timed over HTTP after 20 warm-up calls, 200 deletes of
+    # experiments that each refuted a hypothesis measured p50 978 ms and p99 1,584 ms (67
+    # statements, statement p99 40 ms), and with a webhook p50 961 ms and p99 1,485 ms
+    # (68 statements, statement p99 39 ms). Priced as statements times the statement p99:
+    # 67 at 40 ms, about 2,700 ms, and 68 at 40 ms, about 2,750 ms.
+    "memory.delete": {"webhook": 80, "experiment": 2700, "webhook_experiment": 2750},
     "memory.delete_version": {"webhook": 130},
+    # "evidence": an experiment's supports, validates, refutes or tests edge, which adds
+    # the kinds gate's fleet read, the planned check's read of the experiment's rows and
+    # one writing recompute of the target (26 statements on ClickHouse, 30 in all).
+    # Against a local server, timed over HTTP after 20 warm-up calls, 200 links of one
+    # experiment to another hypothesis each measured p50 449 ms and p99 690 ms, at a
+    # statement p99 of 40 ms. Priced as statements times the statement p99: 30 at 40 ms,
+    # 1,200 ms.
+    "memory.link": {"evidence": 1200},
     # "definition": the namespace's claim around a definition's strong read and writes.
     "memory.demote": {"definition": 150},
     "memory.evidence": {"audited": 200},

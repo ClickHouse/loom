@@ -848,16 +848,18 @@ notes too. In the dashboard, the Review queue's
 check, grouped by the assumption that changed
 ([when what a fact rests on changes](../concepts/memory.md#when-what-a-fact-rests-on-changes)).
 
-### Recorded requirements and hypotheses
+### Recorded requirements, hypotheses and experiments
 
 `requirement.record` keeps a requirement the team holds: what is required, why, where it
 comes from and when it does not apply. `hypothesis.record` keeps a claim the team expects to
-test and what would show it wrong. Each writes a searchable row, typed `requirement` or
-`hypothesis`, and a record of its fields; the key is the one sent, or `req:` or `hyp:` and
-the name's words (`warm cache` is `hyp:warm-cache`). Recording the same key again revises
-the writer's own row and record. Each writer of a key keeps its own record, and its fields
-never mix with another writer's; under the `newest_wins` policy the newer writer's row
-retires the older one. Both ops are experimental.
+test and what would show it wrong. `experiment.record` keeps what was tried, under which
+conditions, its result and the hypotheses it tests. Each writes a searchable row, typed
+`requirement`, `hypothesis` or `experiment`, and a record of its fields; the key is the one
+sent, or `req:`, `hyp:` or `exp:` and the name's words (`warm cache` is `hyp:warm-cache`).
+Recording the same key again revises the writer's own row and record. Each writer of a key
+keeps its own record, and its fields never mix with another writer's; under the
+`newest_wins` policy the newer writer's row retires the older one. The three ops are
+experimental.
 
 ```python
 await agent.call(
@@ -873,6 +875,16 @@ await agent.call(
     claim="Warming the cache before a deploy halves the first-minute latency",
     refutation_criterion="the first-minute p50 stays within 5% of a cold deploy",
 )
+await agent.call(
+    "experiment.record",
+    name="warm cache staging run",
+    tried="Deployed to staging twice, once with the cache warmed",
+    conditions="staging, 2,000 rps replayed traffic",
+    result="the first-minute p50 fell 8%, not half",
+    status="done",
+    tests=[{"key": "hyp:warm-cache", "outcome": "refutes"}],
+    evidence_refs=["run 4127"],
+)
 ```
 
 A recorded requirement is not a run's requirement. A run's `requirements`
@@ -885,20 +897,40 @@ changes.
 
 A hypothesis reads `open` until something assesses it. Its writer states `open`,
 `supported` or `refuted` with `status`, and the `supports`, `validates` or `refutes` links
-into the key from experiment rows assess it too. The status a read serves in `kind_state`
-is the latest of these assessments: `status_by` is `writer` for a stated status, or the
-experiment's key. A link written later is read the next time a record at the key
-recomputes the status: any writer's first record of the key, a record over a row nothing
-has assessed yet, or a record with `status`. Each recompute sets every hypothesis row at
-the key, so another writer's record can change this writer's status. It reads at most 100
-rows a key, by agent, user and session: the recording writer's own row is always among
-them, and a row past them keeps the status it holds. A record's `status_set` names each
-status its recompute wrote; a concurrent write at the key can set another before the
-record answers, and `kind_state` reads the writer's row as it is then. Once a result
-supports or refutes the hypothesis, record it again with `status`. A record without
-`status` over an assessed row recomputes nothing, and the record keeps the writer's stated
-status through it and through a `memory.record.write` under the `hypothesis` schema, which
-refuses `stated_status`, `stated_at` and `stated_by`.
+into the key from experiment rows that are done assess it too. The status a read serves in
+`kind_state` is the latest of these assessments: `status_by` is `writer` for a stated
+status, or the experiment's key. An experiment assesses a hypothesis row only when every
+reader of that row can read the experiment, so a team experiment never sets a user's or a
+session's hypothesis. Every write that changes the evidence sets the status again: an
+`experiment.record`, a `memory.link` that writes or removes a `supports`, `validates`,
+`refutes` or `tests` link, a delete, retirement, restore, retype or move of an experiment
+row, a hypothesis row written where its writer held no live one, restored or rolled back,
+and the erasure of an experiment's writer. A link's answer names what it set in
+`status_set`; while not every replica keeps hypothesis status yet, the link is written and
+answers `status_deferred: true`, and the next evidence write sets it. Each recompute sets
+every hypothesis row at the key, so another writer's record or experiment can change this
+writer's status. It reads at most 100 rows a key, by agent, user and session: the
+recording writer's own row is always among them, and a row past them keeps the status it
+holds. A record's `status_set` names each status its recompute wrote; a concurrent write at
+the key can set another before the record answers, and `kind_state` reads the writer's row
+as it is then. A record without `status` over an assessed row recomputes nothing, and the
+record keeps the writer's stated status through it and through a `memory.record.write`
+under the `hypothesis` schema, which refuses `stated_status`, `stated_at` and `stated_by`.
+
+An experiment's `tests` names each hypothesis once with its outcome: `supports` and
+`refutes` write that link, and `inconclusive` writes a `tests` link, which assesses
+nothing. Each tested key the caller cannot read, or with no live row, is listed in
+`tests_missing` with no link; the record keeps the whole list as sent. A changed outcome
+removes the experiment's other evidence link to that hypothesis in the same insert, and a
+hypothesis the call leaves out keeps its links. An outcome recorded again with the same
+result writes nothing; a `done` experiment recorded again with a new `result` or
+`evidence_refs` ran again, so each outcome it names is a new assessment, dated now. A
+`planned` experiment takes only `inconclusive`, and is refused over a live `supports`,
+`validates` or `refutes` link of its own (422 `planned_has_outcome`): remove that link
+first with `memory.link(tombstone=true)`, or record the experiment `done`. `memory.link`
+refuses the same outcome links from an experiment whose rows the caller can read are all
+`planned`; a link from one it cannot read is written and assesses nothing until the
+experiment is done.
 
 ### Extract decisions from a document
 

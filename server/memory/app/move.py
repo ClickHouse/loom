@@ -24,7 +24,11 @@ A requirement, hypothesis, experiment or decision row's kind status and set-asid
 with it: the destination holds the source's, never the caller's nor those of a row its
 writer already holds at the new key. A set-aside decision's destination trace carries
 memory.set_aside's prefix (`delete_marks.SET_ASIDE_TRACE`), which marks a version where a
-decision's set-aside state changes.
+decision's set-aside state changes. An experiment's live evidence edges move as its
+watched edges do, unlisted in the answer, so the hypotheses it assessed keep their
+status, now naming the new key: the source's retirement, written after the copies,
+recomputes them (`lifecycle`'s hook). The edges into a moved hypothesis stay at the old
+key.
 """
 
 from __future__ import annotations
@@ -50,9 +54,9 @@ from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_move import CarriedEdge, MemoryMoveInput, MemoryMoveOutput
 from server.memory.app import conflicts as _conflicts
 from server.memory.app import handlers as _mem
+from server.memory.app import kind_status, upstream, webhooks
 from server.memory.app import ops as _ops
 from server.memory.app import set_chunks as _set_chunks
-from server.memory.app import upstream, webhooks
 from server.memory.app import write as write_mod
 from server.memory.app.kind_records import require_kinds_open
 from server.memory.domain import lock as _lock
@@ -66,6 +70,7 @@ from server.memory.domain.delete_marks import (
 )
 from server.memory.domain.memory_types import KIND_TYPES, is_searchable_type
 from server.memory.domain.record_kinds import (
+    EVIDENCE_RELATIONS,
     RESERVED,
     SET_ASIDE,
     holds_reserved,
@@ -73,7 +78,7 @@ from server.memory.domain.record_kinds import (
     state_writer,
 )
 from server.memory.domain.resolved_head import stale_hash_refusal
-from server.memory.domain.upstream import counted
+from server.memory.domain.upstream import WATCHED, counted
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import operator_edges, upstream_reads
 from server.memory.store.rows import serves_unread_text, version_over
@@ -208,22 +213,31 @@ class _EdgeMove:
 
 async def _edge_move(source: MemoryRow, to_key: str, ch: Any) -> _EdgeMove:
     """The edges' part of the move, read before the destination is written: the counted
-    edges out of the old key and, with them, the edges the new key stores and the rows of
-    both keys. With no other live row left at the old key, the edges it carries are
-    removed from it. With no edge out of it, the destination is marked only to keep a
-    chain the rule follows (`_keeps_chain`)."""
+    edges out of the old key and an experiment's live evidence edges, with them the edges
+    the new key stores and the rows of both keys. With no other live row left at the old
+    key, the edges it carries are removed from it. With no counted edge out of it, the
+    destination is marked only to keep a chain the rule follows (`_keeps_chain`). The
+    answer lists the counted edges alone."""
     org, namespace, from_key = source.org, source.namespace, source.memory_key
-    out_rows = await operator_edges.watched_edge_rows(org, namespace, from_key, ch=ch)
+    relations = WATCHED | EVIDENCE_RELATIONS if source.memory_type == "experiment" else WATCHED
+    out_rows = await operator_edges.watched_edge_rows(
+        org, namespace, from_key, relations=relations, ch=ch
+    )
     # `watched_edge_rows` reads every column `ops.edge_row` writes but these two.
     head = {"org": org, "namespace": namespace}
-    out = [{**head, **r} for r in out_rows if counted(operator_edges.as_edge(r))]
-    if not out:
+    rows = [{**head, **r} for r in out_rows]
+    out = [r for r in rows if counted(operator_edges.as_edge(r))]
+    # The hypotheses an experiment assessed keep their status under its new key.
+    evidence = [
+        r for r in rows if r["relation"] in EVIDENCE_RELATIONS and r["tombstoned_at"] is None
+    ]
+    if not out and not evidence:
         return _EdgeMove(marked=await _keeps_chain(source, ch))
     stored, read = await asyncio.gather(
-        operator_edges.watched_edge_rows(org, namespace, to_key, ch=ch),
+        operator_edges.watched_edge_rows(org, namespace, to_key, relations=relations, ch=ch),
         upstream.read_keys(org, namespace, [from_key, to_key], scope=WHOLE_NAMESPACE),
     )
-    copies, carried, refreshed = _copies(out, stored, to_key)
+    copies, carried, refreshed = _copies([*out, *evidence], stored, to_key)
     now = datetime.now(UTC)
     writer = (source.agent, source.user_id, source.session_id)
     # An edge belongs to the key pair, so every writer's row at the old key keeps it; the
@@ -236,15 +250,19 @@ async def _edge_move(source: MemoryRow, to_key: str, ch: Any) -> _EdgeMove:
         if i[:3] != writer and row_in_read_scope(scope, i[1], i[2])
     )
     removed = naive_utc_now()
-    removals = [] if kept else [{**r, "created_at": removed, "tombstoned_at": removed} for r in out]
+    removals = (
+        []
+        if kept
+        else [{**r, "created_at": removed, "tombstoned_at": removed} for r in (*out, *evidence)]
+    )
     return _EdgeMove(
-        marked=True,
+        marked=bool(out) or await _keeps_chain(source, ch),
         copies=copies,
         removals=tuple(removals),
         edges_carried=carried,
         edges_refreshed=refreshed,
-        old_edges_kept=kept,
-        rows_sharing_edges=sharing,
+        old_edges_kept=kept and bool(out),
+        rows_sharing_edges=sharing if out else 0,
     )
 
 
@@ -269,27 +287,34 @@ def _copies(
     out: list[dict[str, Any]], stored: list[dict[str, Any]], to_key: str
 ) -> tuple[tuple[dict[str, Any], ...], tuple[CarriedEdge, ...], tuple[CarriedEdge, ...]]:
     """The old key's edge rows `out` copied to `to_key`, each with its write time and
-    author; every edge as the answer lists it; and the copies written later than their
-    own write time. An edge live at the new key is left as it is. Where the new key
-    stores a newer row of the edge (a removal), the copy is written one second after it,
-    or the removal would outrank it."""
+    author; every watched edge as the answer lists it; and those of them written later
+    than their own write time. An edge live at the new key is left as it is. Where the new
+    key stores a newer row of the edge (a removal), the copy is written one second after
+    it, or the removal would outrank it."""
     at_new = {(str(r["to_key"]), str(r["relation"])): r for r in stored}
     copies, carried, refreshed = [], [], []
     for r in out:
         there = at_new.get((str(r["to_key"]), str(r["relation"])))
-        edge = CarriedEdge(
-            from_key=to_key,
-            to_key=str(r["to_key"]),
-            relation=r["relation"],
-            already_present=there is not None and there["tombstoned_at"] is None,
+        present = there is not None and there["tombstoned_at"] is None
+        edge = (
+            CarriedEdge(
+                from_key=to_key,
+                to_key=str(r["to_key"]),
+                relation=r["relation"],
+                already_present=present,
+            )
+            if r["relation"] in WATCHED
+            else None
         )
-        carried.append(edge)
-        if edge.already_present:
+        if edge is not None:
+            carried.append(edge)
+        if present:
             continue
         written = r["created_at"]
         if there is not None and there["created_at"] >= written:
             written = there["created_at"] + _SECOND
-            refreshed.append(edge)
+            if edge is not None:
+                refreshed.append(edge)
         copies.append({**r, "from_key": to_key, "created_at": written})
     return tuple(copies), tuple(carried), tuple(refreshed)
 
@@ -430,6 +455,8 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
             review_policy.replacing(),
             _conflicts.renaming(source.memory_key),
             state_writer(RESERVED),
+            # A moved hypothesis keeps the status it carries.
+            kind_status.caller_sets_status(),
         ):
             set_out = await write_mod.handle_memory_set(set_input)
     except ChecksRequiredError as e:

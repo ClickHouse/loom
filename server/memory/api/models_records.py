@@ -12,7 +12,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
 from server.core.past_time import Coverage
 from server.memory.api.models_common import IdentityName
@@ -201,6 +201,8 @@ class MemoryRecordWriteOutput(BaseModel):
     superseded_record_id: str = ""
     # Field disagreements with the superseded record written to the conflicts table.
     conflicts: int = 0
+    # The fields of the record this write superseded, None for none: not on the wire.
+    _prior_fields: dict[str, Any] | None = PrivateAttr(default=None)
 
 
 class RecordPredicate(BaseModel):

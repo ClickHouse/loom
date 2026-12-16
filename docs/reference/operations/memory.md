@@ -1662,6 +1662,8 @@ Author an explicit edge between two memories (or two entities).
 | `upstream_unknown` | `bool` | No memory has ever been written at to_key: check it for a typo. |
 | `repointed_to` | `str \| None` | The key a reaffirm with successor_key moved the edge to. |
 | `kept_old_edge` | `KeptOldEdge \| None` | A re-point kept the edge to to_key, re-affirmed; null otherwise. |
+| `status_set` | `list[StatusSet]` | The hypothesis rows whose status this link changed, each with the status it wrote; left out when none changed. |
+| `status_deferred` | `bool` | True when the evidence edge was written but not every replica keeps hypothesis status yet; the next evidence write sets it. |
 
 ## `memory.list`
 

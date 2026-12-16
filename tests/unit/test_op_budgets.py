@@ -31,6 +31,16 @@ def test_an_op_reads_its_budget_from_the_table() -> None:
     assert by_name["memory.search"].shape_budgets_p99_ms == {}
 
 
+def test_an_evidence_write_is_priced_by_its_shape() -> None:
+    by_name = {op.name: op for op in ALL_OPERATIONS}
+    assert by_name["experiment.record"].budget_p99_ms == OP_BUDGETS_P99_MS["experiment.record"]
+    assert set(by_name["memory.link"].shape_budgets_p99_ms) == {"evidence"}
+    delete = by_name["memory.delete"].shape_budgets_p99_ms
+    assert set(delete) == {"webhook", "experiment", "webhook_experiment"}
+    # A delete that announces and recomputes is noted last as both, priced above either.
+    assert delete["webhook_experiment"] >= max(delete["webhook"], delete["experiment"])
+
+
 def test_a_long_poll_budget_is_its_wait_plus_three_seconds() -> None:
     for name in ("task.pull", "task.updates"):
         assert OP_BUDGETS_P99_MS[name] == (MAX_WAIT_SECONDS + 3) * 1000

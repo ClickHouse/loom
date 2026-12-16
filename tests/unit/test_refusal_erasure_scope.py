@@ -4,7 +4,8 @@ A namespace erasure waits out writes to its own namespaces: its policy read, its
 locks and its ClickHouse stripes name that scope. A user erasure's policy read and
 ClickHouse stripes hold the whole organization, since its refusals also bind writers its
 capture finds only as it runs (`erased_identity`); a page of its Postgres step holds back
-only the writes of its user and of the namespaces of its cut.
+only the writes of its user and of the namespaces of its cut. A step of an erasure's own
+saga writes past that erasure alone (`within_erasure`).
 """
 
 from __future__ import annotations
@@ -87,6 +88,28 @@ def test_only_session_erasures_refuse_part_of_a_namespace(
     with pytest.raises(refusals.ErasureUnfinished) as refused:
         refusals._wait_for_erasures(rows, "n", frozenset({"s1", "s2"}))
     assert refused.value.whole_namespace is whole
+
+
+def test_a_step_of_an_erasure_waits_for_every_other_erasure() -> None:
+    """Inside `within_erasure`, a step of that erasure's saga writes past it alone: another
+    unfinished erasure that may reach the rows, or a full page, still holds it back."""
+    own = {"units": -1, "erasure_type": "user_id", "erasure_value": "u"}
+    with pytest.raises(refusals.ErasureUnfinished):
+        refusals._wait_for_erasures([own], "n", frozenset())
+    with refusals.within_erasure("user_id", "u"):
+        refusals._wait_for_erasures([own], "n", frozenset())
+        other = {"units": -1, "erasure_type": "user_id", "erasure_value": "v"}
+        with pytest.raises(refusals.ErasureUnfinished):
+            refusals._wait_for_erasures([own, other], "n", frozenset())
+        page = [own] + [
+            {"units": -1, "erasure_type": "namespace_list", "erasure_value": f'["other-{i}"]'}
+            for i in range(refusals._ERASURE_ROWS - 1)
+        ]
+        with pytest.raises(refusals.ErasureUnfinished):
+            refusals._wait_for_erasures(page, "n", frozenset())
+    # Outside it again, the erasure holds the write back.
+    with pytest.raises(refusals.ErasureUnfinished):
+        refusals._wait_for_erasures([own], "n", frozenset())
 
 
 class _Locks:

@@ -337,6 +337,8 @@ class _RecordFold:
     superseded_id: str
     conflict_rows: list[dict[str, Any]]
     filled_fields: list[str]
+    # The superseded record's fields; None when there was none.
+    prior_json: dict[str, Any] | None = None
 
 
 def _record_key(
@@ -453,6 +455,7 @@ def _fold_onto_active_record(
         prior_row.record_id,
         conflict_rows,
         list(result.filled_from_prior),
+        prior_json,
     )
 
 
@@ -667,7 +670,7 @@ async def write_record(input: MemoryRecordWriteInput) -> MemoryRecordWriteOutput
     await get_client().insert("loom.memory_record_fields", rows)
     if fold.conflict_rows:
         await get_client().insert("loom.memory_record_conflicts", fold.conflict_rows)
-    return MemoryRecordWriteOutput(
+    out = MemoryRecordWriteOutput(
         record_id=record_id,
         field_count=len(rows),
         memory_key=memory_key,
@@ -676,6 +679,8 @@ async def write_record(input: MemoryRecordWriteInput) -> MemoryRecordWriteOutput
         superseded_record_id=fold.superseded_id,
         conflicts=len(fold.conflict_rows),
     )
+    out._prior_fields = fold.prior_json
+    return out
 
 
 async def _records_by_ids(
