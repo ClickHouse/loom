@@ -518,7 +518,15 @@ _sweep_registry: dict[str, Callable[[Versioned], Awaitable[bool]]] | None = None
 # A page fetch that timed out keeps its prefix's position here (prefix index -> last key
 # examined, None for the first page): the cursor rotates past the slow prefix so later
 # prefixes are visited, and the slow one resumes at this position when the sweep returns.
+# A pass pops a prefix's entry only when it visits that prefix, so an intervening pass
+# that stops before reaching it cannot clear the saved position; one entry per prefix
+# the sweep registered, so the map is bounded by the registry.
 _sweep_retry: dict[int, str | None] = {}
+# Page fetches abandoned alive at a page bound, by prefix: a fetch that swallows the
+# cancel stays live after the pass abandons it, so a pass that wraps back onto the same
+# prefix finds its read outstanding and starts no second copy of it. One fetch per
+# registered prefix is outstanding and shutdown drains them (`drain_dead_deletes`).
+_sweep_fetches: dict[str, asyncio.Task[list[Versioned]]] = {}
 # Deletes abandoned alive at a page bound, by (key, rev, gen): a pass that wraps back
 # onto the same key skips it while its delete is still outstanding, the set bounds how
 # many stack up, and shutdown drains it (`drain_dead_deletes`).
@@ -606,6 +614,18 @@ def _forget_delete(key: tuple[str, int, str], task: asyncio.Task[bool]) -> None:
         _sweep_deletes.pop(key, None)
 
 
+def _forget_fetch(prefix: str) -> Callable[[asyncio.Task[list[Versioned]]], None]:
+    """Done callback dropping a page fetch from `_sweep_fetches` once it lands: the pop
+    is by identity so a late callback of a replaced registry's fetch cannot drop the new
+    registry's entry."""
+
+    def _forget(landed: asyncio.Task[list[Versioned]], key: str = prefix) -> None:
+        if _sweep_fetches.get(key) is landed:
+            _sweep_fetches.pop(key, None)
+
+    return _forget
+
+
 def _rotate_past(i: int, page_after: str | None, prefixes: list[Any]) -> None:
     """A page fetch that timed out must not pin the cursor: the pass rotates to the next
     prefix (so a healthy later prefix is visited on this very pass) and the slow prefix
@@ -616,12 +636,13 @@ def _rotate_past(i: int, page_after: str | None, prefixes: list[Any]) -> None:
 
 
 async def drain_dead_deletes() -> None:
-    """Shutdown drains the deletes a page bound abandoned: they are not the sweep task
-    `_drain_dead_sweep` cancels, so without this drain they outlive shutdown and run
-    into a closed pool. Each gets a cancel and `SWEEP_DRAIN_DELETE_S` to land; a delete
-    that swallows the cancel is left to finish on its own with its result collected —
-    the whole drain is bounded by `instances.SWEEP_DRAIN_S` above this call."""
-    tasks = list(_sweep_deletes.values())
+    """Shutdown drains the work a page bound abandoned — the deletes and the page reads
+    it left alive: they are not the sweep task `_drain_dead_sweep` cancels, so without
+    this drain they outlive shutdown and run into a closed pool. Each gets a cancel and
+    `SWEEP_DRAIN_DELETE_S` to land; a task that swallows the cancel is left to finish on
+    its own with its result collected — the whole drain is bounded by
+    `instances.SWEEP_DRAIN_S` above this call."""
+    tasks = [*_sweep_deletes.values(), *_sweep_fetches.values()]
     if not tasks:
         return
     for task in tasks:
@@ -633,6 +654,8 @@ async def drain_dead_deletes() -> None:
     # and a still-pending one must not be re-skipped by a sweep that outlives the drain.
     for key in [k for k, t in _sweep_deletes.items() if t in set(tasks)]:
         _sweep_deletes.pop(key, None)
+    for prefix in [k for k, t in _sweep_fetches.items() if t in set(tasks)]:
+        _sweep_fetches.pop(prefix, None)
     if pending:
         log.warning(
             "control state sweep left %s delete(s) outstanding at shutdown: they end on their own",
@@ -641,6 +664,149 @@ async def drain_dead_deletes() -> None:
     for task in done:
         if not task.cancelled():
             task.exception()
+
+
+def _adopt_registry() -> None:
+    """The sweep starts over on a replaced registry: the cursor, the saved page positions
+    and the abandoned work all belonged to the old registry's prefixes."""
+    global _sweep_registry, _sweep_cursor
+    _sweep_registry = _DEAD
+    _sweep_cursor = (0, None)
+    _sweep_retry.clear()
+    # the abandoned deletes and page reads belonged to the replaced registry: no later
+    # pass will examine their keys or prefixes, so they are this sweep's to cancel.
+    for task in [*list(_sweep_deletes.values()), *list(_sweep_fetches.values())]:
+        task.cancel()
+    _sweep_deletes.clear()
+    _sweep_fetches.clear()
+
+
+async def _fetch_page(
+    state: Any,
+    prefix: str,
+    remaining: int,
+    page_after: str | None,
+    budget_s: float,
+    i: int,
+    prefixes: list[Any],
+) -> list[Versioned] | Literal["rotated"]:
+    """One prefix's page, bounded by `budget_s` on its own clock: the document clock
+    starts when the page arrives, so a slow fetch cannot eat the page's document budget,
+    and a fetch stuck in its driver await cannot hold the pass (or a shutdown draining
+    it) open. `wait` bounds without cancelling: a fetch that swallows cancellation would
+    never let a cancel land and a cancel-based bound would never fire. A fetch still
+    pending at the deadline is abandoned to finish on its own (or die with the loop),
+    stays tracked in `_sweep_fetches` so a later pass starts no second copy of it, and
+    the cursor rotates past this prefix: the slow prefix keeps its page position
+    (`_sweep_retry`) for the pass that wraps back to it, and this pass goes on to the
+    next prefix — a slow prefix starves none. `"rotated"` answers the rotation; a plain
+    list, even an empty one, is a page that arrived."""
+    fetch = asyncio.create_task(
+        state.read_prefix(prefix, limit=remaining, after_key=page_after),
+        name="loom-sweep-page-fetch",
+    )
+    _sweep_fetches[prefix] = fetch
+    fetch.add_done_callback(_forget_fetch(prefix))
+    try:
+        done, _ = await asyncio.wait({fetch}, timeout=budget_s)
+    except asyncio.CancelledError:
+        fetch.cancel()
+        fetch.add_done_callback(_drop_fetch_error)
+        raise
+    if not done:
+        fetch.cancel()
+        fetch.add_done_callback(_drop_fetch_error)
+        log.warning(
+            "control state sweep page fetch not returned in %ss: the pass goes on",
+            budget_s,
+        )
+        _rotate_past(i, page_after, prefixes)
+        return "rotated"
+    try:
+        docs: list[Versioned] = fetch.result()
+        return docs
+    except TimeoutError:
+        # the driver's own read timeout: the same rotation, the same retained position
+        _rotate_past(i, page_after, prefixes)
+        return "rotated"
+
+
+async def _process_page(
+    state: Any,
+    docs: list[Versioned],
+    is_dead: Callable[[Versioned], Awaitable[bool]],
+    term: Any,
+    deadline: float,
+    seen: int,
+    max_docs: int,
+    page_after: str | None,
+    i: int,
+    prefixes: list[Any],
+    remaining: int,
+) -> tuple[int, int, bool]:
+    """Examine one page's documents (the sweep's predicate and delete awaits, each
+    bounded by the page time remaining) and return (deleted here, documents seen,
+    whether the pass stops here). The page-end cursor is this helper's: a page shorter
+    than the page asked for exhausted the prefix, so the cursor moves to the next one
+    and the sweep goes on; a full page leaves the cursor after the last key examined
+    and stops the pass. A
+    document whose predicate or delete
+    raises is skipped and the cursor moves past it; a document `is_dead` confirmed dead
+    that the page budget left undeleted keeps the cursor at the previous key, so the
+    next pass examines it again instead of paging past a known-dead key; the pass stops
+    with the cursor set when the document bound is spent or `max_docs` is reached."""
+    global _sweep_cursor
+    deleted = 0
+    last = page_after
+    for doc in docs:
+        left = deadline - time.monotonic()
+        if seen >= max_docs or left <= 0:
+            _sweep_cursor = (i, last)
+            return deleted, seen, True
+        seen += 1
+        prev = last
+        last = doc.key
+        try:
+            if not await _bounded(is_dead(doc), left, f"is_dead({doc.key})", cancel_late=True):
+                continue
+            left = deadline - time.monotonic()
+            if left <= 0:
+                # The page ran out while this document was confirmed dead and not yet
+                # deleted: the cursor stays at the previous key, so the next pass's page
+                # starts before it and examines it again.
+                _sweep_cursor = (i, prev)
+                return deleted, seen, True
+            ident = (doc.key, doc.rev, doc.gen)
+            if ident in _sweep_deletes or len(_sweep_deletes) >= SWEEP_DEAD_MAX_DELETES:
+                # a delete for this exact document is already outstanding (the page
+                # wrapped back onto it), or the outstanding set is full: the cursor
+                # moves past either way — a second delete would only stack on the
+                # first, and the bound keeps a stalled backend from growing the set.
+                continue
+
+            def _track(task: asyncio.Task[bool], k: tuple[str, int, str] = ident) -> None:
+                _sweep_deletes[k] = task
+
+                def _forget(landed: asyncio.Task[bool], key: tuple[str, int, str] = k) -> None:
+                    _forget_delete(key, landed)
+
+                task.add_done_callback(_forget)
+
+            gone = await _bounded(
+                state.delete_if(doc.key, doc.rev, doc.gen, term=term),
+                left,
+                f"delete_if({doc.key})",
+                on_task=_track,
+            )
+            if gone:
+                deleted += 1
+        except Exception:  # noqa: BLE001 — one bad document must not starve later keys
+            continue
+    if len(docs) < remaining:
+        _sweep_cursor = ((i + 1) % len(prefixes), None)
+        return deleted, seen, False
+    _sweep_cursor = (i, last)
+    return deleted, seen, True
 
 
 async def sweep_dead(
@@ -661,7 +827,9 @@ async def sweep_dead(
     Each document's predicate and delete await are bounded by the page time remaining, so a
     stalled key cannot hold the pass open past its budget; the page fetch is bounded by
     `asyncio.wait`, not a cancel, so even a fetch that swallows cancellation returns the
-    pass at the budget (the fetch is left to finish on its own). The predicate and delete
+    pass at the budget (the fetch is left to finish on its own, tracked by prefix: a
+    pass that returns to that prefix starts no second copy until the read lands). The
+    predicate and delete
     awaits are bounded the same way — `_bounded`, independent of cancellation, with a bound-
     out await abandoned to finish on its own and its late result collected — so a predicate
     or delete that swallows cancellation cannot hold the pass, and the next pass, and the
@@ -674,7 +842,9 @@ async def sweep_dead(
     prefix moves the sweep to the next registered prefix, wrapping around. A document whose
     predicate or delete raises is skipped and the cursor moves past it; a document `is_dead`
     confirmed dead that the page budget left undeleted keeps the cursor at the previous key,
-    so the next pass examines it again instead of paging past a known-dead key. `term` (the
+    so the next pass examines it again instead of paging past a known-dead key. A timed-out
+    prefix's saved position is popped only by the pass that visits that prefix, so an
+    intervening pass that stops before reaching it cannot clear it. `term` (the
     leader's `election_fence.Term`, captured by the beat that started this sweep) is passed
     to every `delete_if`: on the Postgres backend the tombstone UPDATE carries the term's
     fence in its own WHERE, so a sweep whose term has ended — a former leader's detached
@@ -688,16 +858,9 @@ async def sweep_dead(
     (`drain_dead_deletes`). A sweep that intentionally deletes without an election
     term passes its term explicitly: `election_fence.UNFENCED` deletes unfenced (the
     feature path's shape), and `delete_if(term=None)` stays the feature/request path."""
-    global _sweep_cursor, _sweep_registry
+    global _sweep_cursor
     if _DEAD is not _sweep_registry:
-        _sweep_registry = _DEAD
-        _sweep_cursor = (0, None)
-        _sweep_retry.clear()
-        # the abandoned deletes belonged to the replaced registry: no later pass will
-        # examine their keys, so they are this sweep's to cancel, not to inherit.
-        for task in list(_sweep_deletes.values()):
-            task.cancel()
-        _sweep_deletes.clear()
+        _adopt_registry()
     state = control_state(ch)
     deleted = 0
     seen = 0
@@ -708,103 +871,42 @@ async def sweep_dead(
     start, after = _sweep_cursor
     if start >= len(prefixes):
         start, after = 0, None
-    retry = dict(_sweep_retry)
-    _sweep_retry.clear()
     for offset in range(len(prefixes)):
         if seen >= max_docs:
             break
         i = (start + offset) % len(prefixes)
         prefix, is_dead = prefixes[i]
-        # a prefix a timed-out page left behind resumes at the position it kept
-        page_after = retry.pop(i, after if offset == 0 else None)
+        if prefix in _sweep_fetches:
+            # a page read this prefix abandoned at a page bound is still outstanding
+            # (a fetch that swallows the cancel stays live): this pass starts no second
+            # copy of it, and the prefix keeps its saved position for a later pass.
+            continue
+        # a prefix a timed-out page left behind resumes at the position it kept; the
+        # entry is popped only now, when this pass visits the prefix — an intervening
+        # pass that stops before reaching it cannot clear the saved position.
+        page_after = _sweep_retry.pop(i, after if offset == 0 else None)
         remaining = max_docs - seen
         if remaining <= 0:
             break
-        # The page fetch has its own budget: the document clock starts when the page
-        # arrives, so a slow fetch cannot eat the page's document budget, and a fetch
-        # stuck in its driver await cannot hold the pass (or a shutdown draining it)
-        # open. `wait` bounds without cancelling: a fetch that swallows cancellation
-        # would never let a cancel land and a cancel-based bound would never fire. A
-        # fetch still pending at the deadline is abandoned to finish on its own (or
-        # die with the loop) and the cursor rotates past this prefix: the slow prefix
-        # keeps its page position (`_sweep_retry`) for the pass that wraps back to
-        # it, and this pass goes on to the next prefix — a slow prefix starves none.
-        fetch = asyncio.create_task(
-            state.read_prefix(prefix, limit=remaining, after_key=page_after),
-            name="loom-sweep-page-fetch",
+        docs = await _fetch_page(state, prefix, remaining, page_after, budget_s, i, prefixes)
+        if isinstance(docs, str):
+            continue  # the fetch bound out: the page went on past a kept position
+        page_deleted, seen, stop = await _process_page(
+            state,
+            docs,
+            is_dead,
+            term,
+            time.monotonic() + budget_s,
+            seen,
+            max_docs,
+            page_after,
+            i,
+            prefixes,
+            remaining,
         )
-        try:
-            done, _ = await asyncio.wait({fetch}, timeout=budget_s)
-        except asyncio.CancelledError:
-            fetch.cancel()
-            fetch.add_done_callback(_drop_fetch_error)
-            raise
-        if not done:
-            fetch.cancel()
-            fetch.add_done_callback(_drop_fetch_error)
-            log.warning(
-                "control state sweep page fetch not returned in %ss: the pass goes on",
-                budget_s,
-            )
-            _rotate_past(i, page_after, prefixes)
-            continue
-        try:
-            docs = fetch.result()
-        except TimeoutError:
-            # the driver's own read timeout: the same rotation, the same retained position
-            _rotate_past(i, page_after, prefixes)
-            continue
-        deadline = time.monotonic() + budget_s
-        last = page_after
-        for doc in docs:
-            left = deadline - time.monotonic()
-            if seen >= max_docs or left <= 0:
-                _sweep_cursor = (i, last)
-                return deleted
-            seen += 1
-            prev = last
-            last = doc.key
-            try:
-                if not await _bounded(is_dead(doc), left, f"is_dead({doc.key})", cancel_late=True):
-                    continue
-                left = deadline - time.monotonic()
-                if left <= 0:
-                    # The page ran out while this document was confirmed dead and not yet
-                    # deleted: the cursor stays at the previous key, so the next pass's page
-                    # starts before it and examines it again.
-                    _sweep_cursor = (i, prev)
-                    return deleted
-                ident = (doc.key, doc.rev, doc.gen)
-                if ident in _sweep_deletes or len(_sweep_deletes) >= SWEEP_DEAD_MAX_DELETES:
-                    # a delete for this exact document is already outstanding (the page
-                    # wrapped back onto it), or the outstanding set is full: the cursor
-                    # moves past either way — a second delete would only stack on the
-                    # first, and the bound keeps a stalled backend from growing the set.
-                    continue
-
-                def _track(task: asyncio.Task[bool], k: tuple[str, int, str] = ident) -> None:
-                    _sweep_deletes[k] = task
-
-                    def _forget(landed: asyncio.Task[bool], key: tuple[str, int, str] = k) -> None:
-                        _forget_delete(key, landed)
-
-                    task.add_done_callback(_forget)
-
-                gone = await _bounded(
-                    state.delete_if(doc.key, doc.rev, doc.gen, term=term),
-                    left,
-                    f"delete_if({doc.key})",
-                    on_task=_track,
-                )
-                if gone:
-                    deleted += 1
-            except Exception:  # noqa: BLE001 — one bad document must not starve later keys
-                continue
-        if len(docs) < remaining:
-            _sweep_cursor = ((i + 1) % len(prefixes), None)
-        else:
-            _sweep_cursor = (i, last)
-            break
+        deleted += page_deleted
+        if stop:
+            return deleted
     return deleted
 
 

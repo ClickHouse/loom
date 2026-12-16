@@ -1565,6 +1565,7 @@ async def test_a_timed_out_prefix_does_not_starve_the_healthy_one(
             return True
 
     monkeypatch.setattr(cs, "control_state", lambda _ch=None: _State())
+    monkeypatch.setattr(cs, "_sweep_fetches", {})
 
     async def is_dead(doc: cs.Versioned) -> bool:
         return bool(doc.body["dead"])
@@ -1577,13 +1578,136 @@ async def test_a_timed_out_prefix_does_not_starve_the_healthy_one(
                 await asyncio.wait_for(cs.sweep_dead(max_docs=2, budget_s=0.05), timeout=2.0) <= 1
             )
         assert deleted == ["f:f0"], "a slow prefix starved the healthy one"
-        assert [c[0] for c in calls].count("a:") == 4 and [c[0] for c in calls].count("f:") == 3
-        # the slow prefix kept its page position: every pass after the first resumes
-        # `a:` after the live page it already examined, not at the prefix's first key.
-        assert calls.count(("a:", 2, "a:a1")) == 3, "the timed-out prefix lost its position"
+        if stall == "hang":
+            # the abandoned fetch is still outstanding, so passes 3 and 4 start no
+            # second copy of it (review 4951221841): `a:` is fetched twice in all —
+            # the healthy first page and the stalled second — and `f:` is still visited.
+            assert [c[0] for c in calls].count("a:") == 2 and [c[0] for c in calls].count("f:") == 3
+            assert "a:" in cs._sweep_fetches, "the abandoned page read is not tracked"
+        else:
+            assert [c[0] for c in calls].count("a:") == 4 and [c[0] for c in calls].count("f:") == 3
+            # the slow prefix kept its page position: every pass after the first resumes
+            # `a:` after the live page it already examined, not at the prefix's first key.
+            assert calls.count(("a:", 2, "a:a1")) == 3, "the timed-out prefix lost its position"
+        # a pass that never reaches the prefix cannot clear its saved position
+        # (review 4951221832): `a:`'s position survives the passes that skip it.
+        assert cs._sweep_retry == {0: "a:a1"}, "an intervening pass cleared the saved position"
     finally:
         release.set()
         await asyncio.sleep(0.05)  # let the abandoned fetches finish on the released gate
+        if stall == "hang":
+            assert cs._sweep_fetches == {}, "a landed page read stayed tracked"
+
+
+async def test_a_repeated_pass_starts_no_second_copy_of_a_stalled_page_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review 4951221841: cancellation alone leaves a pending read. Eight passes over a
+    page fetch that swallows the cancel fetch the prefix once, not eight times — the
+    outstanding read is tracked by prefix and a pass that wraps back onto it starts no
+    second copy. The shutdown drain cancels it and empties the tracked set."""
+    monkeypatch.setattr(cs, "_DEAD", {})
+    monkeypatch.setattr(cs, "_sweep_deletes", {})
+    monkeypatch.setattr(cs, "_sweep_retry", {})
+    monkeypatch.setattr(cs, "_sweep_fetches", {})
+    release = asyncio.Event()
+    fetches: list[str] = []
+
+    class _State:
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            fetches.append(prefix)
+            while not release.is_set():
+                try:
+                    await asyncio.shield(release.wait())
+                except asyncio.CancelledError:
+                    pass  # a wedged driver await swallows the cancel
+            return []
+
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: _State())
+    cs.register_dead("f:", lambda doc: _true())
+    try:
+        for _ in range(8):
+            assert await asyncio.wait_for(cs.sweep_dead(budget_s=0.05), timeout=2.0) == 0
+        assert fetches == ["f:"], f"a stalled read was re-fetched: {fetches}"
+        assert "f:" in cs._sweep_fetches, "the outstanding page read is not tracked"
+        tracked = cs._sweep_fetches["f:"]
+        await asyncio.wait_for(cs.drain_dead_deletes(), timeout=5.0)  # what shutdown drains
+        assert not tracked.done(), "the drain cancelled a read that was never given a cancel"
+        assert cs._sweep_fetches == {}, "a drained page read stayed tracked"
+    finally:
+        release.set()
+        await asyncio.sleep(0.05)  # let the abandoned fetch finish on the released gate
+
+
+async def test_a_saved_page_position_survives_a_pass_that_never_reaches_its_prefix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review 4951221832: with `max_docs=1`, a second page of `a:` times out while `f:`
+    keeps the passes busy; the intervening passes must not clear `a:`'s saved position
+    before one visits it. When a pass finally returns to `a:`, its fetch resumes after
+    the key `a:` already examined, not at the prefix's first key."""
+    monkeypatch.setattr(cs, "_DEAD", {})
+    monkeypatch.setattr(cs, "_sweep_deletes", {})
+    monkeypatch.setattr(cs, "_sweep_retry", {})
+    monkeypatch.setattr(cs, "_sweep_fetches", {})
+    release = asyncio.Event()
+    calls: list[tuple[str, int | None, str | None]] = []
+    docs = {
+        "a:a0": cs.Versioned("a:a0", 1, "g1", "x", {"dead": False}),
+        "a:a1": cs.Versioned("a:a1", 1, "g2", "x", {"dead": False}),
+        "f:f0": cs.Versioned("f:f0", 1, "g3", "x", {"dead": False}),
+    }
+    slow_pages = [0]
+
+    class _State:
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            calls.append((prefix, limit, after_key))
+            if prefix == "a:":
+                slow_pages[0] += 1
+                if slow_pages[0] > 1:
+                    while not release.is_set():
+                        try:
+                            await asyncio.shield(release.wait())
+                        except asyncio.CancelledError:
+                            pass  # a wedged driver await swallows the cancel
+                    return []
+                return [docs["a:a0"]]
+            rows = [d for k, d in docs.items() if k.startswith(prefix)]
+            rows = [d for d in rows if after_key is None or d.key > after_key]
+            return rows if limit is None else rows[:limit]
+
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: _State())
+
+    async def is_dead(doc: cs.Versioned) -> bool:
+        return bool(doc.body["dead"])
+
+    cs.register_dead("a:", is_dead)
+    cs.register_dead("f:", is_dead)
+    try:
+        # pass 1: `a:`'s first page is full (one live key, max_docs=1) and keeps the
+        # cursor; pass 2: `a:`'s second page stalls, the pass rotates to `f:`'s page;
+        # passes 3 and 4 are busy with `f:` and never reach `a:`.
+        for _ in range(4):
+            assert (
+                await asyncio.wait_for(cs.sweep_dead(max_docs=1, budget_s=0.05), timeout=2.0) == 0
+            )
+        assert cs._sweep_retry == {0: "a:a0"}, "an intervening pass cleared the saved position"
+        assert calls.count(("a:", 1, "a:a0")) == 1, (
+            "a pass that never reached the prefix re-fetched its stalled read"
+        )
+        release.set()
+        await asyncio.sleep(0.05)  # the abandoned fetch lands on the released gate
+        # the pass that finally returns to `a:` pops the saved position there and then
+        assert await asyncio.wait_for(cs.sweep_dead(max_docs=1, budget_s=0.5), timeout=2.0) == 0
+        assert ("a:", 1, "a:a0") in calls, "the resumed fetch restarted the prefix"
+        assert cs._sweep_retry == {}, "the popped position was re-saved by a healthy page"
+    finally:
+        release.set()
+        await asyncio.sleep(0.05)
 
 
 # — the leader's sweep is fenced by the term its beat captured (review 4947581275):
