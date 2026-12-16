@@ -51,7 +51,7 @@ _walk_failed: TtlCache[tuple[str, str], bool] = TtlCache(
 # GitHub's search API allows 30 requests a minute; 2.5 s apart leaves room for another reader.
 _SEARCH_GAP_S = 2.5  # not a setting: GitHub's search limit sets it
 # The newest first-parent commits a git-history entry's first pass lists: a year of the
-# busiest repositories; the window's older commits wait for no pass.
+# busiest repositories. No pass reads the window's older commits.
 _GIT_LIST_MAX = 20_000  # not a setting: a bound on one listing
 _GIT_BATCH = 500  # commits whose files one `git log --numstat` reads, and one insert writes
 
@@ -428,62 +428,75 @@ async def sync_git(cfg: Any, repo: Any, result: CodePrHistoryResult, *, months: 
     setting's months on the first pass. `months` (the CLI's backfill) rereads the window
     back that far whatever the cursor says. The cursor moves to the head read whether
     or not a commit named a PR; a pass cut short leaves it, and the next reads the same
-    commits again, as the same rows."""
+    commits again, skipping the numbers already written. A host without the mirror on
+    its disk reads nothing and leaves the cursor."""
+    from server.code.app.index import mirrors
+
     org, ns = cfg.org, cfg.namespace
     head = str(await repo.get_state(org, ns, "git_head") or "")
     last = "" if months else str(await repo.get_state(org, ns, "pr_git_head") or "")
-    if not head or head == last:
+    git = await mirrors.dir_on_disk(cfg)
+    if not git or not head or head == last:
         result.cursor = last
         return
     since = naive_utc_now() - timedelta(days=30 * (months or settings.code_pr_backfill_months))
-    async for prs in git_merged_prs(cfg, repo, head=head, last=last, since=since):
-        rows = await pr_rows(repo, org, ns, prs)
-        pass_context.check_stop()  # after the git reads: a lost lease writes nothing
-        marks = await run_links.record_trailers(cfg, prs)
-        await repo.insert_rows("code_pr_history", rows)
-        result.trailer_markers += marks.written
-        result.trailers_ambiguous += marks.ambiguous
-        result.prs_upserted += len(rows)
+    if await _numbers_name_issues(git, head, since):
+        result.note = (
+            f"{cfg.label}: PR history not read: its merges are GitLab's or Azure DevOps's, "
+            "whose #N names an issue"
+        )
+    else:
+        async for prs in git_merged_prs(cfg, repo, git, head=head, last=last, since=since):
+            rows = await pr_rows(repo, org, ns, prs)
+            pass_context.check_stop()  # after the git reads: a lost lease writes nothing
+            marks = await run_links.record_trailers(cfg, prs)
+            await repo.insert_rows("code_pr_history", rows)
+            result.trailer_markers += marks.written
+            result.trailers_ambiguous += marks.ambiguous
+            result.prs_upserted += len(rows)
     await repo.set_state(org, ns, "pr_git_head", head)
     result.cursor = head
 
 
+async def _numbers_name_issues(git: str, head: str, since: datetime) -> bool:
+    """Whether a first-parent commit in the window carries GitLab's or Azure DevOps's
+    merge line (`git_history.OTHER_NUMBERING`)."""
+    from server.code.app.index import gitrepo
+    from server.code.domain.index import git_history
+
+    return bool(
+        await gitrepo.run(
+            git,
+            "log",
+            "--first-parent",
+            "-1",
+            "--format=%H",
+            f"--since=@{int(since.replace(tzinfo=UTC).timestamp())}",
+            "-E",
+            *(f"--grep={line}" for line in git_history.OTHER_NUMBERING),
+            "--end-of-options",
+            head,
+        )
+    )
+
+
 async def git_merged_prs(
-    cfg: Any, repo: Any, *, head: str, last: str, since: datetime
+    cfg: Any, repo: Any, git: str, *, head: str, last: str, since: datetime
 ) -> AsyncIterator[list[Any]]:
-    """Batches of the PRs merged into the entry's branch that its first-parent history
-    names (`git_history.merged_change`) between `last` (exclusive; '' or a commit `head`
-    does not contain reads the newest `_GIT_LIST_MAX` commits since `since`, naive UTC)
-    and `head`, oldest commit first per number, leaving out the numbers the ledger
-    holds. A release-branch entry leaves out its trunk's indexed history. A GitLab or
-    Azure DevOps history yields nothing: its `#N` names issues or work items."""
+    """Batches of the PRs merged into the entry's branch that the first-parent history
+    of its mirror `git` names (`git_history.merged_change`) up to `head`: the commits
+    after `last`, or with no `last` that `head` contains, the newest `_GIT_LIST_MAX`
+    committed since `since` (naive UTC). The first commit that names a number wins, and
+    numbers the ledger holds are left out. A release-branch entry leaves out the
+    commits on its trunk's first-parent chain."""
     from server.clients.github import MergedPR
     from server.code.app.index import gitrepo
     from server.code.domain.index import git_history
-    from server.code.domain.index.repos import configured_repos, trunk_entry
 
-    git = cfg.git_dir
-    if await gitrepo.run(
-        git,
-        "log",
-        "--first-parent",
-        "-1",
-        "--format=%H",
-        "-E",
-        *(f"--grep={line}" for line in git_history.OTHER_NUMBERING),
-        "--end-of-options",
-        head,
-    ):
-        return
     revs = [head]
     bounded = bool(last) and await gitrepo.is_ancestor(git, last, head)
     if bounded:
         revs.append(f"^{last}")
-    trunk = trunk_entry(cfg, configured_repos())
-    if trunk is not None and (
-        trunk_head := await repo.get_state(trunk.org, trunk.namespace, "git_head")
-    ):
-        revs.append(f"^{trunk_head}")
     listing = await gitrepo.run(
         git,
         "log",
@@ -495,10 +508,13 @@ async def git_merged_prs(
         *revs,
     )
     oldest = since.replace(tzinfo=UTC).timestamp()
+    on_trunk = await _trunk_chain(cfg, repo, git)
     found: dict[int, tuple[Any, str, str]] = {}
     for c in reversed(git_history.parse_list(listing)):
+        if c.sha in on_trunk or not (bounded or c.at >= oldest):
+            continue
         change = git_history.merged_change(c.subject, c.body)
-        if change and change[0] not in found and (bounded or c.at >= oldest):
+        if change and change[0] not in found:
             found[change[0]] = (c, change[1], change[2])
     held = await repo.merge_commits_of(cfg.org, cfg.namespace, list(found))
     todo = [(n, v) for n, v in found.items() if n not in held]
@@ -509,6 +525,7 @@ async def git_merged_prs(
                 git,
                 "log",
                 "--no-walk=unsorted",
+                "-z",
                 "--diff-merges=first-parent",
                 "--numstat",
                 "--no-renames",
@@ -518,23 +535,7 @@ async def git_merged_prs(
             )
         )
         # A merge's author is whoever merged it; the PR's is its second parent's.
-        tips = [c.parents[1] for _, (c, _, _) in batch if len(c.parents) > 1]
-        authors = dict(
-            line.split("\x1f", 1)
-            for line in (
-                await gitrepo.run(
-                    git,
-                    "log",
-                    "--no-walk=unsorted",
-                    "--format=%H%x1f%an",
-                    "--end-of-options",
-                    *tips,
-                )
-                if tips
-                else ""
-            ).splitlines()
-            if "\x1f" in line
-        )
+        authors = await _authors(git, [c.parents[1] for _, (c, _, _) in batch if c.parents[1:]])
         prs = []
         for number, (c, title, body) in batch:
             files, added, deleted = stats.get(c.sha, ([], 0, 0))
@@ -545,7 +546,7 @@ async def git_merged_prs(
                 MergedPR(
                     number=number,
                     title=title[: git_history.TITLE_CHARS],
-                    author=authors.get(c.parents[1], c.author) if len(c.parents) > 1 else c.author,
+                    author=authors.get(c.parents[1], c.author) if c.parents[1:] else c.author,
                     labels=[],
                     merge_commit_sha=c.sha,
                     merged_at=at,
@@ -559,6 +560,34 @@ async def git_merged_prs(
             )
         if prs:
             yield prs
+
+
+async def _trunk_chain(cfg: Any, repo: Any, git: str) -> set[str]:
+    """The commits on the first-parent chain of the indexed head of `cfg`'s trunk entry,
+    for a release-branch entry: its history from before the cut. A commit the trunk
+    only reaches, such as a release branch merged back, stays the branch's own."""
+    from server.code.app.index import gitrepo
+    from server.code.domain.index.repos import configured_repos, trunk_entry
+
+    trunk = trunk_entry(cfg, configured_repos())
+    head = trunk and await repo.get_state(trunk.org, trunk.namespace, "git_head")
+    if not head:
+        return set()
+    return set(
+        (await gitrepo.run(git, "rev-list", "--first-parent", "--end-of-options", head)).split()
+    )
+
+
+async def _authors(git: str, shas: list[str]) -> dict[str, str]:
+    """sha -> author name of each commit in `shas`."""
+    from server.code.app.index import gitrepo
+
+    if not shas:
+        return {}
+    text = await gitrepo.run(
+        git, "log", "--no-walk=unsorted", "-z", "--format=%H%x1f%an", "--end-of-options", *shas
+    )
+    return dict(r.strip().split("\x1f", 1) for r in text.split("\x00") if "\x1f" in r)
 
 
 async def _sync_repo(cfg: Any, repo: Any, result: CodePrHistoryResult) -> bool:
@@ -615,7 +644,7 @@ async def _sync_repo(cfg: Any, repo: Any, result: CodePrHistoryResult) -> bool:
     await repo.insert_rows("code_pr_history", rows)
     result.trailer_markers += marks.written
     result.trailers_ambiguous += marks.ambiguous
-    result.prs_upserted = len(rows)
+    result.prs_upserted += len(rows)
     if token and settings.code_pr_reviews_enabled and cfg.pr_source == "github":
         result.reviews_upserted += await _sync_reviews(
             cfg, repo, org, ns, [pr.number for pr in prs]

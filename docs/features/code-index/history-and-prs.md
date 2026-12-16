@@ -204,11 +204,10 @@ no merged-date search, so the branch is matched on each PR's `base.ref` and
 ## Self-hosted servers
 
 An entry on a self-hosted server that this Loom indexes itself (GitHub Enterprise, Gitea,
-Bitbucket Server, a plain git server; a Forgejo entry with `forge: forgejo` reads the API
-instead) reads its merged PRs from its mirror's first-parent history of `git_branch`, up
-to the indexed head, so the ledger never holds a change the index does not. A
-first-parent commit becomes a row when its message names the pull request the way the
-server writes it:
+Bitbucket Server; a Forgejo entry with `forge: forgejo` reads the API instead) reads its
+merged PRs from its mirror's first-parent history of `git_branch`, up to the indexed
+head, so the ledger never holds a change the index does not. A first-parent commit
+becomes a row when its message names the pull request the way the server writes it:
 
 | Server                       | Message                                    | Title                     |
 | ---------------------------- | ------------------------------------------ | ------------------------- |
@@ -219,7 +218,10 @@ server writes it:
 | any of them, squash merge    | `<title> (#N)`                             | the subject before `(#N)` |
 
 A commit that names no number (a direct push, a fast-forward or rebase merge) is left
-out: a made-up number would be served as a pull request. A row holds the commit's files
+out: a made-up number would be served as a pull request. The remote does not say which
+server it is, so on any self-hosted entry a subject that ends `(#N)` is read as pull
+request N, as these servers write a squash merge; on a server without pull requests,
+`#N` there names whatever the team's tracker numbers. A row holds the commit's files
 and line counts against its first parent, the author of the merged branch's tip (the
 commit's own for a squash), and its commit time as the merge time. Labels, reviewers, the
 open time and the source branch stay empty, and the row links to no PR page, since the
@@ -227,15 +229,17 @@ server's link form is not known.
 
 The worker's first pass reads the newest 20,000 first-parent commits in the window back
 to `LOOM_CODE_PR_BACKFILL_MONTHS`; each later pass reads the commits since the head the
-last one read. `loom code backfill-prs` rereads the window at once. A release-branch entry
-leaves out the commits its trunk entry holds, so a trunk PR is not counted twice.
+last one read. `loom code backfill-prs` rereads the window at once, under the same cap. A
+release-branch entry leaves out the commits on its trunk entry's first-parent chain, its
+history from before the cut, so a trunk PR is not counted twice.
 
-gitlab.com, bitbucket.org and Azure DevOps remotes have no PR history: there `#N` names an
-issue or a work item, and every reader of the ledger (blame, the out-of-date checks,
-co-change) takes `#N` for a pull request. For the same reason a history whose merges carry
-GitLab's `See merge request` line or Azure DevOps's `Merged PR N:` subject is not read,
-whatever the host's name. An entry another Loom indexes (`indexer: external`) has no
-mirror here and no PR history.
+gitlab.com and bitbucket.org remotes have no PR history: there `#N` names an issue, and
+every reader of the ledger (blame, the out-of-date checks, co-change) takes `#N` for a
+pull request. For the same reason the history of any other host is not read when a
+first-parent commit in the window carries GitLab's `See merge request` line or Azure
+DevOps's `Merged PR N:` subject, as a self-hosted GitLab's and every Azure DevOps
+repository's do; the worker's note names the entry. An entry another Loom indexes
+(`indexer: external`) has no mirror here and no PR history.
 
 ## Which op answers which question
 

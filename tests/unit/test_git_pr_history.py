@@ -1,8 +1,8 @@
 """Merged-PR history from the mirror's first-parent git history.
 
 An entry on a self-hosted server Loom reads no PR API from (GitHub Enterprise, Gitea,
-Bitbucket Server, a plain git server) fills `code_pr_history` from the numbers the server
-writes into the commits it lands, up to the indexed head. The parser is pure; the reader
+Bitbucket Server) fills `code_pr_history` from the numbers the server writes into the
+commits it lands, up to the indexed head. The parser is pure; the reader
 runs real git on a throwaway repository. CH-free.
 """
 
@@ -80,8 +80,9 @@ def test_a_separator_in_a_message_stays_in_it() -> None:
         "Ana",
     )
     assert (commit.subject, commit.body) == ("Add x (#3)", "one\x1ftwo\x1ethree")
-    assert parse_numstat("\x1eaaa\n\n3\t1\tsrc/x.py\n-\t-\tlogo.png\n\x1ebbb\n") == {
-        "aaa": (["src/x.py", "logo.png"], 3, 1),
+    numstat = "\x1eaaa\x00\n3\t1\tsrc/x\ty.py\x00-\t-\tlogo.png\x00\x1ebbb\x00"
+    assert parse_numstat(numstat) == {
+        "aaa": (["src/x\ty.py", "logo.png"], 3, 1),
         "bbb": ([], 0, 0),
     }
 
@@ -186,10 +187,10 @@ def _repo(state: dict[str, str], held: dict[int, str] | None = None) -> AsyncMoc
     return repo
 
 
-async def _prs(cfg: Any, repo: Any, head: str) -> list[Any]:
+async def _prs(cfg: Any, repo: Any, head: str, last: str = "") -> list[Any]:
     from server.code.workers.pr_history import git_merged_prs
 
-    batches = git_merged_prs(cfg, repo, head=head, last="", since=SINCE)
+    batches = git_merged_prs(cfg, repo, cfg.git_dir, head=head, last=last, since=SINCE)
     return [pr async for batch in batches for pr in batch]
 
 
@@ -237,6 +238,56 @@ async def test_git_history_reads_the_window_up_to_the_indexed_head(
 
 
 @pytest.mark.asyncio
+async def test_a_cursor_the_head_lost_reads_the_window_and_a_first_pass_is_capped(
+    mirror: tuple[Path, dict[str, str]],
+) -> None:
+    from server.code.workers import pr_history as w
+
+    git_dir, shas = mirror
+    cfg, work = _cfg(git_dir), git_dir.parent
+    # A force-push leaves the cursor off the branch: the window is read again.
+    git(work, "checkout", "-q", "-b", "gone", shas["direct"])
+    (work / "gone.py").write_text("gone\n")
+    git(work, "add", "gone.py")
+    git(work, "commit", "-q", "-m", "Gone (#99)")
+    lost = git(work, "rev-parse", "HEAD").strip()
+    assert [p.number for p in await _prs(cfg, _repo({}), shas["late"], lost)] == [12, 41, 50]
+    # The cursor on the branch: only what came after it.
+    assert [p.number for p in await _prs(cfg, _repo({}), shas["late"], shas["again"])] == [50]
+    with patch.object(w, "_GIT_LIST_MAX", 2):
+        assert [p.number for p in await _prs(cfg, _repo({}), shas["late"])] == [41, 50]
+
+
+@pytest.mark.asyncio
+async def test_a_pass_cut_short_keeps_its_cursor_and_its_written_rows(
+    mirror: tuple[Path, dict[str, str]],
+) -> None:
+    from server.code.workers import pr_history as w
+    from server.workers.pass_context import PassStopped
+
+    git_dir, shas = mirror
+    cfg = _cfg(git_dir)
+    ns = cfg.namespace
+    state = {f"{ns}:git_head": shas["late"]}
+    repo = _repo(state)
+    stops = iter([None, PassStopped()])
+
+    def check_stop() -> None:
+        if (stop := next(stops)) is not None:
+            raise stop
+
+    with (
+        _worker_at(datetime(2026, 2, 1)),
+        patch.object(w, "_GIT_BATCH", 1),
+        patch.object(w.pass_context, "check_stop", check_stop),
+        pytest.raises(PassStopped),
+    ):
+        await w.sync_git(cfg, repo, w.CodePrHistoryResult())
+    ((_, rows),) = [c.args for c in repo.insert_rows.call_args_list]
+    assert [r["pr_number"] for r in rows] == [12] and f"{ns}:pr_git_head" not in state
+
+
+@pytest.mark.asyncio
 async def test_the_worker_reads_from_its_cursor_and_moves_it(
     mirror: tuple[Path, dict[str, str]],
 ) -> None:
@@ -275,9 +326,14 @@ async def test_a_release_branch_leaves_out_its_trunks_history(
     git(work, "commit", "-q", "-m", "Backport the fix (#60)")
     head = git(work, "rev-parse", "HEAD").strip()
     trunk, release = _cfg(git_dir), _cfg(git_dir, namespace="code-r", git_branch="release-1")
-    repo = _repo({f"{trunk.namespace}:git_head": shas["late"]})
+    state = {f"{trunk.namespace}:git_head": shas["late"]}
     with patch("server.code.domain.index.repos.configured_repos", return_value=[trunk, release]):
-        assert [p.number for p in await _prs(release, repo, head)] == [60]
+        assert [p.number for p in await _prs(release, _repo(state), head)] == [60]
+        # Trunk merges the release branch back: the backport is still the branch's own.
+        git(work, "checkout", "-q", "main")
+        git(work, "merge", "-q", "--no-ff", "release-1", "-m", "Merge release-1 back")
+        state[f"{trunk.namespace}:git_head"] = git(work, "rev-parse", "HEAD").strip()
+        assert [p.number for p in await _prs(release, _repo(state), head)] == [60]
 
 
 @pytest.mark.asyncio
@@ -292,10 +348,21 @@ async def test_a_release_branch_leaves_out_its_trunks_history(
 async def test_a_history_whose_number_names_an_issue_is_not_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, merge: str
 ) -> None:
+    from server.code.workers import pr_history as w
+
     work = _init(tmp_path / "g")
     _commit(work, monkeypatch, "Fix the crash (#41)", "c.py", "2026-01-02")
     head = _commit(work, monkeypatch, merge, "f.py", "2026-01-03", branch="f")
-    assert await _prs(_cfg(work / ".git"), _repo({}), head) == []
+    cfg = _cfg(work / ".git")
+    state = {f"{cfg.namespace}:git_head": head}
+    repo = _repo(state)
+    with _worker_at(datetime(2026, 2, 1)):
+        await w.sync_git(cfg, repo, result := w.CodePrHistoryResult())
+    assert not repo.insert_rows.called and state[f"{cfg.namespace}:pr_git_head"] == head
+    assert result.note == (
+        f"{cfg.label}: PR history not read: its merges are GitLab's or Azure DevOps's, "
+        "whose #N names an issue"
+    )
 
 
 @pytest.mark.asyncio

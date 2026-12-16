@@ -179,7 +179,7 @@ class RepoConfig:
             return "github"
         # gitlab.com and bitbucket.org number pull requests apart from the issues their
         # `#N` names, which every reader of the ledger takes for a PR.
-        return "git" if self.provider == "git" and self.indexer == "local" else ""
+        return "git" if self.provider == "git" and not externally_indexed(self) else ""
 
     @property
     def profile(self) -> str:

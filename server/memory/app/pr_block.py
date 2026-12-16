@@ -593,7 +593,7 @@ def _forge(readable: ReadableRepository | None, ref_text: str) -> Forge:
     (not known for history read from git), else `github` for a
     `github.com/<owner>/<name>` reference, else not known."""
     if readable is not None:
-        source = readable.cfg.pr_source
-        return "github" if source == "github" else "forgejo" if source == "forgejo" else ""
+        source: Forge = "" if readable.cfg.pr_source == "git" else readable.cfg.pr_source
+        return source
     parts = remote_parts(ref_text)
     return "github" if len(parts) >= 3 and parts[0] == "github.com" else ""

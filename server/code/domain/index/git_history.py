@@ -1,9 +1,9 @@
 """Merged changes read from a repository's own first-parent history.
 
 The PR history of an entry on a self-hosted server Loom reads no PR API from (GitHub
-Enterprise, Gitea, Bitbucket Server, a plain git server) comes from the bare mirror: the
-server writes the number of the pull request it lands into the commit on the target
-branch, as a merge's message or a squash's subject. A first-parent commit that names no
+Enterprise, Gitea, Bitbucket Server) comes from the bare mirror: the server writes the
+number of the pull request it lands into the commit on the target branch, as a merge's
+message or a squash's subject. A first-parent commit that names no
 number (a direct push, a fast-forward or rebase merge) is left out: the ledger's key is
 the number, and a made-up one would be served to an agent as a pull request.
 
@@ -22,7 +22,7 @@ from dataclasses import dataclass
 
 # The `git log -z` format `parse_list` reads: the body last, so a separator in it stays in it.
 LIST_FORMAT = "%H%x1f%P%x1f%ct%x1f%an%x1f%s%x1f%b"
-# The `git log --numstat` format `parse_numstat` reads.
+# The `git log -z --numstat` format `parse_numstat` reads.
 NUMSTAT_FORMAT = "%x1e%H"
 TITLE_CHARS = 500
 FILES_CAP = 600  # what GitHub's client keeps of a PR's files (`github.pr_files`)
@@ -74,16 +74,15 @@ def parse_list(text: str) -> list[FirstParentCommit]:
 
 
 def parse_numstat(text: str) -> dict[str, tuple[list[str], int, int]]:
-    """`git log --format=NUMSTAT_FORMAT --numstat` output as sha -> (files, lines added,
-    lines deleted). A binary file counts no lines."""
+    """`git log -z --format=NUMSTAT_FORMAT --numstat` output as sha -> (files, lines
+    added, lines deleted), each path as git stores it. A binary file counts no lines."""
     out: dict[str, tuple[list[str], int, int]] = {}
     for record in text.split("\x1e")[1:]:
-        sha, _, stat = record.partition("\n")
+        sha, _, stat = record.partition("\x00")
         files: list[str] = []
         added = deleted = 0
-        for line in stat.splitlines():
-            plus, _, rest = line.partition("\t")
-            minus, _, path = rest.partition("\t")
+        for entry in stat.split("\x00"):
+            plus, minus, path = (entry.lstrip("\n").split("\t", 2) + ["", ""])[:3]
             if not path:
                 continue
             files.append(path)
