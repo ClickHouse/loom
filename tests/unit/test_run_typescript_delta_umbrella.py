@@ -1972,3 +1972,65 @@ def test_an_alias_moved_in_the_root_jsconfig_reindexes_the_members_that_read_it(
     convert_args = _convert_args(log)
     assert "--changed-files" not in convert_args
     assert convert_args[convert_args.index("--base") + 1] == base
+
+
+def test_a_member_a_nested_hub_drops_has_its_files_retired(tmp_path: Path) -> None:
+    """The root names the hub `packages/group` (`files: []`), which names `a` and `b`, and
+    the window drops `b` from the hub alone: tsc 5.9.3 `-b --dry --verbose` then lists no
+    `b` in the build. No member owns the hub's tsconfig, so only reading a change to a
+    config the member list comes from as shared rebuilds the members, and the rebuild
+    retires b's file, which no member owns now."""
+    repo, base = _layout(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "packages/group"}, {"path": "packages/lib"}]}
+            ),
+            "packages/group/tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "a"}, {"path": "b"}]}
+            ),
+            "packages/group/a/tsconfig.json": json.dumps({"include": ["."]}),
+            "packages/group/a/a.ts": "export function a() {}\n",
+            "packages/group/b/tsconfig.json": json.dumps({"include": ["."]}),
+            "packages/group/b/x.ts": 'import { a } from "../a/a";\nexport function x() { a(); }\n',
+            "packages/lib/tsconfig.json": json.dumps({"include": ["src"]}),
+            "packages/lib/src/b.ts": "export function b() {}\n",
+        },
+    )
+    (repo / "packages/group/tsconfig.json").write_text(
+        json.dumps({"files": [], "references": [{"path": "a"}]})
+    )
+    head = _commit(repo, "the hub drops b")
+    delta = _compiled_delta(tmp_path, repo, base, head)
+    assert [f["path"] for f in delta["files"]] == [
+        "packages/group/a/a.ts",
+        "packages/lib/src/b.ts",
+    ]
+    assert delta["deleted_files"] == ["packages/group/b/x.ts"]
+
+
+def test_a_member_that_turns_into_a_hub_has_its_own_files_retired(tmp_path: Path) -> None:
+    """`m`'s tsconfig becomes a hub that names `sub`: tsc 5.9.3 `--showConfig` lists no
+    file of `m` then, and `sub` takes `m`'s place among the members. The change rebuilds
+    every member, and m.ts, which no member owns now, is retired."""
+    repo, base = _layout(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "packages/m"}, {"path": "packages/lib"}]}
+            ),
+            "packages/m/tsconfig.json": json.dumps({"include": ["src"]}),
+            "packages/m/src/m.ts": "export function m() {}\n",
+            "packages/m/sub/tsconfig.json": json.dumps({"include": ["."]}),
+            "packages/m/sub/s.ts": "export function s() {}\n",
+            "packages/lib/tsconfig.json": json.dumps({"include": ["src"]}),
+            "packages/lib/src/b.ts": "export function b() {}\n",
+        },
+    )
+    (repo / "packages/m/tsconfig.json").write_text(
+        json.dumps({"files": [], "references": [{"path": "sub"}]})
+    )
+    head = _commit(repo, "m turns into a hub")
+    delta = _compiled_delta(tmp_path, repo, base, head)
+    assert [f["path"] for f in delta["files"]] == ["packages/lib/src/b.ts", "packages/m/sub/s.ts"]
+    assert delta["deleted_files"] == ["packages/m/src/m.ts"]

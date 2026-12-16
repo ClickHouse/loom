@@ -78,6 +78,48 @@ def test_discover_expands_umbrella_and_nested_umbrellas(tmp_path: Path) -> None:
     ]
 
 
+def _hub_layout(root: Path) -> list[str]:
+    """The root names the hub `libs` (`files: []`), which names `core` and `util`."""
+    _write(
+        root,
+        "tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": "packages/app"}, {"path": "libs"}]}),
+    )
+    _write(root, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(
+        root,
+        "libs/tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": "core"}, {"path": "util"}]}),
+    )
+    _write(root, "libs/core/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(root, "libs/util/tsconfig.json", json.dumps({"include": ["src"]}))
+    return discover_umbrella_projects(root)
+
+
+def test_the_umbrella_configs_are_the_root_and_each_nested_hub(tmp_path: Path) -> None:
+    _hub_layout(tmp_path)
+    assert _MOD.umbrella_configs(tmp_path) == {"tsconfig.json", "libs/tsconfig.json"}
+    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["src"]}))
+    assert _MOD.umbrella_configs(tmp_path) == frozenset()
+
+
+def test_a_change_to_a_nested_hub_keeps_the_full_set(tmp_path: Path) -> None:
+    """No member owns `libs/tsconfig.json`, and dropping a reference from it drops a
+    member whose files no member owns then: the change keeps the full set, so every
+    member rebuilds. A member list SCIP_TS_PROJECTS names does not come from the hub, and
+    without `--umbrella` the change selects none."""
+    members = _hub_layout(tmp_path)
+    hubs = _MOD.umbrella_configs(tmp_path)
+    assert select_projects_for_delta(members, ["libs/tsconfig.json"], hubs=hubs) == members
+    assert select_projects_for_delta(members, ["libs/tsconfig.json"]) == []
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    for flags, selected in (("--umbrella",), members), ((), []):
+        out = _run("filter", tmp_path, "libs/tsconfig.json", *flags, "--", *members)
+        assert out.returncode == 0, out.stderr
+        assert [p for p in out.stdout.decode().split("\0") if p] == selected
+
+
 def test_plain_root_tsconfig_is_not_expanded(tmp_path: Path) -> None:
     _write(tmp_path, "tsconfig.json", json.dumps({"include": ["src"], "compilerOptions": {}}))
     _write(tmp_path, "src/index.ts", "export {}\n")

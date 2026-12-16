@@ -6,8 +6,9 @@ projects, typically with `"files": []` — cannot be indexed as a single
 workspace: scip-typescript loads every referenced project at once and can
 exhaust the heap. This helper expands that root to its member project
 directories or explicit tsconfig files, and on a delta pass keeps only the
-members that contain a changed path. A change to a shared config or lockfile
-falls back to the full member set, and so does a TypeScript path that no
+members that contain a changed path. A change to a shared config or lockfile,
+or to an umbrella config the members are read from, falls back to the full
+member set, and so does a TypeScript path that no
 member owns when the window also selects a member or changes a manifest or
 lockfile. A window whose only changes are such paths selects none: the merge
 keeps a document only from a member that owns it.
@@ -183,9 +184,13 @@ def _project_dir_for_reference(base: Path, rel: str) -> Path | None:
     return None
 
 
-def discover_umbrella_projects(checkout: Path, tsconfig: Path | None = None) -> list[str]:
+def discover_umbrella_projects(
+    checkout: Path, tsconfig: Path | None = None, hubs: set[Path] | None = None
+) -> list[str]:
     """Member project directories or explicit tsconfig paths of an umbrella
-    root, or an empty list if the root tsconfig is a regular project."""
+    root, or an empty list if the root tsconfig is a regular project. `hubs`
+    collects the umbrella configs the members were read from, the root's and
+    each nested one's, at their real paths."""
     checkout = checkout.resolve()
     root = tsconfig or (checkout / "tsconfig.json")
     if not root.is_file():
@@ -196,7 +201,18 @@ def discover_umbrella_projects(checkout: Path, tsconfig: Path | None = None) -> 
         return []
     if not is_umbrella_tsconfig(data):
         return []
-    return _expand_references(checkout, root, data, seen=set())
+    return _expand_references(checkout, root, data, seen=set() if hubs is None else hubs)
+
+
+def umbrella_configs(checkout: Path) -> frozenset[str]:
+    """The checkout-relative paths of the umbrella configs the member list is read from
+    (`discover_umbrella_projects`): the root tsconfig.json when it is one, and each nested
+    one a reference reaches. No member owns a nested one, and editing one can add a
+    member or drop one, whose files then no member owns."""
+    hubs: set[Path] = set()
+    discover_umbrella_projects(checkout, hubs=hubs)
+    root = checkout.resolve()
+    return frozenset(hub.relative_to(root).as_posix() for hub in hubs if hub.is_relative_to(root))
 
 
 def _expand_references(checkout: Path, tsconfig: Path, data: dict, seen: set[Path]) -> list[str]:
@@ -1161,9 +1177,13 @@ def is_index_trigger(relpath: str) -> bool:
 
 
 def select_projects_for_delta(
-    projects: list[str], changed_paths: list[str], extended: ExtendedConfigs = _NOTHING_EXTENDED
+    projects: list[str],
+    changed_paths: list[str],
+    extended: ExtendedConfigs = _NOTHING_EXTENDED,
+    hubs: frozenset[str] = frozenset(),
 ) -> list[str]:
-    """Projects to index for this window. Shared config/lockfile changes, and changes
+    """Projects to index for this window. Shared config/lockfile changes, changes to an
+    umbrella config the member list is read from (`hubs`, `umbrella_configs`), and changes
     to a config a project reads besides its tsconfig or jsconfig: one a reference or a
     named project reads it through, or one any of them extends, or still names after it
     was deleted (`extended`, `extended_configs`), keep the full set, as does any change
@@ -1177,7 +1197,10 @@ def select_projects_for_delta(
     """
     if not projects:
         return []
-    if any(is_shared_change(path) or extended.changes(path) for path in changed_paths):
+    if any(
+        is_shared_change(path) or posix_path(path) in hubs or extended.changes(path)
+        for path in changed_paths
+    ):
         return list(projects)
     selected = [
         project
@@ -1220,6 +1243,12 @@ def main(argv: list[str] | None = None) -> int:
 
     filt = sub.add_parser("filter", help="narrow projects to the delta's changed paths")
     filt.add_argument("--checkout", type=Path)
+    filt.add_argument(
+        "--umbrella",
+        action="store_true",
+        help="the projects are the checkout's umbrella members (`discover`): a change to "
+        "an umbrella config they are read from keeps the full set",
+    )
     filt.add_argument("--changed-file-list", type=Path)
     filt.add_argument("--deleted-file-list", type=Path)
     filt.add_argument("projects", nargs="*")
@@ -1283,7 +1312,8 @@ def main(argv: list[str] | None = None) -> int:
         extended = (
             extended_configs(args.checkout, args.projects) if args.checkout else _NOTHING_EXTENDED
         )
-        projects = select_projects_for_delta(list(args.projects), changed, extended)
+        hubs = umbrella_configs(args.checkout) if args.umbrella and args.checkout else frozenset()
+        projects = select_projects_for_delta(list(args.projects), changed, extended, hubs)
     # One NUL-terminated path per record: a member directory is a path, so a space, a
     # tab or a newline in it is a byte of the name, not a record break. The shell loads
     # the list with `mapfile -t -d ''`.

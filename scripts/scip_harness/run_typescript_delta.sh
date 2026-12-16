@@ -19,7 +19,8 @@
 # unless a shared config or lockfile changed. A window that changes a manifest,
 # lockfile, tsconfig or jsconfig of one project, or of a selected member, or a
 # config a reference or a named project reads a project through, or one any of them
-# extends, converts the whole index instead, and lists as deleted each tracked file
+# extends, or an umbrella tsconfig the member list is read from (every member, then),
+# converts the whole index instead, and lists as deleted each tracked file
 # only the rebuilt projects could give the index that it no longer holds (one a
 # tsconfig's `files` stopped naming), as a full run's apply retires one; a window
 # that deletes a config a tsconfig still extends runs the indexer, which cannot load
@@ -55,6 +56,7 @@ TS_GLOBS=('*.[tT][sS]' '*.[tT][sS][xX]' '*.[mM][tT][sS]' '*.[cC][tT][sS]'
   '*.[jJ][sS]' '*.[jJ][sS][xX]' '*.[mM][jJ][sS]' '*.[cC][jJ][sS]')
 
 PROJECTS=()
+UMBRELLA=() # `filter --umbrella`: the members come from the root's references
 if [[ -n "${SCIP_TS_PROJECTS:-}" ]]; then
   read -r -a PROJECTS <<<"$SCIP_TS_PROJECTS"
   WORKSPACES=""   # every target below has a tsconfig; inference would write one into the tree
@@ -68,6 +70,7 @@ elif "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" discover "$CHECKOUT" >"$WORK/d
   # an unbuilt workspace it resolves imports between members.
   mapfile -t -d '' PROJECTS <"$WORK/discovered"
   WORKSPACES=""
+  UMBRELLA=(--umbrella)
 fi
 # Ownership uses the full discovered set even when a delta indexes a subset,
 # so a root-level tsconfig cannot keep documents a more specific member owns.
@@ -451,8 +454,8 @@ if [[ "$BASE" != "--full" ]]; then
       CONFIG_ONLY_REBUILD=1
     fi
   else
-    "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" filter --checkout "$CHECKOUT" "${filter_args[@]}" \
-      -- "${PROJECTS[@]}" >"$WORK/filtered"
+    "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" filter --checkout "$CHECKOUT" "${UMBRELLA[@]}" \
+      "${filter_args[@]}" -- "${PROJECTS[@]}" >"$WORK/filtered"
     if [[ -s "$WORK/filtered" ]]; then
       mapfile -t -d '' PROJECTS <"$WORK/filtered"
     else
