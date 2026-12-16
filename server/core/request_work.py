@@ -98,7 +98,8 @@ class RequestWork:
     answered_unverified: bool = False
     # The (org, namespace) the gate admitted this call against, defaults
     # resolved (a code op naming none runs in the code namespace): the ledger
-    # row's tenant where the request named none.
+    # row's tenant where the request named none. The namespace is "-" unless the
+    # gate checked the caller's role on it.
     admitted: tuple[str, str] | None = None
     # The (org, namespace) a handler's check admitted the caller on as the namespace
     # of the row the call acts on (`note_row_namespace`); None again once the call
