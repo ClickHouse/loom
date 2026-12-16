@@ -186,7 +186,8 @@ def test_the_column_set_is_the_tables(
     assert set(cols) == schema - ddl_only, set(cols) ^ (schema - ddl_only)
 
 
-# (module, row TypedDict, table): the living-document stores insert these rows whole.
+# (module, row type, table): the living-document stores and the read-back queue insert
+# these rows whole.
 ROW_TYPES: list[tuple[str, str, str]] = [
     ("server.knowledge.store.document_parses", "ParseRow", "loom.document_parses"),
     ("server.knowledge.domain.anchor_rows", "AnchorRow", "loom.document_anchors"),
@@ -195,6 +196,7 @@ ROW_TYPES: list[tuple[str, str, str]] = [
     ("server.knowledge.store.document_rules", "RulesRow", "loom.document_rules"),
     ("server.knowledge.store.document_links", "LinkRow", "loom.document_links"),
     ("server.knowledge.store.discussion_turns", "TurnRow", "loom.discussion_turns"),
+    ("server.code.store.index.pr_decision_reads", "ReadRow", "loom.code_pr_decision_reads"),
 ]
 
 

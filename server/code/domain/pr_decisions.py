@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Final
+from typing import Final, Literal
 
 from server.code.domain.index.repos import RepoConfig
 from server.core.datetimes import iso_utc_ms, parse_iso_dt
@@ -29,6 +29,9 @@ class PrDecisionsState:
 
 
 DEFAULT: Final = PrDecisionsState()
+
+# Where a merged PR's queued description stands (`loom.code_pr_decision_reads.state`).
+ReadState = Literal["queued", "read", "skipped"]
 
 OFFERS_GH: Final = (
     "Coding agents with the Loom plugin are offered a decisions block for PRs opened in {repo}, "

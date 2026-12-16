@@ -7056,6 +7056,18 @@ full stop covers it.
      `tests/unit/test_arg_feedback.py` checks N's answers. The mixed-version gate does
      not check this rule.
 
+366. **The read-back queue is written by N's PR history pass only**
+     (`loom.code_pr_decision_reads`, migration `259_code_pr_decision_reads.sql`): N-1
+     neither reads nor writes it. The release carries a migration, so an N replica takes
+     the worker lease (rule 6) and only N's `code_pr_history` pass queues merged PR
+     descriptions. A PR an N-1 pass synced before the hand-over is not queued, and the
+     pass reads it again only once its description is edited. No PR is lost that way:
+     N stores read-back off and no call turns it on (rule 364), so N queues nothing
+     either. N-1's `code_index.purge` reads the `loom.code_*` tables from
+     `system.columns`, so a namespace erasure N-1 runs erases this table too. A rollback
+     leaves the rows, which N-1 neither reads nor writes. The mixed-version gate does not
+     check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

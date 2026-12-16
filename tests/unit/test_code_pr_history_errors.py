@@ -462,3 +462,75 @@ async def test_a_mirror_with_no_pull_heads_reads_no_branch_tip(
     _mirror_reads(monkeypatch, tip=gitrepo.GitError("bad pack", 128), pulls=False)
     written, to_github, result = await _fill_heads(monkeypatch)
     assert written == [] and to_github == [1, 2, 3] and result.errors == []
+
+
+def _synced(order: list[str], *, queue_fails: bool = False) -> tuple[AsyncMock, Any, Any]:
+    """A repository whose PR cursor is set, and the trailer and read-back steps of a sync
+    that records each step in `order`."""
+    repo = AsyncMock()
+    repo.get_state.return_value = "2026-09-01T00:00:00"
+    repo.gh_item_titles.return_value = {}
+    repo.insert_rows.side_effect = lambda table, rows: order.append(table)
+
+    async def trailers(cfg: Any, prs: list[Any]) -> Any:
+        order.append("trailers")
+        return w.run_links.TrailerMarks(written=1)
+
+    async def queue(cfg: Any, prs: list[Any]) -> Any:
+        order.append("queue")
+        if queue_fails:
+            raise RuntimeError("ClickHouse is down")
+        return w.pr_decision_queue.Queued(queued=1, unchanged=1)
+
+    return repo, trailers, queue
+
+
+def _two_merged() -> list[Any]:
+    from datetime import datetime
+
+    from server.clients.github import MergedPR
+
+    at = datetime(2026, 9, 22, 12, 0)
+    return [MergedPR(n, f"PR {n}", "ana", [], "f" * 40, at, at, body="Why.") for n in (7, 8)]
+
+
+@pytest.mark.asyncio
+async def test_sync_repo_enqueues_after_trailers() -> None:
+    order: list[str] = []
+    repo, trailers, queue = _synced(order)
+    result = w.CodePrHistoryResult()
+    with (
+        patch.object(w, "_merged_prs", AsyncMock(return_value=_two_merged())),
+        patch.object(w.run_links, "record_trailers", trailers),
+        patch.object(w.pr_decision_queue, "enqueue_reads", queue),
+        patch.object(w, "_sync_reviews", AsyncMock(return_value=0)),
+    ):
+        assert await w._sync_repo(_Cfg(), repo, result) is True
+    assert order == ["trailers", "queue", "code_pr_history"]
+    assert (result.pr_reads_queued, result.prs_unchanged, result.prs_upserted) == (1, 1, 2)
+    repo.set_state.assert_awaited_once_with("o", "code-x", "pr_cursor", "2026-09-22T12:00:00")
+
+
+@pytest.mark.asyncio
+async def test_enqueue_failure_keeps_the_cursor() -> None:
+    from server.workers.status import get_registry
+
+    get_registry().reset()
+    order: list[str] = []
+    repo, trailers, queue = _synced(order, queue_fails=True)
+    repo.get_state.side_effect = lambda org, ns, key: "a" * 40 if key == "git_head" else ""
+    with (
+        patch("server.code.store.index.CodeRepo", return_value=repo),
+        patch("server.code.domain.index.repos.configured_repos", return_value=[_Cfg()]),
+        patch.object(w, "_merged_prs", AsyncMock(return_value=_two_merged())),
+        patch.object(w.run_links, "record_trailers", trailers),
+        patch.object(w.pr_decision_queue, "enqueue_reads", queue),
+        patch.object(w, "_sync_items", AsyncMock()),
+        patch.object(w, "_fill_pr_heads", AsyncMock()),
+        patch.object(w, "_backfill_windows", AsyncMock()),
+    ):
+        result = await w.run_pass()
+    assert order == ["trailers", "queue"], "no ledger row before the queue holds the PRs"
+    assert result.errors == ["o/code-x: RuntimeError: ClickHouse is down"]
+    repo.set_state.assert_not_called()
+    assert get_registry().snapshot()["code_pr_history"]["last_outcome"]["errors"] == 1
