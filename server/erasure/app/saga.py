@@ -525,7 +525,8 @@ async def run_saga(
 
     `started`: the run follows `begin_erasure`, which wrote the `erasure.started` row. A
     session saga's run otherwise writes its own before any step (`_run_steps`), or, from
-    a checkpoint `complete_session_carried` wrote, only the receipt and the completed row.
+    a checkpoint `complete_session_carried` wrote, only the receipt and the completed row,
+    and after a completed row of the apply nothing.
 
     A saga a call runs, in its handler or in a task it spawned, is held to the call's
     write deadline (`write_deadline`). Its steps are stopped `HANDOFF_BEFORE_DEADLINE_S`
@@ -610,7 +611,7 @@ async def _run_steps(run: _Run, residue: Mapping[str, Any] | str | None) -> Exce
         # apply's own run's: the saga is done, and a run listed before that row writes
         # nothing. The receipt and completed row are the apply's, as the checkpoint is,
         # whichever row of the saga the run listed.
-        if (head := await erasure_ledger.carried_census(input.org, erasure_id)) is not None:
+        if (head := await erasure_ledger.carried_head(input.org, erasure_id)) is not None:
             run.carried = head
             row["actor"], row["requested_at"] = head.actor, head.requested_at
             run.requested_at = head.requested_at
@@ -898,7 +899,7 @@ async def _record_carried(run: _Run, head: erasure_ledger.CarriedHead) -> Erasur
     """The terminal rows of a run from a checkpoint `complete_session_carried` wrote: the
     receipt, the completed row and the Postgres ledger row, with no step, census or event.
     One not written leaves that checkpoint the saga's latest row, which the recovery
-    worker's next pass runs from again: `carried_census` takes no failed row, and a run
+    worker's next pass runs from again: `carried_head` takes no failed row, and a run
     from one would count the session again and reopen the steps. After a completed row of
     the apply, none: the run is left to the one that wrote it."""
     if head.completed:

@@ -256,7 +256,8 @@ async def _resume_one(
             # max_attempts. "in_progress": another run of the saga holds a step's
             # claim and is still working, and writes the row itself; or the receipt or
             # the completed row of a saga `restore-carry apply` checkpointed was not
-            # written, and the next pass runs from that checkpoint again
+            # written, and the next pass runs from that checkpoint again; or the saga's
+            # latest row is already an apply's completed row, and no pass lists it again
             # (`saga._record_carried`).
             last_error = out.failure_reason or last_error
             completed_now |= set(out.steps_completed or [])

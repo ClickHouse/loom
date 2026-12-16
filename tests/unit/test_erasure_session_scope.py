@@ -626,9 +626,9 @@ async def test_recovery_from_the_apply_s_checkpoint_writes_its_receipt_and_runs_
     and under the Postgres authority, as after `loom authority migrate` of such a copy,
     the Postgres ledger row recorded and completed. A run listed with the checkpoint
     before that completed row writes nothing, and one that listed the backup's checkpoint
-    before the apply wrote its own writes the apply's rows. A run from another checkpoint, the saga's
-    latest row, runs its steps: the backup's own, one whose census found rows, one naming
-    fewer steps, another saga's of the session, and the apply's own run."""
+    before the apply wrote its own writes the apply's rows. A run from another checkpoint,
+    the saga's latest row, runs its steps: the backup's own, one whose census found rows,
+    one naming fewer steps, another saga's of the session, and the apply's own run."""
     from server.core import pg
     from server.erasure.store import pg_ledger
 
@@ -669,7 +669,7 @@ async def test_recovery_from_the_apply_s_checkpoint_writes_its_receipt_and_runs_
         return ""
 
     class Ledger:
-        """The saga's latest row, as `carried_census` reads it."""
+        """The saga's latest row, as `carried_head` reads it."""
 
         async def query_one(self, sql: str, params: dict[str, Any]) -> Any:
             assert sql == erasure_ledger._HEAD_ROW
@@ -678,7 +678,7 @@ async def test_recovery_from_the_apply_s_checkpoint_writes_its_receipt_and_runs_
                 return None
             census = held[-1].get("verified_at")
             text = census.isoformat(sep=" ") if census else ""
-            asked = held[-1]["requested_at"].isoformat(sep=" ")
+            asked = held[-1]["requested_at"].replace(microsecond=0).isoformat(sep=" ")
             return {"status": "in_progress", **held[-1], "verified_at": text, "requested_at": asked}
 
     noted: list[str] = []
@@ -717,10 +717,10 @@ async def test_recovery_from_the_apply_s_checkpoint_writes_its_receipt_and_runs_
     assert ran == [] and events == ["erasure.completed"] and result.completed == 1
     (receipt,) = receipts[-1:]
     assert receipt["verified_at"] == "2026-01-02T03:04:05+00:00" and receipt["steps"] == []
-    assert receipt["requested_at"] == asked.replace(tzinfo=UTC).isoformat()
+    assert receipt["requested_at"] == asked.replace(microsecond=0, tzinfo=UTC).isoformat()
     done = rows[-1]
     assert len(rows) == 2 and done["status"] == "completed" and done["actor"] == applier
-    assert done["requested_at"] == asked
+    assert done["requested_at"] == asked.replace(microsecond=0)
     assert done["verified_at"] == verified and done["residue_count"] == 0
     assert done["steps_completed"] == sorted([*STEP_NAMES, "verify.residue"])
     assert done["current_step"] == 99
@@ -761,10 +761,10 @@ async def test_recovery_from_the_apply_s_checkpoint_writes_its_receipt_and_runs_
 
 
 @needs_clickhouse
-async def test_the_carried_census_is_the_saga_s_latest_row_the_apply_wrote(
+async def test_the_carried_head_is_the_saga_s_latest_row_an_apply_wrote(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`carried_census` reads the saga's latest ledger row when an apply wrote it, in
+    """`carried_head` reads the saga's latest ledger row when an apply wrote it, in
     progress or completed, with a census time: none when a run's row follows it,
     for an apply's run of the saga, whose checkpoints carry no census time, for one that is
     not an apply's, a failed one, or a saga with no row."""
@@ -797,7 +797,7 @@ async def test_the_carried_census_is_the_saga_s_latest_row_the_apply_wrote(
     await write("f", "in_progress", verified, actor="human:admin")
 
     async def census(name: str) -> erasure_ledger.CarriedHead | None:
-        return await erasure_ledger.carried_census(ORG, ids[name], ch=ch)
+        return await erasure_ledger.carried_head(ORG, ids[name], ch=ch)
 
     asked_s = asked.replace(microsecond=0)
     assert await census("a") == (verified, applier, asked_s, False)

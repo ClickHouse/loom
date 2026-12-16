@@ -465,7 +465,7 @@ class CarriedHead(NamedTuple):
     completed: bool
 
 
-async def carried_census(
+async def carried_head(
     org: str, erasure_id: str, *, ch: _CHClient | None = None
 ) -> CarriedHead | None:
     """The saga's latest ledger row, under `APPLY_ACTOR_PREFIX`: the `in_progress`
