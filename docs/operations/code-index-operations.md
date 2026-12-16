@@ -1040,17 +1040,17 @@ owns a Kotlin source gets the reason
 Kotlin under Maven is not indexed whatever the root holds: scip-java does not read it
 there, so its sources keep their fast-tier rows and the note names them.
 `<rw>` is a directory of the build's own under the pass's work directory: in upload and
-offline runs, where each build is a sandboxed job of its own, it is the only directory
-the build writes besides the tree and the Maven repository. The worker's builds get a
-`MAVEN_OPTS` of `-Xmx<heap>m -Djava.io.tmpdir=<rw>/jtmp -Dmaven.repo.local=<the pass's
-Maven repository> -Dmaven.compiler.maxmem=<heap>m -Duser.home=<the build's HOME>` and, in
-the sandbox, the relay's `-Dhttp.proxyHost`, `-Dhttp.proxyPort`, `-Dhttps.proxyHost` and
-`-Dhttps.proxyPort`. The mvn launcher reads the `jvm.config` of the nearest `.mvn/`
-directory at or above the root's directory and puts it before `MAVEN_OPTS`, so when that
-file sets `-Xmx` the root keeps its own heap and the tier's `-Xmx` is left out. The
-harness looks no higher than the repository's top, and reads the file only when neither
-it nor its `.mvn/` is a link. To read a failed build's log, rerun the pass by hand
-(_When a build fails_ below).
+offline runs, where each build is a sandboxed job of its own, it is the only directory the
+build writes besides the tree and the Maven repository. The worker's builds get a
+`MAVEN_OPTS` of `-Xmx<heap>m -Djava.io.tmpdir=<rw>/jtmp -Dmaven.repo.local=<the entry's
+Maven repository, m2/, kept across passes> -Dmaven.compiler.maxmem=<heap>m
+-Duser.home=<the build's HOME>` and, in the sandbox, the relay's `-Dhttp.proxyHost`,
+`-Dhttp.proxyPort`, `-Dhttps.proxyHost` and `-Dhttps.proxyPort`. The mvn launcher reads
+the `jvm.config` of the nearest `.mvn/` directory at or above the root's directory and
+puts it before `MAVEN_OPTS`, so when that file sets `-Xmx` the root keeps its own heap and
+the tier's `-Xmx` is left out. The harness looks no higher than the repository's top, and
+reads the file only when neither it nor its `.mvn/` is a link. To read a failed build's
+log, rerun the pass by hand (_When a build fails_ below).
 
 `<MAVEN_SKIPS>` turns off reports, signing, checks and the package-phase plugins that
 need Docker, a Node download or a long run, each through its plugin's documented skip
@@ -1266,12 +1266,13 @@ artifact the next build reuses. A pass writes its delta, its build's `HOME` (wit
 build's `~/.m2`) and each root build's own directory (scip-java's target root, the root's
 index and each JVM's `java.io.tmpdir`) in the entry's `work/`, which it removes after the
 pass, whether the pass applied or failed. A full run (the first pass, one whose base
-commit is gone, and a rebuild after a note's inputs changed, _Notes_ below) empties the
-entry first, the marker kept, so it downloads the entry's dependencies again. The tier
-refuses, with kind `permission`, an existing entry directory that holds anything and that
-it did not mark, and leaves it as it was. The root must be a directory of its own: one
-that is or holds HOME, the Loom install or the env file, or that is, holds or sits in
-`LOOM_CODE_REPOS_ROOT`, `LOOM_CODE_SCIP_CHECKOUT_DIR`, a tier checkout beside it
+commit is gone, and a rebuild after a note's inputs changed or for a watermark without its
+`scip_commit_jvm_note` row, _Notes_ below) empties the entry first, the marker kept, so it
+downloads the entry's dependencies again. The tier refuses, with kind `permission`, an
+existing entry directory that holds anything and that it did not mark, and leaves it as it
+was. The root must be a directory of its own: one that is or holds HOME, the Loom install
+or the env file, or that is, holds or sits in `LOOM_CODE_REPOS_ROOT`,
+`LOOM_CODE_SCIP_CHECKOUT_DIR`, a tier checkout beside it
 (`<LOOM_CODE_SCIP_CHECKOUT_DIR>.<tier>`) or `LOOM_CODE_SCIP_GO_MODCACHE`, is a skip naming
 the reason: a tier job can write its checkout, so a root inside a checkout or the
 repositories' root would let one repository's build write every other entry's cache. The
@@ -1377,20 +1378,24 @@ needs. A note of the other kind starts a new `since`. A pass that finds the tier
 keeps the note; a commit that changes a root's build files rebuilds that root at the next
 pass, and the first pass that leaves no source out clears the note.
 
-A skip whose cause lies outside the tree is re-read once that cause changes. With each
-note the worker stores what it was written under, in the entry's `scip_commit_jvm_note`
-state row: the root rules of the release (`ROOT_RULES` in
+A skip whose cause lies outside the tree is re-read once that cause changes. After each
+pass that succeeds the worker stores what the pass ran under in the entry's
+`scip_commit_jvm_note` state row: the root rules of the release (`ROOT_RULES` in
 `scripts/scip_harness/jvm_roots.py`, which a release raises when it builds a root an
-earlier one skipped, or changes a skip reason) and the build tools it found. The first pass
-after an upgrade to a release with higher root rules, or after a build tool appears on the
-host, rebuilds every root: it clears `scip_commit_jvm`, with the detail
+earlier one skipped, or changes a skip reason), the build tools it found and, when the
+pass left no source out, `"left_out": false`. When the last such pass left sources out,
+the first pass after an upgrade to a release with higher root rules, or after a build tool
+appears on the host, rebuilds every root: it clears `scip_commit_jvm`, with the detail
 `note inputs changed`, and runs as a full run, which downloads the entry's dependencies
 again. The cleared row keeps the time of the pass that wrote the note, so a file the fast
-tier rewrote since still reads as stale. The worker keeps the row until a pass succeeds
-without a note line, so a failed pass after the note (a broken root, a git error) does not
-stop that rebuild; while the build stays broken, each pass runs in full. An upgrade that
-leaves the root rules alone rebuilds nothing, and neither does an older build that runs
-the entry during a roll. A pass that finds no toolchain keeps the note and skips.
+tier rewrote since still reads as stale. A failed pass leaves the row as it was, so a
+failed pass after the note (a broken root, a git error) does not stop that rebuild; while
+the build stays broken, each pass runs in full. A set `scip_commit_jvm` beside a missing
+or empty row gets the same full pass once, whatever the entry's roots: an upload or an
+older build's worker moved it, and may have read fewer sources than this release, such
+as Kotlin under a Gradle root. That pass writes the row. An upgrade that leaves the root
+rules alone rebuilds nothing else, and an older build that runs the entry during a roll
+rebuilds nothing. A pass that finds no toolchain keeps the note and skips.
 
 What each place shows for the tier:
 
