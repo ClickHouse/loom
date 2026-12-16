@@ -7299,7 +7299,19 @@ full stop covers it.
      `tests/unit/test_sdk_not_applied.py` and the card's tests check N's side. The
      mixed-version gate does not check this rule.
 
-378. **The platform-admin listings and diagnostics keep to what the caller may read** (no
+378. **History rules for a call addressed by a row's id** (no migration): N asks the
+     rules of the namespace that holds the row, or that a copy writes to, in the op's
+     handler. For `code.why`, `code.catch_up` and `code.draft_targets` N asks, in the
+     handler, the rules of the code namespace the call reads, which for a call that
+     names a repository and no branch namespace of it is its trunk; for `audit.list` N
+     asks those of the namespace the call names. N-1 asks only for the namespace the
+     request names: for a code read that names a repository and no namespace, the
+     deployment's code namespace or none. The rules hold for these calls, and
+     `policy.decisions` lists them, once every replica runs N. Nothing is stored in a
+     new shape, and a rollback needs no step. `tests/unit/test_policy_row_namespace.py`
+     checks N's side; the mixed-version gate does not check this rule.
+
+379. **The platform-admin listings and diagnostics keep to what the caller may read** (no
      migration): N's `/v1/admin/bots.list` lists the bots of the orgs that admit the
      caller, its `revocations` leaves out the rows that name an org that refuses the
      caller, and its `workers.status` lists the repositories of the orgs that admit the

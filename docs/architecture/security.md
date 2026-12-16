@@ -1084,7 +1084,17 @@ tokens.
 `LOOM_POLICY_MODE` (`off` by default, `shadow`, `enforce`) turns on rules written with
 `policy.set` over the event ledger (`server/identity/app/history_policy.py`, `policy_gate.py`). A
 rule can `forbid` or `require` an op given what the same agent, session or user did
-before. The gate runs after authorization and before the handler. In `enforce`:
+before. The gate runs after authorization and before the handler. For a call addressed
+by a row's id, and for a copy into another namespace, the handler admits the caller on
+the namespace that holds the row, or on the one the copy writes to, and then asks the
+gate for that namespace (`policy_gate.gate_row`), before it writes or serves. The handler
+asks for no namespace it does not admit the caller on: a call by id is then answered as
+for a missing row, and a copy is refused 403 `AUTH_INSUFFICIENT`. The handlers of
+`code.why`, `code.catch_up` and `code.draft_targets` ask the same way for the code
+namespace they read, which for a call that names a repository and no branch namespace of
+it is its trunk, and an unreadable repository is answered as an unknown one. The handler
+of `audit.list` asks for the namespace the call names, which the gate asked before it, so
+that call is judged once. In `enforce`:
 
 - a denial is 403 `POLICY_FORBIDDEN`;
 - an evaluation error denies a write-shaped op (`writer` or above) and allows a read.
