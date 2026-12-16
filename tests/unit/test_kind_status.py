@@ -2,8 +2,9 @@
 heads and runs `skip` and `update` on them: a row already holding its status is not
 written; a pass that read older evidence never overwrites a newer status; a pass that wrote
 is checked by the next; a status that keeps moving answers 503; an experiment a reader of
-the hypothesis cannot read assesses nothing; the reads take the whole namespace; and the
-records read hold the newest of every hypothesis row's writer, however many write a key."""
+the hypothesis cannot read assesses nothing; the reads take the whole namespace, the
+calling writer's row first; and the records read hold the newest of every hypothesis row's
+writer, however many write a key."""
 
 from __future__ import annotations
 
@@ -50,6 +51,7 @@ class _World:
         self.writers: list[list[tuple[str, str, str, str]]] = []
         self.passes = 0
         self.scopes: list[Any] = []
+        self.firsts: list[Any] = []  # the identity each heads read keeps first at its key
         self.writes: list[dict[str, tuple[str, ...]]] = []
         # Run at each pass's read (with its number) and before each write: another writer.
         self.at_read: Callable[[int], None] = lambda _n: None
@@ -74,8 +76,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.at_read(w.passes)
         return [e for e in w.edges if e.to_key in keys]
 
-    async def kind_heads(org: str, ns: str, keys: list[str], *, scope: Any) -> list[KindHead]:
+    async def kind_heads(
+        org: str, ns: str, keys: list[str], *, scope: Any, first: Any
+    ) -> list[KindHead]:
         w.scopes.append(scope)
+        w.firsts.append(first)
         return [h for h in w.heads.values() if h.memory_key in keys]
 
     async def active_kind_records(
@@ -307,6 +312,14 @@ def test_tests_assesses_nothing_and_a_missing_experiment_row_counts_for_nothing(
 def test_recompute_reads_the_whole_namespace(world: _World) -> None:
     _recompute()
     assert world.scopes == [WHOLE_NAMESPACE]
+
+
+def test_recompute_reads_the_writers_row_first(world: _World) -> None:
+    # A key past its bound of rows still sets the row of the writer that recorded it.
+    mine = ("a", "u9", "s9")
+    asyncio.run(kind_status.recompute("o", "n", [HYP], actor="user:maya", writer=mine))
+    _recompute()
+    assert world.firsts == [mine, None]
 
 
 def test_recompute_refuses_more_than_edge_keys(world: _World) -> None:

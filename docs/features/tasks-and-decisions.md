@@ -884,11 +884,13 @@ is the latest of these assessments: `status_by` is `writer` for a stated status,
 experiment's key. A link written later is read the next time a record at the key
 recomputes the status: any writer's first record of the key, a record over a row nothing
 has assessed yet, or a record with `status`. Each recompute sets every hypothesis row at
-the key, so another writer's record can change this writer's status. Once a result
-supports or refutes the hypothesis, record it again with `status`. A record without
-`status` over an assessed row recomputes nothing, and the record keeps the writer's stated
-status through it and through a `memory.record.write` under the `hypothesis` schema, which
-refuses `stated_status`, `stated_at` and `stated_by`.
+the key, so another writer's record can change this writer's status. It reads at most 100
+rows a key, by agent, user and session: the recording writer's own row is always among
+them, and a row past them keeps the status it holds. Once a result supports or refutes the
+hypothesis, record it again with `status`. A record without `status` over an assessed row
+recomputes nothing, and the record keeps the writer's stated status through it and through
+a `memory.record.write` under the `hypothesis` schema, which refuses `stated_status`,
+`stated_at` and `stated_by`.
 
 ### Extract decisions from a document
 

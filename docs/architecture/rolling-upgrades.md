@@ -7134,8 +7134,8 @@ full stop covers it.
      edges declare the column as `decision.record`'s do (rule 353). N refuses a
      `memory.record.write` under the hypothesis schema that names `stated_status`,
      `stated_at` or `stated_by` (422 `field_not_allowed`): only `hypothesis.record` writes
-     them, at the server's time and as its actor, and a record write that names none keeps
-     its writer's. N-1 answers both ops as unknown. An N-1 replica that takes a
+     them, at the server's time and as the caller's actor from its token, and a record
+     write that names none keeps its writer's. N-1 answers both ops as unknown. An N-1 replica that takes a
      `memory.record.write` under one of those schemas folds the call onto the key's active
      record and closes every writer's record there; only that op reaches it, and each
      writer's next record op on N restates its own record. N-1's fold also copies the
@@ -7145,7 +7145,9 @@ full stop covers it.
      recompute at the key sets its row from the evidence alone. N-1 also stores the
      stated fields that call names; N reads a stated time no later than the second its
      record was written, and keeps that time when it keeps the stated status, so a stored
-     later time never outranks the experiments linked after it. **Rollback**: the rows stay
+     later time never outranks the experiments linked after it, and reads a stated status
+     a hypothesis does not take, which a schema registered by hand without the enum lets
+     N-1 store, as none. **Rollback**: the rows stay
      typed and N-1 serves their `kind_state`, status included, from the tags; the records
      of several writers at one key stay active until an N-1 `memory.record.write` under
      that schema supersedes them all. Erasure covers the rows, versions and records (the

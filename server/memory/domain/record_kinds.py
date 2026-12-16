@@ -3,9 +3,10 @@ and decision. A row of a kind is a memory row whose `memory_type` is the kind; i
 and whether it was set aside are server-owned tags on the row (`kind-status:`,
 `set-aside:` and their companions), so a read that holds the row's tags holds its state.
 
-A leaf: it imports `memory_types`, `decision_schema` and the standard library only.
-`state_of` reads a row's state; `state_value` and `cause_value` are the Python twins of
-`state_sql` and `cause_sql`, which a statement selects to read the same over stored rows.
+A leaf: it imports `memory_types`, `decision_schema`, `server.core.datetimes` and the
+standard library only. `state_of` reads a row's state; `state_value` and `cause_value` are
+the Python twins of `state_sql` and `cause_sql`, which a statement selects to read the same
+over stored rows.
 
 Only the server writes a reserved tag: every write passes its tags through `carry_state`,
 which drops a caller's reserved tags and keeps the head's, unless the write runs inside a
@@ -24,11 +25,10 @@ from dataclasses import asdict, dataclass, is_dataclass
 from datetime import UTC, datetime
 from typing import Any, Final, Literal, cast, get_args
 
-from server.core.datetimes import as_aware_utc
+from server.core.datetimes import as_aware_utc, end_of_second
 from server.memory.domain.decision_schema import PROPOSED_TAG
 from server.memory.domain.decision_schema import SCHEMA_FIELDS as DECISION_FIELDS
 from server.memory.domain.memory_types import KIND_TYPES
-from server.memory.domain.upstream import end_of_second
 
 Kind = Literal["requirement", "hypothesis", "experiment", "decision"]
 SetAsideReason = Literal["priority", "constraint", "scope", "premise", "other"]
@@ -100,7 +100,7 @@ EVIDENCE: Final[Mapping[str, str | None]] = {
 }
 EVIDENCE_RELATIONS: Final = frozenset(EVIDENCE)
 # A hypothesis record's stated status, when and by whom: only `hypothesis.record` writes
-# them, at the server's time and as the server's actor.
+# them, at the server's time and as the caller's actor from its token (`writer_actor`).
 STATED_FIELDS: Final = ("stated_status", "stated_at", "stated_by")
 # not a setting: the longest key a record op derives from a name, after its prefix
 SLUG_CHARS: Final = 64
@@ -318,12 +318,18 @@ def writer_assessment(record_json: str, created_at: datetime) -> Assessment | No
     """The status a hypothesis's writer stated in a record written at `created_at`, if
     any, at the time stated and no later than the second the record was written: a stored
     later time would outrank every experiment until then. A time that does not parse reads
-    as that second. A record that keeps the stated status forward stores this time."""
+    as that second. A record that keeps the stated status forward stores this time. A
+    status no hypothesis takes states nothing: an older build's `memory.record.write` under
+    a schema registered by hand without the enum can store one, which would win over an
+    experiment and tag the row with a status no read serves."""
     try:
         fields = json.loads(record_json or "{}")
     except ValueError:  # a record that does not parse states nothing
         return None
-    if not isinstance(fields, dict) or not (status := str(fields.get("stated_status") or "")):
+    if not isinstance(fields, dict):
+        return None
+    status = str(fields.get("stated_status") or "")
+    if status not in KINDS["hypothesis"].statuses:
         return None
     written = end_of_second(as_aware_utc(created_at))
     try:

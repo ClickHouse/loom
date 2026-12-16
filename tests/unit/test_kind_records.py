@@ -26,7 +26,6 @@ from server.memory.api.models_kinds import (
 )
 from server.memory.app import kind_records, upstream_settle
 from server.memory.domain import record_kinds as rk
-from tests.unit.kinds_rows import head as kind_head
 
 KEY = "hyp:ledger-latency"
 
@@ -44,8 +43,10 @@ class _World:
         self.records: list[Any] = []
         self.edges: list[dict[str, Any]] = []
         self.recomputed: list[list[str]] = []
+        self.recompute_writers: list[Any] = []
         self.recompute_fails = 0
-        self.head_reads_sequential: list[bool] = []
+        self.recompute_tags: list[str] | None = None  # the status tags a recompute writes
+        self.head_reads: list[tuple[Any, bool]] = []  # each head read's identity, sequential
 
 
 def _row(
@@ -69,7 +70,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return True
 
     async def writer_heads(org: str, ns: str, recs: dict[str, Any]) -> dict[str, Any]:
-        w.head_reads_sequential.append(sequential_reads_active())
+        w.head_reads += [(rec["_identity"], sequential_reads_active()) for rec in recs.values()]
         return {} if w.head is None else {key: w.head for key in recs}
 
     async def check_edges(org: str, writer: Any, wanted: Any, text: str, *, op: str) -> Any:
@@ -100,17 +101,18 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.events.append("edge")
         w.edges += rows
 
-    async def recompute(org: str, ns: str, keys: list[str], *, actor: str) -> list[StatusSet]:
+    async def recompute(
+        org: str, ns: str, keys: list[str], *, actor: str, writer: Any
+    ) -> list[StatusSet]:
         w.events.append("recompute")
         w.recomputed.append(list(keys))
+        w.recompute_writers.append(writer)
         if w.recompute_fails:
             w.recompute_fails -= 1
             raise RuntimeError("ClickHouse is down")
+        if w.recompute_tags is not None and w.head is not None:
+            w.head = _row(rk.with_status(w.head.tags, None) + w.recompute_tags)
         return []
-
-    async def kind_heads(org: str, ns: str, keys: list[str], **kw: Any) -> list[Any]:
-        tags = w.head.tags if w.head is not None else []
-        return [kind_head("hypothesis", tags, memory_key=KEY)]
 
     monkeypatch.setattr(kind_records, "kinds_open", kinds_open)
     monkeypatch.setattr(kind_records, "writer_heads", writer_heads)
@@ -118,7 +120,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(kind_records, "ensure_kind_schema", nothing)
     monkeypatch.setattr(kind_records, "checked_text", checked_text)
     monkeypatch.setattr(kind_records, "tombstone_kind_records", nothing)
-    monkeypatch.setattr(kind_records, "kind_heads", kind_heads)
     monkeypatch.setattr(write, "handle_memory_set", memory_set)
     monkeypatch.setattr(records, "write_record", record_write)
     monkeypatch.setattr(ops, "link_edge", link_edge)
@@ -307,7 +308,21 @@ def test_a_retried_first_record_after_a_failed_recompute_recomputes(world: _Worl
 
 def test_record_kind_reads_the_writers_head_sequentially(world: _World) -> None:
     _hypothesis()
-    assert world.head_reads_sequential == [True]
+    # The head read before the write and the read-back after it.
+    assert [sequential for _, sequential in world.head_reads] == [True, True]
+
+
+def test_the_writers_own_row_is_recomputed_and_answered_by_its_identity(
+    world: _World,
+) -> None:
+    # However many rows the key holds, the recompute reads the writer's row and the
+    # answer reads it back by its identity.
+    world.recompute_tags = ["kind-status:refuted", "kind-status-by:writer"]
+    out = _hypothesis(user_id="u9", session_id="s9", status="refuted")
+    mine = ("a", "u9", "s9")
+    assert world.recompute_writers == [mine]
+    assert [identity for identity, _ in world.head_reads] == [mine, mine]
+    assert (out.kind_state.status, out.kind_state.status_by) == ("refuted", "writer")
 
 
 def test_a_stated_status_is_the_servers_time_and_writer(

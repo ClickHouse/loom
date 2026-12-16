@@ -35,9 +35,10 @@ from __future__ import annotations
 import json
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Final, Literal, NamedTuple
 
+from server.core.datetimes import end_of_second
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.decision_statement import collapse_ws, premise_text
 from server.memory.domain.expire_reasons import is_anonymized
@@ -50,8 +51,6 @@ ChangeKind = Literal["revised", "superseded", "retired", "expired"]
 LINEAGE_HOPS: Final = 5
 
 EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
-_SECOND: Final = timedelta(seconds=1)
-_TICK: Final = timedelta(microseconds=1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -357,13 +356,6 @@ def content_run(
             return run
         run.append(v)
     return None if cut else run
-
-
-def end_of_second(t: datetime) -> datetime:
-    """The last tick of the second holding `t`. The edge's write and `verified_at` are
-    stored to the second and event times to the microsecond, so a stored second reads as
-    its end: a change in that second counts as seen."""
-    return t.replace(microsecond=0) + _SECOND - _TICK
 
 
 def reference_time(edge: Edge, run: Sequence[Version]) -> datetime:

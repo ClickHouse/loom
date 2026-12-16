@@ -77,7 +77,6 @@ from server.memory.store import (
     tombstone_kind_records,
 )
 from server.memory.store.lifecycle import is_live
-from server.memory.store.reads import kind_heads
 
 log = logging.getLogger(__name__)
 
@@ -356,7 +355,7 @@ async def record_kind(
     # or a live row never assessed, as a failed recompute leaves it. A re-record of a live,
     # assessed row keeps its tags.
     status_set = (
-        await recompute(org, namespace, [key], actor=writer_actor())
+        await recompute(org, namespace, [key], actor=writer_actor(), writer=identity)
         if spec.kind == "hypothesis" and (status is not None or not assessed)
         else []
     )
@@ -387,7 +386,8 @@ async def record_kind(
 
 
 def _stated_now(status: str) -> dict[str, str]:
-    """A hypothesis's stated `status`, at the server's time and as the server's actor."""
+    """A hypothesis's stated `status`, at the server's time and as the caller's actor from
+    its token (`writer_actor`)."""
     return {
         "stated_status": status,
         "stated_at": datetime.now(UTC).isoformat(),
@@ -398,14 +398,11 @@ def _stated_now(status: str) -> dict[str, str]:
 async def _written_state(
     org: str, namespace: str, key: str, identity: tuple[str, str, str], kind: str
 ) -> KindState:
-    """The kind state of the writer's row at `key`, read back as the caller may read it."""
+    """The kind state of the writer's row at `key`, read back by its identity as the
+    caller may read it, however many other rows the key holds."""
     with own_write_reads():
-        mine = [
-            h
-            for h in await kind_heads(org, namespace, [key], scope=request_scope(), held=True)
-            if (h.agent, h.user_id, h.session_id) == identity
-        ]
-    state = state_of(kind, mine[0].tags if mine else ())
+        head = (await writer_heads(org, namespace, {key: {"_identity": identity}})).get(key)
+    state = state_of(kind, head.tags if head else ())
     assert state is not None  # a kind's row reads a state
     return KindState.of(state)
 

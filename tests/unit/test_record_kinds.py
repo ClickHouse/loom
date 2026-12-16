@@ -3,6 +3,7 @@ read from its own tags, and the SQL twins of that read are built from the same c
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import UTC, datetime, timedelta, timezone
 
@@ -283,6 +284,26 @@ def test_tests_assesses_nothing() -> None:
 def test_a_writers_later_status_overrides_an_experiment() -> None:
     win = rk.status_from([_exp("exp:a", "refuted"), _writer("supported", T0 + timedelta(1))])
     assert win is not None and (win.source, win.outcome) == ("writer", "supported")
+
+
+@pytest.mark.parametrize(
+    ("stated", "outcome"),
+    [
+        ("open", "open"),
+        ("supported", "supported"),
+        ("refuted", "refuted"),
+        ("", None),
+        ("maybe", None),
+        ("Refuted", None),
+    ],
+)
+def test_only_a_status_a_hypothesis_takes_assesses_its_row(
+    stated: str, outcome: str | None
+) -> None:
+    # An older build can store any value under a schema registered without the enum.
+    record = json.dumps({"stated_status": stated, "stated_at": T0.isoformat(), "stated_by": "x"})
+    told = rk.writer_assessment(record, T0)
+    assert (told.outcome if told else None) == outcome
 
 
 def test_no_assessment_reads_open() -> None:

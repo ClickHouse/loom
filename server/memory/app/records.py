@@ -556,8 +556,8 @@ async def handle_memory_record_write(
 ) -> MemoryRecordWriteOutput:
     """`memory.record.write`: `write_record`, except that a hypothesis record naming its
     stated status is refused. That status is `hypothesis.record`'s alone, stamped with the
-    server's time and actor, and it outranks every earlier experiment; the record keeps
-    the one its writer stated."""
+    server's time and the caller's actor from its token, and it outranks every earlier
+    experiment; the record keeps the one its writer stated."""
     if input.schema_name == KINDS["hypothesis"].schema and (
         named := [f for f in STATED_FIELDS if f in input.fields]
     ):
