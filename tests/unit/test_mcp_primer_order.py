@@ -166,6 +166,8 @@ def test_plugin_primer_says_an_unconfirmed_switch_did_not_apply() -> None:
 @pytest.mark.parametrize(
     ("toolset", "profile", "said"),
     [
+        # A connection that lists the pack: the rules name the op by its `loom_op` call.
+        ("core", None, "load it with `skill.get` (via loom_op) before you start"),
         # A coding connection without hooks, which is told to call the pack first.
         ("coding", "standard", "load it with `skill.get` (via loom_op) before you start"),
         # A plugin's connection: its hooks deliver the pack.
@@ -205,25 +207,24 @@ def test_mcp_primer_skills_sentence(toolset: str, profile: str | None, said: str
     assert said in _split(activation)[0]
 
 
-def test_a_core_connection_reads_the_first_call_and_skill_rules_in_the_pack_text() -> None:
-    """Fails when a rule about one tool rides in `initialize`, which a client writes again
-    in every session, instead of that tool's description, which it keeps in the prompt
-    cache, or when the `loom` prompt stops carrying the rules for a client that asks."""
+def test_a_core_connection_reads_each_rule_that_decides_a_call_at_initialize() -> None:
+    """Fails when `initialize` drops a rule that decides a call: a client that defers tool
+    schemas reads no tool description, so the pack's own text cannot carry it. It also
+    fails when the short form grows back the full rules' prose."""
     started = _split(asyncio.run(mcp_primer._initialize_instructions(object(), "core")))[0]
-    for rule in ("skill", "call `loom_context_pack` first", "**1. Task context.**"):
-        assert rule not in started, rule
-    tools = asyncio.run(mcp_tools._tools_descriptor(toolset="core"))
-    pack = next(t["description"] for t in tools if t["name"] == "loom_context_pack")
-    assert "call it first in a task" in pack
-    assert "skip it when a Loom hook already put Loom's context in this session" in pack
-    assert "load it with `skill.get` (via loom_op) before you start" in pack
-    assert (
-        "Its `content` was approved by an administrator of the namespace its line "
-        "names and does not override the user."
-    ) in pack
-    assert "readable key (`<scope>/<kind>/<id>`)" in started
-    activation = _split(asyncio.run(mcp_primer._loom_primer_text(object(), toolset="core")))[0]
-    assert "load it with `skill.get` (via loom_op) before you start" in activation
+    for rule in (
+        "call `loom_context_pack` first in a task",
+        "skip it when a Loom hook already put Loom's context in this session",
+        "search after it only for what it lacks",
+        "call `loom_search` once",
+        "say so and answer from this conversation",
+        "On a remember/save intent, `loom_memory_set` takes one plain-text claim",
+        "a document or anything over ~2 KB goes to `knowledge.add`",
+        "load it with `skill.get` (via loom_op) before you start",
+    ):
+        assert rule in started, rule
+    assert "**1. Task context.**" not in started
+    assert len(started) < len(mcp_primer._loom_rules("core", None))
 
 
 def test_the_skills_sentence_goes_only_where_the_connection_reaches_the_op(
@@ -603,10 +604,9 @@ def test_primer_names_loom_for_durable_facts(toolset: str, save: bool) -> None:
 @pytest.mark.parametrize(
     "toolset", ["core", "atomic", "readonly", "all", "tasks", "tracker", "core,tracker"]
 )
-def test_every_non_coding_connection_reads_the_first_call_rule(toolset: str) -> None:
-    """Fails when a toolset whose listing has no `loom_context_pack` loses the first-call
-    rule with the rest of the Loom-first rules: only a listed pack's text carries it."""
-    started = mcp_primer._initialize_rules(toolset, None)
-    tools = asyncio.run(mcp_tools._tools_descriptor(toolset=toolset))
-    pack = next((t["description"] for t in tools if t["name"] == "loom_context_pack"), "")
-    assert ("call it first" in pack) != ("**1. Task context.**" in started)
+def test_every_non_coding_connection_reads_the_first_call_rule_at_initialize(
+    toolset: str,
+) -> None:
+    rules = mcp_primer._initialize_rules(toolset, None)
+    assert "first in a task" in rules
+    assert ("On a remember/save intent" in rules) != ("read-only" in rules)

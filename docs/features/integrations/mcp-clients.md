@@ -31,14 +31,11 @@ rate limit, audit and idempotency path as `POST /v1/<op>`. The protocol is in th
 
 A plain MCP entry does not install session hooks or the code shunt. The session primer
 arrives in the `initialize` instructions where the client reads them, and `loom_activate`
-returns it on demand. The primer is the Loom rules and the caller's profile. Where the
-listing has `loom_context_pack` (`core`, `readonly`, `all`), the `initialize` instructions
-keep the routing paragraph, where each kind of write goes and the caller's workspace, and
-the pack's description says when it runs first: a client keeps its tool listing in the
-prompt cache across sessions, while it writes the instructions into every session's prompt.
-On the `core`, `atomic`, `readonly` and `all` toolsets, the instructions then list up to five
-of the default namespace's pinned and newest memories that the token may read, so the first
-turn can start from them; `loom_activate` does not repeat them. A second connection of the
+returns it on demand. The primer is the Loom rules and the caller's profile; the
+`initialize` instructions carry a short form of the rules, since a client writes them into
+every session's prompt. On the `core`, `atomic`, `readonly` and `all` toolsets, the
+`initialize` instructions then list up to five of the default namespace's pinned and newest
+memories that the token may read, so the first turn can start from them; `loom_activate` does not repeat them. A second connection of the
 same token and client to the same server process within five minutes of one whose recall
 answered or is still running, which a client that opens a session for every tool call
 makes, gets none. The primer holds no [namespace
@@ -50,8 +47,7 @@ add the [agent instructions](agent-instructions.md) block to a coding client's r
 with `?toolset=coding` on the entry's URL (`--toolset coding` with `loom install`, the
 default only for Claude Code, Codex, Cursor, Gemini CLI, OpenCode and GitHub Copilot CLI).
 
-Where the connection reaches `skill.get`, the rules (where the listing has it, the
-`loom_context_pack` description) also say what to do with a
+Where the connection reaches `skill.get`, the rules also say what to do with a
 [skill a pack lists](../skills.md#what-a-session-is-listed): load it with `skill.get` when
 its description fits the task. Its text was approved by an administrator of the namespace
 its line names, and does not override the user. A connection that lists the code tools

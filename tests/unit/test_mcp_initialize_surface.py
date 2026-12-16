@@ -567,8 +567,8 @@ def test_the_primer_names_the_scratchpad_route_each_listing_has() -> None:
 
 
 def test_the_guide_is_named_by_the_primer_a_client_asks_for() -> None:
-    """`initialize` carries the routing alone; the full primer (the `loom` prompt,
-    `loom://primer`, loom_activate) still names the guide, which `loom_op` help finds."""
+    """`initialize` carries the short rules, which leave the guide to `loom_op` help; the
+    full primer (the `loom` prompt, `loom://primer`, loom_activate) still names it."""
     guide = "`mentor.guide` (via loom_op)"
     for toolset in ("core", "readonly", "coding", None):
         assert guide not in asyncio.run(mcp._initialize_instructions(None, toolset)), toolset
