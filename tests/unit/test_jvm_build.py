@@ -348,8 +348,10 @@ def test_a_sandboxed_maven_build_resolves_its_plugins_through_the_relay(tmp_path
 
     if shutil.which("mvn") is None:
         pytest.fail("needs Maven and a JDK")
-    if not sandbox.sandbox_available():
-        pytest.fail("the sandbox cannot run here")
+    # The unit fixture disables the sandbox for fake jobs. Probe this host for the real build.
+    with patch.object(sandbox, "_available", None):
+        if not sandbox.sandbox_available():
+            pytest.fail("the sandbox cannot run here")
     project = tmp_path / "project"
     (project / "src" / "main" / "java" / "example").mkdir(parents=True)
     (project / "pom.xml").write_text(
@@ -363,7 +365,10 @@ def test_a_sandboxed_maven_build_resolves_its_plugins_through_the_relay(tmp_path
         "package example;\nclass App {}\n"
     )
     m2 = tmp_path / "m2"
-    m2.mkdir()  # the harness creates the pass's cache before any build
+    # The harness mounts all three directories before Maven starts.
+    m2.mkdir()
+    (project / ".git").mkdir()
+    (tmp_path / "gradle").mkdir()
     passed = ("PATH", "HOME", "JAVA_HOME", "LANG")
     env = {name: os.environ[name] for name in passed if os.environ.get(name)}
     done = subprocess.run(
@@ -386,7 +391,7 @@ def test_a_sandboxed_maven_build_resolves_its_plugins_through_the_relay(tmp_path
             "-ntp",
             "compile",
         ],
-        env={**env, "LOOM_ENV_FILE": ""},
+        env={**env, "LOOM_ENV_FILE": "", "LOOM_CODE_SANDBOX_REQUIRED": "1"},
         capture_output=True,
         text=True,
         timeout=900,
