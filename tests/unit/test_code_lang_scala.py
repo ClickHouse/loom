@@ -520,7 +520,7 @@ ROOTS = ("src/main/scala", "src/main/java", "src/main/kotlin")
 
 
 @pytest.mark.parametrize(
-    ("written", "stems", "bindings", "names"),
+    ("written", "stems", "bindings", "resolves_to"),
     [
         ("import a.b.C", ["a/b/C"], [("C", "a.b.C")], "src/main/java/a/b/C.java"),
         (
@@ -551,12 +551,12 @@ ROOTS = ("src/main/scala", "src/main/java", "src/main/kotlin")
     ],
 )
 def test_import_forms_to_specifiers_and_bindings(
-    written: str, stems: list[str], bindings: list[tuple[str, str]], names: str
+    written: str, stems: list[str], bindings: list[tuple[str, str]], resolves_to: str
 ) -> None:
     pf = parse_scala(ROOT_USE, f"{written}\n".encode())
     assert pf.includes == [f"{r}/{stem}" for stem in stems for r in ROOTS]
     assert [(r.name, r.dotted) for r in import_list(pf)[1]] == bindings
-    present = {names} if names else set()
+    present = {resolves_to} if resolves_to else set()
     assert lang_scala.resolve_imports(ROOT_USE, pf.includes, present) == sorted(present)
 
 

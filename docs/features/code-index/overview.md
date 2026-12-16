@@ -283,18 +283,22 @@ leaves every type name it neither declares nor imports by name without an edge. 
 name imported by name binds to the file its import names, and a wildcard is known to be a
 repository package when its directory declares one of the file's type names or its object
 file or `package.scala` resolves. A file holding syntax the parser does not read binds a
-type name only to a type it declares, and `code.index_errors` does not list it. A Scala
-`import` resolves as a Kotlin one does, under the importing file's source root, the Java and
-Kotlin roots beside it and, from a test source set, the main roots, so Scala code that
-imports a Java or Kotlin class has an include edge to its file. An imported name resolves to
-the file named after it, a member of an object (`import com.acme.billing.Folio.blank`) to
-the object's file, and a lower-case name with neither (`import com.acme.billing.toPence`)
-to its package's `package.scala`, unless a directory of that name holds files in any
-subproject: the name is then a package (`import com.acme.model`) and resolves to no file. A
-wildcard (`import com.acme.billing._`) resolves to the file of the object it opens or to the
-package's `package.scala`. An import of a class declared in a file named otherwise or in
-another sbt subproject resolves to no file, so the type name it imports binds nothing, and
-no import resolves in a script outside every source root, such as `scripts/report.sc`.
+type name only to a type it declares, and `code.index_errors` does not list it.
+
+A Scala `import` resolves as a Kotlin one does, under the importing file's source root, the
+Java and Kotlin roots beside it and, from a test source set, the main roots, so Scala code
+that imports a Java or Kotlin class has an include edge to its file. An imported name
+resolves to the file named after it, a member of an object
+(`import com.acme.billing.Folio.blank`) to the object's file, and a lower-case name with
+neither (`import com.acme.billing.toPence`) to its package's `package.scala`, unless a
+directory named by the package's last segment and the name (`acme/model/` for
+`import com.acme.model`) holds files anywhere in the repository: the name is then read as a
+package and resolves to no file, and so does a member of a package object named like such a
+directory. A wildcard (`import com.acme.billing._`) resolves to the file of the object it
+opens or to the package's `package.scala`. An import of a class declared in a file named
+otherwise or in another sbt subproject resolves to no file, so the type name it imports
+binds nothing, and no import resolves in a script outside every source root, such as
+`scripts/report.sc`.
 
 A PHP `use` resolves to the file PSR-4 would load, guessed without the autoload map:
 `App\Models\Order` is `App/Models/Order.php`, `app/Models/Order.php`, `Models/Order.php`,
