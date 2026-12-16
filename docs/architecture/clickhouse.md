@@ -626,7 +626,8 @@ and `chunks` where a patch part turns off the codes-first vector read, it is a t
 `ALTER … UPDATE` looked for at the next pass. `ch.insert`
 refuses to start an attempt for a batch whose stamps were read longer ago than the
 cache cap, so the delay covers every stamp of the old value. `loom.retention_tables`
-holds each table's recorded default, run times and fold. Before an ALTER that changes
+holds each table's recorded default, run times and fold. `BACKUP` copies no patch part,
+so the patch parts are [folded before a native backup](../operations/backup-and-recovery.md#patch-parts-and-a-native-backup). Before an ALTER that changes
 `loom.audit_log`'s delete retention, the reconcile pass writes an `issued`
 `retention.audit_log_ttl` audit row, and the ALTER waits for the next pass when the row
 fails or the TTL cannot be read. Once a pass sees the TTL carry it, the pass writes a

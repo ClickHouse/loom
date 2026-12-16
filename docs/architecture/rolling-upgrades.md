@@ -7352,7 +7352,29 @@ full stop covers it.
      `tests/unit/test_schema_checks_pg.py` and `tests/integration/test_schema_checks_pg.py`
      check the paths; the mixed-version gate does not check this rule.
 
-381. **A session erasure's audit rows around its ledger rows** (migration
+381. **The restricted-access audit row of a call addressed by a row's id** (no migration,
+     no stored form, no statement): on N a call addressed by a row's id that
+     [tokens and grants](../guides/tokens-and-grants.md#restricted-namespaces-classificationrestricted)
+     lists writes the `namespace.restricted_access` audit row of the namespace that holds
+     the row, once its handler has admitted the caller there, and the calls it lists whose
+     namespace only their handler checks write it for that namespace. A call is answered
+     by the build of the replica it reaches, so this holds for every call once every
+     replica runs N. The audit rows are ordinary ones: a rollback needs no step.
+     `tests/unit/test_restricted_access_row_by_id.py` checks N's side, and the
+     mixed-version gate does not check this rule.
+
+382. **`scip_producer: "jvm"` on `code.repo.add`** (no migration): N takes `jvm` as a
+     self-service repository's compiler tier, which N's dashboard offers in the add
+     dialog as **Java / Kotlin / Scala (scip-java)**. N-1's input model does not list
+     the value: it refuses the call with 422 `VALIDATION_FAILED`, its error naming the
+     values N-1 takes, and writes nothing, so the same call succeeds once it reaches an
+     N replica. N-1's dashboard offers no such option. Both builds read the stored
+     `scip_producer` as a string, so N-1's JVM worker runs the tier for an entry N added
+     with `jvm`, its `code.repo.add_branch` copies the value to the branch it adds, and
+     its `code.repos` and `code.index_status` serve it. A rollback keeps the value, which
+     N-1 reads as above. The mixed-version gate does not check this rule.
+
+383. **A session erasure's audit rows around its ledger rows** (migration
      `261_session_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
      from N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, another before the

@@ -1692,8 +1692,9 @@ class CodeSettings(BaseModel):
     code_scip_go_jobs: int = 2
     # Root of the Go module caches kept across passes: one per entry beneath it
     # (<root>/<org>/<namespace>), never shared between repositories, removed with the entry.
-    # Give it its own directory, not one that holds HOME, the Loom install or Loom's data,
-    # nor one that is, holds or sits in code_scip_jvm_cache.
+    # Give it its own directory, not one that holds HOME, the Loom install or the env file,
+    # nor one that is, holds or sits in code_repos_root, code_scip_checkout_dir, a tier
+    # checkout beside it (<code_scip_checkout_dir>.<tier>) or code_scip_jvm_cache.
     code_scip_go_modcache: str = "var/gocache"
     # GOPRIVATE and GONOSUMDB for the Go delta harness: module paths fetched directly,
     # without the proxy or checksum database (a vanity import host). Empty = none.
@@ -1723,8 +1724,9 @@ class CodeSettings(BaseModel):
     # Root of the JVM build caches kept across passes: one directory per entry beneath it
     # (<root>/<org>/<namespace>), never shared between repositories, removed with the
     # entry. Typically 0.5 to 5 GB per JVM entry; give it its own directory, not one that
-    # holds HOME, the Loom install or Loom's data, nor one that is, holds or sits in
-    # code_scip_go_modcache.
+    # holds HOME, the Loom install or the env file, nor one that is, holds or sits in
+    # code_repos_root, code_scip_checkout_dir, a tier checkout beside it
+    # (<code_scip_checkout_dir>.<tier>) or code_scip_go_modcache.
     code_scip_jvm_cache: str = "var/jvmcache"
 
     # --- PR history ---

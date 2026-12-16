@@ -53,6 +53,7 @@ from urllib.parse import urljoin
 from server.cli._client import (
     UNDECLARED_HINT,
     add_client_options,
+    answered_detail,
     connect,
     declares,
     detail_line,
@@ -792,8 +793,7 @@ def _call(
             # detail is an object with a code.
             print(unserved, file=sys.stderr)
             return 2
-        # A string detail here is another server's page (a proxy's), never printed.
-        line = detail_line(status, phrase, None if isinstance(detail, str) else detail)
+        line = detail_line(status, phrase, answered_detail(out))
         refusal = detail if isinstance(detail, dict) else {}
         code = str(refusal.get("code") or "")
         lines = [f"{op} → {line}"] if refused is None else refused(args, f"{op} → {line}", refusal)

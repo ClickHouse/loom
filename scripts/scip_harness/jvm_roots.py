@@ -209,26 +209,23 @@ def _skip(
     return skip
 
 
-def reactor_dirs(root: Root, paths: Sequence[str], read: Callable[[str], str | None]) -> set[str]:
-    """The pom directories of `root`'s default reactor: its own, and each one its poms
-    reach through `modules/module` or Maven 4's `subprojects/subproject`, never through
-    `profiles`. An entry names a directory, or a pom file whose directory counts, relative
-    to the pom that lists it; one outside the root or without a tracked pom.xml is left
-    out, and a pom that does not parse, or cannot be read, lists nothing."""
-    return _reactor(root, paths, read)[1]
-
-
-def _reactor(
-    root: Root, paths: Sequence[str], read: Callable[[str], str | None]
-) -> tuple[set[str], set[str]]:
-    """The directories under `root` that hold a tracked pom.xml, and those of its default
-    reactor (`reactor_dirs`)."""
+def _pom_dirs(root: Root, paths: Sequence[str]) -> set[str]:
+    """The directories under `root` that hold a tracked pom.xml."""
     top = "" if root.dir == "." else root.dir + "/"
-    poms = {
+    return {
         d or "."
         for d, _, base in (path.rpartition("/") for path in paths if path.startswith(top))
         if base == "pom.xml"
     }
+
+
+def reactor_dirs(root: Root, poms: set[str], read: Callable[[str], str | None]) -> set[str]:
+    """The directories of `root`'s default reactor: `root.dir`, and each directory in
+    `poms` (`_pom_dirs(root, paths)`) that a reached pom names through `modules/module` or
+    Maven 4's `subprojects/subproject`, never through `profiles`. An entry names a
+    directory, or a pom file whose directory counts, relative to the pom that lists it;
+    one outside the root or without a tracked pom.xml is left out, and a pom that does not
+    parse, or cannot be read, lists nothing."""
     reactor, todo = {root.dir}, [root.dir]
     while todo:
         d = todo.pop()
@@ -251,15 +248,15 @@ def _reactor(
             if name in poms and name not in reactor:
                 reactor.add(name)
                 todo.append(name)
-    return poms, reactor
+    return reactor
 
 
 def reactor_langs(root: Root, paths: Sequence[str], read: Callable[[str], str | None]) -> set[str]:
     """The languages ("java", "scala") of the sources outside resources whose deepest pom
     directory under the root is in its default reactor (`reactor_dirs`): `langs` prints
-    them, and `maven_skip` skips a root where they are empty. A path outside the root
-    walks up to the top and so never reaches a directory of its reactor."""
-    poms, reactor = _reactor(root, paths, read)
+    them, and `maven_skip` skips a root where they are empty."""
+    poms = _pom_dirs(root, paths)
+    reactor = reactor_dirs(root, poms, read)
     langs: set[str] = set()
     for path in paths:
         if not is_source(path) or is_kotlin(path):  # Kotlin is not indexed under Maven
@@ -1154,8 +1151,10 @@ def _touched(args: argparse.Namespace) -> None:
 
 
 def _langs(args: argparse.Namespace) -> None:
+    # the root's own paths, as find_roots gives maven_skip
+    own = [path for path in _tracked(args) if _under(path, (args.root,))]
     with CommitReader(args.repo, args.commit) as reader:
-        langs = reactor_langs(Root("maven", args.root, ""), _tracked(args), reader.read)
+        langs = reactor_langs(Root("maven", args.root, ""), own, reader.read)
     if langs:
         print(" ".join(sorted(langs)))
 
