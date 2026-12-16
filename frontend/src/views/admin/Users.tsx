@@ -40,9 +40,10 @@ import {
 type Filter = "all" | "pending" | "active7d";
 
 /**
- * Users — org-admin view. Aggregates every subject the caller can read in the
- * org with the set of namespaces they hold + role on each + last
- * activity. Service accounts hidden by default; toggle to surface.
+ * Users — org-admin view. Aggregates every subject with a grant or an owned
+ * namespace outside the restricted namespaces the caller cannot read, with those
+ * namespaces, the role on each and the last activity. Service accounts hidden by
+ * default; toggle to surface.
  *
  * Gated server-side via Role.ORG_ADMIN on the admin.users op. The
  * Sidebar gates the visibility client-side as a UX hint, but the
@@ -53,8 +54,10 @@ export function Users() {
   const whoami = useStore((s) => s.whoami);
   const phone = useMedia(PHONE_QUERY);
   const [data, setData] = useState<AdminUsersResult | null>(null);
-  // Whether those accounts were read with service accounts (null before the first read):
-  // under the other setting they are not the list's to page.
+  // Whether those accounts were read with service accounts: under the other setting they
+  // are not the list's to page. Null before the first read, and after an answer that could
+  // not be read: the accounts held are then no current answer, so a read in flight draws
+  // the loading state.
   const [dataWithServiceAccounts, setDataWithServiceAccounts] = useState<boolean | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [includeServiceAccounts, setIncludeServiceAccounts] = useState(false);
@@ -86,6 +89,7 @@ export function Users() {
         if (!live()) return;
         // An answer that lists nobody because the listing could not be read is a failed read.
         if (listingUnread(d)) {
+          setDataWithServiceAccounts(null);
           setError(UNREAD);
           return;
         }
@@ -134,7 +138,7 @@ export function Users() {
         <EmptyState
           icon="secure"
           title="Operators only"
-          description="The Users view shows who can access the org, outside the restricted namespaces an admin cannot read. It's gated to platform / org admins — the operators running this Loom. Your token doesn't carry that role."
+          description="The Users view lists the accounts with a grant or a namespace of their own in the org, outside the restricted namespaces an admin cannot read. It's gated to platform / org admins — the operators running this Loom. Your token doesn't carry that role."
         />
       </PageContainer>
     );
@@ -184,7 +188,7 @@ export function Users() {
       <div className="mb-6">
         <PageHeader
           title="Users"
-          description="See who can access the organization outside the restricted namespaces you cannot read, what they can reach, and when they were last active."
+          description="See the accounts with a grant or a namespace of their own in the organization, outside the restricted namespaces you cannot read, what they can reach, and when they were last active."
           actions={
             <BusyButton
               type="secondary"
@@ -253,7 +257,7 @@ export function Users() {
           kind="empty"
           icon="users"
           title="No accounts to show"
-          description="People who sign up in the dashboard or are granted on a namespace you can read appear here."
+          description="People who own or are granted on a namespace you can read appear here."
         />
       )}
       {!error && data !== null && dataCurrent && data.users.length > 0 && (

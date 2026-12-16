@@ -11,7 +11,8 @@ import { ToastViewport } from "../../components/Toast";
 // accounts", and pages them in Click UI's Table, 50 at a time. A filter starts again from
 // the first page; the first read is the Table's header over a skeleton. An answer whose
 // note says the listing could not check which namespaces the reader can read is a read
-// that failed; any other note is shown above the accounts.
+// that failed, and the page then holds no earlier answer as current: a read in flight
+// draws the loading state. Any other note is shown above the accounts.
 
 const adminListUsers = vi.fn();
 vi.mock("../../api", async (importOriginal) => {
@@ -88,10 +89,9 @@ describe("Users gate", () => {
     render(<Users />);
     expect(
       screen.getByText(
-        "The Users view shows who can access the org, outside the restricted namespaces an admin cannot read. It's gated to platform / org admins — the operators running this Loom. Your token doesn't carry that role.",
+        "The Users view lists the accounts with a grant or a namespace of their own in the org, outside the restricted namespaces an admin cannot read. It's gated to platform / org admins — the operators running this Loom. Your token doesn't carry that role.",
       ),
     ).toBeInTheDocument();
-    expect(screen.queryByText(/every account/)).toBeNull();
   });
 });
 
@@ -219,11 +219,12 @@ describe("Users count, times and failure", () => {
 });
 
 const UNREAD_LINE = "Loom couldn't check which namespaces you can read just now, so it listed no account. Try again.";
-/** The answer of a listing that could not check which namespaces the reader can read. */
-const unread = (): AdminUsersResult => ({
+/** The answer of a listing that could not check which namespaces the reader can read; its
+ *  note may carry a reason after the effect. */
+const unread = (reason = ""): AdminUsersResult => ({
   ...result([]),
   next_cursor: null,
-  degraded: ["identity: restricted_unread"],
+  degraded: [`identity: restricted_unread${reason}`],
 });
 const countRegion = () => toolbar()?.querySelector('[aria-live="polite"]');
 const notice = () => screen.getByText("Part of this answer is missing:").closest<HTMLElement>('[role="status"]');
@@ -235,7 +236,7 @@ describe("Users, what the list holds", () => {
     await screen.findByText("user-1@example.com");
     expect(
       screen.getByText(
-        "See who can access the organization outside the restricted namespaces you cannot read, what they can reach, and when they were last active.",
+        "See the accounts with a grant or a namespace of their own in the organization, outside the restricted namespaces you cannot read, what they can reach, and when they were last active.",
       ),
     ).toBeInTheDocument();
   });
@@ -245,11 +246,10 @@ describe("Users, what the list holds", () => {
     render(<Users />);
     expect(await screen.findByText("No accounts to show")).toBeInTheDocument();
     expect(
-      screen.getByText("People who sign up in the dashboard or are granted on a namespace you can read appear here."),
+      screen.getByText("People who own or are granted on a namespace you can read appear here."),
     ).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-    expect(screen.queryByText("No accounts yet")).toBeNull();
   });
 
   it("draws no notice for a complete answer", async () => {
@@ -273,11 +273,24 @@ describe("Users, a list that could not be read", () => {
     expect(countRegion()).toBeEmptyDOMElement();
     expect(document.body).not.toHaveTextContent("restricted_unread");
 
-    adminListUsers.mockResolvedValueOnce(result([user(1)]));
+    // A Retry answered the same way, its note carrying a reason, is the failed read again.
+    let answer: (v: unknown) => void = () => {};
+    adminListUsers.mockReturnValueOnce(new Promise((r) => (answer = r)));
     fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    await act(async () => answer(unread(" (a reason)")));
+    const again = await screen.findByRole("alert");
+    expect(again).toHaveTextContent("Couldn't load users");
+    expect(again).toHaveTextContent(UNREAD_LINE);
+    expect(screen.queryByText("No accounts to show")).toBeNull();
+    expect(document.body).not.toHaveTextContent("restricted_unread");
+    expect(adminListUsers).toHaveBeenCalledTimes(2);
+
+    adminListUsers.mockResolvedValueOnce(result([user(1)]));
+    fireEvent.click(within(again).getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("user-1@example.com")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(adminListUsers).toHaveBeenCalledTimes(2);
+    expect(adminListUsers).toHaveBeenCalledTimes(3);
   });
 
   it("draws a Refresh that could not be read as the failed read, with no account and no count", async () => {
@@ -291,6 +304,43 @@ describe("Users, a list that could not be read", () => {
     expect(screen.queryByText("user-1@example.com")).toBeNull();
     expect(screen.queryByText("No accounts to show")).toBeNull();
     expect(countRegion()).toBeEmptyDOMElement();
+    // The filters and the checkbox stay, and no filter carries a figure.
+    expect(screen.getByLabelText("Filter users")).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "Include service accounts" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /All/ })).toHaveTextContent(/^All$/);
+  });
+
+  it("draws the loading state, and nothing of an earlier answer, while a Retry after such a Refresh is in flight", async () => {
+    adminListUsers.mockResolvedValueOnce({
+      ...result([user(1), user(2)]),
+      total: 2500,
+      next_cursor: "c1",
+      degraded: ["identity: restricted_unverified"],
+    });
+    render(<Users />);
+    await screen.findByText("user-1@example.com");
+    adminListUsers.mockResolvedValueOnce(unread());
+    fireEvent.click(screen.getByRole("button", { name: /Refresh/ }));
+    const alert = await screen.findByRole("alert");
+    let answer: (v: unknown) => void = () => {};
+    adminListUsers.mockReturnValueOnce(new Promise((r) => (answer = r)));
+    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(adminListUsers).toHaveBeenCalledTimes(3);
+    // No account, count, notice or Load more of the earlier answer: the skeleton, marked busy.
+    expect(screen.queryByText("user-1@example.com")).toBeNull();
+    const table = screen.getByRole("table", { name: "Users" });
+    expect(table).toHaveAttribute("aria-busy", "true");
+    expect(within(table).getByRole("status", { name: "Loading users" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Load more accounts" })).toBeNull();
+    expect(screen.queryByText("Part of this answer is missing:")).toBeNull();
+    expect(countRegion()).toBeEmptyDOMElement();
+    expect(screen.getByRole("button", { name: /All/ })).toHaveTextContent(/^All$/);
+    expect(screen.getByRole("checkbox", { name: "Include service accounts" })).toBeInTheDocument();
+
+    await act(async () => answer(result([user(3)])));
+    expect(await screen.findByText("user-3@example.com")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /All/ })).toHaveTextContent("All1");
   });
 
   it("draws the service-accounts read that could not be read as the failed read, and Retry reads with them", async () => {
@@ -348,12 +398,19 @@ describe("Users, an answer with part missing", () => {
         ...result([user(1), user(2)]),
         total: 3,
         next_cursor: "c1",
-        degraded: ["identity: restricted_unverified"],
+        degraded: ["identity: restricted_unverified", "example: part_left_out"],
       })
-      .mockResolvedValueOnce({ ...result([user(3)]), total: 3, next_cursor: null });
+      // The next page carries the first note again.
+      .mockResolvedValueOnce({
+        ...result([user(3)]),
+        total: 3,
+        next_cursor: null,
+        degraded: ["identity: restricted_unverified"],
+      });
     render(<Users />);
     await screen.findByText("user-1@example.com");
     expect(notice()).toHaveTextContent("identity: restricted_unverified");
+    expect(notice()).toHaveTextContent("example: part_left_out");
     expect(screen.queryByRole("alert")).toBeNull();
     // The notice is above the accounts.
     const table = screen.getByRole("table", { name: "Users" });
@@ -361,7 +418,9 @@ describe("Users, an answer with part missing", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Load more accounts" }));
     expect(await screen.findByText("user-3@example.com")).toBeInTheDocument();
+    // The note both pages carry is listed once, and the loaded page's other note stays.
     expect(within(notice() as HTMLElement).getAllByText("identity: restricted_unverified")).toHaveLength(1);
+    expect(within(notice() as HTMLElement).getAllByText("example: part_left_out")).toHaveLength(1);
   });
 
   it("shows a later page's note after Load more", async () => {
@@ -388,6 +447,31 @@ describe("Users, an answer with part missing", () => {
     expect(notice()).toHaveTextContent("identity: restricted_unverified");
     expect(notice()?.compareDocumentPosition(empty)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     expect(screen.queryByText("Couldn't load users")).toBeNull();
+  });
+
+  it("draws no notice beside a failed read", async () => {
+    const noted = { ...result([user(1)]), degraded: ["identity: restricted_unverified"] };
+    adminListUsers.mockResolvedValueOnce(noted);
+    render(<Users />);
+    await screen.findByText("user-1@example.com");
+    expect(notice()).toHaveTextContent("identity: restricted_unverified");
+
+    // A Refresh that could not be read.
+    adminListUsers.mockResolvedValueOnce(unread());
+    fireEvent.click(screen.getByRole("button", { name: /Refresh/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(UNREAD_LINE);
+    expect(screen.queryByText("Part of this answer is missing:")).toBeNull();
+    expect(document.body).not.toHaveTextContent("restricted_unverified");
+
+    // The notice is back with the accounts, and leaves again for a Refresh that threw.
+    adminListUsers.mockResolvedValueOnce(noted);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByText("user-1@example.com");
+    expect(notice()).toHaveTextContent("identity: restricted_unverified");
+    adminListUsers.mockRejectedValueOnce(new ApiError({ status: 503, message: "down", requestId: "req-8" }));
+    fireEvent.click(screen.getByRole("button", { name: /Refresh/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load users");
+    expect(screen.queryByText("Part of this answer is missing:")).toBeNull();
   });
 });
 
