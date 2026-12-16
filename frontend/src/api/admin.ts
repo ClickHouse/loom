@@ -665,6 +665,11 @@ export interface ErasureHoldFields {
   holds_partial?: boolean;
 }
 
+/** What `listErasures` throws when a replica a release behind answered a `personEmail`
+ *  list: it names the field in `ignored_args` and answers every erasure the caller may
+ *  see, which are not all that person's. */
+export const BY_EMAIL_NOT_READY = "Not every Loom replica can find erasures by email yet; retry in a minute.";
+
 /** Audit roll-up of every erasure ever issued in this org. Scoped
  *  by caller: platform/org admin sees all; others see only
  *  namespace-scoped erasures on their accessible namespaces. */
@@ -679,7 +684,9 @@ export async function listErasures(
   if (opts.status) body["status"] = opts.status;
   // The speaker erasures of the person with this email (admins; the server matches its hash).
   if (opts.personEmail) body["person_email"] = opts.personEmail;
-  return post("/v1/erasure.list", body, opts.signal);
+  const out = await post<{ rows: ErasureListRow[]; ignored_args?: string[] }>("/v1/erasure.list", body, opts.signal);
+  if (opts.personEmail && out.ignored_args?.includes("person_email")) throw new Error(BY_EMAIL_NOT_READY);
+  return out;
 }
 
 /** What an erasure or an export covers: one namespace, or one user across the org. */

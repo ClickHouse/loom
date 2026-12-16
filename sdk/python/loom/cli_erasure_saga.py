@@ -27,7 +27,7 @@ from typing import Any, Final
 from loom import cli_text
 from loom.cli_curator import _line, _session, _session_options
 from loom.cli_docs import _escaped
-from loom.errors import LoomError
+from loom.errors import LoomError, NotAppliedError
 
 CONFIRM_WORD: Final = "erase"
 NAME_ONLY_LINES: Final = 50
@@ -354,6 +354,11 @@ def run_erase(args: argparse.Namespace, base_url: str | None) -> int:
     return 0
 
 
+BY_EMAIL_NOT_READY: Final = (
+    "Not every Loom replica can find erasures by email yet; retry in a minute."
+)
+
+
 async def _status(args: argparse.Namespace, base_url: str | None) -> Any:
     from loom.erasure import ErasureClient
 
@@ -394,6 +399,12 @@ def run_list(args: argparse.Namespace, base_url: str | None) -> int:
         return 2
     try:
         answer = asyncio.run(_list(args, base_url))
+    except NotAppliedError as e:
+        if "person_email" not in e.fields:
+            return _refused(e)
+        # A replica a release behind answers every erasure, which are not all the person's.
+        print(f"loom erasure: {BY_EMAIL_NOT_READY}", file=sys.stderr)
+        return 1
     except LoomError as e:
         return _refused(e)
     if args.json:

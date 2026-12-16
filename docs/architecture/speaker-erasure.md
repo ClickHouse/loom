@@ -218,7 +218,7 @@ holds no email.
 | Step                     | Does                                                                                                                                                                                                                                                                                                                                                                 |
 | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `speaker.suppress`       | Writes one suppression entry per namespace (`entry_id` from the erasure id and the namespace, so a resume writes the same one), then waits for every sync turn that read the entries before they existed: it reads each source's turn lease holder and waits until that holder's turn ends, for at most the longest sync pass plus the lease's TTL.                  |
-| `speaker.decisions`      | Records, then purges with every version and copy, each decision in reach that quotes the person (and names them, when asked): the namespaces named, or every namespace for an org admin's erasure. The cached answers of those namespaces go with them. A key the purge does not confirm leaves the step to run again.                                               |
+| `speaker.decisions`      | Records, then purges with every version and copy, each decision in reach that quotes the person (and names them, when asked): the namespaces named, or every namespace for an org admin's erasure. The cached answers of those namespaces go with them. A key the purge does not confirm within its wait leaves the step to run again over the recorded keys.        |
 | `speaker.rewrite`        | Rewrites each found document's head without the person's turns, participants and the titles that name them, through the knowledge write funnel (`handle_knowledge_upsert` with no expected revision, refused when the document was written since the version read); removes deleted documents for good; retitles the `document` exclusion rule notes that name them. |
 | `speaker.purge_versions` | Purges every version below each rewritten head, and every version of each removed document (`purge_documents`, `purge_cause` `erasure`).                                                                                                                                                                                                                             |
 | `verify.residue`         | Waits until two source claims have passed since the entries were written, and for the sync turns again, then counts what is left per census key.                                                                                                                                                                                                                     |
@@ -259,7 +259,7 @@ out:
 | `loom.discussion_turns`             | The person's turns and participants still in a head, and head turns whose hash a recorded removal holds (a removed turn back under another label).                     | `speaker.rewrite`        |
 | `loom.documents`                    | A title still due its neutral form, a deleted document found since that holds the person, and a recorded deleted document with no privacy removal record.              | `speaker.rewrite`        |
 | `versions:<table>`                  | Rows below a rewritten head, and rows of a removed deleted document.                                                                                                   | `speaker.purge_versions` |
-| `loom.decision_sources`             | Decisions mined, since the decisions step started, from a recorded document at or below the revision the saga read.                                                    | `speaker.decisions`      |
+| `loom.decision_sources`             | Decisions mined after the decisions step started (on the store's clock, which stamps each edge) from a recorded document at or below the revision the saga read.       | `speaker.decisions`      |
 | `decisions:<table>`                 | Rows the recorded decision keys still hold in `loom.memory`, `loom.memory_versions`, `loom.decision_reviews`, and their edges still served in `loom.decision_sources`. | `speaker.decisions`      |
 | `decisions:pg:<table>`              | Under the Postgres authority, their heads in `memory_current` and revisions in `memory_revisions`.                                                                     | `speaker.decisions`      |
 | `notes:loom.knowledge_source_rules` | `document` exclusion rule notes the retitle would still change.                                                                                                        | `speaker.rewrite`        |
@@ -295,7 +295,9 @@ that drops turns writes one `speaker.suppressed` audit row in the namespace wher
 document is stored; a mirrored source's lands in its mirror. More than
 `MAX_ACTIVE_ENTRIES` entries, or one that does not decode, reads as unreadable: the write
 fails closed. Decisions mined from a held document that quote the person are purged as
-soon as they are mined (`speaker_saga.after_mined`): memory is not held.
+soon as they are mined (`speaker_saga.after_mined`): memory is not held. Their keys are
+written on the document's wait row first, so the release purges again what that purge
+leaves unconfirmed.
 
 Entries stay until a namespace erasure or the org's deletion removes them
 (`speaker_suppressions.delete`); no TTL, since a re-sync would bring the person back.
@@ -310,10 +312,18 @@ the person only attends, or only a title names them, writes its wait row too, wi
 turn counted. On release the runner (`hold_waits.RELEASE_RUNNERS["speaker"]`,
 `speaker_saga.erase_released`) reads the entry and, for each document no other hold
 keeps, purges the decisions that quote the person, rewrites the head, removes a deleted
-one for good and purges the versions below. A release records no decision keys, so a
-document whose decisions the purge does not confirm keeps its text, which the next pass
-matches the quotes on again. A document that conflicts twice, whose removal a hold
-defers, or that still holds the person stays waiting.
+one for good and purges the versions below. The keys of the decisions it finds are
+written on the wait row (`decision_keys`) before the purge, which deletes their heads
+first: a key the purge leaves unconfirmed is found by no later read, so each pass purges
+the keys its row names as well as those it finds, and the document keeps its text and
+waits until every one is confirmed. A document that conflicts twice, whose removal a
+hold defers, or that still holds the person stays waiting.
+
+A purge confirms a key only once its rows are gone, and the history and entity mutations
+it sends are not waited for, so a decision with history takes two or three purge calls:
+`speaker_decisions.purge` waits for the decision tables' mutations and calls again with
+the keys left, for up to `PURGE_SETTLE_S` (30 seconds), then answers those still
+unconfirmed (a mutation backlog, a busy fence, a content send that may land).
 
 ## Rolling upgrade
 

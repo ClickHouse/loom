@@ -694,3 +694,47 @@ async def test_status_of_session_saga_requester_or_namespace_admin(
         request_work.begin()
         assert await status(who, "A", requester) == ("ok" if filed else "hidden")
         assert request_work.row_namespace() == filed
+
+
+@pytest.mark.parametrize(
+    ("who", "namespaces", "answer"),
+    [
+        # An org admin is decided by its view alone: its org role would pass the admin
+        # test on A, so a fall-through would serve R's name and counts.
+        ("org_admin", ["A", "R"], "hidden"),
+        ("org_admin", ["A", "col-board"], "hidden"),  # a collection it may not read
+        ("org_admin", ["A", "B"], "ok"),
+        ("org_admin_other_org", ["A"], "hidden"),
+        ("platform_admin", ["A", "col-board"], "ok"),  # it reads every collection
+        ("platform_admin", ["A", "R"], "hidden"),
+        ("admin", ["A"], "ok"),
+        ("admin", ["A", "B"], "ok"),  # an admin of one scope namespace, all of them visible
+        ("admin", ["A", "R"], "hidden"),
+        ("admin", ["A", "col-board"], "hidden"),
+        ("admin", ["B"], "hidden"),
+        ("scoped", ["A"], "ok"),
+        ("viewer", ["A"], "hidden"),
+        ("wildcard_viewer", ["A"], "hidden"),
+    ],
+)
+async def test_erasure_status_of_a_speaker_saga(
+    world: Any, monkeypatch: pytest.MonkeyPatch, who: str, namespaces: list[str], answer: str
+) -> None:
+    """`speaker_authz.saga_visible` decides a speaker saga's status: an org-wide admin, or
+    an admin of a scope namespace, whose view reaches every scope namespace (R is a
+    restricted namespace hidden from each caller here). A refusal is found=False."""
+    from tests.unit import speaker_world as sw
+
+    async def _hidden(org: str) -> list[str]:
+        return ["R"]
+
+    async def _readable(auth: AuthInfo, org: str) -> list[str]:
+        return []
+
+    monkeypatch.setattr("server.auth.context.restricted_namespaces_hidden_from", _hidden)
+    monkeypatch.setattr("server.auth.sharing.readable", _readable)
+    monkeypatch.setitem(
+        SCOPES, "speaker", ("speaker", sw.stored(sw.request(namespaces=namespaces)))
+    )
+    set_current_auth(PRINCIPALS[who])
+    assert await _status("speaker", monkeypatch) == answer

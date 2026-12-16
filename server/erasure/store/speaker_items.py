@@ -48,8 +48,22 @@ class SpeakerItems:
                 out += [(kind, ns, uri, _dumps(v)) for uri, v in docs.items()]
         for kind, sets in (("held", self.held), ("title_kept", self.titles_kept)):
             out += [(kind, ns, uri, "") for ns, uris in sets.items() for uri in uris]
-        out += [("decision", k[0], json.dumps(list(k)), "") for k in self.decisions]
+        out += [decision_item(k) for k in self.decisions]
         return out
+
+
+def key_text(key: MemoryKey) -> str:
+    """A decision key as an item and a wait row store it: the JSON list of its parts."""
+    return json.dumps(list(key))
+
+
+def key_of(text: str) -> MemoryKey:
+    k = json.loads(text)
+    return (str(k[0]), str(k[1]), str(k[2]), str(k[3]), str(k[4]))
+
+
+def decision_item(key: MemoryKey) -> Item:
+    return ("decision", key[0], key_text(key), "")
 
 
 def _dumps(value: Mapping[str, Any]) -> str:
@@ -79,8 +93,7 @@ def of_rows(rows: Sequence[Item]) -> SpeakerItems:
         elif kind in ("held", "title_kept"):
             sets[kind][ns].add(key)
         elif kind == "decision":
-            k = json.loads(key)
-            decisions.add((str(k[0]), str(k[1]), str(k[2]), str(k[3]), str(k[4])))
+            decisions.add(key_of(key))
     return SpeakerItems(
         documents={ns: dict(d) for ns, d in docs["document"].items()},
         deleted={ns: dict(d) for ns, d in docs["deleted"].items()},
@@ -189,7 +202,10 @@ __all__ = [
     "TABLE",
     "Item",
     "SpeakerItems",
+    "decision_item",
     "insert_items",
+    "key_of",
+    "key_text",
     "of_rows",
     "read_items",
 ]

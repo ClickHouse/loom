@@ -49,6 +49,12 @@ SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
 ALTER TABLE loom.erasure_requests ADD COLUMN IF NOT EXISTS `reference` String DEFAULT '';
 ALTER TABLE loom.erasure_requests ADD COLUMN IF NOT EXISTS `detail` String DEFAULT '';
 
+-- A speaker wait row's decisions, each the JSON [namespace, agent, user_id, session_id,
+-- memory_key], written before the purge they guard: a purge left unconfirmed has deleted
+-- their heads, so the release purges them again by key. Only a build that runs this file
+-- writes a speaker row; every other row keeps the default.
+ALTER TABLE loom.erasure_hold_waits ADD COLUMN IF NOT EXISTS `decision_keys` Array(String) DEFAULT [];
+
 -- A speaker saga's write-ahead lists, one row per item, each written once before the
 -- write it guards: addresses, revisions read, decision keys and hash prefixes, no text.
 -- Postgres holds a copy (pg_migrations/070_speaker_erasure_items.sql), so a replay after

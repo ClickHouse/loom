@@ -7720,6 +7720,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "code.repo.set_pr_decisions": {"read_back": "read_back"},
     "decision.precedents": {"namespaces": ""},
     "decision.record": {"depends_on": "", "supersedes": ""},
+    "erasure.list": {"person_email": ""},
     "namespace.register": {
         "document_auto_anchors": "document_rules",
         "document_repo": "document_rules",

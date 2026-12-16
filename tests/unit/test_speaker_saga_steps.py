@@ -13,7 +13,7 @@ that reports 0 while a turn, a decision or a row below a head remains.
 from __future__ import annotations
 
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
@@ -181,6 +181,20 @@ async def test_a_late_edge_from_a_recorded_document_is_purged(world: World) -> N
     run = _run(world)
     await speaker_saga.step_decisions(run)
     assert world.purged_keys == [[late]]
+
+
+async def test_the_late_edge_cut_is_the_edge_clock_to_its_millisecond(world: World) -> None:
+    """An edge written in the same second as the step starts, but before it, is not
+    a late extraction, whose key would go whatever it quotes. The cut is the store's
+    clock, which stamps `changed_at`, kept to the millisecond."""
+    world.edge_now = datetime(2026, 10, 2, 15, 0, 31, 897000)
+    run = _run(world)
+    await speaker_saga.step_decisions(run)
+    assert run.detail["decisions_started_at"] == "2026-10-02T15:00:31.897"
+    assert world.late_since == [world.edge_now]
+    world.edge_now = datetime(2026, 10, 2, 15, 5)
+    await speaker_saga.step_decisions(run)  # a resumed step keeps its first cut
+    assert world.late_since[-1] == datetime(2026, 10, 2, 15, 0, 31, 897000)
 
 
 # ---- speaker.rewrite ----
@@ -454,6 +468,36 @@ async def test_verify_waits_out_the_settle_window_since_the_entries(
 
 
 # ---- replay ----
+
+
+async def test_a_replay_after_a_restore_rewrites_the_recorded_head_again_and_purges_below(
+    world: World,
+) -> None:
+    """A restore brings back the text the saga rewrote, the person's turn in it, as a new
+    live revision with versions below it. The replay rewrites the recorded head again,
+    purges what is below it, and counts nothing twice."""
+    world.add(_planning())
+    scope = sw.stored(sw.request(selection=_selected(PLANNING)))
+    first = sw.run_of(scope)
+    await speaker_saga.step_rewrite(first)
+    await speaker_saga.step_purge_versions(first)
+    counted = dict(first.counts)
+    assert counted["documents_rewritten"] == 1
+
+    world.add(_planning(revision=7))
+    world.below[(NS, PLANNING)] = 4
+    world.calls.clear()
+    replay = sw.run_of(
+        scope, items=first.items, detail=json.loads(json.dumps(first.detail)), replay=True
+    )
+    await speaker_saga.step_rewrite(replay)
+    await speaker_saga.step_purge_versions(replay)
+    head = world.head(PLANNING)
+    assert SHIP not in head.text and DEMO in head.text and PLACEHOLDER in head.text
+    assert f"rewrite:{PLANNING}" in world.calls and f"purge_below:{PLANNING}" in world.calls
+    assert world.below[(NS, PLANNING)] == 0
+    assert replay.counts["documents_rewritten"] == counted["documents_rewritten"]
+    assert replay.counts["turns_removed"] == counted["turns_removed"]
 
 
 async def test_a_replay_runs_the_steps_under_the_claim_and_names_a_failed_one(

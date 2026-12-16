@@ -807,6 +807,19 @@ describe("ErasuresPanel", () => {
       expect(await screen.findByText("No speaker erasure of this email")).toBeInTheDocument();
     });
 
+    it("shows no rows for an email a replica a release behind could not filter by", async () => {
+      signIn(["writer"], "admin");
+      render(<ErasuresPanel />);
+      await screen.findByText("No erasures yet");
+      vi.mocked(api.listErasures).mockRejectedValueOnce(new Error(api.BY_EMAIL_NOT_READY));
+      await userEvent.type(screen.getByRole("textbox", { name: "Find by email" }), "ana@acme.com");
+      await userEvent.click(screen.getByRole("button", { name: "Find" }));
+      expect(
+        await screen.findByText(/Not every Loom replica can find erasures by email yet; retry in a minute/),
+      ).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /Details of the erasure of/ })).toBeNull();
+    });
+
     it("details a speaker erasure's counts", async () => {
       const dialog = await openDetails(SPEAKER_ROW, {
         ...userStatus(),
@@ -889,6 +902,30 @@ describe("ErasuresPanel", () => {
       expect(screen.getByRole("checkbox", { name: "ns1" })).toBeChecked();
       expect(screen.getByRole("checkbox", { name: "ns2" })).toBeChecked();
       expect(screen.getByLabelText("Email addresses")).toHaveValue("");
+    });
+
+    it("tells a namespace admin on another namespace to switch to the erasure's before previewing again", async () => {
+      signIn(["writer"], "admin");
+      const other = JSON.stringify({ namespaces: ["ns2"], identifiers: { emails: 1 } });
+      const dialog = await openDetails(
+        { ...SPEAKER_ROW, scope_value: other },
+        { ...userStatus(), scope_type: "speaker", scope_value: other, name_only_not_erased: 2 },
+      );
+      expect(within(dialog).getByText(/Switch to ns2 to preview again/)).toBeInTheDocument();
+      expect(within(dialog).queryByRole("button", { name: "Preview again" })).toBeNull();
+    });
+
+    it("lets a namespace admin preview again the erasure of the namespace they are on", async () => {
+      signIn(["writer"], "admin");
+      const dialog = await openDetails(SPEAKER_ROW, {
+        ...userStatus(),
+        scope_type: "speaker",
+        scope_value: scope,
+        name_only_not_erased: 2,
+      });
+      await userEvent.click(within(dialog).getByRole("button", { name: "Preview again" }));
+      expect(screen.getByRole("heading", { name: "Erase a person's words" })).toBeInTheDocument();
+      expect(screen.getByText("Namespace:")).toHaveTextContent("Namespace: ns1");
     });
 
     it("says the name-only line in words to a caller who may not preview a person's words", async () => {

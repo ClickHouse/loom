@@ -669,8 +669,13 @@ function userSpeakerStart(userId: string | null | undefined): SpeakerStart {
 
 /** What a speaker erasure did, from its record's counts. Preview again reopens the page
  *  with the erasure's namespaces; the identifiers are typed again, since the record holds
- *  only their hashes. */
+ *  only their hashes. Anyone but an org admin previews the namespace they are on, so they
+ *  are told to switch to the erasure's namespace first. */
 function SpeakerCounts({ status, onSpeaker }: { status: ErasureStatus; onSpeaker?: (start: SpeakerStart) => void }) {
+  const identity = useIdentity();
+  const orgAdmin = hasOrgAdminClaim(useStore((s) => s.whoami));
+  const namespaces = speakerScopeNamespaces(status.scope_value ?? "");
+  const elsewhere = !orgAdmin && !(namespaces.length === 1 && namespaces[0] === identity.namespace);
   const n = (v: number | null | undefined) => v ?? 0;
   const counts = [
     `${n(status.documents_rewritten).toLocaleString()} documents rewritten`,
@@ -690,17 +695,18 @@ function SpeakerCounts({ status, onSpeaker }: { status: ErasureStatus; onSpeaker
       {n(status.name_only_not_erased) > 0 && (
         <MetaRow label="Not erased (name only)">
           {n(status.name_only_not_erased).toLocaleString()} ·{" "}
-          {onSpeaker ? (
-            <Link
-              component="button"
-              type="button"
-              size="sm"
-              onClick={() => onSpeaker({ namespaces: speakerScopeNamespaces(status.scope_value ?? "") })}
-            >
+          {!onSpeaker ? (
+            "Preview again by name to include them"
+          ) : elsewhere ? (
+            namespaces.length === 1 ? (
+              `Switch to ${namespaces[0]} to preview again`
+            ) : (
+              "An org admin can preview these namespaces again"
+            )
+          ) : (
+            <Link component="button" type="button" size="sm" onClick={() => onSpeaker({ namespaces })}>
               Preview again
             </Link>
-          ) : (
-            "Preview again by name to include them"
           )}
         </MetaRow>
       )}

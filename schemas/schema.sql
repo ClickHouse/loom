@@ -2967,7 +2967,8 @@ CREATE TABLE IF NOT EXISTS loom.erasure_hold_waits
     `state` LowCardinality(String),
     `created_at` DateTime64(3, 'UTC') DEFAULT now64(3),
     `finished_at` Nullable(DateTime64(3, 'UTC')),
-    `version` UInt64
+    `version` UInt64,
+    `decision_keys` Array(String) DEFAULT []
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, erasure_id, source_uri)

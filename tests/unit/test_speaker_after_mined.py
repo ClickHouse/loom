@@ -1,6 +1,7 @@
 """`speaker_saga.after_mined`: after a document's decisions are mined, a namespace with
-no suppression entry costs one keyed read, and a document that is no meeting or chat
-never fails its mining over entries that cannot be read."""
+no suppression entry costs one keyed read, a document that is no meeting or chat never
+fails its mining over entries that cannot be read, and a held meeting's quoting decisions
+are written on its wait row before they are purged."""
 
 from __future__ import annotations
 
@@ -79,3 +80,60 @@ async def test_unreadable_entries_fail_a_meeting(
     reads.facts[URI] = _facts({"ingested_format": "transcript"})
     with pytest.raises(speaker_saga.suppression.SuppressionUnreadable):
         await speaker_saga.after_mined("o", "eng", URI)
+
+
+async def _world(monkeypatch: pytest.MonkeyPatch, *, held: bool) -> tuple[Any, Any]:
+    """A held (or unheld) meeting quoting Ana, whose entry keeps her out of `sw.NS`."""
+    from server.knowledge.app import suppression
+    from tests.unit import speaker_world as sw
+
+    world = sw.World().install(monkeypatch)
+    meeting = sw.meeting(URI, [("Ana Ruiz", sw.SHIP), ("Ben Ode", sw.DEMO)])
+    world.add(meeting)
+    if held:
+        world.holds[(sw.NS, URI)] = (7,)
+    decision = sw.decision("k1", URI)
+    world.quoting[URI] = [decision]
+    world.unconfirmed.add(decision.key)
+    se = sw.entry_of(sw.stored(sw.request()))
+
+    async def suppressor(org: str, ns: str) -> Any:
+        return suppression.Suppressor.of(org, [se])
+
+    async def entry(org: str, ns: str, entry_id: str) -> Any:
+        return se if entry_id == se.entry_id else None
+
+    async def head_facts(org: str, ns: str, uris: list[str]) -> dict[str, HeadFacts]:
+        return {URI: _facts({"ingested_format": "transcript"})}
+
+    monkeypatch.setattr(suppression, "suppressor", suppressor)
+    monkeypatch.setattr(speaker_entries, "entry", entry)
+    monkeypatch.setattr(document_state, "head_facts", head_facts)
+    return world, se
+
+
+async def test_a_held_meetings_quoting_decision_is_written_on_its_wait_row_before_the_purge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The purge deletes the head first: a key it leaves unconfirmed is found again by
+    no read, so the wait row names it for the release to purge by key."""
+    from server.erasure.store.speaker_items import key_text
+
+    world, se = await _world(monkeypatch, held=True)
+    [decision] = world.quoting[URI]
+    assert await speaker_saga.after_mined("o", "eng", URI) == 1
+    [wait] = world.waits
+    assert wait["docs"] == {URI: (7,)}
+    assert wait["decision_keys"] == {URI: [key_text(decision.key)]}
+    assert wait["suppression_entry"] == se.entry_id and wait["reopen_done"] is True
+    assert wait["turns"] == {URI: 1}
+    assert world.calls.index("waits") < world.calls.index("purge_decisions")
+    assert world.purged_keys == [[decision.key]]
+
+
+async def test_an_unheld_meeting_leaves_its_decisions_to_the_saga(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world, _se = await _world(monkeypatch, held=False)
+    assert await speaker_saga.after_mined("o", "eng", URI) == 0
+    assert world.waits == [] and world.purged_keys == []

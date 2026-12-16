@@ -145,10 +145,11 @@ def stored(
     *,
     narrowed: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
     reach: scopes.DecisionReach = "scope",
+    org: str = ORG,
 ) -> str:
     """The stored form of a request, as `prepare` writes it."""
     return scopes.hash_speaker_scope(
-        ORG,
+        org,
         scopes.parse_speaker_scope(json.dumps(req)),
         preview_sha256="",
         narrowed=narrowed or {},
@@ -184,15 +185,16 @@ def entry_of(
     ns: str = NS,
     *,
     selected: Mapping[str, frozenset[str]] | None = None,
+    org: str = ORG,
 ) -> sm.SuppressionEntry:
-    """The suppression entry `speaker.suppress` writes in `ns` for a stored scope."""
+    """The suppression entry `speaker.suppress` writes in `ns` for a scope stored in `org`."""
     scope = scopes.parse_speaker_scope(scope_value)
     titles = scope.titles.get(ns, {})
     return sm.SuppressionEntry(
         entry_id=speaker_entries.entry_id_of(ERASURE_ID, ns),
         erasure_id=ERASURE_ID,
         reference="T-1",
-        person=sm.HashedPerson.of_scope(ORG, scope),
+        person=sm.HashedPerson.of_scope(org, scope),
         retitle_later=scope.retitle_later,
         retitled=frozenset(address_sha256(u) for u, c in titles.items() if c == "retitle"),
         selected=dict(selected or {}),
@@ -223,6 +225,9 @@ class World:
     # address -> what find_decisions answers for that document
     quoting: dict[str, list[FoundDecision]] = field(default_factory=dict)
     late: dict[str, list[MemoryKey]] = field(default_factory=dict)
+    # the store's clock, which stamps an edge's changed_at, and the cut late_edges read
+    edge_now: datetime = WHEN
+    late_since: list[datetime] = field(default_factory=list)
     stored_keys: set[MemoryKey] = field(default_factory=set)
     unconfirmed: set[MemoryKey] = field(default_factory=set)
     conflicts: dict[str, int] = field(default_factory=dict)
@@ -235,6 +240,9 @@ class World:
     privacy: set[tuple[str, str]] = field(default_factory=set)  # removal records written
     items: list[tuple[str, str, str, str]] = field(default_factory=list)
     waits: list[dict[str, Any]] = field(default_factory=list)
+    # address -> its wait row, as the release leg reads it and `note_decision_keys` writes it
+    wait_rows: dict[str, dict[str, Any]] = field(default_factory=dict)
+    wait_writes: list[dict[str, Any]] = field(default_factory=list)
     purged_keys: list[list[MemoryKey]] = field(default_factory=list)
     rewritten: list[str] = field(default_factory=list)
     calls: list[str] = field(default_factory=list)
@@ -245,6 +253,22 @@ class World:
 
     def head(self, uri: str, ns: str = NS) -> LoadedDoc:
         return self.live[(ns, uri)]
+
+    def rows(self, uris: Sequence[str], entry_id: str) -> list[dict[str, Any]]:
+        """The waiting rows of `uris` the release leg hands the runner: the same row each
+        pass, so a key one pass writes on it is read by the next."""
+        for uri in uris:
+            self.wait_rows.setdefault(
+                uri,
+                {
+                    "erasure_id": ERASURE_ID,
+                    "source_uri": uri,
+                    "suppression_entry": entry_id,
+                    "decision_keys": [],
+                    "version": 1,
+                },
+            )
+        return [self.wait_rows[u] for u in uris]
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> World:
         w = self
@@ -392,15 +416,21 @@ class World:
             out = [f for u in sorted(runs) for f in w.quoting.get(u, [])]
             return [f for f in out if f.quoting or (kw["include_naming"] and f.naming)]
 
-        async def purge(org: str, keys: Sequence[MemoryKey], *, erasure_id: str) -> int:
+        async def purge(org: str, keys: Sequence[MemoryKey], *, erasure_id: str) -> list[MemoryKey]:
             w.calls.append("purge_decisions")
             w.purged_keys.append(list(keys))
-            done = set(keys) - w.unconfirmed
-            w.stored_keys -= done
-            return len(done)
+            # Every head goes, confirmed or not, so no later find_decisions finds one.
+            for uri, found in w.quoting.items():
+                w.quoting[uri] = [f for f in found if f.key not in keys]
+            w.stored_keys -= set(keys) - w.unconfirmed
+            return sorted(set(keys) & w.unconfirmed)
 
         async def late_edges(org: str, ns: str, revisions: Any, since: Any) -> list[MemoryKey]:
+            w.late_since.append(since)
             return list(w.late.get(ns, []))
+
+        async def edge_clock() -> datetime:
+            return w.edge_now
 
         async def residue(org: str, keys: Sequence[MemoryKey]) -> dict[str, int]:
             n = len(set(keys) & w.stored_keys)
@@ -409,6 +439,10 @@ class World:
         async def record_waits(*a: Any, **kw: Any) -> None:
             w.calls.append("waits")
             w.waits.append({"namespace": a[1], "docs": a[4], **kw})
+
+        async def write_waits(rows: Sequence[Mapping[str, Any]]) -> None:
+            w.calls.append("wait_row")
+            w.wait_writes.extend(dict(r) for r in rows)
 
         async def retitle_document_notes(org: str, ns: str, fn: Any) -> int:
             changed = 0
@@ -452,8 +486,10 @@ class World:
         monkeypatch.setattr(speaker_decisions, "find_decisions", find_decisions)
         monkeypatch.setattr(speaker_decisions, "purge", purge)
         monkeypatch.setattr(speaker_decisions, "late_edges", late_edges)
+        monkeypatch.setattr(speaker_decisions, "edge_clock", edge_clock)
         monkeypatch.setattr(speaker_decisions, "residue", residue)
         monkeypatch.setattr(hold_waits, "record_waits", record_waits)
+        monkeypatch.setattr(hold_waits.store, "write", write_waits)
         monkeypatch.setattr(source_rules, "retitle_document_notes", retitle_document_notes)
         monkeypatch.setattr(speaker_saga, "_drop_answer_caches", drop_caches)
         return w

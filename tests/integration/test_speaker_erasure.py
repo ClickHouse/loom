@@ -4,14 +4,19 @@ without a word. The request built from the preview erases the person's turns fro
 current text and from every earlier row of each document, removes their participant
 entry, gives the title that names them a neutral one, keeps everyone else's turns, and a
 meeting written after it stores none of the person's turns. The ledger and the list name
-the person by counts and hashes only.
+the person by counts and hashes only. A meeting on legal hold keeps the person's turns,
+every row of it, until the hold is released, after which the release leg erases them; and
+a decision quoting the person is purged, its quoting edges included.
 
 A defect these fail on: a rewrite that drops another speaker's turn, a purge that leaves
 a row below the rewritten head, a silent attendee left listed, a title left naming the
-person, a later write the suppression entry does not reach, and a clear email in the
-ledger or the list.
+person, a later write the suppression entry does not reach, a clear email in the ledger
+or the list, a held meeting rewritten or left whole after its release, and a decision or
+an edge holding the person's words left behind.
 
-Skips without LOOM_BASE_URL and LOOM_CH_HOST.
+CI runs the file under either memory authority (the ClickHouse parts and
+`integration-postgres`). The release leg runs in this process (`hold_waits.run_released`),
+on this test's namespace only. Skips without LOOM_BASE_URL and LOOM_CH_HOST.
 """
 
 from __future__ import annotations
@@ -22,12 +27,13 @@ from collections.abc import Callable
 from typing import Any
 
 import httpx
+import pytest
 from loom.erasure import speaker_request_from_preview
 
 from server.knowledge.domain.discussion import Participant
 from server.knowledge.domain.speaker_text import PLACEHOLDER
 from server.knowledge.store import sources as sources_store
-from tests.integration import _speakers
+from tests.integration import _lineage, _speakers
 from tests.integration._eventually import wait_until
 from tests.integration._in_process import run
 from tests.integration._resources import unique_org
@@ -63,6 +69,33 @@ def _post(url: str, token: str, op: str, body: dict[str, Any]) -> dict[str, Any]
 
 def _rows(ch: Any, org: str, ns: str, uri: str) -> list[tuple[str, str]]:
     return list(ch.query(_ROWS, parameters={"org": org, "ns": ns, "uri": uri}).result_rows)
+
+
+def _finished(url: str, token: str, org: str, erasure_id: str) -> dict[str, Any]:
+    """The saga's status once it ended."""
+    status: dict[str, Any] = {}
+
+    def done() -> bool:
+        status.update(_post(url, token, "erasure.status", {"org": org, "erasure_id": erasure_id}))
+        return status.get("status") in ("completed", "failed", "abandoned")
+
+    # The census waits for writes that read the entries before the suppression step.
+    wait_until(done, max_wait=420, interval=2, description="the speaker saga's end")
+    return status
+
+
+def _erase_ana(url: str, token: str, org: str, ns: str) -> dict[str, Any]:
+    """Ana's speaker erasure in `ns`, requested from its preview: the status at its end."""
+    request = {"org": org, "namespaces": [ns], "identifiers": {"emails": [EMAIL]}}
+    answer = _post(url, token, "erasure.speaker_preview", request)
+    body = speaker_request_from_preview(
+        {"request": request, "answer": answer}, requester="ops@acme.test", reference="T-2"
+    )
+    started = _post(url, token, "erasure.request", {"org": org, **body})
+    status = _finished(url, token, org, started["erasure_id"])
+    assert status["status"] == "completed", status
+    assert status["residue_count"] == 0, status
+    return status
 
 
 def test_a_speaker_erasure_removes_the_persons_turns_and_keeps_them_out_later(
@@ -102,19 +135,7 @@ def test_a_speaker_erasure_removes_the_persons_turns_and_keeps_them_out_later(
     )
     started = _post(control_plane_url, admin, "erasure.request", {"org": org, **body})
     erasure_id = started["erasure_id"]
-
-    status: dict[str, Any] = {}
-
-    def done() -> bool:
-        status.update(
-            _post(
-                control_plane_url, admin, "erasure.status", {"org": org, "erasure_id": erasure_id}
-            )
-        )
-        return status.get("status") in ("completed", "failed", "abandoned")
-
-    # The census waits for writes that read the entries before the suppression step.
-    wait_until(done, max_wait=420, interval=2, description="the speaker saga's end")
+    status = _finished(control_plane_url, admin, org, erasure_id)
     assert status["status"] == "completed", status
     assert status["residue_count"] == 0, status
     assert status["reference"] == "T-1"
@@ -161,3 +182,100 @@ def test_a_speaker_erasure_removes_the_persons_turns_and_keeps_them_out_later(
     assert [r["erasure_id"] for r in rows] == [erasure_id]
     assert rows[0]["reference"] == "T-1"
     assert EMAIL not in json.dumps(rows)
+
+
+@pytest.mark.slow
+def test_a_held_meeting_keeps_the_persons_turns_until_its_hold_is_released(
+    control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
+) -> None:
+    from server.erasure.app import hold_waits
+
+    org, ns = unique_org("speaker-held"), f"eng-{uuid.uuid4().hex[:8]}"
+    weekly = _speakers.source(org, ns, "Weekly planning", "recording")
+
+    async def seed() -> tuple[str, str]:
+        await sources_store.insert_source(weekly)
+        held = await _speakers.meeting(
+            weekly, "Planning 2026-11-03", [("Ana Ruiz", SHIP), ("Ben Ortiz", DEMO)], [ANA, BEN]
+        )
+        free = await _speakers.meeting(
+            weekly, "Standup 2026-11-04", [("Ana Ruiz", STAGING), ("Ben Ortiz", DEMO)], [ANA, BEN]
+        )
+        return held, free
+
+    held, free = run(seed)
+    admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="ada")
+    hold = {"org": org, "namespace": ns}
+    placed = _post(
+        control_plane_url,
+        admin,
+        "knowledge.legal_hold.place",
+        {**hold, "reason": "Matter 2026-14", "targets": [{"kind": "document", "value": held}]},
+    )
+    hold_id = placed["hold"]["hold_id"]
+
+    status = _erase_ana(control_plane_url, admin, org, ns)
+    assert status["waiting_on_holds"] == [
+        {"hold_id": hold_id, "namespace": ns, "documents": 1, "turns": 1}
+    ]
+    # The hold keeps every row of its meeting whole; the other meeting loses Ana's turn.
+    assert all(SHIP in content for _t, content in _rows(ch_client, org, ns, held))
+    assert all(STAGING not in content for _t, content in _rows(ch_client, org, ns, free))
+
+    preview = _post(
+        control_plane_url,
+        admin,
+        "knowledge.legal_hold.release",
+        {**hold, "hold_id": hold_id, "dry_run": True},
+    )
+    digest = preview["would_run"]["preview_sha256"]
+    _post(
+        control_plane_url,
+        admin,
+        "knowledge.legal_hold.release",
+        {**hold, "hold_id": hold_id, "confirm": hold_id, "preview_sha256": digest},
+    )
+    released = run(lambda: hold_waits.run_released(org, ns))
+    assert (released.finished, released.left) == (1, False), released
+    rows = _rows(ch_client, org, ns, held)
+    assert rows
+    for _title, content in rows:
+        assert SHIP not in content and PLACEHOLDER in content and DEMO in content, content
+    after = _post(
+        control_plane_url, admin, "erasure.status", {"org": org, "erasure_id": status["erasure_id"]}
+    )
+    assert "waiting_on_holds" not in after, after
+    assert run(lambda: hold_waits.run_released(org, ns)).finished == 0
+
+
+@pytest.mark.slow
+def test_a_decision_quoting_the_person_is_purged_with_its_quoting_edges(
+    control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
+) -> None:
+    org, ns = unique_org("speaker-quoted"), f"eng-{uuid.uuid4().hex[:8]}"
+    weekly = _speakers.source(org, ns, "Weekly planning", "recording")
+
+    async def seed() -> tuple[str, str]:
+        await sources_store.insert_source(weekly)
+        planning = await _speakers.meeting(
+            weekly, "Planning 2026-11-03", [("Ana Ruiz", SHIP), ("Ben Ortiz", DEMO)], [ANA, BEN]
+        )
+        ship, _ = await _speakers.mined(
+            org, ns, ns, planning, scenario="export date", speaker="Ana Ruiz", words=SHIP, turn_id=1
+        )
+        demo, _ = await _speakers.mined(
+            org, ns, ns, planning, scenario="demo date", speaker="Ben Ortiz", words=DEMO, turn_id=2
+        )
+        return ship, demo
+
+    ship, demo = run(seed)
+    admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="ada")
+    status = _erase_ana(control_plane_url, admin, org, ns)
+    assert status["decisions_purged"] == 1, status
+
+    # No row or edge of Ana's decision is left (an erasure purge deletes its edges, with
+    # their quotes); Ben's decision, mined just before the saga started, stays live.
+    assert set(run(lambda: _lineage.rows(org, ns))) == {demo}
+    edges = run(lambda: _lineage.edges(org, namespace=ns))
+    assert [(e["memory_key"], e["state"]) for e in edges] == [(demo, "live")], edges
+    assert SHIP not in edges[0]["quotes"] and DEMO in edges[0]["quotes"]

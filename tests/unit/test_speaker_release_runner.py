@@ -4,8 +4,9 @@ could not finish, so those wait rows stay waiting.
 
 A defect these fail on: a runner hold_waits does not find, a document still held or
 conflicted twice reported done, a narrowed label or a kept title erased, a decision
-outside the entry's reach purged, a document rewritten before its quoting decisions are
-confirmed purged (the next pass could no longer match them), a deleted document whose
+outside the entry's reach purged, a document rewritten or reported done before its
+quoting decisions are confirmed purged, a key an unconfirmed purge left that no later
+pass purges (its head is gone, so no read finds it again), a deleted document whose
 removal a hold deferred purged, and a silent attendee left on a document reported done.
 """
 
@@ -20,6 +21,7 @@ import pytest
 from server.erasure.app import hold_waits, speaker_entries, speaker_saga
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import person_hash
+from server.erasure.store.speaker_items import key_text
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.speaker_text import PLACEHOLDER
 from tests.unit import speaker_world as sw
@@ -28,7 +30,6 @@ from tests.unit.speaker_world import BEN, DEMO, NS, ORG, SHIP, World
 PLANNING = "zoom://acme/meetings/planning"
 STANDUP = "zoom://acme/meetings/standup"
 ENTRY = speaker_entries.entry_id_of(sw.ERASURE_ID, NS)
-ROWS = [{"suppression_entry": ENTRY}]
 
 
 @pytest.fixture
@@ -49,10 +50,11 @@ def _scope(**req: Any) -> str:
     return sw.stored(sw.request(**req), reach=reach)
 
 
-async def _release(*uris: str) -> list[str]:
+async def _release(world: World, *uris: str) -> list[str]:
     """The addresses the runner leaves waiting."""
+    rows = world.rows(uris, ENTRY)
     try:
-        await speaker_saga.erase_released(ORG, NS, list(uris), erasure_id=sw.ERASURE_ID, rows=ROWS)
+        await speaker_saga.erase_released(ORG, NS, list(uris), erasure_id=sw.ERASURE_ID, rows=rows)
     except hold_waits.ReleaseLeft as e:
         return sorted(e.left)
     return []
@@ -75,7 +77,7 @@ async def test_a_released_meeting_is_erased_with_its_quoting_decisions_and_versi
     d = sw.decision("k1", PLANNING)
     world.quoting[PLANNING] = [d]
     world.stored_keys.add(d.key)
-    assert await _release(PLANNING) == []
+    assert await _release(world, PLANNING) == []
     head = world.head(PLANNING)
     assert SHIP not in head.text and DEMO in head.text and PLACEHOLDER in head.text
     assert world.purged_keys == [[d.key]]
@@ -88,7 +90,7 @@ async def test_a_removed_entry_erases_nothing(
 ) -> None:
     _entry(monkeypatch, None)
     world.add(sw.meeting(PLANNING, [("Ana Ruiz", SHIP)]))
-    assert await _release(PLANNING) == []
+    assert await _release(world, PLANNING) == []
     assert world.rewritten == [] and world.calls == []
 
 
@@ -96,7 +98,7 @@ async def test_a_document_still_held_waits(world: World, monkeypatch: pytest.Mon
     _entry(monkeypatch, sw.entry_of(_scope()))
     world.add(sw.meeting(PLANNING, [("Ana Ruiz", SHIP)]))
     world.holds[(NS, PLANNING)] = (8,)
-    assert await _release(PLANNING) == [PLANNING]
+    assert await _release(world, PLANNING) == [PLANNING]
     assert world.rewritten == []
 
 
@@ -116,7 +118,7 @@ async def test_a_narrowed_label_and_a_kept_title_stay(
             title="1:1 Ana Ruiz",
         )
     )
-    assert await _release(PLANNING) == []
+    assert await _release(world, PLANNING) == []
     head = world.head(PLANNING)
     assert SHIP not in head.text
     assert f"Ana R.: {other}" in head.text
@@ -130,23 +132,47 @@ async def test_a_decision_outside_the_entrys_reach_is_kept(
     world.add(sw.meeting(PLANNING, [("Ana Ruiz", SHIP)]))
     here, there = sw.decision("k1", PLANNING), sw.decision("k2", PLANNING, ns="repo")
     world.quoting[PLANNING] = [here, there]
-    assert await _release(PLANNING) == []
+    assert await _release(world, PLANNING) == []
     assert world.purged_keys == [[here.key]]
 
 
-async def test_decisions_left_unconfirmed_keep_the_text_for_the_next_pass(
+async def test_decisions_left_unconfirmed_are_purged_again_by_key_before_the_text_goes(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The first purge deletes the decision's head, so the next pass cannot find it
+    again: the key it wrote on the wait row before that purge is purged again, and only
+    then is the text rewritten and the row done."""
     _entry(monkeypatch, sw.entry_of(_scope()))
     world.add(sw.meeting(PLANNING, [("Ana Ruiz", SHIP)]))
     d = sw.decision("k1", PLANNING)
     world.quoting[PLANNING] = [d]
+    world.stored_keys.add(d.key)
     world.unconfirmed.add(d.key)
-    assert await _release(PLANNING) == [PLANNING]
+    assert await _release(world, PLANNING) == [PLANNING]
     assert world.rewritten == []
+    assert world.wait_rows[PLANNING]["decision_keys"] == [key_text(d.key)]
+    assert world.calls.index("wait_row") < world.calls.index("purge_decisions")
+    assert await _release(world, PLANNING) == [PLANNING]
     world.unconfirmed.clear()
-    assert await _release(PLANNING) == []
-    assert world.purged_keys == [[d.key], [d.key]]
+    assert await _release(world, PLANNING) == []
+    assert world.purged_keys == [[d.key], [d.key], [d.key]]
+    assert world.rewritten == [PLANNING]
+    assert not world.stored_keys
+    assert len(world.wait_writes) == 1  # a key already on the row is not written again
+
+
+async def test_a_document_purged_whole_since_still_has_its_recorded_decisions_purged(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _entry(monkeypatch, sw.entry_of(_scope()))
+    key = sw.decision("k1", PLANNING).key
+    world.stored_keys.add(key)
+    world.unconfirmed.add(key)
+    world.rows([PLANNING], ENTRY)[0]["decision_keys"] = [key_text(key)]
+    assert await _release(world, PLANNING) == [PLANNING]
+    world.unconfirmed.clear()
+    assert await _release(world, PLANNING) == []
+    assert world.purged_keys == [[key], [key]]
 
 
 async def test_a_second_conflict_leaves_that_document_and_erases_the_other(
@@ -158,7 +184,7 @@ async def test_a_second_conflict_leaves_that_document_and_erases_the_other(
         sw.meeting(STANDUP, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)]),
     )
     world.conflicts[PLANNING] = 2
-    assert await _release(PLANNING, STANDUP) == [PLANNING]
+    assert await _release(world, PLANNING, STANDUP) == [PLANNING]
     assert world.rewritten == [STANDUP]
 
 
@@ -168,7 +194,7 @@ async def test_a_silent_attendee_is_taken_off_and_the_row_is_done(
     _entry(monkeypatch, sw.entry_of(_scope()))
     silent = sw.meeting(STANDUP, [("Ben Ode", DEMO)])
     world.add(silent)
-    assert await _release(STANDUP) == []
+    assert await _release(world, STANDUP) == []
     head = world.head(STANDUP)
     assert head.text == silent.text
     assert head.turn_map.participants == (BEN,)
@@ -184,7 +210,7 @@ async def test_a_deleted_document_is_removed_for_good_unless_a_hold_defers_it(
         deleted=True,
     )
     world.deferred.add(STANDUP)
-    assert await _release(PLANNING, STANDUP) == [STANDUP]
+    assert await _release(world, PLANNING, STANDUP) == [STANDUP]
     assert (NS, PLANNING) not in world.gone
     assert (NS, STANDUP) in world.gone
     assert [c for c in world.calls if c.startswith("purge_deleted")] == [

@@ -806,10 +806,15 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
         where = "" if authz.is_platform_admin(auth) else erasure_ledger.NOT_ONLY_RESERVED
         if not admin_view:
             # Namespace sagas and the caller's own session sagas, and with the admin role
-            # (which every namespace grants such a token) speaker sagas. A collection's
-            # erasures show only to whom the collection shows, and to an org admin, who
-            # may request them.
-            speaker = " OR scope_type = 'speaker'" if auth.has_role(Role.ADMIN) else ""
+            # (which every namespace grants such a token) speaker sagas whose scope names
+            # namespaces: one that does not parse is an org-wide admin's to read. A
+            # collection's erasures show only to whom the collection shows, and to an org
+            # admin, who may request them.
+            speaker = (
+                f" OR (scope_type = 'speaker' AND notEmpty({_SPEAKER_NS}))"
+                if auth.has_role(Role.ADMIN)
+                else ""
+            )
             where += (
                 " AND (scope_type = 'namespace'"
                 f" OR (scope_type = 'session' AND requester = {{me:String}}){speaker})"

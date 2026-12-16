@@ -193,6 +193,25 @@ def test_the_audit_subject_counts_the_identifiers_and_holds_their_hashes_only() 
     assert sw.EMAIL not in json.dumps(subject) and "Ana Ruiz" not in json.dumps(subject)
 
 
+def test_the_audit_subject_counts_two_spellings_of_one_identifier_once() -> None:
+    """As the stored scope, erasure.status and erasure.list do: they count distinct hashes."""
+    req = sw.request(emails=("Ana@acme.com", sw.EMAIL), names=("Ana Ruiz", "ana  ruiz"))
+    body = ErasureRequestInput(
+        org=ORG,
+        scope_type="speaker",
+        scope_value=json.dumps(req),
+        requester="ops",
+        preview_sha256="0" * 64,
+    )
+    subject = speaker_saga.request_audit_subject(body, None)
+    assert json.loads(subject["scope"])["identifiers"] == {
+        "emails": 1,
+        "slack_user_ids": 0,
+        "speaker_names": 1,
+    }
+    assert subject["person_sha256"] == [person_hash(ORG, "email", sw.EMAIL)]
+
+
 @pytest.mark.parametrize("where", ["titles", "preview_turns", "selection"])
 def test_an_address_holding_a_lone_surrogate_is_refused_at_request_time(where: str) -> None:
     bad = "zoom://acme/\ud800"

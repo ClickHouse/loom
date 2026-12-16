@@ -664,6 +664,22 @@ def test_status_of_a_hashed_requester_reads_the_person(
     assert out.splitlines()[-1] == "Left behind: nothing"
 
 
+def test_list_by_email_refuses_an_answer_that_did_not_filter_by_it(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A replica a release behind names `person_email` in `ignored_args` and answers every
+    erasure the caller may see: none of them is printed as the person's."""
+    row = {"erasure_id": "3f1c2b7e", "scope_type": "user_id", "scope_value": "ben@acme.com"}
+    wired((200, {"rows": [row], "ignored_args": ["person_email"]}))
+    code = cli.main(["erasure", "list", "--email", "ana@acme.com"])
+    captured = capsys.readouterr()
+    assert code == 1
+    assert captured.out == ""
+    assert captured.err == (
+        "loom erasure: Not every Loom replica can find erasures by email yet; retry in a minute.\n"
+    )
+
+
 def test_list_prints_two_lines_a_row_and_sends_the_email(
     wired: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:

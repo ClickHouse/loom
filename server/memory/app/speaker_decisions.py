@@ -10,10 +10,13 @@ other namespaces are found too: the caller decides which it may list.
 
 from __future__ import annotations
 
+import asyncio
+import time
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Final
 
 from server.core import pg
 from server.erasure.domain.person_hash import Needles
@@ -187,23 +190,55 @@ __all__ = ["OUTCOME_CHARS", "FoundDecision", "citing_counts", "find_decisions"]
 # ---- What a speaker erasure does to the decisions it found ----
 
 PURGE_BATCH = 500  # not a setting: keys one purge_decisions call takes
+# not a setting: how long one purge waits on its own mutations before it answers the keys
+# left. A key with history or entity rows takes two or three purge calls: the history and
+# entity mutations are sent unwaited, and the history only once the entity rows are gone.
+PURGE_SETTLE_S: Final = 30.0
+PURGE_POLL_S: Final = 0.5  # not a setting: the wait between two reads of the mutations
 
 
-async def purge(org: str, keys: Sequence[MemoryKey], *, erasure_id: str) -> int:
+async def purge(org: str, keys: Sequence[MemoryKey], *, erasure_id: str) -> list[MemoryKey]:
     """Every version and copy of these decisions, frozen ones included, in batches; the
     vectors are rebuilt at the next hourly audit. `purge_decisions` takes its own fence,
-    so the caller holds none. Idempotent. The keys confirmed purged."""
-    wanted = sorted(set(keys))
-    done = 0
-    for i in range(0, len(wanted), PURGE_BATCH):
-        done += await decision_purge.purge_decisions(
-            org,
-            wanted[i : i + PURGE_BATCH],
-            cause="erasure",
-            pass_id=erasure_id,
-            vectors="now",
-        )
-    return done
+    so the caller holds none. Keys a call leaves unconfirmed (a mutation still running, a
+    busy fence, a content send that may land) are purged again once the decision tables
+    run no mutation, for up to `PURGE_SETTLE_S`. Idempotent. Answers the keys still
+    unconfirmed: their heads are gone, so no read finds them again, and the caller keeps
+    them for its next call."""
+    left = sorted(set(keys))
+    deadline = time.monotonic() + PURGE_SETTLE_S
+    while left:
+        done = 0
+        for i in range(0, len(left), PURGE_BATCH):
+            done += await decision_purge.purge_decisions(
+                org,
+                left[i : i + PURGE_BATCH],
+                cause="erasure",
+                pass_id=erasure_id,
+                vectors="now",
+            )
+        if done >= len(left):
+            return []
+        left = await _unconfirmed(org, left)
+        if not left or not await _settled(deadline):
+            break
+    return left
+
+
+async def _unconfirmed(org: str, keys: Sequence[MemoryKey]) -> list[MemoryKey]:
+    """The keys with an edge left: a confirmed erasure purge deletes every edge of its key."""
+    edges = await store.edges_of_decisions(org, keys)
+    return sorted(k for k, found in edges.items() if any(e.state != "deleted" for e in found))
+
+
+async def _settled(deadline: float) -> bool:
+    """Wait until no decision table runs a mutation, a poll at a time; False once
+    `deadline` passes first."""
+    while (wait := deadline - time.monotonic()) > 0:
+        await asyncio.sleep(min(PURGE_POLL_S, wait))
+        if not await purge_store.unfinished_mutations():
+            return True
+    return False
 
 
 async def residue(org: str, keys: Sequence[MemoryKey]) -> dict[str, int]:
@@ -234,6 +269,12 @@ async def residue(org: str, keys: Sequence[MemoryKey]) -> dict[str, int]:
             for table, n in (await pg_memory.key_rows_left(identities)).items():
                 out[f"decisions:pg:{table}"] += n
     return {t: n for t, n in out.items() if n}
+
+
+async def edge_clock() -> datetime:
+    """The clock an edge's `changed_at` is stamped on (the store's), for a `since` that
+    `late_edges` compares with it."""
+    return await store.clock()
 
 
 async def late_edges(
