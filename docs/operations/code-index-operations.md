@@ -975,8 +975,8 @@ holds a `pom.xml`, a Gradle settings or build script or a `build.sbt` with no su
 a directory above it, except under a directory named `src`. A Maven root builds unless its
 default reactor holds no Java or Scala source (_Maven builds_ below), a Gradle root unless
 one of the skips under _Gradle builds_ holds, and an sbt root unless it pins an sbt the
-tier does not run, holds no Scala source outside its `project/`, or sbt is not installed
-for the tier (_sbt builds_ below). A skipped root is named on a
+tier does not run, holds no Scala source outside its `project/` and resources, or sbt is
+not installed for the tier (_sbt builds_ below). A skipped root is named on a
 `>> jvm root skipped: <dir> (<tool>: <reason>)` line of the pass's output (`./` is the
 repository root). Nothing nested inside a root builds on its own: a `pom.xml` below a
 Maven root, outside a directory named `src`, is one of its modules, and every build below
@@ -1040,17 +1040,17 @@ owns a Kotlin source gets the reason
 Kotlin under Maven is not indexed whatever the root holds: scip-java does not read it
 there, so its sources keep their fast-tier rows and the note names them.
 `<rw>` is a directory of the build's own under the pass's work directory: in upload and
-offline runs, where each build is a sandboxed job of its own, it is the only directory
-the build writes besides the tree and the Maven repository. The worker's builds get a
-`MAVEN_OPTS` of `-Xmx<heap>m -Djava.io.tmpdir=<rw>/jtmp -Dmaven.repo.local=<the pass's
-Maven repository> -Dmaven.compiler.maxmem=<heap>m -Duser.home=<the build's HOME>` and, in
-the sandbox, the relay's `-Dhttp.proxyHost`, `-Dhttp.proxyPort`, `-Dhttps.proxyHost` and
-`-Dhttps.proxyPort`. The mvn launcher reads the `jvm.config` of the nearest `.mvn/`
-directory at or above the root's directory and puts it before `MAVEN_OPTS`, so when that
-file sets `-Xmx` the root keeps its own heap and the tier's `-Xmx` is left out. The
-harness looks no higher than the repository's top, and reads the file only when neither
-it nor its `.mvn/` is a link. To read a failed build's log, rerun the pass by hand
-(_When a build fails_ below).
+offline runs, where each build is a sandboxed job of its own, it is the only directory the
+build writes besides the tree and the Maven repository. The worker's builds get a
+`MAVEN_OPTS` of `-Xmx<heap>m -Djava.io.tmpdir=<rw>/jtmp -Dmaven.repo.local=<the entry's
+Maven repository, m2/, kept across passes> -Dmaven.compiler.maxmem=<heap>m
+-Duser.home=<the build's HOME>` and, in the sandbox, the relay's `-Dhttp.proxyHost`,
+`-Dhttp.proxyPort`, `-Dhttps.proxyHost` and `-Dhttps.proxyPort`. The mvn launcher reads
+the `jvm.config` of the nearest `.mvn/` directory at or above the root's directory and
+puts it before `MAVEN_OPTS`, so when that file sets `-Xmx` the root keeps its own heap and
+the tier's `-Xmx` is left out. The harness looks no higher than the repository's top, and
+reads the file only when neither it nor its `.mvn/` is a link. To read a failed build's
+log, rerun the pass by hand (_When a build fails_ below).
 
 `<MAVEN_SKIPS>` turns off reports, signing, checks and the package-phase plugins that
 need Docker, a Node download or a long run, each through its plugin's documented skip
@@ -1174,7 +1174,8 @@ runs on JDK 21` (a pre-release of 1.9.0, such as `1.9.0-RC1`, among them),
 `sbt 2 is not supported` or `unreadable sbt.version '<version>'`. A root that owns a
 source but no Scala source outside its `project/` and `src/<set>/resources/` (a Java
 project built with sbt, or Scala only in the meta-build) is skipped with the reason
-`no Scala source outside project/; Java under sbt is not indexed`, so the note names it.
+`no Scala source outside project/ and resources; Java under sbt is not indexed`, so the
+note names it.
 Scala 2 and Scala 3 builds are indexed: the SemanticDB compiler plugin (Scala 2) or the
 compiler itself (Scala 3) writes a document for each source under the `target/` of the sbt
 project that compiles it, and each converts into the pass index under the root's
@@ -1266,11 +1267,12 @@ artifact the next build reuses. A pass writes its delta, its build's `HOME` (wit
 build's `~/.m2`) and each root build's own directory (scip-java's target root, the root's
 index and each JVM's `java.io.tmpdir`) in the entry's `work/`, which it removes after the
 pass, whether the pass applied or failed. A full run (the first pass, one whose base
-commit is gone, and a rebuild after a note's inputs changed, _Notes_ below) empties the
-entry first, the marker kept, so it downloads the entry's dependencies again. The tier
-refuses, with kind `permission`, an existing entry directory that holds anything and that
-it did not mark, and leaves it as it was. The root must be a directory of its own: one
-that is or holds HOME, the Loom install or the env file, or that is, holds or sits in
+commit is gone, and a rebuild after a note's inputs changed or for a watermark without a
+readable `scip_commit_jvm_note` row, _Notes_ below) empties the entry first, the marker
+kept, so it downloads the entry's dependencies again. The tier refuses, with kind
+`permission`, an existing entry directory that holds anything and that it did not mark,
+and leaves it as it was. The root must be a directory of its own: one that is or holds
+HOME, the Loom install or the env file, or that is, holds or sits in
 `LOOM_CODE_REPOS_ROOT`, `LOOM_CODE_SCIP_CHECKOUT_DIR`, a tier checkout beside it
 (`<LOOM_CODE_SCIP_CHECKOUT_DIR>.<tier>`) or `LOOM_CODE_SCIP_GO_MODCACHE`, is a skip naming
 the reason: a tier job can write its checkout, so a root inside a checkout or the
@@ -1377,32 +1379,44 @@ needs. A note of the other kind starts a new `since`. A pass that finds the tier
 keeps the note; a commit that changes a root's build files rebuilds that root at the next
 pass, and the first pass that leaves no source out clears the note.
 
-A skip whose cause lies outside the tree is re-read once that cause changes. With each
-note the worker stores what it was written under, in the entry's `scip_commit_jvm_note`
-state row: the root rules of the release (`ROOT_RULES` in
+A skip whose cause lies outside the tree is re-read once that cause changes. After each
+pass that succeeds the worker stores what the pass ran under in the entry's
+`scip_commit_jvm_note` state row: the root rules of the release (`ROOT_RULES` in
 `scripts/scip_harness/jvm_roots.py`, which a release raises when it builds a root an
-earlier one skipped, or changes a skip reason) and the build tools it found. The first pass
-after an upgrade to a release with higher root rules, or after a build tool appears on the
-host, rebuilds every root: it clears `scip_commit_jvm`, with the detail
-`note inputs changed`, and runs as a full run, which downloads the entry's dependencies
-again. The cleared row keeps the time of the pass that wrote the note, so a file the fast
-tier rewrote since still reads as stale. The worker keeps the row until a pass succeeds
-without a note line, so a failed pass after the note (a broken root, a git error) does not
-stop that rebuild; while the build stays broken, each pass runs in full. An upgrade that
-leaves the root rules alone rebuilds nothing, and neither does an older build that runs
-the entry during a roll. A pass that finds no toolchain keeps the note and skips.
+earlier one skipped, or changes a skip reason), the build tools it found, the commit it
+moved `scip_commit_jvm` to and whether it left sources out (`left_out`). When the last
+such pass left sources out, the first pass after an upgrade to a release with higher root
+rules, or after a build tool appears on the host, rebuilds every root: it clears
+`scip_commit_jvm`, with the detail `note inputs changed`, and runs as a full run, which
+downloads the entry's dependencies again. The cleared `scip_commit_jvm` row keeps the
+time of the pass that wrote the note, so a file the fast tier rewrote since still reads
+as stale. A failed pass leaves the `scip_commit_jvm_note` row as it was, so a failed pass
+after the note (a broken root, a git error) does not stop that rebuild; while the build
+stays broken, each pass runs in full. A set `scip_commit_jvm` gets the same full pass,
+whatever the entry's roots, when the `scip_commit_jvm_note` row does not read: it is
+missing, empty or unreadable, it names another commit than `scip_commit_jvm`, or it says
+no source was left out while a note stands. An upload or an older build's worker may have
+moved the watermark or written the note without the row, reading fewer sources than this
+release, such as Kotlin under a Gradle root, so the time it gave `scip_commit_jvm`
+vouches for no file: the cleared row is dated `1970-01-01 00:00:01` instead, and every
+Java, Kotlin and Scala file reads as stale until the full pass moves the watermark. That
+pass writes the `scip_commit_jvm_note` row, so the rule fires once; while the build
+fails, each pass runs in full and downloads the entry's dependencies again. An upgrade
+that leaves the root rules alone rebuilds nothing else, and an older build that runs the
+entry during a roll rebuilds nothing. A pass that finds no toolchain keeps the note and
+skips.
 
 What each place shows for the tier:
 
-| State                                                  | `code.coverage` (per language)                                                      | Health tab, compiler-tier card                                                                                                                                          | Repository card                                                                                                   | `code.index_status`                                                                                                                                                                                                                                                                              |
-| ------------------------------------------------------ | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Worker switched off                                    | Java, Kotlin and Scala `fast`, unless an upload applied                             | an entry naming `jvm`: the jvm card, watermark unset; an inferred entry: the not-configured card, whose manifest list names `pom.xml`, the Gradle files and `build.sbt` | nothing                                                                                                           | under Loom Lite, `warnings`: `scip-java is switched off here (LOOM_CODE_SCIP_JVM_DELTA_ENABLED); …`, and, where `code_scip_apply` runs, that no uploaded index has been applied yet; on a server, which cannot tell whether a workers pod runs the tier, the has-not-run warning of the next row |
-| On, before the first pass and during a long first pass | `fast`                                                                              | as above                                                                                                                                                                | nothing                                                                                                           | `warnings`: `scip-java is available for this tree but has not run (code_scip_jvm_delta, code_scip_apply)`                                                                                                                                                                                        |
-| After a pass that applied                              | Java and Kotlin `compiler`; Scala `compiler` where its SemanticDB payloads applied  | the jvm card (an inferred entry gets it once the watermark is set), its watermark and lag                                                                               | nothing: an ok record shows nothing                                                                               | no warning for the tier; `tier_health` holds the ok record                                                                                                                                                                                                                                       |
-| A failed build                                         | unchanged: the rows of an earlier pass stay; a first pass that failed leaves `fast` | the watermark where it was; the lag grows                                                                                                                               | `<branch>: <n> failed passes, <lag> commits behind (JVM build failed): <error line>, first failed <time>. Fix: …` | `tier_health`: state `failing`, kind `jvm_build` or `jvm_dependency`, the end of the output as `error`, its last fixed line as `error_line`, the `fix`; the problems banner past its thresholds                                                                                                  |
-| No build root built                                    | `fast`                                                                              | the watermark at the head                                                                                                                                               | `<branch>: no build root built: <roots and reasons>, since <time>. Fix: …`                                        | `tier_health`: state `unavailable`, kind `jvm_not_built`                                                                                                                                                                                                                                         |
-| Some sources left out                                  | as after a pass that applied; the sources left out keep their `fast` rows only      | the watermark at the head                                                                                                                                               | `<branch>: some sources not built: <roots and reasons>, since <time>. Fix: …`                                     | `tier_health`: state `unavailable`, kind `jvm_partly_built`                                                                                                                                                                                                                                      |
-| Rebuilding after a note's inputs changed               | unchanged until the full pass applies                                               | as before the first pass                                                                                                                                                | the record that stood: the note, or a failure since                                                               | `warnings`: `scip-java is available for this tree but has not run (…)`; `state.scip_commit_jvm` empty with the detail `note inputs changed`, which tells it from a tier that stopped                                                                                                             |
+| State                                                                               | `code.coverage` (per language)                                                      | Health tab, compiler-tier card                                                                                                                                          | Repository card                                                                                                   | `code.index_status`                                                                                                                                                                                                                                                                              |
+| ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Worker switched off                                                                 | Java, Kotlin and Scala `fast`, unless an upload applied                             | an entry naming `jvm`: the jvm card, watermark unset; an inferred entry: the not-configured card, whose manifest list names `pom.xml`, the Gradle files and `build.sbt` | nothing                                                                                                           | under Loom Lite, `warnings`: `scip-java is switched off here (LOOM_CODE_SCIP_JVM_DELTA_ENABLED); …`, and, where `code_scip_apply` runs, that no uploaded index has been applied yet; on a server, which cannot tell whether a workers pod runs the tier, the has-not-run warning of the next row |
+| On, before the first pass and during a long first pass                              | `fast`                                                                              | as above                                                                                                                                                                | nothing                                                                                                           | `warnings`: `scip-java is available for this tree but has not run (code_scip_jvm_delta, code_scip_apply)`                                                                                                                                                                                        |
+| After a pass that applied                                                           | Java and Kotlin `compiler`; Scala `compiler` where its SemanticDB payloads applied  | the jvm card (an inferred entry gets it once the watermark is set), its watermark and lag                                                                               | nothing: an ok record shows nothing                                                                               | no warning for the tier; `tier_health` holds the ok record                                                                                                                                                                                                                                       |
+| A failed build                                                                      | unchanged: the rows of an earlier pass stay; a first pass that failed leaves `fast` | the watermark where it was; the lag grows                                                                                                                               | `<branch>: <n> failed passes, <lag> commits behind (JVM build failed): <error line>, first failed <time>. Fix: …` | `tier_health`: state `failing`, kind `jvm_build` or `jvm_dependency`, the end of the output as `error`, its last fixed line as `error_line`, the `fix`; the problems banner past its thresholds                                                                                                  |
+| No build root built                                                                 | `fast`                                                                              | the watermark at the head                                                                                                                                               | `<branch>: no build root built: <roots and reasons>, since <time>. Fix: …`                                        | `tier_health`: state `unavailable`, kind `jvm_not_built`                                                                                                                                                                                                                                         |
+| Some sources left out                                                               | as after a pass that applied; the sources left out keep their `fast` rows only      | the watermark at the head                                                                                                                                               | `<branch>: some sources not built: <roots and reasons>, since <time>. Fix: …`                                     | `tier_health`: state `unavailable`, kind `jvm_partly_built`                                                                                                                                                                                                                                      |
+| Rebuilding after a note's inputs changed, or for a watermark without a readable key | unchanged until the full pass applies                                               | as before the first pass                                                                                                                                                | the record that stood: the note, a failure since, or nothing after an ok pass                                     | `warnings`: `scip-java is available for this tree but has not run (…)`; `state.scip_commit_jvm` empty with the detail `note inputs changed`, which tells it from a tier that stopped                                                                                                             |
 
 Limits: the build's output is not removed after a pass; there is no weekly full JVM run;
 Kotlin is indexed under Gradle only, and Scala under Maven and sbt only; Android builds

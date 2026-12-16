@@ -3177,16 +3177,17 @@ full stop covers it.
 164. **A search's read-your-writes under Postgres** (migration
      `071_drop_namespace_write_stamps.sql` drops `loom.namespace_write_stamps`, a table no
      release carried): under the Postgres authority a search of N decides read-your-writes
-     from its barrier's one statement over the deliveries still owed and the unconfirmed
-     markers. N sets and reads no KeeperMap write key, runs no fresh-hit re-read, keeps the
-     empty-pool retry, and keeps no write stamp: the publication lanes judge a send with no
-     outcome by the landings of their own process. A build before N left no marker for a
-     write it cleared or wrote directly, and covered it with the key; N is the first release
-     after 1.4, whose upgrade is a full stop, so no such process serves beside it. A
-     ClickHouse-only deployment keeps the key, its table (`loom.namespace_write_keys`), the
-     fresh-hit re-read and the empty-pool retry: they are a search's only read-your-writes
-     check across replicas. A rollback is the full stop's restore.
-     `tests/unit/test_direct_write_markers.py` checks when N writes a marker,
+     from its gap read of the deliveries not yet settled, which it scores from Postgres, and
+     the unconfirmed markers. N sets and reads no KeeperMap write key, runs no fresh-hit
+     re-read, keeps the empty-pool retry, and keeps no write stamp: the publication lanes
+     judge a send with no outcome by the landings of their own process. A build before N
+     left no marker for a write it cleared or wrote directly, and covered it with the key; N
+     is the first release after 1.4, whose upgrade is a full stop, so no such process serves
+     beside it. A ClickHouse-only deployment keeps the key, its table
+     (`loom.namespace_write_keys`), the fresh-hit re-read and the empty-pool retry: they are
+     a search's only read-your-writes check across replicas. A rollback is the full stop's
+     restore. `tests/unit/test_direct_write_markers.py` checks when N writes a marker,
+     `tests/unit/test_search_overlay.py` what a search's gap read reads,
      `tests/unit/test_search_barrier.py` what a barrier reads, and
      `tests/unit/test_search_read_your_writes.py` that a search under Postgres reads no key;
      the mixed-version gate does not check this rule.
@@ -6097,11 +6098,11 @@ full stop covers it.
      the window is uploaded again by its next run; `loom code scip-retry <batch_id>`
      applies the failed batch once N runs the workers, as long as no later JVM batch has
      applied. N-1 neither reads nor writes `scip_commit_jvm` or `scip_stale:jvm:` marks.
-     Its `scip_stale_paths` reads the JVM tier's `.java` and `.scala` compiler rows
-     against `scip_commit`: in a namespace with both a C++ tier and a JVM tier, a Java or
-     Scala file the fast tier rewrote reads as current once the C++ watermark passes
-     its file row, so N-1 serves that file's older JVM edges as current; in a
-     JVM-only namespace `scip_commit` is unset and those rows read as stale. N appends
+     Its `scip_stale_paths` reads the JVM tier's `.java`, `.kt` and `.scala` compiler
+     rows against `scip_commit`: in a namespace with both a C++ tier and a JVM tier, a
+     Java, Kotlin or Scala file the fast tier rewrote reads as current once the C++
+     watermark passes its file row, so N-1 serves that file's older JVM edges as current;
+     in a JVM-only namespace `scip_commit` is unset and those rows read as stale. N appends
      `scip_commit_jvm` to the counts fingerprint only once it is set, so the builds agree
      on the shared `coverage` row of every namespace without a JVM tier; in one with a
      JVM tier each build computes and publishes that row again after the other
@@ -6367,18 +6368,34 @@ full stop covers it.
      worker, which is on by default, so an operator stops host runs of the upload harness
      before the upgrade. N's harness yields where N's worker runs the entry, and N's
      `loom code entry-lock --tier` records nothing for a yielding run; N-1's records it
-     as ok. N's worker keeps the entry's dependency caches in `code_scip_jvm_cache` and
-     its note's inputs in `scip_commit_jvm_note`, which N-1 neither reads, writes nor
-     clears: a note N-1 left without a key gets one full pass from N, and a key of N's
-     that N-1 leaves in place, after a pass of it that left nothing out, costs at most
-     one full pass more. Builds from this release on rebuild every root of an entry only
-     for a key written under lower root rules, or without a build tool they find,
-     whatever record stands, so a roll between two such builds that moves an entry (its
-     shard between pods, or the workers lease) rebuilds it only when the older build
-     wrote the key and the newer one builds more. N's mirror round sweeps the compiler
-     tiers' cache roots and removes only directories whose marker names the root's tier;
-     N-1 sweeps none, so a removed repository's caches stay on a host that runs N-1 until
-     N runs there. N's Go worker marks its module cache entries `tier=go`, adopting one
+     as ok. N's worker keeps the entry's dependency caches in `code_scip_jvm_cache` and,
+     after each pass that succeeds, that pass's inputs in `scip_commit_jvm_note`: the
+     root rules, the build tools, the commit it moved `scip_commit_jvm` to and whether it
+     left sources out (`left_out`). N-1 neither reads, writes nor clears the key. N gives
+     an entry whose `scip_commit_jvm` is set one full pass, whatever its roots, when the
+     key is missing, empty or unreadable, names another commit than `scip_commit_jvm`,
+     or says nothing was left out while a note stands, and that pass writes the key.
+     The writer that moved the watermark may have skipped sources, so N clears it dated
+     `1970-01-01 00:00:01`, and N reads every Java, Kotlin and Scala file as stale until
+     the full pass moves it. This covers a Kotlin-only Gradle root under a build that
+     builds no Gradle: the root owns no source that build reads, so it writes no note,
+     while it moves `scip_commit_jvm` past Kotlin edits it does not read. It covers
+     every writer that keeps no key the same way: an N-1 upload, and a worker build
+     before this one, which writes the key empty, writes it without the commit or
+     leaves it alone. Each upload that applies and each pass of such a worker build that
+     succeeds costs N one more full pass of the entry, repeated at every pass while the
+     entry's build fails; a pass that finds the tier current, fails or skips costs
+     nothing. Builds from this release on rebuild every root of an entry whose key
+     says its pass left sources out only for a key written under lower root rules, or
+     without a build tool they find, whatever record stands, so a roll between two such
+     builds that moves an entry (its shard between pods, or the workers lease) rebuilds
+     it only when the older build wrote the key and the newer one builds more. A worker
+     build before this one reads N's key as a note's key under rules no lower than its
+     own, so it rebuilds nothing for it unless it finds a build tool N did not. N's mirror
+     round sweeps the compiler tiers' cache roots and removes only directories whose
+     marker names the root's tier; N-1 sweeps none, so a removed repository's caches
+     stay on a host that runs N-1 until N runs there. N's Go worker marks its module
+     cache entries `tier=go`, adopting one
      an earlier build left unmarked, and N-1's Go worker uses a marked entry as before.
      N's Go worker skips each entry under a module cache root that is not a directory of
      its own (the JVM cache root's rule, `tier_caches.unsafe_root`), where N-1's ran it.
@@ -7412,7 +7429,50 @@ full stop covers it.
      `tests/integration/test_jobs_kinds_pg.py` checks the statements and the plans; the
      mixed-version gate does not check this rule.
 
-385. **A session's kept agent, reading-rule mark and claimed-run check are kept per
+385. **The platform-admin listings and diagnostics keep to what the caller may read** (no
+     migration): N's `/v1/admin/bots.list` lists the bots of the orgs that admit the
+     caller, its `revocations` leaves out the rows that name an org that refuses the
+     caller, and its `workers.status` lists the repositories of the orgs that admit the
+     caller. N's `events.tail`, `budget.violations`, `consumers` and `fleet.cost` grouped
+     by namespace or agent leave out the rows of the restricted namespaces the caller may
+     not read, and its `audit.summary` naming one counts none of them. When a decision
+     cannot be read in one org, or the restricted set of an org a diagnostic reads, N
+     answers 503, and `workers.status` answers without its repositories. A call is
+     answered by the build of the replica it reaches, so each of these holds for every
+     call once every replica runs N. Nothing is stored, so a rollback needs no step.
+     `tests/unit/test_admin_listings_keep_to_admitted_orgs.py` and
+     `tests/unit/test_admin_diagnostics_restricted_namespaces.py` check N's side, and the
+     mixed-version gate does not check this rule.
+
+386. **Speaker erasure** (migration 261: `loom.speaker_suppressions`,
+     `loom.speaker_erasure_items`, the `reference` and `detail` columns of
+     `loom.erasure_requests` and the `decision_keys` column of `loom.erasure_hold_waits`;
+     Postgres migration 073, `loom.speaker_erasure_items`): rule 3.
+     N-1's `ScopeType` refuses `speaker`, and its recovery checkpoints a row without
+     `reference` and `detail`. N-1 never writes a speaker wait row (it has no speaker
+     runner), so only its rows of other scopes, whose `decision_keys` stay empty, take
+     the column's default. N writes a speaker scope only once every live replica runs
+     migration 261 (`machines.fleet_at(SPEAKER_ERASURE_MIGRATION)`); until then
+     `erasure.request` with `scope_type: "speaker"` answers 503 `OVERLOADED` with
+     `retry_after_s` 30, and so does a request of any scope with a non-empty `reference`.
+     The SDKs, the CLI and the dashboard show the server's words. After a rollback below
+     N, N-1 reads an unfinished speaker row as an unknown scope that may reach every
+     namespace: intake in the whole org waits until its recovery worker abandons the
+     saga. N-1 applies no suppression entry, so a sync turn, an upload, a turn backfill
+     or a move it runs stores the erased person's turns again, and its release of a hold
+     runs no speaker runner, so those wait rows stay `waiting` until N runs again. Repeat
+     the erasure once N serves. `knowledge.move`'s `suppressed` reason and
+     `suppression_entry`, and the speaker counts of `erasure.status` and `erasure.list`,
+     are N's. N-1 does not read `erasure.list`'s `person_email`: it names the field in
+     `ignored_args` and answers every erasure the caller may see. The SDKs raise
+     `NotAppliedError` on that answer (`APPLIED_FIELDS`), and `loom erasure list --email`
+     and the dashboard's Find by email show "Not every Loom replica can find erasures by
+     email yet; retry in a minute." and no rows, never another person's erasures as this
+     person's. The tables stay after a rollback, and N-1 never reads them.
+     `tests/unit/test_erasure_authz_matrix.py` checks both gates; the mixed-version gate
+     does not check this rule.
+
+387. **A session's kept agent, reading-rule mark and claimed-run check are kept per
      caller on N** (`POST /mcp`, `DELETE /mcp`; no migration, no stored form): N keeps
      the agent a session's client name gave it, whether the reading rule of
      `loom_search` was sent and the positive check of a run `X-Loom-Run-Id` claims for

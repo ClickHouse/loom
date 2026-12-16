@@ -149,19 +149,29 @@ def register_decisions_cli(sub: Any) -> None:
 
 
 def _cmd_extract(args: argparse.Namespace) -> int:
-    from server.memory.app.decision_extract import extract_document
+    from server.core.background import TaskSet
+    from server.erasure.app import speaker_saga
+    from server.memory.app.decision_extract import extract_document, finish_writes
 
     async def _run(_ch: Any) -> int:
-        report = await extract_document(
-            args.org,
-            args.namespace,
-            args.source_uri,
-            dry_run=bool(args.dry_run),
-            repo=args.repo,
-            into=args.into,
-            max_per_section=args.max_per_section,
-            window_chars=args.window_chars,
-        )
+        writes = TaskSet()
+        try:
+            report = await extract_document(
+                args.org,
+                args.namespace,
+                args.source_uri,
+                dry_run=bool(args.dry_run),
+                repo=args.repo,
+                into=args.into,
+                max_per_section=args.max_per_section,
+                window_chars=args.window_chars,
+                writes=writes,
+            )
+        finally:
+            await finish_writes(writes)
+        if not args.dry_run:
+            # A decision quoting a person a speaker erasure keeps out goes once written.
+            await speaker_saga.after_mined(args.org, args.namespace, args.source_uri)
         print_report(report)
         return exit_code(report)
 
