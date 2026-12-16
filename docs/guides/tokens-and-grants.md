@@ -105,8 +105,8 @@ profile's session. A hint for a run given neither option names the server of
 the session stored without `--profile` when `LOOM_BASE_URL` is unset; when it
 is set, `loom login` signs in there, as the run did, and the hint names no
 server. A sign-in hint never repeats `--org`, which at `loom login` picks the
-org's cell. A message of the Python or TypeScript SDK that tells you to sign in
-names the whole command, such as
+org's cell. A message of the Python, TypeScript or Go SDK that tells you to sign
+in names the whole command, such as
 `loom login --server https://loom.example.com --profile work`: the server the
 session was at or the client was built for, and the profile the client holds.
 
