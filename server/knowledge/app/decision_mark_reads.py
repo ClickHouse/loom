@@ -5,11 +5,11 @@ scenarios, outcomes and who changed a decision come from here (`decision_targets
 
 `page_decisions` reads what the reader may know of every decision a page's decision
 marks name, with a get's Rests on keys and the state of those of them that left;
-`DecisionPage.served` words one part and runs no statement. `rests_on_read` reads the
-`decisions` entries of a get's Rests on list (its edges come with the get's other links)
-and `rests_on_out` serves it. A failed decision read serves its parts and entries as
-unread: never as current, and never as decisions the reader may not read, which would
-send them to a steward.
+`DecisionPage.served` words one part and runs no statement. A get's Rests on list is the
+`decisions` entries of its parse record (`rests_on_entries`, read with its sections) and
+its rests_on edges (read with its other links), and `rests_on_out` serves it. A failed
+decision read serves its parts and entries as unread: never as current, and never as
+decisions the reader may not read, which would send them to a steward.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import Final, Literal, cast, get_args
+from typing import Final, Literal, NamedTuple, cast, get_args
 
 from server.auth.authz import row_in_scope
 from server.core.background import gather_or_cancel
@@ -46,8 +46,8 @@ from server.knowledge.domain.mark_notes import (
     successor_scenario,
 )
 from server.knowledge.domain.marks import Mark, Part, parsed_at
-from server.knowledge.store import document_parses
 from server.knowledge.store.document_links import LinkRow
+from server.knowledge.store.document_parses import SectionIndexRow
 from server.memory.app import decision_targets
 from server.memory.app.decision_targets import Departure, KeyState, ReaderView, Ref
 from server.memory.domain.decision_schema import is_decision_key
@@ -211,10 +211,28 @@ def decision_part_out(d: ServedDecision) -> DecisionPartOut:
 # ---- A get's Rests on list ----
 
 
+class RestsOnEntries(NamedTuple):
+    """The `decisions` pairs and warnings of a document's parse record."""
+
+    addresses: Sequence[str]  # in frontmatter order
+    warnings: Sequence[LinkWarning]  # key decisions
+
+
+def rests_on_entries(row: SectionIndexRow | None) -> RestsOnEntries | None:
+    """The Rests on entries of a live parse record read with its links
+    (`document_parses.section_index`); None without a record."""
+    if row is None:
+        return None
+    return RestsOnEntries(
+        [address for kind, address in row["fm_links"] if kind == FM_KEY],
+        [w for w in decode_link_warnings(row["link_warnings"]) if w.key == FM_KEY],
+    )
+
+
 @dataclass(frozen=True)
 class RestsOnRead:
     """What a get reads for its Rests on list: the document's live rests_on edges, and the
-    `decisions` pairs and warnings of its parse record."""
+    `decisions` pairs and warnings of its parse record (`RestsOnEntries`)."""
 
     edges: Sequence[LinkRow]
     addresses: Sequence[str]  # in frontmatter order
@@ -249,20 +267,6 @@ class RestsOnRead:
         return [(r.namespace, r.key) for r in named if r is not None] + kept
 
 
-async def rests_on_read(org: str, key: tuple[str, str]) -> RestsOnRead:
-    """The `decisions` pairs and warnings of the live parse record of the document at
-    `key`, with no edges: a get reads its rests_on edges with its other links
-    (`links_read.page_links`)."""
-    rec = await document_parses.frontmatter_links(org, *key)
-    if rec is None:
-        return RestsOnRead((), (), ())
-    return RestsOnRead(
-        (),
-        [address for kind, address in rec["fm_links"] if kind == FM_KEY],
-        [w for w in decode_link_warnings(rec["link_warnings"]) if w.key == FM_KEY],
-    )
-
-
 def _bare(declared: str) -> str:
     """The key of an entry written without a namespace; '' for any other."""
     ref = parse_ref(declared, "")
@@ -275,13 +279,15 @@ def reads_namespace(org: str) -> Callable[[str], Awaitable[bool]]:
     return lambda ns: row_in_scope(org, ns, Role.VIEWER, hides_answer=False)
 
 
-async def namespace_hints(org: str, read: RestsOnRead, *, doc_namespace: str) -> Hints | None:
+async def namespace_hints(
+    org: str, warnings: Iterable[LinkWarning], *, doc_namespace: str
+) -> Hints | None:
     """The namespaces the reader may name each of the first HINTED_KEYS_MAX unknown bare
-    keys of `read` in (`decision_targets.namespace_hints`); None, after a degradation
-    note, when they could not be read."""
+    keys `warnings` name in (`decision_targets.namespace_hints`); None, after a
+    degradation note, when they could not be read."""
     keys = [
         key
-        for w in read.warnings
+        for w in warnings
         if w.code == "unknown" and w.detail != UNVERIFIED and (key := _bare(w.declared))
     ][:HINTED_KEYS_MAX]
     if not keys:

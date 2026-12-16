@@ -263,7 +263,8 @@ its state and reason alone.
   marks (the answer's `degraded` names `marks_unread`).
 - `rests_on`, the decisions the document rests on, in the order its `decisions:`
   frontmatter names them, each in its state ([the Rests on list](#the-rests-on-list)).
-  Empty when it names none, null when its marks were not read.
+  Empty when it names none, null when its marks or its links were not read (the answer's
+  `degraded` names `marks_unread` or `links_unread`) or Loom has not parsed its text yet.
 
 These fields are null on a read with `known_as_of` or `revision`: they describe the
 document now.
@@ -612,9 +613,9 @@ Decision superseded: this document rests on "Retry delay for failed upload parts
 The fix follows where the text is changed ([where the text is fixed](#where-the-text-is-fixed)):
 `fix docs/upload.md in acme/shop: in decisions:, replace ... and commit` for a
 repository's document, `fix it in <source>: in decisions:, replace ...` for a synced one.
-An outcome is quoted up to 100 characters. With several changed decisions the note leads
-with two, counts the rest (`+2 more decisions changed`) and ends with one fix listing
-every swap and deletion.
+An outcome is quoted up to 100 characters, and a decision Loom holds no text for is named
+by its key alone. With several changed decisions the note leads with two, counts the rest
+(`+2 more decisions changed`) and ends with one fix listing every swap and deletion.
 
 A successor the reader cannot read is `a decision you cannot read`, with no key, and the
 fix asks someone who can read it or deletes the key. A reader who can read none of the
@@ -631,12 +632,12 @@ Each part carries `decision`, the decision as the reader may know of it: `namesp
 `changed_by`, who made the change (the successor's writer for `superseded`, the
 decision's own for `revised` and `outcome_recorded`). A part whose decision the reader
 cannot read has `readable: false`, every other field empty, `change_kind` included, and
-an opaque `key` (`hidden:<16 hex>`, stable across reads and different in each mark), so
-no answer names the decision or how it changed; the part's `state` (`deleted` when the
-decision left, `revised` when it changed in place) reaches every reader of the document.
-When Loom could not read the
-decisions just now, each part has `unread: true` and the note says to search again
-rather than to ask a steward; the answer's `degraded` names `decisions_unread`.
+an opaque `key` (`hidden:<16 hex>`, stable across reads while the deployment's root secret
+is unchanged, and different in each mark), so no answer names the decision or how it
+changed; the part's `state` (`deleted` when the decision left, `revised` when it changed
+in place) reaches every reader of the document. When Loom could not read the decisions
+just now, each part has `unread: true` and the note says to search again rather than to
+ask a steward; the answer's `degraded` names `decisions_unread`.
 
 ### On a search hit
 
@@ -652,8 +653,9 @@ peers ([how a stale section ranks](#how-a-stale-section-ranks)).
 
 `knowledge.get` answers `rests_on`, one entry per decision the frontmatter names, then one
 per entry that names no decision. Each has `state`, `readable`, `namespace`, `key`,
-`declared` (as written), `message`, and when readable `scenario` and `stage` (`proposed`
-for a decision not yet chosen):
+`declared` (as written when a warning names it, else the address as a note prints it),
+`message`, and when readable `scenario` and `stage` (`proposed` for a decision not yet
+chosen):
 
 | `state`          | `message`                                                                                                                                                                                                                                                |
 | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

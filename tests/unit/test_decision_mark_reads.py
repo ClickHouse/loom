@@ -10,7 +10,8 @@ know of or to an erased one."""
 
 from __future__ import annotations
 
-from dataclasses import replace
+import json
+from dataclasses import asdict, replace
 from datetime import datetime
 from typing import Any
 
@@ -20,8 +21,10 @@ from server.erasure.domain.scopes import ERASED
 from server.knowledge.app import decision_mark_reads
 from server.knowledge.app.decision_mark_reads import (
     DecisionPage,
+    RestsOnEntries,
     RestsOnRead,
     decision_part_out,
+    rests_on_entries,
     rests_on_out,
 )
 from server.knowledge.domain.decision_links import join_address, split_address
@@ -419,11 +422,22 @@ async def test_a_failed_hint_read_leaves_the_generic_hint(monkeypatch: pytest.Mo
     monkeypatch.setattr(decision_targets, "namespace_hints", fails)
     degradations.begin()
     bare = "decision:" + "3" * 16
-    read = RestsOnRead([], [f"{DOC_NS}/{bare}"], [warn("unknown", bare)])
-    assert await decision_mark_reads.namespace_hints("acme", read, doc_namespace=DOC_NS) is None
+    hinted = [warn("unknown", bare)]
+    assert await decision_mark_reads.namespace_hints("acme", hinted, doc_namespace=DOC_NS) is None
     assert degradations.current() == ["knowledge: decision_hints_unread (ConnectionError)"]
-    none = RestsOnRead([], [addr("3")], [warn("unknown", addr("3"))])
-    assert await decision_mark_reads.namespace_hints("acme", none, doc_namespace=DOC_NS) == {}
+    qualified = [warn("unknown", addr("3"))]
+    assert await decision_mark_reads.namespace_hints("acme", qualified, doc_namespace=DOC_NS) == {}
+
+
+def test_rests_on_entries_are_the_records_decisions_pairs_and_warnings() -> None:
+    """Fails when the list takes a replaces link or warning of the record for a decision."""
+    replaced = {"code": "replaces_unknown", "key": "replaces", "declared": "old.md", "detail": ""}
+    row: Any = {
+        "fm_links": [("replaces", "docs/old.md"), ("decisions", addr("a"))],
+        "link_warnings": json.dumps([replaced, asdict(warn("unknown", addr("b")))]),
+    }
+    assert rests_on_entries(row) == RestsOnEntries([addr("a")], [warn("unknown", addr("b"))])
+    assert rests_on_entries(None) is None
 
 
 def test_departed_names_not_live_keys_and_kept_edges() -> None:

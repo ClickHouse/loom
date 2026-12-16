@@ -1345,7 +1345,8 @@ class KnowledgeGetOutput(BaseModel):
     # live, as you may know of them; [] when it replaces none, null when not read.
     replaces: list[ReplacesOut] | None = None
     # The decisions this document rests on, in frontmatter order, as you may know of
-    # them; [] when it names none, null when they were not read (as stale_sections).
+    # them; [] when it names none, null when its marks or its links were not read
+    # (degraded names marks_unread or links_unread) or no parse record holds its text yet.
     rests_on: list[RestsOnOut] | None = None
     # Whether an agent's change of the document is refused: a person protected it, or a
     # protected prefix of its namespace covers it.

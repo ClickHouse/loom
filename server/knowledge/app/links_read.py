@@ -5,11 +5,11 @@ know of the documents they name (FR-37, FR-37a, FR-39, FR-40).
 naming them and a get's rests_on edges; `serve` decides, in one readability read for
 every document those name and one read of the live ones, what each edge says to the
 reader: a source they cannot read, or one that is no longer available, is named by its
-state alone, and so is a replacer they cannot read. A read of marks runs them in its two
-rounds (`read_links`, then `serve_read`), and a failed read serves the page without its
-sources and replacers. `derived_from` serves the same sources to a read without marks,
-`derived_into` lists the readable live pages built from a document, and `replacers` each
-document's live replacer.
+state alone, and so is a replacer they cannot read. A read of marks runs them beside its
+own two rounds (`read_links`, then `serve_read`), and a failed read serves the page
+without its sources and replacers. `derived_from` serves the same sources to a read
+without marks, `derived_into` lists the readable live pages built from a document, and
+`replacers` each document's live replacer.
 """
 
 from __future__ import annotations

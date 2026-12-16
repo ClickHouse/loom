@@ -177,35 +177,38 @@ TEMPLATES: dict[str, str] = {
     ),
     # A decision mark's note (`decision_note`): a lead per changed decision its reader can
     # read, then what to check and the fix (`decision_fix`). `{key}` and `{s_key}` print a
-    # key as the document names it (bare in the decision's own namespace).
+    # key as the document names it (bare in the decision's own namespace); a decision
+    # with no record yet has no scenario, and its lead names its key alone.
     "decision.lead.superseded": (
-        'Decision superseded: this document rests on "{scenario}" ({key}), superseded[ on '
-        '{date}] by "{s_scenario}" ({s_key})[, which decided: "{s_outcome}"]'
+        'Decision superseded: this document rests on[ "{scenario}"] ({key}), superseded[ on '
+        '{date}] by[ "{s_scenario}"] ({s_key})[, which decided: "{s_outcome}"]'
     ),
     "decision.lead.superseded_unread": (
-        'Decision superseded: this document rests on "{scenario}" ({key}), superseded[ on '
+        'Decision superseded: this document rests on[ "{scenario}"] ({key}), superseded[ on '
         "{date}] by a decision you cannot read"
     ),
     "decision.lead.superseded_none": (
-        'Decision superseded: this document rests on "{scenario}" ({key}), superseded[ on {date}]'
+        'Decision superseded: this document rests on[ "{scenario}"] ({key}), superseded[ on {date}]'
     ),
     "decision.lead.revised": (
-        'Decision revised: "{scenario}" ({key}) was revised[ on {date}][; it now decides: '
+        'Decision revised:[ "{scenario}"] ({key}) was revised[ on {date}][; it now decides: '
         '"{outcome}"]'
     ),
     "decision.lead.outcome_worked": (
-        'Decision outcome recorded: "{scenario}" ({key}) was recorded as working[ on {date}]'
+        'Decision outcome recorded:[ "{scenario}"] ({key}) was recorded as working[ on {date}]'
     ),
     "decision.lead.outcome_failed": (
-        'Decision outcome recorded: "{scenario}" ({key}) was recorded as not working[ on {date}]'
+        'Decision outcome recorded:[ "{scenario}"] ({key}) was recorded as not working[ on {date}]'
     ),
     "decision.lead.outcome_unknown": (
-        'Decision outcome recorded: "{scenario}" ({key}) had its outcome recorded[ on '
+        'Decision outcome recorded:[ "{scenario}"] ({key}) had its outcome recorded[ on '
         '{date}][: "{realized}"]'
     ),
-    "decision.lead.changed": 'Decision changed: "{scenario}" ({key}) changed[ on {date}]',
-    "decision.lead.retired": 'Decision withdrawn: "{scenario}" ({key}) was withdrawn[ on {date}]',
-    "decision.lead.expired": 'Decision expired: "{scenario}" ({key})[ was valid until {date}]',
+    "decision.lead.changed": 'Decision changed:[ "{scenario}"] ({key}) changed[ on {date}]',
+    "decision.lead.retired": (
+        'Decision withdrawn:[ "{scenario}"] ({key}) was withdrawn[ on {date}]'
+    ),
+    "decision.lead.expired": 'Decision expired:[ "{scenario}"] ({key})[ was valid until {date}]',
     "decision.tail.superseded": "; check that this document matches it before relying on it; {fix}",
     "decision.tail.revised": "; compare it with what this document says; {fix}",
     "decision.tail.outcome_worked": (

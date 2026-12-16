@@ -8,7 +8,9 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from server.knowledge.app.decision_mark_reads import DecisionPage
 from server.knowledge.domain import mark_notes
+from server.knowledge.domain.decision_links import split_address
 from server.knowledge.domain.document_links import LinkWarning
 from server.knowledge.domain.mark_notes import (
     UNREAD_DECISION,
@@ -18,6 +20,7 @@ from server.knowledge.domain.mark_notes import (
     ServedDecision,
 )
 from server.knowledge.domain.text_owner import LOOM_OWNER, TextOwner
+from server.memory.app.decision_targets import ReaderView
 from tests.unit._served_marks import (
     D2,
     DECIDED_ON,
@@ -26,8 +29,10 @@ from tests.unit._served_marks import (
     SCENARIO,
     D,
     changed,
+    decision_change,
     decision_mark,
     part,
+    stored_decision_mark,
     superseded,
 )
 
@@ -361,3 +366,31 @@ def test_a_revision_beside_a_supersession_swaps_once_and_confirms_once() -> None
     text = note(superseded(), changed("revised", printed=other))
     assert text.endswith(f"; {LOOM_FIX}, then confirm it is still accurate")
     assert text.count("confirm it is still accurate") == 1
+
+
+def test_a_decision_with_no_record_is_named_by_its_key() -> None:
+    """A decision row whose record was never written reads readable with no text
+    (`ReaderView(True)`): a lead names it, and such a successor, by key alone, never as
+    `""`."""
+    (sup,) = stored_decision_mark().parts
+    textless = {split_address(D): ReaderView(True), split_address(D2): ReaderView(True)}
+    assert note(DecisionPage(textless).served(sup, "team-arch")) == (
+        f"Decision superseded: this document rests on ({D}), superseded on 2026-12-14 by "
+        f"({D2}); check that this document matches it before relying on it; {LOOM_FIX}"
+    )
+    readable_successor = textless | {split_address(D2): ReaderView(True, scenario=S2_SCENARIO)}
+    assert note(DecisionPage(readable_successor).served(sup, "team-arch")).startswith(
+        f'Decision superseded: this document rests on ({D}), superseded on 2026-12-14 by "'
+        f'{S2_SCENARIO}" ({D2})'
+    )
+    leads = {
+        "revised": f"Decision revised: ({D}) was revised on 2026-12-14;",
+        "retired": f"Decision withdrawn: ({D}) was withdrawn on 2026-12-14;",
+        "expired": f"Decision expired: ({D}) was valid until 2026-12-14;",
+        "outcome_recorded": f"Decision outcome recorded: ({D}) was recorded as working on",
+    }
+    for kind, lead in leads.items():
+        change = decision_change(change_kind=kind, successor="", worked=True)
+        (p,) = stored_decision_mark(change).parts
+        text = note(DecisionPage(textless).served(p, "team-arch"))
+        assert text.startswith(lead) and '""' not in text, text

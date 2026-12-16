@@ -1169,9 +1169,9 @@ def _living(
     """Set where the document's text is changed, its protection under `rules`, the line on
     how the caller changes it and, when its marks were read, its open marks with each
     section's heading line, each telling a writer to leave a section an open draft of the
-    document changes (from `reads`), and the decisions it rests on, and, when its links
-    were read too, the documents it was built from, the documents it replaces and the one
-    that replaces it."""
+    document changes (from `reads`), and, when its links were read too, the decisions it
+    rests on (from a parse record of its text), the documents it was built from, the
+    documents it replaces and the one that replaces it."""
     owner = text_owner(
         source_uri=row.source_uri,
         tags=row.tags,
@@ -1205,7 +1205,7 @@ def _living(
     output.stale_sections = marks_read.mark_outs(
         doc, owner=owner, mode=mode, draft_clears=lambda m: m.mark_id in cleared, lines=lines
     )
-    if page.rests_on is not None:
+    if page.rests_on is not None and index is not None:  # read from a record of this text
         decided = next((r.mark for r in raw if r.mark.cause == "decision" and r.mark.open), None)
         output.rests_on = decision_mark_reads.rests_on_out(
             page.rests_on, decided, page.decisions, doc_namespace=row.namespace, hints=page.hints

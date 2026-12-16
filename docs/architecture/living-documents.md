@@ -737,25 +737,27 @@ passage, in a `knowledge.synthesize` citation and in `knowledge.get`.
 **Two read rounds per page.** `marks_read.marks_for` reads a page of documents in at most
 two dependent rounds. The first reads the documents' open marks (`document_marks.open_reads`,
 point ranges of the open table's key) beside their parse records
-(`document_parses.section_index`, no properties, warnings or links) and their edges
-(`links_read.read_links`). The second reads the
+(`document_parses.section_index`, no properties or anchor warnings). The second reads the
 sections that track code (`document_anchors.tracking_of`, aggregated per section in
 ClickHouse and bounded by the code namespaces round one named), whether the caller reads
 each of those code namespaces (`CodeReaders.reads_many`, one authorization check per
 code namespace) and the repositories' check states (`check_state.check_states`, cached a
 minute), and beside them what the reader may know of every decision the page's decision
 marks name (`decision_mark_reads.page_decisions`: one `decision_targets.reader_view` for
-the page's parts and their successors, deduplicated) and of the documents the edges name
-(`links_read.serve_read`). A get also reads its Rests on list in round one: its `rests_on`
-edges in the statement that reads its other edges, and its parse record's `decisions`
-pairs and warnings, a point read of those two columns
-(`decision_mark_reads.rests_on_read`). In round two it reads the list's keys' views, the
-state of those that left (`decision_targets.key_states`) and the namespaces its unknown
-bare keys may be named in (`decision_mark_reads.namespace_hints`); only a key that left
-superseded adds one more read, its successor's view. Search runs both rounds beside its own document read (`hit_documents.fill`),
-`context.pack` beside the read of its passages' documents (`hit_marks.mark_passages`),
-whose rows also give a worker copy's source state, and `knowledge.get` starts the first
-beside its row read. A page with no open mark and no anchored document reads nothing past
+the page's parts and their successors, deduplicated). The documents' edges are read and
+served beside both rounds (`links_read.read_links`, then `serve_read`). A get also reads
+its Rests on list: its parse record's `decisions` pairs and warnings in round one's
+statement (`section_index` with `links`), and its `rests_on` edges in the statement that
+reads its other edges. Its decision read in round two waits for those edges, and reads,
+beside the decisions' views, the state of the keys that left
+(`decision_targets.key_states`) and the namespaces its unknown bare keys may be named in
+(`decision_mark_reads.namespace_hints`). Two kinds of entry read past round two: a key
+that left superseded reads its successor's key and then the successor's view, one after
+the other, and an unknown bare key reads the namespaces that hold it, then checks up to
+10 of them one after another. Search runs both rounds beside its own document read
+(`hit_documents.fill`), `context.pack` beside the read of its passages' documents
+(`hit_marks.mark_passages`), whose rows also give a worker copy's source state, and
+`knowledge.get` starts the first beside its row read. A page with no open mark and no anchored document reads nothing past
 round one. The answers of a get, an outline and a document's history name no tracking
 section, so their reads (`tracking=False`) skip the tracking read, a FINAL read of the
 anchors table, and their round two reads only for the repositories their code marks name:
@@ -783,11 +785,11 @@ kind and who changed it are served only to a reader of the decision, its success
 and scenario only to a reader of the successor, and a part the reader cannot read is
 served under an opaque key, `hidden:` and 16 hex of an HMAC-SHA-256 of the mark id and the
 part key under a key derived from the deployment's root secret (`marks_read.hidden_key`):
-stable across reads and different in two marks, so two documents' hidden parts do not
-correlate, and a reader who holds the mark id and the keys the document's `decisions:`
-names cannot test which of them changed. The part's `state` (`revised`, `deleted`, `gone`)
-is stored on the mark and is not redacted: the worklist serves a mark's worst state to
-every reader of the namespace. Every note and field below
+stable across reads while that secret is unchanged and different in two marks, so two
+documents' hidden parts do not correlate, and a reader who holds the mark id and the keys
+the document's `decisions:` names cannot test which of them changed. The part's `state`
+(`revised`, `deleted`, `gone`) is stored on the mark and is not redacted: the worklist
+serves a mark's worst state to every reader of the namespace. Every note and field below
 reads the served view, so no surface composes text from unredacted rows.
 
 **Which marks apply to a hit.** A hit names a section by its heading path.
@@ -2135,7 +2137,7 @@ again on the next pass. It is the backstop for an older build's writes, a crash 
 a publish and its effects, a failed view write and an erasure's scrub.
 
 **Reads.** `marks_read.marks_for` reads the page's edges beside its two rounds
-(`links_read.read_links` in round one, then `serve_read`): one readability read
+(`links_read.read_links`, then `serve_read`): one readability read
 (`link_targets.readable`: VIEWER reach and not a withheld copy) for every source of the
 page and one title read for the readable live ones. A failed links read is noted
 `links_unread` and leaves the sources out (`derived_from` is null on `knowledge.get`),
@@ -2311,7 +2313,10 @@ per declared address in frontmatter order, then one per address only a warning n
 pair): not linked yet, unread, unreadable, changed by an open part, kept by a confirm
 after the decision left, current, or not linked as its stored warning says. An entry
 says a decision left before it was named only to a reader of it, and reads unread when
-the decisions could not be read.
+the decisions could not be read. The list comes only from a parse record current for the
+document's text (`is_current`, as a list row's properties), and only beside its edges:
+`rests_on` is null while no record holds the text, and when the marks or the links could
+not be read.
 
 ## Invariants
 
@@ -2330,8 +2335,10 @@ the decisions could not be read.
 - A mark reaches a reader only through `marks_read.served`, and a note only from the
   served view.
 - A page's marks cost at most two dependent read rounds, and one authorization check per
-  code namespace; a get whose Rests on list names a decision that left superseded adds
-  one read, that successor's view.
+  code namespace. A get's Rests on list reads more only for the entries that need it: a
+  key that left superseded reads its successor's key and then its view after round two's
+  state read, and an unknown bare key reads the namespaces that hold it, then checks up
+  to 10 of them one after another.
 - A decision's key, text and change kind reach only a reader of that decision; its
   part's stored state (`revised`, `deleted`, `gone`) reaches every reader of the document.
 - A confirm writes nothing until every entry's note, address, commit and repository were

@@ -402,8 +402,9 @@ class RestsOnOut(BaseModel):
     # a not_linked or not_linked_yet entry names the address its frontmatter declares.
     namespace: str = ""
     key: str = ""
-    # The entry as the frontmatter writes it; '' when unreadable or unread, and for
-    # limit_exceeded.
+    # The entry as the frontmatter writes it when a warning names it, else its address as
+    # a note prints it (bare in the document's namespace); '' when unreadable or unread,
+    # and for limit_exceeded.
     declared: str = ""
     scenario: str = ""
     # decided or proposed (shown as Undecided); '' unless readable.

@@ -3,23 +3,23 @@ neither, from rows as a later build writes them: a stale list narrowed by cause,
 repository's stale list holding its own document marked only by a decision, and a list
 of the documents resting on one decision; every read of a marked document answers,
 naming a decision's key, text and change only to a reader of it, and a get serves the
-document's Rests on list with each decision's scenario and stage; a
-revision that removes the whole `decisions` key ends the document's `rests_on` edges and
-closes its decision parts, and one whose frontmatter cannot be read keeps them; a move
-carries the edges and the mark, and a restore brings back the edges its delete ended; the
-tombstone purge and both erasures reach `rests_on` rows.
+document's Rests on list with each decision's scenario and stage, and none from a parse
+record of another text; a revision that removes the whole `decisions` key ends the
+document's `rests_on` edges and closes its decision parts, and one whose frontmatter
+cannot be read keeps them; a move carries the edges and the mark, and a restore brings
+back the edges its delete ended; the tombstone purge and both erasures reach `rests_on`
+rows.
 
 A defect these fail on: a `cause` filter that keeps another cause's marks, a `repo`
 filter that reads no namespace holding only a decision mark (a decision part names no
-repository), a `rests_on`
-filter that lists a document resting on another decision, a read that refuses a
-`decision` cause or a `decision` part, a part or a hit naming a decision its reader cannot
-read, a note or a Rests on entry without the text of one it can, a revision that leaves a
-`rests_on` edge live for a
-document that no longer names a decision, or ends one on a frontmatter it cannot read, a
-move or a delete and restore that leaves an open decision mark with no live edge, and a
-keyed statement whose bound enum type cannot hold `rests_on` (a purge or an erasure that
-fails or leaves the row).
+repository), a `rests_on` filter that lists a document resting on another decision, a
+read that refuses a `decision` cause or a `decision` part, a part or a hit naming a
+decision its reader cannot read, a note or a Rests on entry without the text of one it
+can, a Rests on list served from a record of another text, a revision that leaves a
+`rests_on` edge live for a document that no longer names a decision, or ends one on a
+frontmatter it cannot read, a move or a delete and restore that leaves an open decision
+mark with no live edge, and a keyed statement whose bound enum type cannot hold
+`rests_on` (a purge or an erasure that fails or leaves the row).
 
 Skips without LOOM_BASE_URL and LOOM_CH_HOST.
 """
@@ -513,6 +513,24 @@ def test_get_serves_the_entries_waiting_for_the_upgrade(loom: _Loom) -> None:
         ("not_linked_yet", d, "Not linked yet: links start when the server upgrade finishes")
         for d in waiting
     ]
+
+
+def test_get_serves_no_rests_on_list_from_a_record_of_another_text(loom: _Loom) -> None:
+    """A parse record of another text than the live one lists no Rests on entries: the
+    get answers `rests_on: null`, as a list row answers its properties, and still serves
+    its stale list."""
+    loom.write(S, f"---\ndecisions:\n  - {loom.address(D)}\n---\n{S_TEXT}")
+    waiting = {"code": "not_linked_yet", "key": "decisions", "declared": loom.address(D)}
+
+    async def record(**over: Any) -> None:
+        rec = (await document_parses.records(loom.org, loom.ns, [S]))[S]
+        await document_parses.insert([rec | {"version": rec["version"] + 1, **over}])
+
+    run(lambda: record(link_warnings=json.dumps([waiting | {"detail": ""}])))
+    assert len(loom.post("knowledge.get", {"source_uri": S})["rests_on"]) == 1
+    run(lambda: record(content_sha256="0" * 64))
+    got = loom.post("knowledge.get", {"source_uri": S})
+    assert got["rests_on"] is None and got["stale_sections"] == []
 
 
 def _rows(ch: Any, table: str, where: str, params: dict[str, Any]) -> int:
