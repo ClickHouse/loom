@@ -7041,6 +7041,23 @@ full stop covers it.
      `code_status_ttl_s` an N listing served from it shows offers on.
      The mixed-version gate does not check this rule.
 
+365. **A repository's documents follow its id** (no migration): N's ingest pass retires
+     the documents it wrote at `repo-doc:<id>:<path>` in a repository's trunk code
+     namespace under an id the entry does not hold, and records the id it brought the
+     documents under as `repo_id` in the detail of the `repo_documents_head` row. An N-1
+     replica ignores the key, writes the row without it and retires nothing under
+     another id. N reads a row that names no id as not brought over: its next pass
+     repeats the comparison, which writes and retires nothing where nothing changed, so
+     each entry that holds the option is compared once after the upgrade and once more
+     after each pass an N-1 replica completes for it. While replicas derive different
+     ids for one entry, as when a changed remote has not reached every replica, each
+     pass writes the files under the id its replica derives; a pass of N retires the
+     copies under any other id and a pass of N-1 retires none. A file can so be served
+     twice, or written again at each pass, until every replica derives one id; from the
+     next pass of N on, each file has one document. A rollback leaves the `repo_id` key,
+     which N-1 ignores, and the documents as they are. The mixed-version gate does not
+     check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

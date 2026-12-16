@@ -29,7 +29,7 @@ from server.code.app.index import repo_documents as leg
 from server.code.app.index.pass_budget import CodeIngestResult
 from server.code.domain.index import repo_documents as docs
 from server.code.domain.index import repos
-from server.core.errors import ValidationError
+from server.core.errors import LegalHoldError, ValidationError
 from server.knowledge.app import address_copies, writes
 from server.knowledge.store.documents import StoredCopy
 from server.observability import audit
@@ -43,6 +43,12 @@ NS = "code-handbook"
 REMOTE = "https://github.com/acme/handbook.git"
 RID = docs.repo_id(REMOTE, "acme/handbook")
 TEMPLATE = "https://github.com/acme/handbook/blob/{commit}/{path}"
+# The remote the entry is edited to, and the id it then holds.
+MOVED = "https://git.example/acme-renamed/handbook.git"
+MOVED_RID = docs.repo_id(MOVED, "acme/handbook")
+# An id the namespace's entry held before, and one it never held.
+FORMER_RID = docs.repo_id("https://git.example/acme/handbook.git", "acme/handbook")
+OTHER_RID = docs.repo_id("https://git.example/acme/notes.git", "acme/notes")
 # The committer time of the n-th commit a test makes, one day apart.
 _FIRST_DAY = 1_709_294_400  # 2024-03-01T12:00:00Z
 
@@ -96,6 +102,7 @@ class World:
         for name in ("ls_tree_blobs", "show_file", "last_commit"):
             monkeypatch.setattr(gitrepo, name, self._counted(name, getattr(gitrepo, name)))
         monkeypatch.setattr(address_copies, "page", self._page)
+        monkeypatch.setattr(address_copies, "outside", self._former)
         monkeypatch.setattr(address_copies, "held", self._held)
         monkeypatch.setattr(address_copies, "owed", self._owed)
         monkeypatch.setattr(writes, "handle_knowledge_upsert", self._upsert)
@@ -194,12 +201,27 @@ class World:
             )
         return out
 
+    async def _former(
+        self, org: str, ns: str, prefix: str, keep: str, actor: str, after: str, limit: int
+    ) -> list[str]:
+        assert (org, ns) == (ORG, self.cfg.namespace)
+        self.calls["former"] += 1
+        return sorted(
+            uri
+            for uri, doc in self.docs.items()
+            if uri.startswith(prefix)
+            and not (keep and uri.startswith(keep))
+            and doc.actor == actor
+            and uri > after
+        )[:limit]
+
     async def _held(self, org: str, ns: str, uri: str) -> Any:
         self.calls["held"] += 1
         return self.docs.get(uri)
 
     async def _owed(self, org: str, ns: str, prefix: str, actor: str) -> bool:
-        assert actor == leg.ACTOR and prefix == docs.address_prefix(RID)
+        # a commit under any id the namespace's entry held, not only the current one
+        assert actor == leg.ACTOR and prefix == docs.ADDRESS_ROOT
         return self.owed
 
     async def _upsert(
@@ -228,10 +250,14 @@ class World:
         self.audits.append((event, kw["actor"], kw["subject"]))
         return ""
 
-    def caller_document(self, path: str, text: str = "a person's own note") -> None:
-        """A document some other writer holds at the address of the file at `path`."""
-        self.docs[_uri(path)] = SimpleNamespace(
-            source_uri=_uri(path),
+    def caller_document(
+        self, path: str, text: str = "a person's own note", *, rid: str = RID
+    ) -> str:
+        """A document some other writer holds at the address of the file at `path`
+        under `rid`; its address."""
+        uri = docs.address(rid, path)
+        self.docs[uri] = SimpleNamespace(
+            source_uri=uri,
             content=text,
             title=path,
             tags=[],
@@ -240,6 +266,28 @@ class World:
             source_class="asserted",
             user_id="-",
         )
+        return uri
+
+    def leg_document(self, rid: str, path: str) -> str:
+        """A document the leg wrote for the file at `path` while the namespace's entry
+        held `rid`; its address."""
+        uri = docs.address(rid, path)
+        self.docs[uri] = SimpleNamespace(
+            source_uri=uri,
+            content=f"# {path}\n\nText.\n",
+            title=path,
+            tags=[docs.KIND_TAG, f"repo:{rid}"],
+            metadata="{}",
+            actor=leg.ACTOR,
+            source_class="imported",
+            user_id="-",
+        )
+        return uri
+
+    def move(self, remote: str) -> str:
+        """Replace the entry's remote, as an operator edits it; the id it now holds."""
+        self.cfg = self.members[0] = dataclasses.replace(self.cfg, git_remote=remote)
+        return docs.repo_id(remote, self.cfg.repo)
 
     def metadata(self, path: str) -> dict[str, Any]:
         return json.loads(self.docs[_uri(path)].metadata)
@@ -277,7 +325,11 @@ async def test_an_unchanged_head_reads_nothing(world: World) -> None:
     await world.run()
     assert sorted(world.docs) == sorted(_uri(p) for p in _TREE if p.endswith(".md"))
     assert world.brought == docs.Brought(
-        head=world.head, count=3, left_out=0, digest=world.digest(docs.Options(enabled=True))
+        head=world.head,
+        count=3,
+        left_out=0,
+        digest=world.digest(docs.Options(enabled=True)),
+        repo_id=RID,
     )
 
     await world.run()
@@ -308,6 +360,8 @@ async def test_only_files_whose_blob_changed_are_written(world: World) -> None:
 
     assert world.written == [_uri("docs/runbook.md")]
     assert world.calls["ls_tree_blobs"] == 1 and world.calls["show_file"] == 1
+    # one statement more than the pages: the leg's documents under another id, none here
+    assert world.calls["former"] == 1 and not world.retired
     assert world.docs[_uri("README.md")] is untouched
     doc = world.docs[_uri("docs/runbook.md")]
     assert doc.content == "# Runbook\n\nDrain the queue first.\n" and doc.title == "Runbook"
@@ -409,7 +463,7 @@ async def test_a_path_the_entrys_deny_rules_refuse_is_not_a_document(world: Worl
     assert world.retired == [_uri("vendor/lib/README.md")] and not world.written
     assert sorted(world.docs) == sorted(_uri(p) for p in _TREE if p.endswith(".md"))
     assert world.brought == docs.Brought(
-        head=world.head, count=3, digest=world.digest(docs.Options(enabled=True))
+        head=world.head, count=3, digest=world.digest(docs.Options(enabled=True)), repo_id=RID
     )
     await world.run()
     assert not world.calls
@@ -540,7 +594,9 @@ async def test_turning_it_off_retires_the_legs_documents(world: World) -> None:
     await world.run()
     assert not world.docs and len(world.retired) == 3
     assert world.calls["ls_tree_blobs"] == 0 and world.calls["show_file"] == 0
-    assert world.brought == docs.Brought(digest=world.digest(docs.Options(enabled=False)))
+    assert world.brought == docs.Brought(
+        digest=world.digest(docs.Options(enabled=False)), repo_id=RID
+    )
 
     await world.run()
     assert not world.calls
@@ -552,6 +608,292 @@ async def test_turning_it_off_retires_the_legs_documents(world: World) -> None:
     world.members = [SimpleNamespace(namespace="code-handbook-main"), world.cfg]
     await world.run()
     assert not world.docs and world.brought.head == ""
+
+
+_FILES = sorted(p for p in _TREE if p.endswith(".md"))
+
+
+async def test_a_changed_remote_moves_the_documents_to_the_new_id(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the documents written under the id the entry held before its remote
+    changed stay live: when the pass at the unchanged head reads nothing, when a file
+    has two documents after the next commit, when a former document is retired before
+    the file has its document under the new id, or with no audit row."""
+    world.commit(_TREE)
+    world.option()
+    await world.run()
+    former = [_uri(p) for p in _FILES]
+    assert sorted(world.docs) == former and world.brought.repo_id == RID
+
+    rid = world.move(MOVED)
+    assert rid == MOVED_RID != RID
+    current = [docs.address(rid, p) for p in _FILES]
+    live_at_retirement: list[list[str]] = []
+    delete = writes.handle_knowledge_delete
+
+    async def delete_seeing(request: Any, **kw: Any) -> Any:
+        live_at_retirement.append(sorted(world.docs))
+        return await delete(request, **kw)
+
+    monkeypatch.setattr(writes, "handle_knowledge_delete", delete_seeing)
+    world.audits.clear()
+    await world.run()  # at the same head
+    assert world.written == current and world.retired == former
+    # every file has its document under the new id before the first former one goes
+    assert live_at_retirement[0] == sorted([*current, *former])
+    assert sorted(world.docs) == current
+    assert world.audits == [("knowledge.delete", leg.ACTOR, {"source_uri": u}) for u in former]
+    assert world.docs[docs.address(rid, "README.md")].tags == [docs.KIND_TAG, f"repo:{rid}"]
+    assert world.brought == docs.Brought(
+        head=world.head,
+        count=3,
+        digest=world.digest(docs.Options(enabled=True)),
+        repo_id=rid,
+    )
+
+    await world.run()
+    assert not world.calls and not world.written and not world.retired
+
+    # A commit after the move: the changed file has one document, with the new text.
+    world.commit({"docs/runbook.md": "# Runbook\n\nDrain the queue first.\n"})
+    await world.run()
+    assert world.written == [docs.address(rid, "docs/runbook.md")] and not world.retired
+    assert [d.content for u, d in world.docs.items() if u.endswith(":docs/runbook.md")] == [
+        "# Runbook\n\nDrain the queue first.\n"
+    ]
+    assert sorted(world.docs) == current
+
+
+async def test_turning_it_off_after_a_changed_remote_retires_the_documents_under_every_id(
+    world: World,
+) -> None:
+    """Fails when turning the option off, or an entry that is no longer its repository's
+    trunk, retires the leg's documents under the entry's current id only: the ones under
+    an id the entry held before would stay live, and no later pass would read them."""
+    world.commit(_TREE)
+    world.option()
+    await world.run()
+    current = [_uri(p) for p in _FILES]
+    # As a pass that retires nothing under another id left them.
+    former = [world.leg_document(FORMER_RID, p) for p in _FILES]
+
+    world.option(enabled=False)
+    await world.run()
+    assert not world.docs and sorted(world.retired) == sorted([*current, *former])
+    assert world.calls["ls_tree_blobs"] == 0 and world.calls["show_file"] == 0
+    assert world.brought == docs.Brought(
+        digest=world.digest(docs.Options(enabled=False)), repo_id=RID
+    )
+    await world.run()
+    assert not world.calls
+
+    # On, and the entry no longer its repository's trunk: the same.
+    world.option()
+    await world.run()
+    assert sorted(world.docs) == current
+    former = [world.leg_document(FORMER_RID, p) for p in _FILES]
+    world.members = [SimpleNamespace(namespace="code-handbook-main"), world.cfg]
+    await world.run()
+    assert not world.docs and sorted(world.retired) == sorted([*current, *former])
+    assert world.calls["ls_tree_blobs"] == 0 and world.brought.head == ""
+
+
+async def test_another_writers_document_under_any_id_is_kept(world: World) -> None:
+    """Fails when the leg retires a document another writer holds at a `repo-doc:`
+    address under an id the entry does not hold, whether the read of the former
+    addresses or the read before the retirement finds who wrote it."""
+    world.commit(_TREE)
+    theirs = [
+        world.caller_document("README.md"),  # under the id the entry holds first
+        world.caller_document("README.md", rid=OTHER_RID),
+    ]
+    world.option()
+    await world.run()
+    assert world.brought.count == 2
+
+    rid = world.move(MOVED)
+    await world.run()
+    assert sorted(world.docs) == sorted([*theirs, *(docs.address(rid, p) for p in _FILES)])
+    assert not set(theirs) & set(world.retired) and len(world.retired) == 2
+
+    world.option(enabled=False)
+    await world.run()
+    assert sorted(world.docs) == sorted(theirs) and not set(theirs) & set(world.retired)
+    assert all(world.docs[uri].actor == "human:alice@example.com" for uri in theirs)
+
+    # Taken between the read of the former addresses and the retirement: the read
+    # before the delete finds the other writer.
+    late = world.leg_document(FORMER_RID, "docs/late.md")
+    real_former = address_copies.outside
+
+    async def read_then_take(*args: Any) -> list[str]:
+        uris = await real_former(*args)
+        world.caller_document("docs/late.md", rid=FORMER_RID)
+        return uris
+
+    address_copies.outside = read_then_take  # type: ignore[assignment]
+    try:
+        world.option()
+        await world.run()
+    finally:
+        address_copies.outside = real_former  # type: ignore[assignment]
+    assert world.docs[late].content == "a person's own note" and late not in world.retired
+
+
+async def test_unread_entries_stop_the_leg_before_it_reads_or_retires(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the leg reads, writes or retires a document while the repository's
+    entries are unread, whatever the option says: off, it would retire the documents of
+    a namespace without knowing which entry holds it."""
+    world.commit(_TREE)
+    world.option()
+    await world.run()
+    world.leg_document(FORMER_RID, "README.md")
+    world.commit({"docs/new.md": "# New\n\nText.\n"})  # a pass now has files to compare
+    head_row, held = dict(world.state[docs.HEAD_KEY]), dict(world.docs)
+
+    def unread(org: str, repo: str) -> list[Any]:
+        raise repos.RegistryUnread("the self-service repository registry is not read yet; retry")
+
+    monkeypatch.setattr(leg, "repo_members", unread)
+    for enabled in (True, False):
+        world.option(enabled=enabled)
+        with pytest.raises(repos.RegistryUnread):
+            await world.run()
+        assert not world.calls and not world.written and not world.retired
+        assert world.state[docs.HEAD_KEY] == head_row and world.docs == held
+
+
+async def test_a_cut_retirement_of_former_documents_resumes(world: World) -> None:
+    """Fails when a pass its budget cut among the former documents advances the head
+    row, when the next pass retires one of them twice, or when one stays live."""
+    world.commit({"README.md": "# Handbook\n\nText.\n"})
+    world.option()
+    former = [world.leg_document(FORMER_RID, f"docs/{name}.md") for name in "abcde"]
+
+    # One check before the page read, one before the write, one before the read of the
+    # former addresses, then one before each retirement: two go.
+    result = await world.run(_Budget(units=5))
+    assert world.written == [_uri("README.md")] and world.retired == former[:2]
+    assert result.partial and result.resume == f"{ORG}/{NS}:documents@former 2/5"
+    assert docs.HEAD_KEY not in world.state
+    deletes = list(world.retired)
+
+    result = await world.run()
+    deletes += world.retired
+    assert not result.partial and not world.written
+    assert deletes == former and sorted(world.docs) == [_uri("README.md")]
+    assert world.brought == docs.Brought(
+        head=world.head, count=1, digest=world.digest(docs.Options(enabled=True)), repo_id=RID
+    )
+
+    # Cut before the read of the former addresses: nothing is retired, the head stays.
+    world.leg_document(FORMER_RID, "docs/f.md")
+    world.option(link_template=TEMPLATE)  # a changed option repeats the comparison
+    result = await world.run(_Budget(units=2))
+    assert result.partial and result.resume == f"{ORG}/{NS}:documents@former 0/0"
+    assert world.written == [_uri("README.md")] and not world.retired
+    assert world.brought.digest == world.digest(docs.Options(enabled=True))
+
+
+async def test_a_head_row_that_names_no_id_is_compared_once(world: World) -> None:
+    """Fails when a head row written without the id is taken as brought over, so the
+    documents left under a former id are never read, or when the comparison it causes
+    writes or retires a current document, or repeats at the pass after it."""
+    world.commit(_TREE)
+    world.option()
+    await world.run()
+    digest = world.digest(docs.Options(enabled=True))
+    world.state[docs.HEAD_KEY]["detail"] = json.dumps(
+        {"count": 3, "left_out": 0, "options": digest}, sort_keys=True
+    )
+    assert world.brought == docs.Brought(head=world.head, count=3, digest=digest, repo_id=None)
+
+    await world.run()
+    assert (world.calls["ls_tree_blobs"], world.calls["page"], world.calls["former"]) == (1, 1, 1)
+    assert not world.written and not world.retired and world.calls["show_file"] == 0
+    assert world.brought == docs.Brought(head=world.head, count=3, digest=digest, repo_id=RID)
+
+    await world.run()
+    assert not world.calls
+
+
+async def test_a_held_document_under_a_former_id_is_kept_and_retired_once_free(
+    world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a legal hold on a former document stops the move of the others, when
+    the held one is deleted, when the head row waits for the hold so every pass
+    compares, or when the document stays once the hold is released."""
+    world.commit(_TREE)
+    world.option()
+    await world.run()
+    held = _uri("docs/runbook.md")
+    holds = {held}
+    delete = writes.handle_knowledge_delete
+
+    async def delete_unless_held(request: Any, **kw: Any) -> Any:
+        if request.source_uri in holds:
+            raise LegalHoldError("held", held=[request.source_uri], held_count=1)
+        return await delete(request, **kw)
+
+    monkeypatch.setattr(writes, "handle_knowledge_delete", delete_unless_held)
+    rid = world.move(MOVED)
+    current = [docs.address(rid, p) for p in _FILES]
+    with caplog.at_level("INFO", logger=leg.logger.name):
+        await world.run()
+    assert sorted(world.docs) == sorted([*current, held])
+    assert world.retired == [_uri("README.md"), _uri("docs/design/storage.md")]
+    assert f"repo document {held} kept: LEGAL_HOLD" in caplog.text
+    assert (world.brought.head, world.brought.count, world.brought.repo_id) == (world.head, 3, rid)
+    await world.run()
+    assert not world.calls  # the hold repeats no comparison
+
+    # Released: the next pass that compares retires it.
+    holds.clear()
+    world.commit({"src/main.py": "print('again')\n"})
+    await world.run()
+    assert world.retired == [held] and not world.written and sorted(world.docs) == current
+
+
+async def test_an_entry_whose_remote_names_no_id_keeps_no_documents(world: World) -> None:
+    """Fails when the documents of an entry whose remote names no host, owner and name
+    stay live, when a document another writer holds goes with them, or when the pass
+    lists the tree or pages a prefix for an id the entry does not hold."""
+    world.commit(_TREE)
+    world.option()
+    await world.run()
+    theirs = world.caller_document("notes/kept.md")
+
+    assert world.move("") == ""
+    await world.run()
+    assert sorted(world.docs) == [theirs] and world.retired == [_uri(p) for p in _FILES]
+    assert world.calls["former"] == 1 and not world.written
+    assert world.calls["page"] == 0 and world.calls["ls_tree_blobs"] == 0
+    assert world.brought == docs.Brought(
+        digest=world.digest(docs.Options(enabled=True)), repo_id=""
+    )
+    await world.run()
+    assert not world.calls
+
+
+async def test_the_head_row_names_the_id_the_documents_were_brought_under() -> None:
+    """Fails when the head row's detail loses the id, when a row written without it, or
+    with a value that is no string, reads as naming one, or when such a row loses its
+    count, its left-out count or its digest."""
+    now = docs.Brought(head="abc", count=3, left_out=1, digest="d", repo_id=RID)
+    assert json.loads(now.detail()) == {"count": 3, "left_out": 1, "options": "d", "repo_id": RID}
+    assert docs.brought("abc", now.detail()) == now
+    assert docs.brought("", docs.Brought(repo_id="").detail()).repo_id == ""
+
+    without = json.dumps({"count": 3, "left_out": 0, "options": "d"})
+    assert docs.brought("abc", without) == docs.Brought(
+        head="abc", count=3, left_out=0, digest="d", repo_id=None
+    )
+    for value in (None, 7, True, [RID], {"id": RID}):
+        assert docs.brought("abc", json.dumps({"repo_id": value})).repo_id is None
+    assert docs.brought(None, None) == docs.Brought() and docs.Brought().repo_id is None
 
 
 async def test_removing_the_repository_retires_them(world: World) -> None:
