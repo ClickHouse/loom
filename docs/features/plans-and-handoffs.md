@@ -151,8 +151,9 @@ with the forms. The agent cannot set a workstream: no op or tool binds one.
   three close names. Under a token bounded to one user, a workstream is that user's own, and another
   user's of the same name reads as missing.
 - **Close and reopen.** A closed workstream reads as closed for everyone. Sessions still bound to it keep
-  saving to it and do not reopen it. `loom: work <name>` reopens it, and says that its next steps may be
-  out of date.
+  saving to it and do not reopen it. The turns before `loom: work close` can reach the brief just after
+  it closes, and do not reopen it either. `loom: work <name>` reopens it, and says that its next steps
+  may be out of date.
 - **Which brief a save goes to.** `LOOM_SESSION_BRIEF_KEY`, when set, wins every save, and a workstream
   then only tags the session's memories with `work:<name>`. Otherwise a bound session saves to
   `work/<name>` and an unbound one to `auto/<project>/<branch>`.

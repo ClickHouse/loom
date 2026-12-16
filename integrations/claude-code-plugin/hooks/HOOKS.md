@@ -268,8 +268,10 @@ be written ([Cline hooks](../../cline/README.md#off-the-record)).
   names. Before the binding changes, the brief hand-off saves the turns since
   the brief cursor to the brief they belong to and keeps its cursor past them
   whatever the post answers; a brief lease held past a 2-second wait changes
-  nothing and says the brief is still being saved. A continued workstream's
-  brief, cut to 2,000 characters, goes to the notices file, and the next
+  nothing and says the brief is still being saved. `loom: work close` does
+  not wait for that save, which can land after the close and leaves the
+  brief closed. A continued workstream's brief, cut to 2,000 characters,
+  goes to the notices file, and the next
   prompt that reaches the model gives it to the agent right after the
   switch's line, with the waited scripts' contexts cut whole to keep the
   answer within 10,000 characters; a binding recorded before that prompt

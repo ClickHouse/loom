@@ -431,6 +431,10 @@ async function workAction(action, payload, { view, env, now, deadline, deps }) {
 
   if (sw.op === "close") {
     if (await busy()) return answer(busyLine(old));
+    // The close does not wait for leave's save, whose bound (90 s by default)
+    // outlasts the action's. A save the flusher posts after the close lands on
+    // this brief and leaves it closed: the close mark stays newer than the
+    // brief's created_at, which a save keeps.
     const c = await deps.post(
       "session.brief_close",
       body({ brief_key: `work/${old}`, state: "closed" }),

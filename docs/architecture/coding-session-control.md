@@ -657,7 +657,12 @@ deadline:
   reopened with `session.brief_close` (`state: "open"`) before the binding. The answer and
   the brief notice are built before any write.
 - **Close.** `session.brief_close` (`state: "closed"`), then the binding is cleared; a
-  coded 404 (the brief is gone) clears it too.
+  coded 404 (the brief is gone) clears it too. The close does not wait for `leave`'s
+  save, whose bound (90 seconds by default) outlasts the action's 12 seconds, so the
+  flusher can post that save after the close. It then adds a revision to the closed
+  brief, which stays closed: the close mark stays newer than the brief's `created_at`,
+  which a save keeps. After a close that found the brief gone, that save creates it
+  again, open.
 - **Failures.** A refused request answers with the server's reason, and one that was not
   answered says the server could not be reached; neither binds. An older server's 404
   with a string detail (no `session.brief_close`), and the 503 `OVERLOADED` a fleet still
