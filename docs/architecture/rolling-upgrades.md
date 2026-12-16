@@ -6196,13 +6196,13 @@ full stop covers it.
      the op that drafts documents from code answers, and that op waits until every
      replica runs a build that holds migration `CODE_DRAFT_READER_MIGRATION`
      (`server/knowledge/app/code_drafts.py`), the first migration merged after this
-     reader, so every replica it counts reads such a draft as open. In this build
-     nothing calls the route. N serves `DraftOut.creates`, `DraftOut.drafted_from` and
-     `OpenDraftOut.drafted_from`, which N-1 leaves out: a dashboard page from N reading
-     N-1's answer lists no new document's drafts and reads one as building on revision
-     0 until the upgrade completes. N-1 answers a trunk reader's read of a code draft
-     `draft: null`. The stored draft row is one N-1 reads, and nothing new is stored.
-     The mixed-version gate does not check this rule.
+     reader, so every replica it counts reads such a draft as open (rule 350). N serves
+     `DraftOut.creates`, `DraftOut.drafted_from` and `OpenDraftOut.drafted_from`, which
+     N-1 leaves out: a dashboard page from N reading N-1's answer lists no new
+     document's drafts and reads one as building on revision 0 until the upgrade
+     completes. N-1 answers a trunk reader's read of a code draft `draft: null`. The
+     stored draft row is one N-1 reads, and nothing new is stored. The mixed-version
+     gate does not check this rule.
 
 320. **The decision cascade, the deleted list and the decisions a restore brings back**
      (no migration): N's `decision_cascade` worker retires, purges, keeps and revives
@@ -6390,9 +6390,15 @@ full stop covers it.
      until an N pod owns the shard, while N pods run the JVM passes of theirs; elsewhere
      no JVM pass runs while N-1 leads the workers. N-1's checkout sweep may remove a
      `.jvm` checkout of an entry that names no producer; N's worker clones it again. N-1
-     shows the `jvm_not_built` note with an unknown kind. N-1 neither reads nor writes
-     the checkout marker in `.git`, and runs no JVM worker that would clean the
-     checkout. A jvm entry whose `scip_checkout_dir` names an existing tree Loom did not
+     shows the `jvm_not_built` note with an unknown kind. A build before the JVM failure
+     kinds shows N's `jvm_build`, `jvm_dependency` and `jvm_partly_built` records with an
+     unknown kind, counted as `unknown` (shared) in its fleet gauges; a build failure it
+     records reads kind `harness`, with no cause in its fixed line; and a pass of it that
+     finds the tier current writes ok over a `jvm_partly_built` note, which N's next pass
+     that builds writes again. Its `code.index_status` and `code.repos` carry no
+     `error_line`, and the dashboard renders such a row without one. N-1 neither reads
+     nor writes the checkout marker in `.git`, and runs no JVM worker that would clean
+     the checkout. A jvm entry whose `scip_checkout_dir` names an existing tree Loom did not
      create is refused by N's worker with kind `permission`, where N-1's upload harness
      read it through a worktree. A rollback to a build without the worker leaves
      `code_scip_jvm_cache` on disk; the operator removes it. The mixed-version gate does
@@ -6720,8 +6726,8 @@ full stop covers it.
 346. **Kind state carries through every write** (migration
      `257_operator_edges_declared_at.sql`, `KINDS_MIGRATION` in
      `server/memory/domain/record_kinds.py`): the migration adds the nullable
-     `operator_edges.declared_at` column, which N neither writes nor reads and N-1
-     ignores. N keeps a head's tags under `kind-status:`, `kind-status-by:`,
+     `operator_edges.declared_at` column, which N-1 ignores (rule 353 says what N writes
+     there). N keeps a head's tags under `kind-status:`, `kind-status-by:`,
      `kind-status-on:`, `set-aside:`, `set-aside-on:` and `set-aside-note:` in exact case
      through `memory.set`, `memory.update`, `memory.update_by_id`, `memory.bulk_set` and
      `memory.import`, and drops a caller's tag under one of them in any case: a lowercase
@@ -6812,7 +6818,38 @@ full stop covers it.
      same words: nothing stored tells the two tombstones apart.
      The mixed-version gate does not check this rule.
 
-350. **The example of a refused MCP call shows `…` for a credential argument on N only**
+350. **Documents drafted from code** (`code.draft_doc`, no migration): the op is N's
+     only; N-1 answers 404 for it, and `loom docs from-code` then prints that the server
+     does not draft documents from code yet. N answers 503 (`retry_after_s: 30`) until
+     `fleet_at(ch, CODE_DRAFT_GATE_MIGRATION)` (`server/code/app/draft_doc.py`), the
+     higher of `DECISION_LINKS_MIGRATION` (rule 336) and `CODE_DRAFT_READER_MIGRATION`
+     (rule 319), so no replica reads a draft of a new address as outdated or refuses the
+     `rests_on` links of the decisions a published document lists. Each write is a draft
+     through the route of rule 319, with metadata N-1 stores and serves as any document's;
+     nothing else is stored. The setting `code_draft_doc_model` is read by N only. The
+     mixed-version gate does not check this rule.
+
+351. **An MCP message with no `id`, a session id header, a client name and a refused
+     namespace follow N's rules on N only** (`POST /mcp`, `DELETE /mcp`; no migration,
+     no stored form): N runs nothing and sends no answer for a message with no `id`
+     member, whatever its method; N-1 runs most such messages and answers them under a
+     null id. A client sends a string or integer `id` with every request it wants run and
+     answered, which both builds serve. N reads an `Mcp-Session-Id` header as a session
+     only when it is 1 to 1,024 visible ASCII characters, and a `clientInfo.name` as a
+     client only when it is not blank and can be listed; N-1 takes any value. A session
+     whose header is outside the rule therefore opens its implicit run on an N-1 replica
+     only, and a client whose name is outside it writes on N as the agent its session
+     already has, else the agent its session id names, else the default agent. Every id
+     either build assigns is within the rule, so a session started on one build continues
+     on the other under the same run id. N refuses a `namespace` argument too long to be
+     listed with `NAMESPACE_NOT_ACCESSIBLE` on every tool but `loom_search`, which drops
+     the argument, as `(name not shown)` with no `namespace` field and before any grant
+     is read; N-1 repeats the name, and on a code or tracker tool can answer
+     `UNKNOWN_NAMESPACE` for it. A rollback leaves nothing behind.
+     `tests/unit/test_mcp_request_bounds.py` checks N's answers. The mixed-version gate
+     does not check this rule.
+
+352. **The example of a refused MCP call shows `…` for a credential argument on N only**
      (no migration, no stored form): in the `example` of a `VALIDATION_FAILED` tool
      result, in the text and in `structuredContent.example`, N shows `…` in place of a
      non-empty string, array or object under an argument whose name marks a credential,
@@ -6826,6 +6863,23 @@ full stop covers it.
      argument. No fleet gate, and a rollback leaves nothing behind.
      `tests/unit/test_arg_feedback.py` checks N's answers. The mixed-version gate does
      not check this rule.
+
+353. **Edges record when they were first declared** (`operator_edges.declared_at`, rule
+     346's column; no migration): N writes the column on every edge write of
+     `memory.link`, `decision.record` and `memory.move`: the write time for an edge with
+     no live stored row and for an edge no note watches (a relation other than
+     `depends_on` and `derived_from`, or a run reflection's edge), and the stored value
+     for a re-affirm, a re-point, a re-link or a removal of a live watched edge, a
+     `decision.record` that writes its `depends_on` edge again and a move's copies and
+     removals, so an edge stored without one keeps none. N reads the column with every
+     watched edge, and no note reads it, so both builds raise and settle the same notes.
+     N-1 writes no value, so an edge an N-1 replica writes, re-affirms or moves holds NULL
+     until an N write declares it: the next write of an edge no note watches, or a re-link
+     after a removal. The session `precedes` edges hold NULL on both builds.
+     **Rollback**: the column stays and is ignored, and the values N wrote stay.
+     `tests/unit/test_upstream_notes.py`, `tests/unit/test_memory_move.py`,
+     `tests/unit/test_kind_edges.py` and `tests/integration/test_edge_declared_at.py`
+     check the writes; the mixed-version gate does not check this rule.
 
 ## What checks them
 

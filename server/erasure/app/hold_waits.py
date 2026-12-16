@@ -52,7 +52,7 @@ log = logging.getLogger(__name__)
 
 WAITS_PER_PASS: Final = 30_000  # not a setting: wait rows run_released reads per call
 RELEASE_PAGE: Final = ERASABLE_PAGE  # not a setting: documents per runner call
-# Not a setting: a done row outlives its ledger row (a 90-day TTL), then goes.
+# not a setting: a done row outlives its ledger row (a 90-day TTL), then goes.
 DONE_KEPT_DAYS: Final = 90
 _EXPIRED_PAGE: Final = 10_000  # not a setting: done rows one call deletes
 WAITING, DONE = "waiting", "done"

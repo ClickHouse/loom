@@ -430,6 +430,32 @@ async def test_an_unloaded_revocation_list_refuses_op_calls_as_server_faults(
     assert _fault_ratio(reader) == 1.0
 
 
+def test_a_refused_post_counts_as_op_refusals_only_its_calls_that_carry_an_id(
+    reader: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A `tools/call` with no `id` runs nothing and files no row, so a refused POST that
+    holds no other call is one `other` refusal; with ids, each call is one `op` refusal."""
+    from types import SimpleNamespace
+
+    from server.transport import mcp_auth
+
+    monkeypatch.setattr(mcp_auth, "_bearer_challenge", lambda *a, **k: "Bearer")
+    call = {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "loom_x"}}
+    expired = {"reason": "expired", "loom.transport": "mcp"}
+
+    def _refused(batch: list[dict[str, Any]]) -> list[float]:
+        """The `op` and `other` refusals counted so far, once `batch` was refused."""
+        request, response = SimpleNamespace(headers={}), SimpleNamespace(headers={})
+        mcp_auth._token_refused(request, response, batch, TokenError("expired", reason="expired"))
+        return [
+            _total(reader, "loom.auth.refusals", {**expired, "loom.surface": surface})
+            for surface in ("op", "other")
+        ]
+
+    assert _refused([call, call, call]) == [0, 1]
+    assert _refused([{**call, "id": i} for i in range(3)]) == [3, 1]
+
+
 def test_refusal_counters_hold_a_zero_for_every_attribute_set(reader: Any) -> None:
     def _all(name: str) -> list[dict[str, Any]]:
         data = reader.get_metrics_data()

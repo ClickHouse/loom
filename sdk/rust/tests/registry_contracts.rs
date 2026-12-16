@@ -17067,6 +17067,56 @@ fn code_rename_plan() {
     );
 }
 #[test]
+fn code_draft_doc() {
+    let value: clickhouse_loom::CodeDraftDocInput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CodeDraftDocOutput =
+        serde_json::from_str("{\"namespace\":\"sample\",\"repo\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["documents"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.draft_doc:documents"
+    );
+    assert_eq!(
+        encoded["as_of"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "code.draft_doc:as_of"
+    );
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "code.draft_doc:next_cursor"
+    );
+    assert_eq!(
+        encoded["remaining"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.draft_doc:remaining"
+    );
+    assert_eq!(
+        encoded["remaining_lower_bound"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "code.draft_doc:remaining_lower_bound"
+    );
+    assert_eq!(
+        encoded["stopped"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.draft_doc:stopped"
+    );
+    assert_eq!(
+        encoded["degraded"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.draft_doc:degraded"
+    );
+    assert_eq!(
+        encoded["cost_usd"],
+        serde_json::from_str::<serde_json::Value>("0.0").unwrap(),
+        "code.draft_doc:cost_usd"
+    );
+}
+#[test]
 fn policy_set() {
     let value: clickhouse_loom::PolicySetInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"policy_id\":\"sample\",\"effect\":\"forbid\",\"actions\":[],\"condition\":{}}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();

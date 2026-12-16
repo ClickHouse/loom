@@ -529,6 +529,7 @@ async def _retire(
     for start in range(0, len(records), DELETE_PAGE):
         batch = list(records[start : start + DELETE_PAGE])
         with sequential_reads():
+            # not served: the heads decide which records the release retires
             rows = await documents.get_many_by_uris(
                 org, namespace, [r.source_uri for r in batch], include_superseded=True
             )

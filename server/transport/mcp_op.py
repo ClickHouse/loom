@@ -513,10 +513,6 @@ def invalid_request_id(req: dict[str, Any]) -> bool:
     UTF-8 within `_MAX_REQUEST_ID_BYTES` as escaped JSON, nor an integer of at most 128
     bits, or it is the transport's own (`_TRANSPORT_ERROR_ID`), which no request owns.
     Checked before routing or any refusal that repeats the ID."""
-    if "id" not in req:
-        # A request with no `id` member has no ID to bound.
-        return False
-
     request_id = req.get("id")
     if isinstance(request_id, str):
         return (
