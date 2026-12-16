@@ -981,6 +981,15 @@
             ]
           }
         },
+        "hypothesis": {
+          "class": "HypothesisOps",
+          "methods": {
+            "record": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "inbox": {
           "class": "InboxOps",
           "methods": {
@@ -2257,6 +2266,15 @@
               "options"
             ],
             "ask": [
+              "body",
+              "options"
+            ]
+          }
+        },
+        "requirement": {
+          "class": "RequirementOps",
+          "methods": {
+            "record": [
               "body",
               "options"
             ]

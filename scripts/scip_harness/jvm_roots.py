@@ -7,7 +7,8 @@ settings or build script, `build.sbt`) and has no ancestor directory holding one
 tool: roots are top-most across tools. A directory with a path segment named `src` is
 never a root, so a test project or a sample a build keeps as data is never built. A root
 builds or is skipped with a reason, and a source belongs to the deepest root above it, or
-to none. A source no root that builds owns gets no compiler rows: the harness retires it.
+to none. A source no root that builds owns, or that its root's build does not index, gets
+no compiler rows: the harness retires it.
 
 Every list read or written is NUL-separated, as `lib.sh` `git_paths` writes them, and every
 list written is in byte order (`LC_ALL=C sort -z`), so the harness reads it with `comm -z`.
@@ -21,8 +22,13 @@ git, never a worktree, so roots and the window are known before any tree exists.
 A Maven root builds its default reactor: the poms its own pom reaches through `<modules>`
 and Maven 4's `<subprojects>`, never through a profile. One whose reactor holds no Java or
 Scala source outside `src/<set>/resources/` is skipped, since no build of it would write a
-document. `langs` says which of the two a root's reactor holds, so the harness picks
-scip-java or a plain Maven build; `touched` names the roots a pass builds.
+document; Kotlin under Maven is not indexed, and the note line counts it. `langs` says
+which of the two a root's reactor holds, so the harness picks scip-java or a plain Maven
+build; `touched` names the roots a pass builds. A Gradle root builds through its own
+wrapper, Gradle 8.5 or newer, with Java or Kotlin outside its resources, `buildSrc/` and
+the builds its settings file includes; an Android build and one with Scala alone are
+skipped. `gradle-jvmargs` prints the `org.gradle.jvmargs` a root's gradle.properties sets
+at the commit, which the harness keeps in the Gradle user home it writes.
 
 `failure` prints a failed root's fixed line: its marker by what the root's whole log says
 (a download that failed, or a build that did), the root, why when the log's own words say
@@ -39,6 +45,7 @@ and the closing line fit the end of the output a tier-health record keeps.
     jvm_roots.py shown --list FILE
     jvm_roots.py failure --repo DIR --commit SHA --paths FILE [--kept FILE] --log FILE
         --dir DIR --tree DIR [--rc N] [--why TEXT]
+    jvm_roots.py gradle-jvmargs --repo DIR --commit SHA --dir DIR
 
 Exit 0, or 2 for a usage error or an unreadable list (`jvm_roots: <message>` on stderr).
 Standard library only.
@@ -64,7 +71,7 @@ from typing import IO, NamedTuple
 # worker then rebuilds every root of an entry whose note was written under lower
 # rules. tests/unit/test_jvm_roots.py pins this block's digest, and fails when a
 # definition here names a module-level one outside it.
-ROOT_RULES = 1
+ROOT_RULES = 2
 TOOLS: tuple[str, ...] = ("maven", "gradle", "sbt")  # scip-java's own detection order
 ROOT_FILES: dict[str, tuple[str, ...]] = {
     "maven": ("pom.xml",),
@@ -72,20 +79,42 @@ ROOT_FILES: dict[str, tuple[str, ...]] = {
     "sbt": ("build.sbt",),
 }
 ROOT_FILE_TOOL: dict[str, str] = {name: tool for tool in TOOLS for name in ROOT_FILES[tool]}
-SUFFIXES: tuple[str, ...] = (".java", ".scala")
-BUILT: frozenset[str] = frozenset({"maven"})
+SUFFIXES: tuple[str, ...] = (".java", ".kt", ".scala")
+BUILT: frozenset[str] = frozenset({"maven", "gradle"})
 NOT_BUILT = "not built by this Loom version"
 READ_LIMIT = 1 << 20  # a larger blob reads as None (CommitReader applies it)
+# The first Gradle that runs on JDK 21, the tier's JDK.
+GRADLE_FLOOR = (8, 5)
+# The distribution a Gradle wrapper downloads, by its file name. A major or minor of
+# more than six digits reads as no version.
+GRADLE_DIST = re.compile(
+    r"gradle-(\d{1,6})\.(\d{1,6})(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?-(?:bin|all)\.zip"
+)
+# The Android Gradle plugin's ids: the image has no Android SDK to build with.
+ANDROID_PLUGIN = re.compile(r"com\.android\.(?:application|library|test|dynamic-feature)")
+# A build a Gradle settings file includes by a literal directory; a computed one is not read.
+INCLUDE_BUILD = re.compile(r"""includeBuild\s*\(?\s*["']([^"'\n]+)["']""")
 
 
 class Root(NamedTuple):
     tool: str
     dir: str  # "." for the repository root
     skip: str  # "" when the root builds
+    included: tuple[str, ...] = ()  # a Gradle root's includeBuild directories, root-relative
 
 
 def is_source(path: str) -> bool:
     return path.lower().endswith(SUFFIXES)
+
+
+def is_kotlin(path: str) -> bool:
+    """Whether `path` is a Kotlin source, which scip-java indexes through Gradle alone."""
+    return path.lower().endswith(".kt")
+
+
+def relative(d: str, path: str) -> str:
+    """`path`, which the directory `d` holds, relative to it ("." holds every path)."""
+    return path if d == "." else path[len(d) + 1 :]
 
 
 def is_resource(path: str) -> bool:
@@ -141,12 +170,15 @@ def find_roots(paths: Sequence[str], read: Callable[[str], str | None]) -> list[
     for path in paths:
         if (root := owner(dirs, path)) is not None:
             owned[root.dir].append(path)
-    return [
-        root._replace(skip=maven_skip(root, owned[root.dir], read))
-        if root.tool == "maven" and not root.skip
-        else root
-        for root in found
-    ]
+    checked = []
+    for root in found:
+        if root.tool == "maven" and not root.skip:
+            root = root._replace(skip=maven_skip(root, owned[root.dir], read))
+        elif root.tool == "gradle":
+            root = root._replace(included=included_builds(root.dir, read))
+            root = root._replace(skip=gradle_skip(root, owned[root.dir], read))
+        checked.append(root)
+    return checked
 
 
 def reactor_dirs(root: Root, paths: Sequence[str], read: Callable[[str], str | None]) -> set[str]:
@@ -202,7 +234,7 @@ def reactor_langs(root: Root, paths: Sequence[str], read: Callable[[str], str | 
     poms, reactor = _reactor(root, paths, read)
     langs: set[str] = set()
     for path in paths:
-        if not is_source(path):
+        if not is_source(path) or is_kotlin(path):  # Kotlin is not indexed under Maven
             continue
         lang = path.rpartition(".")[2].lower()  # "java" or "scala", as SUFFIXES has it
         if lang in langs or is_resource(path):
@@ -221,9 +253,112 @@ def maven_skip(root: Root, paths: Sequence[str], read: Callable[[str], str | Non
     """Why the maven `root`, given its own paths, is skipped, or "": its default reactor
     holds no Java or Scala source outside resources while it owns a source (Kotlin under
     Maven, Java only in modules a profile adds, Java only as resources), so no build of it
-    would write a document."""
+    would write a document. A root that owns a Kotlin source is told Kotlin is not
+    indexed under Maven."""
     if any(is_source(path) for path in paths) and not reactor_langs(root, paths, read):
-        return "no Java or Scala source in its default reactor"
+        reason = "no Java or Scala source in its default reactor"
+        return (
+            f"{reason}; Kotlin under Maven is not indexed" if any(map(is_kotlin, paths)) else reason
+        )
+    return ""
+
+
+def property_value(text: str, key: str) -> str | None:
+    """The value of `key` in the text of a Java properties file, as the file writes it: a
+    line that ends in an odd number of backslashes goes on in the next one, whose leading
+    whitespace is dropped, and escapes are kept; the last of several; None without it."""
+    found, lines = None, iter(re.split(r"\r\n|\r|\n", text))
+    for natural in lines:
+        line = natural.lstrip(" \t\f")
+        if not line or line[0] in "#!":
+            continue
+        while (len(line) - len(line.rstrip("\\"))) % 2:
+            line = line[:-1] + next(lines, "").lstrip(" \t\f")
+        # the key ends at its first separator, `=`, `:` or whitespace, that no `\` escapes
+        end = 0
+        while end < len(line) and line[end] not in "=: \t\f":
+            end += 2 if line[end] == "\\" else 1
+        rest = line[end:].lstrip(" \t\f")
+        if line[:end] == key:
+            found = (rest[1:] if rest[:1] in ("=", ":") else rest).lstrip(" \t\f")
+    return found
+
+
+def included_builds(d: str, read: Callable[[str], str | None]) -> tuple[str, ...]:
+    """The directories the settings file of the Gradle root at `d` (settings.gradle.kts,
+    else settings.gradle) includes builds from, `pluginManagement`'s included, each
+    relative to the root, in the file's order. One outside the root is left out, and a
+    computed argument (`includeBuild(file("x"))`) is not read."""
+    top = "" if d == "." else d + "/"
+    text = read(f"{top}settings.gradle.kts")
+    if text is None:
+        text = read(f"{top}settings.gradle")
+    out: dict[str, None] = {}
+    for found in INCLUDE_BUILD.finditer(text or ""):
+        name = posixpath.normpath(found[1].strip())
+        if name not in (".", "..") and not name.startswith(("../", "/")):
+            out.setdefault(name)
+    return tuple(out)
+
+
+def gradle_version(d: str, read: Callable[[str], str | None]) -> tuple[int, int] | None:
+    """(major, minor) of the Gradle the wrapper of the root at `d` downloads, read from
+    the distributionUrl of its gradle/wrapper/gradle-wrapper.properties; None when that
+    names no Gradle distribution."""
+    top = "" if d == "." else d + "/"
+    text = read(f"{top}gradle/wrapper/gradle-wrapper.properties")
+    url = property_value(text, "distributionUrl") if text is not None else None
+    found = GRADLE_DIST.search(url) if url else None
+    return (int(found[1]), int(found[2])) if found else None
+
+
+def is_android(root: Root, paths: Sequence[str], read: Callable[[str], str | None]) -> bool:
+    """Whether a build script, settings file or `gradle/*.versions.toml` catalog among the
+    root's own paths names an Android Gradle plugin. A script under a `src` directory is
+    data, as for `find_roots`, and not read."""
+    for path in paths:
+        rel = relative(root.dir, path)
+        catalog = (
+            rel.startswith("gradle/") and rel.count("/") == 1 and rel.endswith(".versions.toml")
+        )
+        script = path.endswith((".gradle", ".gradle.kts")) and "src" not in rel.split("/")[:-1]
+        if catalog or script:
+            text = read(path)
+            if text is not None and ANDROID_PLUGIN.search(text):
+                return True
+    return False
+
+
+def gradle_compiles(root: Root, path: str) -> bool:
+    """Whether the Gradle `root`'s build indexes the source at `path`: Java or Kotlin,
+    outside `src/<set>/resources/` and the build logic of `buildSrc/` and the included
+    builds, which `scipCompileAll` never compiles. A root with none such is skipped:
+    scip-java fails a Gradle build that wrote class files and no SCIP shard."""
+    rel = relative(root.dir, path)
+    return (
+        path.lower().endswith((".java", ".kt"))
+        and not is_resource(path)
+        and not rel.startswith(("buildSrc/", *(f"{d}/" for d in root.included)))
+    )
+
+
+def gradle_skip(root: Root, paths: Sequence[str], read: Callable[[str], str | None]) -> str:
+    """Why the gradle `root`, given its own paths, is skipped, or "": the first of no
+    wrapper (Gradle is not in the image), no readable Gradle version, a Gradle older than
+    8.5, an Android build, and no Java or Kotlin source its build indexes (Scala alone
+    under Gradle, which scip-java does not index there)."""
+    if ("gradlew" if root.dir == "." else f"{root.dir}/gradlew") not in paths:
+        return "no gradlew wrapper; Gradle is not installed for the tier"
+    version = gradle_version(root.dir, read)
+    if version is None:
+        return "no readable Gradle version in gradle-wrapper.properties"
+    if version < GRADLE_FLOOR:
+        older, floor = (".".join(map(str, v)) for v in (version, GRADLE_FLOOR))
+        return f"Gradle {older} is older than {floor}, the first Gradle that runs on JDK 21"
+    if is_android(root, paths, read):
+        return "an Android build; the image has no Android SDK"
+    if not any(gradle_compiles(root, path) for path in paths):
+        return "no Java or Kotlin source; Scala under Gradle is not indexed"
     return ""
 
 
@@ -233,7 +368,7 @@ def maven_skip(root: Root, paths: Sequence[str], read: Callable[[str], str | Non
 # The note lines run_jvm_delta.sh prints, which the worker reads (scip_jvm_delta.NOTES).
 NOTHING_BUILT = ">> jvm: no build root builds this tree: "
 LEFT_OUT = ">> jvm: sources left out of the build: "
-# not a setting: the skipped roots a note line names before it counts the rest
+# not a setting: the roots of each kind a note line names before it counts the rest
 NAMED_ROOTS = 5
 # not a setting: a note line's entries, the note's whole text, stay inside the 600
 # characters a tier-health record keeps
@@ -280,7 +415,12 @@ class CommitReader:
         return self._git.stdin, self._git.stdout
 
     def read(self, path: str) -> str | None:
-        """`path`'s text at the commit; None when the commit has no blob there, the blob
+        """`path`'s text at the commit, read as UTF-8 (`read_bytes`)."""
+        data = self.read_bytes(path)
+        return data.decode("utf-8", "replace") if data is not None else None
+
+    def read_bytes(self, path: str) -> bytes | None:
+        """`path`'s bytes at the commit; None when the commit has no blob there, the blob
         is above READ_LIMIT (read and dropped, so the stream stays in step), or the name
         holds a newline, which a batch line cannot carry and no build file's name does."""
         if "\n" in path:
@@ -307,7 +447,7 @@ class CommitReader:
             body += chunk if keep else b""
         if got != size + 1:
             raise ListError(f"git cat-file in {self._repo} stopped reading {self._commit}:{path}")
-        return body[:size].decode("utf-8", "replace") if keep else None
+        return body[:size] if keep else None
 
 
 def printed(name: str) -> str:
@@ -341,8 +481,32 @@ def is_maven_file(path: str) -> bool:
 
 
 def is_build_file(root: Root, path: str) -> bool:
-    """Whether a change to `path` can change what `root`'s build compiles."""
-    return root.tool == "maven" and is_maven_file(path)
+    """Whether a change to `path`, which `root` owns, can change what its build compiles:
+    for Maven a Maven file (`is_maven_file`); for Gradle a build script, a
+    gradle.properties, the wrapper, or a file under `gradle/`, `buildSrc/` or a build the
+    settings file includes."""
+    if root.tool == "maven":
+        return is_maven_file(path)
+    if root.tool != "gradle":
+        return False
+    rel = relative(root.dir, path)
+    base = rel.rpartition("/")[2]
+    return (
+        base.endswith((".gradle", ".gradle.kts"))
+        or base == "gradle.properties"
+        or rel == "gradlew"
+        or rel.startswith(("gradle/", "buildSrc/", *(f"{d}/" for d in root.included)))
+    )
+
+
+def indexes(root: Root, path: str) -> bool:
+    """Whether the build of `root`, a Maven or Gradle root that builds, can write a
+    document for the source at `path`: for Gradle what `gradle_compiles` names; for Maven
+    Java or Scala outside `src/<set>/resources/`, as `reactor_langs` counts them, since
+    scip-java reads no Kotlin under Maven and Maven copies resources uncompiled."""
+    if root.tool == "gradle":
+        return gradle_compiles(root, path)
+    return not is_kotlin(path) and not is_resource(path)
 
 
 def expand(
@@ -358,8 +522,10 @@ def expand(
     finds by walking up from the directory it builds in, re-read every Maven root that
     builds: only their poms tell which of them read it. A deleted root file that no root
     at the head holds took its build away: every source under its directory is re-read,
-    so a root below it now builds its own sources from the new top, and a source no
-    building root owns retires."""
+    so a root below it now builds its own sources from the new top. A source no building
+    root owns, or that its root's build does not index (`indexes`: Kotlin under Maven,
+    Scala under Gradle, resources, Gradle's build logic), retires without a build, so a
+    window that changes only such sources builds no root."""
     gone_files = set(deleted)
     out_changed = {p for p in changed if is_source(p)}
     out_deleted = {p for p in deleted if is_source(p)}
@@ -386,7 +552,7 @@ def expand(
                 out_changed.add(path)
     for path in out_changed:
         root = owner(roots, path)
-        if root is None or root.skip:
+        if root is None or root.skip or not indexes(root, path):
             out_deleted.add(path)
     return sorted(out_changed - out_deleted, key=_bytes), sorted(out_deleted, key=_bytes)
 
@@ -437,10 +603,12 @@ def _count(n: int, one: str, many: str) -> str:
 def note_line(roots: Mapping[str, Root], paths: Iterable[str]) -> str:
     """The one summary line of what no build covers, or "": the nothing-built line when
     no root that builds owns a source, the left-out line when one does. Its entries are
-    the skipped roots that own a source, in dir order, and the sources under no root,
-    each name cut to its end. They fit in NOTE_CHARS: roots past the first are counted
-    instead of named, from the last, until they do, and no entry is cut in its middle."""
-    built, skipped, homeless = False, set[str](), list[str]()
+    the skipped roots that own a source, in dir order, the sources under no root, and
+    the Kotlin sources outside resources of each Maven root that builds, by root in dir
+    order, each name cut to its end. They fit in NOTE_CHARS: Kotlin entries, then roots
+    past the first, are counted instead of named, from the last, until they do, and no
+    entry is cut in its middle."""
+    built, skipped, homeless, kotlin = False, set[str](), list[str](), dict[str, int]()
     for path in sources(paths):
         root = owner(roots, path)
         if root is None:
@@ -449,6 +617,8 @@ def note_line(roots: Mapping[str, Root], paths: Iterable[str]) -> str:
             skipped.add(root.dir)
         else:
             built = True
+            if root.tool == "maven" and is_kotlin(path) and not is_resource(path):
+                kotlin[root.dir] = kotlin.get(root.dir, 0) + 1
     named = [
         f"{_tail(shown(d), SHOWN_CHARS)} ({roots[d].tool}: {roots[d].skip})"
         for d in sorted(skipped, key=_bytes)
@@ -461,18 +631,32 @@ def note_line(roots: Mapping[str, Root], paths: Iterable[str]) -> str:
             f"{_count(len(homeless), 'source', 'sources')} in no build root (no pom.xml, "
             f"Gradle or sbt build file above {above}; first: {first})"
         )
-    if not named and not tail:
+    unindexed = [
+        f"{_count(kotlin[d], 'Kotlin source', 'Kotlin sources')} under the Maven root "
+        f"{_tail(shown(d), SHOWN_CHARS)}; Kotlin under Maven is not indexed"
+        for d in sorted(kotlin, key=_bytes)
+    ]
+    if not named and not tail and not unindexed:
         return ""
 
-    def entries(n: int) -> str:  # the first n roots named, the rest counted
-        more = len(named) - n
+    def entries(n: int, k: int) -> str:  # the first n roots and k Kotlin roots named
+        more, more_kotlin = len(named) - n, len(unindexed) - k
         counted = [f"and {_count(more, 'more root', 'more roots')}"] if more else []
-        return "; ".join(named[:n] + counted + tail)
+        counted_kotlin: list[str] = []
+        if more_kotlin and k:
+            maven = _count(more_kotlin, "more Maven root", "more Maven roots")
+            counted_kotlin = [f"and {maven} with Kotlin"]
+        elif more_kotlin:  # none named, so none is "more"
+            maven = _count(more_kotlin, "Maven root", "Maven roots")
+            counted_kotlin = [f"{maven} with Kotlin, which Maven does not index"]
+        return "; ".join(named[:n] + counted + tail + unindexed[:k] + counted_kotlin)
 
-    n = min(len(named), NAMED_ROOTS)
-    while n > 1 and len(entries(n)) > NOTE_CHARS:
+    n, k = min(len(named), NAMED_ROOTS), min(len(unindexed), NAMED_ROOTS)
+    while k > 0 and len(entries(n, k)) > NOTE_CHARS:
+        k -= 1
+    while n > 1 and len(entries(n, k)) > NOTE_CHARS:
         n -= 1
-    return (LEFT_OUT if built else NOTHING_BUILT) + entries(n)
+    return (LEFT_OUT if built else NOTHING_BUILT) + entries(n, k)
 
 
 def root_lines(roots: Sequence[Root], paths: Sequence[str]) -> Iterator[str]:
@@ -511,11 +695,13 @@ EXIT_WHYS: dict[int, str] = {
     "LOOM_CODE_SANDBOX_MEMORY_MB",
 }
 
-# A JDK the build asks for that the tier does not have, in Maven's, Gradle's and javac's words.
+# A JDK the build asks for that the tier does not have, in Maven's, Gradle's and javac's
+# words. Gradle puts its host's OS between "machine" and "matching", and capitalizes the
+# download sentence that follows.
 TOOLCHAIN_RE = re.compile(
-    r"No matching toolchains found|Cannot find a Java installation on your machine matching"
+    r"No matching toolchains found|Cannot find a Java installation on your machine"
     r"|No locally installed toolchains match"
-    r"|toolchain download repositories have not been configured|No toolchain found"
+    r"|(?i:toolchain download repositories have not been configured)|No toolchain found"
     r"|Cannot find matching toolchain definitions|release version \d+ not supported"
     r"|invalid target release|invalid source release"
     r"|(?:Source|Target) option \d+ is no longer supported"
@@ -779,13 +965,19 @@ def fixed_line(
     return f"{head}: {cause if len(cause) <= room else _tail(cause, room - 1)}"
 
 
-def _read_list(file: str) -> list[str]:
+def _read_fields(file: str) -> list[str]:
+    """Every NUL-separated field of `file`, empty ones too: a list's last field, after
+    its closing NUL, is empty."""
     try:
         with open(file, "rb") as f:
             data = f.read()
     except OSError as e:
         raise ListError(f"cannot read {file}: {e.strerror}") from e
-    return [name.decode("utf-8", "surrogateescape") for name in data.split(b"\0") if name]
+    return [name.decode("utf-8", "surrogateescape") for name in data.split(b"\0")]
+
+
+def _read_list(file: str) -> list[str]:
+    return [name for name in _read_fields(file) if name]
 
 
 def _write_list(file: str, names: Iterable[str]) -> None:
@@ -809,15 +1001,18 @@ def _tracked(args: argparse.Namespace) -> list[str]:
 
 
 def _read_roots(file: str) -> dict[str, Root]:
-    """`roots`'s records: `tool\\0dir\\0status\\0`, status `build` or `skip:<reason>`."""
-    fields = _read_list(file)
-    if len(fields) % 3:
+    """`roots`'s records: `tool\\0dir\\0status\\0included\\0`, status `build` or
+    `skip:<reason>`, included a Gradle root's included builds joined with `\\n`, empty
+    for every other root (so read with its empty fields)."""
+    fields = _read_fields(file)
+    if fields.pop() or len(fields) % 4:  # every record ends in a NUL
         raise ListError(f"{file}: not a list of roots")
     roots = []
-    for tool, d, status in zip(fields[::3], fields[1::3], fields[2::3], strict=True):
+    for tool, d, status, included in zip(*(fields[i::4] for i in range(4)), strict=True):
         if tool not in TOOLS or (status != "build" and not status.startswith("skip:")):
             raise ListError(f"{file}: not a list of roots")
-        roots.append(Root(tool, d, status.removeprefix("skip:") if status != "build" else ""))
+        skip = status.removeprefix("skip:") if status != "build" else ""
+        roots.append(Root(tool, d, skip, tuple(filter(None, included.split("\n")))))
     return by_dir(roots)
 
 
@@ -826,7 +1021,13 @@ def _roots(args: argparse.Namespace) -> None:
     with CommitReader(args.repo, args.commit) as reader:
         roots = find_roots(paths, reader.read)
     records = (
-        (root.tool, root.dir, f"skip:{root.skip}" if root.skip else "build") for root in roots
+        (
+            root.tool,
+            root.dir,
+            f"skip:{root.skip}" if root.skip else "build",
+            "\n".join(root.included),
+        )
+        for root in roots
     )
     _write_list(args.out, (field for record in records for field in record))
     for line in root_lines(roots, paths):
@@ -905,6 +1106,22 @@ def _failure(args: argparse.Namespace) -> None:
         )
 
 
+def _gradle_jvmargs(args: argparse.Namespace) -> None:
+    """The `org.gradle.jvmargs` value of the gradle.properties of the root at `--dir`,
+    as the file writes it at the commit (`property_value`), its bytes as committed: the
+    harness writes it into the Gradle user home's own file, which wins over the root's.
+    Read from git, never the tree, which an earlier build of the pass may have changed;
+    nothing for a file the commit lacks or holds above READ_LIMIT, or that sets no such
+    key."""
+    top = "" if args.dir == "." else args.dir + "/"
+    with CommitReader(args.repo, args.commit) as reader:
+        data = reader.read_bytes(f"{top}gradle.properties")
+    # ISO-8859-1, as Java reads a properties file: each byte one character, written back
+    value = property_value(data.decode("latin-1"), "org.gradle.jvmargs") if data else None
+    if value:
+        sys.stdout.buffer.write(value.encode("latin-1"))
+
+
 def _parser() -> argparse.ArgumentParser:
     tracked = argparse.ArgumentParser(add_help=False)
     tracked.add_argument("--paths", required=True, help="every tracked path at the commit")
@@ -951,6 +1168,11 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--rc", type=int, default=1, help="the build's exit status")
     command.add_argument("--why", default="", help="the why the harness recorded, if any")
     command.set_defaults(run=_failure)
+    command = commands.add_parser("gradle-jvmargs")
+    command.add_argument("--repo", required=True, help="the repository to read the commit from")
+    command.add_argument("--commit", required=True, help="the commit the pass indexes")
+    command.add_argument("--dir", required=True, help="the Gradle root's directory")
+    command.set_defaults(run=_gradle_jvmargs)
     return parser
 
 

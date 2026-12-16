@@ -6879,7 +6879,11 @@ full stop covers it.
      error of the same call, then lists that item's errors. N answers one error of type
      `too_many_keys` for a nested object that takes no unknown key and holds more than
      20 keys over its fields. N-1 validates every item and names every unknown key,
-     lists the first 20 errors and counts the rest in `errors_more`. A call one build
+     lists the first 20 errors and counts the rest in `errors_more`. The declared body
+     of a route that is not an op follows the same rule on N, the body itself included
+     when it takes no unknown key, and its 422 lists the errors as `detail`, with no
+     count; a cell administration action whose context parses answers its
+     `invalid_arguments` refusal envelope instead, on both builds. A call one build
      accepts the other accepts, and a call one refuses the other refuses. A client reads
      `type`, `loc` and `msg` of the errors listed, which both builds serve, and treats
      an unknown `type` as it treats any other. No fleet gate, and a rollback leaves
@@ -6888,11 +6892,11 @@ full stop covers it.
 
 353. **Edges record when they were first declared** (`operator_edges.declared_at`, rule
      346's column; no migration): N writes the column on every edge write of
-     `memory.link`, `decision.record` and `memory.move`: the write time for an edge with
+     `memory.link`, the record ops and `memory.move`: the write time for an edge with
      no live stored row and for an edge no note watches (a relation other than
      `depends_on` and `derived_from`, or a run reflection's edge), and the stored value
      for a re-affirm, a re-point, a re-link or a removal of a live watched edge, a
-     `decision.record` that writes its `depends_on` edge again and a move's copies and
+     record op that writes a watched edge again and a move's copies and
      removals, so an edge stored without one keeps none. N reads the column with every
      watched edge, and no note reads it, so both builds raise and settle the same notes.
      N-1 writes no value, so an edge an N-1 replica writes, re-affirms or moves holds NULL
@@ -7185,7 +7189,47 @@ full stop covers it.
      on the edges, which N-1 serves as above; erasure empties them with the edge's quotes
      on both builds. The mixed-version gate does not check this rule.
 
-372. **History rules for a call addressed by a row's id** (no migration): N asks the
+372. **Recorded requirements and hypotheses** (`hypothesis.record`, `requirement.record`;
+     no migration): both ops wait for `fleet_at(ch, KINDS_MIGRATION)`, as every writer of
+     a kind's status does (rule 346): while a live replica predates the migration they
+     answer 503 `OVERLOADED` with `retry_after_s` 30 and write nothing. N restates a kind's
+     record from each call, so a field the call leaves out is cleared, and reads and
+     supersedes a requirement's, hypothesis's or experiment's record per writer identity
+     (agent, user and session), where a decision's stays one per key. N goes by the
+     schema's name: a `memory.record.write` under a `requirement`, `hypothesis` or
+     `experiment` schema behaves so whoever registered the schema, a namespace that
+     registered one by hand and calls no kind op included, where N-1 folds the call onto
+     the key's active record. `hypothesis.record` sets the status of every hypothesis row
+     at the key when its writer states one, on a writer's first record of the key and over
+     a row never assessed: the latest of its writer's stated status and the assessments of
+     the experiment rows linked to it, each at the edge's `declared_at` where it holds one
+     and at the second it was written otherwise. Their `depends_on` and `derived_from`
+     edges declare the column as `decision.record`'s do (rule 353). N refuses a
+     `memory.record.write` under the hypothesis schema that names `stated_status`,
+     `stated_at` or `stated_by` (422 `field_not_allowed`): only `hypothesis.record` writes
+     them, at the server's time and as the caller's actor from its token, and a record
+     write that names none keeps its writer's. N-1 answers both ops as unknown. An N-1 replica that takes a
+     `memory.record.write` under one of those schemas folds the call onto the key's active
+     record and closes every writer's record there; only that op reaches it, and each
+     writer's next record op on N restates its own record. N-1's fold also copies the
+     key's newest record's `stated_status`, `stated_at` and `stated_by` into the caller's
+     record, which N reads as that caller's stated status; a writer whose record N-1
+     closed keeps its stated status only by recording again with `status`: until then a
+     recompute at the key sets its row from the evidence alone. N-1 also stores the
+     stated fields that call names; N reads a stated time no later than the second its
+     record was written, and keeps that time when it keeps the stated status, so a stored
+     later time never outranks the experiments linked after it, and reads a stated status
+     a hypothesis does not take, which a schema registered by hand without the enum lets
+     N-1 store, as none. **Rollback**: the rows stay
+     typed and N-1 serves their `kind_state`, status included, from the tags; the records
+     of several writers at one key stay active until an N-1 `memory.record.write` under
+     that schema supersedes them all. Erasure covers the rows, versions and records (the
+     memory and records steps), and the edges hold no text. A status set from an
+     experiment row keeps that experiment's key in the hypothesis head's `kind-status-by:`
+     tag after the experiment row is deleted or its user erased, until the key's next
+     recompute. The mixed-version gate does not check this rule.
+
+373. **History rules for a call addressed by a row's id** (no migration): N asks the
      rules of the namespace that holds the row, or that a copy writes to, in the op's
      handler. For `code.why`, `code.catch_up` and `code.draft_targets` N asks, in the
      handler, the rules of the code namespace the call reads, which for a call that

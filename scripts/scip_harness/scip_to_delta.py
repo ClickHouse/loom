@@ -253,7 +253,8 @@ _GO: _GoContext | None = None
 # own scope: two modules may define one chain, and each keeps its own); the
 # chain map serves a reference whose spelling differs from its target's
 # (a Scala reference to a Java definition), resolving to the chain's first
-# definer — the documented ambiguity of a split package.
+# definer — the documented ambiguity of a split package. A full symbol two
+# documents name differently is in neither map.
 _JVM: dict[str, tuple[str, str]] | None = None
 _JVM_DEFS: dict[str, tuple[str, str]] | None = None
 
@@ -555,12 +556,50 @@ def _jvm_module_scope(rel: str, path_prefix: str = "") -> str:
     return f"{prefix}.{scope}" if prefix else scope
 
 
-def _parse_jvm_chain(descriptor: str) -> tuple[str, str] | None:
-    """The descriptor chain of a maven symbol → (dotted type/member chain,
-    shape-kind) or None for skip-worthy symbols: locals aside (the caller
-    filters them), a parameter or type parameter, or a package-only chain.
-    Namespace descriptors carry no chain entry — the document's path scope
-    already holds the package."""
+def _jvm_lang(rel: str) -> str:
+    """A JVM document's language by its extension, whose fast-tier lane its names
+    follow."""
+    low = rel.lower()
+    return "kotlin" if low.endswith(".kt") else "scala" if low.endswith(".scala") else "java"
+
+
+def _jvm_scope(rel: str, path_prefix: str = "") -> str:
+    """A JVM document's scope as its language's fast-tier lane spells it. Java: the path
+    dotted (`_jvm_module_scope`), a root-level file undotted. Kotlin and Scala:
+    `dotted_scope`, `root.` in front of an undotted scope."""
+    scope = _jvm_module_scope(rel, path_prefix)
+    if _jvm_lang(rel) != "java" and "." not in scope:
+        return f"root.{scope}"
+    return scope
+
+
+def _kotlin_facade(rel: str) -> str:
+    """The facade class kotlinc names for a Kotlin file's top-level members: the file name
+    without its extension, each character but a letter or an ASCII digit as `_`, the first
+    upper-cased when it is an ASCII letter, or `_` put before a digit, then `Kt`
+    (`main.kt` → `MainKt`, `build-utils.kt` → `Build_utilsKt`, `über.kt` → `überKt`). A
+    facade renamed by `@file:JvmName` is not derivable from the path."""
+    stem = rel.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+    name = "".join(ch if ch.isalpha() or ch in "0123456789" else "_" for ch in stem)
+    if not name or name[0].isdigit():
+        return f"_{name}Kt"
+    head = name[0].upper() if "a" <= name[0] <= "z" else name[0]
+    return f"{head}{name[1:]}Kt"
+
+
+def _parse_jvm_chain(
+    descriptor: str, lang: str = "java", facade: str = ""
+) -> tuple[str, str] | None:
+    """The descriptor chain of a maven symbol → (type/member chain, shape-kind) or None
+    for skip-worthy symbols: locals aside (the caller filters them), a parameter or type
+    parameter, or a package-only chain. Namespace descriptors carry no chain entry — the
+    document's path scope already holds the package.
+
+    The chain joins as the document's language lane names it (`lang`): Java with `.`;
+    Kotlin with `::`, without the file's facade class of its top-level members (`facade`,
+    `_kotlin_facade`) and without a `Companion` after a type, whose members are the
+    class's. A companion object's own symbols (its class, its instance field, its
+    constructor) name nothing in the source: None."""
     matches = list(_TS_DESC_RE.finditer(descriptor))
     if not matches or "".join(match[0] for match in matches) != descriptor:
         return None
@@ -568,31 +607,44 @@ def _parse_jvm_chain(descriptor: str) -> tuple[str, str] | None:
         match.group("param") is not None or match.group("tparam") is not None for match in matches
     ):
         return None
+    kotlin = lang == "kotlin"
     chain: list[str] = []
     shape = ""
     type_name = ""
+    after_type = companion = False
     for match in matches:
         name = match.group("quoted") or match.group("plain")
+        term = match.group("term")
+        if kotlin and after_type and name == "Companion" and term in ("#", "."):
+            after_type, companion = False, True
+            continue
         if match.group("disamb") is not None:
             # a constructor is named for its class: the fast tier's Java lane
             # names constructor_declaration by the class, and the tiers fold
             # by qualified name
+            if name == "<init>" and companion:
+                return None
             if name == "<init>" and type_name:
                 name = type_name
             chain.append(name)
             shape = "function"
-        elif match.group("term") == "/":
+            after_type = companion = False
+        elif term == "/":
             continue
-        elif match.group("term") == "#":
+        elif term == "#":
+            if kotlin and not chain and name == facade:
+                continue  # the file's facade class
             chain.append(name)
             type_name = name
             shape = "class"
+            after_type, companion = True, False
         else:
             chain.append(name)
             shape = "field"
-    if not chain:
+            after_type = companion = False
+    if not chain or companion:
         return None
-    return ".".join(chain), shape
+    return ("::" if kotlin else ".").join(chain), shape
 
 
 def _kind_names(scip_pb2) -> dict[int, str]:
@@ -609,12 +661,22 @@ def _jvm_prepass(
     defines the symbol — the fast tier's spelling — so a reference in another
     file resolves to the same row; the kind prefers the document's own
     SymbolInformation table (an interface is an interface, not the class its
-    `#` suggests) and falls back to the descriptor's shape."""
+    `#` suggests) and falls back to the descriptor's shape.
+
+    A full symbol whose defining documents give it different qualified names is
+    ambiguous and leaves both maps: no one document's scope is the symbol's, so it
+    names no row and binds no edge in any file. scip-java writes one for a Kotlin
+    top-level `private val` that each file of a package declares, which it names under
+    the package, and for one name in two subprojects of a Gradle build without a
+    `group` (the package field `.`)."""
     names = _kind_names(scip_pb2)
     out: dict[str, tuple[str, str]] = {}
     exact: dict[str, tuple[str, str]] = {}
+    ambiguous: set[str] = set()
     for doc in _stream_documents(data, scip_pb2, skips=skips):
-        scope = _jvm_module_scope(doc.relative_path, path_prefix)
+        scope = _jvm_scope(doc.relative_path, path_prefix)
+        lang = _jvm_lang(doc.relative_path)
+        facade = _kotlin_facade(doc.relative_path) if lang == "kotlin" else ""
         table: dict[str, str] = {}
         for si in doc.symbols:
             kind = _JVM_SCIP_KINDS.get(names.get(si.kind, ""), "")
@@ -626,11 +688,16 @@ def _jvm_prepass(
             parts = occ.symbol.split(" ", 4)
             if len(parts) < 5 or parts[0] not in JVM_SCHEMES or parts[1] != JVM_MANAGER:
                 continue
-            chain = _parse_jvm_chain(parts[4])
+            chain = _parse_jvm_chain(parts[4], lang, facade)
             if chain is None:
                 continue
-            out.setdefault(parts[4], (scope + "::" + chain[0], table.get(occ.symbol, chain[1])))
-            exact.setdefault(occ.symbol, (scope + "::" + chain[0], table.get(occ.symbol, chain[1])))
+            entry = (scope + "::" + chain[0], table.get(occ.symbol, chain[1]))
+            out.setdefault(parts[4], entry)
+            if exact.setdefault(occ.symbol, entry)[0] != entry[0]:
+                ambiguous.add(occ.symbol)
+    for symbol in ambiguous:
+        del exact[symbol]
+        out.pop(symbol.split(" ", 4)[4], None)
     return out, exact
 
 
@@ -982,8 +1049,8 @@ class _OverloadsIncomplete(Exception):
 # JVM producer's lines, in number or in columns. Line ends: `str.splitlines` and every
 # JVM producer agree only on LF and CRLF. After any other character that one of them
 # ends a line at, the split list can number the following lines apart from the
-# producer's: javac and scalameta from 4.9 (semanticdb-scalac's line index) end a line
-# at a lone CR and earlier scalameta does not, Scala 3 also ends one at FF and SU, and
+# producer's: javac, kotlinc and scalameta from 4.9 (semanticdb-scalac's line index) end
+# a line at a lone CR and earlier scalameta does not, Scala 3 also ends one at FF and SU, and
 # `splitlines` at a lone CR, VT, FF, U+001C to U+001E, U+0085, U+2028 and U+2029.
 # Encodings: any other C0 control but tab, which the text read as UTF-8 holds when the
 # compiler decodes its bytes in an encoding that is not ASCII-compatible, UTF-16 or

@@ -496,6 +496,11 @@ the same two fields and the sentence when the realized outcome or `success` chan
 `memory.backlinks` on a decision key lists the documents that rest on it, up to its `limit`. A document counts only
 when you can read its namespace.
 
+In the dashboard, a decision's memory drawer reads `memory.backlinks` when it opens and lists the documents resting on
+it under **Documents resting on this (n)**, each opening in the Library, with `and n more` past the 20 it lists and a
+`+` on the count at 1,000. **Copy key** copies `<namespace>/decision:<hex>`, the form a document's `decisions:`
+frontmatter takes for a decision in any namespace ([naming the decisions](living-documents.md#naming-the-decisions)).
+
 ### How a decision was answered
 
 A decision record holds how its answer reached Loom and whom it was for, in three fields the server sets:
@@ -841,6 +846,58 @@ notes too. In the dashboard, the Review queue's
 [Upstream changes](dashboard.md#upstream-changes) tab lists every decision waiting on such a
 check, grouped by the assumption that changed
 ([when what a fact rests on changes](../concepts/memory.md#when-what-a-fact-rests-on-changes)).
+
+### Recorded requirements and hypotheses
+
+`requirement.record` keeps a requirement the team holds: what is required, why, where it
+comes from and when it does not apply. `hypothesis.record` keeps a claim the team expects to
+test and what would show it wrong. Each writes a searchable row, typed `requirement` or
+`hypothesis`, and a record of its fields; the key is the one sent, or `req:` or `hyp:` and
+the name's words (`warm cache` is `hyp:warm-cache`). Recording the same key again revises
+the writer's own row and record. Each writer of a key keeps its own record, and its fields
+never mix with another writer's; under the `newest_wins` policy the newer writer's row
+retires the older one. Both ops are experimental.
+
+```python
+await agent.call(
+    "requirement.record",
+    name="export payload cap",
+    statement="An export payload stays under 200 KB",
+    source="the queue vendor's contract",
+    depends_on=["vendor/limits/queue"],
+)
+await agent.call(
+    "hypothesis.record",
+    name="warm cache",
+    claim="Warming the cache before a deploy halves the first-minute latency",
+    refutation_criterion="the first-minute p50 stays within 5% of a cold deploy",
+)
+```
+
+A recorded requirement is not a run's requirement. A run's `requirements`
+([runs](runs.md#change-summary-and-requirements)) are what one run must achieve, each
+covered once a check naming it passes, and they leave with the run. A recorded requirement
+outlives every run. Its `depends_on` keys are watched as a decision's are, so a change to one
+lists it in `upstream_changes` on the requirement. Its `derived_from` keys name where it came
+from and are watched the same way, and rows that rest on the requirement are told when it
+changes.
+
+A hypothesis reads `open` until something assesses it. Its writer states `open`,
+`supported` or `refuted` with `status`, and the `supports`, `validates` or `refutes` links
+into the key from experiment rows assess it too. The status a read serves in `kind_state`
+is the latest of these assessments: `status_by` is `writer` for a stated status, or the
+experiment's key. A link written later is read the next time a record at the key
+recomputes the status: any writer's first record of the key, a record over a row nothing
+has assessed yet, or a record with `status`. Each recompute sets every hypothesis row at
+the key, so another writer's record can change this writer's status. It reads at most 100
+rows a key, by agent, user and session: the recording writer's own row is always among
+them, and a row past them keeps the status it holds. A record's `status_set` names each
+status its recompute wrote; a concurrent write at the key can set another before the
+record answers, and `kind_state` reads the writer's row as it is then. Once a result
+supports or refutes the hypothesis, record it again with `status`. A record without
+`status` over an assessed row recomputes nothing, and the record keeps the writer's stated
+status through it and through a `memory.record.write` under the `hypothesis` schema, which
+refuses `stated_status`, `stated_at` and `stated_by`.
 
 ### Extract decisions from a document
 

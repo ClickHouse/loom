@@ -228,7 +228,7 @@ describe("HealthTab: compiler-tier cards", () => {
           ...tier,
           producer: "jvm",
           tool: "scip-java",
-          label: "Java / Scala",
+          label: "Java / Kotlin / Scala",
           watermark_key: "scip_commit_jvm",
           primary: false,
         },
@@ -240,7 +240,9 @@ describe("HealthTab: compiler-tier cards", () => {
     render(<HealthTab id={{ org: "dev", namespace: "code-app" }} repo={REPO} />);
     const card = async (title: string) =>
       within((await screen.findByText(title)).closest(".rounded-xl") as HTMLElement);
-    expect((await card("Compiler tier · Java / Scala (scip-java) · also indexed")).getByText(/· as of /)).toBeVisible();
+    expect(
+      (await card("Compiler tier · Java / Kotlin / Scala (scip-java) · also indexed")).getByText(/· as of /),
+    ).toBeVisible();
     expect((await card("Compiler tier · C++ (scip-clang)")).getByText(/· advanced /)).toBeVisible();
   });
 });
