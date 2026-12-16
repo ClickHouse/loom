@@ -13,7 +13,7 @@ ClickHouse Loom Lite is the local memory server for one person on one machine, w
 
 Use it when every coding-agent session on that machine should share memory linked to code, a code index, document search, decision records and run history, and you do not want a database container. A team runs the [full server](self-hosted-clickhouse.md).
 
-Python 3.12 or 3.13. Start it with `uvx --python 3.13 clickhouse-loom-lite`, or install it once with `pipx install --python 3.13 clickhouse-loom-lite` and start it with `clickhouse-loom-lite`. It answers on `http://127.0.0.1:7777`. The design is in [Loom Lite](../architecture/loom-lite.md) and the [package README](https://github.com/ClickHouse/loom/blob/main/lite/README.md).
+Python 3.12 or 3.13. Install it with `pip install clickhouse-loom-lite` and start it with `clickhouse-loom-lite`, or, with no install, `uvx --python 3.13 clickhouse-loom-lite`. It answers on `http://127.0.0.1:7777`. The design is in [Loom Lite](../architecture/loom-lite.md) and the [package README](https://github.com/ClickHouse/loom/blob/main/lite/README.md).
 
 There is no published benchmark of Lite as a separate system. The numbers on the [results](../benchmarks/results.md) page are runs of the server.
 
@@ -31,7 +31,7 @@ Do not pick Loom Lite for a team or more than one process. It binds `127.0.0.1`,
       "name": "How do I run ClickHouse Loom on one machine with no Docker?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Use it when every coding-agent session on that machine should share memory linked to code, a code index, document search, decision records and run history, and you do not want a database container. A team runs the full server. Python 3.12 or 3.13. Start it with uvx --python 3.13 clickhouse-loom-lite, or install it once with pipx install --python 3.13 clickhouse-loom-lite and start it with clickhouse-loom-lite. It answers on http://127.0.0.1:7777. The design is in Loom Lite and the package README. There is no published benchmark of Lite as a separate system. The numbers on the results page are runs of the server."
+        "text": "Use it when every coding-agent session on that machine should share memory linked to code, a code index, document search, decision records and run history, and you do not want a database container. A team runs the full server. Python 3.12 or 3.13. Install it with pip install clickhouse-loom-lite and start it with clickhouse-loom-lite, or, with no install, uvx --python 3.13 clickhouse-loom-lite. It answers on http://127.0.0.1:7777. The design is in Loom Lite and the package README. There is no published benchmark of Lite as a separate system. The numbers on the results page are runs of the server."
       }
     },
     {

@@ -1,6 +1,6 @@
 <h1 align="center">ClickHouse Loom: the context plane for coding agents</h1>
 
-<p align="center"><b>Memory, code and docs linked on one self-hosted server, for Claude Code, Codex and Cursor. Lessons follow your code and get flagged when it changes.</b></p>
+<p align="center"><b>Memory, code and docs linked on one self-hosted server. Lessons follow your code and get flagged when it changes.</b></p>
 
 A context plane is the shared layer between your coding agents and everything they need to know: what the team learned, the code and the docs, linked to each other, with a lesson flagged when the code it is about changes.
 
@@ -26,10 +26,16 @@ On Loom's own runs on a large codebase, Claude Code found the right file more of
 
 ## Install
 
-**Just you, on your machine.** Loom Lite, from PyPI. No Docker, no database to run:
+**Just you, on your machine.** Loom Lite, from PyPI. No Docker, no database to run. Python 3.12 or 3.13:
 
 ```bash
-uvx --python 3.13 clickhouse-loom-lite
+pip install clickhouse-loom-lite
+clickhouse-loom-lite
+```
+
+or, with no install: `uvx --python 3.13 clickhouse-loom-lite`
+
+```bash
 claude mcp add --transport http loom http://127.0.0.1:7777/mcp -s user
 ```
 
@@ -102,11 +108,11 @@ Documents are searched and cited beside the code they describe. [Document search
 
 ClickHouse Loom indexes definitions, callers and impact in Python, TypeScript, Go, C and C++, Java, Rust, C#, Kotlin, Swift, PHP and Ruby. [Code index](./docs/use-cases/code-intelligence.md)
 
-<p>
-  <img src="./docs/assets/screenshots/code-callers.webp" width="32%" alt="A repository's Explore tab: payments.fx.convert with its definition and callers">
-  <img src="./docs/assets/screenshots/memories.webp" width="32%" alt="Loom dashboard showing shared agent memories, a pinned fact and flagged conflicts">
-  <img src="./docs/assets/screenshots/document-search.webp" width="32%" alt="Library search: three passages from a refunds policy, an on-call runbook and an FX note, each cited by document, revision and lines">
+<p align="center">
+  <img src="./docs/assets/readme/code-intelligence.gif" width="100%" alt="In the ClickHouse Loom dashboard, payments.fx.convert with its definition and the functions that call it">
 </p>
+
+<p align="center">Search a symbol, then read its definition and the functions that call it.</p>
 
 <a id="you-run-it"></a>
 
@@ -133,7 +139,6 @@ ClickHouse Loom is open source under Apache-2.0. It runs on your machine or your
 
 ## When ClickHouse Loom is not the right pick
 
-- A short rules file already covers one person and one repository. Keep it.
 - You want a library inside one process, or a hosted service you do not run.
 - A lesson is flagged after a commit is indexed, not while the edit is still unsaved.
 - Loom Lite is one person and one process. A team runs the server. [When it does not fit](./docs/getting-started/overview.md#when-it-does-not-fit)
@@ -152,7 +157,7 @@ Both coding setups use Claude Code (`claude-sonnet-5`) on the ClickHouse codebas
 
 The memory row uses the same `gpt-5` reader. Token savings exclude memory construction; the 94% vs 90% gap is descriptive, not statistically established.
 
-SWE-bench measures file localization, not issue resolution. Issues with a changed file in the first 10: **82%** for code search, **57%** for BM25, and **76.5%** in the first 5. [Results ledger](./docs/benchmarks/results.md)
+On SWE-bench issues, code search returned a hit with a changed file in the first 10 results 82% of the time, against 57% for keyword search. That is file localization, not issue resolution. [Results ledger](./docs/benchmarks/results.md)
 
 <a id="connect-your-agent"></a>
 
