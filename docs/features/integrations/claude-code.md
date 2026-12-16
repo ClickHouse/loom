@@ -396,7 +396,7 @@ session's facts land in the order they were said. A `loom: save` line that
 reaches the agent with no Loom answer was not applied, and the `loom-memory` skill tells
 the agent never to say Loom saved it.
 
-`loom: save "<sentence>"` (plugin 1.2.519 and later) keeps the quoted text, up to 2,000
+`loom: save "<sentence>"` (plugin 1.2.521 and later) keeps the quoted text, up to 2,000
 characters, as one memory you said, at once and with no model call: the answer names its
 key and first words, and how to delete it. The text goes from the first quote to the
 last, in straight or curly quotes, on the switch's line. It is tagged as the session's
