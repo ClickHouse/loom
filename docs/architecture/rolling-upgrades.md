@@ -7058,10 +7058,12 @@ full stop covers it.
 
 366. **The read-back queue is written by N's PR history pass only**
      (`loom.code_pr_decision_reads`, migration `259_code_pr_decision_reads.sql`): N-1
-     neither reads nor writes it. The release carries a migration, so an N replica takes
-     the worker lease (rule 6) and only N's `code_pr_history` pass queues merged PR
-     descriptions. A PR an N-1 pass synced before the hand-over is not queued, and the
-     pass reads it again only once its description is edited. No PR is lost that way:
+     neither reads nor writes it. Only N's `code_pr_history` pass queues merged PR
+     descriptions: under ClickHouse alone once an N replica holds the worker lease
+     (rule 6), and under the Postgres authority each N-1 workers pod keeps syncing the
+     entries it owns until it is replaced (rule 6). A PR an N-1 pass synced is not queued
+     until an N pass reads it again, which the tail does when the PR's `updated_at`
+     moves; the history walk never reads a PR the ledger holds. No PR is lost that way:
      N stores read-back off and no call turns it on (rule 364), so N queues nothing
      either. N-1's `code_index.purge` reads the `loom.code_*` tables from
      `system.columns`, so a namespace erasure N-1 runs erases this table too. A rollback

@@ -30,6 +30,10 @@ class PrDecisionsState:
 
 DEFAULT: Final = PrDecisionsState()
 
+# The PR sources whose merged PRs carry a description read-back reads: `forge: git` reads
+# commits from the mirror's history.
+READ_BACK_FORGES: Final = frozenset({"github", "forgejo"})
+
 # Where a merged PR's queued description stands (`loom.code_pr_decision_reads.state`).
 ReadState = Literal["queued", "read", "skipped"]
 

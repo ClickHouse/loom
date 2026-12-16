@@ -18,6 +18,7 @@ from server.code.domain.pr_lexemes import strip_for_read_back
 from server.code.store.index import pr_decision_reads as store
 from server.core.hashing import sha256_text
 from server.memory.domain import pr_block as pb
+from server.workers import pass_context
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.code_fixtures import repo_config
 
@@ -157,6 +158,21 @@ async def test_a_queued_row_holds_the_pr(world: dict[str, Any]) -> None:
         "version": store.QUEUED_VERSION,
     }
     assert row["repo_id"] and row["queued_at"].tzinfo is None
+
+
+async def test_a_lost_lease_queues_nothing(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The lease moved during the switch and `heads` reads: the pass stops before its insert."""
+
+    def stop() -> None:
+        raise pass_context.PassStopped
+
+    monkeypatch.setattr(q.pass_context, "check_stop", stop)
+    with pytest.raises(pass_context.PassStopped):
+        await q.enqueue_reads(CFG, [_pr(7)])
+    assert world["states"] == 1 and len(world["ch"].statements(store.TABLE)) == 1
+    assert _queued(world) == []
 
 
 async def test_newest_body_counts_unchanged(world: dict[str, Any]) -> None:

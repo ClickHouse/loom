@@ -17,13 +17,15 @@ from typing import TYPE_CHECKING, Any
 from server.code.app import pr_decisions_state
 from server.code.app.repo_scope import trunk_namespace_of
 from server.code.app.run_links import repo_id_of_entry
+from server.code.domain.pr_decisions import READ_BACK_FORGES
 from server.code.domain.pr_lexemes import strip_for_read_back
 from server.code.store.index import pr_decision_reads
 from server.code.store.index.pr_decision_reads import ReadRow
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now_ms, to_naive_utc
-from server.core.hashing import as_valid_unicode, sha256_text
-from server.memory.domain import pr_block
+from server.core.hashing import sha256_text
+from server.memory.domain.pr_block import unedited_claims
+from server.workers import pass_context
 
 if TYPE_CHECKING:
     from server.clients.github import MergedPR
@@ -41,11 +43,13 @@ async def enqueue_reads(cfg: Any, prs: Sequence[MergedPR]) -> Queued:
     one row per PR, the last body of a PR this batch read. A failed read or insert raises,
     and the entry's cursor stays."""
     org, ns = cfg.org, cfg.namespace
-    if not prs or cfg.pr_source not in ("github", "forgejo"):
+    if not prs or cfg.pr_source not in READ_BACK_FORGES:
+        return Queued()
+    repo_id = repo_id_of_entry(cfg)
+    if not repo_id:
         return Queued()
     # A release branch's PRs are its backports, not the trunk's decisions.
-    repo_id = repo_id_of_entry(cfg)
-    if not repo_id or ns != trunk_namespace_of(org, ns):
+    if ns != trunk_namespace_of(org, ns):
         return Queued()
     switch = await pr_decisions_state.read_state(org, ns)
     since = switch.read_back_since
@@ -66,6 +70,7 @@ async def enqueue_reads(cfg: Any, prs: Sequence[MergedPR]) -> Queued:
             continue
         same = [h.requeue for h in hs if h.body_sha256 == row.body_sha256]
         out.append(replace(row, requeue=max(same) + 1) if same else row)
+    pass_context.check_stop()  # the reads took time in which the lease can have moved
     await pr_decision_reads.enqueue(ch, out)
     return Queued(queued=len(out), unchanged=len(latest) - len(out))
 
@@ -74,8 +79,7 @@ def _row(cfg: Any, repo_id: str, pr: MergedPR) -> ReadRow:
     """The PR's queued row. Its body is the stripped text read-back reads, title included,
     so a title edit is a new body too; the block's claims come from the full description,
     and only from a block nobody edited by hand."""
-    body = as_valid_unicode(strip_for_read_back(pr.title, pr.body))
-    found = pr_block.find_block(pr.body)
+    body = strip_for_read_back(pr.title, pr.body)
     return ReadRow(
         org=cfg.org,
         namespace=cfg.namespace,
@@ -84,7 +88,7 @@ def _row(cfg: Any, repo_id: str, pr: MergedPR) -> ReadRow:
         repo_id=repo_id,
         title=pr.title,
         body=body,
-        block_claims=pr_block.block_claims(found) if isinstance(found, pr_block.Found) else (),
+        block_claims=unedited_claims(pr.body),
         files=tuple(pr.files),
         merged_at=to_naive_utc(pr.merged_at),
         author_association=pr.author_association,
