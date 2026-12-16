@@ -111,17 +111,25 @@ is checked right after its address and before any fetch:
   The next full listing reads those rows and skips an item whose time is unchanged; a
   changed time fetches it again.
 
-A held document is never kept out by the gate's retention check on its own: holds defer
-deletion in the pass, which runs every removal through the document funnel.
+The gate keeps a past-retention item out whether or not a legal hold covers it: a hold
+keeps the copy already stored and defers only its removal, in the pass, which runs every
+removal through the document funnel.
 
 ## The governance pass
 
 The `knowledge_source_governance` worker (every 15 minutes, a pass of at most 10 minutes)
 runs the sources leg first, then the release leg (what released legal holds let go).
-Sources are taken least recently governed first, and only those a deployment-wide read
-gives work: a due pending change, a source with retention whose counts are older than
-6 hours, a blocked source to check again after 14 minutes. An idle namespace costs no
-statement.
+Four deployment-wide reads (the active sources, the governance rows, the controls that
+can delete, the due changes) decide which sources a pass takes, and why:
+
+- work, every pass: a source with no governance row or one written for another source id,
+  a due pending change, `unsettled` ids, removals the last visit left, or `blocked`
+  reasons;
+- a recheck: a source whose controls can delete, last governed 14 minutes ago or more;
+- a recount: any other source, last governed 6 hours ago or more.
+
+Work comes first, then rechecks, then recounts, each least recently governed first. A
+source with none of these is not visited, and an idle namespace costs no statement.
 
 For each source, under its turn lease:
 
@@ -131,8 +139,11 @@ For each source, under its turn lease:
    pass, each decided on the document's head (`_still_due`) and removed through
    `document_removals.privacy_remove`. A held document is deferred, not removed. Every
    removal of one call shares one pass id.
-3. Settle: a change applied more than 8 days ago, or cancelled, has its candidate records
-   cancelled once and is dropped from the row's `unsettled` ids.
+3. Settle each of the row's `unsettled` ids: an applied change once the retention leg has
+   finished (a short page, or no retention to apply) or once it is more than 8 days old;
+   a cancelled change, or an id whose change row no longer reads, at once. Its candidate
+   records are cancelled once, by the change id (a Zoom store check's by its check id),
+   and the id leaves the row. A change still pending is left.
 4. Write the counts, and clear or set `blocked`.
 
 A source the pass cannot finish (its budget ran out) is first in the next pass. The
@@ -189,11 +200,16 @@ move to Postgres ([storage authority](storage-authority.md)).
 
 ## Removing a source
 
-Retiring or deactivating a source cancels its pending changes under the sources lease,
-records their ids as unsettled, and deletes the source's governance row; the candidate
-records are cancelled after the lease. A source added again under the name reads none of
-it: every row names the source id it was written for. Erasing the namespace deletes the
-three tables' rows with the source's other rows.
+Retiring or deactivating a source, under the sources lease, writes its pending changes
+`cancelled`, writes its controls back to the defaults (so a governance leg that is running
+stops before its next batch), and resets its governance row, keeping the `unsettled` ids
+and adding the changes just cancelled. A removal cancels those ids' candidate records
+after the lease; what it could not finish, and the ids of sources retired with their
+namespace or repository, the next governance pass settles while the namespace is active.
+A source added again under
+the name reads none of it: every row names the source id it was written for. Erasing the
+namespace deletes the three tables' rows once every sync turn and governance visit of
+its sources has ended.
 
 ## Every action on every surface
 

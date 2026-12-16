@@ -775,3 +775,21 @@ def test_every_link_field_takes_links_up_to_the_wire_bound(
     model(org="o", namespace="n", **extra, **{field: [longest]})
     with pytest.raises(pydantic.ValidationError):
         model(org="o", namespace="n", **extra, **{field: [longest + "a"]})
+
+
+@pytest.mark.parametrize(
+    ("metadata", "title", "meeting"),
+    [
+        ({"source_meeting_id": "84512345678"}, "Board sync", "84512345678"),
+        # An id that is no Zoom meeting id reads the listing title instead.
+        ({"source_meeting_id": "12"}, "Meeting 84512345678 2026-11-04 11:15 UTC", "84512345678"),
+        ({}, "Meeting 84512345678 2026-11-04 11:15 UTC", "84512345678"),
+        # A title a speaker erasure rewrote names no meeting.
+        ({}, "Meeting · 2026-11-04 11:15 UTC", ""),
+        ({"source_meeting_id": 84512345678}, "Q3 planning.gdoc", ""),
+    ],
+)
+def test_a_stored_transcript_names_its_meeting(
+    metadata: dict[str, Any], title: str, meeting: str
+) -> None:
+    assert domain.meeting_id_of(metadata, title) == meeting

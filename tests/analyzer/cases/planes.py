@@ -2378,7 +2378,8 @@ async def _source_controls(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every statement of a source's retention: its controls, change and kept-item rows
     and their versions, the namespace's change counter, the namespace delete of an
     erasure, the governance pass's deployment-wide reads, the plan, count and page reads
-    over a source's documents, and the governance rows' reads and re-reads."""
+    over a source's documents, and the governance rows' reads and re-reads (of one
+    namespace, and of several for a legal hold page's conflicts)."""
     from server.knowledge.domain.source_controls import StateDelta
     from server.knowledge.store import source_controls as store
     from server.knowledge.store import source_governance as gov
@@ -2387,6 +2388,7 @@ async def _source_controls(ch: RecordingCH, c: dict[str, Any]) -> None:
     tag = "source:calls"
     types = ["meeting_transcript", "other_document"]
     await store.read_controls(ORG, NS, names, ch=ch)
+    await store.read_controls_across(ORG, [(NS, "calls"), ("n2", "decks")], ch=ch)
     await store.controls_next_version(ORG, NS, "calls", ch=ch)
     await store.controls_version(ORG, NS, "calls", ch=ch)
     await store.read_changes(ORG, NS, names, states=["pending"], ch=ch)
@@ -2407,6 +2409,7 @@ async def _source_controls(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, NS, tag, "calls", types=types, cutoff=_DT, after=after, limit=500, ch=ch
     )
     await gov.read_states(ORG, NS, names, ch=ch)
+    await gov.read_states_across(ORG, [(NS, "calls"), ("n2", "decks")], ch=ch)
     await gov.update_state(ORG, NS, "calls", source_id=_UUID, delta=StateDelta(), ch=ch)
     await gov.update_states(ORG, NS, {"calls": (_UUID, StateDelta())}, ch=ch)
     await gov.pass_order(ch=ch)

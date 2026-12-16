@@ -21,7 +21,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 
 from server.code.app.index.pass_budget import PassBudget
@@ -38,6 +38,7 @@ from server.knowledge.app import (
     source_sync,
 )
 from server.knowledge.app import sources as source_ops
+from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, source_names_of
 from server.knowledge.domain.removals import Removal
@@ -364,9 +365,10 @@ async def govern_source(
                 source_id=src.source_id,
                 delta=StateDelta(pass_at=now, blocked=tuple(found), more=False),
             )
-    if found or stored is None or read.held is None:
-        result.blocked = found[0] if found else RETENTION_UNREADABLE
+    if found:
+        result.blocked = found[0]
         return result
+    assert stored is not None and read.held is not None  # else a reason was found
     held = read.held
     # 2. Apply due changes.
     due = [c for c in changes if c.state == "pending" and c.deletes_at <= now]
@@ -458,21 +460,7 @@ async def _apply(src: KnowledgeSource, change: Change, now: datetime) -> bool:
         version = await store_controls.change_next_version(
             src.org, src.namespace, src.name, fresh.change_id
         )
-        done = Change(
-            change_id=fresh.change_id,
-            source_id=fresh.source_id,
-            cause=fresh.cause,
-            rule_id=fresh.rule_id,
-            state="applied",
-            deletes_at=fresh.deletes_at,
-            documents=fresh.documents,
-            by_type=fresh.by_type,
-            previous=fresh.previous,
-            next=fresh.next,
-            confirmed_by=fresh.confirmed_by,
-            created_at=fresh.created_at,
-            changed_at=now,
-        )
+        done = replace(fresh, state="applied", changed_at=now)
         await store_controls.insert_changes([store_controls.change_row(src, done, version=version)])
         await gov_store.update_state(
             src.org,
@@ -683,69 +671,84 @@ async def retention_verdicts(
 
 
 async def hold_conflicts(
-    org: str, namespace: str, targets: Mapping[str, Sequence[tuple[str, str]]]
-) -> dict[str, HoldConflicts]:
-    """Per hold label ('' for a place dry run's hold) from its (kind, value) targets: what
-    it keeps that its sources' retention would delete now. A source target counts its
-    governance row's `retention_pending`; a document target not under one of the same
-    hold's source targets counts when its live head is past the retention of a source its
-    tags name. Raises on a failed read (the caller answers `conflicts` null)."""
-    names = {v for ts in targets.values() for k, v in ts if k == "source"}
-    uris = sorted({v for ts in targets.values() for k, v in ts if k == "document"})
-    heads = await document_state.head_facts(org, namespace, uris) if uris else {}
-    for head in heads.values():
-        if not head.deleted:
-            names |= source_names_of(head.tags)
+    org: str, targets: Mapping[tuple[str, str], Sequence[tuple[str, str]]]
+) -> dict[tuple[str, str], HoldConflicts]:
+    """Per (namespace, hold label) ('' for a place dry run's hold) from its (kind, value)
+    targets: what it keeps that its sources' retention would delete now. A source target
+    counts its governance row's `retention_pending`; a document target not under one of
+    the same hold's source targets counts when its live head is past the retention of a
+    source its tags name. One head read per namespace with a document target, then one
+    read each of the sources, controls and governance rows of every namespace at once,
+    however many holds a page answers. Raises on a failed read (the caller answers
+    `conflicts` null)."""
+    names: set[tuple[str, str]] = set()
+    docs: dict[str, set[str]] = {}
+    for (ns, _label), ts in targets.items():
+        names |= {(ns, v) for k, v in ts if k == "source"}
+        docs.setdefault(ns, set()).update(v for k, v in ts if k == "document")
+    heads: dict[str, dict[str, HeadFacts]] = {}
+    for ns, uris in sorted(docs.items()):
+        if uris:
+            heads[ns] = await document_state.head_facts(org, ns, sorted(uris))
+            live_heads = [h for h in heads[ns].values() if not h.deleted]
+            names |= {(ns, n) for h in live_heads for n in source_names_of(h.tags)}
     if not names:
-        return {label: HoldConflicts() for label in targets}
+        return {key: HoldConflicts() for key in targets}
     with sequential_reads():
-        live = {s.name: s for s in await store.list_sources(org, namespace) if domain.served(s)}
-    wanted = sorted(n for n in names if n in live)
-    rows = await store_controls.read_controls(org, namespace, wanted) if wanted else {}
-    states = await gov_store.read_states(org, namespace, wanted) if wanted else {}
+        found = await store.active_sources_in(org, sorted({ns for ns, _ in names}))
+    live = {(s.namespace, s.name): s for s in found if domain.served(s)}
+    wanted = sorted(k for k in names if k in live)
+    rows = await store_controls.read_controls_across(org, wanted) if wanted else {}
+    states = await gov_store.read_states_across(org, wanted) if wanted else {}
     now = utc_now()
-    controls: dict[str, Controls] = {}
-    for name in wanted:
-        src = live[name]
-        row = rows.get(name)
+    controls: dict[tuple[str, str], Controls] = {}
+    for key in wanted:
+        src, row = live[key], rows.get(key)
         try:
-            controls[name] = (
+            controls[key] = (
                 decode_controls(row, kind=src.kind, source_id=src.source_id).controls
                 if row is not None
                 else defaults(src.kind, src.source_id)
             )
         except ControlsUnreadable:
             continue  # undecodable controls count 0
-    out: dict[str, HoldConflicts] = {}
-    for label, ts in targets.items():
+    out: dict[tuple[str, str], HoldConflicts] = {}
+    for (ns, label), ts in targets.items():
         own_sources = {v for k, v in ts if k == "source"}
         n = 0
         for name in own_sources:
-            state = states.get(name)
-            own = live.get(name)
-            if own is None or name not in controls or not controls[name].retention_days:
+            key, state = (ns, name), states.get((ns, name))
+            if key not in controls or not controls[key].retention_days:
                 continue
-            if state is not None and state.source_id == own.source_id:
+            if state is not None and state.source_id == live[key].source_id:
                 n += counts_of(state.detail)["retention_pending"]
         for uri in {v for k, v in ts if k == "document"}:
-            fact = heads.get(uri)
+            fact = heads.get(ns, {}).get(uri)
             if fact is None or fact.deleted:
                 continue
             tagged = source_names_of(fact.tags)
             if tagged & own_sources:
                 continue  # counted with its source
-            at = lineage.item_time_of(fact.metadata)
-            item_type = lineage.item_type_of(fact.metadata)
-            if at is not None and any(
-                (cut := c.cutoff(now)) is not None
-                and at < cut
-                and c.in_scope(live[name].kind, item_type)
-                for name in tagged
-                if (c := controls.get(name)) is not None
-            ):
+            governed = [(live[(ns, t)].kind, c) for t in tagged if (c := controls.get((ns, t)))]
+            if _past_retention(fact, governed, now):
                 n += 1
-        out[label] = HoldConflicts(past_retention=n)
+        out[(ns, label)] = HoldConflicts(past_retention=n)
     return out
+
+
+def _past_retention(
+    head: HeadFacts, governed: Sequence[tuple[str, Controls]], now: datetime
+) -> bool:
+    """Whether the head is past the retention, and in the scope, of one of its sources'
+    (kind, controls)."""
+    at = lineage.item_time_of(head.metadata)
+    if at is None:
+        return False
+    item_type = lineage.item_type_of(head.metadata)
+    return any(
+        (cut := c.cutoff(now)) is not None and at < cut and c.in_scope(kind, item_type)
+        for kind, c in governed
+    )
 
 
 hold_release.register("*", "retention", retention_verdicts)

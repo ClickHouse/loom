@@ -919,31 +919,33 @@ async def _answered_stored(hold: Hold) -> HoldOut:
 
 async def _fill_conflicts(org: str, pairs: Sequence[tuple[Hold, HoldOut]]) -> None:
     """Set each answer's `conflicts`: what the hold keeps that its sources' retention
-    would delete now, one count per namespace of the answer (a released hold keeps
-    nothing). A failed count leaves it null and the answer goes out: on a place or an
+    would delete now, counted for every hold of the answer at once (a released hold keeps
+    nothing). A failed count leaves them null and the answer goes out: on a place or an
     update the hold is written by then."""
     # in-body: source_governance imports this module (held_set)
     from server.knowledge.app import source_governance
 
-    by_ns: dict[str, list[tuple[Hold, HoldOut]]] = {}
+    active: list[tuple[Hold, HoldOut]] = []
     for hold, out in pairs:
         if hold.state != "active":
             out.conflicts = HoldConflicts()
         else:
-            by_ns.setdefault(hold.namespace, []).append((hold, out))
-    for namespace, group in by_ns.items():
-        targets = {_conflict_key(h): [(t.kind, t.value) for t in h.targets] for h, _ in group}
-        try:
-            found = await source_governance.hold_conflicts(org, namespace, targets)
-        except Exception as e:  # noqa: BLE001 — a hold's answer must not fail on its warning
-            log.warning("legal holds: conflicts not counted: %s", e)
-            continue
-        for hold, out in group:
-            out.conflicts = found.get(_conflict_key(hold))
+            active.append((hold, out))
+    if not active:
+        return
+    targets = {_conflict_key(h): [(t.kind, t.value) for t in h.targets] for h, _ in active}
+    try:
+        found = await source_governance.hold_conflicts(org, targets)
+    except Exception as e:  # noqa: BLE001 — a hold's answer must not fail on its warning
+        log.warning("legal holds: conflicts not counted: %s", e)
+        return
+    for hold, out in active:
+        out.conflicts = found.get(_conflict_key(hold))
 
 
-def _conflict_key(hold: Hold) -> str:
-    return hold.label if hold.hold_no else ""
+def _conflict_key(hold: Hold) -> tuple[str, str]:
+    """(namespace, label); '' for a place dry run's hold, which has no number yet."""
+    return hold.namespace, hold.label if hold.hold_no else ""
 
 
 @dataclass(frozen=True, slots=True)

@@ -39,9 +39,13 @@ STATE_TABLE = "loom.code_index_state"
 PLAN_ROWS = MAX_DOCUMENTS_CEILING
 _PASS_ORDER_READ = 100_000  # not a setting: one row per governed source of the deployment
 
-_PARSED_TIME = (
-    "parseDateTime64BestEffortOrNull(JSONExtractString(metadata, 'source_modified_at'), 3, 'UTC')"
+# A JSON string only, as lineage.item_time_of reads it: JSONExtractString answers a number's
+# digits, which the parse would read as a Unix time.
+_RAW_TIME = (
+    "if(JSONType(metadata, 'source_modified_at') = 'String', "
+    "JSONExtractString(metadata, 'source_modified_at'), '')"
 )
+_PARSED_TIME = f"parseDateTime64BestEffortOrNull({_RAW_TIME}, 3, 'UTC')"
 # The same bound as lineage.item_time_of; a comparison with NULL keeps NULL.
 ITEM_TIME_SQL = (
     f"if({_PARSED_TIME} >= toDateTime64('1970-01-01 00:00:00', 3, 'UTC') "
@@ -207,11 +211,34 @@ async def read_states(
             params={"org": org, "ns": namespace, "keys": part, "limit": len(part)},
         )
         for r in rows:
-            name = str(r["state_key"]).removeprefix(GOVERNANCE_KEY_PREFIX)
-            out[name] = StoredState(
-                str(r.get("state_value") or ""), json_object(str(r.get("detail") or ""))
-            )
+            out[str(r["state_key"]).removeprefix(GOVERNANCE_KEY_PREFIX)] = _stored(r)
     return out
+
+
+async def read_states_across(
+    org: str, keys: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], StoredState]:
+    """{(namespace, name): its governance row} of the sources among `keys` that have one,
+    over any number of namespaces: one statement for each list of keys a parameter
+    carries."""
+    client = ch or _default_client()
+    out: dict[tuple[str, str], StoredState] = {}
+    for part in ch_params.chunks(sorted({(ns, state_key(n)) for ns, n in keys})):
+        rows = await client.query_all(
+            f"SELECT namespace, state_key, state_value, detail FROM {STATE_TABLE} FINAL "
+            "WHERE org = {org:String} "
+            "AND (namespace, state_key) IN {keys:Array(Tuple(String, String))} "
+            "LIMIT {limit:UInt32}",
+            params={"org": org, "keys": part, "limit": len(part)},
+        )
+        for r in rows:
+            name = str(r["state_key"]).removeprefix(GOVERNANCE_KEY_PREFIX)
+            out[(str(r["namespace"]), name)] = _stored(r)
+    return out
+
+
+def _stored(r: Mapping[str, Any]) -> StoredState:
+    return StoredState(str(r.get("state_value") or ""), json_object(str(r.get("detail") or "")))
 
 
 def _row(

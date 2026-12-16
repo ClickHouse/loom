@@ -2603,8 +2603,6 @@ async def retire_sources_of(org: str, namespaces: list[str], *, wait_s: float) -
             names = await deactivate_namespace_sources(org, namespace)
         retired += len(names)
         waits.update((namespace, name) for name in names)
-    # The retention controls, changes and kept items of every source of the namespaces.
-    await controls_store.delete_namespaces(org, namespaces)
     # Wait out turns that read their source before the retirement: inactive names too,
     # since a retried step finds none active.
     for namespace, name in sorted(waits):
@@ -2613,6 +2611,9 @@ async def retire_sources_of(org: str, namespaces: list[str], *, wait_s: float) -
             deadline,
             f"a sync turn of {name!r} in {namespace!r} is running; retry",
         )
+    # The retention controls, changes and kept items of every source of the namespaces,
+    # once no turn or governance visit (both under the turn lease) can write them again.
+    await controls_store.delete_namespaces(org, namespaces)
     return retired
 
 

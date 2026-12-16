@@ -341,10 +341,11 @@ def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
     stubs: dict[Any, dict[str, Any]] = {
         controls: {
             "read_controls": _no_map,
+            "read_controls_across": _no_map,
             "read_changes": _no_rows,
             "read_kept_items": _no_map,
             "controls_in_force": _no_keys,
-            "due_changes": _no_rows,
+            "due_changes": _no_keys,
             "controls_version": _zero,
             "controls_next_version": _first,
             "change_next_version": _first,
@@ -356,6 +357,7 @@ def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
         },
         governance: {
             "read_states": _no_map,
+            "read_states_across": _no_map,
             "update_state": _no_map,
             "update_states": _no_map,
             "plan_items": _no_rows,

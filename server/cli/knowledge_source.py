@@ -939,13 +939,15 @@ def _utc_minute(raw: Any) -> str:
     return at.strftime("%Y-%m-%d %H:%M UTC")
 
 
-def cancel_command(namespace: str, name: str, change: dict[str, Any]) -> str:
-    """The SDK CLI's `loom sources retention` command that stops a pending change; '' for
-    an exclusion rule's change, which that command does not stop."""
+def _cancel_command(args: argparse.Namespace, name: str, change: dict[str, Any]) -> str:
+    """The SDK CLI's `loom sources retention` command that stops a pending change, in the
+    run's namespace, org and server (`sdk_words`); '' for an exclusion rule's change,
+    which that command does not stop."""
     if str(change.get("cause") or "").startswith("rule"):
         return ""
-    words = ["loom", "sources", "retention", "--namespace", namespace, "--name", name]
-    return shlex.join([*words, "--cancel-pending", str(change.get("id"))])
+    words = ["loom", "sources", "retention", *option("--namespace", args.namespace)]
+    words += [*option("--name", name), *option("--cancel-pending", str(change.get("id")))]
+    return printed_command(words, sdk_words(args))
 
 
 def deferred_words(deferred: dict[str, Any], kind: str) -> str:
@@ -966,11 +968,11 @@ def _governance_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str
     source whose deletions legal holds defer (admins). An answer without the fields, an
     older server's, names none."""
     lines = []
-    namespace = str(args.namespace or "")
     for source in out.get("sources") or []:
         if not isinstance(source, dict):
             continue
-        name = _one_line(str(source.get("name") or ""))
+        stored_name = str(source.get("name") or "")
+        name = _one_line(stored_name)
         for change in source.get("pending_changes") or []:
             if not isinstance(change, dict):
                 continue
@@ -978,7 +980,7 @@ def _governance_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str
                 f"{name}: {change.get('documents', 0)} documents will be deleted at "
                 f"{_utc_minute(change.get('deletes_at'))} ({_one_line(str(change.get('id')))})."
             )
-            stop = cancel_command(namespace, name, change) if namespace else ""
+            stop = _cancel_command(args, stored_name, change)
             if change.get("confirmed_by") is not None and stop:
                 line += f" To stop the deletion: {stop}"
             lines.append(line)

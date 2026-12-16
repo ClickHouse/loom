@@ -30,12 +30,16 @@ def _post(url: str, token: str, op: str, body: dict[str, Any]) -> httpx.Response
     )
 
 
-def _seed(ch_client: Any, ns: str, source_id: str) -> None:
-    """A shared recording source, as an add stores it (an add needs a reachable store)."""
+def _seed(
+    ch_client: Any, ns: str, source_id: str, *, name: str = NAME, mode: str = "shared"
+) -> None:
+    """A recording source, as an add stores it (an add needs a reachable store); a
+    `connected` one keeps its copies with each reader."""
     config = {"provider": "zoom", "ids": ["84512345678"]}
+    row = [ORG, ns, name, source_id, "recording", json.dumps(config), "not-sealed", "ana", True]
     ch_client.insert(
         "loom.knowledge_sources",
-        [[ORG, ns, NAME, source_id, "recording", json.dumps(config), "not-sealed", "ana", True]],
+        [[*row, mode]],
         column_names=[
             "org",
             "namespace",
@@ -46,6 +50,7 @@ def _seed(ch_client: Any, ns: str, source_id: str) -> None:
             "credential_enc",
             "created_by",
             "active",
+            "credential_mode",
         ],
     )
 
@@ -181,7 +186,7 @@ async def test_a_deleting_change_is_previewed_confirmed_cancelled_and_applied(
     after = _post(url, admin, "knowledge.source.inspect", at).json()
     assert (after["retention_days"], after["pending_changes"]) == (30, [])
 
-    # A shorter retention that deletes nothing more is in force at once; none is too.
+    # A longer retention deletes nothing more and is in force at once; none is too.
     lengthened = _post(url, admin, OP, {**at, "retention_days": 60})
     assert lengthened.status_code == 200, lengthened.text[:300]
     assert lengthened.json()["previous"] == {"retention_days": 30, "retention_scope": "all"}
@@ -201,6 +206,13 @@ async def test_a_connected_or_unknown_source_takes_no_retention(
     sent = {**at, "name": "nope", "cancel_pending": "pc_1", "retention_days": 30}
     alone = _post(control_plane_url, admin, OP, sent)
     assert alone.status_code == 422, alone.text[:300]
+    # A connected source keeps its copies with each reader: nothing here to govern.
+    _seed(ch_client, ns, str(uuid.uuid4()), name="my-calls", mode="connected")
+    connected = _post(
+        control_plane_url, admin, OP, {**at, "name": "my-calls", "retention_days": 30}
+    )
+    assert connected.status_code == 422, connected.text[:300]
+    assert connected.json()["detail"]["reason"] == "not_governable"
     # Another org's admin learns nothing about the source.
     other = mint_test_token(org=unique_org("src-other"), namespaces=[ns], roles=["admin"])
     foreign = _post(control_plane_url, other, OP, {**at, "name": NAME, "retention_days": 30})

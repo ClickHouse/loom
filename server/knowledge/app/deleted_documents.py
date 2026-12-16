@@ -71,7 +71,7 @@ class _Why(NamedTuple):
     active: frozenset[str]
     listed: Mapping[str, str]  # address -> the active source whose list names it
     retirements: Sequence[Retirement]
-    sources: Mapping[str, KnowledgeSource] = {}  # the active sources, by name
+    sources: Mapping[str, KnowledgeSource]  # the active sources, by name
 
 
 async def list_deleted(input: KnowledgeListInput) -> KnowledgeListOutput:
@@ -132,7 +132,7 @@ async def _why(org: str, ns: str, rows: Sequence[dict[str, Any]]) -> _Why:
     one sources read and one exclusion-lists read, and one retirement read when a copy
     has no event of its own."""
     if not rows:
-        return _Why({}, frozenset(), {}, ())
+        return _Why({}, frozenset(), {}, (), {})
     first = min(r["deleted_at"] for r in rows)
     got = await document_state.removal_events(
         org, ns, [r["source_uri"] for r in rows], first - RETIREMENT_MATCH
@@ -145,7 +145,7 @@ async def _why(org: str, ns: str, rows: Sequence[dict[str, Any]]) -> _Why:
     }
     copies = [r for r in rows if _sources(r)]
     if not copies:
-        return _Why(events, frozenset(), {}, ())
+        return _Why(events, frozenset(), {}, (), {})
     active = {s.name: s for s in await source_store.list_sources(org, ns)}
     names = sorted({n for r in copies for n in _sources(r) if n in active})
     stored = await source_exclusions.read(org, ns, names)

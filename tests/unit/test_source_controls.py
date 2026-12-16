@@ -6,7 +6,9 @@ and the governance row a writer's delta leaves."""
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime, timedelta
+import re
+from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -262,3 +264,38 @@ class TestStateDelta:
     def test_one_id_is_no_sequence_of_ids(self) -> None:
         with pytest.raises(TypeError):
             StateDelta(add_unsettled="pc_1")  # type: ignore[arg-type]
+
+    def test_a_cursor_delta_keeps_the_stored_cursors_it_does_not_name(self) -> None:
+        stored = {"sweep_cursor": {"r_1": "a", "r_2": "b"}, "unsettled": ["pc_1"]}
+        delta = StateDelta(cursor_set={"r_3": "c"}, cursor_drop=("r_1",))
+        row = sc.apply_state_delta(stored, SID, SID, delta)
+        assert row["sweep_cursor"] == {"r_2": "b", "r_3": "c"}
+        assert row["unsettled"] == ["pc_1"]
+
+
+class TestTimesAndBounds:
+    def test_the_fleet_gate_names_the_migration_that_creates_the_tables(self) -> None:
+        """Fails when a renumbered migration leaves the gate waiting on another file."""
+        migrations = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
+        creates = re.compile(r"CREATE TABLE IF NOT EXISTS loom\.knowledge_source_controls\b")
+        files = [f.name for f in sorted(migrations.glob("*.sql")) if creates.search(f.read_text())]
+        assert files == [f"{sc.SOURCE_CONTROLS_MIGRATION:03d}_knowledge_source_controls.sql"]
+
+    def test_one_instant_compares_equal_however_it_was_read(self) -> None:
+        aware = datetime(2026, 11, 4, 11, 15, 0, 456789, tzinfo=UTC)
+        naive = aware.replace(tzinfo=None)
+        offset = aware.astimezone(timezone(timedelta(hours=2)))
+        assert sc.utc_instant(aware) == sc.utc_instant(naive) == sc.utc_instant(offset)
+        assert sc.utc_instant(naive).tzinfo is UTC
+        assert sc.utc_instant(aware).microsecond == 456000  # a DateTime64(3) column's precision
+
+    def test_a_change_row_read_back_naive_is_aware_and_compares_with_now(self) -> None:
+        row = _change(deletes_at=datetime(2026, 12, 13, 14, 2))  # as a driver may answer
+        change = sc.decode_change(row)
+        assert change.deletes_at == datetime(2026, 12, 13, 14, 2, tzinfo=UTC)
+        assert change.deletes_at > NOW
+
+    def test_the_change_window_outlives_the_settle_age_by_a_day(self) -> None:
+        from server.knowledge.app import source_governance
+
+        assert sc.CHANGES_WINDOW >= source_governance.SETTLE_AFTER + timedelta(days=1)

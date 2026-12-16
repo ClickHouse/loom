@@ -144,7 +144,7 @@ async def stored_controls(src: KnowledgeSource) -> StoredControls:
     try:
         with sequential_reads():  # a replica behind an op's write would answer the old value
             rows = await store.read_controls(src.org, src.namespace, [src.name])
-    except Exception as e:
+    except Exception as e:  # a failed read is an unreadable row: fail closed
         raise ControlsUnreadable("the controls could not be read") from e
     row = rows.get(src.name)
     if row is None:
@@ -172,7 +172,7 @@ async def controls_for_turn(src: KnowledgeSource) -> Controls:
                 states=ACTING_STATES,
                 since=utc_now() - CHANGES_WINDOW,
             )
-    except Exception as e:
+    except Exception as e:  # a failed read is an unreadable row: fail closed
         raise ControlsUnreadable("the change rows could not be read") from e
     decode_acting(rows, src.source_id)
     return controls

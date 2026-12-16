@@ -439,11 +439,11 @@ def apply_state_delta(
     """The governance row `delta` leaves. A row of another source id (or one that does not
     decode) starts empty except its `unsettled` ids; unsettled = stored + added - dropped,
     in first-seen order."""
-    stored = stored if isinstance(stored, Mapping) else {}
-    own = dict(stored) if stored_id == source_id and not delta.reset else {}
+    row = stored if isinstance(stored, Mapping) else {}
+    own = dict(row) if stored_id == source_id and not delta.reset else {}
     dropped = set(delta.drop_unsettled)
     unsettled = list(
-        dict.fromkeys(x for x in [*unsettled_of(stored), *delta.add_unsettled] if x not in dropped)
+        dict.fromkeys(x for x in [*unsettled_of(row), *delta.add_unsettled] if x not in dropped)
     )
     out = {k: v for k, v in own.items() if k not in ("v", "unsettled")}
     if delta.counts is not None:
@@ -458,8 +458,8 @@ def apply_state_delta(
         swept = [r for r in _strings(out.get("swept_rules")) if r not in delta.swept_drop]
         out["swept_rules"] = list(dict.fromkeys([*swept, *delta.swept_add]))
     if delta.cursor_set or delta.cursor_drop:
-        stored = out.get("sweep_cursor")
-        cursor: dict[str, Any] = stored if isinstance(stored, dict) else {}
+        kept = out.get("sweep_cursor")
+        cursor: dict[str, Any] = kept if isinstance(kept, dict) else {}
         cursor = {k: v for k, v in cursor.items() if k not in delta.cursor_drop}
         out["sweep_cursor"] = {**cursor, **delta.cursor_set}
     if delta.rule_removed_add:

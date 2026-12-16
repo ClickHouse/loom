@@ -28,6 +28,12 @@ _FLEET_READ = 100_000  # not a setting: one row per source or change of the depl
 NIL_SOURCE_ID = "00000000-0000-0000-0000-000000000000"
 
 
+_CONTROLS_COLUMNS = (
+    "source_name, toString(source_id) AS source_id, retention_days, retention_scope, "
+    "follow_store, recording_links, optout_reaction, updated_by, updated_at, version"
+)
+
+
 async def read_controls(
     org: str, namespace: str, names: Sequence[str], *, ch: _CHClient | None = None
 ) -> dict[str, dict[str, Any]]:
@@ -36,14 +42,31 @@ async def read_controls(
     out: dict[str, dict[str, Any]] = {}
     for part in ch_params.chunks(sorted(set(names))):
         rows = await client.query_all(
-            "SELECT source_name, toString(source_id) AS source_id, retention_days, "
-            "retention_scope, follow_store, recording_links, optout_reaction, updated_by, "
-            f"updated_at, version FROM {TABLE_CONTROLS} FINAL "
+            f"SELECT {_CONTROLS_COLUMNS} FROM {TABLE_CONTROLS} FINAL "
             "WHERE org = {org:String} AND namespace = {ns:String} "
             "AND source_name IN {names:Array(String)} LIMIT {limit:UInt32}",
             params={"org": org, "ns": namespace, "names": part, "limit": len(part)},
         )
         out.update((str(r["source_name"]), dict(r)) for r in rows)
+    return out
+
+
+async def read_controls_across(
+    org: str, keys: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], dict[str, Any]]:
+    """{(namespace, name): row} of the sources among `keys` that have a controls row, over
+    any number of namespaces: one statement for each list of keys a parameter carries."""
+    client = ch or _default_client()
+    out: dict[tuple[str, str], dict[str, Any]] = {}
+    for part in ch_params.chunks(sorted(set(keys))):
+        rows = await client.query_all(
+            f"SELECT namespace, {_CONTROLS_COLUMNS} FROM {TABLE_CONTROLS} FINAL "
+            "WHERE org = {org:String} "
+            "AND (namespace, source_name) IN {keys:Array(Tuple(String, String))} "
+            "LIMIT {limit:UInt32}",
+            params={"org": org, "keys": part, "limit": len(part)},
+        )
+        out.update(((str(r["namespace"]), str(r["source_name"])), dict(r)) for r in rows)
     return out
 
 

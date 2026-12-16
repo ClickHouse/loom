@@ -4630,3 +4630,33 @@ def test_a_slack_source_s_documents_are_mined_once_quiet_and_another_kind_s_at_o
     )
     asyncio.run(source_sync.run_sync())
     assert [uri for uri, _, _ in world.mined][len(mined) :] == [going]
+
+
+def test_a_turn_merges_what_its_gate_could_not_read_into_the_stored_block() -> None:
+    from server.knowledge.domain.source_controls import (
+        HOLDS_UNREADABLE,
+        RETENTION_UNREADABLE,
+        SUPPRESSION_UNREADABLE,
+    )
+
+    # Governance found the holds unread; this turn's gate read retention and found it
+    # unreadable, and read the holds again. A reason it does not check is kept.
+    detail: dict[str, Any] = {"blocked": [HOLDS_UNREADABLE, SUPPRESSION_UNREADABLE]}
+    turn = source_sync.TurnResult()
+    turn.blocked = [RETENTION_UNREADABLE]
+    turn.block_checked = (RETENTION_UNREADABLE, HOLDS_UNREADABLE)
+    source_sync._record_turn(detail, turn, "2026-12-13T13:00:00+00:00")
+    assert detail["blocked"] == [RETENTION_UNREADABLE, SUPPRESSION_UNREADABLE]
+    # A later turn that reads both clears them; with nothing left, the key goes.
+    detail["blocked"] = [RETENTION_UNREADABLE]
+    turn = source_sync.TurnResult()
+    turn.block_checked = (RETENTION_UNREADABLE, HOLDS_UNREADABLE)
+    source_sync._record_turn(detail, turn, "2026-12-13T13:15:00+00:00")
+    assert "blocked" not in detail
+
+
+def test_a_blocked_source_shows_blocked_over_its_last_turn() -> None:
+    detail = {"status": "ok", "last_synced_at": "t", "blocked": ["holds_unreadable"]}
+    shown = sync_of(json.dumps(detail))
+    assert (shown["status"], shown["reason"]) == ("blocked", "holds_unreadable")
+    assert sync_of(json.dumps({"status": "ok", "blocked": []}))["status"] == "ok"
