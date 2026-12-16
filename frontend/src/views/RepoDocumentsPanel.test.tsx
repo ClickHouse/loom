@@ -8,7 +8,7 @@ import {
   type MyNamespaceEntry,
 } from "../api";
 import { repositoryChecks } from "../api/livingDocs";
-import { check, mark } from "../components/docs/fixtures";
+import { check, decisionMark, decisionPart, mark } from "../components/docs/fixtures";
 import { needsMaintainer } from "../lib/callReason";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
@@ -128,6 +128,32 @@ describe("RepoDocumentsPanel", () => {
     expect(still).toHaveAttribute("aria-disabled", "true");
     expect(still).toHaveAccessibleDescription(needsMaintainer("acme/shop"));
     expect(within(dialog).queryByText(/Needs writer/)).toBeNull();
+  });
+
+  it("shows decision warnings count", async () => {
+    vi.mocked(listKnowledge).mockResolvedValue({
+      rows: [{ ...FILE, decision_warnings: 2 }],
+      next_cursor: null,
+      checked: [check()],
+    });
+    render(<RepoDocumentsPanel org="acme" namespace={NS} repository="acme/shop" />);
+    const files = await screen.findByRole("list", { name: "Documents" });
+    expect(files).toHaveTextContent("Decision warnings: 2");
+  });
+
+  it("a reader's Still accurate on a decision callout names the maintainer", async () => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "maya", org: "acme", roles: ["VIEWER"], namespaces: [NS] },
+      myNamespaces: [{ namespace: NS, role: "viewer", visibility: "private" } as MyNamespaceEntry],
+    });
+    vi.mocked(getKnowledge).mockResolvedValue({ ...DOC, stale_sections: [decisionMark([decisionPart()])] });
+    render(<RepoDocumentsPanel org="acme" namespace={NS} repository="acme/shop" />);
+    await userEvent.click(await screen.findByRole("button", { name: "docs/setup.md" }));
+    const dialog = await screen.findByRole("dialog", { name: "docs/setup.md" });
+    const callout = await within(dialog).findByRole("region", { name: "Whole document" });
+    const still = within(callout).getByRole("button", { name: "Still accurate" });
+    await vi.waitFor(() => expect(still).toHaveAttribute("aria-disabled", "true"));
+    expect(still).toHaveAccessibleDescription(needsMaintainer("acme/shop"));
   });
 
   it("keeps the checks of every page loaded, so a later file's repository reads as checked or not", async () => {

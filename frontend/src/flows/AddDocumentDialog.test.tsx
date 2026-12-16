@@ -1242,6 +1242,88 @@ describe("AddDocumentDialog", () => {
     );
   });
 
+  it("add and replace toast the decision warnings", async () => {
+    const unknown =
+      "Stored; decisions: decision:3f9a0c2e7b1d4a55 is not linked: not found in n, or not readable. Write code-shop/decision:3f9a0c2e7b1d4a55.";
+    vi.mocked(addKnowledge).mockResolvedValue({
+      ...STORED,
+      decision_warnings: [{ key: "decision:3f9a0c2e7b1d4a55", code: "unknown", message: unknown }],
+    });
+    const added = mount();
+    const user = await paste(added.dialog);
+    await user.click(within(added.dialog).getByRole("button", { name: "Add" }));
+    await waitFor(() => expect(added.onAdded).toHaveBeenCalled());
+    expect(toast).toHaveBeenCalledWith(unknown, "info", expect.objectContaining({ durationMs: expect.any(Number) }));
+    cleanup();
+    const stays =
+      "Stored; decisions: code-shop/decision:3f9a0c2e7b1d4a55 stays linked: the decisions: list in this document's frontmatter text still names it, and it was superseded on 2026-12-14 by code-shop/decision:77c2d1e09a4b6f18.";
+    vi.mocked(addKnowledge).mockResolvedValue({
+      ...STORED,
+      decision_warnings: [{ key: "code-shop/decision:3f9a0c2e7b1d4a55", code: "still_names_changed", message: stays }],
+    });
+    const replaced = mount(vi.fn(), vi.fn(), { sourceUri: "kb://spec", live: LISTED, text: "Spec text." });
+    await userEvent.click(within(replaced.dialog).getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(replaced.onAdded).toHaveBeenCalled());
+    expect(vi.mocked(addKnowledge).mock.calls.at(-1)?.[1]).toMatchObject({ expected_revision: LISTED.revision });
+    expect(toast).toHaveBeenCalledWith(stays, "info", expect.objectContaining({ durationMs: expect.any(Number) }));
+  });
+
+  describe("Upload a file with a Markdown file naming decisions", () => {
+    const SPEC_TEXT = [
+      "---",
+      "decisions:",
+      "  - decision:3f9a0c2e7b1d4a55",
+      "  - code-shop/decision:77c2d1e09a4b6f18",
+      "---",
+      "# Upload spec",
+      "Parts retry with backoff.",
+    ].join("\n");
+    const LINE =
+      "This file's frontmatter names decisions. An upload stores frontmatter as text and links no decision; paste the file's text to link them.";
+    const upload = async (...files: File[]) => {
+      const user = userEvent.setup({ applyAccept: false });
+      await user.upload(screen.getByLabelText("Choose a file to upload"), files);
+      return user;
+    };
+
+    it("an uploaded Markdown spec naming decisions says an upload links none", async () => {
+      vi.mocked(addKnowledge).mockResolvedValue(STORED);
+      const { dialog, onAdded } = mount();
+      const user = await upload(new File([SPEC_TEXT], "spec.md", { type: "text/markdown" }));
+      expect(await within(dialog).findByText(LINE)).toBeInTheDocument();
+      await user.click(within(dialog).getByRole("button", { name: "Paste its text instead" }));
+      expect(within(dialog).getByRole("tab", { name: "Paste text" })).toHaveAttribute("aria-selected", "true");
+      const content = within(dialog).getByRole("textbox", { name: /^Content/ });
+      expect(content).toHaveValue(SPEC_TEXT);
+      expect(content).toHaveFocus();
+      expect(within(dialog).getByLabelText(/^Source URI/)).toHaveValue("spec.md");
+      await user.click(within(dialog).getByRole("button", { name: "Add" }));
+      await waitFor(() => expect(onAdded).toHaveBeenCalled());
+      expect(vi.mocked(addKnowledge).mock.calls[0][1]).toMatchObject({ source_uri: "spec.md", content: SPEC_TEXT });
+      expect(ingestKnowledge).not.toHaveBeenCalled();
+      expect(uploadKnowledgeFile).not.toHaveBeenCalled();
+    });
+
+    it("no line for a file that names no decision, a PDF or a batch", async () => {
+      const slice = vi.spyOn(Blob.prototype, "slice");
+      const { dialog } = mount();
+      await upload(new File(["---\ntitle: Notes\n---\n# Notes"], "notes.md"));
+      await waitFor(() => expect(slice).toHaveBeenCalledTimes(1));
+      expect(within(dialog).queryByText(LINE)).toBeNull();
+      cleanup();
+      slice.mockClear();
+      mount();
+      await upload(new File(["%PDF-1.7"], "spec.pdf", { type: "application/pdf" }));
+      expect(slice).not.toHaveBeenCalled();
+      cleanup();
+      mount();
+      await upload(new File([SPEC_TEXT], "a.md"), new File([SPEC_TEXT], "b.md"));
+      expect(slice).not.toHaveBeenCalled();
+      expect(screen.queryByText(LINE)).toBeNull();
+      slice.mockRestore();
+    });
+  });
+
   describe("guarded by the revision opened", () => {
     const written = { doc_id: "d", chunks_created: 1, embedding_model: "m", embedding_dim: 1 };
     const fiveMinutesAgo = () => new Date(Date.now() - 5 * 60_000).toISOString();

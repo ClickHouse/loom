@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { Alert } from "../components/ui/Alert";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Label } from "@clickhouse/click-ui/Label";
@@ -24,6 +25,7 @@ import { WriteConflictNotice } from "../components/WriteConflictNotice";
 import { displayLink } from "../lib/displayLink";
 import { docsText } from "../lib/docsText";
 import { fmtInt } from "../lib/format";
+import { FRONTMATTER_HEAD_BYTES, frontmatterNamesDecisions, isMarkdownFile } from "../lib/frontmatterDecisions";
 import { DATE_NOT_STORED, DOCUMENT_DATE, DOCUMENT_DATE_HINT, DOCUMENT_DATE_RANGE } from "../lib/documentWords";
 import { humanizeError, toastCommitted } from "../lib/errorWords";
 import { isPublicationPending } from "../lib/errors";
@@ -205,8 +207,11 @@ export function AddDocumentDialog({
   const [note, setNote] = useState("");
   // Files read so far from a dropped folder, while it is read; null otherwise.
   const [reading, setReading] = useState<number | null>(null);
-  // Counts folder reads: a read whose dialog closed, or that a newer pick replaced, is dropped.
+  // Counts folder reads and the reads of a picked file's start: a read whose dialog closed,
+  // or that a newer pick replaced, is dropped.
   const readSeq = useRef(0);
+  // The picked Markdown file whose frontmatter names decisions, which an upload never links.
+  const [decisionsIn, setDecisionsIn] = useState<File | null>(null);
   const readStop = useRef<AbortController | null>(null);
   // What reading a folder left out, said beside the batch.
   const [readNote, setReadNote] = useState("");
@@ -418,6 +423,33 @@ export function AddDocumentDialog({
     setFile(f);
     if (!sourceUri) setSourceUri(f.name);
     if (!title) setTitle(titleFromName(f.name));
+    if (!isMarkdownFile(f)) return;
+    const seq = ++readSeq.current;
+    f.slice(0, FRONTMATTER_HEAD_BYTES)
+      .text()
+      .then(
+        (head) => seq === readSeq.current && frontmatterNamesDecisions(head) && setDecisionsIn(f),
+        // An unread start shows no line: the upload goes as it would.
+        () => {},
+      );
+  };
+  const namesDecisions = !!file && file === decisionsIn && !batch;
+  // Paste its text instead: the file's text goes to Paste text, which links its decisions,
+  // keeping what the form holds but the file.
+  const pasteInstead = async (f: File) => {
+    const seq = readSeq.current;
+    try {
+      const text = await f.text();
+      if (seq !== readSeq.current) return;
+      flushSync(() => {
+        setContent(text);
+        setMode("paste");
+        setFile(null);
+      });
+      document.getElementById("add-doc-content")?.focus();
+    } catch (err) {
+      if (seq === readSeq.current) setError(humanizeError(err));
+    }
   };
 
   // A drop outside the dialog keeps the collections it opened with, as a drop inside does.
@@ -809,6 +841,15 @@ export function AddDocumentDialog({
                     )}
                   </div>
                 </DropZone>
+                {/* Always on the page, so a screen reader hears the line when it comes. */}
+                <p aria-live="polite" className="text-sm empty:mb-0">
+                  {namesDecisions ? docsText("ui.write.upload_decisions") : ""}
+                </p>
+                {namesDecisions && file && (
+                  <Button type="secondary" htmlType="button" onClick={() => void pasteInstead(file)}>
+                    {docsText("ui.write.paste_instead")}
+                  </Button>
+                )}
                 <p className="text-xs text-text-muted">
                   The server reads the file{readable ? ` (${readable})` : ""}; its text shows in the Library once the
                   ingest publishes.

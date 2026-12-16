@@ -288,6 +288,9 @@ export const UNDECIDED_TIP =
 
 // Tags a chip prints in words; the stored tag stays the value a chip filters by.
 export const PROPOSED_TAG = "decision:proposed";
+
+/** Whether `k` is a decision's memory key exactly (`decision:` and 16 lower-case hex). */
+export const isDecisionKey = (k: string): boolean => /^decision:[0-9a-f]{16}$/.test(k);
 const ASSISTANT_TAG = "source_role:assistant";
 export const USER_TAG = "source_role:user";
 
