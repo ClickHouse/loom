@@ -39,6 +39,7 @@ class CodeReposMixin(CodeRepoBase):
                    if(active, toString(forge), '') AS forge,
                    if(active, depends_on, []) AS depends_on,
                    if(active, scip_extra_producers, []) AS scip_extra_producers,
+                   if(active, scip_excluded_producers, []) AS scip_excluded_producers,
                    if(active, scip_ts_projects, []) AS scip_ts_projects,
                    include_contrib, if(active, include_contrib_paths, []) AS include_contrib_paths,
                    ignore_file, row_kind, active

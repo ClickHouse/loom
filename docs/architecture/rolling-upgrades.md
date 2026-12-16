@@ -6733,6 +6733,16 @@ full stop covers it.
      tier the entry names included only when its index carries it.
      `tests/unit/test_code_coverage_watch.py` checks the ordering N-1 writes in.
 
+347. **A branch keeps the compiler tiers its entry excludes**
+     (`loom.code_repos.scip_excluded_producers`, migration
+     `257_code_repo_excluded_producers.sql`): N's `code.repo.add_branch` writes the source
+     entry's `scip_excluded_producers` into the branch's row, and N reads it back into the
+     branch's entry. N-1 never reads the column: its workers run the tiers a branch names,
+     as before. A branch N-1 adds gets `[]`, so N runs every tier that branch's tree calls
+     for until it is added again through N. A row N-1 copies whole keeps the value N
+     wrote. A rollback leaves the column, which N-1 ignores. The mixed-version gate does
+     not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

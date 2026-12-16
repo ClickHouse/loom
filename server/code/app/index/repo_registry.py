@@ -117,7 +117,7 @@ def _strings(raw: Any) -> tuple[str, ...]:
 
 def _indexing(r: dict[str, Any]) -> dict[str, Any]:
     """The fields of a row that decide how its namespace is indexed beyond its prefixes,
-    `exclude` and the compiler tier (migrations 235 and 236): what it embeds, its further
+    `exclude` and the compiler tier (migrations 235, 236 and 257): what it embeds, its further
     tiers and what it takes in, as `RepoConfig` keywords. A column that reads NULL, or is
     absent from a row an earlier build wrote, leaves the field at the default a row has
     always had."""
@@ -126,6 +126,7 @@ def _indexing(r: dict[str, Any]) -> dict[str, Any]:
         "forge": str(r.get("forge") or ""),
         "depends_on": _strings(r.get("depends_on")),
         "scip_extra_producers": _strings(r.get("scip_extra_producers")),
+        "scip_excluded_producers": _strings(r.get("scip_excluded_producers")),
         "scip_ts_projects": _strings(r.get("scip_ts_projects")),
         "include_contrib": bool(r.get("include_contrib")),
         "include_contrib_paths": _strings(r.get("include_contrib_paths")),
@@ -143,6 +144,7 @@ def indexing_columns(cfg: RepoConfig) -> dict[str, Any]:
         "forge": cfg.forge,
         "depends_on": list(cfg.depends_on),
         "scip_extra_producers": list(cfg.scip_extra_producers),
+        "scip_excluded_producers": list(cfg.scip_excluded_producers),
         "scip_ts_projects": list(cfg.scip_ts_projects),
         "include_contrib": int(cfg.include_contrib),
         "include_contrib_paths": list(cfg.include_contrib_paths),

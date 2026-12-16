@@ -653,7 +653,8 @@ its test tooling, list that tier in `scip_excluded_producers`. A tier the entry 
 even when it is also excluded. A `scip_producer` that names no tier, such as `none`, runs
 no tier the tree calls for, as before: only the tiers `scip_extra_producers` names run. An
 entry added through `code.repo.add` takes `scip_producer` only, so it runs every tier its
-tree has a build file for.
+tree has a build file for. A branch added with `code.repo.add_branch` keeps the
+`scip_excluded_producers` of the index it is added from.
 
 `code.index_status` lists the tiers the tree calls for as `compiler_candidates` and
 names the rule behind each tier in `compiler_tier_rules`: `scip_producer`,

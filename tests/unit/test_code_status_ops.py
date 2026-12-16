@@ -1621,3 +1621,14 @@ async def test_a_tier_before_its_first_run_holds_back_a_commit_only_while_it_can
     assert out.commit_coverage is not None
     assert out.commit_coverage.waiting_on == waiting
     assert out.commit_coverage.ready is (not waiting)
+
+
+def test_a_branch_is_told_it_keeps_the_exclusions_of_its_index() -> None:
+    from tests.unit.code_fixtures import repo_config
+
+    config = index_status._unselected_tier_note("scip-python", "python", repo_config())
+    row = index_status._unselected_tier_note(
+        "scip-python", "python", repo_config(source="registry")
+    )
+    assert config.endswith("removing python from scip_excluded_producers selects it.")
+    assert "keeps the scip_excluded_producers of the index it was added from" in row

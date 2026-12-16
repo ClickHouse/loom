@@ -118,8 +118,9 @@ Rules:
   ([git through a forward proxy](../../operations/code-index-operations.md#git-through-a-forward-proxy)).
 - A branch is indexed the way the index it is added from is when it is added: it takes
   that index's path rules (`path_prefixes`, `exclude`, `embed_exclude`, `exclude_generated`), its compiler
-  tiers (`scip_producer`, `scip_extra_producers`, `scip_ts_projects`), what it takes in
-  (`include_contrib`, `include_contrib_paths`, `ignore_file`), `depends_on` and `forge`.
+  tiers (`scip_producer`, `scip_extra_producers`, `scip_excluded_producers`,
+  `scip_ts_projects`), what it takes in (`include_contrib`, `include_contrib_paths`,
+  `ignore_file`), `depends_on` and `forge`.
   A tier switched off on the entry stays off on its branches; a later change to the
   entry's rules does not reach its branches. The row says all of it. Where a worker of
   an earlier build bootstraps the branch first under fewer rules, a current worker's

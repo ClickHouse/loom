@@ -312,6 +312,7 @@ def test_the_journal_files() -> None:
         "254_knowledge_source_controls.sql",
         "255_decision_mark_cause.sql",
         "256_session_brief_workstreams.sql",
+        "257_code_repo_excluded_producers.sql",
     ]
 
 

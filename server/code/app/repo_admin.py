@@ -910,10 +910,10 @@ def inherited_rules(src: code_repos.RepoConfig) -> dict[str, Any]:
     """How a branch added from `src` is indexed, the keywords of `_register`: the path
     prefixes and exclusion rules of the index it is added from (`embed_exclude` among the
     `columns`), so the two index the same paths and embed the same chunks, its compiler
-    tier (`scip_producer`; in `columns` the further tiers and the TypeScript projects: a
-    tier switched off there is off here) and what it takes in beyond the path rules.
-    `src` is the entry as resolved, an operator's or a row, and an operator entry spells
-    the whole tree `("",)`, which a row holds as no prefix."""
+    tier (`scip_producer`; in `columns` the further tiers, the excluded tiers and the
+    TypeScript projects: a tier switched off there is off here) and what it takes in
+    beyond the path rules. `src` is the entry as resolved, an operator's or a row, and an
+    operator entry spells the whole tree `("",)`, which a row holds as no prefix."""
     return {
         "path_prefixes": [p for p in src.path_prefixes if p],
         "exclude": list(src.exclude),

@@ -505,12 +505,17 @@ async def _calibration_warnings(org: str, namespace: str) -> list[str]:
 _UNSELECTED_TIER = "is detected for this tree but not selected"
 
 
-def _unselected_tier_note(tool: str, producer: str) -> str:
-    """A detected tier the entry excludes, and how to select it. Only an entry from
-    LOOM_CODE_REPOS_JSON can exclude one: a dashboard repository runs every tier its tree
-    calls for."""
+def _unselected_tier_note(tool: str, producer: str, cfg: RepoConfig) -> str:
+    """A detected tier the entry excludes, and how to select it. An operator entry names its
+    exclusions; a branch keeps the ones of the index it was added from (`inherited_rules`),
+    which no later change reaches."""
+    note = f"{tool} {_UNSELECTED_TIER}"
+    if cfg.source == "config":
+        return f"{note}; removing {producer} from scip_excluded_producers selects it."
     return (
-        f"{tool} {_UNSELECTED_TIER}; removing {producer} from scip_excluded_producers selects it."
+        f"{note}: this branch keeps the scip_excluded_producers of the index it was added "
+        "from. Selecting it means removing the branch, which purges its index, and adding it "
+        "again from an index that does not exclude it."
     )
 
 
@@ -539,7 +544,7 @@ def _index_quality(
         warnings.append("Fast index has not completed its first pass.")
     if fetch_overdue:
         warnings.append("The repository mirror is overdue for a fetch.")
-    return candidates, rules, warnings + _unrun_tier_warnings(state, candidates, rules)
+    return candidates, rules, warnings + _unrun_tier_warnings(cfg, state, candidates, rules)
 
 
 _UNRUN_TIER = "is available for this tree but has not run"
@@ -547,7 +552,7 @@ _SWITCHED_OFF_TIER = "is switched off here"
 
 
 def _unrun_tier_warnings(
-    state: IndexState, candidates: list[str], rules: dict[str, str]
+    cfg: RepoConfig, state: IndexState, candidates: list[str], rules: dict[str, str]
 ) -> list[str]:
     """One warning for each tier the tree calls for that has no watermark: the workers to
     enable for one the entry runs, how to select one it excludes, the switch of one this
@@ -572,7 +577,7 @@ def _unrun_tier_warnings(
             if producer in switched_off and not applies_uploads:
                 out.append(switched_off[producer])
         elif rules[producer] == EXCLUDED:
-            out.append(_unselected_tier_note(spec.tool, producer))
+            out.append(_unselected_tier_note(spec.tool, producer, cfg))
         elif producer in switched_off:
             # with uploads applied, no watermark means no upload has been applied yet
             out.append(switched_off[producer])
@@ -909,7 +914,7 @@ def _fresh_selection(
             for w in st.quality_warnings
             if not any(s in w for s in (_UNRUN_TIER, _UNSELECTED_TIER, _SWITCHED_OFF_TIER))
         ),
-        *(_unrun_tier_warnings(state, candidates, rules) if local else []),
+        *(_unrun_tier_warnings(cfg, state, candidates, rules) if local else []),
     ]
 
 
