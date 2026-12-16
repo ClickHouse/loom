@@ -78,10 +78,6 @@ _unpublished: set[tuple[str, str]] = set()
 # their stubs, which stay where the version-ordered scan reads first, do not fill the
 # page of every pass meanwhile.
 _key_refused_since: dict[str, float] = {}
-# The orgs whose calls the provider left unanswered in the last pass: left out of this
-# pass's scans, so that a page their stubs fill, read again while the provider seemed
-# down, does not keep the other orgs' stubs waiting behind it.
-_unanswered: set[str] = set()
 
 
 def _key_refused_wait_s() -> int:
@@ -136,7 +132,7 @@ class CodeEmbedRecoveryResult:
     # The pass's calls of one text the provider left unanswered, in a row.
     outage: Outage = field(default_factory=Outage)
     # The orgs whose calls went unanswered `OUTAGE_STOP` times in a row this pass: none of
-    # their other calls is sent in it, and the next pass leaves them out of its scans.
+    # their other calls is sent in it.
     unanswered: set[str] = field(default_factory=set)
     # A second org's call went unanswered with no answer between: the provider is down,
     # and the pass sends no other call.
@@ -214,19 +210,19 @@ async def _run(result: CodeEmbedRecoveryResult) -> None:
         for cfg in configured_repos()
         if cfg.org not in off
         and cfg.org not in waiting
-        and cfg.org not in _unanswered
         and org_registry.takes_work(cfg.org, refused)
         and not await erasing.being_erased(cfg.org, cfg.namespace)
     ]
     for table, text_of in _TABLES:
-        if result.provider_down:  # no other call this pass
+        # An org whose calls went unanswered on the last table sends none on this one.
+        scanned = [(org, ns) for org, ns in repos if org not in result.unanswered]
+        if result.provider_down or (repos and not scanned):  # no call for it this pass
             if result.full_scan:
                 _watermark[table] = 0  # the scan from version 0 it owed comes next pass
             continue
         embedded = await _recover_table(
             table,
-            # An org whose calls went unanswered on the last table sends none on this one.
-            [(org, ns) for org, ns in repos if org not in result.unanswered],
+            scanned,
             repo,
             embedder,
             max_attempts,
@@ -240,8 +236,6 @@ async def _run(result: CodeEmbedRecoveryResult) -> None:
         else:
             result.summaries_embedded += embedded
     _key_refused_since.update(dict.fromkeys(result.key_refused, time.monotonic()))
-    _unanswered.clear()
-    _unanswered.update(result.unanswered)
     if result.full_scan:
         await _note_behind(repo, set(repos) - _unpublished, result)
     await _republish(repo, set(repos), embedder, max_attempts, result, refused)
@@ -331,12 +325,66 @@ async def _recover_table(
     scan a pass reads them once — unless the page held only
     stale stub versions (rows FINAL says are already embedded): then the
     scan chains above its watermark, up to `_MAX_SCANS_PER_TABLE` a pass,
-    until a page yields live stubs or the backlog ends. When the provider
-    answered no call after the last text it left (`Outage`), which a page of a
-    few stubs cannot tell from an outage, the watermark goes back to the floor of
-    the scan that read the page, so the next pass reads it again, not only the
-    next full scan."""
-    page_floor = floor = 0 if from_zero else int(_watermark.get(table, 0))
+    until a page yields live stubs or the backlog ends.
+
+    When the provider leaves an org's calls unanswered (`Outage`) and the page held
+    only such orgs' stubs, the table reads one more page without them, so the other
+    orgs' stubs are not kept behind theirs and their answer tells an org's outage
+    from the provider's. When the provider answered no call after the last text it
+    left, which a page of a few stubs cannot tell from an outage either, the
+    watermark goes back to the floor of the scan that read the first page, so the
+    next pass reads it again, not only the next full scan."""
+    floor = 0 if from_zero else int(_watermark.get(table, 0))
+    left_at: int | None = None
+    embedded = 0
+    for _ in range(2):  # the page, and once more past the orgs it found unanswered
+        rows, page_floor = await _live_page(
+            table, repos, repo, embedder, max_attempts, result, floor=floor
+        )
+        if not rows:
+            break
+        left_at = page_floor if left_at is None else left_at
+        embedded += await _embed_rows(
+            repo,
+            table,
+            rows,
+            embedder,
+            text_of=text_of,
+            max_attempts=max_attempts,
+            result=result,
+            refused=refused,
+        )
+        # A page whose stubs are all of orgs the provider left unanswered cannot tell
+        # their outage from the provider's: the next page, read without them, can.
+        if (
+            not result.outage.down
+            or result.provider_down
+            or not {str(r["org"]) for r in rows} <= result.unanswered
+        ):
+            break
+        repos = [(org, ns) for org, ns in repos if org not in result.unanswered]
+        if not repos:
+            break
+        floor = int(_watermark[table])
+    if left_at is not None and result.outage.run:
+        _watermark[table] = left_at
+    return embedded
+
+
+async def _live_page(
+    table: str,
+    repos: list[tuple[str, str]],
+    repo: Any,
+    embedder: Any,
+    max_attempts: int,
+    result: CodeEmbedRecoveryResult,
+    *,
+    floor: int,
+) -> tuple[list[dict[str, Any]], int]:
+    """The live stubs of the first page above `floor` that holds any, chaining past pages
+    of superseded stub versions, and the floor of the scan that read them; the table's
+    watermark ends at the newest version read."""
+    page_floor = floor
     limit = _batch() * max(1, len(repos))
     rows: list[dict[str, Any]] = []
     chain_started = time.monotonic()
@@ -383,21 +431,7 @@ async def _recover_table(
             )
         if rows or len(keys) < limit:
             break  # live work found, or the backlog is exhausted
-    if not rows:
-        return 0
-    embedded = await _embed_rows(
-        repo,
-        table,
-        rows,
-        embedder,
-        text_of=text_of,
-        max_attempts=max_attempts,
-        result=result,
-        refused=refused,
-    )
-    if result.outage.run:
-        _watermark[table] = page_floor
-    return embedded
+    return rows, page_floor
 
 
 # The failure recorded for a row with no text: providers reject an empty

@@ -98,7 +98,6 @@ UNBOUNDED: dict[str, str] = {
     "server/code/domain/index/repos.py::_config_errors_logged": _CODE_KEYED,
     "server/code/domain/index/repos.py::_skipped_logged": _CODE_KEYED,
     "server/code/workers/embed_recovery.py::_key_refused_since": "per-org: an org the provider refused, all dropped when the first one's wait ends",
-    "server/code/workers/embed_recovery.py::_unanswered": "replaced: the orgs one pass left unanswered, replaced whole by the next pass's",
     "server/code/workers/embed_recovery.py::_unpublished": _OWED,
     "server/code/workers/embed_recovery.py::_watermark": "code-keyed: one watermark per table",
     "server/code/workers/pr_history.py::_searched": "code-keyed: the GitHub tokens the deployment configures",

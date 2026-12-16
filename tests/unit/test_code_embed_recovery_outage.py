@@ -1,8 +1,8 @@
 """A call the provider does not answer after the client's own retries is no stub's failure:
 code embedding recovery leaves the stub as it is, with no attempt spent. A text it does not
 answer alone waits while its neighbours embed; an org whose calls it leaves unanswered
-`OUTAGE_STOP` times in a row sends no other call that pass and sits out the next pass's
-scans; a second org's call unanswered after that means the provider is down, and the pass
+`OUTAGE_STOP` times in a row sends no other call that pass, and the table reads past its
+stubs; a second org's call unanswered after that means the provider is down, and the pass
 sends no other call. Charging each stub an attempt would mark every one failed by the
 attempt cap, and recovery never fills a failed row once the provider is back. A text the
 provider refuses is still charged to its row."""
@@ -213,14 +213,12 @@ def scans(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(w, "_full_scan_at", time.monotonic())
     monkeypatch.setattr(w, "_unpublished", set())
     monkeypatch.setattr(w, "_key_refused_since", {})
-    monkeypatch.setattr(w, "_unanswered", set())
     return setup
 
 
 def test_the_stubs_an_outage_left_are_read_again_once_the_provider_answers(scans: Any) -> None:
     """The scan's watermark would pass over the stubs the outage left, and only the next
-    full scan would read them again. The org's summaries send no call either, and the next
-    pass leaves the org out; the one after embeds its stubs."""
+    full scan would read them again. The org's summaries send no call either."""
     repo, emb = scans(
         {
             "code_chunks": [_chunk_stub(f"n{i}", i, 100 * i) for i in (1, 2, 3)],
@@ -234,7 +232,6 @@ def test_the_stubs_an_outage_left_are_read_again_once_the_provider_answers(scans
     assert not [c for c in repo.calls if c[:2] == ("rows", "code_summaries")]
     assert w._watermark == {"code_chunks": 50, "code_summaries": 50}
     emb.down = False
-    assert asyncio.run(w.run_pass()).keys_seen == 0  # the org sits this pass out
     result = asyncio.run(w.run_pass())
     assert (result.chunks_embedded, result.summaries_embedded) == (3, 3)
     assert w._watermark == {"code_chunks": 300, "code_summaries": 300}
@@ -281,43 +278,66 @@ def test_the_watermark_goes_back_only_to_the_page_the_outage_left(
 def test_a_table_the_provider_being_down_skips_keeps_its_scan_from_zero(
     monkeypatch: pytest.MonkeyPatch, scans: Any
 ) -> None:
-    """A full-scan pass stops on the chunks: the summaries it did not read are read from
-    version 0 by a later pass, so a summary stub below their watermark is not left to the
-    next full scan."""
+    """A full-scan pass stops on the chunks: the next pass reads the summaries from version
+    0, every org's, so a summary stub below their watermark is not left to the next full
+    scan."""
     orgs = ["a"] * OUTAGE_STOP + ["b"]  # a reaches the stop, then b is unanswered too
     chunks = [{**_chunk_stub("team-a", i, 100 * i), "org": o} for i, o in enumerate(orgs, 1)]
-    below = {**_summary_stub("team-a", 1, 40), "org": "a"}
+    summaries = [
+        {**_summary_stub("team-a", i, v), "org": o} for i, o, v in ((1, "a", 40), (2, "c", 60))
+    ]
     _repo, emb = scans(
-        {"code_chunks": chunks, "code_summaries": [below]}, [("a", "team-a"), ("b", "team-a")]
+        {"code_chunks": chunks, "code_summaries": summaries},
+        [("a", "team-a"), ("b", "team-a"), ("c", "team-a")],
     )
     monkeypatch.setattr(w, "_full_scan_at", 0.0)  # this pass scans from version 0
     result = asyncio.run(w.run_pass())
-    assert result.full_scan and result.provider_down
+    assert result.full_scan and result.provider_down and result.summaries_embedded == 0
     assert w._watermark["code_summaries"] == 0
     emb.down = False
-    asyncio.run(w.run_pass())  # both orgs sit this pass out
-    assert asyncio.run(w.run_pass()).summaries_embedded == 1
+    result = asyncio.run(w.run_pass())
+    assert not result.full_scan and result.summaries_embedded == 2
+
+
+def test_a_table_no_org_is_left_to_call_on_keeps_its_scan_from_zero(
+    monkeypatch: pytest.MonkeyPatch, scans: Any
+) -> None:
+    """The only org is set aside on the chunks of a full-scan pass: the summaries send no
+    call, and the next pass reads them from version 0."""
+    chunks = [{**_chunk_stub("team-a", i, 100 * i), "org": "a"} for i in range(1, 1 + OUTAGE_STOP)]
+    below = {**_summary_stub("team-a", 1, 40), "org": "a"}
+    _repo, emb = scans({"code_chunks": chunks, "code_summaries": [below]}, [("a", "team-a")])
+    monkeypatch.setattr(w, "_full_scan_at", 0.0)
+    result = asyncio.run(w.run_pass())
+    assert result.unanswered == {"a"} and not result.provider_down
+    assert w._watermark == {"code_chunks": 0, "code_summaries": 0}
+    emb.down = False
+    result = asyncio.run(w.run_pass())
+    assert (result.chunks_embedded, result.summaries_embedded) == (OUTAGE_STOP, 1)
 
 
 def test_a_page_an_unanswered_org_fills_does_not_hold_back_the_others(
     monkeypatch: pytest.MonkeyPatch, scans: Any
 ) -> None:
-    """One org's calls go unanswered and its stubs fill the page. The watermark goes back,
-    since nothing answered after them, but the next pass leaves that org out of its scan,
-    so the other org's stubs are read and embedded, and the pass after is past the page."""
+    """One org's calls go unanswered and its stubs fill the page: the table reads the next
+    page without them, and the other org's stubs embed in the same pass. The provider
+    answered, so the outage was the org's own: the next pass is past the page, and the
+    next full scan reads its stubs again."""
     monkeypatch.setattr(settings, "code_embed_recovery_batch", 2)  # 4 keys a page
     acme = [{**_chunk_stub("team-a", i, 100 * i), "org": "acme"} for i in range(1, 5)]
     globex = [{**_chunk_stub("team-a", i, 100 * i), "org": "globex"} for i in (5, 6)]
     repo, emb = scans({"code_chunks": acme + globex}, [("acme", "team-a"), ("globex", "team-a")])
     emb.down, emb.down_for = False, {"acme"}
     result = asyncio.run(w.run_pass())
-    assert result.unanswered == {"acme"} and result.chunks_embedded == 0
-    assert w._watermark["code_chunks"] == 50
-    result = asyncio.run(w.run_pass())
-    assert result.chunks_embedded == 2 and w._watermark["code_chunks"] == 600
+    assert result.unanswered == {"acme"} and result.chunks_embedded == 2
+    assert w._watermark["code_chunks"] == 600
     calls = dict(emb.calls)
-    result = asyncio.run(w.run_pass())
-    assert result.keys_seen == 0 and emb.calls == calls
+    assert asyncio.run(w.run_pass()).keys_seen == 0 and emb.calls == calls
+    emb.down_for, inserts = set(), len(repo.inserted)
+    monkeypatch.setattr(w, "_full_scan_at", 0.0)
+    asyncio.run(w.run_pass())
+    written = [r for _table, rows in repo.inserted[inserts:] for r in rows if r["org"] == "acme"]
+    assert len(written) == 4 and all(r["embedding_dim"] == 8 for r in written)
 
 
 @pytest.mark.parametrize(
