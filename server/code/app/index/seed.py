@@ -248,8 +248,22 @@ async def _build_step(
         # The branch moved after its heal: it is healed again at the head it is published at.
         # A resume at `finish` is covered too: its detail names the head the heal reconciled.
         # The rewind is persisted from the phase observed before the heal writes from it.
-        await seed_state.advance(org, ns, HEAL, expect=(phase,), head=head, base=base_ns)
-        await _clear_watermark(repo, org, ns)
+        rewound = await seed_state.advance(org, ns, HEAL, expect=(phase,), head=head, base=base_ns)
+        # A refresh that settled this rewind and a full build that finished while the
+        # rewind's own clear was paused would have their new head cleared by the resume:
+        # the clear rechecks the rewind this call wrote, the same ownership discipline
+        # the give-up holds across its discard.
+
+        async def _hold_rewind() -> None:
+            now = await seed_state.read(org, ns)
+            if (
+                now is None
+                or seed_state.generation(now) != (observed_epoch, rewound)
+                or str(now.body.get("phase") or "") != HEAL
+            ):
+                raise seed_state.SeedMoved(f"{ns}: the rewind was ended while it was clearing")
+
+        await _clear_watermark(repo, org, ns, hold_ownership=_hold_rewind)
         phase, detail = HEAL, {"base": base_ns, "head": head}
     if phase == COPY:
         copied = await _copy_phase(repo, cfg, base_ns, epoch=observed_epoch)
@@ -386,11 +400,20 @@ async def _give_up(
         from server.code.app.index import entry_lock
 
         entry_lock.check_held()
-        try:
-            await _still_reserved(cfg, observed_epoch)
-        except seed_state.SeedMoved as e:
-            logger.info("seed: %s: give-up stopped: %s", cfg.label, e)
-            raise
+
+        async def _hold() -> None:
+            """The give-up's ownership recheck, run at every await past the reservation:
+            the document must still be the `giving_up` this call reserved. A second pass
+            that resumed this reservation may have discarded, settled and finished a full
+            build while this call was paused at one of the discard's own writes; resuming
+            it must clear no new head and discard no new rows."""
+            try:
+                await _still_reserved(cfg, observed_epoch)
+            except seed_state.SeedMoved as e:
+                logger.info("seed: %s: give-up stopped: %s", cfg.label, e)
+                raise
+
+        await _hold()
         # The build left the choice, so what it copied is live under the branch and the
         # full build's manifest must not carry it. That holds when a slice cursor is
         # already written too: it is either a writer that took the entry after the copy or
@@ -403,12 +426,12 @@ async def _give_up(
             # The cursor blank was the first await past the reservation recheck: a
             # second pass that resumed this reservation may have finished a full
             # build during it, and its new head must not be cleared with the copy.
-            try:
-                await _still_reserved(cfg, observed_epoch)
-            except seed_state.SeedMoved as e:
-                logger.info("seed: %s: give-up stopped: %s", cfg.label, e)
-                raise
-            await _clear_watermark(repo, cfg.org, cfg.namespace)
+            await _hold()
+            await _clear_watermark(repo, cfg.org, cfg.namespace, hold_ownership=_hold)
+            # The watermark read and its clear were two awaits: a second pass that
+            # published a full build between them must not have its rows discarded
+            # either — the whole discard is serialized with publication.
+            await _hold()
             await repo.seed_discard(cfg.org, cfg.namespace)
     await _drop_carried(repo, cfg)
     # The document ends with the seed, the copy's mark and the carried marker gone: the
@@ -418,11 +441,18 @@ async def _give_up(
     await seed_state.settle(cfg.org, cfg.namespace, full=why)
 
 
-async def _clear_watermark(repo: Any, org: str, ns: str) -> None:
+async def _clear_watermark(repo: Any, org: str, ns: str, *, hold_ownership: Any = None) -> None:
     """Clear the branch's `git_head` when the build returns to unpublished work or
     discards its copied rows: the watermark a seeded finish wrote before the document
-    said `done` must not keep the branch readable while rows are healed or discarded."""
+    said `done` must not keep the branch readable while rows are healed or discarded.
+
+    `hold_ownership` is the give-up's ownership recheck, awaited between the watermark
+    read and its clear: a discard that paused at the read may return to a head a second
+    pass published for a full build that finished meanwhile, and that head is not its to
+    clear."""
     if await repo.get_state(org, ns, "git_head"):
+        if hold_ownership is not None:
+            await hold_ownership()
         await repo.set_state(org, ns, "git_head", "")
 
 

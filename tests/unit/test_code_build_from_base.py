@@ -453,6 +453,94 @@ async def test_a_finish_after_the_watermark_refuses_another_finishs_done(
     assert repo.state["code-feat"]["git_head"]["value"] == "", "the delayed finish undid its head"
 
 
+async def test_a_give_up_paused_in_the_watermark_read_keeps_the_new_head() -> None:
+    """Pause the old discard inside `get_state`, after the reservation check. A second
+    pass settles and finishes a full build meanwhile; returning the read to the old
+    discard must not clear the newly published head nor discard its rows: the ownership
+    recheck between the watermark read and its clear stops the discard."""
+    head1, head2 = "c" * 40, "e" * 40
+    _hold(seed.HEAL, base="code-main")
+    repo = _Repo({"code-feat": {"git_head": {"value": head1, "detail": "seeded"}}})
+    state = {"second": False}
+
+    async def reading_get_state(org: str, ns: str, key: str) -> str:
+        value = await _Repo.get_state(repo, org, ns, key)
+        if key == "git_head" and not state["second"]:
+            state["second"] = True
+            # the second pass settles this reservation and finishes a full build
+            await seed._give_up(_Repo(), _cfg(), "the base is no longer an index here")
+            await repo.set_state(_ORG, "code-feat", "git_head", head2, detail="bootstrap")
+        return value
+
+    repo.get_state = reading_get_state  # type: ignore[method-assign]
+    with pytest.raises(seed_state.SeedMoved, match="ended the give-up"):
+        await seed._give_up(repo, _cfg(), "a full build is under way")
+    assert repo.discarded == [], "the old discard takes no rows of the new build"
+    assert repo.state["code-feat"]["git_head"]["value"] == head2, "the new head stands"
+    assert _doc()["phase"] == "done"
+
+
+async def test_a_give_up_paused_at_the_watermark_write_keeps_the_new_rows() -> None:
+    """The pause lands inside the watermark clear itself: the clear lands, the second
+    pass publishes, and the recheck before `seed_discard` stops the old discard from
+    tombstoning the new build's rows — the whole discard is serialized with publication."""
+    head1, head2 = "c" * 40, "e" * 40
+    _hold(seed.HEAL, base="code-main")
+    repo = _Repo({"code-feat": {"git_head": {"value": head1, "detail": "seeded"}}})
+    state = {"second": False}
+
+    async def writing_set_state(org: str, ns: str, key: str, value: str, detail: str = "") -> None:
+        await _Repo.set_state(repo, org, ns, key, value, detail)
+        if key == "git_head" and not state["second"]:
+            state["second"] = True
+            await seed._give_up(_Repo(), _cfg(), "the base is no longer an index here")
+            await repo.set_state(_ORG, "code-feat", "git_head", head2, detail="bootstrap")
+
+    repo.set_state = writing_set_state  # type: ignore[method-assign]
+    with pytest.raises(seed_state.SeedMoved, match="ended the give-up"):
+        await seed._give_up(repo, _cfg(), "a full build is under way")
+    assert repo.discarded == [], "the old discard takes no rows of the new build"
+    assert repo.state["code-feat"]["git_head"]["value"] == head2, "the new head stands"
+    assert _doc()["phase"] == "done"
+
+
+async def test_a_rewind_paused_at_its_clear_keeps_a_finished_builds_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The rewind's watermark clear is another watermark read of the same class: pause it
+    after the read, let a refresh settle the rewind and a full build finish meanwhile, and
+    the resume must leave the new head. The clear rechecks the rewind it wrote, so the
+    pass stops as partial and heals nothing over the finished build."""
+    from server.code.app.index import id_seed
+
+    h1, h2 = "c" * 40, "d" * 40
+    _hold(seed.FINISH, base="code-main", chunk_id_seed="code-main", head=h1)
+    repo = _Repo({"code-feat": {"git_head": {"value": h1, "detail": "seeded"}}})
+    state = {"settled": False}
+
+    async def reading_get_state(org: str, ns: str, key: str) -> str:
+        value = await _Repo.get_state(repo, org, ns, key)
+        if key == "git_head" and not state["settled"]:
+            state["settled"] = True
+            # the reader's refresh settles this rewind and a full build finishes at H2
+            await seed_state.settle(_ORG, "code-feat", full="a full build is under way")
+            await repo.set_state(_ORG, "code-feat", "git_head", h2, detail="bootstrap")
+        return value
+
+    repo.get_state = reading_get_state  # type: ignore[method-assign]
+
+    async def no_heal(*_a: Any, **_k: Any) -> int:
+        raise AssertionError("the stopped rewind must not heal over the finished build")
+
+    monkeypatch.setattr(seed, "_heal_phase", no_heal)
+    id_seed.reset()
+    out = await seed.build_step(_cfg(), repo, h2, result=None)
+    assert out is not None and out.get("partial"), "the rewind stopped as a moved build"
+    assert repo.state["code-feat"]["git_head"]["value"] == h2, "the finished build keeps its head"
+    assert _doc()["phase"] == "done"
+    id_seed.reset()
+
+
 async def test_a_resumed_step_binds_the_seed_another_process_chose(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
