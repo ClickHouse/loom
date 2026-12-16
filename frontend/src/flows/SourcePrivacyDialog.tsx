@@ -9,6 +9,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Switch } from "@clickhouse/click-ui/Switch";
 import { TextField } from "@clickhouse/click-ui/TextField";
+import { Title } from "@clickhouse/click-ui/Title";
 import {
   inspectKnowledgeSource,
   setSourceRetention,
@@ -53,14 +54,18 @@ import { notApplied } from "../lib/notApplied";
 import { RetentionFields } from "./RetentionFields";
 import { CancelButton, ErrorNote } from "./TaskDialogFrame";
 
+/** The `retry_after_s` of the server's controls fleet gate (`require_controls_fleet`). */
+const FLEET_WAIT_S = 30;
+
 /** A refused retention call in words, by its code and `detail.reason`; the server's own
  *  words for a refusal of the settings, and the usual sentence for anything else. */
 export function retentionErrorLine(e: unknown): string {
   if (e instanceof ApiError) {
     const reason = e.detail.reason;
-    if (e.code === "AUTH_INSUFFICIENT") return PRIVACY_WORDS.notAdmin;
-    // The fleet gate names when to try again; a busy lease does not.
-    if (e.code === "OVERLOADED" && e.detail.retry_after_s !== undefined) return PRIVACY_WORDS.fleet;
+    if (e.code === "AUTH_INSUFFICIENT") return PRIVACY_WORDS.retentionAdminOnly;
+    // The fleet gate asks for 30 s; a busy lease or ClickHouse pool asks for less and reads
+    // as Loom being busy.
+    if (e.code === "OVERLOADED" && e.detail.retry_after_s === FLEET_WAIT_S) return PRIVACY_WORDS.fleet;
     if (e.code === "PRECONDITION_FAILED" && reason === "preview_stale") return PRIVACY_WORDS.stale;
     if (e.code === "PRECONDITION_FAILED" && reason === "change_applied") return PRIVACY_WORDS.applied;
     if (e.code === "PRECONDITION_FAILED" && reason === "change_unreadable") return PRIVACY_WORDS.changeUnreadable;
@@ -177,9 +182,10 @@ export function SourcePrivacyDialog({
     },
     [org, namespace, name, nonce],
   );
-  const reload = () => {
+  /** Reads the source again, back at its fields, with `line` under them. */
+  const reload = (line: string | null = null) => {
     setChangeIds(null);
-    setError(null);
+    setError(line);
     setNonce((n) => n + 1);
   };
 
@@ -267,7 +273,14 @@ export function SourcePrivacyDialog({
       moved.current = true;
       reload();
     } catch (e) {
-      if (mounted.current) setError(retentionErrorLine(e));
+      if (!mounted.current) return;
+      // A change that applied or went in the meantime waits no more: the fields show the
+      // values in force.
+      if (e instanceof ApiError && (e.code === "RESOURCE_NOT_FOUND" || e.detail.reason === "change_applied")) {
+        onChanged();
+        moved.current = true;
+        reload(retentionErrorLine(e));
+      } else setError(retentionErrorLine(e));
     } finally {
       if (mounted.current) setBusy(false);
     }
@@ -289,8 +302,12 @@ export function SourcePrivacyDialog({
           if (ids === null) throw e;
         }
       }
-      for (const changeId of ids) await setSourceRetention(id, name, { cancel_pending: changeId });
+      let restored = "";
+      for (const changeId of ids)
+        restored = (await setSourceRetention(id, name, { cancel_pending: changeId })).restored;
       if (!mounted.current) return;
+      if (ids.length) toast(restored || `Cancelled the unreadable change of ${name}.`, "ok");
+      else toast(PRIVACY_WORDS.noUnreadable, "info");
       onChanged();
       reload();
     } catch (e) {
@@ -394,9 +411,9 @@ export function SourcePrivacyDialog({
 
 function StepHeading({ id, children }: { id: string; children: ReactNode }) {
   return (
-    <h4 id={id} tabIndex={-1} className="text-sm font-semibold">
+    <Title type="h4" size="sm" id={id} tabIndex={-1} className="wrap-anywhere">
       {children}
-    </h4>
+    </Title>
   );
 }
 
@@ -667,6 +684,7 @@ function LinksSection({
         setTyped("");
         setAsked(typeof e.detail.transcripts === "number" ? e.detail.transcripts : 0);
       } else if (e instanceof ApiError && e.code === "BAD_KIND") setError(PRIVACY_WORDS.linksUnsupported);
+      else if (e instanceof ApiError && e.code === "AUTH_INSUFFICIENT") setError(PRIVACY_WORDS.linksAdminOnly);
       else setError(retentionErrorLine(e));
     } finally {
       if (mounted.current) setBusy(false);

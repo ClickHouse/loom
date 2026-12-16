@@ -1125,11 +1125,13 @@ export const PRIVACY_WORDS = {
   turnOff: "Turn off",
   turnOnLinks: "Turn on links",
   adminOnly: "Only a namespace admin can change these.",
-  notAdmin: "Only a namespace admin can change retention.",
+  retentionAdminOnly: "Only a namespace admin can change retention.",
+  linksAdminOnly: "Only a namespace admin can change recording links.",
   fleet: "Not every Loom server runs this version yet. Try again in a minute.",
   applied: "This change has already been applied.",
   typeName: "Type the source's name to confirm.",
   holds: "Loom couldn't read this namespace's legal holds. Try again in a minute.",
+  noUnreadable: "Loom found no unreadable change of this source.",
   linksUnsupported: "Not changed: the server that answered does not support recording links yet. Try again.",
 } as const;
 
@@ -1160,16 +1162,24 @@ export function pendingChangeLine(change: Pick<PendingChange, "by_type" | "docum
 
 /** A source's retention as its row and its details state it, "" when the server answered
  *  none or a source takes none: the days, else what keeps its documents. Values Loom could
- *  not read are never shown as saved. */
+ *  not read are never shown as saved, and "No retention" is not said beside a pending
+ *  deletion, which would say two things at once. */
 export function retentionSummary(
   s: Pick<
     KnowledgeSource,
-    "kind" | "credential_mode" | "access" | "retention_days" | "retention_scope" | "retention_unreadable"
+    | "kind"
+    | "credential_mode"
+    | "access"
+    | "retention_days"
+    | "retention_scope"
+    | "retention_unreadable"
+    | "pending_changes"
   >,
 ): string {
   if (s.retention_days === undefined || s.retention_unreadable || !takesControls(s)) return "";
   const clause = retentionClause(s.retention_days, s.retention_scope ?? "", s.kind);
-  return clause ? `Retention: ${clause}` : noRetentionLabel(s.kind);
+  if (clause) return `Retention: ${clause}`;
+  return s.pending_changes?.length ? "" : noRetentionLabel(s.kind);
 }
 
 /** The server's bound on a source's retention (`source_controls.MAX_RETENTION_DAYS`). */

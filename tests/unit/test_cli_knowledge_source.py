@@ -1040,6 +1040,17 @@ def test_a_slack_dry_run_prints_the_answer_the_notice_and_the_command(
     assert "--members-notified" in shlex.split(lines[-1]) and "--dry-run" not in lines[-1]
 
 
+def test_the_slack_add_command_printed_again_keeps_the_retention_flags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = _slack_server(monkeypatch, 200, {"notice": NOTICE, "backfill_days": 30})
+    extra = ["--retention-days", "30", "--retention-scope", "discussions"]
+    assert cli._cmd_add(_slack_args(tmp_path, extra=extra)) == 2
+    assert sent[0]["retention"] == {"retention_days": 30, "retention_scope": "discussions"}
+    again = _command(shlex.split(capsys.readouterr().err.strip().split("\n")[-1])[1:])
+    assert (again.retention_days, again.retention_scope) == (30, "discussions")
+
+
 def test_an_attested_slack_dry_run_still_prints_the_notice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

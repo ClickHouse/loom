@@ -499,7 +499,9 @@ def show_lines(answer: Mapping[str, Any], namespace: str, args: argparse.Namespa
         lines.append(f"Retention: {clause}.")
         if unknown := int(answer.get("retention_unknown_time") or 0):
             lines.append(f"  {_plural(unknown, 'document')} have no date and are kept.")
-    elif days == 0 and answer.get("retention_scope"):  # '' for a source that takes none
+    # '' scope for a source that takes none; beside a pending deletion the label would say
+    # two things at once, as the dashboard's `retentionSummary` holds too.
+    elif days == 0 and answer.get("retention_scope") and not answer.get("pending_changes"):
         lines.append(f"{no_retention_label(kind)}.")
     for change in answer.get("pending_changes") or []:
         if not isinstance(change, Mapping):

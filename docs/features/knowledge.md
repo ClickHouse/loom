@@ -1404,7 +1404,8 @@ with a retention: `loom knowledge source add --retention-days 30` (and
 dashboard a namespace admin changes it with **Privacy and retention…** in the source's
 row menu, which previews the counts and asks for the source's name before a change that
 deletes documents. Each source's row shows its retention, or what keeps its documents
-without one ("No retention: kept while Drive has them"), and its pending deletions, with
+without one while no deletion is pending ("No retention: kept while Drive has them"), and
+its pending deletions, with
 **Cancel** for an admin; Source details summarise the same.
 A document under a legal hold is not deleted until the hold is released; the hold's
 answers count such documents (`conflicts.past_retention`). In Recently deleted, a

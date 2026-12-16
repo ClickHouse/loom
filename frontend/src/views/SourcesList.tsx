@@ -303,8 +303,9 @@ function SourceRow({
   // With none and no deletion pending, what keeps its documents, on a source whose copies
   // live in the namespace.
   const changes = s.pending_changes ?? [];
-  const retention = retentionLine(s) || (s.retention_days === 0 && !changes.length ? retentionSummary(s) : "");
-  const undated = retentionLine(s) ? (s.retention_unknown_time ?? 0) : 0;
+  const daysLine = retentionLine(s);
+  const retention = daysLine || retentionSummary(s);
+  const undated = daysLine ? (s.retention_unknown_time ?? 0) : 0;
   // Its sync stopped because Loom couldn't read what governs its documents.
   const reason = s.sync.status === "blocked" ? (s.sync.reason ?? "") : "";
   const stopped = BLOCKED_ACTION.get(reason);

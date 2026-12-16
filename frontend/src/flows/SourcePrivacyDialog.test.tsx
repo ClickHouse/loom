@@ -25,6 +25,7 @@ vi.mock("../components/Toast", async (importOriginal) => ({
 }));
 
 const NAME = "weekly-planning";
+const RESTORED = "A change Loom couldn't read was cancelled; nothing it would have deleted is deleted.";
 const HASH = "a".repeat(64);
 
 function detail(over: Partial<KnowledgeSourceDetail> = {}): KnowledgeSourceDetail {
@@ -380,15 +381,16 @@ describe("SourcePrivacyDialog: retention", () => {
     expect(screen.getByRole("switch", { name: "Delete automatically" })).not.toBeChecked();
   });
 
-  // Fails when a pending change that does not read is not cancelled once per id.
+  // Fails when a pending change that does not read is not cancelled once per id, or the
+  // toast is not the server's sentence of what the cancel kept.
   it("cancels each unreadable change a save is refused for", async () => {
     vi.mocked(inspectKnowledgeSource).mockResolvedValue(detail());
     vi.mocked(setSourceRetention)
       .mockRejectedValueOnce(
         refused(412, "PRECONDITION_FAILED", { reason: "change_unreadable", change_ids: ["pc_7", "pc_8"] }),
       )
-      .mockResolvedValue(answer({ restored: "cancelled" }));
-    const { user } = open();
+      .mockResolvedValue(answer({ restored: RESTORED }));
+    const { user, onChanged } = open();
     await user.click(await screen.findByRole("switch", { name: "Delete automatically" }));
     await user.click(screen.getByRole("button", { name: "Save" }));
     expect(
@@ -403,6 +405,8 @@ describe("SourcePrivacyDialog: retention", () => {
       { cancel_pending: "pc_7" },
       { cancel_pending: "pc_8" },
     ]);
+    expect(toast).toHaveBeenCalledWith(RESTORED, "ok");
+    expect(onChanged).toHaveBeenCalled();
   });
 
   // Fails when a source blocked by an unreadable change shows no remedy, or the remedy
@@ -413,7 +417,7 @@ describe("SourcePrivacyDialog: retention", () => {
     );
     vi.mocked(setSourceRetention)
       .mockRejectedValueOnce(refused(412, "PRECONDITION_FAILED", { reason: "change_unreadable", change_ids: ["pc_7"] }))
-      .mockResolvedValue(answer({ restored: "cancelled" }));
+      .mockResolvedValue(answer({ restored: RESTORED }));
     const { user } = open();
     // The stored values stay shown: they read.
     expect(await screen.findByRole("switch", { name: "Delete automatically" })).toBeChecked();
@@ -421,11 +425,59 @@ describe("SourcePrivacyDialog: retention", () => {
     await user.click(screen.getByRole("button", { name: "Cancel the unreadable change" }));
     await waitFor(() => expect(sent()).toHaveLength(2));
     expect(sent()).toEqual([{ dry_run: true }, { cancel_pending: "pc_7" }]);
+    expect(toast).toHaveBeenCalledWith(RESTORED, "ok");
   });
 
+  // Fails when the remedy does nothing visible once the dry run finds no unreadable change.
+  it("says so when the dry run finds no unreadable change", async () => {
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue(
+      detail({ retention_days: 30, sync: { ...detail().sync, status: "blocked", reason: "retention_unreadable" } }),
+    );
+    vi.mocked(setSourceRetention).mockResolvedValueOnce(answer({ retention_days: 30 }));
+    const { user, onChanged } = open();
+    await user.click(await screen.findByRole("button", { name: "Cancel the unreadable change" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Loom found no unreadable change of this source.", "info"));
+    expect(sent()).toEqual([{ dry_run: true }]);
+    expect(onChanged).toHaveBeenCalled();
+    await waitFor(() => expect(inspectKnowledgeSource).toHaveBeenCalledTimes(2));
+  });
+
+  // Fails when Stop the deletion, pressed after the change applied or went, leaves the
+  // waiting step and its Stop button up, or the list is not read again.
+  it.each([
+    [refused(412, "PRECONDITION_FAILED", { reason: "change_applied" }), "This change has already been applied."],
+    [
+      refused(
+        404,
+        "RESOURCE_NOT_FOUND",
+        { reason: "change_not_found" },
+        "no change 'pc_31' of source 'weekly-planning'",
+      ),
+      "no change 'pc_31'",
+    ],
+  ])("goes back to the values in force when the change no longer waits: %s", async (error, line) => {
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue(detail({ retention_days: 90 }));
+    vi.mocked(setSourceRetention)
+      .mockRejectedValueOnce(refused(412, "PRECONDITION_FAILED", { reason: "change_pending", pending_change: PENDING }))
+      .mockRejectedValueOnce(error);
+    const { user, onChanged, onClose } = open();
+    await user.clear(await screen.findByRole("spinbutton"));
+    await user.type(days(), "30");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await user.click(await screen.findByRole("button", { name: "Stop the deletion" }));
+    await waitFor(() => expect(inspectKnowledgeSource).toHaveBeenCalledTimes(2));
+    expect(await screen.findByRole("switch", { name: "Delete automatically" })).toBeChecked();
+    expect(dialog()).toHaveTextContent(line);
+    expect(screen.queryByRole("button", { name: "Stop the deletion" })).toBeNull();
+    expect(onChanged).toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  // A dry run never meets the fleet gate: its OVERLOADED is a busy ClickHouse pool.
   it.each([
     [refused(403, "AUTH_INSUFFICIENT"), "Only a namespace admin can change retention."],
-    [refused(503, "OVERLOADED", { retry_after_s: 30 }), "Not every Loom server runs this version yet."],
+    [refused(503, "OVERLOADED", { retry_after_s: 1 }, "busy"), "Loom is busy right now"],
     [refused(503, "HOLDS_UNREADABLE"), "Loom couldn't read this namespace's legal holds. Try again in a minute."],
   ])("words a refused preview: %s", async (error, line) => {
     vi.mocked(inspectKnowledgeSource).mockResolvedValue(detail());
@@ -435,6 +487,26 @@ describe("SourcePrivacyDialog: retention", () => {
     await user.click(screen.getByRole("button", { name: "Save" }));
     expect(await screen.findByText(new RegExp(line.replace(/[.]/g, "\\.")))).toBeInTheDocument();
     expect(screen.getByRole("switch", { name: "Delete automatically" })).toBeChecked();
+    expect(screen.queryByText(/Not every Loom server/)).toBeNull();
+  });
+
+  // Fails when the fleet gate's refusal of a save reads as a busy server, or a busy sources
+  // lease reads as the fleet gate.
+  it.each([
+    [refused(503, "OVERLOADED", { retry_after_s: 30 }), "Not every Loom server runs this version yet."],
+    [refused(503, "OVERLOADED", { retry_after_s: 1 }, "busy"), "Loom is busy right now"],
+  ])("words a refused save: %s", async (error, line) => {
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue(detail());
+    vi.mocked(setSourceRetention)
+      .mockResolvedValueOnce(answer({ would_delete: would({ documents: 0, by_type: {} }) }))
+      .mockRejectedValueOnce(error);
+    const { user, onClose } = open();
+    await user.click(await screen.findByRole("switch", { name: "Delete automatically" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByText(/No meeting transcript is older than 30 days/);
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText(new RegExp(line.replace(/[.]/g, "\\.")))).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
   });
 });
 
@@ -516,6 +588,28 @@ describe("SourcePrivacyDialog: links", () => {
       { recording_links: false },
     ]);
     expect(onChanged).toHaveBeenCalledTimes(2);
+  });
+
+  // Fails when a links change that was not applied is toasted or flips the switch, or a
+  // refusal is worded as one of retention.
+  it.each([
+    ["an answer that did not apply it", null, "does not support recording links yet"],
+    ["BAD_KIND", refused(422, "BAD_KIND"), "does not support recording links yet"],
+    ["AUTH_INSUFFICIENT", refused(403, "AUTH_INSUFFICIENT"), "Only a namespace admin can change recording links."],
+  ])("words links not changed: %s", async (_case, error, line) => {
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue(detail());
+    if (error) vi.mocked(updateKnowledgeSource).mockRejectedValueOnce(error);
+    else
+      vi.mocked(updateKnowledgeSource).mockResolvedValueOnce({
+        name: NAME,
+        ignored_args: ["recording_links"],
+      } as never);
+    const { user, onChanged } = open();
+    await user.click(await screen.findByRole("switch", { name: "Recording links" }));
+    expect(await screen.findByText(new RegExp(line.replace(/[.]/g, "\\.")))).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Recording links" })).not.toBeChecked();
+    expect(toast).not.toHaveBeenCalled();
+    expect(onChanged).not.toHaveBeenCalled();
   });
 
   it("draws no Links section for another kind", async () => {

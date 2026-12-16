@@ -252,8 +252,9 @@ as it opens and names it by its name. Its Retention section moves through these 
 
 A recording source's dialog adds a Links section: turning **Recording links** on asks for
 the source's name under the number of transcripts the server counted; turning them off
-sends at once. The row of a served source with no retention says what keeps its
-documents ("No retention: kept while Drive has them"), and Source details summarise the
+sends at once. The row of a served source with no retention and no pending deletion says
+what keeps its documents ("No retention: kept while Drive has them"), as `loom sources
+show` does, and Source details summarise the
 retention, the pending deletions and what removals did to the decisions mined from the
 source. The add form's **Delete automatically** sends `retention` with a shared
 credential; an answer whose `ignored_args` names it says that the server can't apply

@@ -371,6 +371,13 @@ def test_show_with_no_retention_or_an_unreadable_one(
                 _inspect(retention_days=0, retention_scope="all", retention_unreadable=True),
                 # A source whose copies live elsewhere takes no retention.
                 _inspect(kind="gdrive", retention_days=0, retention_scope=""),
+                # Going from none to a retention: the pending deletion alone, as on the
+                # dashboard.
+                _inspect(
+                    retention_days=0,
+                    retention_scope="all",
+                    pending_changes=_admin_view()["pending_changes"],
+                ),
             ]
         )
     )
@@ -382,6 +389,8 @@ def test_show_with_no_retention_or_an_unreadable_one(
     assert "couldn't read this source's retention settings" in out and "Retention:" not in out
     assert "No retention" not in out
     assert "retention" not in _run(capsys, "show")[1].lower()
+    out = _run(capsys, "show")[1]
+    assert "No retention" not in out and "Pending pc_31 (retention): 214 meeting transcripts" in out
 
 
 @pytest.mark.parametrize(

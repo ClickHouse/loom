@@ -92,8 +92,7 @@ function PrivacySummary({
   onEdit: () => void;
 }) {
   const pending = detail.pending_changes ?? [];
-  // "No retention" beside a pending deletion would say two things at once.
-  const summary = detail.retention_days === 0 && pending.length ? "" : retentionSummary(detail);
+  const summary = retentionSummary(detail);
   const effective = effectiveRetentionLine(detail.effective_retention);
   const cascade = cascadeLine(detail.cascade);
   return (

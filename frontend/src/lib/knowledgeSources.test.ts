@@ -1522,6 +1522,12 @@ describe("a source's retention in words", () => {
     expect(retentionSummary({ ...served, retention_days: 0, retention_unreadable: true })).toBe("");
     expect(retentionSummary({ ...served, retention_days: 0, access: "mirrored" })).toBe("");
     expect(retentionSummary({ ...served, retention_days: undefined })).toBe("");
+    // Beside a pending deletion "No retention" would say two things at once.
+    const pending = { id: "pc_31", cause: "retention", deletes_at: "", documents: 3, by_type: {} };
+    expect(retentionSummary({ ...served, retention_days: 0, pending_changes: [pending] })).toBe("");
+    expect(retentionSummary({ ...served, retention_days: 7, pending_changes: [pending] })).toBe(
+      "Retention: 7 days after each document's last change",
+    );
   });
 
   it("names the retention that deletes first when it is not the source's", () => {
