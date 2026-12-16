@@ -368,6 +368,25 @@ describe("MemoryInspector recheck due", () => {
     expect(due()).toBeVisible();
   });
 
+  it("sends the time a confirmation moved since the drawer read the memory", async () => {
+    await openDrawer({ ...DUE, tags: ["release"] });
+    vi.mocked(api.getMemory).mockResolvedValue({
+      ...DUE,
+      tags: ["release"],
+      recheck_at: "2026-12-23 15:00:00",
+      recheck_due: false,
+    });
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    await waitFor(() =>
+      expect(api.setMemory).toHaveBeenCalledWith(
+        row,
+        "release/blocker",
+        DUE.value,
+        expect.objectContaining({ recheckAt: "2026-12-23 15:00:00", recheckAfterSeconds: 604800 }),
+      ),
+    );
+  });
+
   it("changes the expiry of a due memory with its own recheck time", async () => {
     await openDrawer(DUE);
     await userEvent.click(screen.getByRole("button", { name: "Change" }));

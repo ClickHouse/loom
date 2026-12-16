@@ -1363,12 +1363,17 @@ export function MemoryInspector({
   }, [editAsked, detail]);
 
   // A tag or expiry change restates the value, which would confirm a recheck time nobody
-  // checked: it sends the row's own time back, which keeps it where it is. A cadence always
-  // has a time.
-  const keptRecheck = (d: MemoryDetail) => ({
-    recheckAt: d.recheck_at,
-    recheckAfterSeconds: d.recheck_at ? d.recheck_after_seconds : undefined,
-  });
+  // checked: it sends the row's own time back, which keeps it where it is. The time is read
+  // again first, so a confirmation or a clear made since the drawer read it stands; the
+  // drawer's read stands in when that read fails. A cadence always has a time.
+  const keptRecheck = async (d: MemoryDetail) => {
+    const now = d.recheck_at ? await readMemory().catch(() => d) : d;
+    const row = now.found ? now : d;
+    return {
+      recheckAt: row.recheck_at,
+      recheckAfterSeconds: row.recheck_at ? row.recheck_after_seconds : undefined,
+    };
+  };
 
   // Persist a tag list outside Edit mode — each click is its own commit.
   const persistTags = async (nextTags: string[]) => {
@@ -1380,7 +1385,7 @@ export function MemoryInspector({
         memoryType: detail.memory_type || "semantic",
         tags: nextTags,
         charLimit: detail.char_limit ?? undefined,
-        ...keptRecheck(detail),
+        ...(await keptRecheck(detail)),
       });
     } catch (e) {
       if (!committedAnyway("Tag update failed", e)) {
@@ -1419,7 +1424,7 @@ export function MemoryInspector({
         ttlSeconds: ttlSeconds ?? undefined,
         clearExpiry: ttlSeconds === null,
         charLimit: detail.char_limit ?? undefined,
-        ...keptRecheck(detail),
+        ...(await keptRecheck(detail)),
       });
       toast(ttlSeconds === null ? "Expiry cleared — never expires" : "Expiry updated", "ok");
     } catch (e) {
