@@ -6,22 +6,23 @@
 -- leaves them in place.
 --
 -- knowledge_source_retirements: one row per pending retirement of a removed source's
--- copies, under their home (the namespace's mirror, or the namespace itself for an assigned
--- source) and the removed source's id, so a source added again under the name never takes
--- it over. A finished retirement deletes its row: every row is pending. `queued_at` is NULL
--- for an entry queued without one. `org_cursor` is the org's SHA-256 in upper-case hex, as
--- ClickHouse spells `hex(SHA256(org))`.
+-- copies, under their home as `namespace` (the source's namespace's mirror, or that
+-- namespace itself for an assigned source), as the ClickHouse row's namespace is, and the
+-- removed source's id, so a source added again under the name never takes it over. The
+-- source's own namespace is `source_namespace`. A finished retirement deletes its row:
+-- every row is pending. `queued_at` is NULL for an entry queued without one. `org_cursor`
+-- is the org's SHA-256 in upper-case hex, as ClickHouse spells `hex(SHA256(org))`.
 CREATE TABLE IF NOT EXISTS loom.knowledge_source_retirements (
     org text COLLATE "C" NOT NULL,
-    home text COLLATE "C" NOT NULL,
-    source_id text COLLATE "C" NOT NULL,
     namespace text COLLATE "C" NOT NULL,
+    source_id text COLLATE "C" NOT NULL,
+    source_namespace text COLLATE "C" NOT NULL,
     name text COLLATE "C" NOT NULL,
     kind text COLLATE "C" NOT NULL,
     reason text COLLATE "C" NOT NULL,
     queued_at timestamptz,
     org_cursor text COLLATE "C" NOT NULL,
-    PRIMARY KEY (org, home, source_id)
+    PRIMARY KEY (org, namespace, source_id)
 );
 -- The retirement worker's walk of the queue across orgs, by source id and then the org's
 -- hash, resumed from a cursor that names no org. It leads with the walk's order rather

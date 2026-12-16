@@ -6,7 +6,8 @@ walk's order over its index and resumes from its cursor; a removal's entry and r
 together or not at all; a pending entry keeps its home in use; every store function runs
 its Postgres statement; the first boot's steps copy the pending entries and each list's
 newest row, leaving every ClickHouse row in place; and the namespace's erasure deletes
-both (server/knowledge/store/pg_source_retirements.py, pg_source_exclusions.py,
+both, the entries by their home, as a restore's replay counts them
+(server/knowledge/store/pg_source_retirements.py, pg_source_exclusions.py,
 server/knowledge/app/sources_boot.py)."""
 
 from __future__ import annotations
@@ -340,9 +341,10 @@ async def test_the_erasure_deletes_the_queue_and_the_lists(ch: Any) -> None:
     assert await steps_pg.pg_holds_namespace(org, MIRROR)
     assert await steps_pg.pg_holds_namespace(org, NS)
 
+    # The saga's scope holds the namespace's mirrors beside it (`erased_scope`).
     since = datetime.now(UTC) - timedelta(minutes=1)
     steps = {"pg_knowledge_sources.retire"}
-    assert await steps_pg.pg_written_after(org, "namespace", [NS], since, steps) == 3
+    assert await steps_pg.pg_written_after(org, "namespace", [NS, MIRROR], since, steps) == 3
 
     assert await steps_pg.retire_pg_sources_by_namespace(org, [NS, MIRROR]) == 3
     assert not await steps_pg.pg_holds_namespace(org, MIRROR)
@@ -351,3 +353,16 @@ async def test_the_erasure_deletes_the_queue_and_the_lists(ch: Any) -> None:
     assert [r["org"] for r in await source_retirements.page(("", ""))] == [other]
     # Nothing written since the step: a replay would change nothing.
     assert await steps_pg.retire_pg_sources_by_namespace(org, [NS, MIRROR]) == 0
+
+
+async def test_a_mirror_scope_counts_the_entries_it_deletes(ch: Any) -> None:
+    """A scope may name a mirror alone: the entries filed under it, for a source of any
+    namespace, are what a restore's replay counts and what the step deletes."""
+    org = unique_org("lists-pg")
+    now = datetime.now(UTC).isoformat()
+    await source_retirements.write(_entry(org, namespace="elsewhere", queued_at=now), pending=True)
+    since = datetime.now(UTC) - timedelta(minutes=1)
+    steps = {"pg_knowledge_sources.retire"}
+    assert await steps_pg.pg_written_after(org, "namespace", [MIRROR], since, steps) == 1
+    assert await steps_pg.retire_pg_sources_by_namespace(org, [MIRROR]) == 1
+    assert await source_retirements.page(("", "")) == []

@@ -2787,10 +2787,12 @@ async def _queue_retirement(src: KnowledgeSource, *, reason: str = REMOVED) -> b
 
 
 async def _queue_removal(src: KnowledgeSource) -> Retirement | None:
-    """The entry a removal of `src` queues for its copies (`_retirement_entry`), which the
-    caller hands to `_write_removed` with the source's inactive row. On ClickHouse it is
-    written here, before that row; under the Postgres authority `_write_removed` writes
-    both in one transaction, so the removal and its entry commit together."""
+    """The entry a removal of `src` queues for its copies (`_retirement_entry`), None when
+    it queues none. The caller must then write the source's inactive row with
+    `_write_removed`, never `store.insert_source`: on ClickHouse the entry is written here,
+    before that row, but under the Postgres authority nothing is written here, and
+    `_write_removed` writes the entry and the row in one transaction, so the removal and
+    its entry commit together."""
     from server.knowledge.store.source_retirements import write
 
     item = await _retirement_entry(src)
@@ -2800,8 +2802,9 @@ async def _queue_removal(src: KnowledgeSource) -> Retirement | None:
 
 
 async def _write_removed(row: KnowledgeSource, queued: Retirement | None) -> None:
-    """The inactive row of a removed source, with under the Postgres authority the entry
-    `queued` that `_queue_removal` left to it."""
+    """The inactive row of a removed source, after `_queue_removal` gave `queued`. Under
+    the Postgres authority the entry is written here, with the row in one transaction,
+    since `_queue_removal` wrote nothing there."""
     if queued is not None and pg.enabled():
         await store.insert_retired(row, queued)
     else:

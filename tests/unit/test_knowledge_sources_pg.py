@@ -316,9 +316,9 @@ def test_the_erasure_s_postgres_steps_run_beside_the_clickhouse_ones() -> None:
     assert {"loom.knowledge_sources", "loom.knowledge_mirrors"} <= set(
         steps_pg.PG_NO_MEMORY_CONTENT
     )
-    assert steps_pg.PG_IN_USE_TABLES["loom.knowledge_sources"] == "namespace = $2 AND active"
-    assert steps_pg.PG_IN_USE_TABLES["loom.knowledge_source_push"] == "namespace = $2"
-    assert steps_pg.PG_IN_USE_TABLES["loom.knowledge_mirrors"] == "namespace = $2 AND NOT deleted"
+    assert steps_pg.PG_IN_USE_TABLES["loom.knowledge_sources"] == " AND active"
+    assert steps_pg.PG_IN_USE_TABLES["loom.knowledge_source_push"] == ""
+    assert steps_pg.PG_IN_USE_TABLES["loom.knowledge_mirrors"] == " AND NOT deleted"
     for table in TABLES:
         assert table.removeprefix("loom.") in authority_copy.TABLE_CLASSES
         assert table in {b.table for b in org_scope.PG_ORG_BATCHES}

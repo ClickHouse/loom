@@ -13,7 +13,6 @@ from typing import Any
 
 from server.core import pg
 from server.core.datetimes import as_aware_utc
-from server.core.errors import ValidationError
 
 TABLE = "loom.knowledge_source_exclusions"
 _COLUMNS = ("org", "namespace", "name", "source_id", "detail")
@@ -35,11 +34,7 @@ async def read(org: str, namespace: str, names: Sequence[str]) -> list[Any]:
 
 async def write(org: str, namespace: str, name: str, *, source_id: str, detail: str) -> None:
     values = (org, namespace, name, source_id, detail)
-    for col, value in zip(_COLUMNS, values, strict=True):
-        if pg.unstorable(value):
-            raise ValidationError(
-                f"{col} holds a NUL character or a lone surrogate, which Postgres cannot store"
-            )
+    pg.refuse_unstorable(dict(zip(_COLUMNS, values, strict=True)))
     await pg.execute(
         f"INSERT INTO {TABLE} ({', '.join(_COLUMNS)}) VALUES ($1, $2, $3, $4, $5) "
         "ON CONFLICT (org, namespace, name) DO UPDATE SET source_id = EXCLUDED.source_id, "

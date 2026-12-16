@@ -4,10 +4,10 @@ copies (`server/knowledge/store/source_retirements.py` branches here). A finishe
 retirement deletes its row, so every row is pending.
 
 Rows come back in ClickHouse's shape, so `source_retirements.from_row` reads either store's:
-the home as `namespace`, the source id under the queue's key prefix as `state_key`, the
-entry's other fields as the JSON text of `detail`, and `org_cursor`. A read binding text
-Postgres cannot store answers as for no row; a write refuses it with 422 before any
-statement.
+the home as `namespace` (the table's column too), the source id under the queue's key prefix
+as `state_key`, the entry's other fields as the JSON text of `detail`, and `org_cursor`. A
+read binding text Postgres cannot store answers as for no row; a write refuses it with 422
+before any statement.
 """
 
 from __future__ import annotations
@@ -19,54 +19,56 @@ from typing import TYPE_CHECKING, Any
 
 from server.core import pg
 from server.core.datetimes import as_aware_utc
-from server.core.errors import ValidationError
 from server.knowledge.store.pg_sources import org_cursor
 
 if TYPE_CHECKING:
     from server.knowledge.store.source_retirements import Retirement
 
 TABLE = "loom.knowledge_source_retirements"
-# The columns an entry fills, `org_cursor` aside.
-_COLUMNS = ("org", "home", "source_id", "namespace", "name", "kind", "reason", "queued_at")
-_KEY = "org = $1 AND home = $2 AND source_id = $3"
+# Each column an entry fills, with its type, in the order of `row`'s values.
+_COLUMNS = {
+    "org": "text",
+    "namespace": "text",
+    "source_id": "text",
+    "source_namespace": "text",
+    "name": "text",
+    "kind": "text",
+    "reason": "text",
+    "queued_at": "timestamptz",
+    "org_cursor": "text",
+}
+_KEY = "org = $1 AND namespace = $2 AND source_id = $3"
 _PUT = (
-    f"INSERT INTO {TABLE} ({', '.join(_COLUMNS)}, org_cursor) "
+    f"INSERT INTO {TABLE} ({', '.join(_COLUMNS)}) "
     "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) "
-    "ON CONFLICT (org, home, source_id) DO UPDATE SET namespace = EXCLUDED.namespace, "
-    "name = EXCLUDED.name, kind = EXCLUDED.kind, reason = EXCLUDED.reason, "
-    "queued_at = EXCLUDED.queued_at"
+    "ON CONFLICT (org, namespace, source_id) DO UPDATE SET "
+    "source_namespace = EXCLUDED.source_namespace, name = EXCLUDED.name, "
+    "kind = EXCLUDED.kind, reason = EXCLUDED.reason, queued_at = EXCLUDED.queued_at"
 )
 
 
-def _texts(item: Retirement) -> dict[str, str]:
-    return {c: getattr(item, c) for c in _COLUMNS if c != "queued_at"}
-
-
-def _values(item: Retirement) -> list[Any]:
-    """The statement's values for `item`: 422 for text Postgres cannot store, ValueError
-    for a queue time that is no ISO time."""
-    for col, value in _texts(item).items():
-        if pg.unstorable(value):
-            raise ValidationError(
-                f"{col} holds a NUL character or a lone surrogate, which Postgres cannot store"
-            )
+def row(item: Retirement) -> list[Any]:
+    """The values of `item`'s row, in `_COLUMNS`' order: 422 for text Postgres cannot
+    store, ValueError for a queue time that is no ISO time."""
+    texts = {
+        "org": item.org,
+        "namespace": item.home,
+        "source_id": item.source_id,
+        "source_namespace": item.namespace,
+        "name": item.name,
+        "kind": item.kind,
+        "reason": item.reason,
+    }
+    pg.refuse_unstorable(texts)
     queued_at = as_aware_utc(datetime.fromisoformat(item.queued_at)) if item.queued_at else None
-    return [*_texts(item).values(), queued_at, org_cursor(item.org)]
-
-
-def storable(item: Retirement) -> bool:
-    """Whether a row can hold `item`: its texts, and its queue time as a time."""
-    try:
-        _values(item)
-    except (ValidationError, ValueError):
-        return False
-    return True
+    values = {**texts, "queued_at": queued_at, "org_cursor": org_cursor(item.org)}
+    return [values[c] for c in _COLUMNS]
 
 
 async def put(item: Retirement, *, conn: Any = None) -> None:
     """Queue `item`, over a pending entry of its key: on `conn`, inside its transaction,
     when given."""
-    values = _values(item)
+    values = row(item)
     if conn is None:
         await pg.execute(_PUT, *values)
     else:
@@ -91,7 +93,7 @@ async def pending(item: Retirement) -> bool:
 def _ch_row(record: Any) -> dict[str, Any]:
     queued_at = record["queued_at"]
     detail = {
-        "namespace": record["namespace"],
+        "namespace": record["source_namespace"],
         "name": record["name"],
         "source_id": record["source_id"],
         "kind": record["kind"],
@@ -100,7 +102,7 @@ def _ch_row(record: Any) -> dict[str, Any]:
     }
     return {
         "org": record["org"],
-        "namespace": record["home"],
+        "namespace": record["namespace"],
         "state_key": record["state_key"],
         "detail": json.dumps(detail, sort_keys=True),
         "org_cursor": record["org_cursor"],
@@ -120,8 +122,8 @@ async def page(prefix: str, after: tuple[str, str], limit: int) -> list[dict[str
     if pg.unstorable([key, org_hash]):
         return []
     rows = await pg.fetch(
-        f"SELECT org, home, source_id, namespace, name, kind, reason, queued_at, org_cursor, "
-        f"$1 || source_id AS state_key FROM {TABLE} WHERE (source_id, org_cursor) > ($2, $3) "
+        f"SELECT {', '.join(_COLUMNS)}, $1 || source_id AS state_key FROM {TABLE} "
+        "WHERE (source_id, org_cursor) > ($2, $3) "
         "ORDER BY source_id, org_cursor LIMIT $4",
         prefix,
         key,
@@ -131,19 +133,17 @@ async def page(prefix: str, after: tuple[str, str], limit: int) -> list[dict[str
     return [_ch_row(r) for r in rows]
 
 
-async def copy(conn: Any, found: Sequence[Retirement]) -> int:
-    """Entries Postgres does not hold yet."""
-    if not found:
+async def copy(conn: Any, rows: Sequence[list[Any]]) -> int:
+    """Entries Postgres does not hold yet, each as `row` gives it."""
+    if not rows:
         return 0
-    columns = [list(c) for c in zip(*(_values(item) for item in found), strict=True)]
-    types = ["text"] * 7 + ["timestamptz", "text"]
-    unnest = ", ".join(f"${n}::{t}[]" for n, t in enumerate(types, start=1))
+    unnest = ", ".join(f"${n}::{t}[]" for n, t in enumerate(_COLUMNS.values(), start=1))
     inserted = await conn.fetch(
-        f"INSERT INTO {TABLE} ({', '.join(_COLUMNS)}, org_cursor) SELECT * FROM unnest({unnest}) "
-        "ON CONFLICT (org, home, source_id) DO NOTHING RETURNING 1",
-        *columns,
+        f"INSERT INTO {TABLE} ({', '.join(_COLUMNS)}) SELECT * FROM unnest({unnest}) "
+        "ON CONFLICT (org, namespace, source_id) DO NOTHING RETURNING 1",
+        *(list(c) for c in zip(*rows, strict=True)),
     )
     return len(inserted)
 
 
-__all__ = ["TABLE", "copy", "finish", "page", "pending", "put", "storable"]
+__all__ = ["TABLE", "copy", "finish", "page", "pending", "put", "row"]

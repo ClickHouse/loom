@@ -154,7 +154,7 @@ def test_a_finished_retirement_deletes_its_row_and_pending_reads_its_existence(
 def test_a_queued_entry_is_upserted_with_its_typed_fields(fake_pg: FakePG) -> None:
     asyncio.run(source_retirements.write(ENTRY, pending=True))
     ((_, sql, args),) = fake_pg.calls
-    assert "ON CONFLICT (org, home, source_id) DO UPDATE" in sql
+    assert "ON CONFLICT (org, namespace, source_id) DO UPDATE" in sql
     assert args == (
         ORG,
         MIRROR,
@@ -182,9 +182,9 @@ def test_the_walk_keeps_the_clickhouse_walk_s_position_and_rows(
 ) -> None:
     stored = {
         "org": ORG,
-        "home": MIRROR,
+        "namespace": MIRROR,
         "source_id": ENTRY.source_id,
-        "namespace": NS,
+        "source_namespace": NS,
         "name": "docs",
         "kind": "gdrive",
         "reason": "removed",
@@ -352,10 +352,13 @@ def test_the_retirement_copy_takes_the_pending_entries_that_parse(
     monkeypatch.setattr(pg_source_retirements, "copy", copy)
 
     assert _run(sources_boot.retirements_step(object(), Unfinished())) == [1]
-    assert copied == [ENTRY]
+    assert copied == [pg_source_retirements.row(ENTRY)]
     ((table, _, limit),) = read
     assert table.prefix == PREFIX and limit == 1000
-    assert "2 row(s) Postgres cannot store left in ClickHouse" in caplog.text
+    # Each entry left behind is named, with repr for the one holding a NUL.
+    assert "2 row(s) that do not parse or Postgres cannot store left in" in caplog.text
+    assert repr((ORG, MIRROR, PREFIX + "not-an-id")) in caplog.text
+    assert repr(("a\x00b", MIRROR, ENTRY.key)) in caplog.text
 
 
 def test_the_exclusion_copy_keeps_each_list_with_its_time_a_page_of_bytes(
@@ -407,6 +410,7 @@ def test_the_exclusion_copy_keeps_each_list_with_its_time_a_page_of_bytes(
         (ORG, NS, prefix + names[2]),
     ]
     assert "1 row(s) Postgres cannot store left in ClickHouse" in caplog.text
+    assert repr((ORG, NS, prefix + names[2])) in caplog.text
 
 
 def test_the_copy_reads_its_prefix_of_the_sync_state_table() -> None:
@@ -435,8 +439,9 @@ def test_the_namespace_erasure_deletes_the_queue_and_the_lists(
     lists = [c for c in fake_pg.calls if "knowledge_source_exclusions" in c[1]]
     ((_, queue_sql, queue_args),) = queue
     ((_, lists_sql, lists_args),) = lists
-    assert "namespace = ANY($2::text[]) OR home = ANY($2::text[])" in queue_sql
-    assert "namespace = ANY($2::text[])" in lists_sql
+    # The queue's rows by their home, the table's namespace, as the replay counts them.
+    for sql in (queue_sql, lists_sql):
+        assert sql.endswith("WHERE org = $1 AND namespace = ANY($2::text[])")
     assert queue_args == lists_args == (ORG, [NS, MIRROR])
     # One transaction with the registry's retirement and the step's mark.
     assert {w for w, _, _ in fake_pg.calls} == {"tx"}
@@ -448,7 +453,8 @@ def test_a_pending_retirement_holds_its_home_in_the_one_in_use_statement(
 ) -> None:
     assert not asyncio.run(steps_pg.pg_holds_namespace(ORG, MIRROR))
     ((_, sql, args),) = fake_pg.calls
-    assert "SELECT 1 FROM loom.knowledge_source_retirements WHERE org = $1 AND home = $2" in sql
+    table = "loom.knowledge_source_retirements"
+    assert f"SELECT 1 FROM {table} WHERE org = $1 AND namespace = $2 UNION ALL" in sql
     assert "FROM loom.knowledge_source_exclusions" not in sql
     assert args == (ORG, MIRROR)
 
@@ -462,7 +468,7 @@ def test_the_tables_are_classified() -> None:
         assert table in {b.table for b in org_scope.PG_ORG_BATCHES}
     assert steps_pg._WRITE_TIMES["loom.knowledge_source_retirements"] == "queued_at"
     assert steps_pg._WRITE_TIMES["loom.knowledge_source_exclusions"] == "updated_at"
-    assert steps_pg.PG_IN_USE_TABLES["loom.knowledge_source_retirements"] == "home = $2"
+    assert steps_pg.PG_IN_USE_TABLES["loom.knowledge_source_retirements"] == ""
     assert "loom.knowledge_source_exclusions" not in steps_pg.PG_IN_USE_TABLES
 
 
