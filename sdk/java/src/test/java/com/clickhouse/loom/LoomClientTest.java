@@ -539,6 +539,139 @@ class LoomClientTest {
         () -> LoomClient.builder().baseUrl(url()).org("o").namespace("n").agent(" ").build());
   }
 
+  private static final String ADDRESS_REFUSED =
+      "baseUrl (or LOOM_BASE_URL) must be an http(s) URL with a host";
+
+  /** The fake server's address with made-up user information. */
+  private String urlWithUser() {
+    return "http://ci:made-up@127.0.0.1:" + server.getAddress().getPort();
+  }
+
+  /** A builder on {@code address} with no token: an empty option never reads LOOM_API_KEY. */
+  private static LoomClient.Builder onAddress(String address) {
+    return LoomClient.builder()
+        .baseUrl(address)
+        .token("")
+        .org("dev")
+        .namespace("local")
+        .agent("java-test");
+  }
+
+  /** {@code text} holds no user information, query or fragment of the made-up addresses. */
+  private static void assertNoPartOfTheAddress(String text, String which) {
+    for (String part : List.of("ci:", "made-up", "key=word", "#frag")) {
+      assertFalse(text.contains(part), which);
+    }
+  }
+
+  /** The message, the string form and the printed trace, which lists causes and suppressed. */
+  private static void assertShowsNoPartOfTheAddress(Throwable thrown, String which) {
+    StringWriter trace = new StringWriter();
+    thrown.printStackTrace(new PrintWriter(trace));
+    assertNoPartOfTheAddress(String.valueOf(thrown.getMessage()), which);
+    assertNoPartOfTheAddress(thrown.toString(), which);
+    assertNoPartOfTheAddress(trace.toString(), which);
+  }
+
+  /** {@code e} is the client's own refusal: its text, no cause and no suppressed exception. */
+  private static void assertRefusedWith(String message, IllegalArgumentException e, String which) {
+    assertEquals(message, e.getMessage(), which);
+    assertNull(e.getCause(), which);
+    assertEquals(0, e.getSuppressed().length, which);
+    assertShowsNoPartOfTheAddress(e, which);
+  }
+
+  @Test
+  void anAddressThatIsNoHttpUrlWithAHostIsRefusedWhenTheClientIsBuilt() {
+    List<String> addresses =
+        List.of(
+            "https://ci:made-up^@loom.example/base?key=word#frag",
+            "https://ci:made-up@loom.example/a b?key=word#frag",
+            "https://ci:made-up@loom.example/base%?key=word#frag",
+            "https://ci:made-up@loom.example/base?key=word#frag\n",
+            "http://ci:made-up@loom_server:7777/base?key=word#frag",
+            "http://ci:made-up@loom.example:port",
+            "ci:made-up@loom.example",
+            "ftp://ci:made-up@loom.example/base",
+            "loom.example/base?key=word#frag",
+            "localhost:7777",
+            "http://");
+    for (String address : addresses) {
+      String which = "address " + addresses.indexOf(address);
+      IllegalArgumentException e =
+          assertThrows(IllegalArgumentException.class, () -> onAddress(address).build(), which);
+      assertRefusedWith(ADDRESS_REFUSED, e, which);
+    }
+    // The address is checked before the token and the identity.
+    LoomClient.Builder allRefused =
+        LoomClient.builder()
+            .baseUrl("ftp://ci:made-up@loom.example/base")
+            .token("sk-made\nup-key")
+            .namespace("local")
+            .agent("java-test");
+    assertRefusedWith(
+        ADDRESS_REFUSED,
+        assertThrows(IllegalArgumentException.class, allRefused::build),
+        "the address before the token and the identity");
+  }
+
+  @Test
+  void anOpNameARequestCannotCarryIsRefusedAndNothingIsSent() {
+    RecordingStore store = new RecordingStore();
+    List<LoomClient> clients =
+        List.of(
+            onAddress(urlWithUser()).build(),
+            onAddress(urlWithUser() + "/base?key=word").build(),
+            onAddress(urlWithUser() + "/base#frag").build(),
+            onAddress(urlWithUser()).sessionProtection(store).build());
+    for (LoomClient client : clients) {
+      String which = "client " + clients.indexOf(client);
+      IllegalArgumentException e =
+          assertThrows(
+              IllegalArgumentException.class, () -> client.call("memory get", Map.of()), which);
+      assertRefusedWith("memory get: not an op name a request can carry", e, which);
+    }
+    assertEquals(List.of(), seen);
+    assertEquals(0, store.reads.get());
+    assertEquals(0, store.marks.get());
+    // An automatic client with no store is refused before its op name is read.
+    assertThrows(
+        SessionProtectionUnavailableException.class,
+        () -> clients.get(0).withAutomaticCapture().call("memory get", Map.of()));
+  }
+
+  @Test
+  void aClientOnAnAddressWithUserInformationSendsItsCalls() {
+    answer(200, "{\"found\":false}");
+    assertFalse(onAddress(urlWithUser()).build().get("k").found());
+    assertEquals(1, seen.size());
+    assertEquals("POST", seen.get(0).method());
+    assertEquals("/v1/memory.get", seen.get(0).path());
+    assertNull(seen.get(0).header("Authorization"));
+  }
+
+  @Test
+  void theErrorOfARefusedConnectionHoldsNoUserInformationQueryOrFragmentOfTheAddress()
+      throws Exception {
+    List<String> dead = List.of(urlWithUser(), urlWithUser() + "/base?key=word#frag");
+    server.stop(0);
+    for (String address : dead) {
+      String which = "address " + dead.indexOf(address);
+      LoomClient c = onAddress(address).timeout(Duration.ofSeconds(2)).build();
+      LoomException e = assertThrows(LoomException.class, () -> c.get("k"), which);
+      assertEquals("UNREACHABLE", e.code(), which);
+      assertShowsNoPartOfTheAddress(e, which);
+    }
+    server = HttpServer.create(); // so stop() in @AfterEach has a server
+  }
+
+  @Test
+  void theStringFormOfAClientAndOfItsBuilderHoldsNoPartOfTheAddress() {
+    LoomClient.Builder builder = onAddress(urlWithUser() + "/base?key=word#frag");
+    assertNoPartOfTheAddress(String.valueOf(builder), "the builder");
+    assertNoPartOfTheAddress(String.valueOf(builder.build()), "the client");
+  }
+
   private static final String RUN_HEADER = "X-Loom-Run-Id";
 
   private Seen last() {
