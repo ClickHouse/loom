@@ -5,6 +5,7 @@ harness over those only, an unbuildable module is named, not fatal."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import subprocess
@@ -1178,6 +1179,59 @@ async def test_a_retry_ends_the_marks_and_the_retry_only_of_the_modules_whose_ou
     assert json.loads(state["scip_commit_go_retry"]) == {"a/b": base}
     record = tier_health.parse("go", state["tier_health:go"])
     assert record.failing and record.kind == "module" and "a/b" in record.error
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("output", ["delta", "nothing to build"])
+async def test_a_window_reads_back_a_module_whose_name_is_too_long_for_a_file(
+    monkeypatch, tmp_path: Path, output: str
+) -> None:
+    """A module whose name would not fit a file name has its delta written as
+    `=<SHA-256 of its dir>.json`, or its marker as `.skip` (`output_name`). A window run
+    applies that delta and reads the module back against the run's modules: the mark from
+    the window's base ends, nothing is retried, and the tier is ok."""
+    from server.code.app.index import scip_delta
+    from server.code.domain.index import tier_health
+
+    long_dir = "/".join(["module"] * 40)
+    base, target = "b" * 40, "c" * 40
+    state = {
+        "git_head": target,
+        "scip_commit_go": base,
+        f"scip_stale:go:{long_dir}/x.go": f"unbuilt:{base}",
+    }
+    applied: list[list[str]] = []
+
+    async def fake_harness(co, base_, head, out_dir, modules, cfg):
+        assert (base_, modules) == (base, [long_dir])
+        name = "=" + hashlib.sha256(long_dir.encode()).hexdigest()
+        if output == "delta":
+            files = [{"path": f"{long_dir}/x.go", "symbols": [], "edges": []}]
+            delta = {"delta_version": 1, "commit": head, "files": files}
+            (out_dir / f"{name}.json").write_text(json.dumps(delta))
+        else:
+            (out_dir / f"{name}.skip").touch()
+        return Unmasked(b"")
+
+    async def apply(repo, org, ns, delta, *, tier):
+        applied.append(delta.paths)
+        return scip_delta.ScipApplyStats()
+
+    _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", fake_harness)
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=[long_dir]))
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=[f"{long_dir}/x.go"]))
+    monkeypatch.setattr(scip_delta, "apply_delta", apply)
+    monkeypatch.setattr(scip_delta, "uncovered_of", AsyncMock(return_value=set()))
+    p1, p2 = _patched(_marked_repo(state), [_Cfg()])
+    with p1, p2:
+        res = await w.run_pass()
+    assert applied == ([[f"{long_dir}/x.go"]] if output == "delta" else [])
+    assert not res.modules_skipped and res.modules_indexed == len(applied)
+    assert _marks(state) == {f"scip_stale:go:{long_dir}/x.go": ""}
+    assert not state.get("scip_commit_go_retry") and state["scip_commit_go"] == target
+    assert tier_health.parse("go", state["tier_health:go"]).state == "ok"
 
 
 @pytest.mark.asyncio
