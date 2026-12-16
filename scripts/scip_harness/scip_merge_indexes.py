@@ -6,9 +6,12 @@ keyed by relative_path so a file emitted by more than one isolated run
 appears once. When --project is given for each input, a document is taken
 from the member that uniquely owns it (the longest matching project
 scope); that drops copies a dependent emitted by following TypeScript
-project references. Sibling tsconfigs in the same directory share a
-scope, so each keeps the documents it emitted and a path present in more
-than one of those indexes keeps the last copy. Metadata is taken from
+project references. A document outside every member's directory is kept from
+the member that emitted it; if more than one member emitted it, the first by
+member path wins, so a delta and a full pass keep the same copy. Sibling
+tsconfigs in the same directory share a scope, so each keeps the documents it
+emitted and a path present in more than one of those indexes keeps the last
+copy. Metadata is taken from
 the first non-empty input, every metadata record in it, as the parser
 merges them. External
 symbols are concatenated. An all-empty input list, or only empty files,
@@ -92,18 +95,30 @@ def _member_id(project: str) -> str:
     return path or "."
 
 
+def _member_emits_outside(checkout: Path, member: str, relpath: str) -> bool:
+    """Whether `member`'s tsconfig can emit a document at `relpath` from outside
+    its directory. A config that cannot be read may emit it."""
+    base = Path(os.path.abspath(checkout))
+    prefixes = _ts_projects._outside_prefixes_for_project(base, member)
+    if prefixes is None:
+        return True
+    return any(_ts_projects._under_prefix(relpath, prefix) for prefix in prefixes)
+
+
 def owned_by(
     paths: list[str],
     members: list[str],
     known_projects: list[str],
     kept: set[bytes] | frozenset[bytes] = frozenset(),
+    checkout: Path | None = None,
 ) -> list[str]:
     """The paths a member whose indexer failed would have given the merge: one of
     `members` is among the path's preferred owners and no part kept its document
-    (`kept`, the raw paths `merge_indexes` returns). A path is compared as its raw bytes,
-    the one spelling both sides hold. Sibling tsconfigs share a scope, so a sibling
-    that indexed a file stands in for one that failed; the rest of the failed
-    sibling's files stay failed."""
+    (`kept`, the raw paths `merge_indexes` returns), or the path lies outside every
+    member's directory and a failed member's tsconfig can emit it. A path is compared
+    as its raw bytes, the one spelling both sides hold. Sibling tsconfigs share a
+    scope, so a sibling that indexed a file stands in for one that failed; the rest of
+    the failed sibling's files stay failed."""
     failed = {_member_id(member) for member in members}
     out = []
     for path in paths:
@@ -111,6 +126,12 @@ def owned_by(
             continue
         owners = _preferred_owners(known_projects, path)
         if any(_member_id(owner) in failed for owner in owners):
+            out.append(path)
+        elif (
+            not owners
+            and checkout is not None
+            and any(_member_emits_outside(checkout, member, path) for member in members)
+        ):
             out.append(path)
     return out
 
@@ -167,6 +188,7 @@ def merge_indexes(
     owners = list(known_projects if known_projects is not None else (projects or []))
     metadata: list[Any] = []
     documents: dict[bytes, Any] = {}
+    outside_members: dict[bytes, str] = {}
     external_symbols: list[Any] = []
     has_payload = False
     for i, path in enumerate(paths):
@@ -185,8 +207,20 @@ def merge_indexes(
                     # spelling a member's argv name holds (`surrogateescape`).
                     raw = _document_path_bytes(payload)
                     rel = raw.decode("utf-8", "surrogateescape")
-                    if project is None or _keeps(project, rel, owners):
+                    if project is None:
                         documents[raw] = payload
+                    elif _preferred_owners(owners, rel):
+                        if _keeps(project, rel, owners):
+                            documents[raw] = payload
+                    else:
+                        # Outside every member's directory: keep the copy from
+                        # the first member by path, independent of merge order,
+                        # so a delta and a full pass keep the same document.
+                        member = posix_path(project)
+                        chosen = outside_members.get(raw)
+                        if chosen is None or member < chosen:
+                            outside_members[raw] = member
+                            documents[raw] = payload
                 elif field == _EXTERNAL_SYMBOL:
                     external_symbols.append(payload)
         except ValueError as e:
@@ -240,6 +274,11 @@ def main(argv: list[str] | None = None) -> int:
         "written to --failed-paths",
     )
     parser.add_argument(
+        "--checkout",
+        type=Path,
+        help="checkout root, so a failed member's outside files are marked failed",
+    )
+    parser.add_argument(
         "--paths", type=Path, help="candidate paths, NUL-separated (`git ls-files -z`)"
     )
     parser.add_argument("--failed-paths", type=Path, help="where the failed members' paths go")
@@ -255,7 +294,13 @@ def main(argv: list[str] | None = None) -> int:
         # nothing and the file would lose its skip record.
         text = args.paths.read_bytes().decode("utf-8", "surrogateescape") if args.paths else ""
         candidates = [part for part in text.split("\0") if part]
-        failed = owned_by(candidates, args.failed_project, known or args.failed_project, kept)
+        failed = owned_by(
+            candidates,
+            args.failed_project,
+            known or args.failed_project,
+            kept,
+            args.checkout,
+        )
         # NUL-separated too: the converter reads it as the same raw bytes.
         args.failed_paths.write_bytes(
             b"".join(f"{path}\0".encode("utf-8", "surrogateescape") for path in failed)

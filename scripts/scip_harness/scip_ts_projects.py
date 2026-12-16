@@ -307,6 +307,73 @@ def _files_stay_in(config: Path, directory: Path, seen: set[Path] | None = None)
     return True
 
 
+def _under_prefix(path: str, prefix: str) -> bool:
+    """Whether a checkout-relative `path` is the fixed `prefix` or below it."""
+    p = posix_path(path)
+    if prefix in ("", "."):
+        return True
+    return p == prefix or p.startswith(prefix + "/")
+
+
+def _outside_prefixes(
+    config: Path, directory: Path, checkout: Path, seen: set[Path] | None = None
+) -> list[str] | None:
+    """Fixed checkout-relative prefixes of the `files`/`include` entries of
+    `config` and the configs it extends that lie outside `directory`, so a
+    change under one of them can be emitted by the project. None when a config
+    cannot be read, so the caller cannot tell which files the project emits."""
+    seen = set() if seen is None else seen
+    config = Path(os.path.abspath(config))
+    if config in seen:
+        return []
+    seen.add(config)
+    try:
+        data = load_tsconfig(config)
+    except (OSError, ValueError):
+        return None
+    checkout = Path(os.path.abspath(checkout))
+    directory = Path(os.path.abspath(directory))
+    out: list[str] = []
+    for entry in [*(data.get("files") or []), *(data.get("include") or [])]:
+        if not isinstance(entry, str):
+            return None
+        if entry.lower().startswith(_CONFIG_DIR):
+            entry = str(directory) + entry[len(_CONFIG_DIR) :]
+        fixed = _GLOB_CHARS.split(entry, maxsplit=1)[0]
+        path = Path(os.path.normpath(os.path.join(config.parent, fixed)))
+        if path == directory or path.is_relative_to(directory):
+            continue
+        try:
+            rel = path.relative_to(checkout)
+        except ValueError:
+            continue
+        prefix = posix_path(str(rel))
+        if prefix == ".":
+            prefix = ""
+        if prefix not in out:
+            out.append(prefix)
+    extends = data.get("extends") or []
+    for spec in [extends] if isinstance(extends, str) else extends:
+        base = _extended_config(config, spec) if isinstance(spec, str) else None
+        if base is None:
+            return None
+        nested = _outside_prefixes(base, directory, checkout, seen)
+        if nested is None:
+            return None
+        for prefix in nested:
+            if prefix not in out:
+                out.append(prefix)
+    return out
+
+
+def _outside_prefixes_for_project(checkout: Path, project: str) -> list[str] | None:
+    """Outside prefixes of the tsconfig a project is indexed through."""
+    config = _indexer_config(checkout, project)
+    if not config.is_file():
+        return None
+    return _outside_prefixes(config, config.parent, checkout)
+
+
 def scope_specificity(project: str) -> int:
     """Longer directory scopes win. The root scope '.' has length 1, which
     would otherwise tie a one-character member directory such as 'a'."""
@@ -517,12 +584,20 @@ def is_index_trigger(relpath: str) -> bool:
     return is_typescript_path(relpath) or is_project_config_change(relpath)
 
 
-def select_projects_for_delta(projects: list[str], changed_paths: list[str]) -> list[str]:
+def select_projects_for_delta(
+    projects: list[str],
+    changed_paths: list[str],
+    checkout: Path | None = None,
+) -> list[str]:
     """Projects to index for this window. Shared config/lockfile changes keep
-    the full set. A TypeScript path that no named project owns keeps the full
-    set when the window also selects a project or changes a manifest or
-    lockfile, and selects none when the window holds nothing else: the merge
-    would drop it from every member's index.
+    the full set. A project whose `files`/`include` reaches outside its own
+    directory (through `extends` too) is selected when a changed path falls
+    under the fixed prefix of such an entry, or selected for any TypeScript
+    change when its config cannot be read (time, not rows). A TypeScript path
+    that no named project owns or can emit keeps the full set when the window
+    also selects a project or changes a manifest or lockfile, and selects none
+    when the window holds nothing else: the merge would drop it from every
+    member's index.
 
     A non-TypeScript, non-config change inside a member (a README, for
     example) does not select that member.
@@ -531,15 +606,32 @@ def select_projects_for_delta(projects: list[str], changed_paths: list[str]) -> 
         return []
     if any(is_shared_change(path) for path in changed_paths):
         return list(projects)
+    outside: dict[str, list[str] | None] | None = None
+    if checkout is not None:
+        base = Path(os.path.abspath(checkout))
+        outside = {project: _outside_prefixes_for_project(base, project) for project in projects}
+
+    def covers_outside(project: str, path: str) -> bool:
+        if outside is None:
+            return False
+        prefixes = outside[project]
+        if prefixes is None:
+            return is_index_trigger(path)
+        return any(_under_prefix(path, prefix) for prefix in prefixes)
+
     selected = [
         project
         for project in projects
         if any(project_owns(project, path) and is_index_trigger(path) for path in changed_paths)
+        or any(is_index_trigger(path) and covers_outside(project, path) for path in changed_paths)
     ]
     unowned_ts = [
         path
         for path in changed_paths
-        if is_typescript_path(path) and not any(project_owns(project, path) for project in projects)
+        if is_typescript_path(path)
+        and not any(
+            project_owns(project, path) or covers_outside(project, path) for project in projects
+        )
     ]
     if unowned_ts and (selected or any(is_project_config_change(path) for path in changed_paths)):
         # The converter reads definition kinds from the members it is given, so a
@@ -573,6 +665,7 @@ def main(argv: list[str] | None = None) -> int:
     filt = sub.add_parser("filter", help="narrow projects to the delta's changed paths")
     filt.add_argument("--changed-file-list", type=Path)
     filt.add_argument("--deleted-file-list", type=Path)
+    filt.add_argument("--checkout", type=Path, help="checkout root for member tsconfigs")
     filt.add_argument("projects", nargs="*")
 
     shared = sub.add_parser(
@@ -619,7 +712,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if any(is_project_config_change(path) for path in changed) else 1
     else:
         changed = _read_lines(args.changed_file_list) + _read_lines(args.deleted_file_list)
-        projects = select_projects_for_delta(list(args.projects), changed)
+        projects = select_projects_for_delta(
+            list(args.projects), changed, args.checkout or Path.cwd()
+        )
     # One NUL-terminated path per record: a member directory is a path, so a space, a
     # tab or a newline in it is a byte of the name, not a record break. The shell loads
     # the list with `mapfile -t -d ''`.

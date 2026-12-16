@@ -265,6 +265,91 @@ def test_a_member_named_with_a_byte_that_is_not_utf8_owns_no_valid_name() -> Non
     assert select_projects_for_delta([odd, twin], [f"{twin}/src/a.ts"]) == [twin]
 
 
+def test_delta_selects_a_member_whose_include_reaches_outside_its_directory(
+    tmp_path: Path,
+) -> None:
+    projects = ["packages/c", "packages/d"]
+    _write(
+        tmp_path,
+        "packages/c/tsconfig.json",
+        json.dumps({"include": ["src", "../../shared/**/*.ts"]}),
+    )
+    _write(tmp_path, "packages/d/tsconfig.json", json.dumps({"include": ["src"]}))
+    assert select_projects_for_delta(projects, ["shared/util.ts"], checkout=tmp_path) == [
+        "packages/c"
+    ]
+    assert select_projects_for_delta(
+        projects, ["shared/util.ts", "README.md"], checkout=tmp_path
+    ) == ["packages/c"]
+    assert select_projects_for_delta(projects, ["packages/d/src/a.ts"], checkout=tmp_path) == [
+        "packages/d"
+    ]
+    # A TypeScript path no member can emit still selects no member.
+    assert select_projects_for_delta(projects, ["tools/build.ts"], checkout=tmp_path) == []
+
+
+def test_delta_follows_extends_for_an_outside_include(tmp_path: Path) -> None:
+    projects = ["packages/c", "packages/d"]
+    _write(
+        tmp_path,
+        "packages/c/tsconfig.base.json",
+        json.dumps({"include": ["src", "../../shared/**/*.ts"]}),
+    )
+    _write(
+        tmp_path,
+        "packages/c/tsconfig.json",
+        json.dumps({"extends": "./tsconfig.base.json"}),
+    )
+    _write(tmp_path, "packages/d/tsconfig.json", json.dumps({"include": ["src"]}))
+    assert select_projects_for_delta(projects, ["shared/util.ts"], checkout=tmp_path) == [
+        "packages/c"
+    ]
+
+
+def test_delta_selects_a_member_whose_extends_cannot_be_read(tmp_path: Path) -> None:
+    projects = ["packages/c", "packages/d"]
+    _write(
+        tmp_path,
+        "packages/c/tsconfig.json",
+        json.dumps({"extends": "./tsconfig.missing.json", "include": ["src"]}),
+    )
+    _write(tmp_path, "packages/d/tsconfig.json", json.dumps({"include": ["src"]}))
+    assert select_projects_for_delta(projects, ["shared/util.ts"], checkout=tmp_path) == [
+        "packages/c"
+    ]
+    assert "packages/c" in select_projects_for_delta(
+        projects, ["packages/d/src/a.ts"], checkout=tmp_path
+    )
+
+
+def test_filter_reads_outside_includes_from_the_checkout(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        "packages/c/tsconfig.json",
+        json.dumps({"include": ["src", "../../shared/**/*.ts"]}),
+    )
+    _write(tmp_path, "packages/d/tsconfig.json", json.dumps({"include": ["src"]}))
+    changed = tmp_path / "changed.txt"
+    changed.write_bytes(b"shared/util.ts\0")
+    out = subprocess.run(
+        [
+            sys.executable,
+            str(_SCRIPT),
+            "filter",
+            "--checkout",
+            str(tmp_path),
+            "--changed-file-list",
+            str(changed),
+            "--",
+            "packages/c",
+            "packages/d",
+        ],
+        capture_output=True,
+    )
+    assert out.returncode == 0, out.stderr
+    assert out.stdout == b"packages/c\0"
+
+
 def _closure_tree(root: Path) -> list[str]:
     """Two packages as typescript-eslint lays them out: build and spec configs
     named by the umbrella, each build config referencing its dependencies'."""

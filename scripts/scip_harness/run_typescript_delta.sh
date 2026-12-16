@@ -383,6 +383,7 @@ JSONEOF
   # Always merge so a member's run that followed project references also
   # drops documents it does not own.
   "$PYTHON" "$HARNESS_DIR/scip_merge_indexes.py" --output "$WORK/index.scip" \
+    --checkout "$CHECKOUT" \
     "${merge_args[@]}" "${known_args[@]}" "${parts[@]}"
 }
 
@@ -401,7 +402,7 @@ if [[ "$BASE" != "--full" ]]; then
     [[ -s "$WORK/project-window/changed.txt" ]] && filter_args+=(--changed-file-list "$WORK/project-window/changed.txt")
     [[ -s "$WORK/project-window/deleted.txt" ]] && filter_args+=(--deleted-file-list "$WORK/project-window/deleted.txt")
     "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" filter "${filter_args[@]}" \
-      -- "${PROJECTS[@]}" >"$WORK/filtered"
+      --checkout "$CHECKOUT" -- "${PROJECTS[@]}" >"$WORK/filtered"
     if [[ -s "$WORK/filtered" ]]; then
       mapfile -t -d '' PROJECTS <"$WORK/filtered"
     else

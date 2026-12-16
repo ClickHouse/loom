@@ -182,12 +182,71 @@ def test_merge_drops_unowned_references_when_the_owner_is_absent(tmp_path: Path)
         )
     )
     out = tmp_path / "merged.scip"
-    _MOD.merge_indexes([dependent], out, projects=["packages/app"])
+    _MOD.merge_indexes(
+        [dependent],
+        out,
+        projects=["packages/app"],
+        known_projects=["packages/app", "packages/lib"],
+    )
     scip_pb2 = _scip_pb2()
     merged = scip_pb2.Index()
     merged.ParseFromString(out.read_bytes())
     docs = {d.relative_path: d.text for d in merged.documents}
     assert docs == {"packages/app/src/a.ts": "from-app"}
+
+
+def test_merge_keeps_a_document_outside_every_member_from_its_emitter(tmp_path: Path) -> None:
+    """A member compiles a file outside every member's directory; its rows stay."""
+    app = tmp_path / "app.scip"
+    lib = tmp_path / "lib.scip"
+    app.write_bytes(
+        _index_with_docs(
+            ["packages/app/src/a.ts", "shared/util.ts"],
+            ["from-app", "from-app-shared"],
+        )
+    )
+    lib.write_bytes(_index_with_docs(["packages/lib/src/b.ts"], ["from-lib"]))
+    out = tmp_path / "merged.scip"
+    _MOD.merge_indexes(
+        [app, lib],
+        out,
+        projects=["packages/app", "packages/lib"],
+    )
+    merged = _scip_pb2().Index()
+    merged.ParseFromString(out.read_bytes())
+    docs = {d.relative_path: d.text for d in merged.documents}
+    assert docs == {
+        "packages/app/src/a.ts": "from-app",
+        "packages/lib/src/b.ts": "from-lib",
+        "shared/util.ts": "from-app-shared",
+    }
+
+
+@pytest.mark.parametrize(
+    "projects",
+    [
+        ["packages/alpha", "packages/zeta"],
+        ["packages/zeta", "packages/alpha"],
+    ],
+    ids=["discovery order", "reversed order"],
+)
+def test_merge_breaks_an_outside_document_tie_by_member_path(
+    tmp_path: Path, projects: list[str]
+) -> None:
+    """More than one member emits the same outside file: the first by member
+    path wins regardless of the parts' order, so a delta and a full pass agree."""
+    parts = []
+    for i, project in enumerate(projects):
+        part = tmp_path / f"part{i}.scip"
+        part.write_bytes(_index_with_docs(["shared/util.ts"], [f"from-{project}"]))
+        parts.append(part)
+    out = tmp_path / "merged.scip"
+    _MOD.merge_indexes(parts, out, projects=projects)
+    merged = _scip_pb2().Index()
+    merged.ParseFromString(out.read_bytes())
+    assert {d.relative_path: d.text for d in merged.documents} == {
+        "shared/util.ts": "from-packages/alpha"
+    }
 
 
 def test_merge_keeps_documents_from_a_root_level_tsconfig(tmp_path: Path) -> None:
