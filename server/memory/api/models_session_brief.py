@@ -224,7 +224,8 @@ class SessionBriefListInput(_Identity):
     # of that branch's revision.
     repo: str = Field(default="", max_length=300)
     # Only briefs with a revision saved from this branch (and `repo`, when given) since the brief
-    # was created.
+    # was created; a revision that stores no branch never matches, though `branches` adds the
+    # head's, and `HEAD` matches but is never in `branches`.
     branch: str = Field(default="", max_length=200)
     # Only briefs saved within this many days: with `branch`, a revision from it; else the newest
     # save. 0 = any age.

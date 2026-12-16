@@ -375,7 +375,9 @@ def _head_where(f: ListFilters, scope: ReadFilters, params: dict[str, Any]) -> l
 def _branch_join(f: ListFilters, ranges: str, params: dict[str, Any]) -> tuple[str, list[str]]:
     """The join to each brief's newest revision from `f.branch` (and `f.repo`) and its
     predicates: that revision is no older than the head's `created_at`, so a name deleted
-    and re-created never matches on its earlier life, and within `f.saved_within_days`."""
+    and re-created never matches on its earlier life, and within `f.saved_within_days`.
+    It reads revisions alone and matches `HEAD`, unlike `branch_history`, as the `branch`
+    input field states."""
     params["branch"] = f.branch
     preds = ["b.branch_at >= h.created_at"]
     if f.saved_within_days:

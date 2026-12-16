@@ -502,9 +502,13 @@ workstreams out, `closed` keeps only them), `repo` (the newest save's), `branch`
 and from `repo` when given, was saved since the brief was created, within
 `saved_within_days` when given, and `branch_saved_at` is when the newest such revision was
 saved; a name deleted and saved again is not listed for a branch only its earlier life was
-saved from. Without `branch`, `saved_within_days` bounds the newest save. The list reads the
-small columns of each brief's newest version first, and the sections, branches and marks
-of the page's briefs alone after it.
+saved from. `branch` matches only revisions that store a branch. A revision written before
+revisions recorded their branch stores none, and `branches` adds the head's own branch, so
+a brief with only such revisions is not listed for a branch its `branches` name. A
+detached checkout's `HEAD` matches, though `branches` never names it. Without `branch`,
+`saved_within_days` bounds the newest save. The list reads the small columns of each
+brief's newest version first, and the sections, branches and marks of the page's briefs
+alone after it.
 
 **A run's summary.** A save that names a `run_id` adds the done items and dead ends it
 added to the brief to that run's change summary, unless `run.complete` sent the summary
