@@ -516,7 +516,8 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
             layers.append(layer)
         cite = f"stack:{layer}/{entry.memory_key or entry.memory_type}"
         citations.append(cite)
-        guidance.append(getattr(entry, "use_guidance", None))
+        use_guidance = getattr(entry, "use_guidance", None)
+        guidance.append(use_guidance)
         kinds.append(getattr(entry, "kind_state", None))
         stored = layer in STACK_ROW_LAYERS and entry.memory_key
         row = (entry.namespace or input.namespace, entry.memory_key) if stored else None
@@ -537,7 +538,7 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
             scope=getattr(entry, "_scope_label", ""),
             unconfirmed=served_label.unconfirmed_of(entry),
         )
-        gone = _gone_label(guidance[-1])
+        gone = _gone_label(use_guidance)
         labels.append(label + gone)
         # Every stored line prints `by=`, the caller's own too: the flag says whose it is.
         writer_shown = writer_shown or bool(event and event.writer)

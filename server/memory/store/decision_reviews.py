@@ -254,8 +254,12 @@ async def corrected_in_review(
     actor of `lineage.EXTRACTOR_ACTORS` wrote. A row a person wrote first, such as a
     decision they recorded under the extractor's identity, is never named, and neither is
     one whose first version history no longer holds. Each id as the candidate names it."""
-    named = {mid: c.memory_id for c in candidates if (mid := _uuid_text(c.memory_id))}
-    read = [c._replace(memory_id=mid) for c in candidates if (mid := _uuid_text(c.memory_id))]
+    named: dict[str, str] = {}
+    read: list[Correction] = []
+    for c in candidates:
+        if mid := _uuid_text(c.memory_id):
+            named[mid] = c.memory_id
+            read.append(c._replace(memory_id=mid))
     if not read:
         return set()
     quads = sorted({(c.namespace, c.memory_id, c.actor, c.content_sha256) for c in read})

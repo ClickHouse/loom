@@ -12,13 +12,13 @@ and pair reads name each decision once. A meeting decision no person confirmed r
 lead (`use_guidance`) by id and on the queue until a person confirms it, and
 knowledge.inspect counts it unconfirmed; a reviewer's confirmed correction passes
 `reviewed_only`, and a writer's correction of a decision they recorded under the
-extractor's identity does not. A decision marked wrong is purged by a privacy removal of its meeting,
-stays marked through a restorable delete, a restore and a re-mine, is retired once its
-mark is withdrawn, and a kept one marked wrong is purged by a later privacy removal. A
-legal hold's release keeps it marked when it carries out a held retirement and purges it
-when it carries out a held privacy removal. An edge the uploader's erasure stamped keeps
-its cause through a mark, a withdraw and the review leg, and the next pass purges the
-decision.
+extractor's identity does not. A decision marked wrong is purged by a privacy removal of
+its meeting, stays marked through a restorable delete, a restore and a re-mine, is
+retired once its mark is withdrawn, and a kept one marked wrong is purged by a later
+privacy removal. A legal hold's release keeps it marked when it carries out a held
+retirement and purges it when it carries out a held privacy removal. An edge the
+uploader's erasure stamped keeps its cause through a mark, a withdraw and the review leg,
+and the next pass purges the decision.
 
 The decisions are written and read over HTTP; the meeting, its mining and the store's
 statements run in-process. Runs under both authorities (the `integration-postgres` job

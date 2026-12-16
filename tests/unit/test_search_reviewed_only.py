@@ -799,20 +799,6 @@ async def test_a_recorded_decision_its_writer_corrected_is_not_served(
     assert s5.calls == []
 
 
-async def test_a_decision_its_writer_recorded_under_the_extractors_identity_is_not_served(
-    world: _World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when a writer passes `reviewed_only` alone by recording a decision as
-    `agent=loom-decisions` and correcting it: the identity is a request field, so the
-    check names the row's key and S-R5 answers it only when the extractor wrote its first
-    version, which the writer did here (the statement's shape below; on a real
-    ClickHouse, tests/integration/test_decision_review.py)."""
-    s5 = _Corrections(monkeypatch, set())
-    world.row("own", 0.9, writer=BEN, verified_by=BEN, **MINED)
-    assert _keys(await _search()) == []
-    assert s5.calls and {c.memory_key for c in s5.calls[0]} == {"own"}
-
-
 async def test_a_self_verified_row_that_is_no_decision_reads_no_corrections(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -848,7 +834,9 @@ async def test_a_failed_correction_read_drops_the_decision_and_says_so(
 def test_the_correction_statement_reads_the_raw_memory_id() -> None:
     """S-R5's golden shape: the answer names the id `mid`, never `memory_id` (an alias
     that shadows the UUID column the IN tuples read), every tuple starts with the raw
-    column, and a row counts only when an extractor actor wrote its first version."""
+    column, and a row counts only when an extractor actor wrote its first version: the
+    subquery that refuses a decision its writer recorded as `agent=loom-decisions` and
+    corrected, since the identity is a request field and the actor is the server's."""
     from server.memory.store.decision_reviews import _CORRECTED_SQL
 
     sql = " ".join(_CORRECTED_SQL.split())
