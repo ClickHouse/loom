@@ -65,8 +65,12 @@ choose another model, hosted or local.
 
 macOS 14 or later on Apple silicon, and Linux on x86_64 or arm64 with glibc 2.28 or
 later and Landlock (which the document extractor's sandbox needs), with Python 3.12 or
-3.13. On Windows, run it in WSL 2. Scanned pages are read once Tesseract is installed
+3.13. Scanned pages are read once Tesseract is installed
 (`apt install libtesseract5 tesseract-ocr-eng`, or `brew install tesseract`).
+
+On Windows x86_64 use Python 3.12.4 or later in the 3.12 or 3.13 series. Keep the
+store in a private local directory. Document extraction requires AppContainer. Use
+WSL 2 for repository indexing, instance transfers and OCR.
 
 [Loom Lite](https://github.com/ClickHouse/loom/blob/main/docs/architecture/loom-lite.md)
 covers its settings, the document extractor, sign-in and telemetry.

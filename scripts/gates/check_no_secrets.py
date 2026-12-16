@@ -8,11 +8,14 @@ push.
 
 Deliberately narrow. A scanner that cries wolf gets disabled, which is worse than
 no scanner, so it matches only shapes that are unambiguously credentials:
-provider-prefixed keys with their own length and alphabet requirements, and
-assignments to the variables loom keeps secrets in — and for that last, generic
-case the captured value must additionally have the SHAPE of a credential. Gating
-on shape rather than on a list of known-fake strings matters: an allowlist is a
-file people add to until it matches everything.
+provider-prefixed keys with their own length and alphabet requirements, the
+Slack, Linear and GitHub tokens loom stores as source credentials among them,
+and assignments to the variables loom keeps secrets in (a `LOOM_*` name ending
+in PASSWORD, SECRET, TOKEN or KEY, optionally followed by `_PREVIOUS`, the
+webhook signing secrets, and `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`) — and for
+that last, generic case the captured value must additionally have the SHAPE of
+a credential. Gating on shape rather than on a list of known-fake strings
+matters: an allowlist is a file people add to until it matches everything.
 
     python scripts/gates/check_no_secrets.py          # scan tracked files
     python scripts/gates/check_no_secrets.py --all    # include untracked (local pre-commit use)
@@ -66,15 +69,28 @@ PROVIDER_KEY_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ),
     # Installation tokens can carry an application id and a JWT; retain the full shape.
     ("GitHub installation token", re.compile(r"\b(ghs_[A-Za-z0-9_.-]{36,})")),
+    # A bot token is two ids and 24 letters and digits; a user token has a third id.
+    (
+        "Slack token",
+        re.compile(r"\b(xox[bp]-[0-9]{8,}-[0-9]{8,}(?:-[0-9]{8,})?-[A-Za-z0-9]{24,})"),
+    ),
+    ("Linear API key", re.compile(r"\b(lin_api_[A-Za-z0-9]{40})\b")),
     ("private key block", re.compile(r"(-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----)")),
 ]
 SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     *PROVIDER_KEY_PATTERNS,
     (
         "loom secret assignment",
+        # The name must end at the `:` or `=` (a path such as
+        # `..._TOKEN_FILE=/run/secrets/x1` has a credential's alphabet). The lookahead
+        # drops LOOM_CLIENT_KEY_SECRET (a secret store id) and LOOM_SESSION_BRIEF_KEY
+        # (a memory key). A webhook secret's NAME may hold lower-case letters
+        # (webhook_secret_ref_ok).
         re.compile(
             r"""(?x)
-            \b(?:LOOM_CH_PASSWORD|LOOM_JWT_SECRET|LOOM_LANGFUSE_ADMIN_TOKEN
+            \b(?!(?:LOOM_CLIENT_KEY_SECRET|LOOM_SESSION_BRIEF_KEY)\b)
+            (?:LOOM_[A-Z0-9_]*(?:PASSWORD|SECRET|TOKEN|KEY)(?:_PREVIOUS)?
+              |LOOM_WEBHOOK_SECRET_[A-Za-z0-9_]+
               |OPENAI_API_KEY|ANTHROPIC_API_KEY)
             \s*[:=]\s*["']?([^\s"'#,}]{8,})
             """

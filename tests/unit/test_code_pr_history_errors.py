@@ -512,6 +512,27 @@ async def test_sync_repo_enqueues_after_trailers() -> None:
 
 
 @pytest.mark.asyncio
+async def test_sync_repo_links_the_issues_of_the_entrys_repository() -> None:
+    from dataclasses import replace
+
+    repo, trailers, queue = _synced([])
+    body = (
+        "Fixes https://github.com/org/repo/issues/5\n"
+        "Fixes https://github.com/other/project/issues/6"
+    )
+    prs = [replace(pr, body=body) for pr in _two_merged()[:1]]
+    with (
+        patch.object(w, "_merged_prs", AsyncMock(return_value=prs)),
+        patch.object(w.run_links, "record_trailers", trailers),
+        patch.object(w.pr_decision_queue, "enqueue_reads", queue),
+        patch.object(w, "_sync_reviews", AsyncMock(return_value=0)),
+    ):
+        assert await w._sync_repo(_Cfg(), repo, w.CodePrHistoryResult()) is True
+    table, rows = repo.insert_rows.call_args.args
+    assert table == "code_pr_history" and [r["linked_issues"] for r in rows] == [[5]]
+
+
+@pytest.mark.asyncio
 async def test_enqueue_failure_keeps_the_cursor() -> None:
     from server.workers.status import get_registry
 
