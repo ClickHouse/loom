@@ -886,7 +886,10 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 366), one row
    per namespace and original and one per uploader of each: measured at about 25,000 rows
    a second, some 20 million rows within the Helm chart's 15-minute startup probe; a copy
-   the probe stops goes on from its last page at the next boot. A router runs `loom router migrate` and
+   the probe stops goes on from its last page at the next boot. It copies the document
+   sources' registry, their push setups and the mirrors the same way
+   ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 367): one row
+   per source name, push setup and mirror. A router runs `loom router migrate` and
    starts on the new build before the cells ([the org registry](#the-org-registry)). Then,
    before any process of a cell with `LOOM_JWT_END_USER_ISSUERS_JSON` set starts, stage the
    new build's fingerprint of its unchanged configuration, which no longer lists its

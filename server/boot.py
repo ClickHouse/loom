@@ -495,6 +495,24 @@ def _document_uploaders(ch: Any, unfinished: Unfinished) -> Step:
     return blobs_boot.uploaders_step(ch, unfinished)
 
 
+def _knowledge_sources(ch: Any, unfinished: Unfinished) -> Step:
+    from server.knowledge.app import sources_boot
+
+    return sources_boot.sources_step(ch, unfinished)
+
+
+def _knowledge_source_push(ch: Any, unfinished: Unfinished) -> Step:
+    from server.knowledge.app import sources_boot
+
+    return sources_boot.push_step(ch, unfinished)
+
+
+def _knowledge_mirrors(ch: Any, unfinished: Unfinished) -> Step:
+    from server.knowledge.app import sources_boot
+
+    return sources_boot.mirrors_step(ch, unfinished)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order they run:
 # each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, importing its plane's module itself. The CLI refuses
@@ -507,6 +525,9 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
     "heads_copied:knowledge_schema_checks": _knowledge_schema_checks,
     "heads_copied:document_catalog": _document_catalog,
     "heads_copied:document_uploaders": _document_uploaders,
+    "heads_copied:knowledge_sources": _knowledge_sources,
+    "heads_copied:knowledge_source_push": _knowledge_source_push,
+    "heads_copied:knowledge_mirrors": _knowledge_mirrors,
 }
 
 

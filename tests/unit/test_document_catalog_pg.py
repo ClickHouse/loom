@@ -790,7 +790,9 @@ def test_the_uploaders_copy_ends_when_its_table_does(monkeypatch: pytest.MonkeyP
 
 
 def test_the_first_boot_runs_both_copies_after_the_schema_checks() -> None:
-    assert list(boot.MODE_STEPS)[-2:] == [
+    steps = list(boot.MODE_STEPS)
+    after = steps.index("heads_copied:knowledge_schema_checks") + 1
+    assert steps[after : after + 2] == [
         "heads_copied:document_catalog",
         "heads_copied:document_uploaders",
     ]

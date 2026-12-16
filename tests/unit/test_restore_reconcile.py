@@ -25,7 +25,7 @@ from server.erasure.app.saga_steps import (
     USER_STEPS,
 )
 from server.erasure.store.ledger import trusted_row as _trusted_row
-from server.knowledge.app import latch_boot, source_states_boot
+from server.knowledge.app import latch_boot, source_states_boot, sources_boot
 from server.knowledge.app import restore_reconcile as knowledge_reconcile
 from server.knowledge.domain.restore import RestoreRefused
 from server.knowledge.domain.sources import KnowledgeSource
@@ -86,8 +86,10 @@ def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(connected_restore, "restore_all", no_private_sources)
     monkeypatch.setattr(crawl_restore, "restore_all", no_private_sources)
     monkeypatch.setattr(worker_accounts, "owner_identities", no_owners)
-    # Nor any document source sync row to copy, or source changed past the point.
+    # Nor any document source sync row or registry row to copy, or source changed past
+    # the point.
     monkeypatch.setattr(source_states_boot, "copy_at_boot", _zero_knowledge)
+    monkeypatch.setattr(sources_boot, "copy_after_restore", _zero_knowledge)
     monkeypatch.setattr(knowledge_reconcile, "request_full_listings", _zero_knowledge)
 
 
@@ -125,8 +127,15 @@ def test_a_postgres_restore_runs_only_the_postgres_steps(scope_type: str, steps:
     ran = _names(replay._replayed(scope_type, "postgres"))
     # The replay answers' cache has a Postgres copy the restore brought back.
     assert ran == _names(steps) & replay.PG_STEPS
-    # Every Postgres-only step but the suites', which have no user axis.
-    assert PG_ONLY_STEPS - {"pg_suites.delete"} <= ran and "idempotency.delete" in ran
+    # Every Postgres-only step but the suites' and the source registry's, which have no
+    # user axis.
+    namespace_only = {
+        "pg_suites.delete",
+        "pg_knowledge_sources.retire",
+        "pg_source_push.delete",
+        "pg_knowledge_mirrors.forget",
+    }
+    assert PG_ONLY_STEPS - namespace_only <= ran and "idempotency.delete" in ran
     # Not the capture of what the removed deliveries landed: ClickHouse holds what the
     # user wrote after the erasure, which would be refused.
     assert "memory.refusals.delivered" not in ran
@@ -630,6 +639,7 @@ def test_refusals_not_copied_back_run_no_erasure(
     assert [step.step for step in steps] == [
         "leases",
         "source_states",
+        "source_registry",
         "mirror_latch",
         "list",
         "source_cleanup",
@@ -799,6 +809,7 @@ def test_a_step_time_keeps_its_width_on_a_whole_second(monkeypatch: pytest.Monke
             [
                 "leases",
                 "source_states",
+                "source_registry",
                 "mirror_latch",
                 "list",
                 "source_cleanup",
@@ -848,7 +859,7 @@ def test_only_an_applied_postgres_reconcile_sets_the_mirror_latch_again(
     assert rc == 0
     assert reassert.await_args_list == ([((ch,),)] if ran else [])
     out = capsys.readouterr().out
-    assert ("knowledge mirror latch: set, since ClickHouse holds a live mirror" in out) is ran
+    assert ("knowledge mirror latch: set, since a mirror's documents may remain" in out) is ran
 
 
 def test_a_step_that_stops_the_run_is_still_timed(
@@ -868,6 +879,7 @@ def test_a_step_that_stops_the_run_is_still_timed(
     assert [step.step for step in steps] == [
         "leases",
         "source_states",
+        "source_registry",
         "mirror_latch",
         "list",
         "source_cleanup",
@@ -878,7 +890,7 @@ def test_a_step_that_stops_the_run_is_still_timed(
 @pytest.mark.parametrize(
     "restored, apply, calls",
     [
-        ("postgres", True, ["copy", ("listings", True), "replay"]),
+        ("postgres", True, ["copy", "registry", ("listings", True), "replay"]),
         ("postgres", False, [("listings", False)]),
         ("clickhouse", True, ["replay"]),
         ("clickhouse", False, []),
@@ -891,15 +903,19 @@ def test_a_postgres_restore_copies_the_sync_states_before_any_replay(
     apply: bool,
     calls: list[Any],
 ) -> None:
-    """After a Postgres restore the sync states are copied before an erasure runs again,
-    and the sources changed past the point get a full listing; the dry run counts them,
-    and a ClickHouse restore runs neither."""
+    """After a Postgres restore the sync states and the registry are copied before an
+    erasure runs again, and the sources changed past the point get a full listing; the dry
+    run counts them, and a ClickHouse restore runs neither."""
     _timed_steps(monkeypatch, ManualClock(t=100.0))
     seen: list[Any] = []
 
     async def copy(ch: Any) -> int:
         seen.append("copy")
         return 2
+
+    async def registry(ch: Any) -> int:
+        seen.append("registry")
+        return 3
 
     async def listings(after: datetime, *, apply: bool, ch: Any) -> int:
         seen.append(("listings", apply))
@@ -910,6 +926,7 @@ def test_a_postgres_restore_copies_the_sync_states_before_any_replay(
         return "completed"
 
     monkeypatch.setattr(source_states_boot, "copy_at_boot", copy)
+    monkeypatch.setattr(sources_boot, "copy_after_restore", registry)
     monkeypatch.setattr(knowledge_reconcile, "request_full_listings", listings)
     monkeypatch.setattr(replay, "replay", replayed)
     rc = asyncio.run(
@@ -981,8 +998,11 @@ def _reconcile_json(monkeypatch: pytest.MonkeyPatch, *, apply: bool) -> int:
     """`loom reconcile --json` after a ClickHouse restore, on the stub steps."""
     from server.cli import hygiene
     from server.core import pg
+    from server.knowledge.store import sources as source_store
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
+    # Under the Postgres authority the worker check reads the registry there: none.
+    monkeypatch.setattr(source_store, "worker_restore_inventory", AsyncMock(return_value=[]))
     monkeypatch.setattr(hygiene, "_bucket_client_installed", lambda: True)
     monkeypatch.setattr(cli_restore, "run_connected", lambda go, org_free: asyncio.run(go(_CH())))
     args = argparse.Namespace(
