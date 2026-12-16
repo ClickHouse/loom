@@ -780,6 +780,32 @@ def test_a_present_empty_exclude_clears_the_inherited_exclusions(
     assert json.loads(configs[0].read_text())["exclude"] == ["./packages/app"]
 
 
+def test_a_present_empty_exclude_clears_a_two_level_extends_chain(
+    tmp_path: Path,
+) -> None:
+    """The clearing is not just of the nearest base: `exclude: []` on the
+    root overwrites the whole chain, so neither the base nor the base of
+    the base contributes an entry, and no default leaks in."""
+    _write(tmp_path, "tsconfig.base2.json", json.dumps({"exclude": ["deep"]}))
+    _write(
+        tmp_path,
+        "tsconfig.base1.json",
+        json.dumps({"extends": "./tsconfig.base2.json", "exclude": ["mid"]}),
+    )
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps(
+            {"extends": "./tsconfig.base1.json", "include": ["packages/**/*"], "exclude": []}
+        ),
+    )
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
+    records = write_plan(tmp_path, ["packages/app", "."], ["packages/app", "."])
+    configs = [Path(r[1]) for r in records if r[0] == "config"]
+    assert len(configs) == 1
+    assert json.loads(configs[0].read_text())["exclude"] == ["./packages/app"]
+
+
 def test_a_present_empty_exclude_clears_the_default_exclusions(
     tmp_path: Path,
 ) -> None:
