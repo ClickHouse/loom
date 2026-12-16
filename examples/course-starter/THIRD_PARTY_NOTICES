@@ -208,6 +208,22 @@ its analysis libraries (Apache License 2.0); each stays under its publisher's
 license. The jar carries the Apache License 2.0 as META-INF/LICENSE, and its
 text is in the repository's LICENSE file.
 
+sbt
+---
+
+Files: /opt/loom-jvm/sbt/ in the server image
+Project: sbt, https://www.scala-sbt.org
+Version: 1.13.2, the release tarball, pinned with its checksum in
+scripts/code-toolchains/jvm-toolchain.env
+License: Apache License 2.0
+Changes: bin/sbtn-*, the native clients, are removed; nothing else is changed.
+
+sbt's LICENSE and NOTICE are in /opt/loom-jvm/sbt/ in the server image. The
+NOTICE carries the notices of what the launcher includes: portions of the Scala
+library, JLine (a BSD-style license), the launcher script's BSD license text and
+Apache Ivy (Apache License 2.0). The Apache License 2.0 text is in the
+repository's LICENSE file.
+
 Runtime packages and dashboard assets
 -------------------------------------
 

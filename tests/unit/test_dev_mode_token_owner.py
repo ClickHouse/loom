@@ -423,6 +423,22 @@ def test_the_retired_subject_does_not_name_the_owner(client: TestClient) -> None
     assert [(row["name"], row["created_by"]) for row in rows] == [("ci-bot", "you")]
 
 
+def test_with_auth_off_the_token_carries_the_namespaces_and_roles_as_sent(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.auth import jwt as jwt_mod
+
+    claims: dict[str, Any] = {}
+    monkeypatch.setattr(jwt_mod, "mint_token", lambda **kw: claims.update(kw) or "jwt")
+    namespaces, roles = ["home", "home", "team", "home"], ["viewer", "writer", "viewer"]
+    body = {"name": "ci-bot", "org": "acme", "namespaces": namespaces, "roles": roles}
+    r = client.post("/v1/admin/token.mint", json=body)
+    assert r.status_code == 200, r.text
+    # A repeated name included: with auth off nothing is delegated, so nothing folds them.
+    assert (claims["namespaces"], claims["roles"]) == (namespaces, roles)
+    assert (r.json()["namespaces"], r.json()["roles"]) == (namespaces, roles)
+
+
 def test_auth_on_still_delegates_from_the_bearer(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

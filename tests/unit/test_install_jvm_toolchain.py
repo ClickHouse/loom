@@ -1,5 +1,5 @@
-"""scripts/install-jvm-toolchain.sh installs the pinned JDK, Maven and scip-java into one
-prefix, each download checked against its pinned checksum, and refuses what it cannot
+"""scripts/install-jvm-toolchain.sh installs the pinned JDK, Maven, scip-java and sbt into
+one prefix, each download checked against its pinned checksum, and refuses what it cannot
 install safely: a bad argument, another OS or arch, a prefix under HOME (where the
 repository sandbox mounts no toolchain) or under the Loom checkout, or one holding files
 it did not install. A run that fails leaves an existing prefix as it was and no stage.
@@ -94,6 +94,10 @@ class Installer:
         jdk |= {"legal/java.base/LICENSE": "GPL-2.0 with the Classpath Exception"}
         _tarball(self.assets / "jdk-x64.tar.gz", "jdk-21.0.13.1+2", jdk)
         _tarball(self.assets / "maven.tar.gz", "apache-maven-3.10.3", {"bin/mvn": "#!/bin/sh\n"})
+        sbt = {"bin/sbt": "#!/bin/sh\n", "bin/sbt-launch.jar": "launcher", "conf/sbtopts": ""}
+        sbt |= {"bin/sbtn-x86_64-pc-linux": "client", "bin/sbtn-aarch64-pc-linux": "client"}
+        sbt |= {"LICENSE": "Apache License 2.0", "NOTICE": "sbt notices"}
+        _tarball(self.assets / "sbt-1.13.2.tgz", "sbt", sbt)
         self.jar("0.14.2")
         self.pins = tmp_path / "pins.env"
         self.write_pins()
@@ -120,6 +124,9 @@ class Installer:
             "SCIP_JAVA_VERSION": scip_java,
             "SCIP_JAVA_URL": f"https://assets.invalid/scip-java-v{scip_java}",
             "SCIP_JAVA_SHA256": _digest(a / f"scip-java-v{scip_java}", "sha256"),
+            "SBT_VERSION": "1.13.2",
+            "SBT_URL": "https://assets.invalid/sbt-1.13.2.tgz",
+            "SBT_SHA256": _digest(a / "sbt-1.13.2.tgz", "sha256"),
         } | wrong
         self.pins.write_text("".join(f"{k}={v}\n" for k, v in pins.items()))
 
@@ -181,7 +188,7 @@ def test_refuses_non_linux(installer: Installer) -> None:
     assert done.returncode == 2
     assert done.stderr.startswith("install-jvm-toolchain: Linux only")
     assert '(code-index-operations.md, "JVM toolchain")' in done.stderr
-    assert "sbt" not in done.stderr
+    assert "install JDK 21, Maven 3.9 or newer and sbt with your package manager" in done.stderr
     assert not installer.log.exists()
 
 
@@ -227,15 +234,20 @@ def test_installs_layout(installer: Installer) -> None:
         ("javac", "../jdk/bin/javac"),
         ("jar", "../jdk/bin/jar"),
         ("mvn", "../maven/bin/mvn"),
+        ("sbt", "../sbt/bin/sbt"),
     ):
         assert os.readlink(prefix / "bin" / tool) == target
         assert (prefix / "bin" / tool).resolve().is_file()
+    # sbt's launcher and its notices; the native clients the tier never starts are left out
+    assert (prefix / "sbt" / "bin" / "sbt-launch.jar").is_file()
+    assert (prefix / "sbt" / "LICENSE").is_file() and (prefix / "sbt" / "NOTICE").is_file()
+    assert list((prefix / "sbt" / "bin").glob("sbtn-*")) == []
     assert (prefix / "lib" / "scip-java-0.14.2.jar").stat().st_mode & 0o777 == 0o644
     assert not (prefix / "jdk" / "jmods").exists()
     assert not (prefix / "jdk" / "lib" / "src.zip").exists()
     assert (prefix / "jdk" / "legal" / "java.base" / "LICENSE").is_file()
     assert done.stdout == (
-        f"installed JDK 21.0.13.1+2, Maven 3.10.3, scip-java 0.14.2 into {prefix}; "
+        f"installed JDK 21.0.13.1+2, Maven 3.10.3, scip-java 0.14.2, sbt 1.13.2 into {prefix}; "
         f"put {prefix}/bin first on PATH where the JVM harness runs\n"
     )
     # The launcher runs the jar on the JDK beside it, through a link to it as well.
@@ -289,7 +301,7 @@ def test_shipped_pins_are_complete() -> None:
         if line and not line.startswith("#")
     )
     urls = {k: v for k, v in pins.items() if "_URL" in k}
-    assert {k.split("_URL")[0] for k in urls} == {"JDK", "MAVEN", "SCIP_JAVA"}
+    assert {k.split("_URL")[0] for k in urls} == {"JDK", "MAVEN", "SCIP_JAVA", "SBT"}
     sums = 0
     for key, url in urls.items():
         name, arch = key.split("_URL")

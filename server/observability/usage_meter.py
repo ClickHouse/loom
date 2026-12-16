@@ -405,6 +405,7 @@ def _give_up() -> None:
         log.error("usage_meter: final flush failed: %s", json.dumps(record, sort_keys=True))
 
 
-os.register_at_fork(after_in_child=reset)
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=reset)
 # A no-op when nothing is pending, and in a forked child it flushes only what the child added.
 atexit.register(flush_final)

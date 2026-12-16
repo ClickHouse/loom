@@ -69,10 +69,11 @@ _expires_at = 0.0
 _renew_at = 0.0
 _lock = asyncio.Lock()
 
-# The bearer mode's token, as last read from its file (time.monotonic), and whether
-# the gateway answered 401 since.
+# The bearer mode's token, as last read from its file (time.monotonic), the token that
+# read replaced, and whether the gateway answered 401 since.
 _REREAD_S = 60.0  # not a setting: a platform rotates the file well before the token ends
 _file_token = ""
+_file_token_before = ""
 _file_read_at = 0.0
 _file_refused = False
 
@@ -214,7 +215,7 @@ async def _workload_bearer() -> str:
     passed or the gateway answered 401 to it. A failed read serves the token in
     hand, tried again a minute later; with none in hand the call is an outage,
     and the next call reads again."""
-    global _file_token, _file_read_at, _file_refused
+    global _file_token, _file_token_before, _file_read_at, _file_refused
     if _file_token and not _file_refused and time.monotonic() - _file_read_at < _REREAD_S:
         return _file_token
     async with _lock:
@@ -225,7 +226,8 @@ async def _workload_bearer() -> str:
                 )
                 if not text.strip():
                     raise ValueError("the file is empty")
-                _file_token = text.strip()
+                if text.strip() != _file_token:
+                    _file_token_before, _file_token = _file_token, text.strip()
             except (OSError, ValueError) as e:
                 # Its error, never the token.
                 log.warning("inference workload token file could not be read: %s", e)
@@ -233,6 +235,14 @@ async def _workload_bearer() -> str:
     if not _file_token:
         raise GatewayUnavailable("the inference workload token file could not be read")
     return _file_token
+
+
+def presented_workload_token(request: httpx.Request) -> bool:
+    """Whether `request` carried the bearer mode's workload token and not a key of the
+    client's own: the token in hand, or the one the last read of the file replaced, which
+    a call sent before a rotation still carries when its answer arrives after that read."""
+    sent = request.headers.get("authorization", "").removeprefix("Bearer ")
+    return bearing() and bool(sent) and sent in (_file_token, _file_token_before)
 
 
 async def sending(request: httpx.Request) -> None:
@@ -514,8 +524,9 @@ def _error_code(r: httpx.Response) -> str:
 
 
 def _reset_for_tests() -> None:
-    global _token, _expires_at, _renew_at, _file_token, _file_read_at, _file_refused
+    global _token, _expires_at, _renew_at
+    global _file_token, _file_token_before, _file_read_at, _file_refused
     _token, _expires_at, _renew_at = "", 0.0, 0.0
-    _file_token, _file_read_at, _file_refused = "", 0.0, False
+    _file_token, _file_token_before, _file_read_at, _file_refused = "", "", 0.0, False
     _held.clear()
     _logged_at.clear()

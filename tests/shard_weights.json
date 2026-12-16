@@ -1668,6 +1668,7 @@
   "tests/unit/test_digest_descent.py": 0.19,
   "tests/unit/test_direct_audit_hash_only.py": 0.09,
   "tests/unit/test_direct_roles.py": 0.11,
+  "tests/unit/test_direct_write_markers.py": 22.92,
   "tests/unit/test_directory_control_cleanup.py": 0.77,
   "tests/unit/test_directory_pool_init.py": 0.61,
   "tests/unit/test_dispute_mark.py": 1.14,
@@ -3657,6 +3658,5 @@
   "tests/unit/test_write_parity_stats.py": 3.43,
   "tests/unit/test_write_path_latency.py": 1.0,
   "tests/unit/test_write_peer_reads.py": 0.16,
-  "tests/unit/test_write_scope.py": 1.52,
-  "tests/unit/test_write_stamps.py": 22.92
+  "tests/unit/test_write_scope.py": 1.52
 }

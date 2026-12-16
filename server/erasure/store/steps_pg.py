@@ -66,7 +66,7 @@ from server.core.datetimes import to_naive_utc
 from server.erasure.domain.held_scope import DocFilter
 from server.erasure.domain.scopes import ERASED, parse_session_scope
 from server.erasure.store.mutations import current_doc_filter, doc_filter_sql
-from server.erasure.store.predicates import PERSON_COLUMNS, PRINCIPAL_KINDS
+from server.erasure.store.predicates import PERSON_COLUMNS, PRINCIPAL_KINDS, label_actors
 from server.knowledge.domain.conversations import THREAD_PUBLISH_KIND
 from server.knowledge.domain.sources import SYNC_STATE_CONSUMER, SYNC_STATE_COPY
 from server.knowledge.domain.suites import PG_TABLES
@@ -944,6 +944,45 @@ async def delete_pg_suites_by_namespace(org: str, namespace: str | Sequence[str]
     return total
 
 
+async def delete_pg_schema_checks_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
+    """The namespaces' schema-check definitions in Postgres, deleted in one transaction
+    holding the org's schema-check lock exclusive: a set commits before it, and is
+    deleted, or after it, and reads the erasure (`pg_schema_checks.turn`)."""
+    names = _storable(namespace)
+    if pg.unstorable(org) or not names:
+        return 0
+    async with pg.dedicated(session_class="long") as conn, conn.transaction():
+        await pg.fence_schema_checks(conn, org)
+        status = await conn.execute(
+            "DELETE FROM loom.knowledge_schema_checks "
+            "WHERE org = $1 AND namespace = ANY($2::text[])",
+            org,
+            names,
+        )
+        await _mark_step(conn, org)
+    return int(status.split()[-1])
+
+
+async def scrub_pg_schema_checks_by_user(org: str, spellings: Sequence[str]) -> int:
+    """The schema-check definitions the user wrote under any of their spellings
+    (`label_actors`), in every namespace of the org, their `actor` the sentinel: the rows
+    stay. Under the org's schema-check lock, as the namespace's delete."""
+    actors = _label_actors(spellings)
+    if pg.unstorable(org) or not actors:
+        return 0
+    async with pg.dedicated(session_class="long") as conn, conn.transaction():
+        await pg.fence_schema_checks(conn, org)
+        status = await conn.execute(
+            "UPDATE loom.knowledge_schema_checks SET actor = $3 "
+            "WHERE org = $1 AND actor = ANY($2::text[])",
+            org,
+            actors,
+            ERASED,
+        )
+        await _mark_step(conn, org)
+    return int(status.split()[-1])
+
+
 def _pg_names_user(key: str, param: str) -> str:
     """A document row (`row`) whose `key` (`kind:subject`) names the user under one of
     their spellings (`param`, lower-cased)."""
@@ -1475,6 +1514,9 @@ PG_CENSUS: dict[str, str] = {
     # A thread's title, metadata and run: by namespace, user and session. Its publish
     # jobs are counted with `loom.jobs` in a namespace's and a user's scope.
     "pg:loom.conversation_threads": "pg_threads.delete",
+    # A user scope counts the definitions the user wrote (`_BY_ACTOR`), as the step
+    # rewrites their actor and keeps them.
+    "pg:loom.knowledge_schema_checks": "pg_schema_checks.erase",
 }
 # Substrates of PG_CENSUS a user scope holds no row of, so counts only in a namespace's.
 PG_NAMESPACE_ONLY = frozenset("pg:" + t for t in (*_PG_WORKER_METADATA, *_PG_SUITES))
@@ -1558,10 +1600,6 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.cache_generations": (
         "a change counter per (org, kind) the process caches listen for; an org, a kind and "
         "a number, no content."
-    ),
-    "loom.namespace_write_stamps": (
-        "the last ClickHouse write time per (org, namespace) on the Postgres clock; no "
-        "content; erasure raises and deletes none."
     ),
     "loom.graph_inflight": (
         "a random token and a start time per graph projection in flight; no content; "
@@ -1687,10 +1725,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
 
 
 # The Postgres tables a namespace's memory, knowledge documents, ingestion jobs, uploads,
-# datasets, source worker metadata, jobs, learnings queue or thread heads live in, which the
-# in-use check reads. A redaction's row is not among them: it would hold the namespace in
-# use for the journal's horizon after its last memory went. Nor is the journal: each of its
-# rows has its revision, and a statement on it plans and locks every hourly partition.
+# datasets, source worker metadata, schema checks, jobs, learnings queue or thread heads
+# live in, which the in-use check reads. A redaction's row is not among them: it would hold
+# the namespace in use for the journal's horizon after its last memory went. Nor is the
+# journal: each of its rows has its revision, and a statement on it plans and locks every
+# hourly partition.
 PG_IN_USE_TABLES = (
     "loom.memory_current",
     "loom.memory_revisions",
@@ -1702,19 +1741,32 @@ PG_IN_USE_TABLES = (
     *_PG_WORKER_METADATA,
     "loom.knowledge_datasets",
     *_PG_SUITES,
+    "loom.knowledge_schema_checks",
     "loom.jobs",
     "loom.learning_candidates",
     "loom.learning_supporters",
     "loom.conversation_threads",
 )
 
+# The PG_CENSUS tables whose rows a user step finds by who wrote them, not by `user_id`
+# (a schema check's is '-'), with the column that holds the user's label actor
+# (`predicates.label_actors`).
+_BY_ACTOR = {"loom.knowledge_schema_checks": "actor"}
+# The steps that own them, which need the user's spellings to count a user's rows.
+BY_ACTOR_STEPS = frozenset(PG_CENSUS["pg:" + table] for table in _BY_ACTOR)
+
+
+def _label_actors(spellings: Sequence[str]) -> list[str]:
+    return [a for a in label_actors(spellings) if not pg.unstorable(a)]
+
 
 async def pg_holds_namespace(org: str, namespace: str) -> bool:
     """Whether the Postgres authority holds a memory head, revision or staged vectors, a
     knowledge document head or delivery, an ingestion job, an upload, a dataset catalog
-    row, a source worker enrollment challenge, approval, account or reader row, a job, a
-    learning candidate or supporter, or a conversation thread head of (org, namespace): one
-    committed but not yet delivered to ClickHouse is in no census table there."""
+    row, a source worker enrollment challenge, approval, account or reader row, a
+    schema-check definition, a job, a learning candidate or supporter, or a conversation
+    thread head of (org, namespace): one committed but not yet delivered to ClickHouse is
+    in no census table there."""
     if not pg.enabled() or pg.unstorable(org) or pg.unstorable(namespace):
         return False
     branches = [f"SELECT 1 FROM {t} WHERE org = $1 AND namespace = $2" for t in PG_IN_USE_TABLES]
@@ -1816,7 +1868,13 @@ async def pg_residue(
                 continue
             kept = held_documents if table in _PG_HELD_TABLES else ()
             pairs: list[Any] = [[ns for ns, _ in kept], [uri for _, uri in kept]] if kept else []
-            if scope_type != "namespace" and table in _PG_DOCUMENT_TABLES:
+            if scope_type != "namespace" and table in _BY_ACTOR:
+                in_scope = await conn.fetchval(
+                    f"SELECT count(*) FROM {table} WHERE org = $1 AND {_BY_ACTOR[table]} = ANY($2)",
+                    org,
+                    _label_actors(names),
+                )
+            elif scope_type != "namespace" and table in _PG_DOCUMENT_TABLES:
                 in_scope = await conn.fetchval(
                     f"SELECT count(*) FROM {table} WHERE org = $1"
                     f" AND ({pred} OR {_pg_document_person('$3')})"
@@ -1888,6 +1946,7 @@ _WRITE_TIMES = {
     "loom.suite_drafts": "drafted_at",
     "loom.learning_candidates": "greatest(proposed_at, decided_at)",
     "loom.learning_supporters": "created_at",
+    "loom.knowledge_schema_checks": "at",
 }
 
 
@@ -1897,12 +1956,15 @@ async def pg_written_after(
     scope_value: str | Sequence[str],
     after: datetime,
     steps: set[str],
+    *,
+    spellings: Sequence[str] = (),
 ) -> int:
     """The rows of a user (`user_id`) or of namespaces (`namespace`) written after `after`
     that `steps` delete (`_WRITE_TIMES`, and the jobs enqueued since): what running them
     again would delete that was written then. A user's learnings step also takes the org's
     curator drafts whose report is gone, whatever the user id, so those proposed or decided
-    since count too."""
+    since count too. A user's `spellings` find the rows of a table the user step reaches by
+    who wrote them (`_BY_ACTOR`)."""
     arg: Any
     if scope_type == "namespace":
         pred, arg = "namespace = ANY($2::text[])", _storable(scope_value)
@@ -1913,11 +1975,19 @@ async def pg_written_after(
     census = pg_census(scope_type)
     # A candidate has no user column: a user scope counts its curator drafts below.
     skip = set() if scope_type == "namespace" else {"loom.learning_candidates"}
-    counted = [
-        f"(SELECT count(*) FROM {table} WHERE org = $1 AND {pred} AND {at} > $3)"
-        for table, at in _WRITE_TIMES.items()
-        if census.get(f"pg:{table}") in steps and table not in skip
-    ]
+    counted, by_actor = [], []
+    for table, at in _WRITE_TIMES.items():
+        if census.get(f"pg:{table}") not in steps or table in skip:
+            continue
+        if scope_type != "namespace" and table in _BY_ACTOR:
+            by_actor.append(
+                f"(SELECT count(*) FROM {table} WHERE org = $1"
+                f" AND {_BY_ACTOR[table]} = ANY($3::text[]) AND {at} > $2)"
+            )
+        else:
+            counted.append(
+                f"(SELECT count(*) FROM {table} WHERE org = $1 AND {pred} AND {at} > $3)"
+            )
     if "pg_cell_jobs.delete" in steps:
         enqueued = (
             jobs.NAMESPACE_ENQUEUED_AFTER if scope_type == "namespace" else jobs.USER_ENQUEUED_AFTER
@@ -1926,14 +1996,20 @@ async def pg_written_after(
     if not held:
         counted = []  # no row holds what Postgres cannot store
     drafts = scope_type != "namespace" and "pg_learnings.delete" in steps
-    if pg.unstorable(org) or not (counted or drafts):
+    if pg.unstorable(org) or not (counted or by_actor or drafts):
         return 0
     # Its own connection, with no statement timeout: it reads every row of the scope, as the
-    # steps it stands in for would.
+    # steps it stands in for would. The rows counted by who wrote them bind no user_id, so
+    # they are a statement of their own.
     total = 0
     async with pg.dedicated(session_class="long") as conn:
         if counted:
             total += int(await conn.fetchval(f"SELECT {' + '.join(counted)}", org, arg, after) or 0)
+        if by_actor:
+            actors = _label_actors(spellings)
+            total += int(
+                await conn.fetchval(f"SELECT {' + '.join(by_actor)}", org, after, actors) or 0
+            )
         if drafts:
             total += sum([len(page) async for page in _orphan_drafts(conn, org, after)])
     return total
