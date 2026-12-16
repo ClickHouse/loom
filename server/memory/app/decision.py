@@ -291,7 +291,9 @@ class WrittenDecision(NamedTuple):
 
     record_id: str
     memory_id: str
-    row: Mapping[str, Any]  # the memory row as stored; empty when memory.set stored none
+    # The memory row as stored, never empty: a decision never merges into a row under
+    # another key (`KEY_IDENTIFIED_TYPES`), so memory.set always stores it.
+    row: Mapping[str, Any]
 
 
 async def _write_decision(
