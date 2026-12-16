@@ -1138,10 +1138,12 @@ export function storeCheckRowLine(
   }
 }
 
-/** What turning retention off keeps, as one sentence: "Documents are kept while Drive has them." */
-export function keptWithoutRetention(kind: string): string {
+/** What turning retention off keeps, as one sentence: "Documents are kept while Drive has
+ *  them."; a recording source that deletes what Zoom deleted keeps them while Zoom has them. */
+export function keptWithoutRetention(kind: string, following = false): string {
   const noun = kind === "recording" ? "Transcripts" : kind === "slack" ? "Threads" : "Documents";
-  return `${noun} are kept ${KEPT_WHILE[kind] ?? "until someone deletes them in Loom"}.`;
+  const kept = following && kind === "recording" ? KEPT_WHILE_FOLLOWING : KEPT_WHILE[kind];
+  return `${noun} are kept ${kept ?? "until someone deletes them in Loom"}.`;
 }
 
 /** A source's retention scope as the dialog picks it: "" while none is picked. */

@@ -153,16 +153,18 @@ async def run_once() -> Tally:
     tally = Tally()
     try:
         refused = await org_registry.work_refused()
-        lanes: dict[str, list[Due]] = {}
+        by_key: dict[str, list[Due]] = {}
         for due in await due_sources(refused=refused):
-            lanes.setdefault(pace_key(due.src), []).append(due)
-        keys = rotate_to(sorted(lanes), pass_context.resume_cursor(), key=lambda k: k)
-        if len(keys) > LANES:
-            pass_context.set_cursor(keys[LANES])
+            by_key.setdefault(pace_key(due.src), []).append(due)
+        # The cursor names a lane by its first source's id, so nothing derived from a
+        # credential leaves memory.
+        lanes = sorted(by_key.values(), key=_lane_name)
+        lanes = rotate_to(lanes, pass_context.resume_cursor(), key=_lane_name)
+        if len(lanes) > LANES:
+            pass_context.set_cursor(_lane_name(lanes[LANES]))
             tally.behind = True
-        served = keys[:LANES]
         for result in await asyncio.gather(
-            *(run_lane(lanes[k], stop_at, refused=refused) for k in served)
+            *(run_lane(dues, stop_at, refused=refused) for dues in lanes[:LANES])
         ):
             tally.add(result)
         pass_context.check_stop()
@@ -174,6 +176,11 @@ async def run_once() -> Tally:
     elif not any(tally.counts().values()):
         pass_context.mark_idle()
     return tally
+
+
+def _lane_name(dues: list[Due]) -> str:
+    """A lane's name in the pass cursor: the id of its first source (discovery's order)."""
+    return dues[0].src.source_id
 
 
 async def due_sources(*, refused: Collection[str] | None) -> list[Due]:
@@ -269,6 +276,13 @@ async def _slice(src: KnowledgeSource, mode: str, lane: Lane, until: float, tall
                     # An op started another check meanwhile: what this slice wrote under the
                     # old id is never confirmed.
                     await document_removals.cancel_candidates(src.org, src.namespace, ran.check_id)
+                if mode == "follow" and part.missing and not await _follows(src):
+                    # Follow-the-store went off, or the source went, meanwhile: its cancel
+                    # may have run before these records were written, and nothing else
+                    # reads the follow id once the source no longer follows.
+                    await document_removals.cancel_candidates(
+                        src.org, src.namespace, check.follow_change_id(src.source_id)
+                    )
                 tally.add(part)
                 tally.behind = tally.behind or _left(written, mode, utc_now())
     except (leases.LeaseBusy, leases.LeaseLost):
@@ -276,6 +290,15 @@ async def _slice(src: KnowledgeSource, mode: str, lane: Lane, until: float, tall
     except Exception as e:  # noqa: BLE001 — one source's failure must not stop the lane
         # Not left work: the noted failure takes the supervisor's retry wait, which backs off.
         pass_context.note_failure(e, "store check")
+
+
+async def _follows(src: KnowledgeSource) -> bool:
+    """Whether the source's controls follow the store now: one keyed statement. A removal
+    writes the controls back under the nil id, which reads as not following."""
+    with sequential_reads():
+        rows = await store_controls.read_controls(src.org, src.namespace, [src.name])
+    row = rows.get(src.name)
+    return row is not None and str(row["source_id"]) == src.source_id and bool(row["follow_store"])
 
 
 def _left(state: CheckState, mode: str, now: datetime) -> bool:

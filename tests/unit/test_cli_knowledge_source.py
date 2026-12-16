@@ -38,7 +38,7 @@ def _args(**kw: Any) -> SimpleNamespace:
     base |= {"item_json": [], "link": [], "include": [], "remove_item_json": [], "remove_link": []}
     base |= {"no_mining": False, "mining": None, "paused": None, "read_again": []}
     base |= {"meeting_id": [], "recording_links": False}
-    base |= {"retention_days": None, "retention_scope": None}
+    base |= {"retention_days": None, "retention_scope": None, "follow_store": False}
     return SimpleNamespace(**(base | kw))
 
 

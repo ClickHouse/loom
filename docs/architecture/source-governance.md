@@ -500,7 +500,10 @@ force at once; it cancels the source's follow candidates and those of the check 
 turned it on, after the lease. A held transcript that check found stays deferred and is
 removed when its hold is released ([released holds](#released-holds)). Beside a pending
 retention change it answers `change_pending`, since that change's `next` carries
-`follow_store: true` and would turn it back on when it applies.
+`follow_store: true` and would turn it back on when it applies. A follow sweep that
+recorded candidates reads the controls again once it saved, and cancels the follow id's
+candidates when the source no longer follows, since the op's cancel may have run before
+its records.
 
 ### The worker
 
@@ -510,13 +513,14 @@ sources with two statements: the running check rows and the controls rows with
 `follow_store` on, joined with the served recording sources. It serves them in lanes, one
 per credential (the first 16 hex characters of the credential's sha256, held in memory
 only), at most 32 lanes side by side; with more credentials, those left out come first in
-the next pass. Each lane asks Zoom twice a second (`PACE_S` 0.5 s), well under Zoom's
-per-account limit beside the sync's own calls, and stops at 80% of the pass. Within a lane
-the running checks go first, oldest first, each taking an equal share of the time left;
-follow sweeps keep at least a quarter of the lane's time (`FOLLOW_FLOOR`) while a check
-runs. A follow sweep reads the stored transcripts of the last 30 days every day and every
-stored transcript every week, each resuming from its cursor, and writes `store_deleted`
-candidates under the change id `follow_store:<source id>`.
+the next pass, from a cursor that names a lane by its first source's id. Each lane asks
+Zoom twice a second (`PACE_S` 0.5 s), well under Zoom's per-account limit beside the
+sync's own calls, and stops at 80% of the pass. Within a lane the running checks go first,
+oldest first, each taking an equal share of the time left; follow sweeps keep at least a
+quarter of the lane's time (`FOLLOW_FLOOR`) while a check runs. A follow sweep reads the
+stored transcripts of the last 30 days every day and every stored transcript every week,
+each resuming from its cursor, and writes `store_deleted` candidates under the change id
+`follow_store:<source id>`.
 
 A source the store made wait has no slice and is not counted as work left, so it does not
 keep the worker on its 15 s cadence. A 429, or a server error on the token exchange or an
@@ -579,13 +583,14 @@ Retiring or deactivating a source, under the sources lease, writes its pending c
 `cancelled`, writes its controls back to the defaults (so a governance leg that is running
 stops before its next batch), and resets its governance row, keeping the `unsettled` ids
 and adding the changes just cancelled. A recording source's row also gains its follow id
-(`follow_store:<source id>`, when it followed) and its store check's id, and its store
-check row is written empty. A removal cancels those ids' candidate records
-after the lease; what it could not finish, and the ids of sources retired with their
-namespace or repository, the next governance pass settles while the namespace is active.
-A source added again under the name reads none of it: every row names the source id it
-was written for. Erasing the namespace deletes the four tables' rows once every sync
-turn and governance visit of its sources has ended.
+(`follow_store:<source id>`, when it followed), its store check's id and the id of the
+check it replaced, when that check has not run yet, and its store check row is written
+empty. A removal cancels those ids' candidate records after the lease; what it could not
+finish, and the ids of sources retired with their namespace or repository, the next
+governance pass settles while the namespace is active. A source added again under the name
+reads none of it: every row names the source id it was written for. Erasing the namespace
+deletes the four tables' rows once every sync turn and governance visit of its sources has
+ended.
 
 ## Every action on every surface
 

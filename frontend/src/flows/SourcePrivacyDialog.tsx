@@ -621,7 +621,7 @@ function RetentionStep({
           <StepHeading id={stepId}>
             Turn off automatic deletion for <span className="font-mono">{name}</span>?
           </StepHeading>
-          <p className="text-sm">{keptWithoutRetention(kind)}</p>
+          <p className="text-sm">{keptWithoutRetention(kind, detail.follow_store === true)}</p>
           {effective && <p className="text-sm text-text-muted">{effective}</p>}
           {actions(
             <>

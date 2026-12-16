@@ -232,6 +232,13 @@ class World:
         async def following_sources(**_: Any) -> set[tuple[str, str, str, str]]:
             return set(w.following)
 
+        async def read_controls(org: str, ns: str, names: Any, **_: Any) -> dict[str, Any]:
+            return {
+                n: {"source_name": n, "source_id": i, "follow_store": 1}
+                for o, s, n, i in w.following
+                if o == org and s == ns and n in names
+            }
+
         async def all_active_sources(**_: Any) -> list[KnowledgeSource]:
             return list(w.sources)
 
@@ -283,6 +290,7 @@ class World:
             (check_store, "stored_transcripts", stored_transcripts),
             (check_store, "transcripts_at", transcripts_at),
             (store_controls, "following_sources", following_sources),
+            (store_controls, "read_controls", read_controls),
             (sources_store, "all_active_sources", all_active_sources),
             (recording, "zoom_token", zoom_token),
             (recording, "zoom_instances", zoom_instances),
@@ -578,6 +586,39 @@ def test_a_sweep_records_missing_under_the_sources_follow_id(world: World) -> No
     assert state.state == "none"  # a sweep never moves the check
 
 
+# Fails when a sweep that records after `follow_store: false` cancelled the follow id
+# leaves those records open, which hide their addresses from the next check.
+@pytest.mark.parametrize("turned_off", [False, True])
+def test_a_sweep_that_outlives_its_follow_cancels_what_it_recorded(
+    world: World, monkeypatch: pytest.MonkeyPatch, turned_off: bool
+) -> None:
+    src = world.source("board")
+    world.transcript(src, "zoom://board/1", days_old=3, answer="not_found")
+    world.follow(src)
+    follow = check.follow_change_id(src.source_id)
+
+    def follow_off() -> None:  # the op writes the controls, then cancels, mid-slice
+        world.following.clear()
+        world.cancelled.append(follow)
+
+    if turned_off:
+        world.before["u1board"] = follow_off
+    cancels_seen: list[int] = []
+    real = document_removals.record_candidates
+
+    async def record(org: str, ns: str, uris: Any, **kw: Any) -> int:
+        cancels_seen.append(len(world.cancelled))
+        return await real(org, ns, uris, **kw)
+
+    monkeypatch.setattr(document_removals, "record_candidates", record)
+    world.lane(src, seconds=100)
+    assert world.missing(follow) == ["zoom://board/1", "zoom://board/1"]  # recent, then all
+    if turned_off:  # recorded after the op's cancel, then cancelled by the slice
+        assert cancels_seen == [1, 1] and world.cancelled == [follow, follow]
+    else:
+        assert world.cancelled == []
+
+
 def test_sweeps_resume_from_their_cursors_and_restart_after_their_interval(
     world: World,
 ) -> None:
@@ -729,11 +770,10 @@ def test_more_credentials_than_lanes_leave_the_rest_first_for_the_next_pass(
         world.transcripts(src, 3)
         world.running(src)
     tally, ctx = world.pass_()
-    keys = sorted(app.pace_key(s) for s in srcs)
+    left = srcs[check.LANES]  # lanes go by their first source's id, never the pace key
     served = {r[1] for r in world.requests}
-    assert len(served) == check.LANES and ctx.cursor == keys[check.LANES]
+    assert len(served) == check.LANES and ctx.cursor == left.source_id
     assert tally.behind and ctx.behind and ctx.behind_despite_failures
-    left = next(s for s in srcs if app.pace_key(s) == keys[check.LANES])
     assert world.creds[left.name] not in served
     world.requests.clear()
     world.pass_(cursor=ctx.cursor)

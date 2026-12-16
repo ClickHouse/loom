@@ -1099,7 +1099,7 @@ def _retention(args: argparse.Namespace) -> dict[str, Any]:
     given = {
         "retention_days": args.retention_days,
         "retention_scope": args.retention_scope,
-        "follow_store": True if getattr(args, "follow_store", False) else None,
+        "follow_store": True if args.follow_store else None,
     }
     return {key: value for key, value in given.items() if value is not None}
 
@@ -1199,7 +1199,7 @@ def _cmd_add(args: argparse.Namespace) -> int:
     then = {"retention": f"  {_retention_command(args)}"} if retention else {}
     check = _AppliedCheck(body, then)
     code = check.exit_code(_call(args, "knowledge.source.add", body, show=check, whole=True))
-    if code or args.dry_run or not getattr(args, "follow_store", False):
+    if code or args.dry_run or not args.follow_store:
         return code
     return _follow_store_read(args)
 

@@ -208,7 +208,7 @@ function SourceRetention({ form, set }: { form: SourceForm; set: SetField }) {
         />
         {!on && (
           <p id="ksrc-retention-help" className="mt-1 text-xs text-text-muted">
-            {notReady || keptWithoutRetention(form.kind)}
+            {notReady || keptWithoutRetention(form.kind, form.followStore)}
           </p>
         )}
       </div>
