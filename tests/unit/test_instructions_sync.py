@@ -558,6 +558,10 @@ async def test_a_repo_name_is_stored_carried_and_answered_without_the_user_info_
     await sync(kept=[marker(2, path="")])
     assert (world.row(2).state, world.row(2).repo_name) == ("kept", NAMED)
 
+    world.ref(3, state="declined", repo_name=WITH_USER_INFO)
+    await sync(undeclined=[id12(mid(3))])
+    assert world.row(3).repo_name == NAMED
+
     stored = MemoryRef(
         repo_id="0123456789",
         repo_name=WITH_USER_INFO,

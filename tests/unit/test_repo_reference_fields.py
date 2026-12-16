@@ -238,8 +238,10 @@ def test_every_server_command_option_that_takes_a_repository_reference_declares_
     when an option of a command the SDK package serves is not read by the SDK's rule.
     The SDK's own commands are held by tests/unit/test_checkout.py."""
     sdk = {command for command, _ in _repository_options(sdk_cli.build_parser())}
-    options = dict(_repository_options(_build_parser(monkeypatch, tmp_path)))
-    assert sdk <= set(options)
-    assert all(options[command].type is _checkout.without_user_info for command in sdk)
-    added = {command: option.type for command, option in options.items() if command not in sdk}
-    assert added == {"decisions extract": without_user_info, **dict.fromkeys(UNTYPED_OPTIONS)}
+    options = list(_repository_options(_build_parser(monkeypatch, tmp_path)))
+    assert sdk <= {command for command, _ in options}
+    read = _checkout.without_user_info
+    assert [c for c, o in options if c in sdk and o.type is not read] == []
+    added = sorted(((c, o.type) for c, o in options if c not in sdk), key=lambda pair: pair[0])
+    expected = [("decisions extract", without_user_info), *((c, None) for c in UNTYPED_OPTIONS)]
+    assert added == sorted(expected, key=lambda pair: pair[0])

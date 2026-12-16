@@ -275,7 +275,10 @@ class _Writes:
             version = row.committed_at * 1000
         else:
             version = max(self._now_ms, stored.version + 1 if stored else 0)
-        self._rows[row.key] = replace(row, version=version)
+        # A stored name is written as the rule reads it, as a sent one is.
+        self._rows[row.key] = replace(
+            row, version=version, repo_name=without_user_info(row.repo_name)
+        )
         self._counts[row.key] = count
 
     def changed(self) -> list[RefRow]:
@@ -330,8 +333,7 @@ def _row(
         user_id=hit.user_id,
         session_id=hit.session_id,
         memory_key=hit.memory_key,
-        # A stored name is carried forward as the rule reads it, as a sent one is.
-        repo_name=input.repo_name or (without_user_info(carry.repo_name) if carry else ""),
+        repo_name=input.repo_name or (carry.repo_name if carry else ""),
         path=path or (carry.path if carry else ""),
         content_sha8=sha8,
         state=state,

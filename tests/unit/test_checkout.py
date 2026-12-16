@@ -11,10 +11,9 @@ from __future__ import annotations
 
 import argparse
 import os
-import re
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from types import ModuleType
 
 import pytest
 from loom import _checkout, cli
@@ -22,16 +21,12 @@ from loom import _checkout, cli
 from server.code.app.repos import repo_slug
 from server.code.domain.index import remote as server_remote
 from server.code.domain.index.remote import host_owner_name, repo_tag
+from tests.unit.code_fixtures import assert_linear
 from tests.unit.git_repo import git
 
 # The rule as the SDK and as the server spell it: one table holds both.
 RULES = [_checkout.without_user_info, server_remote.without_user_info]
 RULE_IDS = ["sdk", "server"]
-# Each module with its three patterns: the scheme, then the two cuts.
-PATTERNS = [
-    (_checkout, ("SCHEME", "USER", "NO_PORT")),
-    (server_remote, ("_SCHEME", "_USER", "_NO_PORT")),
-]
 
 
 @pytest.mark.parametrize(
@@ -158,7 +153,7 @@ def test_a_typed_reference_is_read_without_the_user_info_of_a_url(
     """Fails when a reference read by the SDK's rule or the server's holds the user info
     of a URL with a scheme (its authority up to the last `@`, after any remote-helper
     prefixes too, a percent-encoded `@` included, and one that holds a raw `/`, `?` or
-    `#` before a `:` that no port follows), a character that renders as nothing, or the
+    `#` after a `:` that no port follows), a character that renders as nothing, or the
     white space around it, or when anything else of the value changes: the scheme as
     typed, a host in brackets, a numeric or empty port and an `@` after it, a name, an
     id, a host/owner/name, the SSH login name of `user@host:path`, a local path and a
@@ -174,37 +169,19 @@ def test_the_server_and_the_sdk_reduce_a_reference_alike(value: str) -> None:
     assert host_owner_name(value) == _checkout.canonical_remote(value)
 
 
-class _Counted:
-    """One of the rule's patterns, which notes the value and the place of each match the
-    rule asks of it."""
-
-    def __init__(self, pattern: re.Pattern[str], asked: list[tuple[str, int]]) -> None:
-        self.pattern, self.asked = pattern, asked
-
-    def match(self, value: str, pos: int = 0) -> re.Match[str] | None:
-        self.asked.append((value, pos))
-        return self.pattern.match(value, pos)
-
-
-@pytest.mark.parametrize(("module", "names"), PATTERNS, ids=RULE_IDS)
+@pytest.mark.parametrize("rule", RULES, ids=RULE_IDS)
 @pytest.mark.parametrize("unit", ["a:x/@", "[a]:x/@", "a:x@", "a::"])
-def test_the_rule_reads_a_value_in_one_pass(
-    monkeypatch: pytest.MonkeyPatch, module: ModuleType, names: tuple[str, ...], unit: str
-) -> None:
-    """Fails when reading a URL asks more than two matches for each `@` it holds and
-    three more, starts a match before the place of the one before it, or matches a copy
-    of the value: a spelling that reads the value again after each cut costs its length
-    once for each cut."""
-    asked: list[tuple[str, int]] = []
-    for name in names:
-        monkeypatch.setattr(module, name, _Counted(getattr(module, name), asked))
-    value = "https://" + unit * 2_000 + "h/o/n"
-    read = module.without_user_info(value)
-    assert read == ("https://h/o/n" if "@" in unit else value)
-    assert 3 <= len(asked) <= 2 * value.count("@") + 3
-    assert all(scanned is asked[0][0] for scanned, _ in asked)
-    places = [place for _, place in asked]
-    assert places == sorted(places)
+def test_the_rule_reads_a_value_in_one_pass(rule: Callable[[str], str], unit: str) -> None:
+    """Fails when reading a URL costs more than one pass over it: a spelling that reads
+    the value again after each cut costs its length once for each cut."""
+
+    def cost(size: int) -> float:
+        value = "https://" + unit * (size // len(unit)) + "h/o/n"
+        started = time.process_time()
+        assert rule(value) == ("https://h/o/n" if "@" in unit else value)
+        return time.process_time() - started
+
+    assert_linear(cost, 50_000, 200_000, floor=0.1)
 
 
 def test_the_host_owner_and_name_of_a_url_are_those_of_the_url_without_its_user_info() -> None:
