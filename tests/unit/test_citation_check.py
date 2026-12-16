@@ -1678,5 +1678,5 @@ async def test_a_quote_checked_without_a_hidden_passage_names_its_meeting_and_no
         -1,
         -1,
     )
-    said = discussion_hits.hit_discussion(None, answer._cited, all_turns=False)
+    said = discussion_hits.hit_discussion(None, answer._cited, all_turns=False, link_on=True)
     assert (said.kind, said.turns) == ("meeting", [])

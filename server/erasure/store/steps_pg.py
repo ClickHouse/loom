@@ -53,7 +53,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from server.core import jobs, org_quota, pg, pg_cursors, usage_counts
+from server.core import jobs, lease_writes, org_quota, pg, pg_cursors, usage_counts
 from server.core.datetimes import to_naive_utc
 from server.erasure.domain.held_scope import DocFilter
 from server.erasure.domain.scopes import ERASED
@@ -64,7 +64,7 @@ from server.knowledge.domain.suites import PG_TABLES
 from server.memory.domain.assistant_rules import SOURCE_KIND as ASSISTANT_RULE_KIND
 from server.memory.domain.content_keys import key_sql, open_row
 from server.memory.domain.curator import REPORT_SOURCE_PREFIX
-from server.memory.domain.definitions import CURATOR_DRAFT_KIND
+from server.memory.domain.definitions import CURATOR_DRAFT_KIND, writer_fence
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS, head_row
 from server.memory.domain.pg_followers import (
     DELETE_CONTENT_KEYS_SQL,
@@ -1061,6 +1061,11 @@ async def delete_pg_learnings_by_namespace(org: str, namespace: str | Sequence[s
     removed = 0
     async with pg.dedicated(session_class="long") as conn:
         for ns in names:
+            # A private review holds the namespace's writer fence from its ledger check
+            # through its publication: once it is let go, the review's facts were refused
+            # or landed before this erasure deleted the namespace's memories.
+            async with lease_writes.fenced_many([writer_fence(org, ns)]):
+                pass
             for table, cols, drop in (
                 ("loom.learning_supporters", _SUPPORTER_ROW, _DROP_NAMESPACE_SUPPORTERS),
                 ("loom.learning_candidates", ("candidate_id",), _DROP_NAMESPACE_CANDIDATES),
@@ -1238,6 +1243,38 @@ async def _held_reports(org: str, pairs: list[tuple[str, str]]) -> set[tuple[str
             "pairs",
         )
     return {(str(r["namespace"]), str(r["report_id"])) for r in rows}
+
+
+async def _erase_run_claims(org: str, namespaces: list[str] | None, user_id: str | None) -> int:
+    """The scope's run-id claims out of `loom.run_claims` (`server/tasks/store/pg_run_claims.py`),
+    in one transaction that marks the step. A claim lives only while its begin writes the
+    run row, so a scope holds few."""
+    async with pg.transaction() as conn:
+        if user_id is None:
+            status = await conn.execute(
+                "DELETE FROM loom.run_claims WHERE org = $1 AND namespace = ANY($2::text[])",
+                org,
+                namespaces,
+            )
+        else:
+            status = await conn.execute(
+                "DELETE FROM loom.run_claims WHERE org = $1 AND user_id = $2", org, user_id
+            )
+        await _mark_step(conn, org)
+    return int(str(status).split()[-1])
+
+
+async def delete_pg_run_claims_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
+    names = sorted(set(_storable(namespace)))
+    if pg.unstorable(org) or not names:
+        return 0
+    return await _erase_run_claims(org, names, None)
+
+
+async def delete_pg_run_claims_by_user(org: str, user_id: str) -> int:
+    if pg.unstorable((org, user_id)):
+        return 0
+    return await _erase_run_claims(org, None, user_id)
 
 
 async def delete_pg_idempotency(org: str) -> int:
@@ -1466,6 +1503,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "the users whose content a job's payload carries, by id; no content; deleted with "
         "its job (ON DELETE CASCADE) or by the erasure that scrubs the user's part "
         "(`pg_cell_jobs.delete`)."
+    ),
+    "loom.run_claims": (
+        "the run ids a `run.begin` claimed and the user and session of each, until its run "
+        "row is written; no run text. Deleted by the namespace's or the user's erasure "
+        "(`pg_run_claims.delete`) and with the org."
     ),
     "loom.job_memories": (
         "the memories whose content a job's payload carries, by namespace, id and user; no "

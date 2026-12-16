@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { RECORDERS, WAITED, matchesTool, waitedScripts } from "../hooks/loom-record.mjs";
 import { READ_LOOKUP_TIMEOUT_MS } from "../lib/file-context.mjs";
 import { isLoomTool } from "../lib/mentor-hint.mjs";
+import { OFFER_BUDGET_MS } from "../lib/pr-offer.mjs";
 import { parsePayload } from "../lib/loom-client.mjs";
 import { ghIssueSearchInCommand, parseBashBulkSegments } from "../lib/shell-command.mjs";
 import { hostStarts } from "./hook-if.mjs";
@@ -295,6 +296,19 @@ test("the launcher runs each waited script for the tools it is for, in a mode th
     assert.deepEqual(failed("sed -i s/1/2/ src/app.py", mode), [], mode);
   }
   assert.deepEqual(waitedScripts("PostToolUseFailure", { tool_name: "Edit" }, { LOOM_MODE: "both" }), []);
+  // A `gh pr create` or `gh pr edit` that ran loads the PR offer in every mode (the
+  // ledger's), and the launcher waits for it past the offer's own budget.
+  for (const mode of ["both", "memory", "code"]) {
+    for (const command of ["gh pr create --fill", "cd sub && gh pr edit 5 --title x"]) {
+      assert.ok(shell(command, mode).includes("loom-pr-offer"), `${command} ${mode}`);
+      assert.deepEqual(failed(command, mode), [], `${command} ${mode}`);
+    }
+    assert.ok(!shell("gh pr view 5", mode).includes("loom-pr-offer"), mode);
+    const powershell = { tool_name: "PowerShell", tool_input: { command: "gh pr create --fill" } };
+    assert.ok(waitedScripts("PostToolUse", powershell, { LOOM_MODE: mode }).includes("loom-pr-offer"), mode);
+  }
+  const offer = WAITED.PostToolUse.find((row) => row.script === "loom-pr-offer");
+  assert.equal(offer.waitMs, OFFER_BUDGET_MS + 1000);
   assert.deepEqual(after("Read", "both"), ["loom-file-context"]);
   assert.deepEqual(after("Grep", "both"), ["loom-file-context"]);
   assert.deepEqual(after("mcp__plugin_clickhouse-loom_loom__loom_search", "both"), ["loom-mentor-hint"]);

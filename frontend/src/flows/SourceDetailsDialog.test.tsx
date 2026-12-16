@@ -75,6 +75,36 @@ describe("SourceDetailsDialog", () => {
     expect(screen.getByText("Sync failed")).toBeInTheDocument();
   });
 
+  it("shows a Zoom source's recording links and the scope its credential lacks for participants", async () => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      name: "standups",
+      kind: "recording",
+      config: { provider: "zoom", ids: ["81234567890"] },
+      recording_links: false,
+      participants: "unavailable",
+      missing_scope: "meeting:read:list_past_participants:admin",
+    });
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="code-x"
+        name="standups"
+        noun="repository"
+        caller={READER}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    expect(
+      await screen.findByText(
+        "Participants: unavailable. Add the scope meeting:read:list_past_participants:admin to the Zoom app and rotate the credential.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Recording links")).toBeInTheDocument();
+    expect(screen.getByText("Off")).toBeInTheDocument();
+  });
+
   it("links an admin to the holds that name the source and counts its preserved documents", async () => {
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
       ...DETAIL,

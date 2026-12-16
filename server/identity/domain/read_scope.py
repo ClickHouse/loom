@@ -330,6 +330,9 @@ SCOPED_OPS = frozenset(
         "profile.render",
         "profile.structured",
         "search.query",
+        # A close reads and marks the brief at the stored key, which carries the owner
+        # prefix of a narrowed token: another user's brief reads as missing.
+        "session.brief_close",
         "session.brief_delete",
         "session.brief_get",
         "session.brief_list",

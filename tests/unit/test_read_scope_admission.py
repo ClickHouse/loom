@@ -252,6 +252,7 @@ def test_a_read_naming_another_user_is_refused_at_admission() -> None:
         "memory.pin",
         "memory.lock",
         "memory.touch",
+        "session.brief_close",
         "session.brief_delete",
         "working_memory.set",
         "profile.set",
@@ -328,6 +329,7 @@ _ACTS_AS_A_USER = [
     "run.complete",
     # A report resolves its run inside the scope: unresolved, no run is in it.
     "run.progress",
+    "session.brief_close",
     "session.brief_delete",
     "session.brief_save",
     "working_memory.append",
