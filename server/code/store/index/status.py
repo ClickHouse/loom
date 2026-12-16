@@ -467,7 +467,10 @@ class StatusMixin(CodeRepoBase):
             return None
         if not isinstance(parsed, dict) or not parsed:
             return None
-        return {str(k): int(v) for k, v in parsed.items()}
+        counts = {str(k): int(v) for k, v in parsed.items()}
+        # All zeros is a row written before the namespace held anything (a reader of a new
+        # index); nothing republishes it for a namespace no writer moves.
+        return counts if any(counts.values()) else None
 
     async def refresh_table_counts(
         self, org: str, ns: str, *, fingerprint: str | None = None, must_land: bool = False
