@@ -359,7 +359,7 @@ class ImportTarget:
     token: str = field(default="", repr=False)
     profile: str = ""  # the `--profile` the run was given
     # The org the `--token` the run was given signs for; '' for a run given none.
-    flag_org: str = ""
+    token_flag_org: str = ""
     # The `--server` and `--profile` a printed `loom call` carries (`sdk_words`).
     session: tuple[str, ...] = ()
 
@@ -388,7 +388,7 @@ def import_target(args: argparse.Namespace, token: str, batch: str) -> ImportTar
         batch=batch,
         token=token,
         profile=str(_arg(args, "profile") or ""),
-        flag_org=given_token_org(args),
+        token_flag_org=given_token_org(args),
         session=tuple(sdk_words(args, SDK_SERVER_OPTIONS)),
     )
 
@@ -407,7 +407,7 @@ def undo_line(target: ImportTarget) -> str:
     argv += option("--server-url", server_shown(target.base))
     if target.profile:
         argv += option("--profile", target.profile)
-    if target.org != _token_org(target.token) or target.flag_org:
+    if target.org != _token_org(target.token) or target.token_flag_org:
         argv += option("--org", target.org)
     return "undo: " + printed_command(argv)
 

@@ -682,7 +682,8 @@ def _words(
 def session_words(args: object, options: Sequence[tuple[str, str]] = OWN_OPTIONS) -> list[str]:
     """Each option of `options` the run was given, as a printed command repeats it, in
     the table's order. The server is the one the run was given, which `connect` keeps
-    when it resolves another into `server_url`, shown as `server_shown` shows it."""
+    when it resolves another into `server_url`, shown as `server_shown` shows it. A run
+    given `--token` and no `--org` names the org that token signs for (`given_token_org`)."""
     return _words(args, options)
 
 

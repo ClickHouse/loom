@@ -1042,7 +1042,11 @@ def test_a_command_printed_by_a_run_given_a_token_names_the_org_it_signs_for(hom
     ids=["a token of the environment", "a token that names no org", "an org beside the token"],
 )
 def test_a_printed_command_names_no_org_but_the_one_its_run_was_given(
-    home: Path, monkeypatch: pytest.MonkeyPatch, argv: list[str], env: dict[str, str], org: str
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    argv: list[str],
+    env: dict[str, str],
+    org: str | None,
 ) -> None:
     """Fails when a printed command names an org for a run whose token came from the
     environment, which the next command in the same shell reads again, or for a

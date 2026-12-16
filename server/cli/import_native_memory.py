@@ -545,7 +545,7 @@ class _Target:
     me: str  # the token's subject
     profile: str = ""  # the `--profile` the import was given
     # The org the `--token` the import was given signs for; '' for an import given none.
-    flag_org: str = ""
+    token_flag_org: str = ""
 
 
 def undo_command(target: _Target, batch: str) -> str:
@@ -561,7 +561,7 @@ def undo_command(target: _Target, batch: str) -> str:
     if target.profile:
         argv += option("--profile", target.profile)
     token_org = str(jwt_claims(target.token).get("org") or "default")
-    if target.org != token_org or target.flag_org:
+    if target.org != token_org or target.token_flag_org:
         argv += option("--org", target.org)
     argv += [*option("--namespace", target.namespace), *option("--agent", target.agent)]
     return printed_command([*argv, "--undo", batch, "--apply"])
@@ -589,7 +589,7 @@ def _target(args: argparse.Namespace, token: str) -> _Target:
         client=args.client,
         me=str(claims.get("sub") or ""),
         profile=str(getattr(args, "profile", None) or ""),
-        flag_org=given_token_org(args),
+        token_flag_org=given_token_org(args),
     )
 
 
