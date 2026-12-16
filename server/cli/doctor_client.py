@@ -41,6 +41,7 @@ from server.cli._client import (
     AGENT_SOURCE,
     DEFAULT_BASE_URL,
     REASON_NOT_SHOWN,
+    REDIRECT_NOT_FOLLOWED,
     TOKEN_PLACEHOLDER,
     agent_mode,
     config_source,
@@ -176,6 +177,17 @@ def server_check(base_url: str, source: str, get_json: GetJson) -> tuple[Check, 
                 FAIL,
                 f"cannot reach {shown} (from {source}): {detail}. Fix: start it (`loom up`) or "
                 "point the client at it (LOOM_BASE_URL, or `url` in ~/.loom/config.json).",
+            ),
+            {},
+        )
+    if 300 <= status < 400:
+        # No request that carries the token follows: the auth check is skipped.
+        return (
+            (
+                name,
+                FAIL,
+                f"{shown} (from {source}) answers HTTP {status}. Fix: {REDIRECT_NOT_FOLLOWED} "
+                "(LOOM_BASE_URL, or `url` in ~/.loom/config.json).",
             ),
             {},
         )

@@ -76,7 +76,7 @@ class _Resp:
 
 @pytest.fixture
 def sent(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
-    """Every request that reaches `urlopen`, each answered `{"status": "ok"}`."""
+    """Every request that reaches `_client.open_request`, each answered `{"status": "ok"}`."""
     requests: list[Any] = []
 
     def _urlopen(req: Any, timeout: float = 0) -> _Resp:

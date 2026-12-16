@@ -1,16 +1,18 @@
 """A client command of the server package sends each request to the address it was
-given: a redirect is an answer with its status, and no request goes to the address it
-names."""
+given: a redirect is an answer with its status and one fixed sentence, and no request
+goes to the address it names."""
 
 from __future__ import annotations
 
 import argparse
 import ast
+import contextlib
 import json
 import threading
+import urllib.error
+import urllib.request
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -23,6 +25,14 @@ from tests.unit.login_session import empty_home, refreshes, sign_in
 
 _TOKEN = "made-up-token"
 _REDIRECTS = (301, 302, 303, 307, 308)
+# What a sender answers a redirect with, whatever the answering party wrote.
+_NOT_FOLLOWED = (
+    "the address answers a redirect, which loom commands do not follow: "
+    "give the address it redirects to"
+)
+# Where the `Location` of a redirect points: another host name and port, the answering
+# server's own address with another path, and a path alone.
+_LOCATIONS = ("another host", "the same host", "a relative path")
 # One request as a server got it: its method, `Authorization` and declaration header.
 _Got = tuple[str, str | None, str | None]
 
@@ -30,14 +40,29 @@ _Got = tuple[str, str | None, str | None]
 @dataclass
 class _Stage:
     """Two servers on loopback ports. `first` answers every request `status` with a
-    `Location` on `second` and a JSON body whose `detail` repeats it; `second` answers
+    reason phrase that holds the address of `second`, a `Location` that points where
+    `to` says and a JSON body whose `detail` repeats the `Location`; `second` answers
     200 with a JSON object. Each keeps what reached it."""
 
     first: str = ""
     second: str = ""
     status: int = 302
+    to: str = "another host"
     at_first: list[_Got] = field(default_factory=list)
     at_second: list[_Got] = field(default_factory=list)
+
+    def location(self, path: str) -> str:
+        """The `Location` the first server answers a request for `path` with."""
+        return {
+            "another host": f"{self.second}{path}",
+            "the same host": f"{self.first}/elsewhere{path}",
+            "a relative path": f"/elsewhere{path}",
+        }[self.to]
+
+    def named_in(self, text: str) -> bool:
+        """Whether `text` holds what a redirect of the first server names: the address
+        of the second server, or the path its `Location` adds."""
+        return self.second in text or "/elsewhere" in text
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -49,8 +74,10 @@ class _Handler(BaseHTTPRequestHandler):
         headers = self.headers
         return self.command, headers.get("Authorization"), headers.get("X-Loom-Session-Protection")
 
-    def answer(self, status: int, body: bytes, location: str = "") -> None:
-        self.send_response(status)
+    def answer(
+        self, status: int, body: bytes, location: str = "", phrase: str | None = None
+    ) -> None:
+        self.send_response(status, phrase)
         if location:
             self.send_header("Location", location)
         self.send_header("Content-Type", "application/json")
@@ -67,8 +94,9 @@ def stage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Stage]:
     class First(_Handler):
         def redirect(self) -> None:
             held.at_first.append(self.got())
-            there = f"{held.second}{self.path}"
-            self.answer(held.status, json.dumps({"detail": there}).encode(), there)
+            there = held.location(self.path)
+            body = json.dumps({"detail": there}).encode()
+            self.answer(held.status, body, there, f"see {held.second}/login")
 
         do_GET = do_POST = redirect
 
@@ -84,53 +112,53 @@ def stage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Stage]:
     # would stand between the case and its servers.
     monkeypatch.delenv("LOOM_SESSION_PROTECTION", raising=False)
     monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
-    servers = [ThreadingHTTPServer(("127.0.0.1", 0), handler) for handler in (First, Second)]
-    for one in servers:
-        threading.Thread(target=one.serve_forever, daemon=True).start()
-    held.first = f"http://127.0.0.1:{servers[0].server_port}"
-    # Another host name and another port than the first.
-    held.second = f"http://localhost:{servers[1].server_port}"
-    try:
+    with contextlib.ExitStack() as stack:
+        servers = []
+        for handler in (First, Second):
+            one = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+            stack.callback(one.server_close)
+            threading.Thread(target=one.serve_forever, daemon=True).start()
+            stack.callback(one.shutdown)
+            servers.append(one)
+        held.first = f"http://127.0.0.1:{servers[0].server_port}"
+        # Another host name and another port than the first.
+        held.second = f"http://localhost:{servers[1].server_port}"
         yield held
-    finally:
-        for one in servers:
-            one.shutdown()
-            one.server_close()
 
 
 def _headers() -> dict[str, str]:
     return {"Content-Type": "application/json", "Authorization": f"Bearer {_TOKEN}"}
 
 
-def _status_alone(status: int) -> Any:
-    return status, {"detail": ""}
+def _status_and_sentence(status: int) -> Any:
+    return status, {"detail": _NOT_FOLLOWED}
 
 
 def _line(status: int) -> str:
-    return f"HTTP {status} {HTTPStatus(status).phrase}"
+    return f"HTTP {status} {_NOT_FOLLOWED}"
 
 
-# Each sender: its method, the call, and what it answers a status that is not 200.
+# Each sender: its method, the call, and what it answers a redirect.
 _SENDERS: dict[str, tuple[str, Callable[[str], Any], Callable[[int], Any]]] = {
     "_client.get_json": (
         "GET",
         lambda base: _client.get_json(f"{base}/v1/admin/workers.status", _TOKEN),
-        _status_alone,
+        _status_and_sentence,
     ),
     "_client.post_json": (
         "POST",
         lambda base: _client.post_json(f"{base}/v1/run.list", {}, _TOKEN),
-        _status_alone,
+        _status_and_sentence,
     ),
     "_client.post_bytes": (
         "POST",
         lambda base: _client.post_bytes(f"{base}/v1/knowledge.upload", b"text", _TOKEN),
-        _status_alone,
+        _status_and_sentence,
     ),
     "_client.post_op": (
         "POST",
         lambda base: _client.post_op(base, "run.list", {}, _TOKEN),
-        _status_alone,
+        _status_and_sentence,
     ),
     "_ingest_http.post_op": (
         "POST",
@@ -147,23 +175,24 @@ _SENDERS: dict[str, tuple[str, Callable[[str], Any], Callable[[int], Any]]] = {
 }
 
 
+@pytest.mark.parametrize("to", _LOCATIONS)
 @pytest.mark.parametrize("status", _REDIRECTS)
 @pytest.mark.parametrize("sender", _SENDERS)
 def test_a_sender_answered_a_redirect_sends_nothing_to_the_address_it_names(
-    sender: str, status: int, stage: _Stage, capsys: pytest.CaptureFixture[str]
+    sender: str, status: int, to: str, stage: _Stage, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when a sender answered a redirect sends a request to the address the
-    redirect names, sends its own request more than once, reads the redirect as anything
-    but its status, or keeps the redirect's `Location` or body in what it answers or
-    prints."""
+    redirect names, on another host or on its own, sends its own request more than once,
+    reads the redirect as anything but its status with the one sentence, or keeps the
+    redirect's reason phrase, `Location` or body in what it answers or prints."""
     method, send, answered = _SENDERS[sender]
-    stage.status = status
+    stage.status, stage.to = status, to
     answer = send(stage.first)
     out = capsys.readouterr()
     assert stage.at_second == []
     assert stage.at_first == [(method, f"Bearer {_TOKEN}", None)]
     assert answer == answered(status)
-    assert stage.second not in f"{answer!r}{out.out}{out.err}"
+    assert not stage.named_in(f"{answer!r}{out.out}{out.err}")
     if sender == "_ingest_http.post_turn":
         assert out.err == f"ERROR: thread t turn 0 failed: {_line(status)}\n"
 
@@ -192,9 +221,11 @@ _SIGNED = {
 }
 
 
+@pytest.mark.parametrize("to", _LOCATIONS)
 @pytest.mark.parametrize("op", _SIGNED)
 def test_a_session_token_reaches_only_the_server_it_signed_in_to(
     op: str,
+    to: str,
     stage: _Stage,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -203,39 +234,129 @@ def test_a_session_token_reaches_only_the_server_it_signed_in_to(
     """Fails when a command signed by a stored session, whose server answers a redirect,
     sends the session's token or its declaration to the address the redirect names,
     prints that address's answer as the operation's, asks a refresh, or ends other than
-    with exit 1 and the line of the redirect's status."""
+    with exit 1 and the line of the redirect's status and the one sentence."""
     words, method = _SIGNED[op]
+    stage.to = to
     sign_in(tmp_path, default=(stage.first, "T1"))
     asked = refreshes(monkeypatch)
     monkeypatch.setenv("LOOM_SESSION_PROTECTION", "v1")
     code = _exit_code(words)
     out = capsys.readouterr()
     assert code == 1
-    assert f"{op} → HTTP 302 Found" in out.err
-    assert "stored" not in out.out and stage.second not in out.out + out.err
+    assert f"{op} → HTTP 302 Found: {_NOT_FOLLOWED}\n" in out.err
+    assert "stored" not in out.out and not stage.named_in(out.out + out.err)
     assert stage.at_second == [] and asked == []
     assert stage.at_first == [(method, "Bearer T1", "v1")]
 
 
-def _called(tree: ast.Module) -> set[str]:
-    """The last name of every call in `tree`: `urlopen` for `urllib.request.urlopen(...)`."""
-    names = set()
+# Commands given the first server as their address: their words before it, the one
+# request they send, and the line they end with.
+_GIVEN: dict[str, tuple[list[str], _Got, str]] = {
+    "init": (
+        ["init", "--agent", "bot", "--no-files", "--server-url"],
+        ("POST", None, None),
+        f"ERROR: HTTP 302: {_NOT_FOLLOWED}\n",
+    ),
+    "demo": (
+        ["demo", "--token", _TOKEN, "--file", "note.md", "--base-url"],
+        ("GET", f"Bearer {_TOKEN}", None),
+        f"✗ GET /v1/health: HTTP 302 {_NOT_FOLLOWED}\n",
+    ),
+    "import-native-memory": (
+        ["import-native-memory", "--client", "claude-code", "--undo", "imp_0123456789abcdef"]
+        + ["--org", "acme", "--namespace", "docs", "--token", _TOKEN, "--server-url"],
+        ("POST", f"Bearer {_TOKEN}", None),
+        f"ERROR: HTTP 302: {_NOT_FOLLOWED}\n",
+    ),
+}
+
+
+@pytest.mark.parametrize("command", _GIVEN)
+def test_a_command_answered_a_redirect_says_so_and_sends_nothing_more(
+    command: str,
+    stage: _Stage,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when a command whose address answers a redirect ends other than with exit 1
+    and a line that holds the status and the one sentence, sends a second request, to
+    its own address or to the one the redirect names, or prints what the redirect
+    names."""
+    words, sent, line = _GIVEN[command]
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "note.md").write_text("# a note\n")
+    code = _exit_code([*words, stage.first])
+    out = capsys.readouterr()
+    assert code == 1
+    assert out.err.endswith(line)
+    assert not stage.named_in(out.out + out.err)
+    assert stage.at_second == []
+    assert stage.at_first == [sent]
+
+
+@pytest.mark.parametrize("kind", ["file", "data"])
+def test_the_one_opener_opens_no_request_that_is_not_http(kind: str, tmp_path: Path) -> None:
+    """Fails when `open_request` opens a request whose address is no `http` or `https`
+    address with a host: the standard library reads a `file:` address from the disk and
+    a `data:` address from the address itself, and either would read as an answer."""
+    held = tmp_path / "answer.json"
+    held.write_text('{"stored": 1}')
+    url = {"file": held.as_uri(), "data": 'data:application/json,{"stored": 1}'}[kind]
+    with pytest.raises(urllib.error.URLError) as refused:
+        _client.open_request(urllib.request.Request(url), timeout=1)
+    assert refused.value.reason == f"{url} is not an http or https address with a host"
+
+
+# The names of the standard library that open a request beside `open_request`.
+_OPENERS = frozenset(
+    {
+        "urlopen",
+        "urlretrieve",
+        "build_opener",
+        "OpenerDirector",
+        "install_opener",
+        "HTTPConnection",
+        "HTTPSConnection",
+    }
+)
+
+
+def _opener_names(tree: ast.Module) -> list[str]:
+    """Each use in `tree` of a name in `_OPENERS`, sorted: as a name, an attribute, an
+    imported name or a text that holds the name alone. One that is called ends in
+    `()`."""
+    called = {id(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
+    found = []
     for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            func = node.func
-            names.add(func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", ""))
-    return names
+        if isinstance(node, ast.Name):
+            name = node.id
+        elif isinstance(node, ast.Attribute):
+            name = node.attr
+        elif isinstance(node, ast.alias):
+            name = node.name.rpartition(".")[2]
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            name = node.value
+        else:
+            continue
+        if name in _OPENERS:
+            found.append(f"{name}()" if id(node) in called else name)
+    return sorted(found)
 
 
-def test_every_request_of_the_package_is_opened_by_the_one_opener() -> None:
-    """Fails when a module of `server/cli` other than `lite.py`, whose requests go to
-    the local stack and carry no token, calls `urlopen`, or when a module other than
-    `_client.py` builds an opener: a request opened beside `open_request` follows a
-    redirect."""
+def test_the_sources_of_the_package_name_a_standard_library_opener_in_two_modules_only() -> None:
+    """Fails when a module of `server/cli` names a function or class of the standard
+    library that opens a request, called or not, under its own name or as an import:
+    a request opened beside `open_request` follows a redirect. Two modules do:
+    `_client.py`, which builds the one opener, and `lite.py`, whose two calls go to the
+    local stack and carry no token."""
     root = Path(server.cli.__file__).parent
-    found: dict[str, set[str]] = {"urlopen": set(), "build_opener": set()}
+    found = {}
     for path in sorted(root.rglob("*.py")):
-        called = _called(ast.parse(path.read_text(encoding="utf-8")))
-        for name in found.keys() & called:
-            found[name].add(path.relative_to(root).as_posix())
-    assert found == {"urlopen": {"lite.py"}, "build_opener": {"_client.py"}}
+        names = _opener_names(ast.parse(path.read_text(encoding="utf-8")))
+        if names:
+            found[path.relative_to(root).as_posix()] = names
+    assert found == {
+        "_client.py": ["OpenerDirector", "build_opener()"],
+        "lite.py": ["urlopen()", "urlopen()"],
+    }

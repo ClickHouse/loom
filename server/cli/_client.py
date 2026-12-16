@@ -1021,10 +1021,31 @@ def _send(req: urllib.request.Request, timeout: float) -> tuple[int, dict[str, A
     return status, out
 
 
+# The statuses the standard library answers with a second request, to the address the
+# first one's `Location` names.
+REDIRECTS: Final = frozenset({301, 302, 303, 307, 308})
+# What a sender answers one of them with, as its detail or its reason: the answering
+# party's own reason phrase can name another address.
+REDIRECT_NOT_FOLLOWED: Final = (
+    "the address answers a redirect, which loom commands do not follow: "
+    "give the address it redirects to"
+)
+
+
+def answered_detail(out: Mapping[str, Any]) -> Any:
+    """The `detail` of a sender's answer to print beside a status that is not 200:
+    Loom's error object or list, and `REDIRECT_NOT_FOLLOWED`. Any other text is another
+    server's page (a proxy's), never printed."""
+    detail = out.get("detail")
+    return None if isinstance(detail, str) and detail != REDIRECT_NOT_FOLLOWED else detail
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """A redirect is an answer with its status. No request goes to the address it names,
-    and its `Location`, its other headers and its body, which name that address, are
-    dropped."""
+    """A redirect is an answer with its status and `REDIRECT_NOT_FOLLOWED`. No request
+    goes to the address it names, and its reason phrase, its `Location`, its other
+    headers and its body, which can name that address, are dropped. The statuses are the
+    five the standard library follows: a 300 or a 305, which it does not, is answered as
+    any other status is."""
 
     def http_error_302(
         self,
@@ -1036,7 +1057,9 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
     ) -> NoReturn:
         # A response left open holds its connection until it is collected.
         fp.close()
-        raise urllib.error.HTTPError(req.full_url, code, msg, email.message.Message(), None)
+        raise urllib.error.HTTPError(
+            req.full_url, code, REDIRECT_NOT_FOLLOWED, email.message.Message(), None
+        )
 
     http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
@@ -1052,7 +1075,11 @@ def _opener() -> urllib.request.OpenerDirector:
 def open_request(req: urllib.request.Request, timeout: float) -> Any:
     """Open `req`: one request, to its own address. Every request a client command of
     this package sends through the standard library is opened here, so a token goes
-    nowhere but the address the command resolved."""
+    nowhere but the address the command resolved. A request whose address
+    `address_refusal` refuses is not opened: the opener's other handlers read a `file:`,
+    `ftp:` or `data:` address."""
+    if refusal := address_refusal(req.full_url):
+        raise urllib.error.URLError(refusal)
     return _opener().open(req, timeout=timeout)
 
 
@@ -1061,6 +1088,8 @@ def _send_once(req: urllib.request.Request, timeout: float) -> tuple[int, dict[s
         with open_request(req, timeout=timeout) as r:
             status, raw = r.status, r.read()
     except urllib.error.HTTPError as e:
+        if e.code in REDIRECTS:
+            return e.code, {"detail": REDIRECT_NOT_FOLLOWED}
         return e.code, _read_error(e)
     except http.client.InvalidURL:
         # No request can be built from the address, and none was sent. The exception's

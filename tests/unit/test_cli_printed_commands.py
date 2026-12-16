@@ -27,6 +27,7 @@ from loom import cli as sdk_cli
 import server.cli
 from server.cli import (
     _client,
+    _ingest_http,
     _ingest_sessions,
     app,
     code_backfill,
@@ -833,8 +834,9 @@ def test_the_default_server_is_the_sdks() -> None:
 # ---- a server address in a line -----------------------------------------------------
 
 _CREDENTIAL = "https://robot:s3cret@loom.example"
-# Commands that send their first request through each sender of this package, less the
-# address: `_client.post_json`, `_client.get_json` and `_ingest_http.post_turn`.
+# Commands, less the address, whose first request goes through three senders of this
+# package: `_client.post_json`, `_client.get_json` and `_ingest_http.post_turn`. None
+# reaches `_ingest_http.post_op`, which a case of its own holds.
 _UNANSWERED = {
     "init": ["init", "--agent", "bot", "--no-files", "--server-url"],
     "demo": ["demo", "--base-url"],
@@ -912,6 +914,28 @@ def test_a_command_sends_nothing_to_a_value_that_is_no_http_address(
     # `init` and `demo` give no reason beside an address they do not show as given.
     hidden = command in ("init", "demo") and set("@?#") & set(address)
     assert (_client.REASON_NOT_SHOWN if hidden else _NOT_AN_ADDRESS) in out.err
+
+
+@pytest.mark.parametrize("address", _NO_ADDRESS)
+def test_the_senders_of_a_transcript_send_nothing_to_a_value_that_is_no_http_address(
+    address: str, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `post_op` or `post_turn` of the ingest module, given a base that is no
+    `http` or `https` address with a host, ends in an exception, opens a connection (the
+    fixture fails the case if one is opened), or answers other than with the refusal and
+    the code of a call that was not sent: the refusal names the base as given when it
+    holds no `@`, `?` or `#`, else as the placeholder."""
+    shown = "<server-url>" if set("@?#") & set(address) else address
+    refusal = f"{shown} {_NOT_AN_ADDRESS}"
+    headers = {"Content-Type": "application/json", "Authorization": "Bearer made-up-token"}
+    reply = _ingest_http.post_op(address, headers, "run.list", {}, timeout=1)
+    assert reply == _ingest_http.OpReply(0, {}, refusal, 7)
+    turn = _ingest_http.post_turn(
+        address, headers, {}, use_import=False, thread_id="t", index=0, written=0
+    )
+    assert turn == (7, {})
+    out = capsys.readouterr()
+    assert (out.out, out.err) == ("", f"ERROR: thread t turn 0: {refusal}\n")
 
 
 @pytest.mark.parametrize(
