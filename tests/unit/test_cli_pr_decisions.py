@@ -381,6 +381,23 @@ def test_unnumbered_keeps_the_pr_pushed_from_origin(monkeypatch, tmp_path, capsy
     assert _pr(capsys, "--apply")[0] == 1 and gh.named("pr edit") == []
 
 
+def test_unnumbered_keeps_the_pr_pushed_from_the_push_remote(monkeypatch, tmp_path, capsys) -> None:
+    # Cloned from upstream, the branch pushed to a fork: `git push -u me feat/x`. gh's own
+    # lookup of the branch's PR reads the head owner from that remote, not from origin.
+    work = _checkout(monkeypatch, tmp_path, "feat/x", "https://github.com/acme/shop.git")
+    git(work, "remote", "add", "me", "git@github.com:me/shop.git")
+    git(work, "config", "branch.feat/x.remote", "me")
+    git(work, "config", "branch.feat/x.merge", "refs/heads/feat/x")
+    upstream = {**LISTED, "number": 57, "url": f"https://{REPO}/pull/57"}
+    mine = {**LISTED, "headRepositoryOwner": {"login": "me"}}
+    gh = _Gh({"pr list": (0, json.dumps([upstream, mine]))})
+    server, _ = _wire(monkeypatch, tmp_path, _Server(_answer()), gh)
+    code, out, _ = _pr(capsys)
+    assert code == 0 and out.startswith(_head())
+    assert (server.sent[0]["pr_number"], server.sent[0]["body"]) == (42, BODY)
+    assert _pr(capsys, "--apply")[:2] == (0, f"{_head()}{PR_LINES['current']}\n")
+
+
 def test_number_from_another_branch_uses_the_prs_head(monkeypatch, tmp_path, capsys) -> None:
     _checkout(monkeypatch, tmp_path, "main", "https://github.com/acme/shop.git")
     server, _ = _wire(monkeypatch, tmp_path, _Server(_answer()))
@@ -993,7 +1010,8 @@ def test_a_state_folder_that_cannot_be_made_exits_2(
     _, gh = _wire(monkeypatch, tmp_path, _Server(_added()))
     code, out, err = _pr(capsys, "42", "--apply")
     assert (code, out) == (2, "")
-    assert err.startswith("loom pr decisions: ") and str(blocked) in err
+    before, _, after = PR_LINES["no_body_file"].partition("{error}")
+    assert err.startswith(before) and err.endswith(f"{after}\n") and str(blocked) in err
     assert len(err.splitlines()) == 1 and gh.named("pr edit") == []
 
 

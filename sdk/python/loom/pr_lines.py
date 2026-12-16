@@ -120,6 +120,12 @@ PR_LINES: Final[dict[str, str]] = {
     ),
     "other_repo": "gh resolves PR {n} in this checkout to {found}, not {repo}; pass --repo {repo}.",
     "no_gh": "gh is missing or not signed in to {host}: run gh auth login --hostname {host}.",
+    # The description could not be written to a file in ~/.loom for gh to read; {error}
+    # is the OS's reason, with the path.
+    "no_body_file": (
+        "loom pr decisions: could not write the description to a file for gh ({error}); the "
+        "PR is unchanged."
+    ),
     "edit_timeout": (
         "gh did not answer within {seconds} s; the description may have been written. Run the "
         "command again to check."

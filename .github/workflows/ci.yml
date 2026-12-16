@@ -126,6 +126,10 @@ jobs:
       # checkout's section as the server does, is the server module byte for byte.
       - name: generated loom/_section_split.py is current
         run: python scripts/codegen/sdk_section_split.py --check
+      # The plugins' copy of the `loom pr decisions` lines is generated from
+      # sdk/python/loom/pr_lines.py; a change to a line must regenerate it.
+      - name: plugin copy of the pr decisions lines is current
+        run: python scripts/codegen/pr_lines.py --check
       # The Codex plugin's hook scripts, library and skills are copies of the
       # Claude Code plugin's; a change to one must be synced. The check compares
       # bytes and the executable bit.

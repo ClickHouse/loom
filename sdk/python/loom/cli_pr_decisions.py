@@ -7,9 +7,10 @@ description, the current decisions of the runs behind the PR as the server rende
 
 The repository is `--repo` (host/owner/name), else gh's default repository of the
 checkout, else its origin. On github.com gh reads the PR (sign in with `gh auth login`):
-the one named, else the open PR of the checkout's branch pushed to its origin. The runs
-are the ones linked to the PR and the one `--run` names, in `--namespace` (default: the
-token's); with neither, your runs on the PR's head branch.
+the one named, else the open PR of the checkout's branch pushed to its push remote (its
+origin unless git names another). The runs are the ones linked to the PR and the one
+`--run` names, in `--namespace` (default: the token's); with neither, your runs on the
+PR's head branch.
 
 Without `--apply` it prints the decisions with their dashboard links, the block as
 reviewers read it, what applying adds and removes, and the command that applies this
@@ -24,8 +25,10 @@ Exit 1 when nothing is written: no run found, a part of the decisions could not 
 the description's block is broken or leaves no room, the block changed since it was
 shown or was edited by hand, or `--apply` has no PR on github.com to write. Exit 2 when
 the command could not run: no repository you can read, gh missing or signed out, a
-failed gh call, a refusal of the server, a server out of reach, or a server that does
-not serve decision.pr_block.
+failed gh call, no branch to look a PR up by (outside a checkout or on a detached HEAD),
+a PR that gh resolves to another repository, a description that could not be handed to
+gh, a refusal of the server, a server out of reach, or a server that does not serve
+decision.pr_block.
 """
 
 from __future__ import annotations
@@ -71,7 +74,7 @@ from loom.pr_lines import (
 )
 
 OP: Final = "decision.pr_block"
-GH_TIMEOUT_S: Final = 20  # one gh call: a hung gh never holds the command
+GH_TIMEOUT_S: Final = 20  # seconds one gh call may take; the paged file list gets it once a page
 GITHUB: Final = "github.com"  # the one host whose PRs Loom reads with gh
 PR_FILES_MAX: Final = 3_000  # GitHub's list of a PR's files stops here, as `pr_files` does
 FILES_PAGE: Final = 100  # paths a page of GitHub's REST list of a PR's files
@@ -175,7 +178,7 @@ async def _run(args: argparse.Namespace, base_url: str | None) -> int:
                 pr = _Pr(args.number or 0, branch, None)
             if isinstance(pr, int):
                 return pr
-            answer = await agent.call(OP, _body(args, repo, pr))
+            answer = await agent.call(OP, _request(args, repo, pr))
             ask = _Ask(repo, pr, agent.namespace, server_shown(agent.transport.base_url))
     except NotFound:
         return _fail(PR_LINES["not_readable"].format(repo=repo))
@@ -245,8 +248,9 @@ def _github_pr(
     args: argparse.Namespace, checkout: _checkout.Checkout | None, branch: str, repo: str
 ) -> _Pr | int:
     """The PR on github.com: the one named, else the open PR of the checkout's `branch`
-    pushed to its origin, as gh reads it; an exit code with its line printed when gh
-    cannot, or `--apply` has no open PR to write."""
+    pushed to its push remote (its origin unless git names another), as gh reads it; an
+    exit code with its line printed when gh cannot, or `--apply` has no open PR to
+    write."""
     no_gh = PR_LINES["no_gh"].format(host=GITHUB)
     auth = _gh(["auth", "status", "--hostname", GITHUB])
     if auth is None or auth.returncode != 0:
@@ -267,9 +271,11 @@ def _github_pr(
         return _fail(done.stderr.strip() or done.stdout.strip() or no_gh)
     if isinstance(view, list):
         # `--head` matches the branch name alone, which a PR from any fork may share: the
-        # newest whose head is in the origin's owner (a checkout with none: the repo's).
-        origin = (checkout.remote if checkout else "") or repo
-        owner = _checkout.owner_name(origin).split("/")[0]
+        # newest whose head owner owns the remote the branch is pushed to, as gh's own
+        # lookup reads it (else origin's owner, else `repo`'s). `_run` refused no number
+        # outside a checkout.
+        pushed = checkout and (_checkout.push_remote(checkout.root, branch) or checkout.remote)
+        owner = _checkout.owner_name(pushed or repo).split("/")[0]
         view = next((pr for pr in view if _head_owner(pr) == owner), None)
     if not isinstance(view, Mapping):
         if args.apply:
@@ -299,8 +305,9 @@ def _all_files(repo: str, n: int, count: int) -> list[str] | None:
     """Every changed path of PR `n`, `count` of them, from GitHub's REST list, which
     `gh pr view` cuts at 100 and GitHub at 3,000; None when gh does not read it."""
     page = f"repos/{repo.split('/', 1)[1]}/pulls/{n}/files?per_page={FILES_PAGE}"
-    # GH_TIMEOUT_S a page: a hung gh never holds the command, a slow network never cuts
-    # the list, which the hook reads whole too, so their `offer_hash` stays comparable.
+    # GH_TIMEOUT_S a page: one call's limit does not cut a long list, which the hook reads
+    # whole too, so their `offer_hash` stays comparable; a read that times out keeps gh pr
+    # view's first 100.
     pages = max(1, min(math.ceil(count / FILES_PAGE), PR_FILES_MAX // FILES_PAGE))
     argv = ["api", "--paginate", "--hostname", GITHUB, page, "--jq", ".[].filename"]
     done = _gh(argv, timeout=GH_TIMEOUT_S * pages)
@@ -318,8 +325,8 @@ def _scope_words(args: argparse.Namespace) -> list[str]:
     ]
 
 
-def _body(args: argparse.Namespace, repo: str, pr: _Pr) -> dict[str, Any]:
-    body: dict[str, Any] = {
+def _request(args: argparse.Namespace, repo: str, pr: _Pr) -> dict[str, Any]:
+    request: dict[str, Any] = {
         "repo": repo,
         "pr_number": pr.number,
         "branch": pr.branch,
@@ -327,10 +334,10 @@ def _body(args: argparse.Namespace, repo: str, pr: _Pr) -> dict[str, Any]:
         "pr_files_complete": pr.complete,
     }
     if args.run:
-        body["run_id"] = args.run
+        request["run_id"] = args.run
     if pr.body is not None:
-        body["body"] = pr.body
-    return body
+        request["body"] = pr.body
+    return request
 
 
 def _outcome(
@@ -547,7 +554,7 @@ def _write(
             with contextlib.suppress(OSError):
                 os.unlink(path)
     except OSError as e:  # a home this user cannot write: no file for gh to read
-        return [], [], _fail(f"loom pr decisions: {e}")
+        return [], [], _fail(PR_LINES["no_body_file"].format(error=e))
     if done is None:  # gh answered `auth status` a moment ago: the edit did not finish
         return [], [], _fail(PR_LINES["edit_timeout"].format(seconds=GH_TIMEOUT_S))
     if done.returncode != 0:

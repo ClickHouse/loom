@@ -180,6 +180,25 @@ def test_the_remote_find_reads_holds_no_user_info(tmp_path: Path) -> None:
     assert found is not None and "made-up" not in found.remote
 
 
+def test_the_push_remote_is_the_one_git_pushes_the_branch_to(tmp_path: Path) -> None:
+    """Fails when the remote a branch is pushed to is not the one git resolves for a push
+    (the `branch.<name>.remote` that `git push -u` sets, a `pushRemote` over it) at its
+    push URL and without its user info, or when a branch with no remote reads one."""
+    work = _repo(tmp_path)
+    root = str(work)
+    assert _checkout.push_remote(root, "main") == ""  # never pushed with -u
+    git(work, "config", "branch.main.remote", ".")  # tracks a local branch
+    assert _checkout.push_remote(root, "main") == ""
+    git(work, "remote", "add", "me", "https://ci:made-up@github.com/Me/api.git")
+    git(work, "config", "branch.main.remote", "me")
+    assert _checkout.push_remote(root, "main") == "github.com/me/api"
+    git(work, "config", "branch.main.pushRemote", "origin")
+    assert _checkout.push_remote(root, "main") == "example.com/acme/api"
+    git(work, "config", "--unset", "branch.main.pushRemote")
+    git(work, "remote", "set-url", "--push", "me", "git@github.com:you/api.git")
+    assert _checkout.push_remote(root, "main") == "github.com/you/api"
+
+
 def test_a_path_is_read_from_the_directory_given(tmp_path: Path) -> None:
     work = _repo(tmp_path)
     found = _checkout.find(str(work))

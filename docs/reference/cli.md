@@ -324,7 +324,8 @@ renders from the decisions of the runs behind the PR. The repository is `--repo`
 (`host/owner/name`), else gh's default repository of a checkout of a github.com
 repository, which a fork's checkout sets to its upstream, else the checkout's origin. On
 github.com, gh reads the PR: the one named, else the open PR of the checkout's branch
-pushed to its origin, since a PR from another fork may have a branch of the same name.
+pushed to its push remote (its origin unless git names another), since a PR from another
+fork may have a branch of the same name.
 The runs are the PR's linked runs and the one `--run` names in `--namespace` (default:
 the token's); with neither, your runs on the PR's head branch.
 
@@ -355,8 +356,8 @@ The exit code:
 - 2: the command could not run: no repository you can read, gh missing or not signed in,
   a failed gh call, no branch to look a PR up by (outside a checkout or on a detached
   HEAD), a PR that gh resolves to another repository, a description that could not be
-  handed to gh, a refusal of the server, or a server that does not serve
-  `decision.pr_block`.
+  handed to gh, a refusal of the server, a server out of reach, or a server that does not
+  serve `decision.pr_block`.
 
 ### Export and import
 
