@@ -41,6 +41,10 @@ def _stored(value: str = "Alice lives in Berlin", **cols: Any) -> MemoryRow:
     return MemoryRow(**{**base, **cols})
 
 
+def _input(*entries: dict) -> MemoryBulkSetInput:
+    return MemoryBulkSetInput(org="o", namespace="n", agent="a", entries=list(entries))
+
+
 class _Embedder:
     model_name = "fake"
     dim = 2
@@ -375,8 +379,9 @@ async def test_a_repeat_that_only_confirms_writes_the_stored_row_with_its_time_m
     written: list[tuple[list, list]] = []
     mirrored: list[tuple[list, dict]] = []
 
-    async def insert(rows: list, heads: list, **_kw: Any) -> int:
+    async def insert(rows: list, heads: list, **kw: Any) -> int:
         written.append((rows, heads))
+        kw["on_commit"]()
         return len(rows)
 
     async def reemit(items: list, *, of_content: dict, **_kw: Any) -> int:
@@ -389,7 +394,7 @@ async def test_a_repeat_that_only_confirms_writes_the_stored_row_with_its_time_m
     monkeypatch.setattr(
         bulk_set.after_write, "schedule", lambda coro, **_kw: scheduled.append(coro)
     )
-    await bulk_set._bulk_confirm(None, state)
+    await bulk_set._bulk_confirm(None, _input(entry), state)
     ((rows, heads),) = written
     (row,) = rows
     assert heads == [stored] and row["version"] > stored.version
@@ -428,31 +433,66 @@ async def test_a_refused_confirmation_is_a_degradation_and_writes_nothing_more(
 
     monkeypatch.setattr(memory_repo, "insert_versions_over_heads", refuse)
     monkeypatch.setattr(bulk_set.after_write, "schedule", schedule)
-    await bulk_set._bulk_confirm(None, state)
+    await bulk_set._bulk_confirm(None, _input({"memory_key": "k", "value": value}), state)
     assert any("recheck_unconfirmed" in note for note in degradations.current())
     assert state.confirmed_rows == []
 
 
-async def test_the_audit_row_lists_a_confirmation(monkeypatch) -> None:
-    # A batch that only confirms writes versions; its one audit row names them.
+async def test_the_audit_row_lists_a_confirmation_under_the_batchs_trace(monkeypatch) -> None:
+    # A batch that only confirms writes versions; its one audit row names them, with the
+    # batch's source trace, not the one the confirmed row carries.
     from server.memory.app import bulk_set
     from server.memory.app.bulk_verdicts import BulkVerdictPlan
 
     value = "Alice lives in Berlin"
-    stored = _stored(value, recheck_at=(NOW - timedelta(days=1)).replace(tzinfo=None))
-    state, _plan = await _settled(monkeypatch, stored, {}, {"memory_key": "k", "value": value})
-    state.confirmed_rows = [{"memory_key": "k", "memory_id": STORED_ID, "content_sha256": "h"}]
-    audited: list[list[dict]] = []
+    stored = _stored(
+        value,
+        recheck_at=(NOW - timedelta(days=1)).replace(tzinfo=None),
+        source_trace="conversation:t1",
+    )
+    entry = {"memory_key": "k", "value": value, "source_trace": "pipeline:extract"}
+    state, _plan = await _settled(monkeypatch, stored, {}, entry)
+    state.confirmed_rows = [
+        {"memory_key": "k", "memory_id": STORED_ID, "source_trace": "conversation:t1"}
+    ]
+    audited: list[tuple[list, Any]] = []
 
-    async def audit(_input: Any, rows: list, _plan: Any, **_kw: Any) -> None:
-        audited.append(rows)
+    async def audit(_input: Any, rows: list, _plan: Any, **kw: Any) -> None:
+        audited.append((rows, kw.get("source_trace")))
 
     monkeypatch.setattr(bulk_set, "_audit_bulk_write", audit)
-    inp = MemoryBulkSetInput(
-        org="o", namespace="n", agent="a", entries=[{"memory_key": "k", "value": value}]
-    )
-    await bulk_set._bulk_audit(inp, state, BulkVerdictPlan())
-    assert audited == [state.confirmed_rows]
+    await bulk_set._bulk_audit(_input(entry), state, BulkVerdictPlan())
+    assert audited == [(state.confirmed_rows, "pipeline:extract")]
+
+
+async def test_a_stored_value_the_blacklist_now_refuses_is_not_confirmed(monkeypatch) -> None:
+    import server.memory.store as memory_repo
+    from server.memory.app import blacklist_guard, bulk_set
+
+    value = "Alice lives in Berlin"
+    stored = _stored(value, recheck_at=(NOW - timedelta(days=1)).replace(tzinfo=None))
+    entry = {"memory_key": "k", "value": value}
+    state, _plan = await _settled(monkeypatch, stored, {}, entry)
+    assert state.confirms == {"k": stored}
+
+    async def refused(**_kw: Any) -> Any:
+        return NS(pattern_id="p1", scope="org")
+
+    async def insert(*_a: Any, **_kw: Any) -> int:
+        raise AssertionError("a refused value is not written again")
+
+    monkeypatch.setattr(blacklist_guard, "find_match", refused)
+    monkeypatch.setattr(memory_repo, "insert_versions_over_heads", insert)
+    await bulk_set._bulk_confirm(None, _input(entry), state)
+    assert state.confirmed_rows == []
+
+
+async def test_a_restatement_that_changes_the_rows_scope_confirms_nothing(monkeypatch) -> None:
+    value = "Alice lives in Berlin"
+    stored = _stored(value, recheck_at=(NOW - timedelta(days=1)).replace(tzinfo=None))
+    scoped = {"memory_key": "k", "value": value, "tags": ["scope:person", "person:alice"]}
+    state, _plan = await _settled(monkeypatch, stored, {}, scoped)
+    assert state.confirms == {}
 
 
 @pytest.mark.parametrize("verdict", ["merge", "duplicate", "conflict"])

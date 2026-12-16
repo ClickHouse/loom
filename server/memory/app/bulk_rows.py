@@ -121,10 +121,6 @@ class _Held:
     pinned: bool = False
     level: str = ""
     expires_at: datetime | None = None
-    # A repeat of the held bytes confirms the stored row (`_confirms`). A row the batch
-    # built holds the recheck time every row it builds for the key holds, so a repeat of
-    # it confirms nothing.
-    confirms: bool = False
     step: _Step | None = None
 
 
@@ -451,8 +447,7 @@ def _bulk_skip_gate(
         _refuse_locked(state, entry.memory_key)
         return True
     if latest is None and restated and _restates_stored_row(state, entry):
-        live = state.existing_rows.get(entry.memory_key)
-        _confirm(state, entry.memory_key, _confirms(state, live))
+        _confirm(state, entry)
         state.skipped_unchanged += 1
         _note_restatement(state, state.existing_ids.get(entry.memory_key, ""))
         state.results.append(_BulkSetResult(memory_key=entry.memory_key, version=0))
@@ -516,9 +511,7 @@ def _restates_stored_row(state: _BulkWriteState, entry: Any) -> bool:
     counts: an extracted fact names none, and keeps the stored one. The same bytes under
     another scope key are a revision: the user restated the fact with another limit."""
     live = state.existing_rows.get(entry.memory_key)
-    if live is not None and fact_scope.scope_key(
-        entry.tags or (), live.session_id
-    ) != fact_scope.scope_key(live.tags, live.session_id):
+    if live is not None and not _same_scope(entry, live):
         return False
     stored_level = str(getattr(live, "sensitivity", "") or "")
     named_level = str(getattr(entry, "sensitivity", "") or "")
@@ -529,6 +522,14 @@ def _restates_stored_row(state: _BulkWriteState, entry: Any) -> bool:
         named_level in ("", stored_level)
         and not adds_pin
         and getattr(entry, "ttl_seconds", None) is None
+    )
+
+
+def _same_scope(entry: Any, live: Any) -> bool:
+    """Whether `entry`'s tags keep the stored row's scope key (`fact_scope.scope_key`)."""
+    session = live.session_id
+    return fact_scope.scope_key(entry.tags or (), session) == fact_scope.scope_key(
+        live.tags, session
     )
 
 
@@ -554,7 +555,6 @@ def _stored_held(state: _BulkWriteState, memory_key: str) -> _Held:
         pinned=bool(state.existing_pinned.get(memory_key)),
         level=str(getattr(live, "sensitivity", "") or ""),
         expires_at=getattr(live, "expires_at", None),
-        confirms=_confirms(state, live),
     )
 
 
@@ -712,7 +712,8 @@ def _settle_step(
     sets_ttl = getattr(step.entry, "ttl_seconds", None) is not None
     unchanged = same_bytes and not sets_ttl and level == held.level
     if unchanged and bool(row["pinned"]) == held.pinned:
-        _confirm(state, step.result.memory_key, held.confirms)
+        if held.step is None:  # the stored row: a row the batch built confirms nothing
+            _confirm(state, step.entry)
         return StepOutcome.UNCHANGED
     if held.pinned and not same_bytes and not row["pinned"]:
         return StepOutcome.PINNED
@@ -727,12 +728,13 @@ def _settle_step(
     return StepOutcome.RELABEL if same_bytes else StepOutcome.LAND
 
 
-def _confirm(state: _BulkWriteState, memory_key: str, confirms: bool) -> None:
+def _confirm(state: _BulkWriteState, entry: Any) -> None:
     """An unchanged restatement of the stored row confirms it when its recheck time would
-    move (`_confirms`): the batch writes nothing for it, and `bulk_set._bulk_confirm`
-    writes the stored row again once the batch is in."""
-    if confirms:
-        state.confirms[memory_key] = state.existing_rows[memory_key]
+    move (`_confirms`) and its tags keep the row's scope: the batch writes nothing for
+    it, and `bulk_set._bulk_confirm` writes the stored row again once the batch is in."""
+    live = state.existing_rows.get(entry.memory_key)
+    if live is not None and _same_scope(entry, live) and _confirms(state, live):
+        state.confirms[entry.memory_key] = live
 
 
 def _settle_repeat(step: _Step, src: _Step, held: _Held, rewritten: set[str]) -> StepOutcome:

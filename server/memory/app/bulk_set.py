@@ -1246,12 +1246,18 @@ async def _bulk_audit(
     # Every write lands in the hash-chained audit log as hashes, not text: what was written,
     # by whom, with which verdict.
     try:
-        # With the versions an unchanged restatement's confirmation wrote (`_bulk_confirm`).
+        # With the versions an unchanged restatement's confirmation wrote (`_bulk_confirm`),
+        # under the batch's own source trace.
         written = [*state.memory_rows, *state.confirmed_rows]
+        trace = str(input.entries[0].source_trace or "") if input.entries else ""
+        if state.memory_rows:
+            trace = str(state.memory_rows[0].get("source_trace") or "")
         if state.strict_append:
-            await _audit_bulk_write(input, written, plan, operation="memory.append_batch")
+            await _audit_bulk_write(
+                input, written, plan, operation="memory.append_batch", source_trace=trace
+            )
         else:
-            await _audit_bulk_write(input, written, plan)
+            await _audit_bulk_write(input, written, plan, source_trace=trace)
     except Exception as e:  # noqa: BLE001 — the ledger row is best-effort
         log.warning("bulk_set: audit row failed (non-fatal): %s", e)
 
@@ -1797,7 +1803,7 @@ async def _bulk_phases(
         e.mark_value_carried()
         raise
     _bulk_clock.mark("insert")
-    await _bulk_confirm(ch, state)
+    await _bulk_confirm(ch, input, state)
     _bulk_clock.mark("confirm")
     try:
         await _bulk_follow_ups(
@@ -1819,18 +1825,28 @@ async def _bulk_phases(
     return _bulk_output(state, plan, _bulk_work)
 
 
-async def _bulk_confirm(ch: Any, state: _BulkWriteState) -> None:
+async def _bulk_confirm(ch: Any, input: MemoryBulkSetInput, state: _BulkWriteState) -> None:
     """Phase 10b: each stored row an unchanged restatement of the batch confirms
     (`state.confirms`) is written again with its recheck time moved and every other column
     carried, and the batch's audit row lists it; after the answer its vectors are
     re-emitted at the new version with every column kept, as memory.verify confirms. The
     batch's verdicts, projections and webhooks pass it by, as they pass any unchanged
-    restatement. A refusal (the head moved since the lookup, the recheck rollout gate)
-    leaves the time where it was: the row stays due, and the answer says
-    `recheck_unconfirmed` among its degradations."""
+    restatement. A row whose value the blacklist now refuses is not confirmed, as
+    memory.set refuses its restatement. A refusal of the copy (the head moved since the
+    lookup, the recheck rollout gate) leaves the time where it was: the row stays due,
+    and the answer says `recheck_unconfirmed` among its degradations."""
     import server.memory.store as memory_repo
+    from server.memory.store.rows import stored_value_text
 
-    heads = list(state.confirms.values())
+    policy = pg_memory.policy_part(state.generations, input.org) or None
+    heads = [
+        head
+        for head in state.confirms.values()
+        if await blacklist_guard.find_match(
+            org=input.org, namespace=input.namespace, value=stored_value_text(head), policy=policy
+        )
+        is None
+    ]
     if not heads:
         return
     now = naive_utc_now()
@@ -1841,11 +1857,13 @@ async def _bulk_confirm(ch: Any, state: _BulkWriteState) -> None:
         for head in heads
     ]
     try:
-        await memory_repo.insert_versions_over_heads(rows, heads, ch=ch, exact=True)
+        await memory_repo.insert_versions_over_heads(
+            rows, heads, ch=ch, exact=True, on_commit=lambda: state.confirmed_rows.extend(rows)
+        )
     except Exception as e:  # noqa: BLE001 — the batch is in; the rows stay due
-        degradations.partial("memory", "recheck_unconfirmed", e)
-        return
-    state.confirmed_rows = rows
+        if not state.confirmed_rows:  # a failure after the copy landed is no refusal of it
+            degradations.partial("memory", "recheck_unconfirmed", e)
+            return
     embedded = [
         (head, row)
         for head, row in zip(heads, rows, strict=True)
@@ -2112,10 +2130,12 @@ async def _audit_bulk_write(
     plan: BulkVerdictPlan,
     *,
     operation: str = "memory.bulk_set",
+    source_trace: str | None = None,
 ) -> None:
     """One hash-chained audit row per bulk write: keys, ids and content hashes
     (never text — set_from_messages carries raw conversation), the writer and
-    the verdict counts. Best-effort; never fails the write."""
+    the verdict counts. `source_trace` is the batch's own, else the first row's.
+    Best-effort; never fails the write."""
     from server.observability import audit as _audit
 
     if not memory_rows and not plan.merged and not plan.rejected_pinned:
@@ -2132,7 +2152,11 @@ async def _audit_bulk_write(
                 "memory_ids": [str(r["memory_id"]) for r in memory_rows][:200],
                 "content_sha256": [str(r.get("content_sha256") or "") for r in memory_rows][:200],
                 "source_trace": (
-                    str(memory_rows[0].get("source_trace") or "") if memory_rows else ""
+                    source_trace
+                    if source_trace is not None
+                    else str(memory_rows[0].get("source_trace") or "")
+                    if memory_rows
+                    else ""
                 ),
                 "merged": plan.merged[:50],
                 "rejected_pinned": plan.rejected_pinned[:50],
