@@ -890,6 +890,10 @@ _SIGNED = {
     "memory-search": ["memory-search", "--namespace", "n", "--query", "q"],
     "knowledge source list": _LIST,
     "ingest-transcript": ["ingest-transcript", "--file", "chat.md", "--namespace", "docs"],
+    "import-native-memory": ["import-native-memory", "--client", "claude-code"],
+    "export-okf": ["export-okf", "--namespace", "docs", "--org", "acme", "--out", "exported"],
+    # `bundle` passes the lint that runs before `connect`.
+    "import-okf": ["import-okf", "bundle", "--namespace", "docs", "--org", "acme"],
 }
 _INSIDE = {"a line feed": "\n", "a tab": "\t", "U+00E9": "é", "U+20AC": "€"}
 
@@ -908,6 +912,8 @@ def test_a_session_token_that_is_not_printable_ascii_ends_the_command_before_a_r
     fixture fails the case if one is opened), ends other than with exit 1 and the SDK's
     reason alone on standard error, or prints a part of the token."""
     (home / "chat.md").write_text("# user\nhello\n")
+    (home / "bundle").mkdir()
+    (home / "bundle" / "index.md").write_text('---\nokf_version: "0.2"\n---\n')
     token = f"sk-made{inside}up-key"
     sign_in(home, default=(_SESSION, token))
     assert _exit_code(_SIGNED[command]) == 1
