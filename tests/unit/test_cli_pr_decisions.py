@@ -69,6 +69,8 @@ VIEW = {
     "files": [{"path": "src/upload.py"}],
     "changedFiles": 1,
 }
+# The branch's open PR as `gh pr list` answers it: pushed from the origin's owner.
+LISTED = {**VIEW, "headRepositoryOwner": {"id": "MDQ6VXNlcjE=", "login": "acme"}}
 _REAL_RUN = subprocess.run
 _REAL_CLIENT = httpx.AsyncClient
 
@@ -134,7 +136,8 @@ _Reply = tuple[int, str] | tuple[int, str, str] | BaseException
 class _Gh:
     """`subprocess.run` with gh answered from `replies`, keyed by its first two words
     (`pr view`): each `(code, stdout[, stderr])`, an exception to raise, or a function of
-    the arguments giving one. Every call of gh is recorded; any other program runs."""
+    the arguments giving one. Every call of gh is recorded with its timeout, which is
+    GH_TIMEOUT_S but for the paged `gh api` read; any other program runs."""
 
     def __init__(
         self, replies: dict[str, _Reply | Callable[[list[str]], _Reply]] | None = None
@@ -143,18 +146,22 @@ class _Gh:
             "auth status": (0, ""),
             "repo set-default": (0, "acme/shop\n"),
             "pr view": (0, json.dumps(VIEW)),
-            "pr list": (0, json.dumps([VIEW])),
+            "pr list": (0, json.dumps([LISTED])),
             "pr edit": (0, ""),
             **(replies or {}),
         }
         self.calls: list[list[str]] = []
+        self.timeouts: dict[str, float] = {}
 
     def __call__(self, argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         if argv[0] != "gh":
             return _REAL_RUN(argv, **kwargs)
-        assert kwargs["timeout"] == cli_pr_decisions.GH_TIMEOUT_S
+        words = " ".join(argv[1:3])
+        if words != "api --paginate":
+            assert kwargs["timeout"] == cli_pr_decisions.GH_TIMEOUT_S
         self.calls.append(argv[1:])
-        reply = self.replies[" ".join(argv[1:3])]
+        self.timeouts[words] = kwargs["timeout"]
+        reply = self.replies[words]
         if callable(reply):
             reply = reply(argv[1:])
         if isinstance(reply, BaseException):
@@ -290,7 +297,11 @@ def test_a_pr_with_more_than_100_files_reads_every_page(
     def pages(count: int) -> tuple[int, str]:
         return 0, "".join(f"src/f{i}.py\n" for i in range(count))
 
-    for changed, listed, sent_count, complete in ((150, 150, 150, True), (3500, 3000, 3000, False)):
+    # gh gets GH_TIMEOUT_S a page of the list, up to GitHub's 30 pages.
+    for changed, listed, sent_count, complete, pages_read in (
+        (150, 150, 150, True, 2),
+        (3500, 3000, 3000, False, 30),
+    ):
         gh = _Gh({"pr view": view(changed)})
         gh.replies["api --paginate"] = pages(listed)
         server, _ = _wire(monkeypatch, tmp_path, _Server(_answer()), gh)
@@ -298,6 +309,7 @@ def test_a_pr_with_more_than_100_files_reads_every_page(
         (api,) = gh.named("api")
         assert api[api.index("--hostname") + 1] == "github.com"
         assert "repos/acme/shop/pulls/42/files?per_page=100" in api
+        assert gh.timeouts["api --paginate"] == cli_pr_decisions.GH_TIMEOUT_S * pages_read
         (sent,) = server.sent
         assert (len(sent["pr_files"]), sent["pr_files_complete"]) == (sent_count, complete)
 
@@ -339,6 +351,34 @@ def test_unnumbered_finds_the_branch_pr_and_names_branch_runs(
         *_decision_lines(D1),
     ]
     assert lines[3] == "Using runs cc-a, cc-b (yours, on branch feat/x); pass --run to choose."
+
+
+def test_unnumbered_keeps_the_pr_pushed_from_origin(monkeypatch, tmp_path, capsys) -> None:
+    # A fork's checkout on main, gh's default the upstream: other forks' PRs from main too.
+    _checkout(monkeypatch, tmp_path, "main", "git@github.com:Fork/shop.git")
+
+    def listed(n: int, owner: str) -> dict[str, Any]:
+        url = f"https://{REPO}/pull/{n}"
+        owned = {"headRepositoryOwner": {"login": owner}}
+        return {**LISTED, "number": n, "url": url, "headRefName": "main", **owned}
+
+    gh = _Gh({"pr list": (0, json.dumps([listed(57, "stranger"), listed(43, "fork")]))})
+    server, _ = _wire(monkeypatch, tmp_path, _Server(_answer()), gh)
+    code, out, _ = _pr(capsys)
+    assert code == 0 and out.startswith(_head(43))
+    (call,) = gh.named("pr list")
+    assert call[call.index("--head") + 1] == "main"
+    assert call[call.index("--limit") + 1] == str(cli_pr_decisions.BRANCH_PRS_READ)
+    assert "headRepositoryOwner" in call[call.index("--json") + 1].split(",")
+    assert server.sent[0]["pr_number"] == 43
+
+    # Only a stranger's PR from main: none of this checkout's, so the block to paste.
+    gh = _Gh({"pr list": (0, json.dumps([listed(57, "stranger")]))})
+    server, _ = _wire(monkeypatch, tmp_path, _Server(_answer(body=None)), gh)
+    code, out, _ = _pr(capsys)
+    assert code == 0 and out.startswith("No open PR for branch main in github.com/acme/shop;")
+    assert server.sent[0]["pr_number"] == 0 and "body" not in server.sent[0]
+    assert _pr(capsys, "--apply")[0] == 1 and gh.named("pr edit") == []
 
 
 def test_number_from_another_branch_uses_the_prs_head(monkeypatch, tmp_path, capsys) -> None:
@@ -383,7 +423,43 @@ def test_outside_a_checkout_without_a_number_names_the_pr(
             "No branch to look up outside a checkout; name the PR: "
             "loom pr decisions <n> --repo github.com/acme/shop\n"
         )
+    # The command repeats the runs, the namespace and the session it was given.
+    scope = ["--run", "cc-other", "--namespace", "coding", "--org", "acme"]
+    code, _, err = _pr(capsys, "--repo", REPO, *scope)
+    assert code == 2
+    assert err.endswith(f"loom pr decisions <n> --repo github.com/acme/shop {' '.join(scope)}\n")
     assert gh.calls == [] and server.sent == []
+
+
+def test_a_detached_head_has_no_branch(monkeypatch, tmp_path, checkout, capsys) -> None:
+    git(checkout, "checkout", "--detach")
+    server, gh = _wire(monkeypatch, tmp_path, _Server(_answer()))
+    for apply in ([], ["--apply"]):
+        assert _pr(capsys, *apply) == (
+            2,
+            "",
+            "No branch to look up on a detached HEAD; name the PR: "
+            "loom pr decisions <n> --repo github.com/acme/shop\n",
+        )
+    assert gh.named("pr") == [] and server.sent == []
+
+    # A named PR on GitHub has its own head branch.
+    assert _pr(capsys, "42")[0] == 0
+    assert server.sent[0]["branch"] == "feat/x"
+
+
+def test_another_forge_on_a_detached_head_sends_no_branch(monkeypatch, tmp_path, capsys) -> None:
+    work = _checkout(monkeypatch, tmp_path, "feat/x", "https://codeberg.org/acme/shop.git")
+    git(work, "checkout", "--detach")
+    answer = _answer(body=None, forge="forgejo", runs=[], runs_from=[], decisions=[])
+    server, gh = _wire(monkeypatch, tmp_path, _Server(answer))
+    assert _pr(capsys, "12") == (
+        1,
+        f"{_head(12)}no Loom run is linked to it; pass --run <id> (loom runs list "
+        "--namespace local lists runs).\n",
+        "",
+    )
+    assert server.sent[0]["branch"] == "" and gh.calls == []
 
 
 def test_no_open_pr_and_no_run_exits_1(monkeypatch, tmp_path, checkout, capsys) -> None:
@@ -535,11 +611,12 @@ def test_dry_run_lists_what_applying_adds_and_removes(
     monkeypatch, tmp_path, checkout, capsys
 ) -> None:
     gone = {"key": D1["key"], "line": D1["line"], "why": "superseded", "successor_line": ""}
+    later = {"key": D2["key"], "line": D2["line"], "why": "a_later_reason", "successor_line": ""}
     answer = _answer(
         changed=True,
-        decisions=[D2, D3],
+        decisions=[D3],
         added=[D3],
-        removed=[gone],
+        removed=[gone, later],
         body_chars=len(BODY) - 1,
         elsewhere={"count": 2, "prs": [41]},
         redacted=1,
@@ -548,15 +625,29 @@ def test_dry_run_lists_what_applying_adds_and_removes(
     code, out, _ = _pr(capsys, "42")
     assert code == 0
     lines = out.splitlines()
-    at = lines.index("Applying updates the block: adds 1, removes 1; text outside it is unchanged.")
-    assert lines[at + 1 : at + 4] == [
+    at = lines.index("Applying updates the block: adds 1, removes 2; text outside it is unchanged.")
+    assert lines[at + 1 : at + 5] == [
         f"+ {D3['line']}",
         f"- {D1['line']} (superseded)",  # its successor is not one the caller may read
+        f"- {D2['line']}",  # a reason this client has no words for is not named
         "1 span will show as [redacted]; reword the decision in Loom first if that reads badly.",
     ]
-    assert lines[at + 4].startswith("To apply this block: ")
+    assert lines[at + 5].startswith("To apply this block: ")
     elsewhere = "2 decisions from this session belong to its other PRs (acme/shop#41); not added."
     assert elsewhere in lines
+
+
+def test_raw_prints_the_block_after_the_apply_command(
+    monkeypatch, tmp_path, checkout, capsys
+) -> None:
+    _wire(monkeypatch, tmp_path, _Server(_added()))
+    code, out, _ = _pr(capsys, "42", "--raw")
+    assert code == 0
+    lines = out.splitlines()
+    raw = BLOCK.splitlines()
+    assert lines[-len(raw) :] == raw
+    assert lines[-len(raw) - 1].startswith("To apply this block: ")
+    assert "--raw" not in _apply_line(out)
 
 
 def test_dry_run_of_a_current_block_prints_current(monkeypatch, tmp_path, checkout, capsys) -> None:
@@ -644,6 +735,21 @@ def test_json_prints_the_answer_and_exits_by_the_same_rules(
     _wire(monkeypatch, tmp_path, _Server(answer))
     code, out, err = _pr(capsys, "42", "--json")
     assert (code, json.loads(out), err) == (1, answer, "")
+
+
+def test_json_of_a_changed_block_prints_the_answer_alone(
+    monkeypatch, tmp_path, checkout, capsys
+) -> None:
+    answer = _added()
+    _, gh = _wire(monkeypatch, tmp_path, _Server(answer))
+    code, out, err = _pr(capsys, "42", "--json")
+    assert (code, json.loads(out), err) == (0, answer, "")  # no note of an unprinted command
+    assert gh.named("pr edit") == []
+
+    # With --apply it still writes through gh.
+    code, out, err = _pr(capsys, "42", "--json", "--apply")
+    assert (code, json.loads(out), err) == (0, answer, "")
+    assert len(gh.named("pr edit")) == 1
 
 
 def test_a_field_the_server_did_not_apply_is_named(monkeypatch, tmp_path, checkout, capsys) -> None:
@@ -815,6 +921,20 @@ def test_second_apply_is_current(monkeypatch, tmp_path, checkout, capsys, piped)
     assert json.loads(piped.read_text())[f"{REPO}#42"]["hash"] == "aaaaaaaaaaaa"
 
 
+def test_nothing_to_show_on_apply_stores_the_offer_hash(
+    monkeypatch, tmp_path, checkout, capsys, piped
+) -> None:
+    answer = _answer(decisions=[], changed=False, offer_hash="cccccccccccc")
+    _, gh = _wire(monkeypatch, tmp_path, _Server(answer))
+    assert _pr(capsys, "42", "--apply") == (
+        0,
+        f"{_head()}its runs ({RUN}) recorded no decisions; nothing to add.\n",
+        "",
+    )
+    assert gh.named("pr edit") == []
+    assert json.loads(piped.read_text())[f"{REPO}#42"]["hash"] == "cccccccccccc"
+
+
 def test_body_goes_through_a_0600_file(monkeypatch, tmp_path, checkout, capsys, piped) -> None:
     written: list[tuple[str, int, str]] = []
 
@@ -849,6 +969,32 @@ def test_a_failed_edit_exits_2_and_keeps_the_state(
     _wire(monkeypatch, tmp_path, _Server(_added()), gh)
     assert _pr(capsys, "42", "--apply") == (2, "", "HTTP 403: Resource not accessible\n")
     assert not piped.exists()
+
+
+def test_an_edit_gh_does_not_answer_exits_2(monkeypatch, tmp_path, checkout, capsys, piped) -> None:
+    gh = _Gh({"pr edit": subprocess.TimeoutExpired("gh", cli_pr_decisions.GH_TIMEOUT_S)})
+    _wire(monkeypatch, tmp_path, _Server(_added()), gh)
+    assert _pr(capsys, "42", "--apply") == (
+        2,
+        "",
+        "gh did not answer within 20 s; the description may have been written. Run the "
+        "command again to check.\n",
+    )
+    assert not piped.exists()
+
+
+def test_a_state_folder_that_cannot_be_made_exits_2(
+    monkeypatch, tmp_path, checkout, capsys
+) -> None:
+    # A file where ~/.loom goes: refused for every user, root included.
+    blocked = tmp_path / "blocked"
+    blocked.write_text("")
+    monkeypatch.setattr(pr_offer_state, "STATE_PATH", blocked / ".loom" / "pr-decisions.json")
+    _, gh = _wire(monkeypatch, tmp_path, _Server(_added()))
+    code, out, err = _pr(capsys, "42", "--apply")
+    assert (code, out) == (2, "")
+    assert err.startswith("loom pr decisions: ") and str(blocked) in err
+    assert len(err.splitlines()) == 1 and gh.named("pr edit") == []
 
 
 def test_a_run_named_with_run_stores_no_offer_hash(

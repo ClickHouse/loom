@@ -7,9 +7,9 @@ description, the current decisions of the runs behind the PR as the server rende
 
 The repository is `--repo` (host/owner/name), else gh's default repository of the
 checkout, else its origin. On github.com gh reads the PR (sign in with `gh auth login`):
-the one named, else the open PR whose head is the checkout's branch. The runs are the
-ones linked to the PR and the one `--run` names, in `--namespace` (default: the token's);
-with neither, your runs on the PR's head branch.
+the one named, else the open PR of the checkout's branch pushed to its origin. The runs
+are the ones linked to the PR and the one `--run` names, in `--namespace` (default: the
+token's); with neither, your runs on the PR's head branch.
 
 Without `--apply` it prints the decisions with their dashboard links, the block as
 reviewers read it, what applying adds and removes, and the command that applies this
@@ -35,6 +35,7 @@ import asyncio
 import contextlib
 import difflib
 import json
+import math
 import os
 import re
 import shlex
@@ -52,6 +53,7 @@ from loom.cli_curator import _session_options
 from loom.cli_docs import EXIT_FAILED, EXIT_NEGATIVE, EXIT_OK, _escaped, line
 from loom.cli_output import (
     ignored_line,
+    option,
     print_note_lines,
     printed_command,
     session_tail,
@@ -72,6 +74,8 @@ OP: Final = "decision.pr_block"
 GH_TIMEOUT_S: Final = 20  # one gh call: a hung gh never holds the command
 GITHUB: Final = "github.com"  # the one host whose PRs Loom reads with gh
 PR_FILES_MAX: Final = 3_000  # GitHub's list of a PR's files stops here, as `pr_files` does
+FILES_PAGE: Final = 100  # paths a page of GitHub's REST list of a PR's files
+BRANCH_PRS_READ: Final = 30  # open PRs of one branch name read: PRs from forks share names
 APPLY_EVERYWHERE_SHOWN: Final = 3  # private keys printed with their command
 _FIELDS: Final = "body,url,headRefName,files,changedFiles"
 # Degraded parts of the sent description, each with a line of its own.
@@ -120,7 +124,7 @@ class _Pr:
     """The PR a block is for, as the forge read it."""
 
     number: int  # 0 before the PR exists
-    branch: str  # its head branch; the checkout's in a flow with no PR read
+    branch: str  # its head branch; the checkout's ('' if none) in a flow with no PR read
     body: str | None  # its description; None in a paste flow, which sends none
     files: tuple[str, ...] = ()
     complete: bool = True  # `files` holds every changed path
@@ -154,15 +158,21 @@ async def _run(args: argparse.Namespace, base_url: str | None) -> int:
     repo = _repository(args, checkout)
     if not repo:
         return EXIT_FAILED
-    if not args.number and checkout is None:
-        command = f"loom pr decisions <n> --repo{session_tail([repo, *session_words(args)])}"
-        return _fail(PR_LINES["no_branch"].format(command=command))
+    # `find` names a detached HEAD 'HEAD', which no PR has as its head.
+    branch = checkout.branch if checkout and checkout.branch != "HEAD" else ""
+    if not args.number and not branch:
+        words = [repo, *_scope_words(args), *session_words(args)]
+        command = f"loom pr decisions <n> --repo{session_tail(words)}"
+        lacking = "no_branch" if checkout is None else "no_branch_detached"
+        return _fail(PR_LINES[lacking].format(command=command))
     try:
         async with person_session(args, base_url) as agent:
             if not (await agent.capabilities()).has(OP):
                 return _fail(PR_LINES["older_server"])
-            on_github = repo.startswith(f"{GITHUB}/")
-            pr = _github_pr(args, checkout, repo) if on_github else _other_host_pr(args, checkout)
+            if repo.startswith(f"{GITHUB}/"):
+                pr = _github_pr(args, checkout, branch, repo)
+            else:  # gh does not read another host's PRs for Loom: the number given
+                pr = _Pr(args.number or 0, branch, None)
             if isinstance(pr, int):
                 return pr
             answer = await agent.call(OP, _body(args, repo, pr))
@@ -171,15 +181,14 @@ async def _run(args: argparse.Namespace, base_url: str | None) -> int:
         return _fail(PR_LINES["not_readable"].format(repo=repo))
     except LoomError as e:
         return refused("pr decisions", e)
-    out, err, code = _outcome(args, ask, answer)
+    out, notes, code = _outcome(args, ask, answer)
     if args.json:
         print(json.dumps(answer, indent=2))
-    else:
-        for text in out:
-            print(line(text))
+        return code
+    for text in out:
+        print(line(text))
     # The degraded parts were worded above: of the notes, only the fields not applied.
-    ignored = "" if args.json else ignored_line(answer)
-    print_note_lines(note for note in [*map(_escaped, err), ignored] if note)
+    print_note_lines(note for note in [*notes, ignored_line(answer)] if note)
     return code
 
 
@@ -190,8 +199,11 @@ def _fail(text: str, code: int = EXIT_FAILED) -> int:
     return code
 
 
-def _gh(argv: Sequence[str], cwd: str | None = None) -> subprocess.CompletedProcess[str] | None:
-    """gh's run with `argv`; None when gh is missing or does not finish in GH_TIMEOUT_S."""
+def _gh(
+    argv: Sequence[str], cwd: str | None = None, timeout: float = GH_TIMEOUT_S
+) -> subprocess.CompletedProcess[str] | None:
+    """gh's run with `argv`; None when gh is missing or does not finish in `timeout`
+    seconds."""
     try:
         return subprocess.run(
             ["gh", *argv],
@@ -199,7 +211,7 @@ def _gh(argv: Sequence[str], cwd: str | None = None) -> subprocess.CompletedProc
             capture_output=True,
             encoding="utf-8",
             errors="replace",
-            timeout=GH_TIMEOUT_S,
+            timeout=timeout,
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
@@ -230,31 +242,35 @@ def _repository(args: argparse.Namespace, checkout: _checkout.Checkout | None) -
 
 
 def _github_pr(
-    args: argparse.Namespace, checkout: _checkout.Checkout | None, repo: str
+    args: argparse.Namespace, checkout: _checkout.Checkout | None, branch: str, repo: str
 ) -> _Pr | int:
-    """The PR on github.com: the one named, else the open PR of the checkout's branch, as
-    gh reads it; an exit code with its line printed when gh cannot, or `--apply` has no
-    open PR to write."""
+    """The PR on github.com: the one named, else the open PR of the checkout's `branch`
+    pushed to its origin, as gh reads it; an exit code with its line printed when gh
+    cannot, or `--apply` has no open PR to write."""
     no_gh = PR_LINES["no_gh"].format(host=GITHUB)
     auth = _gh(["auth", "status", "--hostname", GITHUB])
     if auth is None or auth.returncode != 0:
         return _fail(no_gh)
-    branch = checkout.branch if checkout else ""  # `_run` refused no number outside one
     if args.number:
         done = _gh(["pr", "view", str(args.number), "--repo", repo, "--json", _FIELDS])
-    else:
-        listed = ["--head", branch, "--state", "open", "--limit", "1"]
-        done = _gh(["pr", "list", "--repo", repo, *listed, "--json", f"number,{_FIELDS}"])
+    else:  # `_run` refused no number without a branch
+        listed = ["--head", branch, "--state", "open", "--limit", str(BRANCH_PRS_READ)]
+        fields = f"number,headRepositoryOwner,{_FIELDS}"
+        done = _gh(["pr", "list", "--repo", repo, *listed, "--json", fields])
     if done is None:
         return _fail(no_gh)
     try:
-        found = json.loads(done.stdout) if done.returncode == 0 else None
+        view = json.loads(done.stdout) if done.returncode == 0 else None
     except ValueError:
-        found = None
-    if found is None:
+        view = None
+    if view is None:
         return _fail(done.stderr.strip() or done.stdout.strip() or no_gh)
-    # `pr view` answers the PR, `pr list` a list of at most one.
-    view = found[0] if isinstance(found, list) and found else found
+    if isinstance(view, list):
+        # `--head` matches the branch name alone, which a PR from any fork may share: the
+        # newest whose head is in the origin's owner (a checkout with none: the repo's).
+        origin = (checkout.remote if checkout else "") or repo
+        owner = _checkout.owner_name(origin).split("/")[0]
+        view = next((pr for pr in view if _head_owner(pr) == owner), None)
     if not isinstance(view, Mapping):
         if args.apply:
             no_pr = PR_LINES["no_open_pr_apply"].format(branch=branch, repo=repo)
@@ -267,26 +283,39 @@ def _github_pr(
     files = [str(f.get("path")) for f in view.get("files") or [] if isinstance(f, Mapping)]
     count = int(view.get("changedFiles") or 0)
     if count > len(files):
-        files = _all_files(repo, n) or files
+        files = _all_files(repo, n, count) or files
     files = files[:PR_FILES_MAX]
     head = str(view.get("headRefName") or "")
     return _Pr(n, head, str(view.get("body") or ""), tuple(files), count <= len(files))
 
 
-def _all_files(repo: str, n: int) -> list[str] | None:
-    """Every changed path of PR `n` from GitHub's REST list, which `gh pr view` cuts at
-    100 and GitHub at 3,000; None when gh does not read it."""
-    page = f"repos/{repo.split('/', 1)[1]}/pulls/{n}/files?per_page=100"
-    done = _gh(["api", "--paginate", "--hostname", GITHUB, page, "--jq", ".[].filename"])
+def _head_owner(view: object) -> str:
+    """The lowercased owner of a listed PR's head repository; '' when gh names none."""
+    owner = view.get("headRepositoryOwner") if isinstance(view, Mapping) else None
+    return str(owner.get("login") or "").lower() if isinstance(owner, Mapping) else ""
+
+
+def _all_files(repo: str, n: int, count: int) -> list[str] | None:
+    """Every changed path of PR `n`, `count` of them, from GitHub's REST list, which
+    `gh pr view` cuts at 100 and GitHub at 3,000; None when gh does not read it."""
+    page = f"repos/{repo.split('/', 1)[1]}/pulls/{n}/files?per_page={FILES_PAGE}"
+    # GH_TIMEOUT_S a page: a hung gh never holds the command, a slow network never cuts
+    # the list, which the hook reads whole too, so their `offer_hash` stays comparable.
+    pages = max(1, min(math.ceil(count / FILES_PAGE), PR_FILES_MAX // FILES_PAGE))
+    argv = ["api", "--paginate", "--hostname", GITHUB, page, "--jq", ".[].filename"]
+    done = _gh(argv, timeout=GH_TIMEOUT_S * pages)
     if done is None or done.returncode != 0:
         return None
     return [path for path in done.stdout.splitlines() if path]
 
 
-def _other_host_pr(args: argparse.Namespace, checkout: _checkout.Checkout | None) -> _Pr:
-    """The PR on a host other than github.com, which gh does not read for Loom: its
-    number, and the checkout's branch."""
-    return _Pr(args.number or 0, checkout.branch if checkout else "", None)
+def _scope_words(args: argparse.Namespace) -> list[str]:
+    """The `--run` and `--namespace` the run was given: a printed command repeats them, so
+    it reads the same runs."""
+    return [
+        *(option("--run", args.run) if args.run else ()),
+        *(option("--namespace", args.namespace) if args.namespace else ()),
+    ]
 
 
 def _body(args: argparse.Namespace, repo: str, pr: _Pr) -> dict[str, Any]:
@@ -305,48 +334,50 @@ def _body(args: argparse.Namespace, repo: str, pr: _Pr) -> dict[str, Any]:
 
 
 def _outcome(
-    args: argparse.Namespace, ask: _Ask, a: Mapping[str, Any]
+    args: argparse.Namespace, ask: _Ask, answer: Mapping[str, Any]
 ) -> tuple[list[str], list[str], int]:
-    """What the answer prints on standard output and on standard error, and the exit
-    code; with `--apply`, the write. The first row that holds decides: the states that
-    show nothing come before any block, paste line or apply command."""
+    """What the answer prints as text, the notes that follow it on standard error, and
+    the exit code; with `--apply`, the write, whose failure is printed here. The first
+    row that holds decides: the states that show nothing come before any block, paste
+    line or apply command."""
     head = (
         PR_LINES["head"].format(repo_name=ask.repo_name, n=ask.pr.number)
         if ask.pr.number
         else PR_LINES["head_branch"].format(branch=ask.pr.branch, repo_name=ask.repo_name)
     )
-    degraded = [str(d) for d in a.get("degraded") or []]
+    degraded = [str(d) for d in answer.get("degraded") or []]
     if unread := [d for d in degraded if d not in _BODY_PARTS]:
         return [head + PR_LINES["degraded"].format(part=_parts(unread))], [], EXIT_NEGATIVE
-    if not a.get("runs"):
-        no_run = PR_LINES["no_run"].format(branch=ask.pr.branch, namespace=ask.namespace)
+    if not answer.get("runs"):
+        lacking = "no_run" if ask.pr.branch else "no_run_no_branch"
+        no_run = PR_LINES[lacking].format(branch=ask.pr.branch, namespace=ask.namespace)
         return [head + no_run], [], EXIT_NEGATIVE
     if "block_markers_broken" in degraded:
         return [head + PR_LINES["broken"]], [], EXIT_NEGATIVE
     if "body_too_long" in degraded:
-        chars = f"{int(a.get('body_chars') or 0):,}"
+        chars = f"{int(answer.get('body_chars') or 0):,}"
         return [head + PR_LINES["too_long"].format(chars=chars)], [], EXIT_NEGATIVE
-    decisions = list(a.get("decisions") or [])
-    changed = bool(a.get("changed"))
+    decisions = list(answer.get("decisions") or [])
+    changed = bool(answer.get("changed"))
     if not decisions and not changed:
-        _remember(args, ask, a)
-        first, *rest = _nothing(args, a)
+        _remember(args, ask, answer)
+        first, *rest = _nothing_to_show(args, answer)
         return [head + first, *rest], [], EXIT_OK
     if ask.pr.body is None:
-        return _paste(args, ask, a)
-    if args.apply and args.expect and a.get("hash") != args.expect:
+        return _paste(args, ask, answer)
+    if args.apply and args.expect and answer.get("hash") != args.expect:
         return [head + PR_LINES["changed"]], [], EXIT_NEGATIVE
-    if args.apply and a.get("edited") and not args.overwrite:
-        return [head + PR_LINES["edited"], *_diff(ask.pr.body, a)], [], EXIT_NEGATIVE
+    if args.apply and answer.get("edited") and not args.overwrite:
+        return [head + PR_LINES["edited"], *_diff(ask.pr.body, answer)], [], EXIT_NEGATIVE
     if not changed:
         if not args.apply:
-            listed = [head + _header(ask, a), *_decision_lines(ask, decisions)]
+            listed = [head + _header(ask, answer), *_decision_lines(ask, decisions)]
             return [*listed, head + PR_LINES["current"]], [], EXIT_OK
-        _remember(args, ask, a)
+        _remember(args, ask, answer)
         return [head + PR_LINES["current"]], [], EXIT_OK
     if args.apply:
-        return _write(args, ask, a, head)
-    return _dry_run(args, ask, a, head), [PR_LINES["dry_run"]], EXIT_OK
+        return _write(args, ask, answer, head)
+    return _dry_run(args, ask, answer, head), [PR_LINES["dry_run"]], EXIT_OK
 
 
 def _parts(codes: Sequence[str]) -> str:
@@ -364,11 +395,11 @@ def _parts(codes: Sequence[str]) -> str:
     return ", ".join(dict.fromkeys(words))
 
 
-def _nothing(args: argparse.Namespace, a: Mapping[str, Any]) -> list[str]:
+def _nothing_to_show(args: argparse.Namespace, answer: Mapping[str, Any]) -> list[str]:
     """Why there is nothing to show, the first line to follow the head: every decision
     kept private (with the commands that let the private ones in), none current, or none
     recorded."""
-    withheld = a.get("withheld") or {}
+    withheld = answer.get("withheld") or {}
     private, sensitive = int(withheld.get("private") or 0), int(withheld.get("sensitive") or 0)
     if private + sensitive:
         kept = count_noun(private + sensitive, "decision")
@@ -391,7 +422,7 @@ def _nothing(args: argparse.Namespace, a: Mapping[str, Any]) -> list[str]:
         if private > len(shown):
             out.append(PR_LINES["and_more"].format(count=private - len(shown)))
         return out
-    gone = a.get("not_current") or {}
+    gone = answer.get("not_current") or {}
     counts = {why: int(gone.get(why) or 0) for why in REASON_WORDS}
     if total := sum(counts.values()):
         reasons = ", ".join(f"{n} {REASON_WORDS[why]}" for why, n in counts.items() if n)
@@ -400,7 +431,7 @@ def _nothing(args: argparse.Namespace, a: Mapping[str, Any]) -> list[str]:
                 decisions=count_noun(total, "decision"), reasons=reasons
             )
         ]
-    return [PR_LINES["no_decisions"].format(runs=", ".join(map(str, a.get("runs") or [])))]
+    return [PR_LINES["no_decisions"].format(runs=", ".join(map(str, answer.get("runs") or [])))]
 
 
 def _word(text: str) -> str:
@@ -409,15 +440,15 @@ def _word(text: str) -> str:
 
 
 def _paste(
-    args: argparse.Namespace, ask: _Ask, a: Mapping[str, Any]
+    args: argparse.Namespace, ask: _Ask, answer: Mapping[str, Any]
 ) -> tuple[list[str], list[str], int]:
     """The block to paste: for a branch with no open PR, or on a host gh does not read for
     Loom, where `--apply` cannot write."""
-    block = str(a.get("block") or "").splitlines()
+    block = str(answer.get("block") or "").splitlines()
     if ask.host == GITHUB:  # no open PR: `--apply` exited before the call
         no_pr = PR_LINES["no_open_pr"].format(branch=ask.pr.branch, repo=ask.repo)
         return [no_pr, *block], [], EXIT_OK
-    forge = FORGE_WORDS.get(str(a.get("forge") or ""), ask.host)
+    forge = FORGE_WORDS.get(str(answer.get("forge") or ""), ask.host)
     code = EXIT_NEGATIVE if args.apply else EXIT_OK
     if ask.pr.number:
         pasted = PR_LINES["paste_forge"].format(
@@ -427,11 +458,12 @@ def _paste(
     return [PR_LINES["paste_forge_unnumbered"].format(forge=forge), *block], [], code
 
 
-def _header(ask: _Ask, a: Mapping[str, Any]) -> str:
+def _header(ask: _Ask, answer: Mapping[str, Any]) -> str:
     """dry_header: the decisions shown, the runs by how they were found, and the
     decisions kept private."""
     groups: dict[str, list[str]] = {}
-    for run_id, source in zip(a.get("runs") or [], a.get("runs_from") or [], strict=False):
+    runs_from = zip(answer.get("runs") or [], answer.get("runs_from") or [], strict=False)
+    for run_id, source in runs_from:
         groups.setdefault(str(source), []).append(str(run_id))
     runs = " and ".join(
         PR_LINES["run_group" if len(ids) == 1 else "runs_group"].format(
@@ -440,7 +472,7 @@ def _header(ask: _Ask, a: Mapping[str, Any]) -> str:
         )
         for source, ids in groups.items()
     )
-    withheld = a.get("withheld") or {}
+    withheld = answer.get("withheld") or {}
     private, sensitive = int(withheld.get("private") or 0), int(withheld.get("sensitive") or 0)
     kept = (
         PR_LINES["kept_tail"].format(
@@ -449,7 +481,7 @@ def _header(ask: _Ask, a: Mapping[str, Any]) -> str:
         if private + sensitive
         else ""
     )
-    decisions = count_noun(len(a.get("decisions") or []), "decision")
+    decisions = count_noun(len(answer.get("decisions") or []), "decision")
     return PR_LINES["dry_header"].format(decisions=decisions, runs=runs, kept=kept)
 
 
@@ -466,107 +498,112 @@ def _decision_lines(ask: _Ask, decisions: Sequence[Mapping[str, Any]]) -> list[s
     return out
 
 
-def _changes(a: Mapping[str, Any]) -> list[str]:
+def _changes(answer: Mapping[str, Any]) -> list[str]:
     """One line a decision applying adds, then one a decision it removes, with why."""
-    out = [PR_LINES["plus"].format(line=d.get("line")) for d in a.get("added") or []]
-    for r in a.get("removed") or []:
+    out = [PR_LINES["plus"].format(line=d.get("line")) for d in answer.get("added") or []]
+    for r in answer.get("removed") or []:
         why, successor = str(r.get("why")), str(r.get("successor_line") or "")
         if why == "superseded" and not successor:
             why = "superseded_hidden"
-        template = PR_LINES.get(f"minus_{why}", PR_LINES["minus_superseded_hidden"])
+        template = PR_LINES.get(f"minus_{why}", PR_LINES["minus_other"])
         out.append(template.format(line=r.get("line"), successor=successor))
     return out
 
 
-def _diff(sent: str, a: Mapping[str, Any]) -> list[str]:
+def _diff(sent: str, answer: Mapping[str, Any]) -> list[str]:
     """The sent description against the answer's, line ends read as the server reads
     them."""
-    before, after = (str(text).replace("\r\n", "\n").splitlines() for text in (sent, a["body"]))
+    before, after = (
+        str(text).replace("\r\n", "\n").splitlines() for text in (sent, answer["body"])
+    )
     return list(difflib.unified_diff(before, after, n=1, lineterm=""))
 
 
-def _remember(args: argparse.Namespace, ask: _Ask, a: Mapping[str, Any]) -> None:
+def _remember(args: argparse.Namespace, ask: _Ask, answer: Mapping[str, Any]) -> None:
     """With `--apply` on an open PR, store the answer's `offer_hash` as what the PR's block
     now is, unless `--run` named a run an offer does not read. A state file that cannot be
     written costs one more offer, never the write."""
     if args.apply and ask.pr.body is not None and not args.run:
         with contextlib.suppress(OSError):
-            pr_offer_state.remember(ask.repo, ask.pr.number, str(a.get("offer_hash") or ""))
+            pr_offer_state.remember(ask.repo, ask.pr.number, str(answer.get("offer_hash") or ""))
 
 
 def _write(
-    args: argparse.Namespace, ask: _Ask, a: Mapping[str, Any], head: str
+    args: argparse.Namespace, ask: _Ask, answer: Mapping[str, Any], head: str
 ) -> tuple[list[str], list[str], int]:
     """Write the answer's description to the PR with gh, through a file only this user
-    reads, deleted after; then what changed."""
+    reads, deleted after; then what changed. A failure is printed on standard error, in
+    both modes."""
     folder = pr_offer_state.STATE_PATH.parent
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd, path = tempfile.mkstemp(dir=folder, prefix=".pr-body-")  # created 0600
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
-            f.write(str(a["body"]))
-        number = str(ask.pr.number)
-        done = _gh(["pr", "edit", number, "--repo", ask.repo, "--body-file", path])
-    finally:
-        with contextlib.suppress(OSError):
-            os.unlink(path)
-    if done is None:
-        return [], [PR_LINES["no_gh"].format(host=GITHUB)], EXIT_FAILED
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd, path = tempfile.mkstemp(dir=folder, prefix=".pr-body-")  # created 0600
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+                f.write(str(answer["body"]))
+            number = str(ask.pr.number)
+            done = _gh(["pr", "edit", number, "--repo", ask.repo, "--body-file", path])
+        finally:
+            with contextlib.suppress(OSError):
+                os.unlink(path)
+    except OSError as e:  # a home this user cannot write: no file for gh to read
+        return [], [], _fail(f"loom pr decisions: {e}")
+    if done is None:  # gh answered `auth status` a moment ago: the edit did not finish
+        return [], [], _fail(PR_LINES["edit_timeout"].format(seconds=GH_TIMEOUT_S))
     if done.returncode != 0:
-        return [], (done.stderr.strip() or done.stdout.strip()).splitlines(), EXIT_FAILED
-    _remember(args, ask, a)
-    decisions, removed = a.get("decisions") or [], a.get("removed") or []
+        return [], [], _fail(done.stderr.strip() or done.stdout.strip())
+    _remember(args, ask, answer)
+    decisions, removed = answer.get("decisions") or [], answer.get("removed") or []
     if not decisions:
         said = PR_LINES["emptied"]
-    elif _had_block(ask, a):
+    elif _had_block(ask, answer):
         said = PR_LINES["updated_block"].format(
-            count=len(decisions), added=len(a.get("added") or []), removed=len(removed)
+            count=len(decisions), added=len(answer.get("added") or []), removed=len(removed)
         )
     else:
         said = PR_LINES["added_block"].format(decisions=count_noun(len(decisions), "decision"))
-    return [head + said, *_changes(a)], [], EXIT_OK
+    return [head + said, *_changes(answer)], [], EXIT_OK
 
 
-def _had_block(ask: _Ask, a: Mapping[str, Any]) -> bool:
+def _had_block(ask: _Ask, answer: Mapping[str, Any]) -> bool:
     """Whether the sent description holds a block: its characters outside one are fewer
     than its own."""
-    return ask.pr.body is not None and int(a.get("body_chars") or 0) < len(ask.pr.body)
+    return ask.pr.body is not None and int(answer.get("body_chars") or 0) < len(ask.pr.body)
 
 
-def _dry_run(args: argparse.Namespace, ask: _Ask, a: Mapping[str, Any], head: str) -> list[str]:
+def _dry_run(
+    args: argparse.Namespace, ask: _Ask, answer: Mapping[str, Any], head: str
+) -> list[str]:
     """A block to add, update or empty: its decisions, its preview, what applying it adds
     and removes, and the command that applies it."""
-    out = [head + _header(ask, a), *_decision_lines(ask, a.get("decisions") or [])]
-    runs, sources = a.get("runs") or [], a.get("runs_from") or []
+    out = [head + _header(ask, answer), *_decision_lines(ask, answer.get("decisions") or [])]
+    runs, sources = answer.get("runs") or [], answer.get("runs_from") or []
     if sources and all(source == "branch" for source in sources):
         out.append(PR_LINES["using_branch_runs"].format(runs=", ".join(runs), branch=ask.pr.branch))
-    elsewhere = a.get("elsewhere") or {}
+    elsewhere = answer.get("elsewhere") or {}
     if count := int(elsewhere.get("count") or 0):
         prs = ", ".join(f"{ask.repo_name}#{n}" for n in elsewhere.get("prs") or [])
         out.append(PR_LINES["elsewhere"].format(decisions=count_noun(count, "decision"), prs=prs))
     out.append(PR_LINES["preview_title"])
-    out += [f"  {text}" if text else "" for text in str(a.get("preview") or "").splitlines()]
-    if _had_block(ask, a):
-        added, removed = len(a.get("added") or []), len(a.get("removed") or [])
+    out += [f"  {text}" if text else "" for text in str(answer.get("preview") or "").splitlines()]
+    if _had_block(ask, answer):
+        added, removed = len(answer.get("added") or []), len(answer.get("removed") or [])
         out.append(PR_LINES["updates"].format(added=added, removed=removed))
     else:
         out.append(PR_LINES["adds"])
-    out += _changes(a)
-    if spans := int(a.get("redacted") or 0):
+    out += _changes(answer)
+    if spans := int(answer.get("redacted") or 0):
         out.append(PR_LINES["redacted"].format(spans=count_noun(spans, "span")))
-    if a.get("edited"):
-        out += [head + PR_LINES["edited"], *_diff(str(ask.pr.body), a)]
+    if answer.get("edited"):
+        out += [head + PR_LINES["edited"], *_diff(str(ask.pr.body), answer)]
     # The command repeats this run's PR, runs and namespace, so it reads the same block.
     words = ["loom", "pr", "decisions", str(ask.pr.number), "--repo", ask.repo]
-    if args.run:
-        words += ["--run", args.run]
-    if args.namespace:
-        words += ["--namespace", args.namespace]
-    after = ["--apply", "--expect", str(a.get("hash") or "")]
-    if a.get("edited"):
+    words += _scope_words(args)
+    after = ["--apply", "--expect", str(answer.get("hash") or "")]
+    if answer.get("edited"):
         after.append("--overwrite")
     command = printed_command(words, session_words(args), after)
     out.append(PR_LINES["apply_command"].format(command=command))
     if args.raw:
-        out += str(a.get("block") or "").splitlines()
+        out += str(answer.get("block") or "").splitlines()
     return out

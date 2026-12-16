@@ -323,9 +323,10 @@ loom pr decisions 42 --repo github.com/acme/shop --apply --expect 9c1e04b7aa21
 renders from the decisions of the runs behind the PR. The repository is `--repo`
 (`host/owner/name`), else gh's default repository of a checkout of a github.com
 repository, which a fork's checkout sets to its upstream, else the checkout's origin. On
-github.com, gh reads the PR: the one named, else the open PR whose head is the checkout's
-branch. The runs are the PR's linked runs and the one `--run` names in `--namespace`
-(default: the token's); with neither, your runs on the PR's head branch.
+github.com, gh reads the PR: the one named, else the open PR of the checkout's branch
+pushed to its origin, since a PR from another fork may have a branch of the same name.
+The runs are the PR's linked runs and the one `--run` names in `--namespace` (default:
+the token's); with neither, your runs on the PR's head branch.
 
 A dry run, the default, prints the decisions with their dashboard links, the block as
 reviewers read it, what applying adds and removes, and the command that applies the
@@ -337,9 +338,9 @@ changes, and a block already current is not written again. With no open PR for t
 branch, or on a host other than github.com (Forgejo included), the command prints the
 block to paste and `--apply` exits 1. `--json` prints the server's answer.
 
-After an apply, or an answer that the PR's block is current, the command stores the
-block's `offer_hash` for the PR in `~/.loom/pr-decisions.json`, which the coding plugins
-read so they offer a PR's block once per change; a run with `--run` stores nothing.
+When `--apply` writes the block, finds it current or finds nothing to add, the command
+stores the block's `offer_hash` for the PR in `~/.loom/pr-decisions.json`, which the coding
+plugins read so they offer a PR's block once per change; a run with `--run` stores nothing.
 Entries older than 90 days are dropped.
 
 The exit code:
@@ -352,8 +353,9 @@ The exit code:
   changed since the dry run, it was edited by hand, or `--apply` has no PR on github.com
   to write.
 - 2: the command could not run: no repository you can read, gh missing or not signed in,
-  a failed gh call, no branch to look a PR up by outside a checkout, a PR that gh resolves
-  to another repository, a refusal of the server, or a server that does not serve
+  a failed gh call, no branch to look a PR up by (outside a checkout or on a detached
+  HEAD), a PR that gh resolves to another repository, a description that could not be
+  handed to gh, a refusal of the server, or a server that does not serve
   `decision.pr_block`.
 
 ### Export and import

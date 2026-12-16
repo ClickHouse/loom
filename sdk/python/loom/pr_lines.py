@@ -48,10 +48,17 @@ PR_LINES: Final[dict[str, str]] = {
     "minus_retired": "- {line} (withdrawn)",
     "minus_expired": "- {line} (expired)",
     "minus_private": "- {line} (now kept private)",
+    # A removal whose `why` this client has no words for (a newer server's).
+    "minus_other": "- {line}",
     "current": "decisions block already current; nothing changed.",  # PR
     "no_run": (  # PR
         "no Loom run is linked to it and none of your runs reported branch {branch}; pass "
         "--run <id> (loom runs list --namespace {namespace} lists runs)."
+    ),
+    # no_run in a flow with no branch: a detached HEAD, or no checkout, on another forge.
+    "no_run_no_branch": (  # PR
+        "no Loom run is linked to it; pass --run <id> (loom runs list --namespace {namespace} "
+        "lists runs)."
     ),
     "no_decisions": "its runs ({runs}) recorded no decisions; nothing to add.",  # PR
     "none_current": (  # PR
@@ -81,6 +88,7 @@ PR_LINES: Final[dict[str, str]] = {
         "--repo <host/owner/name>, or run without --apply to print the block."
     ),
     "no_branch": "No branch to look up outside a checkout; name the PR: {command}",
+    "no_branch_detached": "No branch to look up on a detached HEAD; name the PR: {command}",
     "not_readable": (
         "{repo} is not a repository you can read in Loom; pass --repo <host/owner/name>."
     ),
@@ -112,6 +120,10 @@ PR_LINES: Final[dict[str, str]] = {
     ),
     "other_repo": "gh resolves PR {n} in this checkout to {found}, not {repo}; pass --repo {repo}.",
     "no_gh": "gh is missing or not signed in to {host}: run gh auth login --hostname {host}.",
+    "edit_timeout": (
+        "gh did not answer within {seconds} s; the description may have been written. Run the "
+        "command again to check."
+    ),
     "paste_forge": (
         "{repo_name} is on {forge}: paste the block above at the end of the description of "
         "PR {n}; --apply works on GitHub only."
