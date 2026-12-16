@@ -40,6 +40,7 @@ from typing import Any
 
 from server.memory.domain import code_change
 from server.memory.domain.memory_kinds import served_by_its_head
+from server.memory.domain.transcript_rows import is_hint_key
 
 # Token budget for the verbatim-chunk tail. A module constant, NOT a wire knob —
 # context.pack threads its per-section budget down via max_block_tokens. The
@@ -556,6 +557,13 @@ def assemble_context_block(
         seated = _holds_newest_seat(h)
         # An exact-duplicate excerpt collapses (constraint #3 carve-out).
         if exact and exact in seen_exact and not seated:
+            continue
+        # A hint note (`hint:<session>`) holds several claims: no word rule reads it, and it
+        # takes neither words nor room from the rows after it, so a later stage that leaves
+        # it out has dropped nothing for it.
+        if is_hint_key(getattr(h, "memory_key", "")):
+            kept.append(h)
+            seen_exact.add(exact)
             continue
 
         # A summary served by its head (`summary_chars`, 0 = off) is judged and charged by

@@ -361,9 +361,9 @@ def pack_evidence(
 
     An item that `follows` another is outside the sort and the group cap: it is printed
     directly after that item's line when that line was kept, inside the budget, and one
-    that does not fit is skipped without ending the list, as is an item marked
-    `skip_if_unfit`. The first one printed ends
-    with `DISPUTE_READ`. A kept definition that carries its other claims
+    that does not fit is skipped without ending the list. The first one printed ends
+    with `DISPUTE_READ`. An ordered item marked `skip_if_unfit` that does not fit is
+    skipped too; any other ends the list. A kept definition that carries its other claims
     (`EvidenceItem.others`) ends with `DISPUTE_UNSHOWN` when one of them is not printed
     or its dispute object is incomplete, and the first such line names the read before
     the note when no following item was printed. The room of the note and of that read

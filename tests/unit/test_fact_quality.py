@@ -691,21 +691,6 @@ async def test_a_retry_pass_merges_in_no_second_hint(monkeypatch, quality_filter
     assert ctx.actual_work.get("quality_dropped") == ({"hint": 1} if quality_filter else None)
 
 
-@pytest.mark.asyncio
-async def test_the_lift_count_leaves_out_the_hints_the_cap_took(monkeypatch):
-    from server.memory.app.search import assemble
-
-    chunk = _hit(
-        "chunk:1", "[assistant @ 09-24] the setup notes", source="chunk", sim=0.72, rank=0.9
-    )
-    near = _hit("hint:aa", _ENV_HINT, sim=0.7)
-    far = _hit("hint:bb", _OTHER_HINT, sim=0.65)
-    ctx = _pool(monkeypatch, [chunk, near, far])
-    await assemble._drop_excluded_and_duplicates(ctx)
-    assert [h.memory_key for h in ctx.all_hits] == ["hint:aa", "chunk:1"]
-    assert ctx.actual_work["quality_dropped"] == {"fact_first_lift": 1, "hint": 1}
-
-
 def test_a_hint_line_that_does_not_fit_leaves_the_shorter_lines_after_it():
     from server.memory.domain.evidence_pack import EvidenceItem, pack_evidence
 
@@ -744,3 +729,44 @@ def test_a_recalled_hint_line_is_skipped_when_it_does_not_fit():
         return _hit_evidence(wire(key), "n", group="fact", score=0.5, author="")
 
     assert item("hint:aa").skip_if_unfit and not item("user_coffee_type").skip_if_unfit
+
+
+@pytest.mark.parametrize("words_of", ["short", "long"])
+def test_a_hint_takes_neither_words_nor_room_from_the_block_rows_after_it(words_of):
+    from server.memory.domain.context_block import assemble_context_block
+
+    hint = _hit("hint:aa", _ENV_HINT, rank=0.9)
+    # an anchor row whose words the hint holds, or a chunk that fits only beside no hint
+    row = (
+        _hit("anchor:1", "The default python has no pytest", source="anchor", rank=0.5)
+        if words_of == "short"
+        else _hit("chunk:1", "release notes list " * 14, source="chunk", rank=0.5)
+    )
+    budget = 0 if words_of == "short" else 70
+    out = assemble_context_block([hint, row], top_k=10, max_block_tokens=budget)
+    assert [h.memory_key for h in out] == ["hint:aa", row.memory_key]
+
+
+def test_a_skipped_hint_line_leaves_the_fact_slots_to_the_facts():
+    from server.memory.app.context_pack import _line_group
+    from server.memory.domain.evidence_pack import EvidenceItem, pack_evidence
+
+    def line(key, chars, score, source="fact"):
+        h = SimpleNamespace(memory_key=key, namespace="n", source=source, governed=None)
+        return EvidenceItem(
+            citation=f"memory:n/{key}",
+            text="x" * chars,
+            group=_line_group(h, "n"),
+            score=score,
+            skip_if_unfit=key.startswith("hint:"),
+        )
+
+    items = [
+        line("f1", 800, 0.9),
+        line("hint:aa", 1250, 0.8),
+        line("f2", 300, 0.7),
+        line("f3", 300, 0.6),
+        line("a1", 900, 0.5, source="anchor"),
+    ]
+    packed = pack_evidence(items, char_budget=2000)
+    assert packed.citations == ["memory:n/f1", "memory:n/f2", "memory:n/f3"]

@@ -120,16 +120,7 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
 
         ctx.all_hits, extra_hints = keep_one_hint(ctx.all_hits)
         if extra_hints:
-            dropped = ctx.actual_work.setdefault("quality_dropped", {})
-            dropped["hint"] = len(extra_hints)
-            # The filter counted the hints it lifted; the ones the cap took are not served.
-            lifted = dropped.get("fact_first_lift", 0) - sum(
-                1 for h in extra_hints if "fact_first_lift" in (h.score_components or {})
-            )
-            if lifted > 0:
-                dropped["fact_first_lift"] = lifted
-            else:
-                dropped.pop("fact_first_lift", None)
+            ctx.actual_work.setdefault("quality_dropped", {})["hint"] = len(extra_hints)
 
 
 def _ledger_key_axis(ctx: Any, input: Any, settings_obj: Any) -> None:

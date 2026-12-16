@@ -1674,6 +1674,18 @@ async def _pack_memories(st: _PackState) -> None:
     _put_memories(st, out, hits, actors, tags_of)
 
 
+def _line_group(h: Any, namespace: str) -> str:
+    """The packing group of a hit's line: its resource, else its source and namespace. A
+    governed definition is a group of its own, so the per-group cap never moves one below
+    another row, and so is a hint note, so one skipped as too long holds no fact slot."""
+    if getattr(h, "governed", None):
+        return f"governed:{h.memory_key}"
+    if is_hint_key(h.memory_key):
+        return str(h.memory_key)
+    source = getattr(h, "source", "fact") or "fact"
+    return getattr(h, "source_resource_id", "") or f"{source}:{h.namespace or namespace}"
+
+
 def _put_memories(
     st: _PackState,
     out: MemorySearchOutput,
@@ -1696,20 +1708,10 @@ def _put_memories(
         return
     section = _MemoryLines(input.namespace)
     for h in hits:
-        ns = h.namespace or input.namespace
-        source = getattr(h, "source", "fact") or "fact"
-        resource = getattr(h, "source_resource_id", "") or ""
-        # A governed definition is its own group, so the per-group cap never moves one
-        # below another row.
-        group = (
-            f"governed:{h.memory_key}"
-            if getattr(h, "governed", None)
-            else resource or f"{source}:{ns}"
-        )
         item = _hit_evidence(
             h,
             input.namespace,
-            group=group,
+            group=_line_group(h, input.namespace),
             score=float(getattr(h, "rank_score", 0.0) or 0.0),
             author=_hit_author(actors, input, h, label=_writer_label),
             changed_in=session_change.changed_in(tags_of[id(h)]),
