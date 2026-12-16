@@ -1073,13 +1073,23 @@ async def _event_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await event_refs.cued_in_namespace(
         ORG,
         NS,
+        scope=WHOLE_NAMESPACE,
         cns="code-a" if c["scoped"] else "",
         keys=["k"] if c["scoped"] else (),
         limit=5,
         ch=ch,
     )
     await event_refs.code_namespaces_of(ORG, NS, ch=ch)
-    await event_refs.has_cued_refs(ORG, NS, ["code-a", "repo:0123456789"], ch=ch)
+    repos = ["code-a", "repo:0123456789"]
+    await event_refs.has_cued_refs(ORG, NS, repos, scope=WHOLE_NAMESPACE, ch=ch)
+    memory = (NS, AGENT, "u1", "s1", "k", _REF_MID)
+    await code_links.heads_by_identity(ORG, [memory], scope=WHOLE_NAMESPACE, ch=ch)
+    if c["scoped"]:
+        # a session-start slot narrowed to one session: its refs, its gap check, its heads
+        own = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
+        await event_refs.cued_in_namespace(ORG, NS, scope=own, cns="code-a", limit=5, ch=ch)
+        await event_refs.has_cued_refs(ORG, NS, repos, scope=own, ch=ch)
+        await code_links.heads_by_identity(ORG, [memory], scope=own, ch=ch)
     await event_refs.ref_repos(ch=ch)
     head = {"namespace": NS, "agent": AGENT, "user_id": "-", "session_id": "-", "memory_key": "k"}
     await event_refs.first_written(ORG, [head | {"mid": _REF_MID, "sha": "a" * 64}], ch=ch)
