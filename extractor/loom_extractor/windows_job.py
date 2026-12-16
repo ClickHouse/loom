@@ -126,14 +126,16 @@ def container_sid(name: str) -> str:
 
 
 def profile_environment(name: str) -> dict[str, str]:
-    """The profile's own folders. CreateProcess requires all three even for a probe."""
+    """The helper needs the host base. Windows appends Packages/<name>/AC
+    when it builds the AppContainer environment for the parser.
+    """
     path = c.c_wchar_p()
     result = userenv.GetAppContainerFolderPath(container_sid(name), c.byref(path))
     if result or not path.value:
         raise OSError(f"cannot locate parser AppContainer ({result})")
     try:
         temp = str(Path(path.value) / "Temp")
-        return {"LOCALAPPDATA": path.value, "TEMP": temp, "TMP": temp}
+        return {"LOCALAPPDATA": os.environ["LOCALAPPDATA"], "TEMP": temp, "TMP": temp}
     finally:
         c.WinDLL("ole32").CoTaskMemFree(path)
 
