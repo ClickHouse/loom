@@ -1745,11 +1745,7 @@ async def test_a_deferred_delete_leaves_one_job_the_worker_finishes(
     assert len(await _open_check_jobs(pg_conn, org)) == 1
     assert (await _head(pg_conn, org, ns, "k"))["gone"] is not None
     assert _tombstoned_events(ch_client, org, ns) == 0
-
-    async def published() -> bool:
-        return live_vectors() == 1
-
-    await eventually(published, max_wait=30, description="the removed version's vectors")
+    assert live_vectors() == 1  # the deferred delete leaves the vectors to the worker
     checks = ch_client.query(
         "SELECT count() FROM loom.delete_version_checks WHERE org = {org:String}",
         parameters={"org": org},
