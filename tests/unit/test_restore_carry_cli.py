@@ -2375,6 +2375,43 @@ def test_a_session_erasure_whose_last_census_is_before_the_point_runs_no_step(
     assert [name for name, _ in copy.issued] == ["erasure"] and len(unrun) == 1
 
 
+def test_a_session_completion_in_the_copy_stands_only_for_a_last_census_before_the_point(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The recovery worker can list a session saga before a run completes it and resume it
+    once a turn lands: that run deletes the turn. A completed row the copy holds from
+    before the point stands for the saga's last run only when that run's census, or for
+    an older build's receipt, which names none, its receipt, is earlier than the point
+    less the clocks' skew: else every step runs. The apply's own completed row stands for
+    it, so the record applied again issues nothing."""
+    from server.storage.retention_state import CLOCK_MARGIN_S
+
+    completed = [_ledger("completed", []) | {"saga_scope": "session"}]
+
+    def applied(entry: dict[str, Any], *, apply: bool = True, again: bool = False) -> list[str]:
+        ch = RecordingCH().on("AND (last_checkpoint_at < {before:DateTime}", completed)
+        ch.on("SELECT 1 AS hit FROM loom.erasure_requests", [{"hit": 1}] if again else [])
+        copy = _Copy(monkeypatch, _copy(ch))
+        assert _run(_record(tmp_path, entry), apply=apply, ch=copy.ch) == 0
+        return copy.names()
+
+    later = _erasure(AFTER) | _SESSION | {"verified_at": _iso(POINT + timedelta(minutes=5))}
+    assert applied(later, apply=False) == []
+    assert f"at {_iso(AFTER)}: would issue\n" in capsys.readouterr().out
+    assert applied(later) == ["erasure"]
+    assert f"at {_iso(AFTER)}: issued, residue 0\n" in capsys.readouterr().out
+    assert applied(later, again=True) == []
+    assert ": skipped: completed in the copy by an earlier apply\n" in capsys.readouterr().out
+    early = POINT - timedelta(seconds=CLOCK_MARGIN_S + 1)
+    assert applied(later | {"verified_at": _iso(early)}) == []
+    assert ": skipped: completed in the copy\n" in capsys.readouterr().out
+    skewed = POINT - timedelta(seconds=CLOCK_MARGIN_S - 1)
+    assert applied(later | {"verified_at": _iso(skewed)}) == ["erasure"]
+    older = later | {"verified_at": ""}
+    assert applied(older) == ["erasure"]
+    assert applied(older | {"at": _iso(early)}) == []
+
+
 def test_a_session_erasure_runs_every_step_unless_the_copy_holds_its_checkpoint(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

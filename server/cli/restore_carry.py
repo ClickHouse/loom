@@ -1835,13 +1835,15 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     copy, and its last run deleted them. The copy's ledger row then reads completed, with
     a census of the copy. A copy from after that run's census, which found the session
     empty, holds its deletes and the turns written since, which it kept: no step runs,
-    and its receipt and completed row are written (`saga.complete_session_carried`)."""
+    and its receipt and completed row are written (`saga.complete_session_carried`). A
+    completed row of a session saga from before the point stands only for a last run
+    from before it (`_last_run_before_point`)."""
     from server.erasure.app.saga import audit_namespace, complete_session_carried
     from server.erasure.store.ledger import trusted_row
 
     org, erasure_id = str(e["org"]), str(e["id"])
     trusted = await trusted_row(org, erasure_id, before=run.point, actor=run.actor, ch=run.ch)
-    if trusted is not None and trusted["status"] == "completed":
+    if trusted is not None and trusted["status"] == "completed" and _last_run_before_point(run, e):
         return "skipped: completed in the copy"
     # The live ledger leaves out a request older than its window, an apply's rows too.
     applied = {"id": erasure_id, "org": org, "actor": run.actor}
@@ -1879,12 +1881,11 @@ def _verified_before_point(
     Past the ledger's window the point alone decides."""
     from server.erasure.app.saga_steps import SESSION_STEPS
     from server.erasure.domain.ledger_sql import SESSION_ROW_DAYS
-    from server.storage.retention_state import CLOCK_MARGIN_S
 
     if e["scope_type"] != "session" or not e.get("verified_at"):
         return None
     verified_at = datetime.fromisoformat(e["verified_at"])
-    if verified_at >= run.point.replace(microsecond=0) - timedelta(seconds=CLOCK_MARGIN_S):
+    if not _before_point(run, verified_at):
         return None
     window = datetime.now(UTC) - timedelta(days=SESSION_ROW_DAYS)
     if datetime.fromisoformat(e["requested_at"]) > window:
@@ -1892,6 +1893,26 @@ def _verified_before_point(
         if trusted is None or not steps <= set(trusted["done"]):
             return None
     return verified_at
+
+
+def _last_run_before_point(run: _Apply, e: dict[str, Any]) -> bool:
+    """Whether the copy holds what the last run of erasure `e` deleted, so that its
+    completed row from before the point stands for that run. Every saga but a session's
+    fences its scope's writes. A session saga fences none, and the recovery worker can
+    resume one it listed before a run completed it: that later run deletes the turns
+    written since. The copy holds its deletes when its census, or for an older build's
+    receipt, which names none, its receipt, which follows it, is before the point."""
+    if e["scope_type"] != "session":
+        return True
+    return _before_point(run, datetime.fromisoformat(e.get("verified_at") or e["at"]))
+
+
+def _before_point(run: _Apply, at: datetime) -> bool:
+    """Whether `at`, a time on the store's server, is before the point less the clocks'
+    skew, the point read to the second as `trusted_row` reads it."""
+    from server.storage.retention_state import CLOCK_MARGIN_S
+
+    return at < run.point.replace(microsecond=0) - timedelta(seconds=CLOCK_MARGIN_S)
 
 
 def _not_restored() -> set[str]:

@@ -768,3 +768,102 @@ async def test_a_backup_between_a_session_census_and_its_receipt_keeps_the_turn_
     held = ch_client.query(turns, parameters={"o": o.org}, settings=_SEQUENTIAL).result_rows
     assert [r[0] for r in held] == ["m-after"]
     assert erasure_id not in await resumable()
+
+
+async def test_a_session_run_after_the_backup_runs_again_over_an_earlier_completion(
+    control_plane_url: str,
+    mint_test_token: Any,
+    store: Any,
+    ch_client: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A session saga completes, a turn lands, and the backup is taken. A run of the saga
+    again after it, as the recovery worker's resume of a row it listed before the
+    completion, deletes the turn: its census is later than the point. The copy reads the
+    saga completed before the point and holds the turn, so the apply runs every step,
+    which deletes it. Applied again, the record issues nothing, and a turn written to the
+    copy since stays."""
+    from server.cli import restore_carry
+    from server.core import instances
+    from server.erasure.api.erasure import ErasureRequestInput
+    from server.erasure.app import saga
+    from server.knowledge.store import connected_accounts
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+
+    async def no_worker_ran(ch: Any = None) -> int:
+        return 0
+
+    async def none_live(ch: Any, **_: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
+    monkeypatch.setattr(instances, "read_live", none_live)
+    o = _Org(control_plane_url, mint_test_token)
+    columns = ["org", "namespace", "agent", "thread_id", "msg_id", "role", "content", "ts"]
+
+    def turn(msg_id: str) -> None:
+        row = [o.org, o.ns, "a", "s-rerun", msg_id, "user", f"turn {msg_id}", datetime.now(UTC)]
+        ch_client.insert("loom.conversations", [row], column_names=columns)
+
+    def turns() -> list[str]:
+        sql = (
+            "SELECT msg_id FROM loom.conversations WHERE org = {o:String} "
+            "AND thread_id = 's-rerun' ORDER BY msg_id"
+        )
+        rows = ch_client.query(sql, parameters={"o": o.org}, settings=_SEQUENTIAL).result_rows
+        return [r[0] for r in rows]
+
+    scope = json.dumps({"namespace": o.ns, "session_id": "s-rerun"}, sort_keys=True)
+    request = ErasureRequestInput(
+        org=o.org, scope_type="session", scope_value=scope, requester="drill"
+    )
+    input_obj, row, erasure_id, now = await saga.begin_erasure(request)
+
+    async def run(*, started: bool) -> None:
+        async with saga.saga_session():
+            out = await saga.run_saga(
+                input=input_obj,
+                row=row,
+                erasure_id=erasure_id,
+                requested_at=now,
+                previously_completed=set(),
+                started=started,
+            )
+        assert out.status == "completed", out
+
+    turn("m-before")
+    await run(started=True)
+    turn("m-between")
+    await asyncio.sleep(1.1)  # the completed row's second is before the point's
+    point = datetime.now(UTC).replace(microsecond=0)
+    await asyncio.sleep(1.1)  # the backup starts after the point's second
+    backup = {t: _rows(ch_client, o.org, t) for t in _TABLES}
+    await run(started=False)
+    assert turns() == []
+    await _proved(store, datetime.now(UTC) - timedelta(days=30))
+    record = tmp_path / "carry.jsonl"
+    assert await restore_carry.export(store, record, orgs={o.org}) == 0
+    entries = [json.loads(line) for line in record.read_text().splitlines()[1:]]
+    (carried,) = [e for e in entries if e["kind"] == "erasure" and e["id"] == erasure_id]
+    assert datetime.fromisoformat(carried["verified_at"]) > point, carried
+
+    for t, rows in backup.items():
+        ch_client.command(f"DELETE FROM loom.{t} WHERE org = {{o:String}}", parameters={"o": o.org})
+        if rows.result_rows:
+            ch_client.insert(f"loom.{t}", rows.result_rows, column_names=rows.column_names)
+    assert turns() == ["m-between"]
+
+    async def applied() -> str:
+        with pipeline_actor(cli_actor("restore-carry")):
+            assert await restore_carry.apply_record(record, point, apply=True, ch=store) == 0
+        out = capsys.readouterr().out
+        (line,) = [x for x in out.splitlines() if f" erasure {erasure_id} " in x]
+        return line
+
+    assert ": issued, residue 0" in await applied()
+    assert turns() == []
+    turn("m-copy")
+    assert (await applied()).endswith(": skipped: completed in the copy by an earlier apply")
+    assert turns() == ["m-copy"]

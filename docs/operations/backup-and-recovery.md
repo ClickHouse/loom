@@ -812,7 +812,11 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   ledger can hold the saga's rows, 6 days from its request, the copy must also hold a
   checkpoint from before `--point` naming every step; past them `--point` alone decides.
   A later census, a copy without that checkpoint, or no `verified_at` runs every step
-  again, which deletes a turn written since that the copy holds. The apply
+  again, which deletes a turn written since that the copy holds. A completed row of the
+  saga that the copy holds from before `--point` is trusted only when that census, or
+  with no `verified_at` the erasure's time in the file, is as far before `--point`: the
+  recovery worker can resume a saga it listed before a run completed it, and that later
+  run deleted the turns written since. The apply
   writes its receipt and completed row in the copy, so the recovery worker resumes no
   checkpoint the backup copied, whose census would count those turns and run the steps
   again. When the receipt or the completed row is not written, the apply fails the entry:
