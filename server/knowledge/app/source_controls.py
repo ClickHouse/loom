@@ -955,7 +955,7 @@ async def _follow_on(
             or now_check.shown(utc_now()) != "done"
         )
         if not moved and not deletes:  # deletes nothing: on at once
-            await write_controls(src, after, actor=writer_actor())
+            await write_controls(src, after, actor=writer_actor(), raw_scope=stored.raw_scope)
             await _clear_blocked(src, (RETENTION_UNREADABLE,))
         elif not moved:
             if state.stored is None:  # rewrite an unreadable row with the values in force
@@ -1034,7 +1034,7 @@ async def _follow_off(
         moved = fresh.fingerprint() != state.fingerprint()
         if not moved:
             await _add_unsettled(src, ids)
-            await write_controls(src, after, actor=writer_actor())
+            await write_controls(src, after, actor=writer_actor(), raw_scope=stored.raw_scope)
             await _clear_blocked(src, (RETENTION_UNREADABLE,))
     if moved:
         if not fresh.changes_readable:

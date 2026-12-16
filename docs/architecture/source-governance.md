@@ -193,6 +193,9 @@ it, the confirm compares the state it planned against with a fresh read (control
 changes, source id) and refuses with the current counts when it moved. Statements under
 the lease are bounded: a confirm that deletes nothing takes at most 7, one that opens a
 change at most 8 (10 when it also rewrites an unreadable controls row), a cancel 7.
+Turning `follow_store` on also re-reads the store check: at most 8 when it deletes
+nothing, 9 when it opens a change (11 with the rewrite). Turning it off takes at most 9,
+since it also writes `unsettled` (2 statements); starting a check takes 5.
 Governance takes the source's turn lease first, then the sources lease, the same order a
 sync turn takes them.
 
@@ -504,7 +507,8 @@ candidate: the check stays done with its candidates, and **Review and turn on…
 the same documents until the check goes stale or is replaced. `follow_store: false` is in
 force at once. Under the lease it puts the follow id and the ids of the checks that turned
 the switch on into `unsettled`, then writes the controls; after the lease it cancels their
-candidates. A retry finds the switch off and answers unchanged, so governance finishes a
+candidates. Either switch, like a retention save, rewrites a controls row that does not
+decode with the defaults and clears `retention_unreadable`. A retry finds the switch off and answers unchanged, so governance finishes a
 cancel the op did not. A governance pass that reads the new controls removes nothing, and
 one that read the old ones stops at its next batch's version check. A held transcript that
 check found stays deferred and is removed when its hold is released

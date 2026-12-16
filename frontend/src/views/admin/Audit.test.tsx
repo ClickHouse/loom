@@ -1275,6 +1275,13 @@ describe("Audit previews and passes", () => {
     expect(api.listAuditLog).toHaveBeenCalledTimes(1);
   });
 
+  it("names a started store check, which changes no retention", async () => {
+    vi.mocked(api.listAuditLog).mockResolvedValueOnce({ rows: [retention("store_check")] });
+    render(<Audit />);
+    expect(await screen.findByText("Store check started for board-calls")).toBeTruthy();
+    expect(screen.queryByText("Retention changed for board-calls")).toBeNull();
+  });
+
   it("draws an automatic pass's rows as one line", async () => {
     const removal = (cause: string) =>
       row(

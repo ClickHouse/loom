@@ -451,15 +451,21 @@ def test_a_slack_source_takes_retention(world: World) -> None:
     assert call(retention_days=30).retention_days == 30
 
 
-def test_an_unreadable_controls_row_is_rewritten_by_a_call_that_deletes_nothing(
-    world: World,
-) -> None:
-    world.controls.append(
+def _unreadable(w: World) -> None:
+    """A controls row of the live source id that does not decode, and its block."""
+    w.controls.append(
         store.controls_row(
-            world.src, source_controls.defaults("recording", SID), "", actor="x", version=1
+            w.src, source_controls.defaults("recording", SID), "", actor="x", version=1
         )
         | {"retention_scope": "every"}
     )
+    w.sync = {"detail": json.dumps({"blocked": ["retention_unreadable"]})}
+
+
+def test_an_unreadable_controls_row_is_rewritten_by_a_call_that_deletes_nothing(
+    world: World,
+) -> None:
+    _unreadable(world)
     assert call(retention_days=30, dry_run=True).retention_unreadable
     out = call(retention_days=365)
     assert out.retention_days == 365 and not out.retention_unreadable
@@ -773,6 +779,54 @@ def test_turning_it_off_beside_a_pending_retention_change_is_refused(world: Worl
     assert world.cancelled == []
     call(cancel_pending="pc_1")
     assert not call(follow_store=False).follow_store
+
+
+# Fails when a follow change re-reads the unreadable row under the lease: it answered 500,
+# after the turn-off had written its ids into `unsettled`.
+def test_turning_it_on_or_off_over_an_unreadable_row_rewrites_it(world: World) -> None:
+    world.done_check()  # found nothing: on at once
+    _unreadable(world)
+    on = call(follow_store=True)
+    assert on.changed and on.follow_store and not on.retention_unreadable
+    assert world.in_lease[0] == [
+        "source",
+        "read controls",
+        "read changes",
+        "read check",
+        "controls version",
+        "insert controls",
+        "read sync state",
+        "insert sync state",
+    ]
+    assert world.newest(world.controls, "source_name")[NAME]["retention_scope"] == ""
+    assert json.loads(world.sync["detail"])["blocked"] == []
+    _unreadable(world)
+    before = len(world.in_lease)
+    off = call(follow_store=False)
+    assert off.changed and not off.follow_store and not off.retention_unreadable
+    assert world.in_lease[before] == [
+        "source",
+        "read controls",
+        "read changes",
+        "read governance row",
+        "insert governance row",
+        "controls version",
+        "insert controls",
+        "read sync state",
+        "insert sync state",
+    ]
+    assert world.newest(world.controls, "source_name")[NAME]["retention_scope"] == ""
+    assert json.loads(world.sync["detail"])["blocked"] == []
+
+
+def test_turning_it_on_over_an_unreadable_row_that_opens_a_change_holds_it_for_eleven(
+    world: World,
+) -> None:
+    world.done_check("zoom://rec/1")
+    _unreadable(world)
+    assert _follow_confirmed(world).pending_change.id == "pc_1"
+    (held,) = world.in_lease[:1]
+    assert len(held) == 11 and held.count("insert controls") == 1
 
 
 def test_turning_it_off_where_it_is_off_changes_nothing(world: World) -> None:
