@@ -959,3 +959,18 @@ def test_a_js_exclude_on_a_typescript_only_tree_drops_no_members_outside_a_repos
     _write(tmp_path, "app/tsconfig.json", json.dumps({"include": ["src"]}))
     _write(tmp_path, "app/src/a.ts", "export const a = 1;\n")
     assert discover_umbrella_projects(tmp_path) == ["app", "."]
+
+
+def test_an_extension_include_does_not_reach_a_member_without_that_extension(
+    tmp_path: Path,
+) -> None:
+    """`include: ["**/*.ts"]` matches no file under a directory holding only a
+    README and its tsconfig, so that directory is not a member: the probe is
+    the tracked files, not a synthetic `.ts` name."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["**/*.ts"]}))
+    _write(tmp_path, "docs/tsconfig.json", "{}")
+    _write(tmp_path, "docs/README.md", "hello\n")
+    _write(tmp_path, "app/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(tmp_path, "app/a.ts", "export const a = 1;\n")
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["app", "."]
