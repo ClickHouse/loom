@@ -2500,18 +2500,20 @@ async def _discussion_turn_backfill(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _speaker_matches(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every statement of a speaker preview: the org's namespaces with meetings or chats
     (S0, never a reserved name on either leg), the heads, live and deleted, whose map at
-    the head's revision names a person key (S1, S1d), the namespaces whose maps do (S1m),
-    the unmapped heads (S2), what cannot be checked per source (S3m), a source's label
-    counts by label and its most common labels (S4), the titles that name the person in
-    one namespace and in several (S5, S5m), and the map keys of the heads ClickHouse is
-    still owed (S7)."""
+    the head's revision names a person key (S1, S1d) and their counts (S1c, S1dc), the
+    namespaces whose maps do (S1m), the unmapped heads (S2), what cannot be checked per
+    source (S3m), a source's label counts by label and its most common labels (S4), the
+    titles that name the person in one namespace and in several (S5, S5m), and the map
+    keys of the heads ClickHouse is still owed (S7)."""
     from server.knowledge.store import speaker_matches as store
 
     keys = ["email:ana@acme.com", "name:ana ruiz", "slack_id:u0123abc"]
-    needles = ["ana ruiz", "ana-ruiz", "anaruiz"]
+    needles = {("ana", "ruiz"), ("ana",)}
     await store.discussion_namespaces(ORG, limit=10_001, ch=ch)
     await store.candidate_uris(ORG, NS, keys, limit=1001, ch=ch)
     await store.deleted_candidate_uris(ORG, NS, keys, limit=1001, ch=ch)
+    await store.candidate_count(ORG, NS, keys, deleted=False, ch=ch)
+    await store.candidate_count(ORG, NS, keys, deleted=True, ch=ch)
     await store.namespaces_matching(ORG, [NS, "n2"], keys, limit=500, ch=ch)
     await store.pending_uris(ORG, NS, limit=2001, ch=ch)
     await store.unchecked_counts(ORG, [NS, "n2"], ch=ch)

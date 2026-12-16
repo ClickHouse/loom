@@ -47,7 +47,7 @@ from server.erasure.domain.person_hash import (
     text_names_person,
     title_token_sequences,
 )
-from server.erasure.domain.scopes import MAX_SPEAKER_NAMESPACES
+from server.erasure.domain.scopes import MAX_PREVIEW_DOCUMENTS, MAX_SPEAKER_NAMESPACES
 from server.knowledge.app import legal_holds
 from server.knowledge.app import speaker_documents as docs
 from server.knowledge.domain.discussion import normalize_name
@@ -58,7 +58,6 @@ from server.memory.app.speaker_decisions import FoundDecision
 from server.memory.domain.lineage import item_time_of, item_type_of
 from server.operations.base import Role
 
-MAX_PREVIEW_DOCUMENTS = 1000  # not a setting: per namespace, live and deleted each
 PAGE = 20  # not a setting: documents held in memory at once by one block
 MAX_TITLES = 200  # not a setting: titles listed per namespace
 MAX_DECISIONS_LISTED = 500  # not a setting: quoting and naming decisions listed, each
@@ -130,16 +129,6 @@ def _check_named(input: ErasureSpeakerPreviewInput, searched: Sequence[str]) -> 
         raise ValidationError("selection names a namespace the preview does not search")
 
 
-def _title_needles(names: Sequence[str], emails: Sequence[str]) -> list[str]:
-    """What the title statements search for, case ignored: each strong token sequence
-    joined as a title, a file or a channel name joins it. `text_names_person` decides."""
-    out: set[str] = set()
-    for tokens in title_token_sequences(names, emails):
-        joins = (" ", "-", "_", ".", "") if len(tokens) > 1 else (" ",)
-        out.update(j.join(tokens) for j in joins)
-    return sorted(out)
-
-
 @dataclass(frozen=True, slots=True)
 class _Triage:
     full: frozenset[str]  # namespaces that get a full block
@@ -157,7 +146,7 @@ async def _triage(
         org, namespaces, person.speaker_keys(), limit=MAX_SPEAKER_NAMESPACES
     )
     counts = await docs.unchecked_counts_org(org, namespaces)
-    needles = _title_needles(sorted(person.names), sorted(person.emails))
+    needles = title_token_sequences(person.names, person.emails)
     titles = await docs.titles_naming_org(org, namespaces, needles, limit_by=MAX_TITLES)
     full = set(matching)
     full |= set(input.selection) | set(input.earlier) | set(input.earlier_revisions)
@@ -184,20 +173,23 @@ class _Ctx:
 
 
 async def speaker_preview(
-    input: ErasureSpeakerPreviewInput, *, caller: AuthInfo | None
+    input: ErasureSpeakerPreviewInput,
+    *,
+    caller: AuthInfo | None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> ErasureSpeakerPreviewOutput:
     namespaces, past_cap = await _authorized_namespaces(input, caller)
     _check_named(input, namespaces)
     ids = input.identifiers
     person = sm.ClearPerson.of(ids.emails, ids.slack_user_ids, ids.speaker_names)
-    deadline = time.monotonic() + PREVIEW_DEADLINE_S
+    deadline = clock() + PREVIEW_DEADLINE_S
     srcs = await docs.sources_of(input.org, namespaces)
     slack = await docs.resolve_slack_org(srcs, sorted(person.emails))
     triage = await _triage(input, namespaces, person.with_slack(slack.all_resolved()))
     ctx = _Ctx(
         input=input,
         person=person,
-        needles=title_token_sequences(sorted(person.names), sorted(person.emails)),
+        needles=title_token_sequences(person.names, person.emails),
         given=sm.given_tokens(sorted(person.names), sorted(person.emails)),
         srcs=srcs,
         triage=triage,
@@ -205,7 +197,7 @@ async def speaker_preview(
     )
 
     async def one(ns: str) -> SpeakerPreviewNamespace | None:
-        if time.monotonic() > deadline:
+        if clock() > deadline:
             return None
         found, missed = slack.of_namespace(ns)
         resolved = [
@@ -217,10 +209,11 @@ async def speaker_preview(
             return await _light_block(ctx, ns, missed, resolved)
         try:
             held = await legal_holds.held_set(input.org, ns)
-        except HoldsUnreadable as e:
-            raise HoldsUnreadableError(_HOLDS_UNREAD) from e
-        try:
             return await _namespace_block(ctx, ns, person_ns, held, missed, resolved)
+        except HoldsUnreadable as e:
+            # The hold set, or a page's source tags (`held_documents`): never list a held
+            # document as erasable.
+            raise HoldsUnreadableError(_HOLDS_UNREAD) from e
         except docs.OwedHeadsTooMany:
             return None
 
@@ -285,23 +278,37 @@ class _Block:
     gone_listed: int = 0
 
 
+async def _matching(org: str, ns: str, keys: list[str], *, deleted: bool) -> tuple[set[str], int]:
+    """S1 (S1d with `deleted`) read one past MAX_PREVIEW_DOCUMENTS, and how many heads it
+    holds in all: counted (S1c) only when the read is full."""
+    read = docs.deleted_candidate_uris if deleted else docs.candidate_uris
+    uris = await read(org, ns, keys, limit=MAX_PREVIEW_DOCUMENTS + 1)
+    if len(uris) <= MAX_PREVIEW_DOCUMENTS:
+        return set(uris), len(uris)
+    return set(uris), await docs.candidate_count(org, ns, keys, deleted=deleted)
+
+
 async def _candidates(
     ctx: _Ctx, ns: str, person: sm.ClearPerson
 ) -> tuple[list[str], list[str], int, bool]:
     """(live addresses, deleted addresses, matches past the cap, whether the unmapped
     heads were cut): S1 and S1d, the heads ClickHouse is still owed, and with names the
-    heads no map places (S2)."""
+    heads no map places (S2). The heads past the cap are S1's and S1d's unread rows plus
+    what the lists hold past it; an owed head is compared with the rows read."""
     org, keys = ctx.input.org, person.speaker_keys()
     owed = await docs.owed_heads(org, ns)
-    live = set(await docs.candidate_uris(org, ns, keys, limit=MAX_PREVIEW_DOCUMENTS + 1))
-    gone = set(await docs.deleted_candidate_uris(org, ns, keys, limit=MAX_PREVIEW_DOCUMENTS + 1))
+    live, live_total = await _matching(org, ns, keys, deleted=False)
+    gone, gone_total = await _matching(org, ns, keys, deleted=True)
+    unread = live_total - len(live) + gone_total - len(gone)
     for h in owed:
         if sm.key_basis(person, h.keys):
             (gone if h.deleted else live).add(h.source_uri)
             (live if h.deleted else gone).discard(h.source_uri)
     live_list, gone_list = sorted(live), sorted(gone - live)
-    more = max(0, len(live_list) - MAX_PREVIEW_DOCUMENTS) + max(
-        0, len(gone_list) - MAX_PREVIEW_DOCUMENTS
+    more = (
+        unread
+        + max(0, len(live_list) - MAX_PREVIEW_DOCUMENTS)
+        + max(0, len(gone_list) - MAX_PREVIEW_DOCUMENTS)
     )
     live_list, gone_list = live_list[:MAX_PREVIEW_DOCUMENTS], gone_list[:MAX_PREVIEW_DOCUMENTS]
     cut = False
@@ -416,11 +423,13 @@ def _take(
         block.more += 1
         return
     chosen = ctx.input.selection.get(ns, {}).get(d.source_uri)
-    m = m_all
+    m, names = m_all, list(m_all.labels)
     if chosen is not None:
+        # The selection narrows the document to the matched labels it names; a name it
+        # names that does not occur here selects nothing.
         keys = frozenset(person.selection_key(c) for c in chosen)
         m = sm.match_turn_map(person, d.turn_map, d.text, selected=keys)
-    names = list(chosen) if chosen is not None else list(m_all.labels)
+        names = [n for n in m_all.labels if person.selection_key(n) in keys]
     holds = [hold_label(n) for n in hold_nos]
     block.documents.append(_document(d, m_all, m, names, holds, deleted=deleted))
     if deleted:
@@ -480,12 +489,14 @@ def _document(
 
 
 async def _keep_decisions(ctx: _Ctx, block: _Block, found: Sequence[FoundDecision]) -> None:
-    """List the decisions in namespaces the caller administers; count the others."""
+    """List the decisions in namespaces the caller administers, one that quotes the person
+    on any page as quoting only; count the others."""
     for f in found:
         ns = f.key[0]
         if not await ctx.may_admin(ns):
             block.outside.add(f.memory_id)
         elif f.quoting:
+            block.naming.pop(f.memory_id, None)
             block.quoting.setdefault(
                 f.memory_id,
                 SpeakerQuotingDecision(
@@ -691,7 +702,7 @@ async def _suggestions(
     if not candidates:
         return []
     keys = sorted(f"name:{c}" for c in candidates)
-    counted = await docs.label_counts(org, ns, keys, source_names=[], per_source=len(keys) or 1)
+    counted = await docs.label_counts(org, ns, keys, source_names=[], per_source=len(keys))
     by_label: dict[str, list[docs.LabelCount]] = {}
     for row in counted:
         by_label.setdefault(row.label.removeprefix("name:"), []).append(row)
@@ -742,7 +753,8 @@ async def _titles(
     hits = {h.source_uri: h for h in ctx.triage.titles.get(ns, ())}
     labels = [s.label for s in suggestions]
     if labels:
-        for h in await docs.titles_naming(org, ns, _title_needles(labels, []), limit=MAX_TITLES):
+        suggested = title_token_sequences(labels, [])
+        for h in await docs.titles_naming(org, ns, suggested, limit=MAX_TITLES):
             hits.setdefault(h.source_uri, h)
     needles = title_token_sequences([*ctx.person.names, *labels], sorted(ctx.person.emails))
     named: list[tuple[docs.TitleHit, str]] = []
@@ -808,13 +820,9 @@ def preview_audit_subject(input: ErasureSpeakerPreviewInput, response: Any) -> d
     """What the audit row keeps: counts and salted hashes, never a clear identifier."""
     ids = input.identifiers
     given = {"email": ids.emails, "slack_id": ids.slack_user_ids, "name": ids.speaker_names}
+    # The input model refuses a blank identifier, so each one hashes.
     hashes = sorted(
-        {
-            person_hash(input.org, kind, v)
-            for kind in SPEAKER_KINDS
-            for v in given[kind]
-            if v.strip()
-        }
+        {person_hash(input.org, kind, v) for kind in SPEAKER_KINDS for v in given[kind]}
     )
     blocks = _response_value(response, "namespaces") or []
     listed = sum(len(_response_value(b, "documents") or []) for b in blocks)

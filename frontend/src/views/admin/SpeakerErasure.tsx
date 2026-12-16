@@ -69,6 +69,31 @@ export function selectionOf(answer: SpeakerPreview): PerDocument<string[]> {
   return out;
 }
 
+function sameNames(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((n) => b.includes(n));
+}
+
+/** What a later preview sends of the choices: only the documents narrowed from every
+ *  matched name, each with the names `added` since the answer. A document the selection
+ *  does not name erases every name matched in it, so a name added later is selected
+ *  wherever it matches, as in a narrowed document; the server keeps only names that match. */
+export function narrowedSelection(
+  answer: SpeakerPreview,
+  selection: PerDocument<string[]>,
+  added: string[],
+): PerDocument<string[]> {
+  const out: PerDocument<string[]> = {};
+  for (const b of answer.namespaces) {
+    for (const d of b.documents) {
+      const picked = selection[b.namespace]?.[d.source_uri] ?? d.selected_names;
+      if (sameNames(picked, d.matched_names)) continue;
+      const names = picked.length > 0 ? [...picked, ...added.filter((n) => !picked.includes(n))] : [];
+      (out[b.namespace] ??= {})[d.source_uri] = names;
+    }
+  }
+  return out;
+}
+
 /** What a later preview compares with: each listed document's turn hashes and revision. */
 export function earlierOf(answer: SpeakerPreview): Pick<SpeakerPreviewBody, "earlier" | "earlier_revisions"> {
   const earlier: PerDocument<string[]> = {};
@@ -144,8 +169,10 @@ export function SpeakerErasure({ onBack }: { onBack: () => void }) {
   const [slackIds, setSlackIds] = useState("");
   const [names, setNames] = useState("");
   const [answer, setAnswer] = useState<SpeakerPreview | null>(null);
-  // The namespaces the answer's request named: Preview again sends them again.
+  // The namespaces and names the answer's request named: Preview again sends the
+  // namespaces again, and adds the names chosen since to the narrowed documents.
   const [asked, setAsked] = useState<string[]>([]);
+  const [askedNames, setAskedNames] = useState<string[]>([]);
   const [selection, setSelection] = useState<PerDocument<string[]>>({});
   const [suggested, setSuggested] = useState<string[]>([]);
   const [changed, setChanged] = useState(false);
@@ -177,12 +204,16 @@ export function SpeakerErasure({ onBack }: { onBack: () => void }) {
     setBusy(`Searching ${searching} for this person's words. This can take up to a minute.`);
     setFailure(null);
     const body: SpeakerPreviewBody = { namespaces, identifiers };
-    if (again && answer) Object.assign(body, { selection }, earlierOf(answer));
+    if (again && answer) {
+      const added = identifiers.speaker_names.filter((n) => !askedNames.includes(n));
+      Object.assign(body, { selection: narrowedSelection(answer, selection, added) }, earlierOf(answer));
+    }
     try {
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(SPEAKER_PREVIEW_MS)]);
       const next = await speakerPreview(identity.org, body, signal);
       setAnswer(next);
       setAsked(namespaces);
+      setAskedNames(identifiers.speaker_names);
       setSelection(selectionOf(next));
       setChanged(false);
       requestAnimationFrame(() => document.getElementById(headingId)?.focus());
@@ -327,7 +358,7 @@ export function SpeakerErasure({ onBack }: { onBack: () => void }) {
           busy={busy !== null}
           onAgain={() => void run(asked, true)}
           onUnchecked={() => void run(answer.unchecked_namespaces.slice(0, MAX_NAMED), false)}
-          onBack={onBack}
+          onBack={() => void leave()}
         />
       )}
     </div>
@@ -400,8 +431,10 @@ function PreviewStep({
 }) {
   const blocks = answer.namespaces;
   const docs = blocks.flatMap((b) => b.documents);
-  const unchecked = blocks.flatMap((b) => b.unchecked);
-  const suggestions = blocks.flatMap((b) => b.name_suggestions);
+  // With several namespaces a line says which one it is about.
+  const where = (ns: Ns) => (blocks.length > 1 ? `${ns}: ` : "");
+  const unchecked = blocks.flatMap((b) => b.unchecked.map((u) => ({ ns: b.namespace, ...u })));
+  const suggestions = blocks.flatMap((b) => b.name_suggestions.map((s) => ({ ns: b.namespace, ...s })));
   const left = answer.unchecked_namespaces.length;
   const setDoc = (ns: Ns, uri: string, names: string[]) =>
     onChoose({ ...selection, [ns]: { ...selection[ns], [uri]: names } });
@@ -416,7 +449,7 @@ function PreviewStep({
         </Notice>
       )}
       {unchecked.map((u) => (
-        <Alert key={`${u.source_name}/${u.reason}`} state="warning" text={u.hint} />
+        <Alert key={`${u.ns}/${u.source_name}/${u.reason}`} state="warning" text={`${where(u.ns)}${u.hint}`} />
       ))}
       {left > 0 && (
         <Notice state="warning" text={`${plural(left, "namespace was", "namespaces were")} not checked.`}>
@@ -442,9 +475,9 @@ function PreviewStep({
         <fieldset className="space-y-1">
           <legend className="text-sm font-medium">Names this person may appear under</legend>
           {suggestions.map((s) => (
-            <div key={s.label}>
+            <div key={`${s.ns}/${s.label}`}>
               <Checkbox
-                label={`${s.label} (${s.sources.map((src) => `${plural(src.items, "document", "documents")} of ${src.name || "uploads"}`).join(", ")})`}
+                label={`${s.label} (${where(s.ns)}${s.sources.map((src) => `${plural(src.items, "document", "documents")} of ${src.name || "uploads"}`).join(", ")})`}
                 checked={suggested.includes(s.label)}
                 disabled={busy}
                 onCheckedChange={() => onSuggest(s.label)}
@@ -470,7 +503,8 @@ function PreviewStep({
           <p key={b.namespace} className="text-sm">
             {b.documents.length.toLocaleString()} of {(b.documents.length + b.documents_more).toLocaleString()}{" "}
             documents in {b.namespace} are listed. Erasing also removes this person's turns from the{" "}
-            {plural(b.documents_more, "other", "others")} that match by email or Slack ID, never from name-only ones.
+            {plural(b.documents_more, "other that matches", "others that match")} by email or Slack ID, never from
+            name-only ones.
           </p>
         ))}
       <Titles blocks={blocks} />
@@ -667,8 +701,9 @@ function Decisions({ blocks }: { blocks: SpeakerPreviewNamespace[] }) {
       )}
       {outside > 0 && (
         <p>
-          {plural(outside, "decision that quotes", "decisions that quote")} this person {outside === 1 ? "is" : "are"}{" "}
-          in namespaces you don't administer; an org admin's erasure deletes them.
+          {plural(outside, "decision that quotes or names", "decisions that quote or name")} this person{" "}
+          {outside === 1 ? "is" : "are"} in namespaces you don't administer: only an org admin's erasure can change{" "}
+          {outside === 1 ? "it" : "them"}.
         </p>
       )}
       {naming.length > 0 && (

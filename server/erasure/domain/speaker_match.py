@@ -108,7 +108,6 @@ class HashedPerson:
     emails: frozenset[str]
     slack_ids: frozenset[str]
     names: frozenset[str]
-    title_tokens: frozenset[str]
 
     def has_email(self, email: str) -> bool:
         return _hashed(self.org, "email", email) in self.emails
@@ -310,7 +309,7 @@ def quotes_person(texts: Sequence[str], runs: Collection[tuple[str, ...]]) -> bo
     return any(w in runs for t in texts for w in _windows(refusals.tokens(t)))
 
 
-def names_person(texts: Sequence[str], needles: Collection[tuple[str, ...]]) -> bool:
+def names_person(texts: Sequence[str], needles: frozenset[tuple[str, ...]]) -> bool:
     """Whether a text names the person (`text_names_person`)."""
     return any(text_names_person(t, needles) is not None for t in texts)
 
@@ -319,7 +318,7 @@ def mention_count(
     turn_map: TurnMap,
     text: str,
     matched: Collection[int],
-    needles: Collection[tuple[str, ...]],
+    needles: frozenset[tuple[str, ...]],
 ) -> int:
     """How many turns of other speakers name the person: what an erasure keeps."""
     return sum(
@@ -390,8 +389,10 @@ def change_lines(
     now: Mapping[str, ChangeDoc],
     gone: Mapping[str, GoneDoc | None],
 ) -> list[str]:
-    """What changed in one namespace since an earlier preview, as sentences. `gone`
-    holds each address of `earlier` that `now` lacks, None for one with no row left."""
+    """What changed in one namespace's sources since an earlier preview, as sentences.
+    `gone` holds each address of `earlier` that `now` lacks, None for one with no row
+    left. A document at the revision the earlier preview read did not change: a turn
+    matched or selected only now is the identifiers' or the selection's doing."""
     if not earlier and not earlier_revisions:
         return []
     lines: list[str] = []
@@ -402,14 +403,19 @@ def change_lines(
         if doc is None:
             lines.extend(_gone_line(gone.get(uri), len(before)))
             continue
+        if earlier_revisions.get(uri) == doc.revision:
+            continue
+        if not before and doc.hashes:
+            # Left out or participant only then: no earlier turn to compare with.
+            lines.append(f"{doc.title} changed since the preview")
+            continue
         changed = len(before - doc.hashes)
         added = len(doc.selected - before)
         if changed:
             lines.append(f"{doc.title}: {changed} of this person's turns changed since the preview")
         if added:
             lines.append(f"{doc.title}: {_plural(added, 'new turn', 'new turns')} by this person")
-        moved = uri in earlier_revisions and earlier_revisions[uri] != doc.revision
-        if moved and not changed and not added:
+        if uri in earlier_revisions and not changed and not added:
             replied["chat" if doc.kind == "chat" else "meeting"] += 1
     if replied["chat"]:
         n = replied["chat"]

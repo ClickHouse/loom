@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal
@@ -65,7 +65,6 @@ class LoadedDoc:
     # The stored map, or one read from the text when none is stored or the stored one is
     # a turnless `section` map.
     turn_map: TurnMap
-    precision_fallback: bool  # the map was read from the text here
     tags: tuple[str, ...]
     source_names: frozenset[str]  # every `source:` tag of the head: what hold coverage tests
     source_name: str  # the first one, '' for none: attribution only
@@ -90,6 +89,11 @@ async def deleted_candidate_uris(
     return [u for u, _ in await store.deleted_candidate_uris(org, ns, keys, limit=limit)]
 
 
+async def candidate_count(org: str, ns: str, keys: Sequence[str], *, deleted: bool) -> int:
+    """S1c: how many heads S1 (S1d with `deleted`) answers with no limit."""
+    return await store.candidate_count(org, ns, keys, deleted=deleted)
+
+
 async def namespaces_matching(
     org: str, namespaces: Sequence[str], keys: Sequence[str], *, limit: int
 ) -> set[str]:
@@ -112,18 +116,22 @@ async def unchecked_counts_org(
 async def label_counts(
     org: str, ns: str, labels: Sequence[str], *, source_names: Sequence[str], per_source: int
 ) -> list[LabelCount]:
-    """S4: item counts of `name:` labels per source (with no labels, the most common)."""
-    tags = [f"source:{n}" for n in source_names]
+    """S4: item counts of `name:` labels per source (with no labels, the most common). A
+    source name '' is the uploads, which carry no `source:` tag: S4 reads their tag as
+    ''."""
+    tags = [f"source:{n}" if n else "" for n in source_names]
     return await store.label_counts(org, ns, labels, source_tags=tags, per_source=per_source)
 
 
-async def titles_naming(org: str, ns: str, needles: Sequence[str], *, limit: int) -> list[TitleHit]:
-    """S5: live discussion heads whose title or topic holds a needle."""
+async def titles_naming(
+    org: str, ns: str, needles: Collection[tuple[str, ...]], *, limit: int
+) -> list[TitleHit]:
+    """S5: live discussion heads whose title or topic names a needle (a token sequence)."""
     return await store.titles_naming(org, ns, needles, limit=limit)
 
 
 async def titles_naming_org(
-    org: str, namespaces: Sequence[str], needles: Sequence[str], *, limit_by: int
+    org: str, namespaces: Sequence[str], needles: Collection[tuple[str, ...]], *, limit_by: int
 ) -> dict[str, list[TitleHit]]:
     """S5m: S5 over every namespace of `namespaces`."""
     return await store.titles_naming_org(org, namespaces, needles, limit_by=limit_by)
@@ -170,7 +178,6 @@ async def _loaded(org: str, ns: str, rows: Sequence[DocumentRow]) -> dict[str, L
             row=row,
             text=row.content,
             turn_map=turn_map,
-            precision_fallback=turn_map is not stored,
             tags=tuple(row.tags),
             source_names=source_names_of(row.tags),
             source_name=source_name_of(row.tags) or "",
@@ -386,6 +393,7 @@ __all__ = [
     "SlackResolution",
     "SpeakerSources",
     "TitleHit",
+    "candidate_count",
     "candidate_uris",
     "deleted_candidate_uris",
     "discussion_namespaces",

@@ -57,12 +57,6 @@ _DELETE_SETTINGS = {"lightweight_deletes_sync": 2}
 
 # (namespace, source_uri, revision)
 MapKey = tuple[str, str, int]
-# `discussion.discussion_kind(metadata) != ''` over `loom.documents`: a transcript or a
-# Slack document. The one SQL form of the test, imported by every statement that needs it.
-DISCUSSION_DOC_SQL = (
-    "(JSONExtractString(metadata, 'ingested_format') = 'transcript' "
-    "OR JSONExtractString(metadata, 'source_kind') = 'slack')"
-)
 
 
 class MapOwner(Protocol):
@@ -649,7 +643,6 @@ async def delete_revisions(
 
 
 __all__ = [
-    "DISCUSSION_DOC_SQL",
     "TABLE",
     "MapKey",
     "MapOwner",

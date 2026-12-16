@@ -103,7 +103,7 @@ FULL = _block(
             "hint": "Weekly (Zoom): 412 transcripts have no attendee emails",
         }
     ],
-    resolved=[{"email": "ana@acme.com", "workspace": "acme", "member_ids": ["U0123"]}],
+    resolved=[{"email": "ana@acme.com", "workspace": "acme", "member_ids": ["U0123\x1b[2J"]}],
     name_suggestions=[
         {"label": "Ana R.", "sources": [{"name": "Weekly", "items": 37}], "sample_turn": "hi"}
     ],
@@ -215,7 +215,7 @@ def test_the_lines_put_what_could_not_be_checked_first_and_documents_after_the_s
         "Not checked: 2 namespaces (sales, support). Preview them with --namespace"
     )
     assert lines[1] == "Not checked: Weekly (Zoom): 412 transcripts have no attendee emails"
-    assert lines[2] == "Resolved: ana@acme.com -> U0123 (acme)"
+    assert lines[2] == "Resolved: ana@acme.com -> U0123\\x1b[2J (acme)"
     assert lines[3] == 'Names this person may appear under: "Ana R." (37 documents of Weekly)'
     summary = lines[4]
     assert summary.startswith("eng: 5 documents (3 by email, 2 by name only), ")
@@ -227,8 +227,9 @@ def test_the_lines_put_what_could_not_be_checked_first_and_documents_after_the_s
     assert lines[6].startswith(
         "eng: 12 more documents match than Loom lists (1,000 per namespace)."
     )
-    assert lines[7].startswith(
-        "2 decisions that quote this person are in namespaces you don't administer"
+    assert lines[7] == (
+        "2 decisions that quote or name this person are in namespaces you don't administer: "
+        "only an org admin's erasure can change them."
     )
     assert "--skip-document NS/ADDRESS" in lines[8]
     # A document line ends with its NS/ADDRESS; a title line starts with it.
@@ -258,6 +259,19 @@ def test_title_lines_say_what_an_erasure_would_do_and_escape_the_title(
         '  eng/slack://T1/C1  "ana-ruiz-onboarding"  kept: Slack owns the channel name',
     ]
     assert "Changes since the earlier preview: 1 thread has new replies, none by this person" in out
+
+
+def test_one_more_document_reads_in_the_singular(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wired(
+        (200, _answer(_block(documents=DOCS, documents_more=1))),
+        (200, _answer(_block(documents=DOCS, documents_more=4005))),
+    )
+    _, out, _ = _run(capsys, "--namespace", "eng", "--email", "ana@acme.com")
+    assert "eng: 1 more document matches than Loom lists (1,000 per namespace)." in out
+    _, out, _ = _run(capsys, "--namespace", "eng", "--email", "ana@acme.com")
+    assert "eng: 4,005 more documents match than Loom lists (1,000 per namespace)." in out
 
 
 def test_limit_cuts_the_document_lines(wired: Any, capsys: pytest.CaptureFixture[str]) -> None:
@@ -302,7 +316,8 @@ def test_save_writes_a_private_file_and_prints_the_whole_hash(
     data = json.loads(saved.read_text())
     assert (data["v"], data["server"]) == (1, "http://example.invalid")
     assert data["request"]["namespaces"] == ["eng"]
-    assert data["request"]["selection"]["eng"]["zoom://1/name-held"] == []
+    # Only the document left out: one the selection does not name erases every name.
+    assert data["request"]["selection"] == {"eng": {"zoom://1/name-held": []}}
     assert data["answer"]["preview_sha256"] == HASH
     lines = out.splitlines()
     assert f"(sha256 {HASH})" in lines[-2]
@@ -310,6 +325,18 @@ def test_save_writes_a_private_file_and_prints_the_whole_hash(
         f"Add a suggested name with: loom erasure speaker preview --from-preview {saved} "
         f"--speaker-name 'Ana R.' --save {saved}"
     )
+
+
+def test_saving_over_a_readable_file_makes_it_private(
+    wired: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    saved = tmp_path / "ana.json"
+    saved.write_text("{}")
+    saved.chmod(0o644)
+    wired((200, _answer(FULL)))
+    _run(capsys, "--namespace", "eng", "--email", "ana@acme.com", "--save", str(saved))
+    assert stat.S_IMODE(os.stat(saved).st_mode) == 0o600
+    assert json.loads(saved.read_text())["v"] == 1
 
 
 def test_from_preview_merges_the_saved_request_and_skip_document_deselects(
@@ -333,8 +360,9 @@ def test_from_preview_merges_the_saved_request_and_skip_document_deselects(
     assert body["namespaces"] == ["eng"]
     assert body["identifiers"]["emails"] == ["ana@acme.com"]
     assert body["identifiers"]["speaker_names"] == ["Ana R."]
-    assert body["selection"]["eng"]["zoom://1/rest"] == []
-    assert body["selection"]["eng"]["zoom://1/name"] == ["Ana R."]
+    # A document the earlier answer selected whole is not named, so the name added now
+    # is selected wherever it matches; the skipped ones stay out.
+    assert body["selection"] == {"eng": {"zoom://1/rest": [], "zoom://1/name-held": []}}
     assert body["earlier"]["eng"]["zoom://1/rest"] == ["a" * 64]
     assert body["earlier_revisions"]["eng"]["zoom://1/rest"] == 1
 

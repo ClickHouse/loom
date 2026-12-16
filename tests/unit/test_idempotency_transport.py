@@ -95,7 +95,8 @@ def test_a_field_the_transport_filled_is_not_part_of_the_hash(reads: list[Any]) 
 
 
 def test_the_speaker_preview_never_replays(reads: list[Any]) -> None:
-    """Its answer is a fresh read of who said what; a replay would answer a stale one."""
+    """Its answer names the person (emails, sample turns, titles): a stored replay would
+    keep that in `loom.idempotency`, which no erasure reaches."""
     from server.erasure.api.models_speaker import ErasureSpeakerPreviewInput
     from server.operations.registry import OPERATIONS_BY_NAME
 

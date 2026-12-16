@@ -26,7 +26,8 @@ export interface SpeakerPreviewBody {
   /** Names, or `["*"]` alone for every namespace with meetings or chats (org admins). */
   namespaces: string[];
   identifiers: SpeakerIdentifiers;
-  /** The speaker names to erase per document; `[]` leaves the document out. */
+  /** The speaker names to erase per document; `[]` leaves the document out, and a document
+   *  not named erases every name matched in it. */
   selection?: PerDocument<string[]>;
   /** An earlier answer's `turn_sha256s`, which the answer's `changes` compare with. */
   earlier?: PerDocument<string[]>;

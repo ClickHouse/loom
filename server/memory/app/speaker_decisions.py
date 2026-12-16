@@ -77,7 +77,7 @@ async def find_decisions(
     *,
     person_labels: Mapping[str, frozenset[str]],
     person_turn_ids: Mapping[str, tuple[int, frozenset[int]]],
-    needles: Collection[tuple[str, ...]],
+    needles: frozenset[tuple[str, ...]],
     include_naming: bool,
 ) -> list[FoundDecision]:
     """The served decisions mined from the documents of `runs` (address -> the person's
@@ -129,7 +129,7 @@ def _judged(
     runs: Mapping[str, set[tuple[str, ...]]],
     person_labels: Mapping[str, frozenset[str]],
     person_turn_ids: Mapping[str, tuple[int, frozenset[int]]],
-    needles: Collection[tuple[str, ...]],
+    needles: frozenset[tuple[str, ...]],
     include_naming: bool,
 ) -> list[FoundDecision]:
     texts = _texts(record, edges)
@@ -148,7 +148,7 @@ def _judged(
             memory_id=row.memory_id,
             outcome=outcome[:OUTCOME_CHARS],
             source_uri=edge.source_uri,
-            frozen_by=frozen_by(row, edge, content_author=author) if author is not None else "",
+            frozen_by=frozen_by(row, edge, content_author=author),
             quoting=quoting,
             naming=naming,
         )

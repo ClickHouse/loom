@@ -66,6 +66,7 @@ class Doc:
     deleted: bool = False
     sources: tuple[str, ...] = ("Weekly",)
     mapped: bool = True  # False: no turn map row, read back from its paragraphs
+    older_sources: tuple[str, ...] = ()  # an older version's tags, which the head dropped
 
     def text(self) -> str:
         return "\n\n".join(f"{s}: {w}" for s, _r, w in self.turns)
@@ -129,7 +130,6 @@ class Doc:
             row=self.row(),
             text=self.text(),
             turn_map=turn_map,
-            precision_fallback=not self.mapped,
             tags=tuple(f"source:{s}" for s in self.sources),
             source_names=frozenset(self.sources),
             source_name=self.sources[0] if self.sources else "",
@@ -151,6 +151,7 @@ class World:
     titles: dict[str, list[docs.TitleHit]] = field(default_factory=dict)
     holds: dict[str, HeldSet] = field(default_factory=dict)
     holds_fail: bool = False
+    tags_fail: bool = False
     decisions: list[FoundDecision] = field(default_factory=list)
     sources: docs.SpeakerSources = field(
         default_factory=lambda: docs.SpeakerSources(ORG, (), {}, {}, frozenset())
@@ -240,6 +241,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         w.reads.append(("S1d", ns))
         return sorted(d.uri for d in w.gone(ns) if matches(d, list(keys)))[:limit]
 
+    async def candidate_count(org: str, ns: str, keys: Any, *, deleted: bool) -> int:
+        w.reads.append(("S1c", ns))
+        return sum(1 for d in (w.gone(ns) if deleted else w.live(ns)) if matches(d, list(keys)))
+
     async def pending_uris(org: str, ns: str, *, limit: int) -> list[Any]:
         w.reads.append(("S2", ns))
         return [
@@ -276,9 +281,15 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         return w.holds.get(ns, HeldSet({}, {}))
 
     async def source_tags_of(org: str, ns: str, uris: list[str], **_: Any) -> dict[str, Any]:
-        return {
-            d.uri: (frozenset(d.sources), d.title) for d in w.docs if d.ns == ns and d.uri in uris
-        }
+        # As the store reads them: the tags of the newest version (argMax by version).
+        if w.tags_fail:
+            raise HoldsUnreadable("tag read failed")
+        out: dict[str, Any] = {}
+        for d in w.docs:
+            if d.ns == ns and d.uri in uris:
+                versions = [(d.revision - 1, d.older_sources), (d.revision, d.sources)]
+                out[d.uri] = (frozenset(max(versions)[1]), d.title)
+        return out
 
     async def find_decisions(org: str, ns: str, runs: Any, **_: Any) -> list[FoundDecision]:
         return [f for f in w.decisions if f.source_uri in runs]
@@ -300,6 +311,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         "owed_heads": owed_heads,
         "candidate_uris": candidate_uris,
         "deleted_candidate_uris": deleted_candidate_uris,
+        "candidate_count": candidate_count,
         "pending_uris": pending_uris,
         "load_current": load_current,
         "load_deleted": load_deleted,
@@ -580,6 +592,23 @@ async def test_unreadable_holds_refuse_the_preview(world: World) -> None:
         await _preview(world)
 
 
+async def test_unreadable_source_tags_of_a_page_refuse_the_preview(world: World) -> None:
+    """The hold set reads, then a page's head tags do not: the same retryable refusal,
+    never a held document listed as erasable."""
+    world.docs, world.tags_fail = [_ana()], True
+    world.holds = {"eng": HeldSet({"Weekly": (2,)}, {})}
+    with pytest.raises(HoldsUnreadableError, match="legal holds"):
+        await _preview(world)
+
+
+async def test_a_tag_an_older_version_carried_does_not_hold_the_head(world: World) -> None:
+    world.docs = [_ana(revision=2, sources=("a",), older_sources=("b",))]
+    world.holds = {"eng": HeldSet({"b": (3,)}, {})}
+    block = (await _preview(world)).namespaces[0]
+    [doc] = block.documents
+    assert (doc.on_hold, doc.hold_ids, block.held) == (False, [], [])
+
+
 async def test_a_label_of_the_persons_email_matches_is_suggested(world: World) -> None:
     world.docs = [_ana()]
     world.labels = [docs.LabelCount("source:Weekly", "name:ana r.", 37, "zoom://1/a", 1)]
@@ -589,6 +618,46 @@ async def test_a_label_of_the_persons_email_matches_is_suggested(world: World) -
     [s] = out.namespaces[0].name_suggestions
     assert (s.label, [(x.name, x.items) for x in s.sources]) == ("Ana R.", [("Weekly", 37)])
     assert s.sample_turn == "and the docs follow next week"
+
+
+async def test_a_similar_label_of_an_unchecked_source_is_suggested(world: World) -> None:
+    """Nothing matches by email; the Zoom source holds transcripts with no emails, and a
+    label there spelled like the person's name is offered, with its count and words."""
+    world.counts = {"eng": {"source:Weekly": {"no_emails": 3}}}
+    world.docs = [
+        Doc(
+            ns="eng",
+            uri="zoom://9/x",
+            title="Customer call",
+            participants=[("Ana Ruíz", "", "")],
+            turns=[("Ana Ruíz", 0, "the renewal is signed")],
+        )
+    ]
+    world.labels = [
+        docs.LabelCount("source:Weekly", "name:ana ruíz", 3, "zoom://9/x", 1),
+        docs.LabelCount("source:Weekly", "name:ben", 9, "zoom://9/x", 1),
+    ]
+    out = await _preview(
+        world, identifiers=_ids(emails=["ana.ruiz@acme.com"], speaker_names=["Ana Ruiz"])
+    )
+    [block] = out.namespaces
+    assert block.documents == []
+    [s] = block.name_suggestions
+    assert (s.label, [(x.name, x.items) for x in s.sources]) == ("Ana Ruíz", [("Weekly", 3)])
+    assert s.sample_turn == "the renewal is signed"
+
+
+async def test_an_unchecked_upload_is_asked_for_suggestions_by_its_empty_tag(
+    world: World,
+) -> None:
+    world.counts = {"eng": {"": {"no_map": 2}}}
+    world.labels = [docs.LabelCount("", "name:ana r.", 2, "zoom://9/x", 1)]
+    world.docs = [
+        Doc("eng", "zoom://9/x", "Upload", [], [("Ana R.", -1, "hello")], sources=(), mapped=False)
+    ]
+    out = await _preview(world)
+    [s] = out.namespaces[0].name_suggestions
+    assert (s.label, [(x.name, x.items) for x in s.sources]) == ("Ana R.", [("", 2)])
 
 
 async def test_a_label_sampled_where_it_only_attends_reads_as_listed(world: World) -> None:
@@ -626,6 +695,50 @@ async def test_a_selection_narrows_the_turns_and_changes_are_answered(world: Wor
     assert again.preview_sha256 != first.preview_sha256
 
 
+async def test_a_name_added_later_is_selected_where_the_selection_does_not_name_the_document(
+    world: World,
+) -> None:
+    """An email preview matches "Ana Ruiz" by her email; "Ana R." speaks without one. With
+    "Ana R." added, a document the selection does not name selects it, and a narrowed one
+    keeps only the names it names that match there."""
+    world.docs = [
+        Doc(
+            ns="eng",
+            uri=uri,
+            title="Weekly planning",
+            participants=[("Ana Ruiz", "ana@acme.com", "")],
+            turns=[("Ana Ruiz", 0, "we ship on friday"), ("Ana R.", -1, "docs follow")],
+        )
+        for uri in ("zoom://1/a", "zoom://1/b")
+    ]
+    first = await _preview(world)
+    assert [d.selected_names for d in first.namespaces[0].documents] == [["Ana Ruiz"]] * 2
+    again = await _preview(
+        world,
+        identifiers=_ids(emails=["ana@acme.com"], speaker_names=["Ana R."]),
+        selection={"eng": {"zoom://1/b": ["Ana Ruiz", "Ana R.", "Nobody Here"]}},
+    )
+    a, b = again.namespaces[0].documents
+    assert (a.selected_names, a.turns) == (["Ana Ruiz", "Ana R."], 2)
+    assert (b.selected_names, b.turns) == (["Ana Ruiz", "Ana R."], 2)
+
+
+async def test_a_document_left_out_then_selected_at_its_revision_has_no_change(
+    world: World,
+) -> None:
+    world.docs = [_ana()]
+    first = await _preview(world, selection={"eng": {"zoom://1/a": []}})
+    [doc] = first.namespaces[0].documents
+    assert doc.turn_sha256s == []
+    again = await _preview(
+        world,
+        earlier={"eng": {"zoom://1/a": doc.turn_sha256s}},
+        earlier_revisions={"eng": {"zoom://1/a": doc.revision}},
+    )
+    assert again.namespaces[0].documents[0].turns == 2
+    assert again.namespaces[0].changes == []
+
+
 async def test_an_empty_selection_lists_the_document_left_out(world: World) -> None:
     world.docs = [_ana()]
     out = await _preview(world, selection={"eng": {"zoom://1/a": []}})
@@ -657,6 +770,18 @@ async def test_decisions_quoting_and_naming_are_listed_apart(world: World) -> No
         ("m1", True, "pinned")
     ]
     assert [d.memory_id for d in block.decisions_naming] == ["m2"]
+
+
+async def test_a_decision_naming_on_one_page_and_quoting_on_a_later_one_is_quoting_only(
+    world: World,
+) -> None:
+    world.docs = [_ana(uri=f"zoom://1/{i:02d}") for i in range(sp.PAGE + 1)]
+    naming = replace(_decision("m1", "eng", quoting=False), source_uri="zoom://1/00")
+    quoting = replace(_decision("m1", "eng", quoting=True), source_uri=f"zoom://1/{sp.PAGE:02d}")
+    world.decisions = [naming, quoting]
+    block = (await _preview(world)).namespaces[0]
+    assert [d.memory_id for d in block.decisions_quoting] == ["m1"]
+    assert block.decisions_naming == []
 
 
 async def test_a_decision_outside_the_callers_namespaces_is_only_counted(world: World) -> None:
@@ -703,6 +828,21 @@ async def test_past_1000_matches_the_rest_are_counted(world: World) -> None:
     assert len(out.namespaces[0].documents) == 1000
     assert out.namespaces[0].documents_more == 1
     assert out.truncated
+
+
+async def test_every_match_past_the_cap_is_counted_not_only_the_one_read(world: World) -> None:
+    world.docs = [_ana(uri=f"zoom://1/{i:04d}") for i in range(1005)]
+    world.docs += [_ana(uri=f"zoom://2/{i:04d}", deleted=True) for i in range(3)]
+    out = await _preview(world)
+    assert len(out.namespaces[0].documents) == 1003
+    assert out.namespaces[0].documents_more == 5
+    assert ("S1c", "eng") in world.reads
+
+
+async def test_a_list_under_the_cap_is_not_counted_again(world: World) -> None:
+    world.docs = [_ana()]
+    await _preview(world)
+    assert not [r for r in world.reads if r[0] == "S1c"]
 
 
 async def test_a_head_clickhouse_is_still_owed_is_listed_at_its_revision(
@@ -757,16 +897,9 @@ async def test_namespaces_left_at_the_deadline_are_unchecked(
 ) -> None:
     world.discussion = [f"ns{i}" for i in range(5)]
     # The deadline, then one reading a block: two blocks start before it passes.
-    clock = iter([0.0, 0.0, 0.0])
-
-    class _Clock:
-        @staticmethod
-        def monotonic() -> float:
-            return next(clock, 99.0)
-
-    monkeypatch.setattr(sp, "time", _Clock)
+    ticks = iter([0.0, 0.0, 0.0])
     monkeypatch.setattr(sp, "PREVIEW_CONCURRENCY", 1)
-    out = await _preview(world, caller=ORG_ADMIN, namespaces=["*"])
+    out = await sp.speaker_preview(_input(["*"]), caller=ORG_ADMIN, clock=lambda: next(ticks, 99.0))
     assert [b.namespace for b in out.namespaces] == ["ns0", "ns1"]
     assert out.unchecked_namespaces == ["ns2", "ns3", "ns4"]
     assert out.truncated and out.leads_with_unchecked

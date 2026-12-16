@@ -1049,8 +1049,9 @@ The preview changes nothing; its only write is an audit row that keeps the ident
 hashed. An admin of one namespace previews it; several namespaces, or every namespace
 with meetings or chats (`namespaces: ["*"]`, the first 500 by name), need an org admin.
 A `selection` from an earlier answer leaves documents or names out (`[]` leaves a
-document out), and `earlier` and `earlier_revisions` make the answer say what changed
-since. How matching, the bounds and the access rules work:
+document out); a document it does not name keeps every name matched in it, so a name
+added since is selected wherever it matches. `earlier` and `earlier_revisions` make the
+answer say what changed in the sources since. How matching, the bounds and the access rules work:
 [speaker erasure](../../architecture/speaker-erasure.md).
 
 **Every action on every surface.**

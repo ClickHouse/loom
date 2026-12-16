@@ -288,15 +288,16 @@ def _summary(block: Mapping[str, Any]) -> list[str]:
         )
     if more := int(block.get("documents_more") or 0):
         lines.append(
-            f"{ns}: {more:,} more documents match than Loom lists (1,000 per namespace). Erasing "
-            "also removes this person's turns from those that match by email or Slack ID, never "
-            "from name-only ones."
+            f"{ns}: {_plural(more, 'more document matches', 'more documents match')} than Loom "
+            "lists (1,000 per namespace). Erasing also removes this person's turns from the "
+            "documents past the list that match by email or Slack ID, never from name-only ones."
         )
     if outside := int(block.get("decisions_outside_scope") or 0):
         lines.append(
-            f"{_plural(outside, 'decision that quotes', 'decisions that quote')} this person "
-            f"{'is' if outside == 1 else 'are'} in namespaces you don't administer; an org "
-            "admin's erasure deletes them."
+            f"{_plural(outside, 'decision that quotes', 'decisions that quote')} or "
+            f"{'names' if outside == 1 else 'name'} this person {'is' if outside == 1 else 'are'} "
+            "in namespaces you don't administer: only an org admin's erasure can change "
+            f"{'it' if outside == 1 else 'them'}."
         )
     return lines
 
@@ -350,7 +351,8 @@ def render(answer: Mapping[str, Any], *, limit: int) -> list[str]:
     lines = _unchecked_lines(answer)
     for b in blocks:
         lines += [
-            f"Resolved: {_escaped(r.get('email'))} -> {', '.join(r.get('member_ids') or [])} "
+            f"Resolved: {_escaped(r.get('email'))} -> "
+            f"{', '.join(_escaped(m) for m in r.get('member_ids') or [])} "
             f"({_escaped(r.get('workspace'))})"
             for r in b.get("resolved") or []
         ]
@@ -403,19 +405,20 @@ def _no_match(blocks: Sequence[Mapping[str, Any]]) -> str:
 
 def saved_request(body: Mapping[str, Any], answer: Mapping[str, Any]) -> dict[str, Any]:
     """What a saved preview keeps of the request: the namespaces checked (never one left
-    unsearched), the identifiers, and the selection the answer previewed."""
+    unsearched), the identifiers, and the documents the answer left out. A document the
+    selection does not name erases every name matched in it, so a name added later is
+    selected wherever it matches."""
     blocks = answer.get("namespaces") or []
+    selection: dict[str, dict[str, list[str]]] = {}
+    for b in blocks:
+        for d in b.get("documents") or []:
+            if d.get("matched_names") and not d.get("selected_names"):
+                selection.setdefault(str(b.get("namespace")), {})[d["source_uri"]] = []
     return {
         "org": body.get("org", ""),
         "namespaces": [str(b.get("namespace")) for b in blocks],
         "identifiers": body.get("identifiers") or {},
-        "selection": {
-            str(b.get("namespace")): {
-                d["source_uri"]: list(d.get("selected_names") or [])
-                for d in b.get("documents") or []
-            }
-            for b in blocks
-        },
+        "selection": selection,
     }
 
 
@@ -433,6 +436,9 @@ def save(
     }
     fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
+        # os.open sets the mode only on a file it creates: an older file is narrowed
+        # before it holds anything (os.chmod: Windows has no os.fchmod before 3.13).
+        os.chmod(path, 0o600)
         json.dump(data, f, indent=2, default=str)
 
 

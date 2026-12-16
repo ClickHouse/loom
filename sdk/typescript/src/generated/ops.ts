@@ -5292,12 +5292,13 @@ export interface ErasureSpeakerPreviewInput {
   org: string;
   /** Namespaces to search; ["*"] searches the first 500 namespaces, by name, that hold meetings or chats (org admin) and lists the rest in unchecked_namespaces. */
   namespaces: string[];
+  /** The person to look for: at least one email, Slack member id or name, at most 20 of each. */
   identifiers: SpeakerIdentifiersInput;
-  /** From an earlier preview: per namespace and address, the speaker names to erase; [] deselects the document. */
+  /** Names to erase per namespace and address of an earlier answer; [] leaves a document out and an address not named erases all its matched names. Default {}. */
   selection?: Record<string, Record<string, string[]>>;
-  /** From an earlier preview: per namespace and address, its turn_sha256s; the answer's changes compare with them. */
+  /** Per namespace and address of an earlier answer, its turn_sha256s, which the answer's changes compare with. Default {}; at most 2,000 addresses a namespace. */
   earlier?: Record<string, Record<string, string[]>>;
-  /** From an earlier preview: per namespace and address, its revision. */
+  /** Per namespace and address of an earlier answer, its revision; a document still at it is not reported as changed. Default {}; at most 2,000 a namespace. */
   earlier_revisions?: Record<string, Record<string, number>>;
 }
 

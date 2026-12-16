@@ -99,10 +99,10 @@ Preview one person's words in the meetings and chats of one or more namespaces: 
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespaces` | `list[str]` | required | Namespaces to search; ["*"] searches the first 500 namespaces, by name, that hold meetings or chats (org admin) and lists the rest in unchecked_namespaces. |
-| `identifiers` | `SpeakerIdentifiersInput` | required |  |
-| `selection` | `dict[str, dict[str, list[str]]]` | *(computed)* | From an earlier preview: per namespace and address, the speaker names to erase; [] deselects the document. |
-| `earlier` | `dict[str, dict[str, list[str]]]` | *(computed)* | From an earlier preview: per namespace and address, its turn_sha256s; the answer's changes compare with them. |
-| `earlier_revisions` | `dict[str, dict[str, int]]` | *(computed)* | From an earlier preview: per namespace and address, its revision. |
+| `identifiers` | `SpeakerIdentifiersInput` | required | The person to look for: at least one email, Slack member id or name, at most 20 of each. |
+| `selection` | `dict[str, dict[str, list[str]]]` | *(computed)* | Names to erase per namespace and address of an earlier answer; [] leaves a document out and an address not named erases all its matched names. |
+| `earlier` | `dict[str, dict[str, list[str]]]` | *(computed)* | Per namespace and address of an earlier answer, its turn_sha256s, which the answer's changes compare with. |
+| `earlier_revisions` | `dict[str, dict[str, int]]` | *(computed)* | Per namespace and address of an earlier answer, its revision; a document still at it is not reported as changed. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

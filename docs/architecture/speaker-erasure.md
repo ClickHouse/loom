@@ -35,7 +35,9 @@ unavailable".
 
 A decision found in another namespace (a decision copied there from this namespace's
 documents) is listed only when the caller administers that namespace. Otherwise it is
-counted in `decisions_outside_scope` and nothing of it is answered.
+counted in `decisions_outside_scope`, whether it quotes or names the person, and nothing
+of it is answered. A decision that quotes the person on any page of documents is listed
+as quoting only, never also as naming.
 
 ## How one person is matched
 
@@ -86,15 +88,16 @@ Each namespace's `unchecked` lines name a source and a count, per reason:
 When nothing matched and something could not be checked, `leads_with_unchecked` is true
 and every surface shows the lines before the empty result. Name suggestions come from the
 same reads: labels of the person's email or Slack matches that the names given lack, and
-labels of the unchecked sources that resemble a name given or an email's local part, each
-with its item count per source and a sample turn. A suggestion matches nothing until it
-is added as a name.
+labels of the unchecked sources, the uploads among them (S4 reads an upload's missing
+`source:` tag as ''), that resemble a name given or an email's local part, each with its
+item count per source and a sample turn. A suggestion matches nothing until it is added
+as a name.
 
 ## Statements
 
 Every statement is in `server/knowledge/store/speaker_matches.py` and binds speaker keys,
-never text. Three run once for all namespaces (S0 only for `["*"]`); the others run per
-namespace that may hold the person:
+never text but S5's pattern. Three run once for all namespaces (S0 only for `["*"]`); the
+others run per namespace that may hold the person:
 
 | Statement | Reads                                                                                                                               |
 | --------- | ----------------------------------------------------------------------------------------------------------------------------------- |
@@ -103,10 +106,16 @@ namespace that may hold the person:
 | S3m       | Per namespace and source, the documents that cannot be checked, by reason.                                                          |
 | S5m       | Per namespace, the live discussion titles and topics holding a token sequence of a name given or an email's local part.             |
 | S1, S1d   | The live and the deleted heads whose map at the head's revision names a key: a match at an older revision is not listed.            |
+| S1c, S1dc | How many heads S1 or S1d holds in all, read only when its list of 1,001 is full.                                                    |
 | S2        | With names given, the heads no map places, read back from their text.                                                               |
 | S4        | A source's label counts, for the suggestions, each with a sample document where the label speaks rather than only attends.          |
 | S5        | The titles naming a suggested label.                                                                                                |
 | S7        | Under the Postgres memory authority, the map keys of heads ClickHouse is still owed.                                                |
+
+S5 and S5m match a title by whole words: one re2 pattern (`title_pattern`) holds a
+needle's words as consecutive words of the title, case ignored, the way
+`text_names_person` splits words. A needle inside a longer word ("ana" in "Management")
+is no match, so the 200 titles a namespace answers are titles that name the person.
 
 Under the Postgres memory authority a head can be committed in Postgres before its
 ClickHouse row lands. The preview reads the namespace's owed heads (one Postgres
@@ -121,8 +130,9 @@ One call holds at most 4 namespace blocks at once, each reading pages of 20 docu
 memory stays bounded whatever the namespaces hold. One 20-second deadline covers the
 blocks: none starts after it, and a namespace left is answered in
 `unchecked_namespaces`, never dropped. A namespace lists at most 1,000 live and 1,000
-deleted documents, and counts the rest in `documents_more`; at most 200 titles and 500
-decisions of each kind. `["*"]` over more than 10,000 discussion namespaces is refused:
+deleted documents, and counts the rest in `documents_more`: every head past the list
+whose map names one of the person's keys (S1c), not only the one S1 read past it. At most
+200 titles and 500 decisions of each kind. `["*"]` over more than 10,000 discussion namespaces is refused:
 the caller names the namespaces.
 
 ## Legal holds
@@ -138,11 +148,15 @@ deleted head included. When the holds cannot be read the preview answers 503
 `turn_sha256` hashes a turn's speaker and its words, spacing and case ignored, so a
 re-sync that only reflows text keeps it. `preview_sha256` hashes, per namespace and
 document, the selected labels and the selected turns' hashes, whatever their order. A
-`selection` from an earlier answer narrows each document to the labels it names (`[]`
-leaves the document out), and `earlier` with `earlier_revisions` make the answer's
-`changes` say what moved since: turns of the person that changed, new turns by them,
-threads or transcripts with new turns by others only, new documents that match, and
-documents deleted.
+`selection` from an earlier answer narrows each document it names to the matched labels
+it names (`[]` leaves the document out); a document it does not name erases every label
+matched in it. The CLI and the dashboard send only the documents the admin narrowed, each
+with the names added since, so a name added from a suggestion is selected wherever it
+matches. `earlier` with `earlier_revisions` make the answer's `changes` say what moved in
+the sources since: turns of the person that changed, new turns by them, threads or
+transcripts with new turns by others only, new documents that match, and documents
+deleted. A document still at the revision the earlier answer read has no line: a turn
+matched or selected only now is the identifiers' or the selection's doing.
 
 ## What the preview writes
 

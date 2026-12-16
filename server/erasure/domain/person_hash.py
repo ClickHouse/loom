@@ -12,15 +12,14 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Collection, Iterable, Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Sequence
 from typing import Literal
 
 from server.knowledge.domain.discussion import normalize_name, speaker_key
 
 # A protocol constant: changing it orphans every stored hash.
 PERSON_HASH_VERSION = "loom-person:v1:"
-Kind = Literal["email", "slack_id", "name", "title_token"]
+Kind = Literal["email", "slack_id", "name"]
 SPEAKER_KINDS: tuple[Kind, ...] = ("email", "slack_id", "name")
 MIN_NAME_CHARS = 3  # not a setting: a shorter name matches strangers' words
 MAX_NGRAM = 5  # not a setting: a longer name is not looked for in a text
@@ -28,10 +27,7 @@ _WORD = re.compile(r"\w+")
 
 
 def normalize_identifier(kind: Kind, value: str) -> str:
-    """`value` as it is hashed: a title token sequence through `normalize_name`, a speaker
-    kind as its speaker key holds it."""
-    if kind == "title_token":
-        return normalize_name(value)
+    """`value` as it is hashed: as its speaker key holds it."""
     return speaker_key(kind, value).partition(":")[2]
 
 
@@ -82,43 +78,18 @@ def title_token_sequences(
     return frozenset(t for t in found if 0 < len(t) <= MAX_NGRAM and strong_tokens(t))
 
 
-def title_token_hash(org: str, tokens: Sequence[str]) -> str:
-    return person_hash(org, "title_token", " ".join(tokens))
-
-
-def title_token_hashes(org: str, names: Sequence[str], emails: Sequence[str]) -> frozenset[str]:
-    """The stored form of `title_token_sequences`."""
-    return frozenset(title_token_hash(org, t) for t in title_token_sequences(names, emails))
-
-
-@dataclass(frozen=True, slots=True)
-class HashedTokens:
-    """Stored title token hashes, searched as `title_token_sequences` are: a token
-    sequence is in it when its hash is."""
-
-    org: str
-    hashes: frozenset[str]
-
-    def __contains__(self, tokens: object) -> bool:
-        if not isinstance(tokens, tuple) or not self.hashes:
-            return False
-        return title_token_hash(self.org, tokens) in self.hashes
-
-
-def text_names_person(text: str, needles: Collection[tuple[str, ...]]) -> str | None:
-    """The first run of 1 to MAX_NGRAM words of `text` that `needles` holds, as written in
-    `text`; None when none does. `needles` is `title_token_sequences` (a preview's own
-    identifiers) or `HashedTokens` (stored ones): both answer the same runs."""
+def text_names_person(text: str, needles: frozenset[tuple[str, ...]]) -> str | None:
+    """The first run of 1 to MAX_NGRAM words of `text` that `needles`
+    (`title_token_sequences`) holds, as written in `text`; None when none does."""
     if not text or not needles:
         return None
-    # Clear sequences name their first words and lengths, so a run that starts with
-    # another word is never built; stored hashes name neither, so every run is tried.
-    clear = isinstance(needles, (set, frozenset))
-    firsts = {t[0] for t in needles} if clear else None
-    longest = max(map(len, needles)) if clear else MAX_NGRAM
+    # Only a run that starts with a needle's first word, and is no longer than the
+    # longest needle, is built.
+    firsts = {t[0] for t in needles}
+    longest = max(map(len, needles))
     words = [(m.start(), m.end(), normalize_name(m.group())) for m in _WORD.finditer(text)]
     for i, (start, _end, first) in enumerate(words):
-        if firsts is not None and first not in firsts:
+        if first not in firsts:
             continue
         for n in range(1, min(longest, len(words) - i) + 1):
             if tuple(w[2] for w in words[i : i + n]) in needles:
@@ -131,7 +102,6 @@ __all__ = [
     "MIN_NAME_CHARS",
     "PERSON_HASH_VERSION",
     "SPEAKER_KINDS",
-    "HashedTokens",
     "Kind",
     "hash_prefix",
     "key_prefix",
@@ -142,7 +112,5 @@ __all__ = [
     "person_hash",
     "strong_tokens",
     "text_names_person",
-    "title_token_hash",
-    "title_token_hashes",
     "title_token_sequences",
 ]

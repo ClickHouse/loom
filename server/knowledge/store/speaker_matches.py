@@ -12,13 +12,14 @@ fold versions themselves (DISTINCT, GROUP BY) go without it.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import re
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
-from server.knowledge.store.discussion_turns import DISCUSSION_DOC_SQL
+from server.knowledge.domain.discussion import DISCUSSION_DOC_SQL
 
 _DISCUSSION = DISCUSSION_DOC_SQL
 _NOT_RESERVED = not_reserved_sql("namespace")
@@ -39,8 +40,7 @@ ORDER BY namespace LIMIT {{limit:UInt32}}"""
 # S1 / S1d: heads, live or deleted, whose map at the head's revision names a person key.
 # No FINAL on the maps (DISTINCT folds versions); the head join keeps a match at an older
 # revision out of the cap.
-_CANDIDATES = f"""SELECT t.source_uri AS source_uri, t.revision AS revision
-FROM (
+_CANDIDATE_JOIN = f"""FROM (
     SELECT DISTINCT source_uri, revision FROM loom.discussion_turns
     WHERE org = {{org:String}} AND namespace = {{ns:String}}
       AND hasAny(speaker_keys, {{keys:Array(String)}})
@@ -49,10 +49,17 @@ INNER JOIN (
     SELECT source_uri, revision FROM loom.documents FINAL
     WHERE org = {{org:String}} AND namespace = {{ns:String}}
       AND superseded_at IS {{head}} AND {_DISCUSSION}
-) AS d ON d.source_uri = t.source_uri AND d.revision = t.revision
+) AS d ON d.source_uri = t.source_uri AND d.revision = t.revision"""
+_CANDIDATES = f"""SELECT t.source_uri AS source_uri, t.revision AS revision
+{_CANDIDATE_JOIN}
 ORDER BY t.source_uri LIMIT {{limit:UInt32}}"""
 CANDIDATE_URIS = _CANDIDATES.replace("{head}", "NULL")
 DELETED_CANDIDATE_URIS = _CANDIDATES.replace("{head}", "NOT NULL")
+# S1c / S1dc: how many heads S1 or S1d answers with no LIMIT, read only when its capped
+# list is full, so the heads past the cap are counted, not guessed.
+_CANDIDATE_COUNT = f"SELECT count() AS n\n{_CANDIDATE_JOIN}"
+CANDIDATE_COUNT = _CANDIDATE_COUNT.replace("{head}", "NULL")
+DELETED_CANDIDATE_COUNT = _CANDIDATE_COUNT.replace("{head}", "NOT NULL")
 
 # S1m: the namespaces whose maps hold a person key, any revision.
 NAMESPACES_MATCHING = """SELECT namespace FROM loom.discussion_turns
@@ -135,7 +142,9 @@ WHERE empty({tags:Array(String)}) OR has({tags:Array(String)}, source_tag)
 GROUP BY source_tag, label
 ORDER BY items DESC, label LIMIT {per_source:UInt32} BY source_tag"""
 
-# S5 / S5m: live discussion heads whose title or meeting topic holds a needle.
+# S5 / S5m: live discussion heads whose title or meeting topic holds a needle's words as
+# consecutive words (`title_pattern`), so the LIMIT counts titles that name the person
+# and never the ones that only hold a needle inside a longer word.
 TITLES_NAMING = f"""SELECT d.source_uri AS source_uri, d.title AS title, m.topic AS topic,
        d.tags AS tags, d.metadata AS metadata
 FROM (
@@ -147,7 +156,7 @@ LEFT JOIN (
     SELECT source_uri, revision, topic FROM loom.discussion_turns FINAL
     WHERE org = {{org:String}} AND namespace = {{ns:String}}
 ) AS m ON m.source_uri = d.source_uri AND m.revision = d.revision
-WHERE multiSearchAnyCaseInsensitiveUTF8(concat(d.title, ' ', m.topic), {{needles:Array(String)}})
+WHERE match(concat(d.title, ' ', m.topic), {{pattern:String}})
 ORDER BY d.source_uri LIMIT {{limit:UInt32}}"""
 TITLES_NAMING_ORG = f"""SELECT d.namespace AS namespace, d.source_uri AS source_uri,
        d.title AS title, m.topic AS topic, d.tags AS tags, d.metadata AS metadata
@@ -160,20 +169,22 @@ LEFT JOIN (
     SELECT namespace, source_uri, revision, topic FROM loom.discussion_turns FINAL
     WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
 ) AS m ON m.namespace = d.namespace AND m.source_uri = d.source_uri AND m.revision = d.revision
-WHERE multiSearchAnyCaseInsensitiveUTF8(concat(d.title, ' ', m.topic), {{needles:Array(String)}})
+WHERE match(concat(d.title, ' ', m.topic), {{pattern:String}})
 ORDER BY d.namespace, d.source_uri LIMIT {{limit_by:UInt32}} BY d.namespace"""
 
 # S7: the speaker keys of the map at each owed head's revision, the latest version of
-# that revision as FINAL would read it; no other array column is read.
+# that revision as FINAL would read it; no other array column is read. At most one row a
+# bound pair, so `limit` is the number of pairs.
 OWED_MAP_KEYS = """SELECT source_uri, revision, argMax(speaker_keys, version) AS keys
 FROM loom.discussion_turns
 WHERE org = {org:String} AND namespace = {ns:String}
   AND (source_uri, revision) IN {pairs:Array(Tuple(String, UInt64))}
 GROUP BY source_uri, revision
-ORDER BY source_uri"""
+ORDER BY source_uri LIMIT {limit:UInt32}"""
 
-# multiSearchAny takes at most 255 needles.
-_MAX_NEEDLES = 255
+# Not a word character, as `person_hash.text_names_person` splits words (`\w`: letters,
+# digits and `_`), in re2's syntax.
+_NOT_WORD = r"[^\pL\pN_]"
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,6 +231,17 @@ async def _candidates(
     params = {"org": org, "ns": ns, "keys": list(keys), "limit": limit}
     rows = await _client(ch).query_all(sql, params)
     return [(str(r["source_uri"]), int(r["revision"])) for r in rows]
+
+
+async def candidate_count(
+    org: str, ns: str, keys: Sequence[str], *, deleted: bool, ch: _CHClient | None = None
+) -> int:
+    """S1c (S1dc with `deleted`): how many heads S1 (S1d) answers with no LIMIT."""
+    if not keys:
+        return 0
+    sql = DELETED_CANDIDATE_COUNT if deleted else CANDIDATE_COUNT
+    rows = await _client(ch).query_all(sql, {"org": org, "ns": ns, "keys": list(keys)})
+    return int(rows[0]["n"]) if rows else 0
 
 
 async def candidate_uris(
@@ -315,31 +337,43 @@ def _hit(r: dict[str, Any]) -> TitleHit:
     )
 
 
+def title_pattern(needles: Collection[tuple[str, ...]]) -> str:
+    """One re2 pattern that holds when a text has a needle's words as consecutive words,
+    case ignored: what `text_names_person` then finds, never a needle inside a longer
+    word ("ana" in "Management")."""
+    runs = sorted({f"{_NOT_WORD}+".join(map(re.escape, words)) for words in needles})
+    return f"(?i)(?:^|{_NOT_WORD})(?:{'|'.join(runs)})(?:{_NOT_WORD}|$)"
+
+
 async def titles_naming(
-    org: str, ns: str, needles: Sequence[str], *, limit: int, ch: _CHClient | None = None
+    org: str,
+    ns: str,
+    needles: Collection[tuple[str, ...]],
+    *,
+    limit: int,
+    ch: _CHClient | None = None,
 ) -> list[TitleHit]:
-    """S5: live discussion heads whose title or topic holds one of `needles`, case
-    ignored."""
-    wanted = sorted(set(needles))[:_MAX_NEEDLES]
-    if not wanted:
+    """S5: live discussion heads whose title or topic names one of `needles` (token
+    sequences)."""
+    if not needles:
         return []
-    params = {"org": org, "ns": ns, "needles": wanted, "limit": limit}
+    params = {"org": org, "ns": ns, "pattern": title_pattern(needles), "limit": limit}
     return [_hit(r) for r in await _client(ch).query_all(TITLES_NAMING, params)]
 
 
 async def titles_naming_org(
     org: str,
     namespaces: Sequence[str],
-    needles: Sequence[str],
+    needles: Collection[tuple[str, ...]],
     *,
     limit_by: int,
     ch: _CHClient | None = None,
 ) -> dict[str, list[TitleHit]]:
     """S5m: S5 over every namespace of `namespaces`, at most `limit_by` a namespace."""
-    wanted = sorted(set(needles))[:_MAX_NEEDLES]
-    if not wanted or not namespaces:
+    if not needles or not namespaces:
         return {}
-    params = {"org": org, "nss": list(namespaces), "needles": wanted, "limit_by": limit_by}
+    pattern = title_pattern(needles)
+    params = {"org": org, "nss": list(namespaces), "pattern": pattern, "limit_by": limit_by}
     out: dict[str, list[TitleHit]] = {}
     for r in await _client(ch).query_all(TITLES_NAMING_ORG, params):
         out.setdefault(str(r["namespace"]), []).append(_hit(r))
@@ -353,7 +387,8 @@ async def owed_map_keys(
     pairs that have a map."""
     if not pairs:
         return {}
-    params = {"org": org, "ns": ns, "pairs": sorted({(u, int(r)) for u, r in pairs})}
+    bound = sorted({(u, int(r)) for u, r in pairs})
+    params = {"org": org, "ns": ns, "pairs": bound, "limit": len(bound)}
     rows = await query_all_sliced(_client(ch), OWED_MAP_KEYS, params, "pairs")
     return {
         (str(r["source_uri"]), int(r["revision"])): tuple(str(k) for k in r["keys"]) for r in rows
@@ -361,7 +396,9 @@ async def owed_map_keys(
 
 
 __all__ = [
+    "CANDIDATE_COUNT",
     "CANDIDATE_URIS",
+    "DELETED_CANDIDATE_COUNT",
     "DELETED_CANDIDATE_URIS",
     "DISCUSSION_NAMESPACES",
     "LABEL_COUNTS",
@@ -374,6 +411,7 @@ __all__ = [
     "LabelCount",
     "Pending",
     "TitleHit",
+    "candidate_count",
     "candidate_uris",
     "deleted_candidate_uris",
     "discussion_namespaces",
@@ -381,6 +419,7 @@ __all__ = [
     "namespaces_matching",
     "owed_map_keys",
     "pending_uris",
+    "title_pattern",
     "titles_naming",
     "titles_naming_org",
     "unchecked_counts",

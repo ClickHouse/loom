@@ -73,14 +73,10 @@ def test_a_short_name_is_never_looked_for() -> None:
     assert ph.title_token_sequences(["Al"], ["an@acme.com"]) == frozenset()
 
 
-def test_stored_hashes_find_the_same_run_as_clear_sequences() -> None:
+def test_a_run_is_found_whatever_its_case_and_spacing() -> None:
     needles = ph.title_token_sequences(["Ana Ruiz"], ["ana.ruiz@acme.com"])
-    hashed = ph.HashedTokens(
-        "acme", ph.title_token_hashes("acme", ["Ana Ruiz"], ["ana.ruiz@acme.com"])
-    )
-    text = "Weekly sync with ANA  ruiz and Ben"
-    assert ph.text_names_person(text, hashed) == ph.text_names_person(text, needles) == "ANA  ruiz"
-    assert ph.text_names_person(text, ph.HashedTokens("other", hashed.hashes)) is None
+    assert ph.text_names_person("Weekly sync with ANA  ruiz and Ben", needles) == "ANA  ruiz"
+    assert ph.text_names_person("ana-ruiz-onboarding", needles) == "ana-ruiz"
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary")

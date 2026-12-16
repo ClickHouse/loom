@@ -6852,14 +6852,6 @@ full stop covers it.
      is read; N-1 repeats the name, and on a code or tracker tool can answer
      `UNKNOWN_NAMESPACE` for it. A rollback leaves nothing behind.
      `tests/unit/test_mcp_request_bounds.py` checks N's answers. The mixed-version gate
-
-352. **`erasure.speaker_preview`** (no migration): N-1 answers it as an unknown operation,
-     404 on `/v1/erasure.speaker_preview` and the unknown-operation catalog through
-     `loom_op`. The Python SDK raises `NotFound`, `loom erasure speaker preview` exits 1
-     with the server's words, and the dashboard's preview shows the error and keeps the
-     entries. It reads only tables both builds write and writes nothing but its audit
-     row, so a rollback leaves nothing behind. `tests/unit/test_speaker_preview.py` and
-     `tests/integration/test_speaker_preview.py` check N's side; the mixed-version gate
      does not check this rule.
 
 352. **A collection of an op input stops at its first invalid item on N only** (no
@@ -7028,6 +7020,15 @@ full stop covers it.
      one search can disagree with an earlier one. Nothing is stored: a rollback leaves
      nothing behind but stops serving those decisions under `reviewed_only`, and no
      erasure is affected. The mixed-version gate does not check this rule.
+
+363. **`erasure.speaker_preview`** (no migration): N-1 answers it as an unknown operation,
+     404 on `/v1/erasure.speaker_preview` and the unknown-operation catalog through
+     `loom_op`. The Python SDK raises `NotFound`, `loom erasure speaker preview` exits 1
+     with the server's words, and the dashboard's preview shows the error and keeps the
+     entries. It reads only tables both builds write and writes nothing but its audit
+     row, so a rollback leaves nothing behind. `tests/unit/test_speaker_preview.py` and
+     `tests/integration/test_speaker_preview.py` check N's side; the mixed-version gate
+     does not check this rule.
 
 ## What checks them
 

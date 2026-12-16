@@ -7,10 +7,12 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, Field, model_validator
 
 from server.core.hashing import valid_unicode
+from server.core.input_bounds import ClosedModel
 from server.erasure.domain.person_hash import name_tokens, strong_tokens
+from server.erasure.domain.scopes import MAX_PREVIEW_DOCUMENTS, MAX_SPEAKER_NAMESPACES
 
 MatchBasis = Literal["email", "slack_id", "name_only"]
 UncheckedReason = Literal[
@@ -22,12 +24,18 @@ UncheckedReason = Literal[
     "mirrored_source",
 ]
 MAX_IDENTIFIERS = 20  # not a setting: wire contract, per identifier kind
+# A namespace lists at most MAX_PREVIEW_DOCUMENTS live and as many deleted documents, so an
+# answer carried into a later preview names at most this many addresses a namespace.
+_MAX_ADDRESSES = 2 * MAX_PREVIEW_DOCUMENTS
+_PerAddress = Annotated[
+    dict[str, Annotated[list[str], Field(fail_fast=True)]],
+    Field(max_length=_MAX_ADDRESSES, fail_fast=True),
+]
+_Revisions = Annotated[dict[str, int], Field(max_length=_MAX_ADDRESSES, fail_fast=True)]
 
 
-class SpeakerIdentifiersInput(BaseModel):
+class SpeakerIdentifiersInput(ClosedModel):
     """One person's identifiers. Send at least one."""
-
-    model_config = ConfigDict(extra="forbid")
 
     emails: list[Annotated[str, Field(min_length=3, max_length=320)]] = Field(
         default_factory=list,
@@ -74,24 +82,36 @@ class ErasureSpeakerPreviewInput(BaseModel):
     org: str
     namespaces: list[Annotated[str, Field(min_length=1, max_length=256)]] = Field(
         min_length=1,
-        max_length=500,
+        max_length=MAX_SPEAKER_NAMESPACES,
         description='Namespaces to search; ["*"] searches the first 500 namespaces, by name, '
         "that hold meetings or chats (org admin) and lists the rest in unchecked_namespaces.",
     )
-    identifiers: SpeakerIdentifiersInput
-    selection: dict[str, dict[str, list[str]]] = Field(
-        default_factory=dict,
-        description="From an earlier preview: per namespace and address, the speaker names "
-        "to erase; [] deselects the document.",
+    identifiers: SpeakerIdentifiersInput = Field(
+        description="The person to look for: at least one email, Slack member id or name, "
+        "at most 20 of each."
     )
-    earlier: dict[str, dict[str, list[str]]] = Field(
+    selection: dict[str, _PerAddress] = Field(
         default_factory=dict,
-        description="From an earlier preview: per namespace and address, its turn_sha256s; "
-        "the answer's changes compare with them.",
+        max_length=MAX_SPEAKER_NAMESPACES,
+        fail_fast=True,
+        description="Names to erase per namespace and address of an earlier answer; [] "
+        "leaves a document out and an address not named erases all its matched names. "
+        "Default {}.",
     )
-    earlier_revisions: dict[str, dict[str, int]] = Field(
+    earlier: dict[str, _PerAddress] = Field(
         default_factory=dict,
-        description="From an earlier preview: per namespace and address, its revision.",
+        max_length=MAX_SPEAKER_NAMESPACES,
+        fail_fast=True,
+        description="Per namespace and address of an earlier answer, its turn_sha256s, which "
+        "the answer's changes compare with. Default {}; at most 2,000 addresses a namespace.",
+    )
+    earlier_revisions: dict[str, _Revisions] = Field(
+        default_factory=dict,
+        max_length=MAX_SPEAKER_NAMESPACES,
+        fail_fast=True,
+        description="Per namespace and address of an earlier answer, its revision; a "
+        "document still at it is not reported as changed. Default {}; at most 2,000 a "
+        "namespace.",
     )
 
     @model_validator(mode="after")
@@ -177,6 +197,7 @@ class SpeakerNamingDecision(BaseModel):
 class SpeakerPreviewNamespace(BaseModel):
     namespace: str
     documents: list[SpeakerPreviewDocument]
+    # The documents past the listed ones whose turn map names one of the person's keys.
     documents_more: int = 0
     unchecked: list[SpeakerUnchecked]
     resolved: list[SpeakerResolved]
@@ -185,7 +206,8 @@ class SpeakerPreviewNamespace(BaseModel):
     held: list[SpeakerHeld]
     decisions_quoting: list[SpeakerQuotingDecision]
     decisions_naming: list[SpeakerNamingDecision]
-    # In namespaces the caller does not administer: counted, never listed.
+    # Decisions that quote or name the person in namespaces the caller does not
+    # administer: counted, never listed.
     decisions_outside_scope: int = 0
     mentions: int
     changes: list[str]

@@ -156,7 +156,6 @@ def test_clear_and_hashed_people_match_alike() -> None:
         emails=frozenset({ph.person_hash("acme", "email", "ana@acme.com")}),
         slack_ids=frozenset({ph.person_hash("acme", "slack_id", "U0123ABC")}),
         names=frozenset({ph.person_hash("acme", "name", n) for n in ("Ana Ruiz", "Ana R.")}),
-        title_tokens=frozenset(),
     )
     m, text = _map(
         [("Ana Ruiz", "ana@acme.com", ""), ("Ana R.", "", "")],
@@ -207,7 +206,6 @@ def test_key_basis_reads_the_kind_from_the_key(person: str) -> None:
             emails=frozenset({ph.person_hash("acme", "email", "ana@acme.com")}),
             slack_ids=frozenset({ph.person_hash("acme", "slack_id", "U0123ABC")}),
             names=frozenset({ph.person_hash("acme", "name", "Ana Ruiz")}),
-            title_tokens=frozenset(),
         )
     else:
         keys = ANA.with_slack(["U0123ABC"])
@@ -237,6 +235,19 @@ def test_a_changed_turn_is_counted() -> None:
     assert sm.change_lines({"u": ["a", "b"]}, {"u": 1}, {"u": _doc(2, {"a", "c"})}, {}) == [
         "Weekly: 1 of this person's turns changed since the preview",
         "Weekly: 1 new turn by this person",
+    ]
+
+
+def test_a_document_at_the_same_revision_did_not_change() -> None:
+    """Left out earlier (no turn hashes), selected now: its turns are not new, nor are the
+    turns a name added since matches."""
+    assert sm.change_lines({"u": []}, {"u": 1}, {"u": _doc(1, {"a", "b"})}, {}) == []
+    assert sm.change_lines({"u": ["a"]}, {"u": 1}, {"u": _doc(1, {"a", "b"})}, {}) == []
+
+
+def test_a_document_left_out_earlier_that_moved_says_only_that_it_changed() -> None:
+    assert sm.change_lines({"u": []}, {"u": 1}, {"u": _doc(2, {"a", "b"})}, {}) == [
+        "Weekly changed since the preview"
     ]
 
 

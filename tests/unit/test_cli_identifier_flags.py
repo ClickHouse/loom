@@ -1,6 +1,7 @@
 """One spelling per identifier across the `loom` command line: a person is `--email`,
 `--slack-user-id` or `--speaker-name`; one document is `--document` (or a form of it);
-a source is `--source` (or a form of it). Reads the parser tree pinned by
+a source is `--source` (or a form of it) as a target or filter, and `--name` on the
+commands of one source (`loom sources`, `loom knowledge source`). Reads the parser tree pinned by
 `test_cli_surface_snapshot.py`, so a new command that spells one otherwise fails here
 with its command and flag."""
 
@@ -23,6 +24,7 @@ DOCUMENT_FLAGS = frozenset(
     {"--document", "--add-document", "--remove-document", "--if-removed-document"}
 )
 SOURCE_FLAGS = frozenset({"--source", "--add-source", "--remove-source", "--if-removed-source"})
+SOURCE_COMMANDS = ("loom sources ", "loom knowledge source ")
 # Each spelled otherwise for a reason:
 EXCEPTIONS = frozenset(
     {
@@ -43,6 +45,11 @@ def _commands(tree: dict[str, Any]) -> Iterator[dict[str, Any]]:
 
 def _source_dest(dest: str) -> bool:
     return dest in ("source", "source_name") or dest.endswith("_source")
+
+
+def _names_its_source(prog: str, dest: str) -> bool:
+    """An option of a command of one source that names that source."""
+    return prog.startswith(SOURCE_COMMANDS) and dest in ("name", "source_name")
 
 
 def violations(tree: dict[str, Any]) -> list[str]:
@@ -67,6 +74,9 @@ def violations(tree: dict[str, Any]) -> list[str]:
                 DOCUMENT_DEST.search(dest) or "ADDRESS" in metavar
             ) and flag not in DOCUMENT_FLAGS:
                 found.append(f"{prog} {flag}: one document is --document")
+            elif _names_its_source(prog, dest):
+                if flag != "--name":
+                    found.append(f"{prog} {flag}: the commands of one source name it with --name")
             elif _source_dest(dest) and flag not in SOURCE_FLAGS:
                 found.append(f"{prog} {flag}: a source is --source")
     return found
@@ -82,6 +92,17 @@ def test_the_rules_reach_the_speaker_preview() -> None:
     [preview] = [c for c in _commands(tree) if c["prog"] == "loom erasure speaker preview"]
     flags = {f for a in preview["arguments"] for f in a["option_strings"]}
     assert {"--email", "--slack-user-id", "--speaker-name", "--skip-document"} <= flags
+
+
+def test_the_source_rule_reaches_the_commands_of_one_source() -> None:
+    tree = json.loads(TREE.read_text(encoding="utf-8"))
+    named = {
+        c["prog"].split(" ")[1]
+        for c in _commands(tree)
+        for a in c["arguments"]
+        if _names_its_source(str(c["prog"]), str(a["dest"] or ""))
+    }
+    assert named == {"sources", "knowledge"}
 
 
 def _tree(prog: str, *options: tuple[str, str, str | None]) -> dict[str, Any]:
@@ -116,6 +137,20 @@ def _tree(prog: str, *options: tuple[str, str, str | None]) -> dict[str, Any]:
 def test_another_spelling_fails(flag: str, dest: str, metavar: str | None) -> None:
     [line] = violations(_tree("loom things add", (flag, dest, metavar)))
     assert line.startswith(f"loom things add {flag}: ")
+
+
+@pytest.mark.parametrize(
+    ("prog", "flag", "dest"),
+    [
+        ("loom sources show", "--source-name", "source_name"),
+        ("loom knowledge source inspect", "--source", "source_name"),
+        ("loom knowledge source inspect", "--source-name", "name"),
+    ],
+)
+def test_a_command_of_one_source_names_it_with_name(prog: str, flag: str, dest: str) -> None:
+    [line] = violations(_tree(prog, (flag, dest, None)))
+    assert line == f"{prog} {flag}: the commands of one source name it with --name"
+    assert violations(_tree(prog, ("--name", dest, None))) == []
 
 
 def test_skip_document_belongs_to_the_speaker_preview_only() -> None:

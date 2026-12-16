@@ -38,6 +38,9 @@ HOLD_WAITS_MIGRATION = 253
 # The most namespaces one speaker preview searches: the wire contract, as a
 # `namespace_list` erasure's (`NAMESPACE_LIST_MAX`). Not a setting.
 MAX_SPEAKER_NAMESPACES = 500
+# The most documents a speaker preview lists per namespace, live and deleted each. Not a
+# setting.
+MAX_PREVIEW_DOCUMENTS = 1000
 
 # The tables a session saga empties, and the column each keys the session by. The census
 # and the rebuild-copy count both read it, so they cannot disagree on what a session holds.

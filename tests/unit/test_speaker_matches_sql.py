@@ -1,6 +1,7 @@
 """The speaker preview's statements on clickhouse-local against the production table
 definitions: S7's map keys per bound (address, revision), S0 and S1 over the heads and
-maps they join, and S4's sample. Skips without the `clickhouse` binary."""
+maps they join, S1's count past its cap, S4's sample and the uploads' labels, and S5's
+titles by whole words. Skips without the `clickhouse` binary."""
 
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ from typing import Any
 import pytest
 
 from server.core.naming import not_reserved_sql
+from server.erasure.domain.person_hash import title_token_sequences
 from server.knowledge.store import speaker_matches as sm
 from tests.unit import clickhouse_local
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl
@@ -36,13 +38,21 @@ def _map(
     )
 
 
-def _doc(ns: str, uri: str, revision: int, *, deleted: bool = False, tags: list[str] = ()) -> str:
+def _doc(
+    ns: str,
+    uri: str,
+    revision: int,
+    *,
+    deleted: bool = False,
+    tags: list[str] = (),
+    title: str = "",
+) -> str:
     gone = "now64(3)" if deleted else "NULL"
     return (
-        "INSERT INTO loom.documents (org, namespace, source_uri, doc_id, content, metadata, "
-        f"tags, version, superseded_at, ingested_at, revision) VALUES ('acme', '{ns}', '{uri}', "
-        f"'{_DOC_ID}', 'text', '{_META}', {list(tags)!r}, {revision}, {gone}, now64(3), "
-        f"{revision})"
+        "INSERT INTO loom.documents (org, namespace, source_uri, doc_id, title, content, "
+        "metadata, tags, version, superseded_at, ingested_at, revision) VALUES ('acme', "
+        f"'{ns}', '{uri}', '{_DOC_ID}', {title!r}, 'text', '{_META}', {list(tags)!r}, "
+        f"{revision}, {gone}, now64(3), {revision})"
     )
 
 
@@ -57,7 +67,7 @@ def test_s7_answers_the_later_version_of_one_revisions_map() -> None:
             _map("eng", "zoom://a", 3, 2, ["email:ana@acme.com"]),
         ],
         sm.OWED_MAP_KEYS,
-        {"org": "acme", "ns": "eng", "pairs": [("zoom://a", 3)]},
+        {"org": "acme", "ns": "eng", "pairs": [("zoom://a", 3)], "limit": 1},
     )
     assert [(r["source_uri"], int(r["revision"]), r["keys"]) for r in rows] == [
         ("zoom://a", 3, ["email:ana@acme.com"])
@@ -68,7 +78,7 @@ def test_s7_answers_no_row_for_a_revision_with_no_map() -> None:
     rows = _rows(
         [_map("eng", "zoom://a", 2, 1, ["email:ana@acme.com"])],
         sm.OWED_MAP_KEYS,
-        {"org": "acme", "ns": "eng", "pairs": [("zoom://a", 3)]},
+        {"org": "acme", "ns": "eng", "pairs": [("zoom://a", 3)], "limit": 1},
     )
     assert rows == []
 
@@ -77,7 +87,7 @@ def test_s7_answers_no_row_for_another_addresss_map_at_the_revision() -> None:
     rows = _rows(
         [_map("eng", "zoom://b", 3, 1, ["email:ana@acme.com"])],
         sm.OWED_MAP_KEYS,
-        {"org": "acme", "ns": "eng", "pairs": [("zoom://a", 3)]},
+        {"org": "acme", "ns": "eng", "pairs": [("zoom://a", 3)], "limit": 1},
     )
     assert rows == []
 
@@ -129,3 +139,58 @@ def test_s4_samples_a_document_where_the_label_speaks(spoken_first: bool) -> Non
     [row] = _rows(setup, sm.LABEL_COUNTS, params)
     assert (row["source_tag"], row["label"], int(row["items"])) == ("source:Weekly", label, 4)
     assert row["sample"][0] == "zoom://spoke"
+
+
+def test_s1_counts_every_head_past_its_cap() -> None:
+    """1,005 transcripts name her: S1 reads one past a cap of 1,000, and its count leg
+    answers all 1,005, so the preview says 5 more and not 1."""
+    setup = [
+        "INSERT INTO loom.discussion_turns (org, namespace, source_uri, revision, doc_id, kind, "
+        "item_type, time_precision, speaker_keys, version) SELECT 'acme', 'eng', "
+        f"concat('zoom://', toString(number)), 1, '{_DOC_ID}', 'meeting', 'meeting_transcript', "
+        "'turn', ['email:ana@acme.com'], 1 FROM numbers(1005)",
+        "INSERT INTO loom.documents (org, namespace, source_uri, doc_id, content, metadata, "
+        "version, ingested_at, revision) SELECT 'acme', 'eng', concat('zoom://', "
+        f"toString(number)), '{_DOC_ID}', 'text', '{_META}', 1, now64(3), 1 FROM numbers(1005)",
+    ]
+    params = {"org": "acme", "ns": "eng", "keys": ["email:ana@acme.com"]}
+    assert len(_rows(setup, sm.CANDIDATE_URIS, params | {"limit": 1001})) == 1001
+    assert _rows(setup, sm.CANDIDATE_COUNT, params) == [{"n": 1005}]
+    assert _rows(setup, sm.DELETED_CANDIDATE_COUNT, params) == [{"n": 0}]
+
+
+def test_s5_counts_only_titles_that_name_the_person_against_its_limit() -> None:
+    """200 titles hold "ana" inside a longer word and sort first: the LIMIT of 200 still
+    reaches the one title that names her, and the channel name spelled with dashes."""
+    setup = [
+        "INSERT INTO loom.documents (org, namespace, source_uri, doc_id, title, content, "
+        "metadata, version, ingested_at, revision) SELECT 'acme', 'eng', "
+        "concat('zoom://a', leftPad(toString(number), 3, '0')), "
+        f"'{_DOC_ID}', concat(['Management sync ', 'Analytics ', 'Canada call '][number % 3 + 1], "
+        f"toString(number)), 'text', '{_META}', 1, now64(3), 1 FROM numbers(200)",
+        _doc("eng", "zoom://y", 1, title="ANA-RUIZ-onboarding"),
+        _doc("eng", "zoom://z", 1, title="Interview: Ana Ruiz"),
+    ]
+    needles = title_token_sequences(["Ana Ruiz", "Ana"], [])
+    params = {"org": "acme", "ns": "eng", "pattern": sm.title_pattern(needles), "limit": 200}
+    rows = _rows(setup, sm.TITLES_NAMING, params)
+    assert [r["source_uri"] for r in rows] == ["zoom://y", "zoom://z"]
+    org = {"org": "acme", "nss": ["eng"], "pattern": params["pattern"], "limit_by": 200}
+    assert [r["source_uri"] for r in _rows(setup, sm.TITLES_NAMING_ORG, org)] == [
+        "zoom://y",
+        "zoom://z",
+    ]
+
+
+def test_s4_reads_the_uploads_by_their_empty_source_tag() -> None:
+    """An upload carries no `source:` tag; S4 reads its tag as '', which is how the
+    suggestions of an unchecked upload are asked for."""
+    setup = [
+        _map("eng", "zoom://u", 1, 1, ["name:ana r."], ["Ana R."]),
+        _doc("eng", "zoom://u", 1),
+        _map("eng", "zoom://w", 1, 1, ["name:ana r."], ["Ana R."]),
+        _doc("eng", "zoom://w", 1, tags=["source:Weekly"]),
+    ]
+    params = {"org": "acme", "ns": "eng", "labels": [], "tags": [""], "per_source": 5}
+    [row] = _rows(setup, sm.LABEL_COUNTS, params)
+    assert (row["source_tag"], row["label"], int(row["items"])) == ("", "name:ana r.", 1)
