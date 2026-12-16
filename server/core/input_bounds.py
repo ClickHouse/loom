@@ -2,8 +2,8 @@
 
 A list or object of an op input whose items can be refused states a maximum length or
 `Field(fail_fast=True)`, which stops it at its first invalid item; an object of typed
-values always states `fail_fast=True`, since its maximum is checked as its entries
-validate. A nested object that takes no unknown key is a `ClosedModel`.
+values and a set always state `fail_fast=True`, since each checks its maximum as its
+items validate. A nested object that takes no unknown key is a `ClosedModel`.
 `tests/unit/test_op_input_error_bound.py` computes, from the declarations, the most
 errors each op's input can build and holds it at `ERRORS_BUILT_MAX`.
 """

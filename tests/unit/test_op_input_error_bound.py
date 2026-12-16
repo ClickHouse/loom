@@ -1,11 +1,11 @@
 """The validation of one op input builds at most `ERRORS_BUILT_MAX` errors.
 
 A list or object whose items can be refused states a maximum length or stops at its
-first invalid item (`Field(fail_fast=True)`), an object of typed values always stops
-there, and a nested object that takes no unknown key is a `ClosedModel`. The registry
-cases read every op's input model through its field annotations and compute the most
-errors it can build; the transport cases send refused calls through the real router and
-the real MCP tool call and count what the refusal holds."""
+first invalid item (`Field(fail_fast=True)`), an object of typed values and a set
+always stop there, and a nested object that takes no unknown key is a `ClosedModel`.
+The registry cases read every op's input model through its field annotations and
+compute the most errors it can build; the transport cases send refused calls through
+the real router and the real MCP tool call and count what the refusal holds."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ from typing import (
 
 import annotated_types
 import pytest
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 from pydantic.fields import FieldInfo
 from pydantic.types import FailFast
 
@@ -45,6 +45,7 @@ from tests.unit.nesting_transports import IDENT, Transports, probe, wire
 
 _REAL = {op.name: op for op in ALL_OPERATIONS}
 _LISTS = (list, set, frozenset)
+_FAIL_FAST = "Field(fail_fast=True): only a list checks its maximum before its items"
 
 
 @dataclass(frozen=True)
@@ -61,8 +62,8 @@ class _Collection:
         """What the declaration has to add, or empty when it states its bound."""
         if self.fail_fast:
             return ""
-        if self.kind == "object":
-            return "Field(fail_fast=True): an object checks its maximum as its entries validate"
+        if self.kind != "list":
+            return _FAIL_FAST
         return "" if self.max_length is not None else "max_length or Field(fail_fast=True)"
 
 
@@ -132,12 +133,12 @@ def _collection_errors(
 ) -> float:
     """The most errors a collection can build whose item builds `item_errors`: one
     item's when it stops at its first invalid item, else its maximum of them. An object
-    counts its entries as each validates, so its maximum bounds nothing."""
+    or a set counts its items as each validates, so its maximum bounds nothing."""
     max_length, fail_fast = _stated(metadata)
     walk.collections.add(_Collection(where, kind, max_length, fail_fast))
     if fail_fast:
         return item_errors
-    if kind == "object" or max_length is None:
+    if kind != "list" or max_length is None:
         return math.inf
     return max(item_errors * max_length, 1)
 
@@ -177,7 +178,8 @@ def _errors(
         if _plain(item) is Any:
             return 1
         item_errors = _errors(item, (), path, where + "[]", walk)
-        return _collection_errors("list", item_errors, metadata, where, walk)
+        # Named by its kind: only a list checks its maximum before its items.
+        return _collection_errors(origin.__name__, item_errors, metadata, where, walk)
     if origin is dict:
         key, value = get_args(kind)
         if key is str and _plain(value) is Any:
@@ -206,7 +208,8 @@ def test_a_collection_that_can_refuse_an_item_states_a_maximum_or_stops_at_its_f
     None
 ):
     """Fails when a list of an op input whose items can be refused states neither
-    `max_length` nor `fail_fast`, or an object of typed values or keys has no `fail_fast`."""
+    `max_length` nor `fail_fast`, or an object of typed values or keys, or a set, has no
+    `fail_fast`."""
     unbounded = sorted(
         f"{declared.where} ({declared.kind}): add {declared.missing}"
         for declared in _FOUND.collections
@@ -448,6 +451,58 @@ def test_the_estimate_is_not_below_what_validation_builds() -> None:
         built = _refusal(model, _keyed(most)).error_count()
         assert built == most + _required(model)
         assert built <= _model_errors(model, (), _Walk()), model.__name__
+
+
+_HELD = 4
+
+
+class _Stated(BaseModel):
+    """Each kind of collection with a maximum and no `fail_fast`."""
+
+    listed: list[str] = Field(default_factory=list, max_length=_HELD)
+    held: set[str] = Field(default_factory=set, max_length=_HELD)
+    frozen: frozenset[str] = Field(default_factory=frozenset, max_length=_HELD)
+    row: tuple[str, ...] = Field(default=(), max_length=_HELD)
+
+
+class _Stopped(BaseModel):
+    """The same collections, each with `fail_fast` beside its maximum."""
+
+    listed: list[str] = Field(default_factory=list, max_length=_HELD, fail_fast=True)
+    held: set[str] = Field(default_factory=set, max_length=_HELD, fail_fast=True)
+    frozen: frozenset[str] = Field(default_factory=frozenset, max_length=_HELD, fail_fast=True)
+    row: tuple[str, ...] = Field(default=(), max_length=_HELD, fail_fast=True)
+
+
+def _declared(model: type[BaseModel], name: str) -> tuple[float, list[str]]:
+    """The estimate of field `name` of `model`, and what the walk asks its collection to add."""
+    info = model.model_fields[name]
+    walk = _Walk()
+    errors = _errors(info.annotation, tuple(info.metadata), (), name, walk)
+    return errors, [declared.missing for declared in walk.collections]
+
+
+@pytest.mark.parametrize(
+    ("name", "built", "estimate", "missing"),
+    [
+        ("listed", 1, _HELD, ""),
+        ("held", 2 * _HELD, math.inf, _FAIL_FAST),
+        ("frozen", 2 * _HELD, math.inf, _FAIL_FAST),
+        ("row", 2 * _HELD, math.inf, _FAIL_FAST),
+    ],
+    ids=["list", "set", "frozenset", "tuple"],
+)
+def test_only_a_list_is_counted_by_its_maximum(
+    name: str, built: int, estimate: float, missing: str
+) -> None:
+    """Fails when the walk counts a set, a frozenset or a variable tuple by its stated
+    maximum, which each checks as its items validate, so the estimate would be below
+    what validation builds. Each is asked for `fail_fast`, as an object is."""
+    wrong = list(range(2 * _HELD))
+    assert _refusal(_Stated, {name: wrong}).error_count() == built
+    assert _declared(_Stated, name) == (estimate, [missing])
+    assert _refusal(_Stopped, {name: wrong}).error_count() == 1
+    assert _declared(_Stopped, name) == (1, [""])
 
 
 class _Two(ClosedModel):
