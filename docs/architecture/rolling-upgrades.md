@@ -6313,14 +6313,39 @@ full stop covers it.
      answer every other read alike, a rollback leaves nothing behind and no erasure is
      affected. The mixed-version gate does not check this rule.
 
-327. **A Go module the tier moved past without building** (no migration): N's
+327. **Erasures skip held documents, and placement opens** (`loom.erasure_hold_waits`,
+     migration `253_erasure_hold_waits.sql`): N's erasure document steps skip the
+     documents an active legal hold covers and record them in `loom.erasure_hold_waits`,
+     and N's release leg finishes them once no hold keeps them; N-1's steps do not skip
+     them. So N places holds only once every server is at `HOLD_WAITS_MIGRATION`
+     (`legal_holds.place_ready()`, `machines.fleet_at`): before, `knowledge.legal_hold.place`
+     and `update` with `add_targets` answer 503 `OVERLOADED` `retry_after_s` 30
+     `detail.reason` `holds_not_ready`, and `list` answers `placement` `rolling_out`; a
+     request an N-1 server serves still answers `holds_not_in_release`, and both refuse.
+     An `erasure.request`, and the namespace erasure of a removal, whose scope holds a held
+     document answers 503 `OVERLOADED` `retry_after_s` 30 until the fleet is at the
+     migration, so no saga that skips a document starts while an N-1 server could resume
+     it; a scope with no held document is not gated. N-1's saga has no step for the new
+     table. `erasure.status` and `erasure.list` gain `held_skipped`, `waiting_on_holds` and
+     `holds_partial` (admins only), `knowledge.legal_hold.get` gains `waiting_erasures` and
+     a document's `waiting_erasure`, `code.repo.remove` gains `namespace_under_legal_hold`
+     and `tracker.source.remove` `namespaces_under_legal_hold`; N-1 answers none of them.
+     `namespace.delete`, `collection.delete` and `code.repo.remove` answer 423
+     `LEGAL_HOLD` on a held namespace; no hold exists while N-1 serves. A rollback below
+     the migration leaves the wait rows, which N-1 neither reads nor finishes, and N-1's
+     deletes and erasures do not skip held documents: release holds before rolling back.
+     The file follows rule 295's numbers rule. `tests/unit/test_legal_holds_place_ready.py`
+     and `tests/unit/test_erasure_holds.py` check the gates; the mixed-version gate does not
+     check this rule.
+
+328. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`
      (`scip_stale:go:<path>`, value `unbuilt:` and the run's base), before it moves
      `scip_commit_go`, and a later run from that base that builds the module ends the
      mark, also for a file whose change was reverted, which no apply names, unless the
      file's fast-tier row holds bytes the run's target lacks: the mark then becomes the
-     target's revision mark (rule 328), one an unbuilt mark may have replaced. N-1 reads
+     target's revision mark (rule 329), one an unbuilt mark may have replaced. N-1 reads
      the mark as in force, as it reads any non-empty one, and empties it when it applies
      the file. A base build older than rule 150 neither reads nor empties any mark, and
      reads the file as it reads every Go file. Neither base build writes such a mark, nor
@@ -6329,7 +6354,7 @@ full stop covers it.
      until a delta applies it, and a module the base build moves past is not marked. N's
      `code_scip_apply` also marks, at the batch's commit, each changed Go file with
      compiler rows that an uploaded Go batch does not hold, before the batch moves
-     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 328)
+     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 329)
      before that read, then inside the fence reads the rows stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -6360,7 +6385,7 @@ full stop covers it.
      the marks, and `tests/unit/test_code_scip_go_delta_worker.py` the deleted-since key;
      the mixed-version gate does not check this rule.
 
-328. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+329. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
      row, no newer than the tier's watermark, was indexed at a commit the delta's commit
      does not contain, with a blob other than the file's there, by the entry's mirror
@@ -6375,7 +6400,7 @@ full stop covers it.
      indexed at another commit, where N-1 reads the rows by their age. An apply that
      finds the row covered ends the mark, and so does a later N move that finds the row
      holding the bytes of the mark's commit; a Go module that does not build replaces the
-     mark with its unbuilt one (rule 327). N's fast tier stamps every live file row, and
+     mark with its unbuilt one (rule 328). N's fast tier stamps every live file row, and
      inserts it, inside the namespace's file-rows fence
      (`code_file_rows:<org>/<namespace>`, a `lease_writes` key, no migration), and each N
      move but a JVM batch's, which reads no row, takes and gives up that fence after it
