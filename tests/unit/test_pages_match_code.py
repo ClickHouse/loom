@@ -1,8 +1,9 @@
 """Pages that list what the code does agree with the code.
 
 The HTTP phase table of the system overview names functions the transport has, in the
-order `_make_endpoint` calls them, and both worker READMEs name every route the bundled
-proxy forwards. Every case reads source text and pages: none needs a server or a store.
+order `_make_endpoint` calls them, both worker READMEs name every route the bundled
+proxy forwards, and the backup page's check of a fold reads every retention stamp column.
+Every case reads source text and pages: none needs a server or a store.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ import inspect
 import re
 from pathlib import Path
 
+from server.core.retention_stamps import STAMP_COLUMNS
 from server.transport import gates, http
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -19,6 +21,7 @@ _HEADING = "### HTTP"
 _NAME = re.compile(r"`([^`]+)`")
 _PROXY = ROOT / "source_worker" / "proxy.conf"
 _READMES = (ROOT / "source_worker" / "chart" / "README.md", ROOT / "source_worker" / "README.md")
+_BACKUP = ROOT / "docs" / "operations" / "backup-and-recovery.md"
 
 
 def _phases() -> list[tuple[str, list[str]]]:
@@ -92,3 +95,10 @@ def test_the_worker_readmes_name_every_route_the_proxy_forwards() -> None:
         text = readme.read_text()
         missing = [r for r in routes if not re.search(rf"POST {re.escape(r)}(?![\w/-])", text)]
         assert not missing, (str(readme.relative_to(ROOT)), missing)
+
+
+def test_the_backup_fold_check_reads_every_stamp_column() -> None:
+    """Fails when a stamp column is added and step 4 of the backup page's "Patch parts and
+    a native backup" leaves it out of its checksum, so a patch that changed only that
+    column passes the check unfolded."""
+    assert f"cityHash64({', '.join(STAMP_COLUMNS)})" in _BACKUP.read_text()

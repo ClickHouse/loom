@@ -433,13 +433,16 @@ Before a native backup:
    ```
 
 With `LOOM_CH_REPLICATED_MERGETREE=true`, step 2 reads
-`clusterAllReplicas('loom', system.parts)` in place of `system.parts`, and step 6 runs
-`SYSTEM FLUSH LOGS ON CLUSTER 'loom'` and reads
-`clusterAllReplicas('loom', system.part_log)`. A server lists only the parts it holds, a
-patch part reaches the other replicas only when they fetch it, the replica that wrote a
-patch part logs its `NewPart` row, and `BACKUP … ON CLUSTER` can copy a table's parts
-from any replica. The cluster and the
-grants on `system.parts` are the ones [replicated MergeTree
+`clusterAllReplicas('loom', system.parts)` in place of `system.parts`, since a server
+lists only the parts it holds and a patch part reaches the other replicas only when they
+fetch it. Step 6 runs `SYSTEM FLUSH LOGS ON CLUSTER 'loom'` and reads
+`clusterAllReplicas('loom', system.part_log)`, since only the replica that wrote a patch
+part logs its `NewPart` row and `BACKUP … ON CLUSTER` can copy a table's parts from any
+replica. That replica stamps `event_time` by its own clock, which can run behind the
+server step 1 read, so step 6 compares it with
+`toDateTime('<the time from step 1>') - INTERVAL 5 SECOND`, the clock difference between
+replicas that Loom's retention workers allow for. The cluster and the grants on
+`system.parts` are the ones [replicated MergeTree
 tables](deployment.md#replicated-mergetree-tables) set up; step 6 also needs `SELECT` on
 `system.part_log` and the `SYSTEM FLUSH LOGS` privilege on every replica.
 
