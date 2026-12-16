@@ -1,9 +1,9 @@
 """The cell's jobs under the Postgres authority (`loom.jobs`, with `loom.job_users` and
 `loom.job_memories` indexing the content each job carries): enqueue, claim, a run's fenced
 writes and its renewed lease, cancel, the publish loop's claim across orgs and its batch
-completion, the retention sweeps, and the steps erasure and redaction run. The protocol is
-docs/architecture/storage-layout.md, "Jobs". A ClickHouse-only deployment has no such
-tables.
+completion, the backlog reading, the retention sweeps, and the steps erasure and redaction
+run. The protocol is docs/architecture/storage-layout.md, "Jobs". A ClickHouse-only
+deployment has no such tables.
 """
 
 from __future__ import annotations
@@ -147,6 +147,26 @@ FROM held JOIN unnest($1::text[], $2::uuid[], $5::float8[]) AS d(org, id, delay)
     ON d.org = held.org AND d.id = held.id
 WHERE j.org = held.org AND j.id = held.id
 """
+# A kind's ($1) ready and running jobs, counted up to $2 through `jobs_due`, and how long
+# the oldest org queue has waited: a loose index scan of `jobs_due` walks up to $2 orgs
+# holding such a job, and each gives the enqueue time of the job a claim takes first. So a
+# late org's stuck job shows however many jobs the orgs before it hold.
+_PENDING = "j.kind = $1 AND j.state IN ('ready', 'running')"
+_BACKLOG = f"""
+WITH RECURSIVE walk AS (
+    SELECT (SELECT j.org FROM loom.jobs j WHERE {_PENDING} ORDER BY j.org LIMIT 1) AS org,
+        1 AS n
+    UNION ALL
+    SELECT (SELECT j.org FROM loom.jobs j WHERE {_PENDING} AND j.org > walk.org
+            ORDER BY j.org LIMIT 1), walk.n + 1
+    FROM walk WHERE walk.org IS NOT NULL AND walk.n < $2
+)
+SELECT (SELECT count(*) FROM (SELECT 1 FROM loom.jobs j WHERE {_PENDING} LIMIT $2) c)
+        AS pending,
+    (SELECT extract(epoch FROM clock_timestamp() - min(head.created_at)) FROM walk,
+        LATERAL (SELECT j.created_at FROM loom.jobs j WHERE {_PENDING} AND j.org = walk.org
+                 ORDER BY j.lease_until LIMIT 1) head) AS oldest
+"""
 _INSERT = """
 WITH job AS (
     INSERT INTO loom.jobs AS j (org, id, kind, namespace, fair_key, serial_key, dedup_key,
@@ -247,6 +267,16 @@ WITH gone AS (DELETE FROM loom.jobs WHERE ctid IN (
       AND {election_fence.fence(7, 8)}
     ORDER BY j.finished_at LIMIT $5 FOR UPDATE SKIP LOCKED) RETURNING finished_at)
 SELECT count(*), max(finished_at) FROM gone
+"""
+# When the first job `sweep` would delete from its cursor ($5) became deletable: its
+# retention ($4) and the insert bound ($2) past its lease, both passed.
+_FINISHED_AGE = f"""
+SELECT extract(epoch FROM now() - greatest(j.finished_at + make_interval(secs => $4),
+    j.lease_until + make_interval(secs => $2)))
+FROM loom.jobs j WHERE j.kind = $1 AND j.state = ANY($3::text[])
+  AND j.finished_at < now() - make_interval(secs => $4) AND {QUIET}
+  AND j.finished_at >= coalesce($5::timestamptz, '-infinity')
+ORDER BY j.finished_at LIMIT 1
 """
 # A kind whose payload says when the job expires (`expires_at`) keeps it $3 seconds past
 # that, whatever its state.
@@ -795,6 +825,16 @@ async def fail_many(batch: Sequence[Job], error: str, retry_after_s: Sequence[fl
     return int(status.rsplit(" ", 1)[-1])
 
 
+async def backlog(kind: str, cap: int) -> tuple[int, float | None]:
+    """The ready and running jobs of `kind`, counted up to `cap` + 1 so that more than `cap`
+    says the count stopped, and the age in seconds (None for none) of the oldest of the jobs
+    each org's claim takes first, over the first `cap` + 1 orgs, from its enqueue. Read
+    through `jobs_due` alone, so finished jobs cost nothing."""
+    row = await pg.fetchrow(_BACKLOG, kind, int(cap) + 1)
+    oldest = row["oldest"]
+    return int(row["pending"]), None if oldest is None else float(oldest)
+
+
 async def cancel(org: str, job_id: UUID) -> bool:
     """Cancel a ready or running job, raising its token so its run writes nothing more;
     False when it had ended or is gone."""
@@ -818,6 +858,19 @@ async def sweep(
     args = (kind, pg.insert_bound_s(), list(states), float(keep_s), int(limit), after)
     row = await pg.fetchrow(_SWEEP_FINISHED, *args, *election_fence.fence_args())
     return int(row[0]), row[1]
+
+
+async def finished_age(
+    kind: str,
+    keep_s: float,
+    *,
+    after: datetime | None = None,
+    states: Collection[str] = FINISHED,
+) -> float:
+    """Seconds since the first job `sweep` would delete from `after` became deletable; 0
+    for none (`server.workers.pg_sweep`'s due age)."""
+    args = (kind, pg.insert_bound_s(), list(states), float(keep_s), after)
+    return float(await pg.fetchval(_FINISHED_AGE, *args) or 0)
 
 
 async def sweep_enqueued(

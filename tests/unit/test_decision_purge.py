@@ -43,6 +43,12 @@ class _World:
         self.fences: list[dict[str, Any]] = []
         self.fence_fails: set[str] = set()
         self.pg_pairs: list[list[tuple[str, str]]] = []
+        # Under Postgres: the extractor's record heads and the rows its pending record
+        # jobs carry, by key; and the record ids each Postgres step scrubbed.
+        self.record_heads: dict[str, set[str]] = {}
+        self.pending_records: dict[str, set[str]] = {}
+        self.record_scrubs: list[set[str]] = []
+        self.deleted_records: list[list[str]] = []
         self.review_ids: list[list[str]] = []
         self.inside = False
         self.instant = False  # a mutation sent finishes before the residue reads
@@ -88,6 +94,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     async def delete_rows(org: str, ns: str, keys: list[str], ids: dict, records: list) -> int:
         note("rows")
+        w.deleted_records.append(list(records))
         return 1
 
     async def delete_entity_rows(org: str, ns: str, ids: dict) -> list[str]:
@@ -172,6 +179,28 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         assert kw == {"include_tombstoned": True}
         return {k: w.heads[k] for k in keys if k in w.heads}
 
+    async def pg_record_ids(org: str, ns: str, keys: list[str]) -> dict[str, set[str]]:
+        note("pg_record_ids")
+        out: dict[str, set[str]] = {}
+        for held in (w.record_heads, w.pending_records):
+            for k in keys:
+                if k in held:
+                    out.setdefault(k, set()).update(held[k])
+        return out
+
+    async def purge_record_heads(
+        org: str, ns: str, keys: list[str], record_ids: set[str]
+    ) -> dict[str, set[str]]:
+        note("pg_records")
+        gone = {k: w.record_heads.pop(k) for k in keys if k in w.record_heads}
+        w.record_scrubs.append(set(record_ids).union(*gone.values()))
+        w.pending_records = {k: v for k, v in w.pending_records.items() if k not in keys}
+        return gone
+
+    async def pg_record_heads(org: str, ns: str, keys: list[str]) -> set[str]:
+        note("pg_record_heads")
+        return {k for k in keys if k in w.record_heads}
+
     monkeypatch.setattr(app, "memory_rows_by_identity_keys", heads)
     for name, fn in {
         "incarnations": incarnations,
@@ -199,6 +228,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(app, "memory_change", lambda r, v: {"memory_id": r.memory_id, "v": v})
     monkeypatch.setattr(app.pg_memory, "delete_pg_memory_keys", delete_pg)
     monkeypatch.setattr(app.pg_memory, "heads_by_keys", pg_heads)
+    monkeypatch.setattr(app.pg_records, "decision_record_ids", pg_record_ids)
+    monkeypatch.setattr(app.pg_records, "purge_decision_heads", purge_record_heads)
+    monkeypatch.setattr(app.pg_records, "decision_heads", pg_record_heads)
     monkeypatch.setattr(app.pg, "enabled", lambda: True)
     monkeypatch.setattr(app.decision_reviews, "delete_by_memory_ids", delete_reviews)
     return w
@@ -267,8 +299,10 @@ async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _Wor
         "heads",
         "incarnations",
         "record_ids",
+        "pg_record_ids",
         "shared_keys",
         "pg@fence",
+        "pg_records@fence",
         "embeddings:window@fence",
         "rows@fence",
         "entity_mutations@fence",
@@ -287,6 +321,7 @@ async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _Wor
         "announce",
         "residue",
         "pg_heads",
+        "pg_record_heads",
         "edges",
         "set_edge_state",
     ]
@@ -349,9 +384,65 @@ async def test_clickhouse_alone_reads_no_postgres_heads(
 ) -> None:
     monkeypatch.setattr(app.pg, "enabled", lambda: False)
     world.heads = {(ORG, "team", EXTRACTOR_AGENT, "-", "-", "decision:a"): _head("m1")}
+    world.record_heads = {"decision:a": {"r1"}}
     keys = [_key("team", "decision:a")]
     assert await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now") == 1
-    assert "pg@fence" not in world.log and "pg_heads" not in world.log
+    assert not [step for step in world.log if step.startswith("pg")]
+    assert world.deleted_records == [[]]
+
+
+async def test_postgres_record_heads_and_pending_rows_go_first_then_clickhouse(
+    world: _World,
+) -> None:
+    """A record whose send is pending is in no ClickHouse table: its id comes from the
+    record job, and the Postgres step scrubs it with the heads' ids before any
+    ClickHouse delete, which names them all."""
+    world.record_heads = {"decision:a": {"r1"}}
+    world.pending_records = {"decision:b": {"r2"}}
+    keys = [_key("team", "decision:a"), _key("team", "decision:b")]
+    assert await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now") == 2
+    assert world.record_scrubs == [{"r1", "r2"}]
+    assert world.deleted_records == [["r1", "r2"]]
+    steps = [step for step in world.log if step.endswith("@fence")]
+    assert steps[:3] == ["pg@fence", "pg_records@fence", "embeddings:now@fence"]
+    assert world.record_heads == {} and world.pending_records == {}
+
+
+async def test_a_record_head_committed_after_the_reads_is_purged_in_clickhouse_too(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write that committed between the reads and the record lock left a head the
+    reads missed: the Postgres step deletes it and names it, so its rows a send may have
+    landed are deleted from ClickHouse with the rest."""
+    real = app.pg_memory.delete_pg_memory_keys
+
+    async def delete_pg(org: str, pairs: list, *, rows: list) -> int:
+        world.record_heads["decision:a"] = {"r9"}
+        return await real(org, pairs, rows=rows)
+
+    monkeypatch.setattr(app.pg_memory, "delete_pg_memory_keys", delete_pg)
+    keys = [_key("team", "decision:a")]
+    assert await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now") == 1
+    assert world.record_scrubs == [{"r9"}] and world.deleted_records == [["r9"]]
+
+
+async def test_a_record_head_written_during_the_deletes_keeps_its_key_unconfirmed(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write after the record lock commits a new head the next call removes: until
+    then its key's edges stay live."""
+    writes = [{"r2"}]
+
+    async def delete_embeddings(org: str, ns: str, keys: list[str], **kw: Any) -> None:
+        if writes:
+            world.record_heads["decision:a"] = writes.pop()
+
+    monkeypatch.setattr(app.store, "delete_embeddings", delete_embeddings)
+    keys = [_key("team", "decision:a")]
+    assert await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now") == 0
+    assert world.edge_writes == []
+    assert await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now") == 1
+    assert world.record_scrubs == [set(), {"r2"}]
 
 
 async def test_a_group_with_entity_rows_waits_one_more_call_for_its_history(

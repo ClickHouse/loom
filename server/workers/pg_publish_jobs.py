@@ -2,14 +2,14 @@
 `publish` job names, sent to the head's ClickHouse projection, for every publish kind
 (docs/architecture/storage-layout.md, "Deliveries").
 
-A `Publisher` is a job kind, the projection it fills and the read of the rows its jobs
-name; the loop owns the rest. Each round takes every publisher in turn: it claims up to
-`pg_delivery_batch_rows` of the kind's due jobs across orgs (`jobs.claim_spread`), sends
-their rows under the earliest claimed lease in committed inserts of at most
-`pg_publish_insert_rows` rows, and completes the round's jobs in one statement
-(`jobs.complete_many`). Rounds repeat until none claimed a job or the pass's budget ends:
-half of `pg_delivery_lease_seconds` from the pass's start, which the audit outbox before
-the loop spends too.
+A `Publisher` is a job kind and the read of the rows its jobs name, each page of them
+naming the projection it fills; the loop owns the rest. Each round takes every publisher
+in turn: it claims up to `pg_delivery_batch_rows` of the kind's due jobs across orgs
+(`jobs.claim_spread`), sends their rows under the earliest claimed lease in committed
+inserts of at most `pg_publish_insert_rows` rows, and completes the round's jobs in one
+statement (`jobs.complete_many`). Rounds repeat until none claimed a job or the pass's
+budget ends: half of `pg_delivery_lease_seconds` from the pass's start, which the audit
+outbox before the loop spends too.
 
 A projection row is never given up: a resend leaves the highest version, so a failed send
 retries its round's jobs with no attempts cap. When ClickHouse refused nothing (it is down,
@@ -18,6 +18,9 @@ pass and the round's jobs are due again after `pg_delivery_interval_seconds`; an
 failure retries them after a backoff doubling from that interval up to 300 s, and the loop
 goes on with the next publisher. A job whose token moved (an erasure's fence cancelled it)
 is left as it is by both the completion and the retry.
+
+Each kind's backlog gauge (`backlog`) and retention sweep of its finished jobs (`sweep`)
+come from its `Publisher` too.
 """
 
 from __future__ import annotations
@@ -26,13 +29,15 @@ import logging
 import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from server.core import ch, ch_errors, ch_writes, jobs, org_registry, pg_lease
 from server.core.ch_names import split_table
 from server.core.error_summary import error_summary
+from server.observability import pg_pipeline
 from server.settings import settings
-from server.workers import pass_context
+from server.workers import pass_context, pg_sweep
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +51,10 @@ _MAX_BACKOFF_S = 300.0
 # once per process: None for a table without one, whose inserts are never split.
 _partitions: dict[str, ch_writes.Partition | None] = {}
 
+# The finished jobs a kind's retention sweep deletes: delivered, or cancelled by an
+# erasure; never a failed one, which has not delivered.
+_SWEPT = ("done", "cancelled")
+
 # The last org each kind's claims walked, kept across passes so that successive claims
 # reach every org with due jobs, not only the first ones of each pass.
 _after: dict[str, str] = {}
@@ -55,11 +64,15 @@ _after: dict[str, str] = {}
 class Publisher:
     # The job kind it claims.
     kind: str
-    # The ClickHouse projection its rows go to.
-    table: str
-    # (jobs, page) -> pages of at most `page` projection rows, each at its head's version;
-    # an id with no head gives no row.
-    rows: Callable[[Sequence[jobs.Job], int], AsyncIterator[list[dict[str, Any]]]]
+    # (jobs, page) -> pages of at most `page` rows of one ClickHouse projection, each page
+    # with the projection's name; a kind that fills several yields them in the order they
+    # land. A head's rows are at its version, and an id with no head gives no row.
+    rows: Callable[[Sequence[jobs.Job], int], AsyncIterator[tuple[str, list[dict[str, Any]]]]]
+
+    @property
+    def source(self) -> str:
+        """The kind's `loom.pg.backlog` source, its kind less `.publish`."""
+        return self.kind.removesuffix(".publish")
 
 
 @dataclass
@@ -129,8 +142,8 @@ async def _publish(publisher: Publisher, batch: list[jobs.Job], result: PublishR
     """Send the batch's rows and end its jobs; False when ClickHouse refused nothing."""
     try:
         with pg_lease.leased(min(job.deadline for job in batch)):
-            async for rows in publisher.rows(batch, settings.pg_publish_insert_rows):
-                await _insert(publisher, rows)
+            async for table, rows in publisher.rows(batch, settings.pg_publish_insert_rows):
+                await _insert(table, rows)
     except Exception as e:  # noqa: BLE001 — a failed send retries its jobs, never drops them
         error = error_summary(e)
         stops = await _refused_nothing(e)
@@ -158,15 +171,15 @@ def _backoff(attempts: int) -> float:
     return min(settings.pg_delivery_interval_seconds * 2.0 ** max(attempts - 1, 0), _MAX_BACKOFF_S)
 
 
-async def _insert(publisher: Publisher, rows: list[dict[str, Any]]) -> None:
-    """One committed insert of `rows`, split into blocks of at most 100 partitions when the
-    live table has a partition key."""
+async def _insert(table: str, rows: list[dict[str, Any]]) -> None:
+    """One committed insert of `rows` into `table`, split into blocks of at most 100
+    partitions when the live table has a partition key."""
     if not rows:
         return
-    partition = await _partition(publisher.table)
+    partition = await _partition(table)
     client = ch.get_client()
     for block in ch_writes.partition_blocks(rows, partition):
-        await client.insert(publisher.table, block, settings=ch_writes.committed_insert_settings())
+        await client.insert(table, block, settings=ch_writes.committed_insert_settings())
 
 
 async def _partition(table: str) -> ch_writes.Partition | None:
@@ -179,3 +192,23 @@ async def _partition(table: str) -> ch_writes.Partition | None:
         )
         _partitions[table] = ch_writes.partition_of(str((row or {}).get("partition_key") or ""))
     return _partitions[table]
+
+
+async def backlog(publisher: Publisher, cap: int) -> pg_pipeline.Backlog:
+    """The kind's jobs not yet delivered, for the pipeline gauges and health; none is ever
+    parked."""
+    pending, oldest = await jobs.backlog(publisher.kind, cap)
+    return pg_pipeline.backlog_from({"pending": pending, "parked": 0, "oldest": oldest}, cap)
+
+
+def sweep(publisher: Publisher) -> pg_sweep.Sweep:
+    """The retention worker's sweep of the kind's finished jobs, each kept while a run of
+    it may still send (`jobs.sweep`)."""
+
+    async def delete(limit: int, after: datetime | None) -> tuple[int, datetime | None]:
+        return await jobs.sweep(publisher.kind, 0, limit=limit, after=after, states=_SWEPT)
+
+    async def due_age(after: datetime | None) -> float:
+        return await jobs.finished_age(publisher.kind, 0, after=after, states=_SWEPT)
+
+    return pg_sweep.Sweep(f"swept_{publisher.source}_jobs", "jobs", delete, due_age)

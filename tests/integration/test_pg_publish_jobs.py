@@ -71,6 +71,8 @@ def projection(ch_client: Any) -> Iterator[str]:
 @pytest.fixture
 async def stores(monkeypatch: pytest.MonkeyPatch, projection: str) -> AsyncIterator[str]:
     async with own_database() as dsn:
+        # A pool an earlier test left open still points at its database.
+        await pg.close_pool()
         monkeypatch.setattr(settings, "pg_dsn", dsn)
         monkeypatch.setattr(settings, "storage_authority", "postgres")
         monkeypatch.setattr(loop, "_partitions", {})
@@ -85,6 +87,9 @@ async def stores(monkeypatch: pytest.MonkeyPatch, projection: str) -> AsyncItera
             await pg.close_pool()
 
 
+_Pages = AsyncIterator[tuple[str, list[dict[str, Any]]]]
+
+
 async def _rows(batch: Sequence[jobs.Job], page: int) -> AsyncIterator[list[dict[str, Any]]]:
     keys = sorted({(job.org, int(i)) for job in batch for i in job.payload.get("ids", [])})
     for start in range(0, len(keys), page):
@@ -95,7 +100,11 @@ async def _rows(batch: Sequence[jobs.Job], page: int) -> AsyncIterator[list[dict
 
 
 def _publisher(table: str) -> loop.Publisher:
-    return loop.Publisher(KIND, table, _rows)
+    async def rows(batch: Sequence[jobs.Job], page: int) -> _Pages:
+        async for part in _rows(batch, page):
+            yield table, part
+
+    return loop.Publisher(KIND, rows)
 
 
 async def _write(org: str, namespace: str, n: int, *, enqueue: bool = True) -> list[int]:
@@ -212,7 +221,7 @@ async def test_a_clickhouse_outage_delays_the_jobs_and_fails_none(
         await _write(org, namespace, 3)
     insert = loop._insert
 
-    async def down(publisher: loop.Publisher, rows: list[dict[str, Any]]) -> None:
+    async def down(table: str, rows: list[dict[str, Any]]) -> None:
         raise BackendUnavailableError("ClickHouse does not answer")
 
     async def no_answer() -> bool:
@@ -250,9 +259,9 @@ async def test_a_round_of_500_jobs_is_one_insert(
     inserts: list[int] = []
     insert = loop._insert
 
-    async def counted(publisher: loop.Publisher, rows: list[dict[str, Any]]) -> None:
+    async def counted(table: str, rows: list[dict[str, Any]]) -> None:
         inserts.append(len(rows))
-        await insert(publisher, rows)
+        await insert(table, rows)
 
     monkeypatch.setattr(loop, "_insert", counted)
     started = time.monotonic()
@@ -276,15 +285,13 @@ async def test_a_round_an_erasure_fenced_completes_its_other_jobs(
 
     monkeypatch.setattr(pg, "wait_out", wait_out)
 
-    async def rows_then_erase(
-        batch: Sequence[jobs.Job], page: int
-    ) -> AsyncIterator[list[dict[str, Any]]]:
+    async def rows_then_erase(batch: Sequence[jobs.Job], page: int) -> _Pages:
         # The run read its rows; the erasure's jobs step runs before it sends them.
         async for rows in _rows(batch, page):
             await steps_pg.delete_pg_cell_jobs_by_namespace(org, ["gone"])
-            yield rows
+            yield projection, rows
 
-    run = await _publish([loop.Publisher(KIND, projection, rows_then_erase)])
+    run = await _publish([loop.Publisher(KIND, rows_then_erase)])
     # The fenced job is left; the round completes the other.
     assert (run.claimed, run.completed) == (2, 1)
     # The erasure waited out the run that held the fenced job.

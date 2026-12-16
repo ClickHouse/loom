@@ -175,6 +175,15 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.knowledge_source_retirements", (("namespace", "text"), ("source_id", "text"))),
     Batch("loom.knowledge_source_exclusions", (("namespace", "text"), ("name", "text"))),
     Batch("loom.record_schemas", (("namespace", "text"), ("name", "text"))),
+    # A head's field rows go with it (ON DELETE CASCADE).
+    Batch(
+        "loom.records",
+        tuple((c, "text") for c in ("namespace", "schema_name", "memory_key")),
+    ),
+    Batch(
+        "loom.record_fields",
+        (("namespace", "text"), ("record_id", "uuid"), ("field_name", "text")),
+    ),
     Batch(
         "loom.knowledge_datasets",
         (

@@ -4,12 +4,13 @@ when the document they were mined from is removed for privacy or a speaker is er
 
 Per namespace, in groups of at most `GROUP_KEYS` keys: the ids and records are read
 first; then, inside the rule-256 fence a forget takes (`refusals.forget_fence`), the
-Postgres authority's rows and then every ClickHouse table of `DECISION_PURGE_TABLES`;
-then a residue check, of the Postgres heads too, and only for the keys with nothing left
-are the lineage edges written `deleted`. A key whose rows are still readable (a running
-mutation, a fence that was busy, a delivery that landed during the deletes) keeps its
-edges and is answered unconfirmed, for the caller's next call. No content refusal is
-recorded: a purged decision is not refused.
+Postgres authority's rows (the memory heads, then the record heads and the record jobs'
+copies, each step waiting out the sends it scrubbed) and then every ClickHouse table of
+`DECISION_PURGE_TABLES`; then a residue check, of the Postgres heads too, and only for the
+keys with nothing left are the lineage edges written `deleted`. A key whose rows are still
+readable (a running mutation, a fence that was busy, a delivery that landed during the
+deletes) keeps its edges and is answered unconfirmed, for the caller's next call. No
+content refusal is recorded: a purged decision is not refused.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from server.memory.store import (
     decision_sources,
     memory_rows_by_identity_keys,
     pg_memory,
+    pg_records,
     refusals,
 )
 from server.memory.store.lifecycle import downgrade_consolidated_dependents
@@ -118,6 +120,10 @@ async def _purge_group(
     for ident, row in heads.items():
         ids.setdefault(ident[5], set()).add(str(row.memory_id))
     records = await store.record_ids(org, namespace, group)
+    if pg.enabled():
+        # A record whose send is pending is in no ClickHouse table yet.
+        for key, held in (await pg_records.decision_record_ids(org, namespace, group)).items():
+            records.setdefault(key, set()).update(held)
     shared = await store.shared_keys(org, namespace, group)
     rows = [
         {
@@ -141,6 +147,12 @@ async def _purge_group(
             if pg.enabled():  # 3: the authority first; nothing is sent to ClickHouse yet
                 pairs = [(namespace, i) for k in group for i in ids.get(k, ())]
                 await pg_memory.delete_pg_memory_keys(org, pairs, rows=rows)
+                every = {r for held in records.values() for r in held}
+                gone = await pg_records.purge_decision_heads(org, namespace, group, every)
+                # A head a write committed since the reads names a record they missed.
+                for key, held in gone.items():
+                    records.setdefault(key, set()).update(held)
+                parts = list(ch_params.chunks_multi(group, widths=_widths(ids, records)))
             uncertain(True)
             await _delete(org, namespace, parts, ids, records, shared, vectors, due_by)
             uncertain(False)
@@ -224,14 +236,15 @@ async def _confirm(
 ) -> int:
     """The residue check, a part at a time as the deletes bound them, then the edges of
     the keys with nothing left written `deleted`: no edge reads `deleted` while a row of
-    its key is readable. Under Postgres a head the authority still holds counts too.
-    Answers the keys confirmed."""
+    its key is readable. Under Postgres a memory or record head the authority still holds
+    counts too. Answers the keys confirmed."""
     left: set[str] = set()
     for part in parts:
         left.update(await store.residue(org, namespace, part, _ids_of(part, ids)))
     if pg.enabled():
         heads = await pg_memory.heads_by_keys(identities, include_tombstoned=True)
         left.update(ident[5] for ident in heads)
+        left.update(await pg_records.decision_heads(org, namespace, [k for p in parts for k in p]))
     clean = [
         (namespace, EXTRACTOR_AGENT, "-", "-", k) for part in parts for k in part if k not in left
     ]

@@ -88,23 +88,26 @@ def ended(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     return seen
 
 
+_Pages = AsyncIterator[tuple[str, list[dict[str, Any]]]]
+
+
 def _publisher(kind: str, *, fail: BaseException | None = None) -> loop.Publisher:
-    async def rows(batch: Sequence[jobs.Job], page: int) -> AsyncIterator[list[dict[str, Any]]]:
+    async def rows(batch: Sequence[jobs.Job], page: int) -> _Pages:
         if fail is not None:
             raise fail
         ids = [i for job in batch for i in job.payload["ids"]]
         for start in range(0, len(ids), page):
-            yield [{"org": "o", "id": i} for i in ids[start : start + page]]
+            yield f"loom.{kind}", [{"org": "o", "id": i} for i in ids[start : start + page]]
 
-    return loop.Publisher(kind, f"loom.{kind}", rows)
+    return loop.Publisher(kind, rows)
 
 
 @pytest.fixture
 def inserts(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, list[dict[str, Any]]]]:
     sent: list[tuple[str, list[dict[str, Any]]]] = []
 
-    async def insert(publisher: loop.Publisher, rows: list[dict[str, Any]]) -> None:
-        sent.append((publisher.table, rows))
+    async def insert(table: str, rows: list[dict[str, Any]]) -> None:
+        sent.append((table, rows))
 
     monkeypatch.setattr(loop, "_insert", insert)
     return sent
@@ -234,7 +237,7 @@ async def test_the_next_pass_claims_from_past_the_last_org_walked(
     clock = ManualClock(t=0.0)
     monkeypatch.setattr(loop, "_clock", clock)
 
-    async def insert(publisher: loop.Publisher, rows: list[dict[str, Any]]) -> None:
+    async def insert(table: str, rows: list[dict[str, Any]]) -> None:
         clock.advance(10)  # the first round spends the pass's budget
 
     monkeypatch.setattr(loop, "_insert", insert)
@@ -374,8 +377,8 @@ class _Client:
         self.inserts.append((table, len(rows), settings))
 
 
-async def _no_rows(batch: Sequence[jobs.Job], page: int) -> AsyncIterator[list[dict[str, Any]]]:
-    yield []
+async def _no_rows(batch: Sequence[jobs.Job], page: int) -> _Pages:
+    yield "loom.projection", []
 
 
 # 250 rows: two orgs, a namespace and a month of their own each.
@@ -407,10 +410,9 @@ async def test_an_insert_is_committed_and_split_by_the_live_partition_key(
     client = _Client(key)
     monkeypatch.setattr(ch, "get_client", lambda: client)
     monkeypatch.setattr(loop, "_partitions", {})
-    publisher = loop.Publisher("k", "loom.projection", _no_rows)
-    await loop._insert(publisher, _ROWS)
-    await loop._insert(publisher, _ROWS[:1])
-    await loop._insert(publisher, [])  # a page whose ids were all deleted sends nothing
+    await loop._insert("loom.projection", _ROWS)
+    await loop._insert("loom.projection", _ROWS[:1])
+    await loop._insert("loom.projection", [])  # a page whose ids were all deleted sends nothing
     assert [n for _, n, _ in client.inserts] == [*blocks, 1]
     assert {s["async_insert"] for _, _, s in client.inserts} == {0}
     assert client.reads == 1  # the key is read once per process
@@ -466,3 +468,76 @@ async def test_a_pass_that_claimed_nothing_is_idle(
     monkeypatch.setattr(loop, "run", run)
     assert (await pg_delivery.run_pass()).claimed_jobs == 0
     assert quiet_pass["idle"]
+
+
+# -- what each kind gets from its publisher ------------------------------------------------
+
+
+async def test_a_kind_s_backlog_counts_its_due_jobs_and_parks_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def backlog(kind: str, cap: int) -> tuple[int, float | None]:
+        assert (kind, cap) == ("things.publish", 5)
+        return 6, 9.0
+
+    monkeypatch.setattr(jobs, "backlog", backlog)
+    publisher = loop.Publisher("things.publish", _no_rows)
+    assert publisher.source == "things"
+    reading = await loop.backlog(publisher, 5)
+    assert (reading.pending, reading.parked, reading.oldest_age_s) == (5, 0, 9.0)
+    assert reading.capped
+
+
+async def test_a_kind_s_sweep_deletes_its_done_and_cancelled_jobs_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A failed job has not delivered, so its row stays.
+    calls: list[tuple[Any, ...]] = []
+
+    async def sweep(kind: str, keep_s: float, **kw: Any) -> tuple[int, None]:
+        calls.append(("sweep", kind, keep_s, kw))
+        return 3, None
+
+    async def finished_age(kind: str, keep_s: float, **kw: Any) -> float:
+        calls.append(("age", kind, keep_s, kw))
+        return 2.0
+
+    monkeypatch.setattr(jobs, "sweep", sweep)
+    monkeypatch.setattr(jobs, "finished_age", finished_age)
+    s = loop.sweep(loop.Publisher("things.publish", _no_rows))
+    assert (s.name, s.table) == ("swept_things_jobs", "jobs")
+    assert await s.delete(100, None) == (3, None)
+    assert await s.due_age(None) == 2.0
+    states = ("done", "cancelled")
+    assert calls == [
+        ("sweep", "things.publish", 0, {"limit": 100, "after": None, "states": states}),
+        ("age", "things.publish", 0, {"after": None, "states": states}),
+    ]
+
+
+async def test_the_delivery_and_retention_workers_cover_every_publish_kind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.store import pg_memory
+    from server.memory.workers import pg_retention_sweep
+    from server.observability import pg_pipeline
+
+    async def reading(cap: int) -> pg_pipeline.Backlog:
+        return pg_pipeline.Backlog(0, 0, None, False)
+
+    async def pending(kind: str, cap: int) -> tuple[int, float | None]:
+        return 4, 9.0
+
+    set_to: dict[str, Any] = {}
+    monkeypatch.setattr(pg_memory, "backlog", reading)
+    monkeypatch.setattr(pg_memory, "outbox_backlog", reading)
+    monkeypatch.setattr(jobs, "backlog", pending)
+    monkeypatch.setattr(pg_pipeline, "set_backlog", lambda name, b: set_to.update({name: b}))
+    await pg_delivery._read_backlog()
+    sources = [p.source for p in pg_delivery.PUBLISHERS]
+    assert sources and list(set_to) == ["memory", "audit_outbox", *sources]
+    assert all(set_to[source].pending == 4 for source in sources)
+    # The delete_version check sweeps share the table.
+    swept = {s.name for s in pg_retention_sweep.sweeps() if s.table == "jobs"}
+    assert {f"swept_{source}_jobs" for source in sources} <= swept
+    assert "jobs" in pg_retention_sweep.TABLES

@@ -603,13 +603,14 @@ Alerts:
 ### Retention sweeps
 
 Under the Postgres authority the `pg_retention_sweep` and `knowledge_pg_retention_sweep`
-workers delete expired idempotency keys, deletion evidence, settled deliveries,
-ingestion jobs and uploads
+workers delete expired idempotency keys, deletion evidence, settled deliveries, finished
+publish jobs, ingestion jobs and uploads
 ([storage authority](../architecture/storage-authority.md#retention-sweeps)), and read
 the swept tables' vacuum statistics first in each pass. A pass's row in
 `loom.worker_status` carries the rows each sweep deleted (`expired_keys`,
-`expired_evidence`, `swept_settled`, `expired_jobs`, `expired_uploads`),
-`rescans_failed` and `sweep_seconds`, the time its batches ran.
+`expired_evidence`, `swept_settled`, `expired_jobs`, `expired_uploads`, and
+`swept_<source>_jobs` per publish kind, such as `swept_record_jobs`), `rescans_failed`
+and `sweep_seconds`, the time its batches ran.
 
 | Gauge                                            | Reads                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -626,8 +627,8 @@ the swept tables' vacuum statistics first in each pass. A pass's row in
 | `loom.pg.sweep_reading_age_s{table}`             | seconds since the table's backlog was last read                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `loom.pg.stats_reading_age_s{worker}`            | seconds since the worker last read the vacuum statistics                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 
-A table two sweeps delete from (`jobs`) reads the larger backlog and the older rescan of
-the two, and no point while either has none.
+A table several sweeps delete from (`jobs`) reads the largest backlog and the oldest rescan
+among them, and no point while any has none.
 
 The gauges above the last two are dropped two export periods after their reading, so a
 process that lost the workers lease stops exporting them. The two reading ages are
