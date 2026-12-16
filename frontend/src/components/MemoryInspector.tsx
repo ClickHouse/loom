@@ -376,6 +376,8 @@ export function MemoryInspector({
   // The inspection whose row `detail` holds: the section reads keyed to the row (Evidence)
   // wait for it, since a key change leaves the previous row on screen for a render.
   const detailOf = useRef(-1);
+  // The drawer's tag writes, one after another (`persistTags`).
+  const tagWrites = useRef<Promise<unknown>>(Promise.resolve());
   const [links, setLinks] = useState<{ in: MemoryBacklinkEdge[]; out: MemoryBacklinkEdge[] } | null>(null);
   // The Lock or Mark-as-wrong dialog, over the drawer.
   const [reasonDialog, setReasonDialog] = useState<"lock" | "reject" | null>(null);
@@ -1376,18 +1378,24 @@ export function MemoryInspector({
     };
   };
 
-  // Persist a tag list outside Edit mode — each click is its own commit.
+  // Persist a tag list outside Edit mode — each click is its own commit, sent after the one
+  // before it (`tagWrites`): the read of the recheck time comes first, so two clicks' writes
+  // could otherwise land out of order and keep the older list.
   const persistTags = async (nextTags: string[]) => {
     if (!detail) return;
     const prev = detail.tags || [];
     setDetail({ ...detail, tags: nextTags });
-    try {
-      await setMemory(rowIdentity(identity, detail), memoryKey, detail.value, {
+    const write = tagWrites.current.then(async () =>
+      setMemory(rowIdentity(identity, detail), memoryKey, detail.value, {
         memoryType: detail.memory_type || "semantic",
         tags: nextTags,
         charLimit: detail.char_limit ?? undefined,
         ...(await keptRecheck(detail)),
-      });
+      }),
+    );
+    tagWrites.current = write.catch(() => undefined);
+    try {
+      await write;
     } catch (e) {
       if (!committedAnyway("Tag update failed", e)) {
         setDetail((d) => (d ? { ...d, tags: prev } : d));

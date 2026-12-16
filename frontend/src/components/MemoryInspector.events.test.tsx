@@ -409,6 +409,27 @@ describe("MemoryInspector recheck due", () => {
     );
   });
 
+  it("sends two tag changes in the order they were made", async () => {
+    const tagged: MemoryDetail = { ...DUE, tags: ["release", "q3"] };
+    await openDrawer(tagged);
+    let answer: (d: MemoryDetail) => void = () => {};
+    vi.mocked(api.getMemory).mockImplementationOnce(
+      () =>
+        new Promise<MemoryDetail>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    vi.mocked(api.getMemory).mockResolvedValue(tagged);
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    await userEvent.click(screen.getByRole("button", { name: "Remove q3" }));
+    answer(tagged);
+    await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(api.setMemory).mock.calls.map((c) => c[3]?.tags)).toEqual([
+      ["release", "q3", "ops"],
+      ["release", "ops"],
+    ]);
+  });
+
   it("changes the expiry of a due memory with its own recheck time", async () => {
     await openDrawer(DUE);
     await userEvent.click(screen.getByRole("button", { name: "Change" }));
