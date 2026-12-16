@@ -127,6 +127,7 @@ async def test_a_copy_from_a_base_mid_commit_waits_for_the_next_pass(
 
     monkeypatch.setattr(mod, "entry_lock", _no_lock)
     monkeypatch.setattr(erasing, "being_erased", _not_erasing)
+    _hold(seed.COPY, base="code-main")
     base, target = _cfg("code-main"), _cfg()
     repo = _Repo(
         {
@@ -786,7 +787,7 @@ async def test_the_copy_does_not_carry_the_bases_unindexable_map(
     repos = importlib.import_module("server.code.domain.index.repos")
     monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: _cfg(ns))
 
-    async def copy(repo: Any, cfg: Any, base: Any) -> str:
+    async def copy(repo: Any, cfg: Any, base: Any, **_kw: Any) -> str:
         return ""
 
     monkeypatch.setattr(seed, "copy", copy)
@@ -1214,7 +1215,7 @@ async def test_a_give_up_during_the_copy_keeps_the_namespace_refused_and_starts_
     the ingest pass starts the full build in the same call and not on the next."""
     repos = importlib.import_module("server.code.domain.index.repos")
 
-    async def refused(repo: Any, cfg: Any, base: Any) -> str:
+    async def refused(repo: Any, cfg: Any, base: Any, **_kw: Any) -> str:
         return "the base is being erased"
 
     monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: _cfg(ns))
@@ -1862,6 +1863,50 @@ async def test_a_changed_file_heal_without_a_copy_mark_does_not_retire_all_model
     assert calls == [], "no retirement ran without a copy mark"
 
 
+async def test_a_delayed_copy_does_not_discard_a_branch_another_pass_published(
+    monkeypatch: pytest.MonkeyPatch, seed_control: Any
+) -> None:
+    """A pass that observed `copy` before another pass finished and published the
+    branch must not resume and discard the published target over the base's rows: the
+    target phase and generation are rechecked under the entry locks before any
+    discard."""
+    repos = importlib.import_module("server.code.domain.index.repos")
+    locks = importlib.import_module("server.code.app.index.entry_lock")
+    erasing = importlib.import_module("server.code.app.index.erasing")
+    _hold(seed.COPY, base="code-main", epoch="e")
+
+    class _CopyRepo(_Repo):
+        async def seed_copy_table(self, t: Any, org: str, base: str, target: str) -> int:
+            return 0
+
+        async def seed_write_mark(self, org: str, ns: str) -> tuple[int, ...]:
+            return (0,)
+
+    repo = _CopyRepo({"code-main": {"git_head": {"value": "a" * 40}}})
+
+    @contextlib.asynccontextmanager
+    async def lock(org: str, ns: str, *, wait: bool) -> Any:
+        if ns == "code-feat":
+            # Another pass finished the build and published the branch while this
+            # pass was delayed before taking the locks.
+            seed_control.seed(_ORG, "code-feat", phase=seed_state.DONE, base="code-main", epoch="e")
+            repo.state.setdefault("code-feat", {})["git_head"] = {"value": "b" * 40}
+        yield None
+
+    async def not_erasing(org: str, ns: str) -> bool:
+        return False
+
+    monkeypatch.setattr(locks, "entry_lock", lock)
+    monkeypatch.setattr(erasing, "being_erased", not_erasing)
+    monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: _cfg(ns))
+
+    outcome = await seed._copy_phase(repo, _cfg(), "code-main", epoch="e")
+    assert repo.discarded == [], "the published target was not discarded"
+    assert repo.state["code-feat"]["git_head"]["value"] == "b" * 40
+    assert seed_control.doc(_ORG, "code-feat")["phase"] == seed_state.DONE
+    assert outcome is not None, "the stale pass stops with progress for the next pass"
+
+
 async def test_the_copy_mark_covers_the_copied_rows_on_the_target(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1873,7 +1918,7 @@ async def test_the_copy_mark_covers_the_copied_rows_on_the_target(
     rows_mod = importlib.import_module("server.code.store.index.rows")
     monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: _cfg(ns))
 
-    async def copy(repo: Any, cfg: Any, base: Any) -> str:
+    async def copy(repo: Any, cfg: Any, base: Any, **_kw: Any) -> str:
         return ""
 
     monkeypatch.setattr(seed, "copy", copy)
@@ -2175,7 +2220,7 @@ async def test_a_copy_give_up_stops_on_another_incarnation_after_erase_and_re_ad
     repos = importlib.import_module("server.code.domain.index.repos")
     _hold(seed.COPY, base="code-main", epoch="old")
 
-    async def refused(repo: Any, cfg: Any, base: Any) -> str:
+    async def refused(repo: Any, cfg: Any, base: Any, **_kw: Any) -> str:
         seed_control.seed(_ORG, cfg.namespace, phase=seed.COPY, base="code-main", epoch="new")
         return "the base is being erased"
 

@@ -470,32 +470,41 @@ async def _copy_phase(
     from server.code.domain.index.repos import repo_for_namespace
 
     base = repo_for_namespace(cfg.org, base_ns)
-    outcome = "the base is no longer indexed here" if base is None else await copy(repo, cfg, base)
+    outcome = (
+        "the base is no longer indexed here"
+        if base is None
+        else await copy(repo, cfg, base, epoch=epoch, advance=True)
+    )
     if outcome in ("busy", "moved"):
         return await _progress(repo, cfg, COPY, base_ns, partial=False, waiting=outcome)
     if outcome:
         await _give_up(repo, cfg, outcome, expect=(COPY,), epoch=epoch)
         return _GAVE_UP
-    from server.code.store.index.rows import version_now
+    if str((await seed_state.body(cfg.org, cfg.namespace)).get("phase") or "") == COPY:
+        # A copy callable that did not take the transition (a caller's own copy):
+        # advance here so the phase that follows the copy still lands.
+        from server.code.store.index.rows import version_now
 
-    # The greatest of the clock and the target's copied row versions, so a replica clock
-    # step between the last copy table and here cannot leave a copied row above the
-    # ceiling; written with the phase that follows the copy.
-    mark = version_now()
-    written = await repo.seed_write_mark(cfg.org, cfg.namespace)
-    await seed_state.advance(
-        cfg.org, cfg.namespace, HEAL, expect=(COPY,), copy_mark=max([mark, *written])
-    )
+        mark = version_now()
+        written = await repo.seed_write_mark(cfg.org, cfg.namespace)
+        await seed_state.advance(
+            cfg.org, cfg.namespace, HEAL, expect=(COPY,), copy_mark=max([mark, *written])
+        )
     return None
 
 
-async def copy(repo: Any, cfg: Any, base: Any) -> str:
+async def copy(repo: Any, cfg: Any, base: Any, *, epoch: str = "", advance: bool = False) -> str:
     """Copy the base's live rows into the branch: '' once a copy held, `busy` when
     another pass holds either entry, `moved` when the base was written to during every
     try, otherwise why the base no longer qualifies. The per-commit ingest takes no
     entry lock, so the lock keeps out the compiler-tier passes and other builds; the
     base's `git_head` and write mark, read before and after each try, are what prove
-    nothing wrote to it during the copy."""
+    nothing wrote to it during the copy.
+
+    Under the entry locks the target document is rechecked before any discard: a pass
+    that observed `copy` and was delayed must not discard a branch another pass has
+    since moved on or published. With `advance`, the transition to `heal` is written
+    under the same locks, so no pass can interleave between the copy and its phase."""
     from server.code.app.index import erasing
     from server.code.app.index.entry_lock import EntryLockHeld, check_held, entry_lock
     from server.code.store.index.seed_copy import SeedCopyMismatch, seed_tables
@@ -503,15 +512,31 @@ async def copy(repo: Any, cfg: Any, base: Any) -> str:
     org, ns, base_ns = cfg.org, cfg.namespace, base.namespace
     if await erasing.being_erased(org, base_ns):
         return "the base is being erased"
+
+    async def target_is_copy() -> bool:
+        doc = await seed_state.read(org, ns)
+        if doc is None:
+            return False
+        body = doc.body
+        return str(body.get("phase") or "") == COPY and (
+            not epoch or str(body.get("epoch") or "") == epoch
+        )
+
     try:
         async with entry_lock(org, ns, wait=False), entry_lock(org, base_ns, wait=False):
             for _ in range(_COPY_TRIES):
+                if not await target_is_copy():
+                    return "moved"
                 if why := await base_refusal(repo, base, cfg):
                     if why == MID_COMMIT:
                         # The base publishes its head at the end of its commit: the next
                         # pass finds it settled, so the branch waits rather than gives up.
+                        if not await target_is_copy():
+                            return "moved"
                         await repo.seed_discard(org, ns)
                         return "busy"
+                    if not await target_is_copy():
+                        return "moved"
                     await repo.seed_discard(org, ns)
                     return why
                 before = (
@@ -519,6 +544,8 @@ async def copy(repo: Any, cfg: Any, base: Any) -> str:
                     await repo.seed_write_mark(org, base_ns),
                     await _owed_state(repo, org, base_ns),
                 )
+                if not await target_is_copy():
+                    return "moved"
                 await repo.seed_discard(org, ns)
                 try:
                     copied = {}
@@ -542,8 +569,26 @@ async def copy(repo: Any, cfg: Any, base: Any) -> str:
                         copied,
                         sorted(before[2]),
                     )
+                    if advance:
+                        from server.code.store.index.rows import version_now
+
+                        # The greatest of the clock and the target's copied row versions,
+                        # so a replica clock step between the last copy table and here
+                        # cannot leave a copied row above the ceiling; written with the
+                        # phase that follows the copy, under the same entry locks.
+                        mark = version_now()
+                        written = await repo.seed_write_mark(org, ns)
+                        await seed_state.advance(
+                            org,
+                            ns,
+                            HEAL,
+                            expect=(COPY,),
+                            copy_mark=max([mark, *written]),
+                        )
                     return ""
                 logger.info("seed: %s: %s was written to during the copy", cfg.label, base_ns)
+            if not await target_is_copy():
+                return "moved"
             await repo.seed_discard(org, ns)
             return "moved"
     except EntryLockHeld:
