@@ -101,7 +101,9 @@ def _set_into(ch: KeptCH, monkeypatch: pytest.MonkeyPatch, before: Any = None) -
             tags=list(inp.tags),
         )
         await ch.insert("loom.memory", [row])
-        return SimpleNamespace(version=row["version"], noop=False, memory_id=row["memory_id"])
+        return SimpleNamespace(
+            version=row["version"], noop=False, memory_id=row["memory_id"], _row=row
+        )
 
     monkeypatch.setattr("server.memory.app.write.handle_memory_set", _set)
     return seen
@@ -638,7 +640,7 @@ async def test_a_delete_between_the_row_and_the_record_leaves_the_new_record_tom
     async def _set_then_delete(inp: Any) -> Any:
         await local.insert("loom.memory", [_memory_row(inp.agent, inp.memory_type, time.time_ns())])
         await _delete(inp.agent)
-        return SimpleNamespace(version=0, memory_id="")
+        return SimpleNamespace(version=0, memory_id="", _row={})
 
     monkeypatch.setattr("server.memory.app.write.handle_memory_set", _set_then_delete)
     out = await h.handle_decision_record(
@@ -1203,7 +1205,7 @@ def _set_with_pin_guard(ch: KeptCH, monkeypatch: pytest.MonkeyPatch) -> None:
         row = _memory_row(inp.agent, inp.memory_type, time.time_ns())
         row.update(pinned=inp.pinned, value=json.dumps(inp.value), memory_key=inp.memory_key)
         await ch.insert("loom.memory", [row])
-        return SimpleNamespace(version=row["version"], memory_id=row["memory_id"])
+        return SimpleNamespace(version=row["version"], memory_id=row["memory_id"], _row=row)
 
     monkeypatch.setattr("server.memory.app.write.handle_memory_set", _set)
 
