@@ -418,9 +418,11 @@ async def test_the_jvm_card_names_both_workers_that_move_its_watermark(
     [card] = [t for t in out.compiler_tiers if t.producer == "jvm"]
     assert card.primary and card.watermark_key == "scip_commit_jvm"
     assert card.workers == ["code_scip_jvm_delta", "code_scip_apply"]
+    assert card.label == "Java / Kotlin / Scala"
     assert card.note == (
-        "Per-merge delta in the tier's working tree, one build per Maven root the window "
-        "touches; a first run indexes the tree. Uploads through code.scip_ingest move it too."
+        "Per-merge delta in the tier's working tree, one build per Maven or Gradle root the "
+        "window touches; a first run indexes the tree. Uploads through code.scip_ingest move "
+        "it too."
     )
     assert [w for w in out.quality_warnings if w.startswith("scip-java")] == [_JVM_NOT_RUN]
 
@@ -772,7 +774,7 @@ async def test_a_head_with_no_published_tree_keeps_every_tier_the_entry_may_run(
         "TypeScript / JavaScript",
         "Go",
         "Python",
-        "Java / Scala",
+        "Java / Kotlin / Scala",
     ]
 
 
@@ -1640,7 +1642,7 @@ async def test_a_commit_question_gets_the_compact_answer_by_default(
         ("chdb", {"code_scip_py_delta_enabled": True}, "pyproject.toml", ["Python"]),
         ("chdb", {"code_scip_apply_enabled": True}, "pyproject.toml", ["Python"]),
         ("clickhouse", {"code_scip_py_delta_enabled": False}, "pyproject.toml", ["Python"]),
-        ("clickhouse", {}, "pom.xml", ["Java / Scala"]),
+        ("clickhouse", {}, "pom.xml", ["Java / Kotlin / Scala"]),
         ("chdb", {"code_scip_delta_enabled": True}, "CMakeLists.txt", []),
         ("chdb", {"code_scip_full_enabled": True}, "CMakeLists.txt", ["C++"]),
         ("chdb", {"code_scip_go_delta_enabled": True}, "go.mod", ["Go"]),

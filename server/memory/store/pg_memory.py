@@ -400,7 +400,8 @@ def _row(row: Any) -> Any:
 
 class AdmissionContendedError(LoomServerError):
     """503 — commits kept landing in this write's scope faster than it could
-    re-check against them. Retry after `retry_after_s`."""
+    re-check against them, or a hypothesis's status kept changing while
+    `hypothesis.record` set it. Retry after `retry_after_s`."""
 
     code = "ADMISSION_CONTENDED"
     status_code = 503

@@ -27,6 +27,9 @@ def test_manifests_name_their_producers() -> None:
     assert pi.infer_producers(["contrib/zlib/CMakeLists.txt", "src/a.cpp"]) == []
     assert pi.infer_producers(["pyproject.toml", "pkg/a.py"]) == ["python"]
     assert pi.infer_producers(["pom.xml", "src/main/java/A.java"]) == ["jvm"]
+    # a Gradle build's settings or build file, in Groovy or Kotlin
+    for gradle in ("settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"):
+        assert pi.infer_producers([gradle, "src/main/kotlin/A.kt"]) == ["jvm"]
     # a platform monorepo names several tiers, in one stable order
     assert pi.infer_producers(["svc/go.mod", "ui/package.json", "pyproject.toml"]) == [
         "go",

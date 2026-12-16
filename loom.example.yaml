@@ -1938,11 +1938,12 @@ settings:
   # [restart]
   # code_scip_go_private: ""
 
-  # JVM compiler-tier deltas: the repository's Maven build as one repository job
-  # (sandboxed for a self-registered entry), indexed by scip-java (and SemanticDB for
-  # Scala), for an entry whose scip_producer is "jvm" (explicit, or inferred from a root
-  # pom.xml). Linux only. Needs a JDK 17 or newer (JDK 21 in the image), Maven and
-  # scip-java (scripts/install-jvm-toolchain.sh; in the image). [restart]
+  # JVM compiler-tier deltas: the repository's Maven or Gradle build as one repository
+  # job (sandboxed for a self-registered entry), indexed by scip-java (and SemanticDB
+  # for Scala), for an entry whose scip_producer is "jvm" (explicit, or inferred from a
+  # root pom.xml, settings.gradle(.kts) or build.gradle(.kts)). Linux only. Needs a JDK
+  # 17 or newer (JDK 21 in the image), Maven and scip-java
+  # (scripts/install-jvm-toolchain.sh; in the image). [restart]
   # code_scip_jvm_delta_enabled: true
 
   # Seconds between JVM delta passes. [restart]
@@ -1960,10 +1961,10 @@ settings:
   # [restart]
   # code_scip_jvm_delta_timeout_seconds: 7200
 
-  # Heap (MiB) of each JVM the build starts: Maven's, the javac it forks and
-  # scip-java's. Capped at three quarters of code_sandbox_memory_mb, which bounds each
-  # process's data memory. Maven keeps a -Xmx that the repository's .mvn/jvm.config
-  # sets. [restart]
+  # Heap (MiB) of each JVM the build starts: Maven's, the javac it forks, scip-java's,
+  # and Gradle's build JVM when the repository's org.gradle.jvmargs sets no -Xmx. Capped
+  # at three quarters of code_sandbox_memory_mb, which bounds each process's data
+  # memory. Maven keeps a -Xmx that the repository's .mvn/jvm.config sets. [restart]
   # code_scip_jvm_heap_mb: 4096
 
   # Root of the JVM build caches kept across passes: one directory per entry beneath it

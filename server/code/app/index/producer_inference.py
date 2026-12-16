@@ -9,7 +9,7 @@ membership read of a handful of basenames), never a guess from file counts:
                                               reads JavaScript through a tsconfig)
   CMakeLists.txt at the root                → clang
   pyproject.toml / setup.py / requirements.txt → python
-  pom.xml at the root                       → jvm
+  pom.xml / settings.gradle(.kts) / build.gradle(.kts) at the root → jvm
 
 A tree with several manifests calls for several tiers, and each worker answers only for
 its own. `scip_producer` names the primary tier and its checkout, `scip_extra_producers`
@@ -55,7 +55,13 @@ MARKERS: dict[str, tuple[str, ...]] = {
     "typescript": ("tsconfig.json", "jsconfig.json", "package.json"),
     "clang": ("CMakeLists.txt",),
     "python": ("pyproject.toml", "setup.py", "requirements.txt"),
-    "jvm": ("pom.xml",),
+    "jvm": (
+        "pom.xml",
+        "settings.gradle",
+        "settings.gradle.kts",
+        "build.gradle",
+        "build.gradle.kts",
+    ),
 }
 PRODUCERS: tuple[str, ...] = tuple(MARKERS)
 # `tier_rules`' value for a tier the tree calls for and the entry drops

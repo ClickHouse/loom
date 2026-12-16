@@ -201,6 +201,7 @@ OpName = Literal[
     "grants.unshare_agent",
     "help.get",
     "help.search",
+    "hypothesis.record",
     "inbox.list",
     "inbox.policy_list",
     "inbox.policy_set",
@@ -500,6 +501,7 @@ OpName = Literal[
     "profile_schema.set",
     "question.answer",
     "question.ask",
+    "requirement.record",
     "run.active",
     "run.begin",
     "run.compare_revisions",
@@ -742,6 +744,7 @@ OP_NAMES: tuple[str, ...] = (
     "grants.unshare_agent",
     "help.get",
     "help.search",
+    "hypothesis.record",
     "inbox.list",
     "inbox.policy_list",
     "inbox.policy_set",
@@ -1041,6 +1044,7 @@ OP_NAMES: tuple[str, ...] = (
     "profile_schema.set",
     "question.answer",
     "question.ask",
+    "requirement.record",
     "run.active",
     "run.begin",
     "run.compare_revisions",
@@ -3015,6 +3019,18 @@ OPS: dict[str, OpSpec] = {
         50,
         False,
         True,
+    ),
+    "hypothesis.record": OpSpec(
+        "hypothesis.record",
+        "HypothesisRecordInput",
+        "HypothesisRecordBody",
+        "HypothesisRecordOutput",
+        True,
+        "writer",
+        "experimental",
+        3100,
+        True,
+        False,
     ),
     "inbox.list": OpSpec(
         "inbox.list",
@@ -6607,6 +6623,18 @@ OPS: dict[str, OpSpec] = {
         "experimental",
         1500,
         False,
+        False,
+    ),
+    "requirement.record": OpSpec(
+        "requirement.record",
+        "RequirementRecordInput",
+        "RequirementRecordBody",
+        "RequirementRecordOutput",
+        True,
+        "writer",
+        "experimental",
+        1500,
+        True,
         False,
     ),
     "run.active": OpSpec(
@@ -16109,6 +16137,70 @@ class HelpHit(TypedDict, total=False):
     audience: Required[Literal["user", "operator"]]
     snippet: Required[str]
     score: Required[float]
+
+
+class HypothesisRecordInput(TypedDict, total=False):
+    org: Required[str]
+    namespace: Required[str]
+    agent: Required[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+    memory_key: NotRequired[str]
+    name: Required[str]
+    depends_on: NotRequired[list[str]]
+    tags: NotRequired[list[str]]
+    sensitivity: NotRequired[Optional[Literal["", "low", "medium", "high"]]]
+    claim: Required[str]
+    refutation_criterion: NotRequired[str]
+    rationale: NotRequired[str]
+    status: NotRequired[Optional[Literal["open", "supported", "refuted"]]]
+
+
+class HypothesisRecordBody(TypedDict, total=False):
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+    memory_key: NotRequired[str]
+    name: Required[str]
+    depends_on: NotRequired[list[str]]
+    tags: NotRequired[list[str]]
+    sensitivity: NotRequired[Optional[Literal["", "low", "medium", "high"]]]
+    claim: Required[str]
+    refutation_criterion: NotRequired[str]
+    rationale: NotRequired[str]
+    status: NotRequired[Optional[Literal["open", "supported", "refuted"]]]
+
+
+class HypothesisRecordOutput(TypedDict, total=False):
+    memory_key: Required[str]
+    memory_id: Required[str]
+    record_id: Required[str]
+    superseded_prior: NotRequired[bool]
+    edges_written: NotRequired[int]
+    depends_on_linked: NotRequired[list[str]]
+    depends_on_unknown: NotRequired[list[str]]
+    upstream_not_live: NotRequired[list["NotLive"]]
+    watches_upstream: NotRequired[bool]
+    notes_settled: NotRequired[list["SettledNote"]]
+    kind_state: Required["KindState"]
+    status_set: NotRequired[list["StatusSet"]]
+    ignored_args: NotRequired[list[str]]
+    next: NotRequired[str]
+
+
+class StatusSet(TypedDict, total=False):
+    memory_key: Required[str]
+    memory_id: Required[str]
+    agent: Required[str]
+    user_id: Required[str]
+    session_id: Required[str]
+    status: Required[str]
+    status_by: NotRequired[str]
+    status_on: NotRequired[str]
 
 
 class InboxListInput(TypedDict, total=False):
@@ -31888,6 +31980,61 @@ class QuestionPrecedent(TypedDict, total=False):
     answered_via: NotRequired[str]
     addressed_to: NotRequired[str]
     made_at: NotRequired[str]
+
+
+class RequirementRecordInput(TypedDict, total=False):
+    org: Required[str]
+    namespace: Required[str]
+    agent: Required[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+    memory_key: NotRequired[str]
+    name: Required[str]
+    depends_on: NotRequired[list[str]]
+    tags: NotRequired[list[str]]
+    sensitivity: NotRequired[Optional[Literal["", "low", "medium", "high"]]]
+    statement: Required[str]
+    rationale: NotRequired[str]
+    source: NotRequired[str]
+    exception: NotRequired[str]
+    derived_from: NotRequired[list[str]]
+
+
+class RequirementRecordBody(TypedDict, total=False):
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+    memory_key: NotRequired[str]
+    name: Required[str]
+    depends_on: NotRequired[list[str]]
+    tags: NotRequired[list[str]]
+    sensitivity: NotRequired[Optional[Literal["", "low", "medium", "high"]]]
+    statement: Required[str]
+    rationale: NotRequired[str]
+    source: NotRequired[str]
+    exception: NotRequired[str]
+    derived_from: NotRequired[list[str]]
+
+
+class RequirementRecordOutput(TypedDict, total=False):
+    memory_key: Required[str]
+    memory_id: Required[str]
+    record_id: Required[str]
+    superseded_prior: NotRequired[bool]
+    edges_written: NotRequired[int]
+    depends_on_linked: NotRequired[list[str]]
+    depends_on_unknown: NotRequired[list[str]]
+    upstream_not_live: NotRequired[list["NotLive"]]
+    watches_upstream: NotRequired[bool]
+    notes_settled: NotRequired[list["SettledNote"]]
+    kind_state: Required["KindState"]
+    status_set: NotRequired[list["StatusSet"]]
+    ignored_args: NotRequired[list[str]]
+    next: NotRequired[str]
 
 
 class RunActiveInput(TypedDict, total=False):

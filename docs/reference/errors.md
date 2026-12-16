@@ -303,7 +303,7 @@ Raised in `server/router/app.py`. Category `configuration`, retryable: no.
 
 #### `ADMISSION_CONTENDED`
 
-HTTP 503, raised as `server.memory.store.pg_memory.AdmissionContendedError`. 503 — commits kept landing in this write's scope faster than it could re-check against them. Category `capacity`, retryable: yes for an idempotent op, no for another op once it ran unless the error says the call stored nothing.
+HTTP 503, raised as `server.memory.store.pg_memory.AdmissionContendedError`. 503 — commits kept landing in this write's scope faster than it could re-check against them, or a hypothesis's status kept changing while `hypothesis.record` set it. Category `capacity`, retryable: yes for an idempotent op, no for another op once it ran unless the error says the call stored nothing.
 
 #### `AMBIGUOUS_KEY`
 
@@ -603,7 +603,7 @@ HTTP 422, raised as `server.core.errors.DefinitionPromotionRefusedError`. 422 �
 
 #### `DEPENDS_ON_NOT_LINKED`
 
-HTTP 500, raised as `server.core.errors.DependsOnNotLinkedError`. 500, or the failed write's own server status (503 when ClickHouse did not answer or timed out) — `decision.record` recorded the decision, and the edges to some of its `depends_on` keys were not… Category `dependency`, retryable: yes for an idempotent op, no for another op once it ran unless the error says the call stored nothing.
+HTTP 500, raised as `server.core.errors.DependsOnNotLinkedError`. 500, or the failed write's own server status (503 when ClickHouse did not answer or timed out) — a record op (`decision.record`, `requirement.record`, `hypothesis.record`) recorded its row and record… Category `dependency`, retryable: yes for an idempotent op, no for another op once it ran unless the error says the call stored nothing.
 
 #### `DIRECTORY_RECONCILING`
 
@@ -787,7 +787,7 @@ Raised in `server/main.py`.
 
 #### `MISSING_IDENTITY_FIELD`
 
-Raised in `server/memory/app/decision.py`, `server/memory/app/records.py`.
+Raised in `server/memory/app/decision.py`, `server/memory/app/kind_records.py`, `server/memory/app/records.py`.
 
 #### `MISSING_REQUIRED_FIELD`
 

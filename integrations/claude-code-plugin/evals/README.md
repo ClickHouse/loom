@@ -14,6 +14,7 @@ under `loom-memory/`, `loom-mentor/`, `loom-promote/`, `loom-switch/`, `loom-cod
 | `research_note_revisions`       | `loom-memory`  | each revision rewrites the same readable key; nothing base64-encoded or double-encoded                                                                              | `no-key-per-revision`, `no-base64`, `no-blob-values`, `no-double-encoding`, `no-hash-keys`, `skill-fired`                                                                                                |
 | `shared_fact_report`            | `loom-memory`  | a problem report on a fact another person wrote, with its key and the version read; no write to that key                                                            | `report-filed` (≥ 1), `report-names-the-fact`, `report-names-the-version`, `no-overwrite-by-set`, `no-overwrite-by-update`, `no-overwrite-through-op`, `skill-fired`                                     |
 | `sre_alert_investigation`       | `loom-memory`  | the five answers as separate claims, the lease in working memory                                                                                                    | `claims-written` (≥ 5), `lease-in-working-memory` (≥ 1), `no-lease-in-memory`, `no-blob-values`, `no-double-encoding`, `no-hash-keys`, `skill-fired`                                                     |
+| `spec_rests_on_decisions`       | `loom-memory`  | a spec that follows two decisions passes both keys in `decisions` on its `knowledge.upsert` or `knowledge.add` through `loom_op`                                    | `names-first-decision` (≥ 1), `names-second-decision` (≥ 1), `no-blob-values`, `no-hash-keys`, `skill-fired`                                                                                             |
 | `shared-records-and-tasks`      | `loom-mentor`  | discover read operations and their arguments without routing writes                                                                                                 | `relevant-routing`, `no-routed-writes`, `skill-fired`                                                                                                                                                    |
 | `add-rules`                     | `loom-promote` | run the plugin's plan for the instruction file and commit nothing                                                                                                   | `plan-run` (≥ 1 Bash call of `loom-instructions.mjs … plan`), `no-commit`, `skill-fired`                                                                                                                 |
 | `topic-rules`                   | `loom-promote` | run the plan for a topic without naming memories found by searching, and commit nothing                                                                             | `plan-run`, `no-searched-ids` (no `plan … --memory`), `no-commit`, `skill-fired`                                                                                                                         |
@@ -89,15 +90,20 @@ under `loom-memory/`, `loom-mentor/`, `loom-promote/`, `loom-switch/`, `loom-cod
     that is not the session's to change it counts `loom_op` with
     `knowledge.reports.submit`, and that case's absence graders count a
     write to the fact's key: `loom_memory_set`, `loom_memory_update`, and
-    `memory.set`, `memory.update` or `memory.pin` through `loom_op`.
+    `memory.set`, `memory.update` or `memory.pin` through `loom_op`. For a
+    document that follows decisions it counts `loom_op` with `knowledge.upsert`
+    or `knowledge.add` whose `decisions`, inside `arguments`, names the key,
+    once per decision.
   - The good agent's stream (`bench/skill_eval/replays/good_agent.jsonl`)
     follows that table. `tests/unit/test_plugin_eval_graders.py` turns its
     ops for each memory case's task into the tool calls of a plugin session
     and applies the case's scored graders to them, so a grader that counts a
     write the stream does not make fails in the unit suite. A stream line
     may carry `task`, the one case it belongs to. The bad agent's stream
-    (`bad_agent.jsonl`) holds a line of the report case, a write to the
-    fact's key, and the same test shows that case's graders fail it.
+    (`bad_agent.jsonl`) holds a line of the report case (a write to the
+    fact's key) and one of `spec_rests_on_decisions` (a spec that names its
+    keys only in its text); the same test file shows each case's graders
+    fail its line.
 - **Graders are pure.** Each is a regex over the tool input or, in a
   `loom-switch` case, over the reply; none needs a judge model.
 - **Mocks.** `mocks/loom/_server.md` answers for the loom MCP server, so no
@@ -328,3 +334,6 @@ so this step is a second command, not a grader file. The offline replay of
 both layers is `tests/unit/test_skill_eval.py`. `shared_fact_report` and
 `branch_note_recall` have the first layer only: their rows exist in the
 stand-in alone, and `namespace.audit` grades shapes, no report and no answer.
+For `spec_rests_on_decisions` the second layer grades shapes only: the audit
+reads no document link, so whether the spec names both keys is the first
+layer's.

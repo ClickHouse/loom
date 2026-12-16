@@ -916,16 +916,16 @@ async def test_an_outcome_after_a_re_record_before_its_write_writes_nothing(
     scenario = {"category": "deploy", "scenario": "Roll back or hotfix the image?"}
     _set_into(local, monkeypatch)
     await h.handle_decision_record(record_input(**scenario, caused_by=[], influenced_by=[]))
-    checked = h._checked_statement
+    checked = h.checked_text
 
-    async def _re_record_then_check(org: str, namespace: str, payload: Any, tags: Any) -> Any:
-        if payload.get("realized_outcome"):
+    async def _re_record_then_check(org: str, namespace: str, statement: str, **kw: Any) -> Any:
+        if "Realized: " in statement:
             await h.handle_decision_record(
                 record_input(**scenario, run_id="r2", caused_by=[], influenced_by=[])
             )
-        return await checked(org, namespace, payload, tags)
+        return await checked(org, namespace, statement, **kw)
 
-    monkeypatch.setattr(h, "_checked_statement", _re_record_then_check)
+    monkeypatch.setattr(h, "checked_text", _re_record_then_check)
     with pytest.raises(PreconditionFailedError):
         await h.handle_decision_outcome(
             DecisionOutcomeInput(org="o", namespace="n", memory_key=_KEY, realized_outcome="ok")
@@ -956,14 +956,14 @@ async def test_a_delete_before_the_outcome_writes_answers_not_found(
             influenced_by=[],
         )
     )
-    checked = h._checked_statement
+    checked = h.checked_text
 
-    async def _delete_then_check(org: str, namespace: str, payload: Any, tags: Any) -> Any:
-        if payload.get("realized_outcome"):
+    async def _delete_then_check(org: str, namespace: str, statement: str, **kw: Any) -> Any:
+        if "Realized: " in statement:
             await _delete("claude")
-        return await checked(org, namespace, payload, tags)
+        return await checked(org, namespace, statement, **kw)
 
-    monkeypatch.setattr(h, "_checked_statement", _delete_then_check)
+    monkeypatch.setattr(h, "checked_text", _delete_then_check)
     with pytest.raises(NotFoundError):
         await h.handle_decision_outcome(
             DecisionOutcomeInput(org="o", namespace="n", memory_key=_KEY, realized_outcome="ok")
@@ -1076,7 +1076,9 @@ async def test_an_outcome_keeps_nothing_of_another_active_record(
     async def _other_record(*_a: Any, **_k: Any) -> Any:
         from server.memory.store import ActiveRecord
 
-        return ActiveRecord("00000000-0000-0000-0000-0000000000e1", None, json.dumps(other))
+        return ActiveRecord(
+            "00000000-0000-0000-0000-0000000000e1", None, json.dumps(other), datetime(2026, 1, 1)
+        )
 
     monkeypatch.setattr(hrec, "active_record", _other_record)
     _set_into(local, monkeypatch)
