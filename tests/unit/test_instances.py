@@ -681,18 +681,50 @@ def test_the_leader_runs_the_dead_sweep_off_its_heartbeat_without_overlap(
 
     async def run() -> None:
         ch = _Ch()
-        await asyncio.wait_for(instances.tick(ch, leader=True), timeout=1.0)
+        await asyncio.wait_for(instances.tick(ch, term=election_fence.Term(7)), timeout=1.0)
         await asyncio.wait_for(started.wait(), timeout=1.0)
-        await asyncio.wait_for(instances.tick(ch, leader=True), timeout=1.0)
+        await asyncio.wait_for(instances.tick(ch, term=election_fence.Term(7)), timeout=1.0)
         assert calls == [True], "a second tick does not start an overlapping sweep"
         release.set()
         assert instances._dead_sweep is not None
         await asyncio.wait_for(instances._dead_sweep, timeout=1.0)
-        await asyncio.wait_for(instances.tick(ch, leader=True), timeout=1.0)
+        await asyncio.wait_for(instances.tick(ch, term=election_fence.Term(7)), timeout=1.0)
         assert calls == [True], "the sweep runs on the prune clock, not every heartbeat"
         assert any("ALTER TABLE loom.instances DELETE" in sql for sql in ch.executed)
 
     asyncio.run(run())
+
+
+def test_the_prune_threads_its_term_and_starts_the_dead_sweep_together(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The merge contract: one `_prune` does both sides' leader work — the cell-row
+    sweep stays fenced by the leader's `term` (main's shape) and the dead-key sweep
+    starts on the same clock (the contract's sweep); a non-leading beat starts neither,
+    and `_reset_for_tests` clears both new globals."""
+    postgres = _Postgres(monkeypatch)
+    ran: list[bool] = []
+
+    async def sweep_dead(_ch: Any) -> int:
+        ran.append(True)
+        return 0
+
+    monkeypatch.setattr(instances.control_state, "sweep_dead", sweep_dead)
+    monkeypatch.setattr(instances.control_state, "dead_prefixes", lambda: True)
+    ch = _Ch()
+    _beat(ch, election_fence.Term(9))
+    # main's side: the cell-row sweep ran pooled, fenced by the beat's term.
+    assert postgres.pooled == [(instances._SWEEP_CELL_ROWS, instances.PRUNE_AFTER_S, False, 9)]
+    # the contract's side: the dead sweep started off the same prune clock.
+    assert ran == [True]
+    assert instances._dead_sweep is not None
+    # a beat outside any term is not the leader: neither sweep runs again.
+    _beat(ch)
+    assert ran == [True]
+    assert [sql for sql, *_ in postgres.pooled] == [instances._SWEEP_CELL_ROWS]
+    # both globals are test-reset state, so a fresh module cannot inherit a live task.
+    instances._reset_for_tests()
+    assert instances._dead_sweep is None and instances._cell_beating is None
 
 
 def test_stop_cancels_and_awaits_the_dead_sweep(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -713,7 +745,7 @@ def test_stop_cancels_and_awaits_the_dead_sweep(monkeypatch: pytest.MonkeyPatch)
 
     async def run() -> None:
         ch = _Ch()
-        await asyncio.wait_for(instances.tick(ch, leader=True), timeout=1.0)
+        await asyncio.wait_for(instances.tick(ch, term=election_fence.Term(7)), timeout=1.0)
         await asyncio.wait_for(started.wait(), timeout=1.0)
         task = instances._dead_sweep
         assert task is not None and not task.done()
