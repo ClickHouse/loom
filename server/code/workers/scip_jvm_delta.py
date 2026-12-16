@@ -14,7 +14,7 @@ outside the checkout lives in the entry's directory under `code_scip_jvm_cache`,
 as the tier's (`tier_caches`), and its `work/` is removed after every pass.
 
 A pass builds only what the entry keeps: the target's paths its prefixes and denylist
-take, listed in `work/kept.txt` for the harness (`JVM_KEPT`), which skips a module
+take, listed in `work/kept.txt` for the harness (`JVM_KEPT`), which builds no root
 holding none of them. The list saves builds; the apply's own keep rules drop every row
 of a refused path whatever was built.
 """

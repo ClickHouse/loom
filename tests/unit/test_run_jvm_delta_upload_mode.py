@@ -4,14 +4,16 @@ repository (from the bare clone when readable, else the checkout's origin) and
 builds a worktree of it, leaving the checkout as it was, stays quiet when the
 watermark is already there, leaves alone an entry that names no jvm
 producer, builds one index for the whole pass (the builds run as repository jobs
-and never see the writer token), and fails the whole pass when a module's
-producer fails. Build roots decide what a pass builds and re-reads: a tree no root
-builds has its sources retired with the nothing-built line, and an upload of it
-fails. In job mode, the in-server worker's, it builds in the checkout
-itself, which must be at head, with no worktree and no build job, and gives every
-JVM a heap and a temporary directory. The server-side reads are a stub `python`
-that answers the identity line; the build roots and the build helper are the real
-ones, the helper on a host without the sandbox; scip-java and mvn run as stubs."""
+and never see the writer token), and fails the whole pass when a root's
+build fails. Build roots decide what a pass builds and re-reads: a window builds each
+Maven root that owns a changed source, once, in a directory of its own, scip-java for a
+root with Java and plain Maven for one with Scala alone; a tree no root builds has its
+sources retired with the nothing-built line, and an upload of it fails. In job mode, the
+in-server worker's, it builds in the checkout itself, which must be at head, with no
+worktree and no build job, and gives every JVM a heap and a temporary directory. The
+server-side reads are a stub `python` that answers the identity line; the build roots and
+the build helper are the real ones, the helper on a host without the sandbox; scip-java
+and mvn run as stubs."""
 
 from __future__ import annotations
 
@@ -27,7 +29,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.code.app.index import repo_registry
+from server.code.app.index import compiler_tier, repo_registry
 from server.code.app.index.denylist import Denylist, denylist_for
 from server.code.domain.index import repos as repo_entries
 from server.code.store import index as store_index
@@ -112,25 +114,11 @@ _FAKE_PYTHON = _FAKE_PYTHON.replace("__REAL_PYTHON__", sys.executable).replace(
     "__LOOM_ROOT__", str(_SCRIPT.parents[2])
 )
 
-# The index it writes holds a document for every Java source under the module's
-# directory (the fake converter reads an index as its paths, NUL-terminated).
-_FAKE_SCIP_JAVA = """#!/usr/bin/env bash
-echo "scip-java $*" >>"$(dirname "$0")/../calls"
-[[ -n "${LOOM_API_KEY:-}" ]] && echo "TOKEN LEAK scip-java" >>"$(dirname "$0")/../calls"
-while [[ $# -gt 0 ]]; do
-  [[ "$1" == "--output" ]] && find . -name '*.java' -not -path '*/target/*' -printf '%P\\0' >"$2"
-  shift
-done
-"""
-
-# The Scala route's build stub: a root install that leaves a .semanticdb payload
+# What a root's Maven build leaves, scip-java's or a plain one: a .semanticdb payload
 # for every Scala source under its module's target/, named for the source's
-# module-relative path, as the semanticdb-scalac plugin would. A source belongs
-# to the nearest module above it.
-_FAKE_MVN = """#!/usr/bin/env bash
-echo "mvn $*" >>"$(dirname "$0")/../calls"
-[[ -n "${LOOM_API_KEY:-}" ]] && echo "TOKEN LEAK mvn" >>"$(dirname "$0")/../calls"
-while IFS= read -r pom; do
+# module-relative path, as the semanticdb-scalac plugin would. A source belongs to the
+# nearest module above it.
+_SCALA_PAYLOADS = """while IFS= read -r pom; do
   mod=$(dirname "$pom")
   mkdir -p "$mod/target/classes/META-INF/semanticdb"
   while IFS= read -r src; do
@@ -143,6 +131,60 @@ while IFS= read -r pom; do
 done < <(find . -name pom.xml -not -path "*/target/*")
 """
 
+# The index it writes holds a document for every Java source under the root's directory
+# (the fake converter reads an index as its paths, NUL-terminated); its Maven build
+# leaves the Scala payloads.
+_FAKE_SCIP_JAVA = (
+    """#!/usr/bin/env bash
+echo "scip-java $*" >>"$(dirname "$0")/../calls"
+echo "scip-java in $PWD" >>"$(dirname "$0")/../calls"
+[[ -n "${LOOM_API_KEY:-}" ]] && echo "TOKEN LEAK scip-java" >>"$(dirname "$0")/../calls"
+while [[ $# -gt 0 ]]; do
+  [[ "$1" == "--output" ]] && find . -name '*.java' -not -path '*/target/*' -printf '%P\\0' >"$2"
+  shift
+done
+"""
+    + _SCALA_PAYLOADS
+)
+
+# A Scala-only root's plain Maven build.
+_FAKE_MVN = (
+    """#!/usr/bin/env bash
+echo "mvn $*" >>"$(dirname "$0")/../calls"
+echo "mvn in $PWD" >>"$(dirname "$0")/../calls"
+[[ -n "${LOOM_API_KEY:-}" ]] && echo "TOKEN LEAK mvn" >>"$(dirname "$0")/../calls"
+"""
+    + _SCALA_PAYLOADS
+)
+
+# scip-java 0.14.2 over a Maven build: its index documents the Java files javac compiles,
+# each in a `src/<set>/java/` directory of its module (the nearest pom above it) whose
+# pom does not declare pom packaging; any other Java file, test data or a sample, has no
+# document. With no document it writes an empty index when its argv holds
+# --aggregate-allow-empty-index, and otherwise fails as scip-java does.
+_JAVAC_SCIP_JAVA = """#!/usr/bin/env bash
+echo "scip-java $*" >>"$(dirname "$0")/../calls"
+echo "scip-java in $PWD" >>"$(dirname "$0")/../calls"
+out="" empty="" prev=""
+for arg in "$@"; do
+  [[ "$prev" == "--output" ]] && out=$arg
+  [[ "$arg" == "--aggregate-allow-empty-index" ]] && empty=1
+  prev=$arg
+done
+docs=()
+while IFS= read -r -d '' src; do
+  mod=$(dirname "$src")
+  while [[ "$mod" != "." && ! -e "$mod/pom.xml" ]]; do mod=$(dirname "$mod"); done
+  grep -q '<packaging>pom</packaging>' "$mod/pom.xml" 2>/dev/null && continue
+  rel=$src
+  [[ "$mod" != "." ]] && rel=${src#"$mod"/}
+  [[ "$rel" =~ ^src/[^/]+/java/ ]] && docs+=("$src")
+done < <(find . -name '*.java' -not -path '*/target/*' -printf '%P\\0')
+if ((${#docs[@]} == 0)) && [[ -z "$empty" ]]; then echo "No SCIP shards found" >&2; exit 1; fi
+: >"$out"
+for doc in "${docs[@]}"; do printf '%s\\0' "$doc" >>"$out"; done
+"""
+
 
 _POM = """<project xmlns="http://maven.apache.org/POM/4.0.0">
   <modelVersion>4.0.0</modelVersion>
@@ -151,6 +193,47 @@ _POM = """<project xmlns="http://maven.apache.org/POM/4.0.0">
   <version>0.1.0</version>
 </project>
 """
+
+
+def _reactor_pom(artifact: str, *modules: str, packaging: str = "jar", extra: str = "") -> str:
+    """A pom whose default reactor lists `modules`; `extra` goes inside `<project>`."""
+    listed = "".join(f"<module>{m}</module>" for m in modules)
+    return _POM.replace("__ARTIFACT__", artifact).replace(
+        "</project>",
+        f"  <packaging>{packaging}</packaging>\n  <modules>{listed}</modules>\n{extra}</project>",
+    )
+
+
+def _java_roots(*names: str) -> dict[str, str]:
+    """A Maven root per name, each a jar with one Java source in `src/main/java`."""
+    files = {}
+    for name in names:
+        files[f"{name}/pom.xml"] = _POM.replace("__ARTIFACT__", name)
+        files[f"{name}/src/main/java/{name.title()}.java"] = f"class {name.title()} {{}}\n"
+    return files
+
+
+def _failing_in(
+    fake: str, *dirs: str, rc: int = 1, output: str = "[ERROR] COMPILATION ERROR"
+) -> str:
+    """`fake`, which logs its run and then exits `rc` after printing `output` when it runs
+    in a directory named one of `dirs`."""
+    case = "|".join(f"*/{d}" for d in dirs)
+    exit_line = f'case "$PWD" in {case}) echo "{output}"; exit {rc} ;; esac\n'
+    log = 'echo "scip-java in $PWD" >>"$(dirname "$0")/../calls"\n'
+    if log not in fake:
+        log = 'echo "mvn in $PWD" >>"$(dirname "$0")/../calls"\n'
+    return fake.replace(log, log + exit_line, 1)
+
+
+def _reporting(fake: str, needle: str, word: str) -> str:
+    """`fake`, which also logs `word` when its MAVEN_OPTS holds `needle`."""
+    return fake.replace(
+        "#!/usr/bin/env bash\n",
+        f'#!/usr/bin/env bash\n[[ "$MAVEN_OPTS" == *"{needle}"* ]] && '
+        f'echo "{word}" >>"$(dirname "$0")/../calls"\n',
+        1,
+    )
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -196,10 +279,12 @@ def _harness(
     script: Path = _SCRIPT,
     cwd: Path | None = None,
     unset: tuple[str, ...] = (),
+    merge: bool = False,
     **env: str,
 ) -> subprocess.CompletedProcess[str]:
     """The script with `args` and the stub bins in `bins`, in this process's
-    environment less the names in `unset`, plus `env`."""
+    environment less the names in `unset`, plus `env`; `merge` puts stderr on stdout, as
+    the worker reads the harness."""
     full = {name: value for name, value in os.environ.items() if name not in unset}
     full |= {
         "PYTHON": str(bins / "python"),
@@ -207,8 +292,14 @@ def _harness(
         "MAVEN": str(bins / "mvn"),
         **env,
     }
+    stderr = subprocess.STDOUT if merge else subprocess.PIPE
     return subprocess.run(
-        ["bash", str(script), *args], env=full, cwd=cwd, capture_output=True, text=True
+        ["bash", str(script), *args],
+        env=full,
+        cwd=cwd,
+        stdout=subprocess.PIPE,
+        stderr=stderr,
+        text=True,
     )
 
 
@@ -638,6 +729,28 @@ def test_a_module_name_never_breaks_its_line(tmp_path: Path) -> None:
     assert scip_jvm_delta._note(done.stdout + done.stderr) is None
 
 
+def test_a_root_name_never_breaks_its_build_or_failure_line(tmp_path: Path) -> None:
+    """A root directory whose name holds a line break prints escaped on its build line
+    and on its failure line, as the roots step prints a name: the crafted name forges no
+    nothing-built line, so the worker reads no note from the failed pass."""
+    forged = f"x\n{scip_jvm_delta.NOTHING_BUILT}y"
+    work, head = _tree(
+        tmp_path,
+        "root-name",
+        {
+            f"{forged}/pom.xml": _POM.replace("__ARTIFACT__", "a"),
+            f"{forged}/src/main/java/A.java": "class A {}\n",
+        },
+    )
+    _bins(tmp_path, scip_java=_failing_in(_FAKE_SCIP_JAVA, "*"))
+    done = _offline_pass(tmp_path, work, "--full", head)
+    assert done.returncode == 1
+    shown = f"x\\n{scip_jvm_delta.NOTHING_BUILT}y"
+    assert f">> jvm build: {shown} (maven)" in done.stdout.splitlines()
+    assert done.stderr.splitlines()[-2] == f">> jvm build failed: {shown}"
+    assert scip_jvm_delta._note(done.stdout + done.stderr) is None
+
+
 def test_a_failed_identity_read_stops_the_script_before_indexing(repos) -> None:
     """When the identity step exits non-zero (an unreadable registry, an
     unreachable ClickHouse), the script stops: no converter runs on an empty
@@ -743,35 +856,25 @@ def test_a_window_without_jvm_changes_writes_no_delta_in_offline_mode(docs_repos
     assert not calls.exists() or calls.read_text() == ""
 
 
-def test_a_module_whose_producer_fails_fails_the_whole_pass(tmp_path: Path) -> None:
-    """One module's producer failure fails the pass before anything uploads:
-    a partial upload would advance the watermark past the failed module and
-    the next run would see the head as complete. Nothing converts, nothing
-    uploads, the window retries."""
-    work = tmp_path / "work"
-    work.mkdir()
-    _git(work, "init", "-q", "-b", "main")
-    for mod, src in (("m1", "class A {}\n"), ("m2", "class B {}\n")):
-        (work / mod).mkdir()
-        (work / mod / "pom.xml").write_text(_POM.replace("__ARTIFACT__", mod))
-        (work / mod / "a.java").write_text(src)
-    _git(work, "add", "-A")
-    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
-    head = _git(work, "rev-parse", "HEAD")
-    failer = _FAKE_SCIP_JAVA.replace(
-        'echo "scip-java $*" >>"$(dirname "$0")/../calls"',
-        'if [[ "$PWD" == */m2 ]]; then echo "boom" >&2; exit 1; fi\necho "scip-java $*" >>"$(dirname "$0")/../calls"',
-    )
-    _bins(tmp_path, scip_java=failer)
-    delta = tmp_path / "delta.json"
+def test_failed_root_continues_and_lines_come_last(tmp_path: Path) -> None:
+    """Root `a` fails and root `b` still builds after it, so one pass names every failed
+    root. The pass then fails before any payload, pass index or delta: a partial upload
+    would advance the watermark past the failed root. The failure's fixed line is followed
+    by the closing line alone."""
+    work, head = _tree(tmp_path, "two-roots", _java_roots("a", "b"))
+    _bins(tmp_path, scip_java=_failing_in(_FAKE_SCIP_JAVA, "a"))
     done = _offline_pass(tmp_path, work, "--full", head)
-    assert done.returncode != 0
-    assert "fail m2: scip-java failed" in done.stderr
-    assert "a module's producer failed" in done.stderr
+    assert done.returncode == 1
+    assert done.stderr.splitlines()[-2:] == [
+        ">> jvm build failed: a",
+        "jvm harness: a build failed — nothing written, the window retries",
+    ]
+    assert ">> jvm build: a (maven)\n>> jvm build: b (maven)\n" in done.stdout
     calls = (tmp_path / "calls").read_text()
-    assert "scip_to_delta.py" not in calls  # nothing converted or uploaded
-    assert not delta.exists()
-    assert "scip-java index" in calls  # the healthy module still built its part
+    assert [Path(d).name for d in _scip_java_dirs(calls)] == ["a", "b"]
+    for later in ("--semanticdb-dir", "--paths-out", "scip_to_delta.py"):
+        assert later not in calls
+    assert not (tmp_path / "delta.json").exists()
 
 
 def test_the_build_commands_never_see_the_writer_token(repos) -> None:
@@ -875,31 +978,29 @@ def test_a_window_that_builds_nothing_checks_nothing_out(tmp_path: Path, window:
     assert not log.exists(), log.read_text()
 
 
-def test_a_scala_module_with_no_payloads_after_a_failed_root_build_fails_the_pass(
-    tmp_path: Path,
-) -> None:
-    """The semanticdb payload production IS a Scala module's producer: the
-    root build failing means its payloads are missing or stale, and skipping
-    the module would advance the watermark past files that never indexed.
-    The pass fails before anything uploads."""
-    work = tmp_path / "work"
-    work.mkdir()
-    _git(work, "init", "-q", "-b", "main")
-    (work / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "root"))
-    (work / "a.scala").write_text("object A {}\n")
-    _git(work, "add", "-A")
-    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
-    head = _git(work, "rev-parse", "HEAD")
-    broken_mvn = _FAKE_MVN.replace("mkdir -p", "exit 1\nmkdir -p")
-    _bins(tmp_path, mvn=broken_mvn)
-    delta = tmp_path / "delta.json"
+@pytest.mark.parametrize("left", ["no payload", "a stale payload"])
+def test_scala_only_root_failure(tmp_path: Path, left: str) -> None:
+    """A Scala-only root's plain Maven build writes its payloads; when it fails, whatever
+    it left in target/ (none, or a payload of a part of the build) is converted by no one:
+    the pass fails with the root's fixed line, `./` for the repository root, and the
+    watermark holds."""
+    work, head = _tree(
+        tmp_path,
+        "scala-root",
+        {"pom.xml": _POM.replace("__ARTIFACT__", "root"), "a.scala": "object A {}\n"},
+    )
+    broken = (
+        _FAKE_MVN + "exit 1\n"
+        if left == "a stale payload"
+        else _FAKE_MVN.replace("while IFS=", "exit 1\nwhile IFS=", 1)
+    )
+    _bins(tmp_path, mvn=broken)
     done = _offline_pass(tmp_path, work, "--full", head)
-    assert done.returncode != 0
-    assert "the root mvn install failed" in done.stderr  # not a skip: the pass goes on
-    assert "cannot be refreshed" in done.stderr
+    assert done.returncode == 1
+    assert done.stderr.splitlines()[-2] == ">> jvm build failed: ./"
     calls = (tmp_path / "calls").read_text()
-    assert "scip_to_delta.py" not in calls  # nothing uploaded, the watermark holds
-    assert not delta.exists()
+    assert "semanticdb_to_scip.py" not in calls and "scip_to_delta.py" not in calls
+    assert not (tmp_path / "delta.json").exists()
 
 
 def test_a_window_with_no_jvm_source_change_skips_the_rebuild(docs_repos) -> None:
@@ -918,39 +1019,6 @@ def test_a_window_with_no_jvm_source_change_skips_the_rebuild(docs_repos) -> Non
     assert "no jvm changes" in out
     assert "mvn " not in calls  # no rebuild
     assert "scip_to_delta.py" in calls  # the empty delta advances the watermark
-
-
-def test_stale_payloads_after_a_failed_root_build_fail_the_pass(tmp_path: Path) -> None:
-    """The root build is a Scala-only module's sole payload producer. When it
-    fails, whatever sits in target may be stale from an earlier compile —
-    found or not, the pass fails before anything uploads (the previous fix
-    only failed the no-payload shape; a payload-writing failure advanced the
-    watermark past the window's changed Scala files)."""
-    work = tmp_path / "work"
-    work.mkdir()
-    _git(work, "init", "-q", "-b", "main")
-    (work / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "root"))
-    (work / "a.scala").write_text("object A {}\n")
-    _git(work, "add", "-A")
-    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
-    head = _git(work, "rev-parse", "HEAD")
-    # a root build that leaves a payload behind AND fails
-    # the root build leaves the payload behind AND fails — the stale shape
-    # fail AFTER the payload has been written (stale payloads from an
-    # earlier compile are exactly the shape this regression must catch)
-    stale_mvn = _FAKE_MVN.replace(
-        'done < <(find . -name pom.xml -not -path "*/target/*")',
-        'done < <(find . -name pom.xml -not -path "*/target/*")\nexit 1',
-    )
-    _bins(tmp_path, mvn=stale_mvn)
-    delta = tmp_path / "delta.json"
-    done = _offline_pass(tmp_path, work, "--full", head)
-    assert done.returncode != 0
-    assert "cannot be refreshed" in done.stderr
-    calls = (tmp_path / "calls").read_text()
-    assert "semanticdb_to_scip.py" not in calls  # the stale payload was never converted
-    assert "scip_to_delta.py" not in calls
-    assert not delta.exists()
 
 
 def _no_build_call(calls: Path) -> bool:
@@ -1315,45 +1383,29 @@ def test_a_deleted_parent_pom_does_not_retire_a_surviving_child_module(tmp_path:
     assert "deleted child/A.java" not in text
 
 
-def test_offline_builds_install_into_the_pass_cache_not_the_host(tmp_path: Path) -> None:
-    """DELTA_OUT mode builds without the sandbox helper, but Maven must still
-    install into the pass's shared cache — a manual offline run must not
-    write into the operator's ~/.m2."""
-    work = tmp_path / "offline-work"
-    work.mkdir()
-    _git(work, "init", "-q", "-b", "main")
-    (work / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "root"))
-    (work / "A.java").write_text("class A {}\n")
-    _git(work, "add", "-A")
-    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
-    head = _git(work, "rev-parse", "HEAD")
-    checking_mvn = _FAKE_MVN.replace(
-        'echo "mvn $*" >>"$(dirname "$0")/../calls"',
-        'echo "mvn $*" >>"$(dirname "$0")/../calls"\n'
-        '[[ "$MAVEN_OPTS" == *"-Dmaven.repo.local="* ]] && echo "PASS CACHE" >>"$(dirname "$0")/../calls"',
+def test_offline_builds_resolve_into_the_pass_cache_not_the_host(tmp_path: Path) -> None:
+    """DELTA_OUT mode builds without the sandbox helper, but Maven must still resolve into
+    the pass's own cache — a manual offline run must not write into the operator's
+    ~/.m2."""
+    work, head = _tree(
+        tmp_path,
+        "offline-work",
+        {"pom.xml": _POM.replace("__ARTIFACT__", "root"), "A.java": "class A {}\n"},
     )
-    _bins(tmp_path, mvn=checking_mvn)
+    _bins(tmp_path, scip_java=_reporting(_FAKE_SCIP_JAVA, "-Dmaven.repo.local=", "PASS CACHE"))
     assert "PASS CACHE" in _offline(tmp_path, work, "--full", head, MAVEN_OPTS="")
 
 
 def test_jvm_flags_in_maven_opts_still_use_the_pass_cache(tmp_path: Path) -> None:
     """MAVEN_OPTS carrying only JVM flags is not a repository override: the
     pass-local repository must still be appended."""
-    work = tmp_path / "jvm-opts-work"
-    work.mkdir()
-    _git(work, "init", "-q", "-b", "main")
-    (work / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "root"))
-    (work / "A.java").write_text("class A {}\n")
-    _git(work, "add", "-A")
-    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
-    head = _git(work, "rev-parse", "HEAD")
-    checking_mvn = _FAKE_MVN.replace(
-        'echo "mvn $*" >>"$(dirname "$0")/../calls"',
-        'echo "mvn $*" >>"$(dirname "$0")/../calls"\n'
-        '[[ "$MAVEN_OPTS" == *"-Dmaven.repo.local="* ]] && echo "PASS CACHE" >>"$(dirname "$0")/../calls"\n'
-        '[[ "$MAVEN_OPTS" == *"-Xmx2g"* ]] && echo "JVM FLAG KEPT" >>"$(dirname "$0")/../calls"',
+    work, head = _tree(
+        tmp_path,
+        "jvm-opts-work",
+        {"pom.xml": _POM.replace("__ARTIFACT__", "root"), "A.java": "class A {}\n"},
     )
-    _bins(tmp_path, mvn=checking_mvn)
+    checking = _reporting(_FAKE_SCIP_JAVA, "-Dmaven.repo.local=", "PASS CACHE")
+    _bins(tmp_path, scip_java=_reporting(checking, "-Xmx2g", "JVM FLAG KEPT"))
     text = _offline(tmp_path, work, "--full", head, MAVEN_OPTS="-Xmx2g")
     assert "PASS CACHE" in text and "JVM FLAG KEPT" in text
 
@@ -1462,23 +1514,27 @@ def test_a_sandbox_requirement_in_the_loom_root_env_file_holds_from_any_director
     assert "LOOM_CODE_SANDBOX_REQUIRED is set" in done.stderr
     calls = (tmp_path / "calls").read_text()
     assert f"JVM BUILD JOB in {root}" in calls
-    assert "mvn -B" not in calls and "scip-java index" not in calls
+    assert "mvn " not in calls and "scip-java index" not in calls
 
 
 def test_a_build_can_write_none_of_the_pass_s_lists_or_its_index(tmp_path: Path) -> None:
-    """A build runs the repository's code: what it may write is the tree, its own
-    temp dir and the Maven cache, never the window's lists or the index the
-    uploader sends after the builds."""
-    calls = _delta_out_build(tmp_path).splitlines()
+    """A build runs the repository's code: besides the tree and the Maven cache it may
+    write only a directory of its own, one per root build, under the pass's directory but
+    never that directory itself, so neither the window's lists, the pass index nor another
+    root's index is in its reach."""
+    work, head = _tree(tmp_path, "w", _java_roots("lib", "svc"))
+    _bins(tmp_path)
+    calls = _offline(tmp_path, work, "--full", head).splitlines()
     (tree,) = {line.removeprefix("JVM BUILD TREE ") for line in calls if "BUILD TREE" in line}
-    work = Path(tree).parent
+    pass_dir = Path(tree).parent
     writable = [
         Path(line.removeprefix("JVM BUILD WRITABLE ")) for line in calls if "WRITABLE" in line
     ]
-    assert len(writable) == 2  # the root build's temp dir and the module's
+    assert len(writable) == len(set(writable)) == 2  # one directory per root build
     for path in writable:
-        for name in ("changed.txt", "deleted.txt", "kept.txt", "index.scip"):
-            assert not (work / name).is_relative_to(path), path
+        assert path.parent == pass_dir
+        for name in ("changed.txt", "deleted.txt", "kept.txt", "indexed.txt", "idx", "index.scip"):
+            assert not (pass_dir / name).is_relative_to(path), path
 
 
 def test_a_successful_build_does_not_publish_a_stale_payload(tmp_path: Path) -> None:
@@ -1509,11 +1565,12 @@ echo "mvn $*" >>"$(dirname "$0")/../calls"
     assert (stale / "A.scala.semanticdb").read_bytes() == b"stale payload from the previous pass"
 
 
-def _payload_work(tmp_path: Path, name: str, scala_files: dict[str, str]):
+def _payload_work(tmp_path: Path, name: str, scala_files: dict[str, str], pom: str = ""):
+    """`scala_files` under a root pom, `pom` or one of its own with no modules, committed."""
     work = tmp_path / name
     work.mkdir()
     _git(work, "init", "-q", "-b", "main")
-    (work / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "parent"))
+    (work / "pom.xml").write_text(pom or _POM.replace("__ARTIFACT__", "parent"))
     for rel, text in scala_files.items():
         path = work / rel
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1594,7 +1651,7 @@ def test_a_failed_settings_resolve_refuses_the_build(tmp_path: Path) -> None:
     assert "missing.yaml" in done.stderr
     calls = (tmp_path / "calls").read_text()
     assert "JVM BUILD JOB" in calls
-    assert "mvn -B" not in calls and "scip-java index" not in calls
+    assert "mvn " not in calls and "scip-java index" not in calls
 
 
 def test_partial_payload_coverage_retires_only_the_missing_sources(tmp_path: Path) -> None:
@@ -1625,12 +1682,14 @@ def test_a_child_module_without_payload_retires_its_own_sources(tmp_path: Path) 
     work = _payload_work(
         tmp_path,
         "child-work",
-        {"parent/Root.scala": "object Root {}\n", "parent/child/A.scala": "object A {}\n"},
+        {
+            "parent/pom.xml": _POM.replace("__ARTIFACT__", "parent"),
+            "parent/Root.scala": "object Root {}\n",
+            "parent/child/pom.xml": _POM.replace("__ARTIFACT__", "child"),
+            "parent/child/A.scala": "object A {}\n",
+        },
+        pom=_reactor_pom("root", "parent", "parent/child", packaging="pom"),
     )
-    (work / "parent" / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "parent"))
-    (work / "parent" / "child" / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "child"))
-    _git(work, "add", "-A")
-    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "nested poms")
     head = _git(work, "rev-parse", "HEAD")
     # Only the parent emits a payload (for its own source); the child has none.
     parent_mvn = """#!/usr/bin/env bash
@@ -1696,27 +1755,14 @@ mkdir -p target/classes/META-INF/semanticdb
     assert "deleted B.scala" in text  # the tracked-only source's old row is retired
 
 
-# scip-java as Maven runs it: a module's index documents the Java sources of its own
-# `src/main/java`, none of a former child's directory or of a path outside it.
-_SRC_MAIN_SCIP_JAVA = """#!/usr/bin/env bash
-echo "scip-java $*" >>"$(dirname "$0")/../calls"
-while [[ $# -gt 0 ]]; do
-  if [[ "$1" == "--output" ]]; then
-    : >"$2"
-    if [[ -d src/main/java ]]; then find src/main/java -name '*.java' -print0 >"$2"; fi
-  fi
-  shift
-done
-"""
-
-
 def test_a_deleted_child_pom_under_a_surviving_parent_retires_the_child_s_sources(
     tmp_path: Path,
 ) -> None:
-    """`a/b/pom.xml` is deleted and `a/pom.xml`, a jar module, survives. The deleted pom
-    is a build file of the root `.`, so every source of the root is re-read. `a`'s build
-    compiles `a/src/main/java`, not its former child's sources, so the child's source
-    is retired rather than left with the rows `b` wrote; `a`'s own source is rebuilt."""
+    """`a/b/pom.xml` is deleted, and the root's reactor drops it, while `a`, a jar module,
+    survives. The deleted pom is a build file of the root `.`, so every source of the
+    root is re-read. `a`'s build compiles `a/src/main/java`, not its former child's
+    sources, so the child's source is retired rather than left with the rows `b` wrote;
+    `a`'s own source is rebuilt."""
     work = _payload_work(
         tmp_path,
         "child-gone",
@@ -1726,12 +1772,14 @@ def test_a_deleted_child_pom_under_a_surviving_parent_retires_the_child_s_source
             "a/b/pom.xml": _POM.replace("__ARTIFACT__", "b"),
             "a/b/src/main/java/X.java": "class X {}\n",
         },
+        pom=_reactor_pom("root", "a", "a/b", packaging="pom"),
     )
     base = _git(work, "rev-parse", "HEAD")
     (work / "a" / "b" / "pom.xml").unlink()
+    (work / "pom.xml").write_text(_reactor_pom("root", "a", packaging="pom"))
     (work / "a" / "src" / "main" / "java" / "P.java").write_text("class P { int n; }\n")
     head = _commit_all(work, "child pom gone")
-    _bins(tmp_path, scip_java=_SRC_MAIN_SCIP_JAVA)
+    _bins(tmp_path, scip_java=_JAVAC_SCIP_JAVA)
     calls = _offline(tmp_path, work, base, head)
     assert "scip-java index" in calls
     assert "deleted a/b/src/main/java/X.java" in calls
@@ -1753,7 +1801,7 @@ def test_a_changed_java_source_the_pass_index_lacks_is_retired(tmp_path: Path, r
     for name in ("src/main/java/A.java", "legacy/Old.java"):
         (work / name).write_text("class Edited {}\n")
     head = _commit_all(work, "edit both")
-    _bins(tmp_path, scip_java=_SRC_MAIN_SCIP_JAVA)
+    _bins(tmp_path, scip_java=_JAVAC_SCIP_JAVA)
     calls = _offline(tmp_path, work, base if run == "window" else "--full", head)
     assert "changed legacy/Old.java" in calls
     assert "deleted legacy/Old.java" in calls
@@ -1775,12 +1823,12 @@ def test_a_changed_scala_source_beside_java_payloads_only_is_retired(tmp_path: P
     base = _git(work, "rev-parse", "HEAD")
     (work / "src" / "main" / "scala" / "S.scala").write_text("object S { val n = 1 }\n")
     head = _commit_all(work, "edit S")
-    java_payloads_mvn = """#!/usr/bin/env bash
-echo "mvn $*" >>"$(dirname "$0")/../calls"
-mkdir -p target/classes/META-INF/semanticdb/src/main/java
-: >target/classes/META-INF/semanticdb/src/main/java/A.java.semanticdb
-"""
-    _bins(tmp_path, mvn=java_payloads_mvn, scip_java=_SRC_MAIN_SCIP_JAVA)
+    java_payloads = (
+        _JAVAC_SCIP_JAVA
+        + "mkdir -p target/classes/META-INF/semanticdb/src/main/java\n"
+        + ": >target/classes/META-INF/semanticdb/src/main/java/A.java.semanticdb\n"
+    )
+    _bins(tmp_path, scip_java=java_payloads)
     calls = _offline(tmp_path, work, base, head)
     assert "--semanticdb-dir ./target/classes/META-INF/semanticdb" in calls
     assert "changed src/main/scala/S.scala" in calls
@@ -1802,11 +1850,11 @@ def test_two_deleted_poms_leave_a_surviving_module_s_unchanged_source_live(
 ) -> None:
     """Whichever deleted pom the window lists last, a module that still has its
     pom keeps its unchanged source: it is rebuilt, not retired. Under a surviving
-    root `.` the deleted poms are its build files, so every source of the root is
-    re-read; with the root's own pom deleted, every source under it is re-read and
-    `core` builds as a root of its own. The sources no surviving module claims are
-    retired, on the deletion pass and again by a later window that changes them,
-    which succeeds as the deletion pass did."""
+    root `.`, whose reactor lists the survivor, the deleted poms are its build files, so
+    every source of the root is re-read; with the root's own pom deleted, every source
+    under it is re-read and `core` builds as a root of its own. The sources no surviving
+    module claims are retired, on the deletion pass and again by a later window that
+    changes them, which succeeds as the deletion pass did."""
     files = {
         f"{survivor}/pom.xml": _POM.replace("__ARTIFACT__", "survivor"),
         f"{survivor}/src/main/java/B.java": "class B {}\n",
@@ -1815,12 +1863,14 @@ def test_two_deleted_poms_leave_a_surviving_module_s_unchanged_source_live(
         if pom != "pom.xml":
             files[pom] = _POM.replace("__ARTIFACT__", pom.split("/")[0])
     files.update({path: "class R {}\n" for path in retired})
-    work = _payload_work(tmp_path, "two-poms-gone", files)
+    work = _payload_work(
+        tmp_path, "two-poms-gone", files, pom=_reactor_pom("parent", survivor, packaging="pom")
+    )
     base = _git(work, "rev-parse", "HEAD")
     for pom in deleted_poms:
         (work / pom).unlink()
     head = _commit_all(work, "two poms gone")
-    _bins(tmp_path, scip_java=_SRC_MAIN_SCIP_JAVA)
+    _bins(tmp_path, scip_java=_JAVAC_SCIP_JAVA)
     calls = _offline(tmp_path, work, base, head)
     assert f"changed {survivor}/src/main/java/B.java" in calls
     assert f"deleted {survivor}/src/main/java/B.java" not in calls
@@ -1836,45 +1886,33 @@ def test_two_deleted_poms_leave_a_surviving_module_s_unchanged_source_live(
         assert f"deleted {path}" in calls
 
 
-# scip-java at a pom-packaged module (a reactor's root): the build runs and writes
-# no index.
-_NO_INDEX_AT_AN_AGGREGATOR = _SRC_MAIN_SCIP_JAVA.replace(
-    'echo "scip-java $*" >>"$(dirname "$0")/../calls"\n',
-    'echo "scip-java $*" >>"$(dirname "$0")/../calls"\n'
-    "grep -q '<packaging>pom</packaging>' pom.xml && exit 0\n",
-)
-
-
 @pytest.mark.parametrize("later_pass", ["window", "full"])
 def test_a_source_a_deleted_pom_leaves_under_a_reactor_root_is_retired_on_every_pass(
     tmp_path: Path, later_pass: str
 ) -> None:
-    """`mod/pom.xml` is deleted under a reactor root that survives. The root is pom
-    packaging, so Maven compiles nothing there and claims none of the tree's
-    sources: no build runs scip-java at it, which would write no index and fail the
-    pass. `mod`'s source, which no module builds now, is retired by the deletion
-    pass and by every later pass, a window or a full run; `core`'s keeps its
-    document."""
-    aggregator = _POM.replace("__ARTIFACT__", "reactor").replace(
-        "</version>\n", "</version>\n  <packaging>pom</packaging>\n"
-    )
+    """`mod/pom.xml` is deleted, and the reactor root that survives drops it from its
+    modules. The root is pom packaging, so javac compiles nothing of its own: `mod`'s
+    source, which no module builds now, gets no document in the root's index and is
+    retired by the deletion pass and by every later pass, a window or a full run; `core`'s
+    keeps its document. Each pass builds the root once."""
     work = _payload_work(
         tmp_path,
         "reactor",
         {
-            "pom.xml": aggregator,
             "core/pom.xml": _POM.replace("__ARTIFACT__", "core"),
             "core/src/main/java/C.java": "class C {}\n",
             "mod/pom.xml": _POM.replace("__ARTIFACT__", "mod"),
             "mod/src/main/java/A.java": "class A {}\n",
         },
+        pom=_reactor_pom("reactor", "core", "mod", packaging="pom"),
     )
     base = _git(work, "rev-parse", "HEAD")
     (work / "mod" / "pom.xml").unlink()
+    (work / "pom.xml").write_text(_reactor_pom("reactor", "core", packaging="pom"))
     head = _commit_all(work, "mod pom gone")
-    _bins(tmp_path, scip_java=_NO_INDEX_AT_AN_AGGREGATOR)
+    _bins(tmp_path, scip_java=_JAVAC_SCIP_JAVA)
     calls = _offline(tmp_path, work, base, head)
-    assert calls.count("scip-java index") == 1  # core's build, none at the root
+    assert calls.count("scip-java index") == 1
     assert "deleted mod/src/main/java/A.java" in calls
     assert "deleted core/src/main/java/C.java" not in calls
     for path in ("mod/src/main/java/A.java", "core/src/main/java/C.java"):
@@ -1937,14 +1975,14 @@ def test_a_changed_parent_pom_beside_its_child_re_emits_the_child_s_sources(
             "app/src/main/java/A.java": "class A {}\n",
             "app/src/main/scala/S.scala": "object S {}\n",
         },
+        pom=_reactor_pom("root", "app", packaging="pom"),
     )
     base = _git(work, "rev-parse", "HEAD")
     (work / "parent" / "pom.xml").write_text(
         _POM.replace("__ARTIFACT__", "parent").replace("0.1.0", "0.2.0")
     )
     head = _commit_all(work, "parent pom drops the plugin")
-    quiet_mvn = '#!/usr/bin/env bash\necho "mvn $*" >>"$(dirname "$0")/../calls"\n'
-    _bins(tmp_path, mvn=quiet_mvn, scip_java=_SRC_MAIN_SCIP_JAVA)
+    _bins(tmp_path, scip_java=_JAVAC_SCIP_JAVA)
     calls = _offline(tmp_path, work, base, head)
     assert "changed app/src/main/scala/S.scala" in calls
     assert "deleted app/src/main/scala/S.scala" in calls
@@ -1984,41 +2022,38 @@ def test_names_a_locale_collates_equal_both_reach_the_converter(tmp_path: Path) 
         assert f"deleted Y{c}.java" in calls
 
 
-def test_an_upload_builds_only_the_modules_the_entry_keeps(tmp_path: Path) -> None:
-    """`vendor/lib` (the built-in denylist) holds sources the apply refuses, and its
-    build fails: the upload skips it with a skip line, builds `app`, and uploads its
-    documents, so the pass stays green. `src/it/fixture` (an `exclude` glob, an IT
-    fixture whose pom Maven cannot resolve) has a `src` segment, so its pom is no root
-    and no module; its refused source is no source of the pass, so no note line names
-    it, and the root module, which holds it, is skipped as keeping none of its own."""
-    work = _payload_work(
+def test_an_upload_builds_no_root_the_entry_keeps_none_of(tmp_path: Path) -> None:
+    """`vendor/lib` (the built-in denylist) and `tools` (outside the entry's prefixes)
+    hold sources the apply refuses, and their builds would fail: neither gets a build
+    line or a build, and the upload builds `app` and uploads its documents, so the pass
+    stays green. `src/it/fixture` (an `exclude` glob, an IT fixture whose pom Maven
+    cannot resolve) has a `src` segment, so its pom is no root; its refused source is no
+    source of the pass, so no note line names it."""
+    work, head = _tree(
         tmp_path,
         "keep-work",
         {
-            "app/pom.xml": _POM.replace("__ARTIFACT__", "app"),
-            "app/src/main/java/A.java": "class A {}\n",
+            **_java_roots("app", "tools"),
             "vendor/lib/pom.xml": _POM.replace("__ARTIFACT__", "lib"),
             "vendor/lib/src/main/java/V.java": "class V {}\n",
             "src/it/fixture/pom.xml": _POM.replace("__ARTIFACT__", "${artifactId}"),
             "src/it/fixture/src/main/java/F.java": "class F {}\n",
         },
     )
-    head = _git(work, "rev-parse", "HEAD")
-    refused_fail = _FAKE_SCIP_JAVA.replace(
-        "#!/usr/bin/env bash\n",
-        '#!/usr/bin/env bash\ncase "$PWD" in */vendor/* | */src/it/*) exit 1 ;; esac\n',
-        1,
-    )
+    refused_fail = _failing_in(_FAKE_SCIP_JAVA, "lib", "tools", "fixture")
     r = {"checkout": work, "bin": _bins(tmp_path, scip_java=refused_fail), "calls": "calls"}
-    keep = json.dumps({"path_prefixes": [""], "builtin": True, "patterns": ["src/it/**"]})
+    keep = json.dumps(
+        {"path_prefixes": ["app/", "vendor/", "src/"], "builtin": True, "patterns": ["src/it/**"]}
+    )
     done = _script(r, FAKE_IDENT=_ident("", head, "", keep=keep))
     assert done.returncode == 0, done.stderr
-    assert "skip vendor/lib (the entry keeps none of its sources)" in done.stdout
-    assert "skip ./ (the entry keeps none of its sources)" in done.stdout
+    assert ">> jvm build: app (maven)\n" in done.stdout
+    assert ">> jvm build: vendor/lib" not in done.stdout
+    assert ">> jvm build: tools" not in done.stdout
     assert "src/it/fixture" not in done.stdout
     assert ">> jvm:" not in done.stdout  # no note line
     calls = (tmp_path / "calls").read_text()
-    assert calls.count("scip-java index") == 1  # app's build alone
+    assert [Path(d).name for d in _scip_java_dirs(calls)] == ["app"]
     assert "--prefix app" in calls
 
 
@@ -2084,46 +2119,15 @@ def test_roots_known_before_a_tree(tmp_path: Path) -> None:
     assert _git(work, "worktree", "list", "--porcelain").count("worktree ") == 1
 
 
-def test_an_upload_builds_no_module_outside_the_entry_s_prefixes(tmp_path: Path) -> None:
-    """An entry indexing `app/` only: the `tools` module's sources are out of its
-    scope, so its failing build never runs."""
-    work = _payload_work(
-        tmp_path,
-        "prefix-work",
-        {
-            "app/pom.xml": _POM.replace("__ARTIFACT__", "app"),
-            "app/src/main/java/A.java": "class A {}\n",
-            "tools/pom.xml": _POM.replace("__ARTIFACT__", "tools"),
-            "tools/src/main/java/T.java": "class T {}\n",
-        },
-    )
-    head = _git(work, "rev-parse", "HEAD")
-    tools_fail = _FAKE_SCIP_JAVA.replace(
-        "#!/usr/bin/env bash\n", '#!/usr/bin/env bash\ncase "$PWD" in */tools) exit 1 ;; esac\n', 1
-    )
-    r = {"checkout": work, "bin": _bins(tmp_path, scip_java=tools_fail), "calls": "calls"}
-    done = _script(r, FAKE_IDENT=_ident("", head, "", keep=json.dumps({"path_prefixes": ["app/"]})))
-    assert done.returncode == 0, done.stderr
-    assert "skip tools (the entry keeps none of its sources)" in done.stdout
-    assert (tmp_path / "calls").read_text().count("scip-java index") == 1
-
-
 def test_an_upload_s_list_holds_every_tracked_path_the_entry_keeps(tmp_path: Path) -> None:
     """An entry indexing `app/` only: the upload's list holds every tracked path under it,
     a pom and a file no build reads included, NUL-terminated in byte order, and no path
-    of `tools` or the root pom. The stub converter copies the list as it reads it."""
-    work = _payload_work(
+    of `tools`. The stub converter copies the list as it reads it."""
+    work, head = _tree(
         tmp_path,
         "list-work",
-        {
-            "app/pom.xml": _POM.replace("__ARTIFACT__", "app"),
-            "app/README.md": "app\n",
-            "app/src/main/java/A.java": "class A {}\n",
-            "tools/pom.xml": _POM.replace("__ARTIFACT__", "tools"),
-            "tools/src/main/java/T.java": "class T {}\n",
-        },
+        {"app/README.md": "app\n", **_java_roots("app", "tools")},
     )
-    head = _git(work, "rev-parse", "HEAD")
     copies_list = _FAKE_PYTHON.replace(
         'echo "py ', 'cp "$TMPDIR/kept.txt" "$(dirname "$0")/../kept.seen"\necho "py ', 1
     )
@@ -2131,26 +2135,15 @@ def test_an_upload_s_list_holds_every_tracked_path_the_entry_keeps(tmp_path: Pat
     done = _script(r, FAKE_IDENT=_ident("", head, "", keep=json.dumps({"path_prefixes": ["app/"]})))
     assert done.returncode == 0, done.stderr
     seen = (tmp_path / "kept.seen").read_bytes()
-    assert seen == b"app/README.md\0app/pom.xml\0app/src/main/java/A.java\0"
+    assert seen == b"app/README.md\0app/pom.xml\0app/src/main/java/App.java\0"
 
 
 # ---- JVM_KEPT: the list the DELTA_OUT modes build from ---------------------------------
 
 
 def _app_and_tools(tmp_path: Path) -> tuple[Path, str]:
-    """A tree of two modules, `app` and `tools`, each with one Java source, under a root
-    pom with no source of its own, checked out at its one commit."""
-    work = _payload_work(
-        tmp_path,
-        "app-and-tools",
-        {
-            "app/pom.xml": _POM.replace("__ARTIFACT__", "app"),
-            "app/src/main/java/A.java": "class A {}\n",
-            "tools/pom.xml": _POM.replace("__ARTIFACT__", "tools"),
-            "tools/src/main/java/T.java": "class T {}\n",
-        },
-    )
-    return work, _git(work, "rev-parse", "HEAD")
+    """Two Maven roots, `app` and `tools`, each with one Java source, at one commit."""
+    return _tree(tmp_path, "app-and-tools", _java_roots("app", "tools"))
 
 
 def _kept(tmp_path: Path, *paths: str) -> str:
@@ -2161,23 +2154,23 @@ def _kept(tmp_path: Path, *paths: str) -> str:
 
 
 def _scip_java_dirs(calls: str) -> list[str]:
-    """The directory of each scip-java run, as `_RECORDING_SCIP_JAVA` logs it."""
+    """The directory of each scip-java run, as the scip-java stubs log it."""
     prefix = "scip-java in "
     return [line.removeprefix(prefix) for line in calls.splitlines() if line.startswith(prefix)]
 
 
-def test_offline_without_a_list_builds_every_module(tmp_path: Path) -> None:
+def test_offline_without_a_list_builds_every_root(tmp_path: Path) -> None:
     work, head = _app_and_tools(tmp_path)
-    _bins(tmp_path, scip_java=_RECORDING_SCIP_JAVA)
+    _bins(tmp_path)
     calls = _offline(tmp_path, work, "--full", head)
-    assert sorted(Path(d).name for d in _scip_java_dirs(calls)) == ["app", "tools"]
+    assert [Path(d).name for d in _scip_java_dirs(calls)] == ["app", "tools"]
 
 
 def test_an_offline_run_with_a_kept_list_retires_nothing_outside_it(tmp_path: Path) -> None:
-    """JVM_KEPT is how an offline run builds part of a tree: a module that holds no listed
-    source is not built, and its sources, which the pass index then lacks, are no sources
-    of this run, so none is retired."""
-    work = _payload_work(
+    """JVM_KEPT is how an offline run builds part of a tree: a root that holds no listed
+    source is not built and gets no build line, and its sources, which the pass index
+    then lacks, are no sources of this run, so none is retired."""
+    work, head = _tree(
         tmp_path,
         "partial",
         {
@@ -2187,12 +2180,13 @@ def test_an_offline_run_with_a_kept_list_retires_nothing_outside_it(tmp_path: Pa
             "b/B.java": "class B {}\n",
         },
     )
-    head = _git(work, "rev-parse", "HEAD")
-    _bins(tmp_path, scip_java=_RECORDING_SCIP_JAVA)
-    calls = _offline(
+    _bins(tmp_path)
+    done = _offline_pass(
         tmp_path, work, "--full", head, JVM_KEPT=_kept(tmp_path, "a/A.java", "a/pom.xml")
     )
-    assert calls.count("scip-java index") == 1
+    assert done.returncode == 0, done.stderr
+    assert ">> jvm build: b" not in done.stdout
+    calls = (tmp_path / "calls").read_text()
     assert [Path(d).name for d in _scip_java_dirs(calls)] == ["a"]
     assert "deleted b/B.java" not in calls
 
@@ -2212,18 +2206,12 @@ def test_jvm_kept_naming_no_file_exits_2(tmp_path: Path, named: str) -> None:
 
 # ---- job mode: the in-server worker's, inside one repository job ------------------------
 
-# What a job-mode build sees, one line a stub run.
+# What a build sees, one line a run: `opts|<dir>|<MAVEN_OPTS>|<SCIP_JAVA_OPTS>`.
+_OPTS_LINE = 'echo "opts|$PWD|$MAVEN_OPTS|${SCIP_JAVA_OPTS:-}" >>"$(dirname "$0")/../calls"\n'
 _RECORDING_SCIP_JAVA = _FAKE_SCIP_JAVA.replace(
-    'echo "scip-java $*" >>"$(dirname "$0")/../calls"',
-    'echo "scip-java $*" >>"$(dirname "$0")/../calls"\n'
-    'echo "scip-java in $PWD" >>"$(dirname "$0")/../calls"\n'
-    'echo "SCIP_JAVA_OPTS=$SCIP_JAVA_OPTS" >>"$(dirname "$0")/../calls"',
+    "#!/usr/bin/env bash\n", "#!/usr/bin/env bash\n" + _OPTS_LINE, 1
 )
-_RECORDING_MVN = _FAKE_MVN.replace(
-    'echo "mvn $*" >>"$(dirname "$0")/../calls"',
-    'echo "mvn $*" >>"$(dirname "$0")/../calls"\n'
-    'echo "MAVEN_OPTS=$MAVEN_OPTS" >>"$(dirname "$0")/../calls"',
-)
+_RECORDING_MVN = _FAKE_MVN.replace("#!/usr/bin/env bash\n", "#!/usr/bin/env bash\n" + _OPTS_LINE, 1)
 # The variables a job-mode run takes from its caller and no other: the test's own
 # environment must not decide what the build sees.
 _JOB_UNSET = ("DELTA_OUT", "MAVEN_OPTS", "JVM_HEAP_MB", "JVM_M2", "JVM_OWN_HOME", "HTTPS_PROXY")
@@ -2254,6 +2242,17 @@ def _job_pass(
 
 def _calls(tmp_path: Path) -> list[str]:
     return (tmp_path / "calls").read_text().splitlines()
+
+
+def _opts(tmp_path: Path) -> list[tuple[str, list[str], list[str]]]:
+    """Each recorded build's directory, MAVEN_OPTS and SCIP_JAVA_OPTS, as the recording
+    stubs log them, in build order."""
+    out = []
+    for line in _calls(tmp_path):
+        if line.startswith("opts|"):
+            _, where, maven, scip = line.split("|")
+            out.append((where, maven.split(), scip.split()))
+    return out
 
 
 def test_job_mode_needs_delta_out(repos) -> None:
@@ -2307,41 +2306,32 @@ def test_job_mode_runs_no_build_job(tmp_path: Path) -> None:
     assert done.returncode == 0, done.stderr
     calls = (tmp_path / "calls").read_text()
     assert "JVM BUILD JOB" not in calls
-    assert "mvn -B -ntp install -DskipTests" in calls and "scip-java index" in calls
+    assert "scip-java index" in calls and " install" not in calls
 
 
 @pytest.mark.parametrize(("heap", "want"), [("2048", "2048"), ("", "4096")])
 def test_job_mode_jvm_options(tmp_path: Path, heap: str, want: str) -> None:
     work, head = _job_tree(tmp_path)
-    _bins(tmp_path, scip_java=_RECORDING_SCIP_JAVA, mvn=_RECORDING_MVN)
+    _bins(tmp_path, scip_java=_RECORDING_SCIP_JAVA)
     m2 = tmp_path / "entry-m2"
     env = {"JVM_M2": str(m2), "MAVEN_OPTS": "-Xmx64g -Dinherited=1"}
     if heap:
         env["JVM_HEAP_MB"] = heap
     done = _job_pass(tmp_path, work, head, **env)
     assert done.returncode == 0, done.stderr
-    calls = _calls(tmp_path)
-    maven = [line.removeprefix("MAVEN_OPTS=").split() for line in calls if "MAVEN_OPTS=" in line]
-    scip = [
-        line.removeprefix("SCIP_JAVA_OPTS=").split() for line in calls if "SCIP_JAVA_OPTS=" in line
-    ]
-    assert maven and scip
-    tmp = [
-        o.removeprefix("-Djava.io.tmpdir=") for o in maven[0] if o.startswith("-Djava.io.tmpdir=")
-    ]
+    [(_, maven, scip)] = _opts(tmp_path)
+    tmp = [o.removeprefix("-Djava.io.tmpdir=") for o in maven if o.startswith("-Djava.io.tmpdir=")]
     assert len(tmp) == 1 and tmp[0].endswith("/jtmp")
-    # inside the pass's work directory, beside the delta
-    assert Path(tmp[0]).parent.parent == tmp_path / "out"
-    home = tmp_path / "home"
-    for opts in maven:
-        assert opts == [
-            f"-Xmx{want}m",
-            f"-Djava.io.tmpdir={tmp[0]}",
-            f"-Dmaven.repo.local={m2}",
-            f"-Dmaven.compiler.maxmem={want}m",
-            f"-Duser.home={home}",
-        ]
-    assert scip == [[f"-Xmx{want}m", f"-Djava.io.tmpdir={tmp[0]}"]]
+    # inside the root build's own directory under the pass's work directory, beside the delta
+    assert Path(tmp[0]).parent.parent.parent == tmp_path / "out"
+    assert maven == [
+        f"-Xmx{want}m",
+        f"-Djava.io.tmpdir={tmp[0]}",
+        f"-Dmaven.repo.local={m2}",
+        f"-Dmaven.compiler.maxmem={want}m",
+        f"-Duser.home={tmp_path / 'home'}",
+    ]
+    assert scip == [f"-Xmx{want}m", f"-Djava.io.tmpdir={tmp[0]}"]
     assert m2.is_dir()
 
 
@@ -2376,15 +2366,571 @@ def test_job_mode_writes_delta_version_3(tmp_path: Path) -> None:
     assert delta["commit"] == head
 
 
-def test_job_mode_skips_a_module_the_list_lacks(tmp_path: Path) -> None:
+def test_job_mode_builds_no_root_the_list_lacks(tmp_path: Path) -> None:
     """The worker's list names `app`'s paths alone, not in byte order: `tools` holds no
-    listed source, so it gets a skip line and no build."""
+    listed source, so it gets no build line and no build."""
     work, head = _app_and_tools(tmp_path)
-    _bins(tmp_path, scip_java=_RECORDING_SCIP_JAVA)
-    kept = _kept(tmp_path, "app/src/main/java/A.java", "app/pom.xml")
+    _bins(tmp_path)
+    kept = _kept(tmp_path, "app/src/main/java/App.java", "app/pom.xml")
     done = _job_pass(tmp_path, work, head, JVM_KEPT=kept)
     assert done.returncode == 0, done.stderr
-    assert "skip tools (the entry keeps none of its sources)" in done.stdout
+    assert ">> jvm build: tools" not in done.stdout
     calls = (tmp_path / "calls").read_text()
-    assert calls.count("scip-java index") == 1
     assert [Path(d).resolve() for d in _scip_java_dirs(calls)] == [(work / "app").resolve()]
+
+
+# ---- one build per Maven root the pass touches ------------------------------------------
+
+_CLOSING = "jvm harness: a build failed — nothing written, the window retries"
+_NO_DEFAULT_REACTOR = "no Java or Scala source in its default reactor"
+
+
+def _maven_skips() -> list[str]:
+    """The harness's MAVEN_SKIPS array, as bash reads it."""
+    text = _SCRIPT.read_text()
+    start = text.index("MAVEN_SKIPS=(")
+    block = text[start : text.index(")", start) + 1]
+    out = subprocess.run(
+        ["bash", "-c", block + '\nprintf "%s\\0" "${MAVEN_SKIPS[@]}"'],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    return out.split("\0")[:-1]
+
+
+_GOALS = ["--batch-mode", "--no-transfer-progress", "package", "-DskipTests"]
+
+
+def _runs(calls: str, tool: str) -> list[list[str]]:
+    """The argv of each `tool` run (`scip-java`, `mvn`), as the stubs log it."""
+    return [
+        line.split()[1:]
+        for line in calls.splitlines()
+        if line.startswith(f"{tool} ") and not line.startswith(f"{tool} in ")
+    ]
+
+
+def _langs(tmp_path: Path, work: Path, head: str, root: str) -> str:
+    """What jvm_roots.py `langs` prints for the maven root at `root`."""
+    paths = tmp_path / "langs-paths.txt"
+    paths.write_bytes(
+        subprocess.run(
+            ["git", "-C", str(work), "ls-tree", "-r", "-z", "--name-only", head],
+            check=True,
+            capture_output=True,
+        ).stdout
+    )
+    done = subprocess.run(
+        [
+            sys.executable,
+            str(_SCRIPT.parent / "jvm_roots.py"),
+            "langs",
+            "--repo",
+            str(work),
+            "--commit",
+            head,
+            "--paths",
+            str(paths),
+            "--root",
+            root,
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    return done.stdout
+
+
+def _reactor_tree(tmp_path: Path) -> tuple[Path, str]:
+    """One Maven root whose pom-packaged reactor lists three Java modules."""
+    files = {"pom.xml": _reactor_pom("root", "a", "b", "c", packaging="pom")}
+    for name in ("a", "b", "c"):
+        files[f"{name}/pom.xml"] = _POM.replace("__ARTIFACT__", name)
+        files[f"{name}/src/main/java/{name.upper()}.java"] = f"class {name.upper()} {{}}\n"
+    return _tree(tmp_path, "reactor", files)
+
+
+def _svc_and_lib(tmp_path: Path, **more: str) -> tuple[Path, str]:
+    """Maven roots `lib` and `svc`, each a jar with Java sources, at one commit."""
+    files = {
+        "lib/pom.xml": _POM.replace("__ARTIFACT__", "lib"),
+        "lib/src/main/java/com/acme/lib/Util.java": "package com.acme.lib;\nclass Util {}\n",
+        "svc/pom.xml": _POM.replace("__ARTIFACT__", "svc"),
+        "svc/src/main/java/com/acme/svc/Api.java": "package com.acme.svc;\nclass Api {}\n",
+        "svc/src/main/java/com/acme/svc/Old.java": "package com.acme.svc;\nclass Old {}\n",
+        **more,
+    }
+    return _tree(tmp_path, "svc-and-lib", files)
+
+
+def test_one_scip_java_run_per_maven_root(tmp_path: Path) -> None:
+    """A reactor of three modules builds once: scip-java drives Maven's `package` over the
+    whole default reactor, with the targetroot and the index in the build's own directory
+    under the pass's, an empty index allowed, and every skip property; code generators
+    (antrun, exec) still run."""
+    work, head = _reactor_tree(tmp_path)
+    _bins(tmp_path)
+    [args] = _runs(_offline(tmp_path, work, "--full", head), "scip-java")
+    rw = Path(args[3]).parent
+    assert rw.parent.parent == tmp_path  # the build's directory, under the pass's
+    assert args[:8] == [
+        "index",
+        "--build-tool=Maven",
+        "--targetroot",
+        str(rw / "tr"),
+        "--output",
+        str(rw / "idx.scip"),
+        "--aggregate-allow-empty-index",
+        "--",
+    ]
+    assert args[8:] == [*_GOALS, *_maven_skips()]
+    for skip in ("-Dassembly.skipAssembly=true", "-Djib.skip=true"):
+        assert skip in args
+    assert "-Dspring-boot.repackage.skip=true" in args
+    assert not any(a.startswith(("-Dmaven.antrun.skip", "-Dexec.skip")) for a in args)
+
+
+def test_no_root_install(tmp_path: Path) -> None:
+    work, head = _reactor_tree(tmp_path)
+    _bins(tmp_path)
+    calls = _offline(tmp_path, work, "--full", head)
+    assert _runs(calls, "mvn") == []
+    assert not any("install" in args for args in _runs(calls, "scip-java"))
+
+
+def test_window_builds_only_touched_roots(tmp_path: Path) -> None:
+    work, base = _svc_and_lib(tmp_path)
+    (work / "svc/src/main/java/com/acme/svc/Api.java").write_text("class Api { int n; }\n")
+    head = _commit_all(work, "edit Api")
+    _bins(tmp_path)
+    done = _offline_pass(tmp_path, work, base, head)
+    assert done.returncode == 0, done.stderr
+    assert ">> jvm build: svc (maven)\n" in done.stdout
+    assert ">> jvm build: lib" not in done.stdout
+    assert [Path(d).name for d in _scip_java_dirs((tmp_path / "calls").read_text())] == ["svc"]
+
+
+def test_build_file_change_builds_its_root_only(tmp_path: Path) -> None:
+    """A root's own `.mvn/` file re-reads that root alone; a changed pom re-reads every
+    Maven root (test_a_pom_only_change_reindexes_every_maven_root)."""
+    work, base = _svc_and_lib(tmp_path, **{"lib/.mvn/maven.config": "-B\n"})
+    (work / "lib/.mvn/maven.config").write_text("-B -e\n")
+    head = _commit_all(work, "lib maven config")
+    _bins(tmp_path)
+    calls = _offline(tmp_path, work, base, head)
+    assert [Path(d).name for d in _scip_java_dirs(calls)] == ["lib"]
+
+
+def test_deletions_only_builds_nothing(tmp_path: Path) -> None:
+    work, base = _svc_and_lib(tmp_path)
+    (work / "svc/src/main/java/com/acme/svc/Old.java").unlink()
+    head = _commit_all(work, "drop Old")
+    _bins(tmp_path)
+    calls = _offline(tmp_path, work, base, head)
+    assert _runs(calls, "scip-java") == [] and _runs(calls, "mvn") == []
+    assert "deleted svc/src/main/java/com/acme/svc/Old.java" in calls
+
+
+def test_full_run_builds_every_root_with_sources(tmp_path: Path) -> None:
+    work, head = _svc_and_lib(tmp_path, **{"empty/pom.xml": _POM.replace("__ARTIFACT__", "e")})
+    _bins(tmp_path)
+    done = _offline_pass(tmp_path, work, "--full", head)
+    assert done.returncode == 0, done.stderr
+    assert ">> jvm build: empty" not in done.stdout
+    assert [Path(d).name for d in _scip_java_dirs((tmp_path / "calls").read_text())] == [
+        "lib",
+        "svc",
+    ]
+
+
+def test_scala_only_root_runs_plain_maven(tmp_path: Path) -> None:
+    """A root whose default reactor holds Scala and no Java runs Maven's goals itself:
+    scip-java would add no document, and the build writes the SemanticDB payloads."""
+    work, head = _tree(
+        tmp_path,
+        "scala-only",
+        {"pom.xml": _POM.replace("__ARTIFACT__", "s"), "src/main/scala/S.scala": "object S\n"},
+    )
+    _bins(tmp_path)
+    calls = _offline(tmp_path, work, "--full", head)
+    assert _runs(calls, "scip-java") == []
+    assert _runs(calls, "mvn") == [[*_GOALS, *_maven_skips()]]
+    where = [line.removeprefix("mvn in ") for line in calls.splitlines() if "mvn in " in line]
+    assert [Path(w).name for w in where] == ["tree"]  # the root, at the top of the worktree
+    assert "--semanticdb-dir ./target/classes/META-INF/semanticdb" in calls
+    assert "deleted src/main/scala/S.scala" not in calls
+
+
+def test_scala_only_root_uses_its_wrapper(tmp_path: Path) -> None:
+    """The same root with an executable `mvnw` builds with it, as scip-java would."""
+    calls = tmp_path / "calls"
+    wrapper = f'#!/usr/bin/env bash\necho "mvnw $*" >>"{calls}"\n' + _SCALA_PAYLOADS
+    work, _ = _tree(
+        tmp_path,
+        "wrapped",
+        {
+            "pom.xml": _POM.replace("__ARTIFACT__", "s"),
+            "src/main/scala/S.scala": "object S\n",
+            "mvnw": wrapper,
+        },
+    )
+    (work / "mvnw").chmod(0o755)
+    head = _commit_all(work, "an executable wrapper")
+    _bins(tmp_path)
+    text = _offline(tmp_path, work, "--full", head)
+    assert _runs(text, "mvnw") == [[*_GOALS, *_maven_skips()]]
+    assert _runs(text, "mvn") == [] and _runs(text, "scip-java") == []
+    assert "deleted src/main/scala/S.scala" not in text
+
+
+def test_scala_reactor_with_resource_java_runs_plain_maven(tmp_path: Path) -> None:
+    """A Java file under `src/<set>/resources/` is copied, never compiled: a reactor of
+    Scala beside one runs plain Maven, and the resource, which no build documents, is
+    retired."""
+    plugin = (
+        "<build><plugins><plugin><groupId>net.alchim31.maven</groupId>"
+        "<artifactId>scala-maven-plugin</artifactId></plugin></plugins></build>\n"
+    )
+    work, head = _tree(
+        tmp_path,
+        "scala-reactor",
+        {
+            "pom.xml": _reactor_pom("root", "core", packaging="pom"),
+            "core/pom.xml": _POM.replace("</project>", plugin + "</project>"),
+            "core/src/main/scala/example/User.scala": "package example\nclass User\n",
+            "core/src/test/resources/Fixture.java": "class Fixture {}\n",
+        },
+    )
+    assert _langs(tmp_path, work, head, ".") == "scala\n"
+    _bins(tmp_path)
+    calls = _offline(tmp_path, work, "--full", head)
+    assert _runs(calls, "scip-java") == []
+    assert len(_runs(calls, "mvn")) == 1
+    assert "deleted core/src/main/scala/example/User.scala" not in calls
+    assert "deleted core/src/test/resources/Fixture.java" in calls
+
+
+def _no_compiled_java(tmp_path: Path) -> tuple[Path, str]:
+    """A pom-packaged root listing the Scala module `core`, beside `docs/Example.java`,
+    which the root owns and no javac compiles."""
+    return _tree(
+        tmp_path,
+        "no-compiled-java",
+        {
+            "pom.xml": _reactor_pom("root", "core", packaging="pom"),
+            "core/pom.xml": _POM.replace("__ARTIFACT__", "core"),
+            "core/src/main/scala/C.scala": "object C\n",
+            "docs/Example.java": "class Example {}\n",
+        },
+    )
+
+
+def test_no_compiled_java_is_an_empty_index(tmp_path: Path) -> None:
+    """scip-java writes an index with no document when javac compiled no Java, which the
+    harness's --aggregate-allow-empty-index allows: the root builds, its Scala documents
+    land, and the Java file no build documents is retired. Without the flag scip-java
+    fails the root."""
+    work, head = _no_compiled_java(tmp_path)
+    assert _langs(tmp_path, work, head, ".") == "java scala\n"
+    _bins(tmp_path, scip_java=_JAVAC_SCIP_JAVA + _SCALA_PAYLOADS)
+    calls = _offline(tmp_path, work, "--full", head)
+    [args] = _runs(calls, "scip-java")
+    assert "--aggregate-allow-empty-index" in args
+    assert "deleted core/src/main/scala/C.scala" not in calls
+    assert "deleted docs/Example.java" in calls
+    # the same pass with a harness that drops the flag fails the root
+    copy = tmp_path / "loom" / "scripts" / "scip_harness"
+    shutil.copytree(_SCRIPT.parent, copy, ignore=shutil.ignore_patterns("__pycache__"))
+    script = copy / _SCRIPT.name
+    text = script.read_text()
+    assert text.count(" --aggregate-allow-empty-index") == 1
+    script.write_text(text.replace(" --aggregate-allow-empty-index", ""))
+    done = _harness(
+        tmp_path / "bin",
+        str(work),
+        "--full",
+        head,
+        script=script,
+        DELTA_OUT=str(tmp_path / "flagless.json"),
+    )
+    assert done.returncode == 1
+    assert "No SCIP shards found" in done.stderr
+    assert done.stderr.splitlines()[-2:] == [">> jvm build failed: ./", _CLOSING]
+
+
+def _java_root(tmp_path: Path) -> tuple[Path, str]:
+    return _tree(
+        tmp_path,
+        "java-root",
+        {"pom.xml": _POM.replace("__ARTIFACT__", "r"), "src/main/java/A.java": "class A {}\n"},
+    )
+
+
+def _failed(tmp_path: Path, scip_java: str) -> subprocess.CompletedProcess[str]:
+    """A full offline pass over `_java_root` with `scip_java`, which fails."""
+    work, head = _java_root(tmp_path)
+    _bins(tmp_path, scip_java=scip_java)
+    done = _offline_pass(tmp_path, work, "--full", head)
+    assert done.returncode == 1, done.stdout
+    assert not (tmp_path / "delta.json").exists()
+    return done
+
+
+_LOGS = 'echo "scip-java $*" >>"$(dirname "$0")/../calls"\n'
+
+
+def test_scip_java_failure_is_a_build_failure(tmp_path: Path) -> None:
+    fake = f'#!/usr/bin/env bash\n{_LOGS}echo "[ERROR] COMPILATION ERROR : A.java"\nexit 1\n'
+    done = _failed(tmp_path, fake)
+    assert "[ERROR] COMPILATION ERROR : A.java" in done.stderr  # the log's tail
+    assert done.stderr.splitlines()[-2:] == [">> jvm build failed: ./", _CLOSING]
+
+
+def test_no_index_guard(tmp_path: Path) -> None:
+    done = _failed(tmp_path, f"#!/usr/bin/env bash\n{_LOGS}")
+    assert done.stderr.splitlines()[-2:] == [
+        ">> jvm build failed: ./ (scip-java wrote no index)",
+        _CLOSING,
+    ]
+
+
+def test_a_linked_index_is_not_read(tmp_path: Path) -> None:
+    """The index is taken out of the build's directory only as a regular file: a link
+    the build planted there, to an index elsewhere, is no index."""
+    fake = (
+        f"#!/usr/bin/env bash\n{_LOGS}"
+        'elsewhere="$(dirname "$0")/../elsewhere.scip"\n'
+        "printf 'src/main/java/A.java\\0' >\"$elsewhere\"\n"
+        'while [[ $# -gt 0 ]]; do [[ "$1" == "--output" ]] && ln -s "$elsewhere" "$2"; shift; done\n'
+    )
+    done = _failed(tmp_path, fake)
+    assert done.stderr.splitlines()[-2:] == [
+        ">> jvm build failed: ./ (scip-java wrote no index)",
+        _CLOSING,
+    ]
+    assert "--merge-from" not in (tmp_path / "calls").read_text()
+
+
+def _builds(tmp_path: Path) -> list[tuple[list[str], list[str], list[str]]]:
+    """Each recorded scip-java run's argv, MAVEN_OPTS and SCIP_JAVA_OPTS, in build
+    order: the recording stub logs its options line just before its argv."""
+    out, opts = [], None
+    for line in _calls(tmp_path):
+        if line.startswith("opts|"):
+            _, _, maven, scip = line.split("|")
+            opts = (maven.split(), scip.split())
+        elif line.startswith("scip-java index ") and opts is not None:
+            out.append((line.split()[1:], *opts))
+            opts = None
+    return out
+
+
+def test_each_root_build_gets_its_own_tmpdir(tmp_path: Path) -> None:
+    """In job mode every JVM of a root's build takes its temporary directory from the
+    build's own directory, the targetroot's parent, which no other root's build shares."""
+    work, head = _tree(tmp_path, "two-roots", _java_roots("a", "b"))
+    _bins(tmp_path, scip_java=_RECORDING_SCIP_JAVA)
+    done = _job_pass(tmp_path, work, head, JVM_HEAP_MB="2048")
+    assert done.returncode == 0, done.stderr
+    builds = _builds(tmp_path)
+    assert len(builds) == 2
+    dirs = []
+    for args, maven, scip in builds:
+        rw = Path(args[args.index("--targetroot") + 1]).parent
+        assert f"-Djava.io.tmpdir={rw}/jtmp" in maven
+        assert scip == ["-Xmx2048m", f"-Djava.io.tmpdir={rw}/jtmp"]
+        dirs.append(rw)
+    assert dirs[0] != dirs[1]
+
+
+def test_root_with_neither_language_is_skipped(tmp_path: Path) -> None:
+    """A root whose pom lists `extra` only under `<profiles>`: its default reactor holds
+    no Java or Scala, so no build of it would write a document. It is skipped, and the
+    window's change to `extra`'s source retires that source's rows."""
+    profile = "<profiles><profile><id>x</id><modules><module>extra</module></modules></profile></profiles>\n"
+    work, base = _tree(
+        tmp_path,
+        "profile-only",
+        {
+            "pom.xml": _reactor_pom("root", packaging="pom", extra=profile),
+            "extra/pom.xml": _POM.replace("__ARTIFACT__", "extra"),
+            "extra/src/main/java/E.java": "class E {}\n",
+        },
+    )
+    (work / "extra/src/main/java/E.java").write_text("class E { int n; }\n")
+    head = _commit_all(work, "edit E")
+    _bins(tmp_path)
+    done = _offline_pass(tmp_path, work, base, head)
+    assert done.returncode == 0, done.stderr
+    assert f">> jvm root skipped: ./ (maven: {_NO_DEFAULT_REACTOR})\n" in done.stdout
+    assert f">> jvm: no build root builds this tree: ./ (maven: {_NO_DEFAULT_REACTOR})\n" in (
+        done.stdout
+    )
+    calls = (tmp_path / "calls").read_text()
+    assert _runs(calls, "scip-java") == [] and _runs(calls, "mvn") == []
+    assert "deleted extra/src/main/java/E.java" in calls
+
+
+def test_repository_heap_in_jvm_config_wins(tmp_path: Path) -> None:
+    """The mvn launcher puts `.mvn/jvm.config` before MAVEN_OPTS, so a root that sets its
+    own -Xmx there gets a MAVEN_OPTS without the tier's, which would otherwise win; the
+    rest of the tier's options stay. A jvm.config without -Xmx, and a root without one,
+    keep the tier's heap."""
+    work, head = _tree(
+        tmp_path,
+        "heaps",
+        {
+            **_java_roots("a", "b", "c"),
+            "a/.mvn/jvm.config": "-Xms512m -Xmx8g\n",
+            "b/.mvn/jvm.config": "-Xms512m\n",
+        },
+    )
+    _bins(tmp_path, scip_java=_RECORDING_SCIP_JAVA)
+    done = _job_pass(tmp_path, work, head, JVM_HEAP_MB="2048")
+    assert done.returncode == 0, done.stderr
+    maven = {Path(where).name: opts for where, opts, _ in _opts(tmp_path)}
+    assert sorted(maven) == ["a", "b", "c"]
+    assert not any(o.startswith("-Xmx") for o in maven["a"])
+    assert "-Dmaven.compiler.maxmem=2048m" in maven["a"]
+    assert any(o.startswith("-Djava.io.tmpdir=") for o in maven["a"])
+    assert maven["b"][0] == "-Xmx2048m"
+    assert maven["c"][0] == "-Xmx2048m"
+
+
+def test_profile_module_java_retired_beside_a_built_module(tmp_path: Path) -> None:
+    """The root builds for `core`, which its default reactor lists; `extra`, which only a
+    profile adds, compiles in no build, so its changed source, which the index lacks, is
+    retired while `core`'s stays."""
+    profile = "<profiles><profile><id>x</id><modules><module>extra</module></modules></profile></profiles>\n"
+    work, base = _tree(
+        tmp_path,
+        "profile-beside",
+        {
+            "pom.xml": _reactor_pom("root", "core", packaging="pom", extra=profile),
+            "core/pom.xml": _POM.replace("__ARTIFACT__", "core"),
+            "core/src/main/java/A.java": "class A {}\n",
+            "extra/pom.xml": _POM.replace("__ARTIFACT__", "extra"),
+            "extra/src/main/java/E.java": "class E {}\n",
+        },
+    )
+    (work / "core/src/main/java/A.java").write_text("class A { int n; }\n")
+    (work / "extra/src/main/java/E.java").write_text("class E { int n; }\n")
+    head = _commit_all(work, "edit both")
+    core_only = _FAKE_SCIP_JAVA.replace(
+        "find . -name '*.java' -not -path '*/target/*' -printf '%P\\0'",
+        "find core -name '*.java' -printf '%p\\0'",
+    )
+    assert core_only != _FAKE_SCIP_JAVA
+    _bins(tmp_path, scip_java=core_only)
+    calls = _offline(tmp_path, work, base, head)
+    assert "deleted extra/src/main/java/E.java" in calls
+    assert "deleted core/src/main/java/A.java" not in calls
+
+
+def test_retirement_matches_suffixes_case_insensitively(tmp_path: Path) -> None:
+    """`A.SCALA` is a source, as jvm_roots reads suffixes; the pass index has no document
+    for it, so its rows retire, and `B.scala`'s, which the index has, stay."""
+    work, base = _tree(
+        tmp_path,
+        "suffixes",
+        {
+            "svc/pom.xml": _POM.replace("__ARTIFACT__", "svc"),
+            "svc/src/main/scala/A.SCALA": "object A\n",
+            "svc/src/main/scala/B.scala": "object B\n",
+        },
+    )
+    (work / "svc/src/main/scala/A.SCALA").write_text("object A { val n = 1 }\n")
+    (work / "svc/src/main/scala/B.scala").write_text("object B { val n = 1 }\n")
+    head = _commit_all(work, "edit both")
+    _bins(tmp_path)
+    calls = _offline(tmp_path, work, base, head)
+    assert "deleted svc/src/main/scala/A.SCALA" in calls
+    assert "deleted svc/src/main/scala/B.scala" not in calls
+
+
+def test_sixty_modules_keep_the_marker_in_the_tail(tmp_path: Path) -> None:
+    """However long a reactor's log, the root's fixed line and the compile failure above
+    it stay inside the output tail the worker classifies."""
+    error = (
+        "[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.11.0"
+        ":compile (default-compile) on project mod-60: Compilation failure"
+    )
+    fake = (
+        f"#!/usr/bin/env bash\n{_LOGS}"
+        "for n in $(seq 1 60); do\n"
+        '  echo "[INFO] Building mod-$n 1.0 [$n/60]"\n'
+        '  echo "[INFO] --- maven-resources-plugin:3.3.1:resources (default-resources) @ mod-$n ---"\n'
+        '  echo "[INFO] Copying 0 resources"\n'
+        '  echo "[INFO] --- maven-compiler-plugin:3.11.0:compile (default-compile) @ mod-$n ---"\n'
+        '  echo "[INFO] Compiling 12 source files with javac [debug target 17] to target/classes"\n'
+        "done\n"
+        f'echo "{error}"\n'
+        "exit 1\n"
+    )
+    work, head = _java_root(tmp_path)
+    bins = _bins(tmp_path, scip_java=fake)
+    done = _harness(bins, str(work), "--full", head, merge=True, DELTA_OUT=str(tmp_path / "d.json"))
+    assert done.returncode == 1
+    assert "[INFO] Building mod-1 1.0 [1/60]" not in done.stdout  # the log's head is cut
+    tail = done.stdout[-compiler_tier.HARNESS_TAIL_CHARS :]
+    assert ">> jvm build failed: ./" in tail
+    assert error in tail
+
+
+def test_nothing_after_the_last_fixed_line_but_the_closing_line(tmp_path: Path) -> None:
+    work, head = _tree(tmp_path, "three-roots", _java_roots("a", "b", "c"))
+    _bins(tmp_path, scip_java=_failing_in(_FAKE_SCIP_JAVA, "a", "c"))
+    done = _offline_pass(tmp_path, work, "--full", head)
+    assert done.returncode == 1
+    lines = done.stderr.splitlines()
+    fixed = [i for i, line in enumerate(lines) if line.startswith(">> jvm build failed:")]
+    assert [lines[i] for i in fixed] == [">> jvm build failed: a", ">> jvm build failed: c"]
+    assert lines[fixed[-1] + 1 :] == [_CLOSING]
+
+
+def test_exit_152_line(tmp_path: Path) -> None:
+    done = _failed(tmp_path, f"#!/usr/bin/env bash\n{_LOGS}exit 152\n")
+    assert done.stderr.splitlines()[-2:] == [
+        ">> jvm build failed: ./ (exit 152: a process used its CPU time limit, "
+        "LOOM_CODE_SANDBOX_CPU_SECONDS)",
+        _CLOSING,
+    ]
+
+
+def test_exit_137_line(tmp_path: Path) -> None:
+    done = _failed(tmp_path, f"#!/usr/bin/env bash\n{_LOGS}exit 137\n")
+    assert done.stderr.splitlines()[-2:] == [
+        ">> jvm build failed: ./ (exit 137: killed, often out of memory; "
+        "LOOM_CODE_SCIP_JVM_HEAP_MB, LOOM_CODE_SANDBOX_MEMORY_MB)",
+        _CLOSING,
+    ]
+
+
+def test_scala_payloads_only_from_built_roots(tmp_path: Path) -> None:
+    """A window that touches `svc` converts `svc`'s payloads alone: a payload an earlier
+    build left in `lib`'s target/ is no output of this pass."""
+    work, base = _tree(
+        tmp_path,
+        "payload-roots",
+        {
+            "lib/pom.xml": _POM.replace("__ARTIFACT__", "lib"),
+            "lib/src/main/scala/L.scala": "object L\n",
+            "svc/pom.xml": _POM.replace("__ARTIFACT__", "svc"),
+            "svc/src/main/scala/S.scala": "object S\n",
+        },
+    )
+    (work / "svc/src/main/scala/S.scala").write_text("object S { val n = 1 }\n")
+    head = _commit_all(work, "edit S")
+    left = work / "lib/target/classes/META-INF/semanticdb/src/main/scala/L.scala.semanticdb"
+    left.parent.mkdir(parents=True)
+    left.write_bytes(b"an earlier build's payload")
+    _bins(tmp_path)
+    done = _job_pass(tmp_path, work, head, base)
+    assert done.returncode == 0, done.stderr
+    assert ">> jvm build: svc (maven)\n" in done.stdout
+    assert ">> jvm build: lib" not in done.stdout
+    calls = (tmp_path / "calls").read_text()
+    converts = [line for line in calls.splitlines() if "--semanticdb-dir" in line]
+    assert len(converts) == 1 and "--prefix svc" in converts[0]
+    assert "deleted svc/src/main/scala/S.scala" not in calls

@@ -945,14 +945,13 @@ the branch head in the entry's mirror is past `scip_commit_jvm`, a pass runs
 `run_jvm_delta.sh` in job mode as one repository job in the tier's checkout, converts the
 index to a delta of the JVM files the window touched and applies it in process. A first
 run indexes the whole tree and retires the compiler rows of every Java and Scala file it
-no longer indexes. A pass builds only a module the entry keeps a source of, by the rule an
+no longer indexes. A pass builds only a root the entry keeps a source of, by the rule an
 upload follows (_Uploads_ below): the worker lists the target commit's paths that the
 entry's `path_prefixes`, `exclude` globs and denylist keep, and passes that list to the
 harness. The watermark is dated when the fast tier reached `git_head` as the pass
 began, so a file the fast tier rewrote while the build ran reads as stale against the
-build's rows. In this release the build is the harness's Maven build: a root
-`mvn install` with every plugin the poms bind, then scip-java in each module, as
-`scripts/scip_harness/README.md` describes. A failed build moves no watermark and fails
+build's rows. Each Maven root the pass touches builds once, whole (_Maven builds_
+below). A failed build moves no watermark and fails
 the entry's `jvm` record, with kind `harness` unless its output names another cause (a
 full disk, a timeout), and every pass downloads the dependencies again into a Maven
 repository of its own. Gradle, sbt, Bazel, Mill and Ant builds are not built
@@ -981,6 +980,57 @@ sources under no root: the worker records it as the note below, and an upload ex
 nothing uploaded and the watermark where it was. When a root builds and other sources are
 left out, the harness prints `>> jvm: sources left out of the build:` with the same
 entries; the worker logs that line at info, and the entry's record reads ok.
+
+**Maven builds.** A window builds each Maven root that owns a changed source, and a first
+run each root that owns a source, on a `>> jvm build: <dir> (maven)` line each. A root
+builds once and whole: its default reactor, the modules its pom reaches through
+`<modules>` (or Maven 4's `<subprojects>`), never through a profile, and never one module
+of it with `-pl`. A root's languages are those of the sources in its default reactor,
+leaving out Java under `src/<set>/resources/`, which Maven copies and never compiles. A
+root with Java runs, in its directory:
+
+```bash
+scip-java index --build-tool=Maven --targetroot <dir>/tr --output <dir>/idx.scip \
+  --aggregate-allow-empty-index \
+  -- --batch-mode --no-transfer-progress package -DskipTests <MAVEN_SKIPS>
+```
+
+scip-java runs `./mvnw` when it is executable, else `mvn`, and adds
+`-Dmaven.compiler.useIncrementalCompilation=false -Dmaven.compiler.compilerId=javac
+-Dmaven.compiler.executable=<its javac> -Dmaven.compiler.fork=true`. A root with Scala and
+no Java runs `./mvnw` or `mvn` with the arguments after `--`: the SemanticDB compiler
+plugin writes the documents, and scip-java would add none. A root with neither, such as
+Kotlin, Java only in modules a profile adds or Java only as resources, is skipped with the
+reason `no Java or Scala source in its default reactor`, and its sources are retired.
+`<dir>` is a directory of the build's own under the pass's work directory: in upload and
+offline runs, where each build is a sandboxed job of its own, it is the only directory
+the build writes besides the tree and the Maven repository. The worker's builds get a
+`MAVEN_OPTS` of `-Xmx<heap>m -Djava.io.tmpdir=<dir>/jtmp -Dmaven.repo.local=<the pass's
+Maven repository> -Dmaven.compiler.maxmem=<heap>m -Duser.home=<the build's HOME>` and, in
+the sandbox, the relay's `-Dhttp.proxyHost`, `-Dhttp.proxyPort`, `-Dhttps.proxyHost` and
+`-Dhttps.proxyPort`. A root whose `.mvn/jvm.config` sets `-Xmx` keeps its own heap: the mvn
+launcher puts that file before `MAVEN_OPTS`, so the tier's `-Xmx` is left out. Run these
+commands in the root's directory to reproduce a failed build.
+
+`<MAVEN_SKIPS>` turns off reports, signing, checks and the package-phase plugins that
+need Docker, a Node download or a long run, each through its plugin's documented skip
+property: `-Dmaven.javadoc.skip=true -Dmaven.source.skip=true -Dgpg.skip=true
+-Denforcer.skip=true -Dcheckstyle.skip=true -Dspotbugs.skip=true -Dpmd.skip=true
+-Dcpd.skip=true -Djacoco.skip=true -Drat.skip=true -Dlicense.skip=true
+-Dspotless.check.skip=true -Dspotless.apply.skip=true -Danimal.sniffer.skip=true
+-Djapicmp.skip=true -Drevapi.skip=true -Dmaven.site.skip=true -Ddocker.skip=true
+-Ddockerfile.skip=true -Djib.skip=true -Dspring-boot.repackage.skip=true
+-Dspring-boot.build-image.skip=true -Dspring-boot.aot.skip=true
+-Dassembly.skipAssembly=true -Dskip.installnodenpm=true -Dskip.installyarn=true
+-Dskip.installnodepnpm=true -Dskip.npm=true -Dskip.yarn=true -Dskip.pnpm=true
+-Dquarkus.build.skip=true -Dquarkus.native.enabled=false`. Code generators (antrun,
+exec) run, since they often write sources a compile needs, and so does a package-phase
+plugin with no skip property. Java that no javac compiles (a `pom`-packaging module, test
+data, a sample) gets no document and the root still passes: the pass retires that Java's
+compiler rows. A failed root does not stop the next one, so a pass names every failed
+root: the end of each one's log, then its `>> jvm build failed: <dir>` line, then
+`jvm harness: a build failed — nothing written, the window retries` as the last line of
+the output, with nothing published and the watermark where it was.
 
 | Setting                                     | Default        | What it does                                                                                                 |
 | ------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------ |
@@ -1016,11 +1066,13 @@ the threads of the build's JVMs. The container needs a network with a route to t
 repositories the build resolves from: the job's relay connects from the container, so on
 `--network none` every download fails and so does the build. The CI `sandbox-profile`
 job runs the tier this way with `LOOM_CODE_SANDBOX_REQUIRED=true`: in the production
-image, `scripts/gates/docker_jvm_smoke.py` builds a Maven reactor through the worker's
-harness, moves and cleans the checkout to the next commit, and builds a one-file window.
+image, `scripts/gates/docker_jvm_smoke.py` builds a Maven reactor and a tree of four
+Maven roots through the worker's harness, moves and cleans the checkout to the next
+commit, and builds a one-file window.
 
 Each JVM the build starts gets `LOOM_CODE_SCIP_JVM_HEAP_MB` as its heap, capped at three
-quarters of `LOOM_CODE_SANDBOX_MEMORY_MB` (the cap is logged at info). Up to three JVMs
+quarters of `LOOM_CODE_SANDBOX_MEMORY_MB` (the cap is logged at info), except Maven's own
+JVM in a root whose `.mvn/jvm.config` sets `-Xmx`, which keeps the repository's. Up to three JVMs
 run at once (Maven's, the javac it forks and scip-java's), so a pass needs about three
 heaps plus each JVM's metaspace and code cache: about 14 GiB at the default 4 GiB heap.
 A lower `LOOM_CODE_SCIP_JVM_HEAP_MB` lowers it.
@@ -1070,8 +1122,10 @@ What each place shows for the tier:
 | No build root built                                    | `fast`                                                                              | the watermark at the head                                                                                                             | `<branch>: no build root built: <roots and reasons>, since <time>. Fix: …`                        | `tier_health`: state `unavailable`, kind `jvm_not_built`                                                                                     |
 
 Limits: the build's output is not removed after a pass; there is no weekly full JVM run;
-Kotlin is not indexed; modules a Maven profile adds and Java no javac compiles get no
-compiler rows; registries on private addresses and credentials for self-registered
+Kotlin is not indexed, under Maven or any other build; modules a Maven profile adds and
+Java no javac compiles get no compiler rows; a window that changes one source of a root
+builds the root's whole default reactor; a package-phase plugin with no skip property runs
+in every build; registries on private addresses and credentials for self-registered
 entries are not reachable; the image carries one JDK (21), so a Maven toolchain
 (`toolchains.xml`) and a build for Java 7 or older, or for a release above the tier's JDK,
 fail, and a build that runs `jlink` fails since the image's JDK has no `jmods/`; the
@@ -1084,7 +1138,8 @@ a host or CI job that has `mvn`, a JDK 17 or later and scip-java ([JVM toolchain
 `loom code entry-lock --org ORG --namespace NS --tier jvm -- <command>` so that no other
 pass runs on the entry at the same time and the run is recorded as the tier's health.
 `code_scip_apply` must be on: it applies the upload and moves `scip_commit_jvm`. Each Maven
-module builds as a repository job in a temporary worktree of the indexed commit, so the
+root builds as a repository job in a temporary worktree of the indexed commit, with a
+directory of its own as the only other path it writes beside the Maven repository, so the
 checkout's working tree (its tracked files, local edits and build output) is neither
 written nor cleaned. The pass does write to the checkout's repository: an upload fetches
 the indexed commit into it, and a pass that builds registers its worktree there (removed
@@ -1096,15 +1151,14 @@ fails. Inside the sandbox Maven reaches public repositories through the job's re
 `~/.m2/settings.xml`, so a build that resolves through a private mirror or a repository
 that needs credentials fails. A failed build uploads nothing. Scala needs the SemanticDB
 compiler plugin declared in the module's pom; the harness README has the setup and the
-module rules. An upload, like the worker, builds only a module the entry keeps a source
-of: one whose sources all lie outside its `path_prefixes` or are refused by its `exclude`
-globs, or by the built-in denylist when `LOOM_CODE_INGEST_DENYLIST_BUILTIN` is on, is a
-skip line with no scip-java build of its own. The list of kept paths decides what a pass
-builds and retires, not what the build can read: a kept module's build still reads the
-whole checkout. The root `mvn install` still builds every module the root pom lists,
-so a refused module that fails there fails the pass when a kept module is
-Scala-only or resolves a sibling the install left out: take such a module out of the root
-pom's `<modules>`. A JVM upload from any other uploader
+module rules. An upload, like the worker, builds only a root the entry keeps a source
+of: a root whose sources all lie outside its `path_prefixes` or are refused by its
+`exclude` globs, or by the built-in denylist when `LOOM_CODE_INGEST_DENYLIST_BUILTIN` is
+on, gets no build and no line. The list of kept paths decides which roots a pass builds
+and what it retires, not what a build compiles: a kept root builds its whole default
+reactor, so a refused module that it lists still compiles there, and fails the pass when
+its build fails; the apply drops its rows. Take such a module out of the root pom's
+`<modules>`. A JVM upload from any other uploader
 (`scip_to_delta.py --producer scip-java` in a CI job) must name `--indexed-at`, the Unix
 second the fast tier reached the commit: `code.repos` gives it as the entry's `indexed_at`,
 the `git_head` row's time (`YYYY-MM-DD HH:MM:SS`, UTC), which dates only the commit
