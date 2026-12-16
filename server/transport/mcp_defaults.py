@@ -1,5 +1,6 @@
 """Argument defaults that apply only when a model calls an op over MCP,
-and the options `loom_search` clamps instead of refusing.
+the options `loom_search` clamps instead of refusing, and the built-in Read tool's
+words a `code.read` call is read in.
 
 HTTP callers keep an op's own defaults: the SDK's capability discovery reads
 `ops` / `request_fields` from `code.index_status`, the plugins' session start
@@ -82,6 +83,41 @@ def mcp_default_arguments(op_name: str, arguments: Any, *, toolset: str | None =
     if not defaults or not isinstance(arguments, dict):
         return arguments
     return {**defaults, **arguments}
+
+
+# The lines the built-in Read tool reads when its call names no `limit`.
+READ_TOOL_LINES = 2000
+
+
+def coerce_read_arguments(arguments: dict[str, Any]) -> None:
+    """A `code.read` call in the built-in Read tool's words rewritten in place as the
+    range it names: `path` with `offset`, the first line (default 1), and `limit`, the
+    line count (default `READ_TOOL_LINES`). Agents carry that spelling over, and the op
+    would refuse the call. A range past the file's end reads to the end, marked
+    `partial` as any such range is. A call that names a range of its own (`start_line`,
+    `end_line`, `ranges` or `prefix`), or an `offset` or `limit` that is not a whole
+    number, is left for the op to read or refuse."""
+    if not arguments.get("path") or any(
+        k in arguments for k in ("start_line", "end_line", "ranges", "prefix")
+    ):
+        return
+    offset = _whole_number(arguments.get("offset", 1))
+    limit = _whole_number(arguments.get("limit", READ_TOOL_LINES))
+    if offset is None or limit is None or limit < 1:
+        return
+    start = max(offset, 1)
+    arguments.pop("offset", None)
+    arguments.pop("limit", None)
+    arguments["start_line"], arguments["end_line"] = start, start + limit - 1
+
+
+def _whole_number(value: Any) -> int | None:
+    """`value` as an int when it is one or its decimal digits, else None."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.isascii() and value.isdecimal():
+        return int(value)
+    return None
 
 
 def coerce_search_arguments(arguments: dict[str, Any]) -> None:
