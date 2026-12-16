@@ -394,6 +394,42 @@ def test_jvm_marked_go_entry_refused(monkeypatch, tmp_path):
     assert tier_caches.marker_tier(entry) == "jvm"
 
 
+def test_planted_link_at_a_cache_dir_replaced(monkeypatch, tmp_path):
+    """A link left at mod/ (an earlier build without the sandbox could plant one) is
+    unlinked, never followed: GOMODCACHE is a real directory of the entry's own."""
+    monkeypatch.setattr(w.settings, "code_scip_go_modcache", str(tmp_path / "modcache"))
+    entry = tmp_path / "modcache" / "org" / "code-go"
+    entry.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("keep")
+    (entry / "mod").symlink_to(outside)
+    modcache, gopath = w._make_cache_dirs(_Cfg())
+    for d in (modcache, gopath):
+        assert stat.S_ISDIR(os.lstat(d).st_mode) and stat.S_IMODE(os.lstat(d).st_mode) == 0o700
+    assert os.listdir(modcache) == []
+    assert os.listdir(outside) == ["keep.txt"]
+
+
+@pytest.mark.asyncio
+async def test_unsafe_cache_root_skips(monkeypatch, tmp_path: Path):
+    """A module cache root tier_caches.unsafe_root refuses (here HOME) skips the entry
+    with the reason, and nothing is written under it."""
+    _host(monkeypatch, tmp_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))  # Path.home() reads HOME
+    monkeypatch.setattr(w.settings, "code_scip_go_modcache", str(home))
+    p1, p2 = _patched(_repo("a" * 40, ""), [_Cfg()])
+    with p1, p2, patch.object(w, "_run_harness", new=AsyncMock()) as harness:
+        res = await w.run_pass()
+    [skip] = res.skipped
+    assert skip.startswith(f"code-go: code_scip_go_modcache {home}: ")
+    assert "HOME" in skip
+    harness.assert_not_awaited()
+    assert list(home.iterdir()) == []
+
+
 def test_registry_gives_the_go_worker_its_own_deadline(monkeypatch):
     """The Go compiler-tier pass runs under
     `code_scip_go_delta_timeout_seconds` plus headroom for the steps around the

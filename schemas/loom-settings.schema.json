@@ -2109,7 +2109,7 @@
         "code_scip_go_modcache": {
           "default": "var/gocache",
           "type": "string",
-          "description": "Root of the Go module caches kept across passes: one per entry beneath it (<root>/<org>/<namespace>), never shared between repositories, removed with the entry."
+          "description": "Root of the Go module caches kept across passes: one per entry beneath it (<root>/<org>/<namespace>), never shared between repositories, removed with the entry. Give it its own directory, not one that holds HOME, the Loom install or Loom's data, nor one that is, holds or sits in code_scip_jvm_cache."
         },
         "code_scip_go_path": {
           "default": "scip-go",

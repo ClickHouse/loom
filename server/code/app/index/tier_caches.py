@@ -170,6 +170,19 @@ def empty_entry(entry: Path) -> None:
         remove_tree(child)
 
 
+def make_private(path: Path) -> int | None:
+    """The directory at `path` set to 0700, the mode the tier keeps its entries at, when
+    its group or others can use it: the mode it had, or None when nothing changed (a
+    link or non-directory there is left alone, never followed). FileNotFoundError when
+    nothing is at `path`."""
+    st = os.lstat(path)
+    mode = stat.S_IMODE(st.st_mode)
+    if not stat.S_ISDIR(st.st_mode) or not mode & 0o077:
+        return None
+    _chmod_dir(path, 0o700)
+    return mode
+
+
 def ensure_dir(path: Path) -> Path:
     """`path` a real directory, mode 0700: a link or non-directory there is unlinked first
     (a job planted it), and an existing directory is kept."""

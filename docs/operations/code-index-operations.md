@@ -1364,9 +1364,12 @@ The JVM tier's checkout also keeps the last build's output until the next pass c
 ([JVM tier](#jvm-tier)). A tier writes only into an entry directory it marked, or one it
 makes or finds empty; it refuses any other that holds anything, with kind `permission`,
 and leaves it as it was. The Go tier marks an unmarked entry directory it finds, which its
-passes made before they marked their entries, and refuses one another tier marked. A
-restricted entry's Go directory gets the private mode its mirror gets, on each ingest pass
-and mirror round.
+passes made before they marked their entries, and refuses one another tier marked. The Go
+root must be a directory of its own as the JVM root must ([JVM tier](#jvm-tier)), with
+`LOOM_CODE_SCIP_JVM_CACHE` the root it may not overlap; under a root that breaks the rule,
+the Go tier skips each entry, naming the reason. A restricted entry's Go directory is set
+to 0700 on each ingest pass and mirror round, also where the shared group gives its mirror
+mode 2770.
 
 A full run of the JVM tier empties the entry's directory, its marker kept. Each serving
 process's mirror round ([mirror housekeeping](#mirror-housekeeping)) also sweeps both
