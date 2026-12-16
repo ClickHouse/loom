@@ -339,7 +339,8 @@ async def test_a_window_retires_the_files_its_rebuild_no_longer_compiles_first(
 ):
     """A config change dropped consumer.ts from its project, and the harness lists it as
     deleted (`--rebuilt-files`) though the window deleted nothing: the pass, which has a
-    watermark and reads no live paths, applies that deletion before the watermark moves."""
+    watermark and reads no live paths, hands that deletion to the apply as the harness
+    wrote it, and moves the watermark after the apply."""
     (checkout / "node_modules").mkdir(parents=True)
     bare = tmp_path / "repo.git"
     bare.mkdir()
@@ -358,26 +359,29 @@ async def test_a_window_retires_the_files_its_rebuild_no_longer_compiles_first(
             )
         )
 
-    events: list[tuple[str, ...]] = []
+    events: list[tuple[Any, ...]] = []
 
-    async def fake_apply_files(repo, org, ns, commit, files, stats, **_: Any):
-        events.extend(("apply", f.path, str(f.deleted)) for f in files)
+    async def fake_apply(repo, org, ns, delta, **_: Any):
+        from server.code.app.index.scip_delta import ScipApplyStats
+
+        events.append(("apply", list(delta.paths), list(delta.deleted_files)))
+        return ScipApplyStats()
 
     monkeypatch.setattr(w, "git", AsyncMock())
     monkeypatch.setattr(w, "_lockfile_changed", AsyncMock(return_value=False))
     monkeypatch.setattr(w, "_run_harness", fake_harness)
-    monkeypatch.setattr("server.code.app.index.scip_delta._apply_files", fake_apply_files)
+    monkeypatch.setattr("server.code.app.index.scip_delta.apply_delta", fake_apply)
     repo = _repo("b" * 40, "a" * 40)
-    repo.scip_stale_marks.return_value = set()
     repo.set_state.side_effect = lambda org, ns, key, *a, **kw: events.append(("state", key))
     p1, p2 = _patched(repo, [_Cfg()])
     with p1, p2:
         res = await w.run_pass()
     assert res.deltas_applied == 1 and not res.errors, res.errors
     repo.live_scip_paths.assert_not_awaited()
-    applied = [e for e in events if e[0] == "apply"]
-    assert applied == [("apply", "keep.ts", "False"), ("apply", "consumer.ts", "True")]
-    assert events.index(("state", "scip_commit_ts")) > events.index(applied[-1])
+    assert ("apply", ["keep.ts"], ["consumer.ts"]) in events
+    assert events.index(("state", "scip_commit_ts")) > events.index(
+        ("apply", ["keep.ts"], ["consumer.ts"])
+    )
 
 
 def test_harness_env_passes_only_the_named_variables(monkeypatch, tmp_path: Path):
