@@ -6,8 +6,8 @@ takeover finds the lease lost; a release by a stale holder deletes nothing; a ta
 answer was lost deletes its row; waves, refusal fences, ordered takes and the holder reads
 use rows; the sweep deletes rows an hour past their expiry; a name Postgres cannot store is
 refused before any statement, and a statement Postgres refused is not an outage. Only
-`keeper_holding` keeps a KeeperMap key there, and ClickHouse-only sends the KeeperMap
-statements it always sent."""
+`keeper_holding` keeps a KeeperMap key there (the workers election is a row), and
+ClickHouse-only sends the KeeperMap statements it always sent."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from typing import Any
 
 import pytest
 
-from server.core import leases, pg
+from server.core import election_fence, leases, pg
 from tests.unit.claims_fake import FakeLeaseRows, FakeLockTable, lease_rows
 
 
@@ -337,19 +337,19 @@ async def test_keeper_holding_holds_the_keeper_key_in_postgres_mode(rows: FakeLe
     assert keys.keys == {} and rows.sent == []
 
 
-async def test_the_supervisor_lease_is_read_from_its_keeper_key_in_postgres_mode(
-    rows: FakeLeaseRows, monkeypatch: pytest.MonkeyPatch
+async def test_the_supervisor_lease_is_read_from_its_row_in_postgres_mode(
+    rows: FakeLeaseRows, ch: _NoClickHouse, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`server.core.schema.migrate_lease` keeps the workers supervisor's lease in the
-    KeeperMap in both modes: a read of the rows would find it free."""
+    """The workers election is a row of `loom.leases` in Postgres mode
+    (`server.workers.leader.RowElection`): each beat's holder read sends ROW_HOLDER."""
     from server.workers import leader
 
-    keys = FakeLockTable()
-    assert not await leases.keeper_has_live_holder(leader.LEASE_NAME, ch=keys)
-    keys.seed(leader.LEASE_NAME, "supervisor")
     monkeypatch.setattr(leader, "_holder_read", None)
-    await leader.read_holder(keys)
-    assert leader.holder_live() is True and rows.sent == []
+    await leader.read_holder(ch)
+    assert leader.holder_live() is False
+    rows.seed(leader.LEASE_NAME, "supervisor")
+    await leader.read_holder(ch)
+    assert leader.holder_live() is True and rows.sent == ["holder", "holder"]
 
 
 async def test_the_sweep_deletes_rows_an_hour_past_their_expiry(rows: FakeLeaseRows) -> None:
@@ -358,8 +358,27 @@ async def test_the_sweep_deletes_rows_an_hour_past_their_expiry(rows: FakeLeaseR
         assert await leases.take(name, ttl_s=60) is not None
     rows.age("recent", 61)
     rows.age("dead", 60 + 3601)
-    assert await leases.sweep_dead_keys(keys) == len(leases.DEAD_KEYS) + 1
+    with election_fence.bound(election_fence.UNFENCED):  # `on` mode's term
+        assert await leases.sweep_dead_keys(keys) == len(leases.DEAD_KEYS) + 1
     assert rows.rows.keys() == {"live", "recent"}
+
+
+async def test_the_sweep_deletes_only_in_the_elections_current_term(
+    rows: FakeLeaseRows,
+) -> None:
+    """The sweep is leader-only: it carries the term its pass started in, and a term with
+    no token or an older one than the election's row deletes nothing."""
+    election = await leases.take(election_fence.ELECTION, ttl_s=60)
+    assert election is not None and election.token is not None
+    assert await leases.take("dead", ttl_s=60) is not None
+    rows.age("dead", 60 + 3601)
+    for term in (election_fence.NO_TERM, election_fence.Term(election.token - 1)):
+        with election_fence.bound(term):
+            await leases.sweep_dead_keys(FakeLockTable())
+        assert "dead" in rows.rows
+    with election_fence.bound(election_fence.Term(election.token)):
+        await leases.sweep_dead_keys(FakeLockTable())
+    assert "dead" not in rows.rows
 
 
 async def test_clickhouse_only_sends_the_keeper_statements(
@@ -435,11 +454,14 @@ _DIRECT_USERS = {
     "server/cli/cell_restore_stores.py": "the restore's read of the cell probe's nonce",
     "server/cli/doctor.py": "the doctor's check that the KeeperMap table exists",
     "server/core/cell_probe.py": "the cell probe's nonce",
+    "server/core/election_fence.py": "the leader-only writes read the election's row",
     "server/core/schema/migrate.py": "the migrator's report names its lock table",
-    "server/core/schema/migrate_lease.py": "the boot migrator's and the supervisor's keys",
+    "server/core/schema/migrate_lease.py": "the boot migrator's key, and under ClickHouse-only "
+    "the supervisor's",
     "server/erasure/store/steps_pg.py": "the erasure census classifies loom.leases",
     "server/knowledge/store/mirror_latch.py": "the document mirror's latch",
     "server/observability/problems.py": "a problem's text names the KeeperMap table",
+    "server/workers/leader.py": "the election's error names its table",
 }
 
 

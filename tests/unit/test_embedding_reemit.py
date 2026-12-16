@@ -585,7 +585,7 @@ async def test_a_rejected_head_with_no_hash_retires_every_row_with_no_text(sha: 
     ch = _RMTCH()
     ch.emb += [{**_LIVE, "content_sha256": sha}, {**_LIVE, "embedding_model": "m2"}]
     head = {**_LIVE, "content_sha256": sha, "version": 50}
-    await lifecycle._reject_vectors([head], ch=ch)
+    await lifecycle._status_vectors([head], status="rejected", ch=ch)
     assert ch.live_emb() == []
     assert all((r["content_excerpt"], r["embedding"]) == ("", []) for r in ch.emb[2:])
 
@@ -603,7 +603,7 @@ async def test_a_rejected_head_with_no_search_document_copies_no_row_of_its_text
     ch = _RMTCH()
     ch.emb.append({**_LIVE, "content_sha256": sha})
     rejected = {**_LIVE, "memory_type": "semantic", "content_sha256": sha, "version": 50}
-    await lifecycle._reject_vectors([rejected | head], ch=ch)
+    await lifecycle._status_vectors([rejected | head], status="rejected", ch=ch)
     assert ch.live_emb() == []
     (tomb,) = ch.emb[1:]
     assert (tomb["version"], tomb["content_excerpt"], tomb["embedding"]) == (50, "", [])
@@ -1422,7 +1422,7 @@ async def test_a_reject_lands_above_a_head_from_a_clock_ahead(monkeypatch) -> No
     monkeypatch.setattr(lifecycle, "build_memory_version_row", lambda h, **o: {**h, **o})
     monkeypatch.setattr(pg_publish, "commit", _commit)
     monkeypatch.setattr(pg_publish, "publish", _nothing)
-    monkeypatch.setattr(lifecycle, "_reject_vectors", _nothing)
+    monkeypatch.setattr(lifecycle, "_status_vectors", _nothing)
     await lifecycle._reject_heads("o", "n", "a", "u", "k", "spam", ch=_RMTCH())
     assert [r["version"] for r in committed] == [ahead + 2]
 
@@ -1461,7 +1461,7 @@ async def test_a_reject_over_a_head_that_moved_reads_it_again(monkeypatch, moves
     monkeypatch.setattr(lifecycle, "_hydrate", _Head)
     monkeypatch.setattr(lifecycle, "build_memory_version_row", lambda h, **o: {**h, **o})
     monkeypatch.setattr(lifecycle, "version_over", lambda h: h.version + 1)
-    monkeypatch.setattr(lifecycle, "_reject_vectors", _nothing)
+    monkeypatch.setattr(lifecycle, "_status_vectors", _nothing)
     monkeypatch.setattr(pg_publish, "commit", _commit)
     monkeypatch.setattr(pg_publish, "publish", _nothing)
     if moves >= 3:

@@ -17,9 +17,9 @@ from collections.abc import Mapping, Sequence, Set
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
-from server.core import org_quota, org_registry, pg, pg_lease, usage_counts
+from server.core import election_fence, org_quota, org_registry, pg, pg_lease, usage_counts
 from server.core.datetimes import as_aware_utc, to_naive_utc_second
-from server.core.errors import NotFoundError, PreconditionFailedError, ValidationError
+from server.core.errors import NotFoundError, PreconditionFailedError
 from server.knowledge.domain.owed_originals import NEEDS_ORIGINAL, OPEN_JOB, OWED_SHAS
 from server.knowledge.domain.serving import Serving
 from server.observability import pg_pipeline
@@ -78,11 +78,7 @@ _ENCODED = "$loom_base64"
 
 def refuse_unstorable_keys(row: Mapping[str, Any]) -> None:
     """ValidationError (422) when a key column of `row` holds text Postgres cannot store."""
-    for col in _KEY_COLUMNS:
-        if pg.unstorable(row.get(col)):
-            raise ValidationError(
-                f"{col} holds a NUL character or a lone surrogate, which Postgres cannot store"
-            )
+    pg.refuse_unstorable({col: row.get(col) for col in _KEY_COLUMNS})
 
 
 def encode_row(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -765,17 +761,19 @@ async def sweep_erasure_evidence(
 ) -> tuple[int, datetime | None]:
     """Delete up to `limit` erased documents' ids older than LOOM_PG_ERASURE_EVIDENCE_HOURS,
     oldest first from `after` (the retention worker's cursor). Returns how many, and the
-    latest erasure time deleted."""
+    latest erasure time deleted. Leader-only: fenced by the workers election's term."""
     row = await pg.fetchrow(
         "WITH gone AS (DELETE FROM loom.erased_documents WHERE ctid IN ("
         "  SELECT ctid FROM loom.erased_documents "
         "  WHERE erased_at < now() - make_interval(hours => $1) "
         "  AND erased_at >= coalesce($3::timestamptz, '-infinity') "
+        f"  AND {election_fence.fence(4, 5)} "
         "  ORDER BY erased_at LIMIT $2 FOR UPDATE SKIP LOCKED) RETURNING erased_at) "
         "SELECT count(*), max(erased_at) FROM gone",
         settings.pg_erasure_evidence_hours,
         limit,
         after,
+        *election_fence.fence_args(),
     )
     return int(row[0]), row[1]
 
@@ -804,15 +802,17 @@ _SETTLED = (
 async def sweep_settled(limit: int, after: datetime | None = None) -> tuple[int, datetime | None]:
     """Delete up to `limit` settled deliveries (`complete`) past the insert bound, oldest
     lease first from `after` (the retention worker's cursor). Returns how many, and the
-    latest lease deleted."""
+    latest lease deleted. Leader-only: fenced by the workers election's term."""
     row = await pg.fetchrow(
         "WITH gone AS (DELETE FROM loom.knowledge_deliveries WHERE ctid IN ("
         f"  SELECT ctid FROM loom.knowledge_deliveries WHERE {_SETTLED} "
+        f"  AND {election_fence.fence(4, 5)} "
         "  ORDER BY lease_until LIMIT $3 FOR UPDATE SKIP LOCKED) RETURNING lease_until) "
         "SELECT count(*), max(lease_until) FROM gone",
         pg.insert_bound_s(),
         after,
         limit,
+        *election_fence.fence_args(),
     )
     return int(row[0]), row[1]
 

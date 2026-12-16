@@ -91,12 +91,18 @@ func (c *clientTransport) sendAuthenticated(
 		if err := c.automaticAllowed(ctx, op); err != nil {
 			return nil, err
 		}
+		// The HTTP client is handed a request only for an http(s) URL with a host.
+		if scheme := req.URL.Scheme; scheme != "http" && scheme != "https" || req.URL.Host == "" {
+			return nil, fmt.Errorf("%s: %w", op, errBaseURL)
+		}
 		resp, err := c.http.Do(req)
 		if err != nil {
 			var authentication *Error
 			if errors.As(err, &authentication) {
 				return nil, requestError(authentication, op, *requestID)
 			}
+			// The caller is shown the request address by scheme, host, port and path.
+			err = shownRequestError(err)
 			if redirects.followed || redirects.rejected {
 				err = &redirectError{cause: err, rejected: redirects.rejected}
 			}

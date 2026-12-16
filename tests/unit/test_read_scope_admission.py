@@ -177,6 +177,7 @@ def test_a_pinned_token_reaches_only_ops_that_honour_its_scope(op: Any) -> None:
         "memory.dedup_list",
         "decision.precedents",
         "decision.review",  # a decision's review records are the namespace's, not a user's
+        "decision.review_queue",  # the namespace's waiting decisions, not a user's
         "profile.activity",
         "erasure.request",
         "erasure.status",
@@ -252,6 +253,7 @@ def test_a_read_naming_another_user_is_refused_at_admission() -> None:
         "memory.pin",
         "memory.lock",
         "memory.touch",
+        "session.brief_close",
         "session.brief_delete",
         "working_memory.set",
         "profile.set",
@@ -328,6 +330,7 @@ _ACTS_AS_A_USER = [
     "run.complete",
     # A report resolves its run inside the scope: unresolved, no run is in it.
     "run.progress",
+    "session.brief_close",
     "session.brief_delete",
     "session.brief_save",
     "working_memory.append",

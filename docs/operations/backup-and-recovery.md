@@ -402,7 +402,10 @@ says. Once a clearing pass has run, run step 4's `loom reconcile` with a build t
    which prints what it would run again; then the same with `--apply`. After a Postgres
    restore, `--apply` first empties `loom.leases`, since no process holds a lease across the
    restore, and moves its token sequence above every token drawn before it
-   ([leases](../architecture/storage-layout.md#leases)).
+   ([leases](../architecture/storage-layout.md#leases)). It then sets the knowledge mirror
+   latch again while ClickHouse holds a live mirror, since the restore may have taken back
+   a latch set after its point
+   ([the session rule](../architecture/document-sources.md#the-latch-under-the-postgres-authority)).
 5. Start the deployment. For a cell step 3 closed, reopen it with
    `loom cell limit --cell <cell> --open` with the router operator credential, after attach
    for a cell that is still attaching
@@ -589,22 +592,24 @@ restore pending"; run `loom reconcile` again until it exits 0 before starting th
 deployment, and before rolling back to a build that predates the reconcile, whose
 recovery worker would resume that row with a census.
 
-It refuses before writing anything when the point is later than now, when a worker
-reported a pass within two workers-lease terms (`LOOM_SUPERVISOR_LEASE_TTL_S`, a minute
-by default), when the point is older than `LOOM_ERASURE_LEDGER_DAYS` (ClickHouse's
-ledger reads keep 89 days), when a source worker row cannot be verified or read
-([above](#connected-account-authority-after-a-restore)), after a Postgres restore when
-Postgres holds a write committed after an erasure it would run again completed, in that
-erasure's scope ([after a Postgres failover](#after-a-postgres-failover)), and for
-`--restored both`: erasures and redactions made after both restore points are in neither
-store, and must be issued again from the audit export. Both ledgers keep an erasure by
-when it was requested, so a point within the longest an erasure runs of that edge can
-miss one requested before the edge and completed after the point: keep backups younger
-than the ledger's days by that much. It reads the code repository registry before it
-writes, and refuses when that read fails. Every step it runs is idempotent, so a
-reconcile cut off, or one that exits 1, is run again whole before the deployment starts;
-deliveries it held are listed as parked by `GET /v1/health?include=postgres` until a run
-completes.
+It refuses before writing anything when the point is later than now, when a worker reported
+a pass within two workers-lease terms (`LOOM_SUPERVISOR_LEASE_TTL_S`, a minute by default;
+`--allow-live` runs anyway, and after a Postgres restore it then empties `loom.leases` under
+live processes, so a second process can take the workers election and run the workers beside
+its holder until the holder's next renewal finds no row), when the point is older than
+`LOOM_ERASURE_LEDGER_DAYS` (ClickHouse's ledger reads keep 89 days), when a source worker
+row cannot be verified or read ([above](#connected-account-authority-after-a-restore)),
+after a Postgres restore when Postgres holds a write committed after an erasure it would run
+again completed, in that erasure's scope
+([after a Postgres failover](#after-a-postgres-failover)), and for `--restored both`:
+erasures and redactions made after both restore points are in neither store, and must be
+issued again from the audit export. Both ledgers keep an erasure by when it was requested,
+so a point within the longest an erasure runs of that edge can miss one requested before the
+edge and completed after the point: keep backups younger than the ledger's days by that
+much. It reads the code repository registry before it writes, and refuses when that read
+fails. Every step it runs is idempotent, so a reconcile cut off, or one that exits 1, is run
+again whole before the deployment starts; deliveries it held are listed as parked by
+`GET /v1/health?include=postgres` until a run completes.
 
 ### After a Postgres failover
 
@@ -845,9 +850,10 @@ another time is a [one-store restore](#restoring-one-store). Carry these:
   name leaves every download and erasure pointed at the old one.
 
 Everything else comes back from ClickHouse: document originals stored in it, signing keys,
-runtime overrides, the supervisor lease, revocations, sign-in attempt counts and
-graph-walk invalidation marks. Git mirrors re-clone from their recorded remotes on the
-next ingest pass, or on the first history read on the new host.
+runtime overrides, the supervisor lease (in Postgres under the Postgres authority),
+revocations, sign-in attempt counts and graph-walk invalidation marks. Git mirrors re-clone
+from their recorded remotes on the next ingest pass, or on the first history read on the new
+host.
 
 Bounded exceptions:
 

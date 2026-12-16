@@ -52,6 +52,7 @@ from server.knowledge.api.models_knowledge import (
 from server.knowledge.app import (
     anchor_views,
     copy_freshness,
+    decision_mark_reads,
     discussion_hits,
     document_rules,
     drafts,
@@ -103,13 +104,14 @@ if TYPE_CHECKING:
     from server.memory.domain.corpus_synthesis import CorpusChunk
 
 _LIST_ALWAYS = frozenset({"namespace", "source_uri"})
-# A link, a date, anchor warnings, the properties, the living fields, a replacer and the
-# protection come with a list row whatever `fields` names: a reader that asked for one by
+# A topic, a link, a date, anchor warnings, the properties, the living fields, a replacer
+# and the protection come with a list row whatever `fields` names: a reader that asked for one by
 # name would get a 422 from a replica still on a build without it. A projected row carries
 # no key for one that holds null or the value of a document without it, given here (`[]`
 # for `open_drafts`: no draft waits); `properties` is `{}`, not None, for a document
 # parsed with no property.
 _LIST_WHEN_SET: Mapping[str, object] = {
+    "topic": "",
     "source_link": None,
     "source_modified_at": None,
     "anchor_warnings": 0,
@@ -224,6 +226,7 @@ async def resolve_list(input: KnowledgeListInput) -> ListRequest:
     cannot: a list of the documents agents must not write never leaves a prefix out."""
     date_range(input.since, input.until)  # refuses `until` earlier than `since`
     list_living.refuse_unpaired(input)
+    list_living.refuse_bad_rests_on(input)
     input = input.model_copy(deep=True)
     repo_id, namespaces = "", []
     if input.repo:
@@ -250,7 +253,8 @@ async def resolve_list(input: KnowledgeListInput) -> ListRequest:
 
 @dataclass(frozen=True)
 class ListFacts:
-    """What the ordinary rows of a list page carry beside their columns (`list_facts`)."""
+    """What the rows of a list page carry beside their columns: the ordinary rows'
+    (`list_facts`), and the topics of the page's transcripts (`_list_topics`)."""
 
     # what the live rows' parse records add to them (`list_parses`)
     parsed: document_parses.PageParses = field(default_factory=document_parses.PageParses)
@@ -260,6 +264,8 @@ class ListFacts:
     rules: Mapping[str, ReviewRules] = field(default_factory=dict)
     # with a draft filter: the drafts the list answers
     drafts: Sequence[DraftOut] = ()
+    # the topic of each transcript row whose turn map names one, by its listed address
+    topics: Mapping[Key, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -392,11 +398,12 @@ async def checked_knowledge_list(input: KnowledgeListInput) -> CheckedList:
     from server.knowledge.app import source_access
 
     request = await resolve_list(input)
-    # A stale, `mine`, hidden-text or drafts list lists the namespaces' own documents: no
-    # mirrored leg (a mirrored copy holds no drafts).
+    # A stale, `mine`, `rests_on`, hidden-text or drafts list lists the namespaces' own
+    # documents: no mirrored leg (a mirrored copy holds no drafts and links no decision).
     if (
         input.stale
         or input.mine
+        or input.rests_on
         or list_living.hidden_filters(input)
         or input.has_open_draft
         or input.my_drafts
@@ -453,6 +460,9 @@ async def run_checked_list(
             proofs = listing.proofs if listing.proofs.mirrored else None
         renderer = _ListRenderer(request, facts, stale_cursor=stale_cursor)
         merged = renderer.selected(ordinary, mirrored)
+        # The page's rows, and those of the ordinary page a lost mirror falls back to.
+        topics = await _list_topics(input.org, [*merged, *ordinary[: input.limit]])
+        renderer = replace(renderer, facts=replace(facts, topics=topics))
         if living:
             served = _servable(ordinary, merged, input.limit)
             # The page's namespaces, and those of the ordinary page a lost mirror falls
@@ -483,6 +493,29 @@ async def run_checked_list(
                 proofs, lost = None, True
                 output = renderer.render(ordinary, [])
         return CheckedList(output, proofs, plan.marked, renderer, ordinary, lost=lost)
+
+
+async def _list_topics(org: str, rows: Sequence[DocumentListRow]) -> dict[Key, str]:
+    """The topic of each transcript among `rows` whose turn map names one, by its listed
+    address, read from the map of the row's revision where it is stored (a source's copy
+    in its mirror). One read for the page; none without a transcript row. A failed read
+    lists no topic, and `degraded` names `knowledge.list: topics_unread`."""
+    from server.knowledge.store import discussion_turns
+
+    wanted: dict[Key, tuple[str, str, int]] = {}
+    for r in rows:
+        fmt = r.get("stored_format", r.get("ingested_format"))
+        if fmt == "transcript" and "revision" in r:
+            key = (r["namespace"], r["source_uri"])
+            wanted[key] = (*r.get("stored_at", key), r["revision"])
+    if not wanted:
+        return {}
+    try:
+        found = await discussion_turns.topics(org, list(wanted.values()))
+    except Exception as e:  # noqa: BLE001 — a topic is a label: a failed read must not fail the list
+        degradations.partial("knowledge.list", "topics_unread", error_summary(e))
+        return {}
+    return {key: found[at] for key, at in wanted.items() if at in found}
 
 
 def _servable(
@@ -614,6 +647,7 @@ def list_entries(
             namespace=r["namespace"],
             source_uri=r["source_uri"],
             title=r["title"] or "",
+            topic=facts.topics.get((r["namespace"], r["source_uri"]), ""),
             description=r.get("description") or "",
             tags=list(r["tags"]),
             ingested_at=r["ingested_at"],
@@ -1126,10 +1160,11 @@ def _drop(task: asyncio.Task[Any]) -> None:
 
 
 async def _marks(org: str, stored: tuple[str, str]) -> PageMarks:
-    """The marks read of a get, with the documents it replaces and the one that replaces
-    it: its answer names no tracking section, so none is read."""
+    """The marks read of a get, with the documents it replaces, the one that replaces it
+    and the decisions it rests on: its answer names no tracking section, so none is
+    read."""
     return await marks_read.marks_for(
-        org, [stored], tracking=False, replaces=True, replaced_by=True
+        org, [stored], tracking=False, replaces=True, replaced_by=True, rests_on=True
     )
 
 
@@ -1165,8 +1200,9 @@ def _living(
     """Set where the document's text is changed, its protection under `rules`, the line on
     how the caller changes it and, when its marks were read, its open marks with each
     section's heading line, each telling a writer to leave a section an open draft of the
-    document changes (from `reads`), and, when its links were read too, the documents it
-    was built from, the documents it replaces and the one that replaces it."""
+    document changes (from `reads`), and, when its links were read too, the decisions it
+    rests on (from a parse record of its text), the documents it was built from, the
+    documents it replaces and the one that replaces it."""
     owner = text_owner(
         source_uri=row.source_uri,
         tags=row.tags,
@@ -1200,6 +1236,11 @@ def _living(
     output.stale_sections = marks_read.mark_outs(
         doc, owner=owner, mode=mode, draft_clears=lambda m: m.mark_id in cleared, lines=lines
     )
+    if page.rests_on is not None and index is not None:  # read from a record of this text
+        decided = next((r.mark for r in raw if r.mark.cause == "decision" and r.mark.open), None)
+        output.rests_on = decision_mark_reads.rests_on_out(
+            page.rests_on, decided, page.decisions, doc_namespace=row.namespace, hints=page.hints
+        )
     if doc.sources is not None:  # the links were read
         output.derived_from = links_read.derived_from_out(doc.sources)
         output.replaced_by = links_read.replaced_by_out(doc.replaced_by)

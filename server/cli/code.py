@@ -238,7 +238,7 @@ def _add_backfill_parser(csub: argparse._SubParsersAction[argparse.ArgumentParse
         default=(),
         metavar="LANG[,LANG]",
         help="repair mode over the files of these languages at the branch tip (csharp, "
-        "php, kotlin, swift): re-reads rows indexed as text before this build parsed "
+        "php, kotlin, swift, scala): re-reads rows indexed as text before this build parsed "
         "them, then runs the edge second pass over them; leaves the git_head watermark "
         "and cursor untouched. Pass --embed: every re-read chunk is new and needs a "
         "vector. Not with --paths-file, --limit or --contract-facets; exit 2 for any "
@@ -606,7 +606,9 @@ def register_code_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) 
 
 
 def _register_backfill_prs(csub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
-    p_prs = csub.add_parser("backfill-prs", help="Merged-PR history from GitHub or a Forgejo host.")
+    p_prs = csub.add_parser(
+        "backfill-prs", help="Merged-PR history from GitHub, a Forgejo host or the git history."
+    )
     _add_common(p_prs)
     p_prs.add_argument(
         "--months",
@@ -620,7 +622,7 @@ def _register_backfill_prs(csub: argparse._SubParsersAction[argparse.ArgumentPar
         type=int,
         default=100000,
         help="stop after this many PRs; checked between days, so the last day's PRs are "
-        "all written and can take the total past it",
+        "all written and can take the total past it (GitHub and Forgejo)",
     )
     p_prs.set_defaults(func=_cmd_backfill_prs)
 

@@ -24,10 +24,14 @@ Query the audit log (tamper-evident per-row hashes).
 | `limit` | `int` | `50` | At most this many rows per page, newest first; 1 to 500. |
 | `cursor` | `str \| None` | `None` | opaque token from prior page |
 | `fields` | `list[str] \| None` | `None` | The output fields the caller reads (a whitelist resolved against the row model; an unknown name is a 422); unset, every field. |
+| `document` | `str \| None` | `None` | Only the rows about one document: its address, or a Drive or Slack link to it; needs `namespace` and a namespace admin; default all rows. |
+| `document_source` | `str \| None` | `None` | With document_day: only the rows about this source's documents whose item time (a meeting's start) falls on that UTC day, at most 100 documents; needs `namespace` and a namespace admin; not with `document`; default none. |
+| `document_day` | `date \| None` | `None` | The UTC day document_source's documents started on, YYYY-MM-DD; default none. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `rows` | `list[AuditListRow]` | The page of audit rows, newest first (ties broken by `request_id`). |
 | `next_cursor` | `str \| None` | Pass back as `cursor` for the next, older page; None when this page is the last. |
+| `document_sha256s` | `list[str] \| None` | With `document`, or `document_source` with `document_day`: the sha256 of each address the rows were matched on, so a client tells which list of an exclusion row (`address_sha256s` or `released_sha256s`) names the document; null otherwise. |
 
 <!-- prettier-ignore-end -->

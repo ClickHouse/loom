@@ -19,7 +19,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
-from server.core import leases, pg
+from server.core import election_fence, leases, pg
 from server.core.pg import PostgresUnavailableError
 from tests.unit.clock_fake import ManualClock
 
@@ -359,14 +359,17 @@ def statement_kind(sql: str) -> str:
     return sql
 
 
-def fake_key_locks(monkeypatch: Any, *, wait_s: float = 0.3) -> None:
+def fake_key_locks(monkeypatch: Any, *, wait_s: float = 0.3) -> FakeLockTable:
     """The keys' write locks (Keeper leases) over a `FakeLockTable`, for a test that
     takes one, as an Undo does. `wait_s`: how long a take waits before the key reads
-    busy; a test that never holds a key wants it long, so a loaded runner is not busy."""
+    busy; a test that never holds a key wants it long, so a loaded runner is not busy.
+    Returns the table, for a test that drives its clock."""
     from server.memory.store import key_write_lock as kl
 
-    locks = kl.KeyWriteLocks(FakeLockTable(), wait_s=wait_s)  # type: ignore[arg-type]
+    table = FakeLockTable()
+    locks = kl.KeyWriteLocks(table, wait_s=wait_s)  # type: ignore[arg-type]
     monkeypatch.setattr(kl, "key_write_locks", locks)
+    return table
 
 
 def no_erasure(monkeypatch: Any) -> None:
@@ -549,6 +552,10 @@ class FakeLeaseRows:
                     del self.rows[name]
         elif sql == leases.ROW_SWEEP:
             self.sent.append("sweep")
+            unfenced, token = args
+            election = self.rows.get(election_fence.ELECTION)
+            if not unfenced and (election is None or election["token"] != token):
+                return "DELETE 0"  # the fence matched nothing
             now = self.now()
             for name, row in list(self.rows.items()):
                 if row["renewed"] + row["ttl"] < now - 3600:

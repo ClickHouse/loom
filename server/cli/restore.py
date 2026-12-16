@@ -8,7 +8,10 @@ refuses while a worker reported a pass within two workers-lease terms
 (`LOOM_SUPERVISOR_LEASE_TTL_S`, a minute by default), unless `--allow-live`. After a
 Postgres restore it also refuses when Postgres holds a write committed after an erasure it
 would run again completed, in that erasure's scope (`_later_writes`): the promoted node of a
-failover holds what the deployment wrote on it before it stopped.
+failover holds what the deployment wrote on it before it stopped. After a Postgres restore
+it empties `loom.leases`, the workers election's row included: under `--allow-live` another
+process can then take the election while its holder still runs the workers, until that
+holder's next renewal finds no row (a sixth of the TTL, then the drain).
 
 `loom restore-cleanup`: after a restore of a ClickHouse-only deployment or of a Loom Lite
 directory, end the connected-account and crawl-source authority the restored copy
@@ -62,7 +65,9 @@ def _add_reconcile_parser(sub: Any) -> None:
         action="store_true",
         help="run although a worker reported a pass within two workers-lease terms "
         "(LOOM_SUPERVISOR_LEASE_TTL_S, a minute by default); refused on a cell (LOOM_CELL), "
-        "where the org stop wait does not cover this command's publishes",
+        "where the org stop wait does not cover this command's publishes. With --restored "
+        "postgres the emptied lease rows let a second process run the workers beside the "
+        "holder until its next renewal",
     )
     p.add_argument(
         "--json",
@@ -284,6 +289,7 @@ async def reconcile(
         if apply and restored == "postgres":
             await _forget_leases(steps)
             await _copy_source_states(ch, steps)
+            await _reassert_latch(ch, steps)
         return await _reconcile(restored, point, apply=apply, ch=ch, steps=steps)
     finally:
         _print_times(steps)
@@ -317,6 +323,18 @@ async def _source_requests(after: datetime, *, apply: bool, ch: Any, steps: list
         step.rows = await knowledge_reconcile.request_full_listings(after, apply=apply, ch=ch)
     verb = "full listings requested" if apply else "full listings to request"
     print(f"  sources changed since {after.isoformat()}, {verb}: {step.rows}")
+
+
+async def _reassert_latch(ch: Any, steps: list[StepTime]) -> None:
+    """A Postgres restore takes back a knowledge mirror latch set after its point
+    (`server.knowledge.app.latch_boot`)."""
+    from server.knowledge.app import latch_boot
+
+    with _timed(steps, "mirror_latch"):
+        if await latch_boot.reassert_after_restore(ch):
+            print("knowledge mirror latch: set, since ClickHouse holds a live mirror")
+        else:
+            print("knowledge mirror latch: as restored; ClickHouse holds no live mirror")
 
 
 async def _reconcile(

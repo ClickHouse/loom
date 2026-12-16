@@ -94,7 +94,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from loom import cli_output
+from loom import _checkout, cli_output
 from loom.cli_declaration import agent_options
 from loom.cli_output import print_notes
 from loom.errors import LoomError
@@ -504,7 +504,12 @@ def add_parser(sub: Any) -> None:
         help="the latest revision you saw (default: 0, a new skill)",
     )
     save.add_argument("--note", help="what this revision changes and why")
-    save.add_argument("--source-repo", metavar="R", help="the repository the folder is from")
+    save.add_argument(
+        "--source-repo",
+        metavar="R",
+        type=_checkout.without_user_info,
+        help="the repository the folder is from",
+    )
     save.add_argument("--source-path", metavar="P", help="the folder's path in that repository")
     save.add_argument("--source-commit", metavar="C", help="the commit the files are from")
     save.add_argument(

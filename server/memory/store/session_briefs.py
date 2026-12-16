@@ -1,11 +1,12 @@
-"""loom.session_briefs / loom.session_brief_revisions.
+"""loom.session_briefs / loom.session_brief_revisions / loom.session_brief_marks.
 
 `build_brief_row` is the single source of truth for the column set: every
 write — a new revision, a model-written overlay, a tombstone — goes through
 it, so a version row never zeros a column under FINAL
 (`docs/architecture/clickhouse.md`). The revisions table is filled by
 `session_brief_revisions_mv` from the same INSERT; nothing writes it
-directly.
+directly. Marks (a person's close or reopen of a workstream brief) are their own
+table, so no brief save of any build rewrites them.
 
 Point reads (`current`) are FINAL on the full sort key. Listings take the
 newest version per brief with `LIMIT 1 BY brief_key` and filter afterwards:
@@ -15,17 +16,38 @@ version of a brief, never an older one that still matches.
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
+from datetime import datetime
 from hashlib import sha256
 from typing import Any
 
 from server.core.ch import own_write_reads
-from server.core.ch_writes import batched_insert_settings
+from server.core.ch_writes import (
+    batched_insert_settings,
+    committed_insert_settings,
+    mirrored_insert_settings,
+)
 from server.core.datetimes import naive_utc_now as now
 from server.identity.domain.read_scope import ReadFilters, scope_and, scope_where
-from server.memory.store.rows import version_over
+from server.memory.store.rows import next_version, version_over
 
 TABLE = "loom.session_briefs"
 REVISIONS = "loom.session_brief_revisions"
+MARKS = "loom.session_brief_marks"
+# Every column of loom.session_brief_marks: a mark is written whole, and
+# tests/unit/test_repository_column_sets_match_schema.py holds this to the table.
+MARK_COLUMNS: tuple[str, ...] = (
+    "org",
+    "namespace",
+    "brief_key",
+    "state",
+    "actor",
+    "agent",
+    "user_id",
+    "session_id",
+    "at",
+    "version",
+)
 
 # Every persisted column of loom.session_briefs except `version`, which the
 # builder stamps. A unit test holds this tuple to the migration's DDL.
@@ -117,7 +139,14 @@ def build_brief_row(
 
 
 async def insert(ch: Any, row: dict[str, Any]) -> None:
+    """A deletion's tombstone, batched."""
     await ch.insert(TABLE, [row], settings=batched_insert_settings())
+
+
+async def insert_committed(ch: Any, row: dict[str, Any]) -> None:
+    """A save under its claim, committed so the next holder's head read sees it; mirrored,
+    since `session_brief_revisions_mv` reads the insert."""
+    await ch.insert(TABLE, [row], settings=mirrored_insert_settings())
 
 
 async def current(
@@ -210,6 +239,76 @@ async def revision_count(ch: Any, org: str, namespace: str, brief_key: str) -> i
         params={"org": org, "ns": namespace, "key": brief_key},
     )
     return int((row or {}).get("n") or 0)
+
+
+async def branch_rows(
+    ch: Any, org: str, namespace: str, since: Mapping[str, datetime]
+) -> list[dict[str, Any]]:
+    """(brief_key, repo, branch, first_at) per branch each key's revisions name since its
+    head's `created_at` (`since`: key to that time), each key's first reached first. A
+    deleted and re-created name starts fresh, and the LIMIT counts only its current life.
+    A tombstone always ends an earlier life, so it is left out even when the re-create
+    shares its millisecond; an earlier life's save in that millisecond still counts.
+    A detached checkout's `HEAD` and a revision saved before the columns existed name none."""
+    keys = list(since)
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "keys": keys,
+        "since": [since[k] for k in keys],
+        "lim": min(64 * len(keys), 3200),
+    }
+    with own_write_reads():
+        rows = await ch.query_all(
+            f"""
+            SELECT brief_key, repo, branch, min(updated_at) AS first_at
+            FROM {REVISIONS}
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND brief_key IN {{keys:Array(String)}}
+              AND updated_at
+                  >= {{since:Array(DateTime64(3))}}[indexOf({{keys:Array(String)}}, brief_key)]
+              AND tombstoned_at IS NULL
+              AND branch NOT IN ('', 'HEAD')
+            GROUP BY brief_key, repo, branch
+            ORDER BY brief_key, first_at
+            LIMIT {{lim:UInt32}}
+            """,
+            params=params,
+        )
+    return [dict(r) for r in rows or []]
+
+
+async def insert_mark(ch: Any, row: dict[str, Any]) -> None:
+    """Write a close or reopen whole, versioned by the writing replica's wall clock
+    (`next_version`), committed: the next read sees it."""
+    mark = {**row, "version": next_version()}
+    await ch.insert(
+        MARKS, [{c: mark[c] for c in MARK_COLUMNS}], settings=committed_insert_settings()
+    )
+
+
+async def marks_for(
+    ch: Any, org: str, namespace: str, brief_keys: Sequence[str]
+) -> dict[str, dict[str, Any]]:
+    """The newest mark of each key that has one."""
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "keys": list(brief_keys),
+        "lim": len(brief_keys),
+    }
+    with own_write_reads():
+        rows = await ch.query_all(
+            f"""
+            SELECT brief_key, state, actor, at, version
+            FROM {MARKS} FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND brief_key IN {{keys:Array(String)}}
+            LIMIT {{lim:UInt32}}
+            """,
+            params=params,
+        )
+    return {str(r["brief_key"]): dict(r) for r in rows or []}
 
 
 def _latest_sql(where_after: list[str], limit_param: bool) -> str:

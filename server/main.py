@@ -264,7 +264,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     track(
         await _instances.start(
             ch,
-            _leader.leads_deployment,
+            _leader.leading_term,
             label=_instance_mod.instance_label() or "",
             workers_lease=_leader.advertised_lease,
             on_beat=boot.refresh_instance_state,
@@ -285,9 +285,9 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
     from server.workers import child as _workers_child
 
-    # Every serving process runs this lifespan; one of the deployment's runs
-    # the background workers, the holder of the ClickHouse lease, in a child
-    # process of its own unless LOOM_WORKERS_PROCESS=inline.
+    # Every serving process runs this lifespan; one of the deployment's runs the background
+    # workers, the holder of the workers lease, in a child process of its own unless
+    # LOOM_WORKERS_PROCESS=inline.
     lease = await _leader.decide_supervisor(settings.workers_mode())
     supervisor = _workers_child.worker_runner(lease, retire_child=retire_reaped_process)
     _leader.set_current(lease)

@@ -10,6 +10,7 @@ import logging
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -24,8 +25,8 @@ from server.erasure.app.saga_steps import (
     USER_STEPS,
 )
 from server.erasure.store.ledger import trusted_row as _trusted_row
+from server.knowledge.app import latch_boot, source_states_boot
 from server.knowledge.app import restore_reconcile as knowledge_reconcile
-from server.knowledge.app import source_states_boot
 from server.knowledge.domain.restore import RestoreRefused
 from server.knowledge.domain.sources import KnowledgeSource
 from server.memory.store import pg_memory
@@ -327,27 +328,42 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Each step's tables, by when a row was written, a namespace's source worker and suite
-    rows only in a namespace's scope, and the jobs by their enqueue; a scope Postgres cannot
-    store holds nothing, and no step left to run counts nothing, both without a
-    connection."""
+    rows only in a namespace's scope, and the jobs by their enqueue. The learnings step
+    counts a namespace's candidates by their proposal or decision and its supporters by
+    their creation; in a user scope, the user's supporters and the org's curator drafts
+    whose report is gone, whatever the user id. A scope Postgres cannot store holds
+    nothing, and no step left to run counts nothing, both without a connection."""
     import contextlib
 
     from server.core import pg
     from server.erasure.store import steps_pg
 
     asked: list[tuple[str, tuple[Any, ...]]] = []
+    drafts = [
+        {"namespace": "a", "candidate_id": "c1", "source_resource_id": "report:held"},
+        {"namespace": "a", "candidate_id": "c2", "source_resource_id": "report:gone"},
+    ]
 
     class _Conn:
         async def fetchval(self, sql: str, *args: Any) -> int:
             asked.append((sql, args))
             return 2
 
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, str]]:
+            asked.append((sql, args))
+            return drafts
+
     @contextlib.asynccontextmanager
     async def dedicated(**k: Any) -> Any:
         assert k == {"session_class": "long"}
         yield _Conn()
 
+    async def held_reports(org: str, pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
+        assert org == "o" and pairs == [("a", "gone"), ("a", "held")]
+        return {("a", "held")}
+
     monkeypatch.setattr(pg, "dedicated", dedicated)
+    monkeypatch.setattr(steps_pg, "_held_reports", held_reports)
     after = _now()
     count = steps_pg.pg_written_after
     assert asyncio.run(count("o", "user_id", "u1", after, {"pg_knowledge.delete"})) == 2
@@ -369,6 +385,8 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
         "loom.suite_revisions": "written_at",
         "loom.suite_result_sets": "recorded_at",
         "loom.suite_drafts": "drafted_at",
+        "loom.learning_candidates": "greatest(proposed_at, decided_at)",
+        "loom.learning_supporters": "created_at",
     }
     for table, at in namespace_rows.items():
         assert f"{table} WHERE org = $1 AND namespace = ANY($2::text[]) AND {at} > $3" in sql
@@ -376,6 +394,21 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
     assert asyncio.run(count("o", "user_id", "u1", after, {"pg_cell_jobs.delete"})) == 2
     sql, args = asked.pop()
     assert sql == f"SELECT ({jobs.USER_ENQUEUED_AFTER})" and args == ("o", "u1", after)
+    # Two supporter rows and the one draft whose report is gone.
+    assert asyncio.run(count("o", "user_id", "u1", after, {"pg_learnings.delete"})) == 3
+    (sql, args), (drafts_sql, drafts_args) = asked
+    asked.clear()
+    assert sql == (
+        "SELECT (SELECT count(*) FROM loom.learning_supporters "
+        "WHERE org = $1 AND user_id = $2 AND created_at > $3)"
+    )
+    assert args == ("o", "u1", after) and drafts_args == ("o", after)
+    assert drafts_sql.startswith(steps_pg._REPORT_DRAFTS)
+    assert " AND greatest(proposed_at, decided_at) > $2 ORDER BY " in drafts_sql
+    # Postgres holds no supporter row of this user id, but the drafts are the org's.
+    assert asyncio.run(count("o", "user_id", "u\x00", after, {"pg_learnings.delete"})) == 1
+    assert [args for _, args in asked] == [("o", after)]
+    asked.clear()
     assert asyncio.run(count("o", "namespace", ["b\x00"], after, set(PG_ONLY_STEPS))) == 0
     assert asyncio.run(count("o\x00", "user_id", "u1", after, set(PG_ONLY_STEPS))) == 0
     assert asyncio.run(count("o", "user_id", "u1", after, {"idempotency.delete"})) == 0
@@ -532,6 +565,7 @@ def _erasure_order(monkeypatch: pytest.MonkeyPatch, order: list[str]) -> None:
         return 3
 
     monkeypatch.setattr(leases, "forget_rows_after_restore", adding("leases", None))
+    monkeypatch.setattr(latch_boot, "reassert_after_restore", adding("latch", False))
     monkeypatch.setattr(replay, "completed_since", adding("list", [completed]))
     monkeypatch.setattr(replay, "still_open", adding("list", [still_open]))
     monkeypatch.setattr(replay, "copy_refusals", copy)
@@ -561,7 +595,7 @@ def test_a_postgres_restore_copies_the_refusals_back_before_any_erasure_runs_aga
     assert rc == 0
     ran = [name for name in order if name not in ("list", "hold", "publish")]
     if restored == "postgres":
-        assert ran == ["leases", "copy", "erase", "requeue"]
+        assert ran == ["leases", "latch", "copy", "erase", "requeue"]
         assert "refusal rows in ClickHouse's twin: 3" in capsys.readouterr().out
     else:
         assert ran == ["erase", "requeue"]
@@ -588,6 +622,7 @@ def test_refusals_not_copied_back_run_no_erasure(
     assert [step.step for step in steps] == [
         "leases",
         "source_states",
+        "mirror_latch",
         "list",
         "source_cleanup",
         "source_requests",
@@ -710,6 +745,7 @@ def _timed_steps(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> None:
     monkeypatch.setattr(knowledge_reconcile, "publish_held", taking(0, 1))
     monkeypatch.setattr(restore_reconcile, "replay_redaction", taking(7, "redacted"))
     monkeypatch.setattr(leases, "forget_rows_after_restore", taking(0, None))
+    monkeypatch.setattr(latch_boot, "reassert_after_restore", taking(0, False))
 
 
 def test_a_reconcile_ends_with_each_steps_seconds_and_rows(
@@ -755,6 +791,7 @@ def test_a_step_time_keeps_its_width_on_a_whole_second(monkeypatch: pytest.Monke
             [
                 "leases",
                 "source_states",
+                "mirror_latch",
                 "list",
                 "source_cleanup",
                 "source_requests",
@@ -780,6 +817,32 @@ def test_each_step_that_runs_is_timed(
     assert [step.step for step in steps] == names
 
 
+@pytest.mark.parametrize(
+    "restored, apply, ran",
+    [("postgres", True, True), ("postgres", False, False), ("clickhouse", True, False)],
+)
+def test_only_an_applied_postgres_reconcile_sets_the_mirror_latch_again(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    restored: str,
+    apply: bool,
+    ran: bool,
+) -> None:
+    """Fails when a Postgres restore that took back the latch leaves it absent beside a live
+    mirror, or when a dry run or a ClickHouse restore writes it."""
+    _timed_steps(monkeypatch, ManualClock(t=100.0))
+    reassert = AsyncMock(return_value=True)
+    monkeypatch.setattr(latch_boot, "reassert_after_restore", reassert)
+    ch = _CH()
+    rc = asyncio.run(
+        cli_restore.reconcile(restored, _now(), apply=apply, live=True, ch=ch, steps=[])
+    )
+    assert rc == 0
+    assert reassert.await_args_list == ([((ch,),)] if ran else [])
+    out = capsys.readouterr().out
+    assert ("knowledge mirror latch: set, since ClickHouse holds a live mirror" in out) is ran
+
+
 def test_a_step_that_stops_the_run_is_still_timed(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -794,7 +857,13 @@ def test_a_step_that_stops_the_run_is_still_timed(
         cli_restore.reconcile("postgres", _now(), apply=True, live=True, ch=_CH(), steps=steps)
     )
     assert rc == 1
-    assert [step.step for step in steps] == ["leases", "source_states", "list", "source_cleanup"]
+    assert [step.step for step in steps] == [
+        "leases",
+        "source_states",
+        "mirror_latch",
+        "list",
+        "source_cleanup",
+    ]
     assert "  source_cleanup: 0.000 s" in capsys.readouterr().out
 
 

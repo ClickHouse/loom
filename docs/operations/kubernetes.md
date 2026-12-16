@@ -533,8 +533,9 @@ deltas and the weekly C++ full re-index (`code_scip_full`, which also seeds a ne
 entry), each with its checkout repacks. With `workers.enabled` off (the default), the
 web pod that holds the lease runs the other workers, and the chart sets the tiers'
 switches (`LOOM_CODE_SCIP_DELTA_ENABLED`, `LOOM_CODE_SCIP_TS_DELTA_ENABLED`,
-`LOOM_CODE_SCIP_PY_DELTA_ENABLED`, `LOOM_CODE_SCIP_GO_DELTA_ENABLED` and
-`LOOM_CODE_SCIP_FULL_ENABLED`) to `false` on the web pods, because a build there shares
+`LOOM_CODE_SCIP_PY_DELTA_ENABLED`, `LOOM_CODE_SCIP_GO_DELTA_ENABLED`,
+`LOOM_CODE_SCIP_JVM_DELTA_ENABLED` and `LOOM_CODE_SCIP_FULL_ENABLED`) to `false` on the
+web pods, because a build there shares
 the memory limit of the processes serving traffic. The code plane then serves the fast
 tier: a fresh entry answers from tree-sitter alone, and an upgraded one keeps its
 compiler rows, flagged stale as files change. The SQL ↔ C++ crossref runs no compiler
@@ -546,7 +547,9 @@ To run a tier on the web pods anyway, set its switch in `env`, `extraEnv` or
 turn one back on for the web pods: the chart's `false` overrides them. The chart refuses
 the switches in `secrets.extra`, so a values file that sets one there is refused on
 upgrade. Move it to `env`, which reaches the web pods too, or drop it: the workers pods
-run every tier by default.
+run every tier by default but the JVM tier, whose worker is off by default; set
+`LOOM_CODE_SCIP_JVM_DELTA_ENABLED: "true"` in `env` to run it
+([JVM tier](code-index-operations.md#jvm-tier)).
 
 The image carries every indexer; scip-clang is in the amd64 image only, because
 upstream builds no arm64 Linux binary, so the chart schedules on `kubernetes.io/arch:

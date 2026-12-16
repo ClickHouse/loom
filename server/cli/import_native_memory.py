@@ -28,6 +28,7 @@ from server.cli._client import (
     add_client_options,
     agent_mode,
     connect,
+    given_token_org,
     jwt_claims,
     loom_config,
     option,
@@ -543,19 +544,24 @@ class _Target:
     client: str
     me: str  # the token's subject
     profile: str = ""  # the `--profile` the import was given
+    # The org the `--token` the import was given signs for; '' for an import given none.
+    token_flag_org: str = ""
 
 
 def undo_command(target: _Target, batch: str) -> str:
     """The undo of `batch` as any shell runs it: the flags that name where its rows are.
     The server is always named, without any `user:password@`, since a shell given none
     resolves its own, from its `LOOM_BASE_URL`, its `loom login` session or its config
-    file. The org is named when it is not the token's, and the `--profile` when the
-    import was given one, so the undo signs with that session on its server."""
+    file. The org is named when it is not the token's, or when the import was given
+    `--token`, which the shell of the undo need not resolve, and that token names an org.
+    The `--profile` is named when the import was given one, so the undo signs with that
+    session on its server."""
     argv = ["loom", "import-native-memory", "--client", target.client]
     argv += option("--server-url", server_shown(target.base))
     if target.profile:
         argv += option("--profile", target.profile)
-    if target.org != str(jwt_claims(target.token).get("org") or "default"):
+    token_org = str(jwt_claims(target.token).get("org") or "default")
+    if target.org != token_org or target.token_flag_org:
         argv += option("--org", target.org)
     argv += [*option("--namespace", target.namespace), *option("--agent", target.agent)]
     return printed_command([*argv, "--undo", batch, "--apply"])
@@ -583,6 +589,7 @@ def _target(args: argparse.Namespace, token: str) -> _Target:
         client=args.client,
         me=str(claims.get("sub") or ""),
         profile=str(getattr(args, "profile", None) or ""),
+        token_flag_org=given_token_org(args),
     )
 
 

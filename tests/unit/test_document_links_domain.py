@@ -15,6 +15,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import replace
 from itertools import count
+from typing import NamedTuple
 
 import pytest
 
@@ -432,3 +433,37 @@ def test_ended_names_each_live_link_a_write_ends_as_the_plans_end_it() -> None:
     assert ended({SOURCE}, {"kb/a.md"}, {"kb/c.md"}) == ["r2", "r4", "s2"]
     assert ended(None, None, {"kb/d.md"}) == []
     assert ended(set(), None, set()) == ["r4", "s1", "s2"]
+
+
+class _Owner(NamedTuple):
+    team_live: bool
+    last_user_id: str
+
+
+@pytest.mark.parametrize(
+    ("owner", "user"),
+    [
+        (_Owner(True, "u1"), "-"),  # a team row is live beside u1's
+        # u1's row alone is live, or none is and the key's newest row is u1's
+        (_Owner(False, "u1"), "u1"),
+        (_Owner(False, ""), ""),  # the key holds no row
+    ],
+)
+def test_edge_user(owner: _Owner, user: str) -> None:
+    """Fails when a user's erasure could delete another writer's link to a live team
+    decision, or miss the link to its own departed one."""
+    assert rules.edge_user(owner) == user
+
+
+def test_stored_link_warnings_read_back_and_a_later_builds_code_is_left_out() -> None:
+    text = (
+        '[{"code":"replaces_unknown","key":"replaces","declared":"a.md","detail":"unverified"},'
+        '{"code":"not_live","key":"decisions","declared":"decision:3f9a0c2e7b1d4a55",'
+        '"detail":"retired"},{"code":"later_code","key":"decisions","declared":"x"},'
+        '{"code":"bad_syntax","key":"later_key","declared":"y"}]'
+    )
+    assert rules.decode_link_warnings(text) == [
+        rules.LinkWarning("replaces_unknown", "replaces", "a.md", "unverified"),
+        rules.LinkWarning("not_live", "decisions", "decision:3f9a0c2e7b1d4a55", "retired"),
+    ]
+    assert rules.decode_link_warnings("") == []

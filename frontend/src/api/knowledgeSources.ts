@@ -6,6 +6,7 @@ import type { Identity, RequestOpts } from "../api";
 import type {
   AccessRule,
   CapabilityKey,
+  EffectiveRetention,
   KnowledgeSourceAddResult,
   KnowledgeSourceChannel,
   KnowledgeSourceCheckResult,
@@ -17,7 +18,9 @@ import type {
   KnowledgeSourceRemoveResult,
   KnowledgeSourceRotateResult,
   KnowledgeSourceSyncNowResult,
+  PendingChange,
   SourceForm,
+  WouldDelete,
 } from "../lib/knowledgeSources";
 import { sourceAddBody } from "../lib/knowledgeSources";
 
@@ -43,6 +46,9 @@ export interface KnowledgeSourceUpdateChanges {
   /** A slack source adding channels: the person posted the notice in each. Without it the
    *  server checks the channels and answers the notice, writing nothing. */
   members_notified?: boolean;
+  /** A slack source: channels to read again from now, once public again or with the app
+   *  back in them; needs `members_notified` as an added channel does. */
+  read_again?: string[];
 }
 
 export interface KnowledgeSourceUpdateResult {
@@ -158,6 +164,39 @@ export async function syncKnowledgeSourceNow(
     name,
     ...(acceptAbsent ? { full: true, accept_absent: true } : { full }),
   });
+}
+
+/** A partial update of a source's retention. A change that deletes stored documents sends
+ *  a dry run first, then `confirm` (the source's name) with the dry run's
+ *  `preview_sha256`; `cancel_pending` alone stops a pending change. */
+export interface SetRetentionBody {
+  retention_days?: number;
+  retention_scope?: "discussions" | "all";
+  cancel_pending?: string;
+  dry_run?: boolean;
+  confirm?: string;
+  preview_sha256?: string;
+}
+
+export interface SetRetentionResult {
+  name: string;
+  retention_days: number;
+  retention_scope: string;
+  effective_retention: EffectiveRetention | null;
+  changed: boolean;
+  would_delete: WouldDelete | null;
+  pending_change: PendingChange | null;
+  previous: { retention_days: number; retention_scope: string } | null;
+  /** What a cancel kept, as a sentence. */
+  restored: string;
+  retention_unreadable: boolean;
+  ignored_args?: string[];
+}
+
+/** Sets, previews or cancels a source's retention (namespace admins). Not idempotent: a
+ *  failed confirm may have opened its pending change. */
+export function setSourceRetention(id: Ns, name: string, body: SetRetentionBody): Promise<SetRetentionResult> {
+  return post("/v1/knowledge.source.set_retention", { ...body, org: id.org, namespace: id.namespace, name });
 }
 
 /** Changes a source's exclusion list: `add` excludes the documents at these addresses,

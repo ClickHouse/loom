@@ -86,11 +86,13 @@ _HANDLER_KINDS = ("function", "method")
 # message, an enum, a service, a union, a scalar or typedef).
 _IDL_LANGS = frozenset({"proto", "thrift", "graphql"})
 _IDL_KINDS = ("struct", "enum", "interface", "union", "type")
-# A string literal on one line: a route's path is no handler name.
-_QUOTED = re.compile(r"""'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|`(?:[^`\\\n]|\\.)*`""")
+# A string literal on one line: a route's path is no handler name. A literal its line does
+# not close runs to the line's end, so each attempt that opens one matches and the scan
+# stays linear on any text, a text block's line of `\"` included; it can only hide more.
+_QUOTED = re.compile("|".join(rf"{q}(?:[^{q}\\\n]|\\.)*+(?:{q}|\\?$)" for q in "'\"`"), re.M)
 # Java text that is no code: a string literal on one line, or a comment, a block comment
 # read across lines, so a method reference in either names no handler
-_JAVA_NOT_CODE = re.compile(rf"{_QUOTED.pattern}|//[^\n]*|/\*[\s\S]*?(?:\*/|\Z)")
+_JAVA_NOT_CODE = re.compile(rf"{_QUOTED.pattern}|//[^\n]*|/\*[\s\S]*?(?:\*/|\Z)", re.M)
 # A character of a Java type argument list one level deep: no run of it crosses a bracket,
 # a brace, a parenthesis, `;` or `=`, so a declaration search reads each run once
 _TYPE_ARG = r"[^;{}()=<>]"
@@ -426,14 +428,18 @@ def _by_file(
     return out
 
 
-def _lines_to(chunks: Sequence[dict[str, Any]], line: int) -> tuple[list[str], bool]:
-    """The lines of the smallest of one file's `chunks` covering `line` (read smallest
-    first), from its first line through `line`, and whether that chunk opens its unit: a
-    later piece of a unit split for its size opens with a continuation header, and its
-    first line is inside the unit. ([], False) when none maps it."""
+def _lines_to(
+    chunks: Sequence[dict[str, Any]],
+    line: int,
+    lines_of: Callable[[dict[str, Any]], list[str] | None] = retained_source_lines,
+) -> tuple[list[str], bool]:
+    """The lines (`lines_of`) of the smallest of one file's `chunks` covering `line` (read
+    smallest first), from its first line through `line`, and whether that chunk opens its
+    unit: a later piece of a unit split for its size opens with a continuation header, and
+    its first line is inside the unit. ([], False) when none maps it."""
     for c in chunks:
         start, end = int(c["start_line"]), int(c["end_line"])
-        if start <= line <= end and (lines := retained_source_lines(c)) is not None:
+        if start <= line <= end and (lines := lines_of(c)) is not None:
             opens = not str(c["content"]).startswith(continuation_prefixes())
             return lines[: line - start + 1], opens
     return [], False
@@ -473,21 +479,21 @@ def _passes(name: str, classes: Iterable[str]) -> Callable[[str], bool]:
 def _java_passes(name: str, owners: Collection[str]) -> Callable[[str, Sequence[str], bool], bool]:
     """Whether a Java registration passes the method `name` of a type in `owners` (the
     innermost type of each `.java` target of that name whose owner names one type in the
-    namespace). Called with the site's verb (the first word of its facet name), the lines
-    of its chunk from the chunk's first line through the site's line, and whether that
-    chunk opens its method. The chunk is read with its string literals and comments
-    removed. The site's line must hold exactly one method reference and one call of the
-    verb, since another call of it may be a registration the walk gave up; the reference
-    must follow that call, as an argument of it or of the call whose argument holds it;
-    and it must name `name` with a qualifier that is an owner (`UserHandler::list`) or a
-    parameter of the registering method declared with an owner's type (`UserHandler h` …
-    `h::list`), which the chunk names after a type-like word nowhere else before the
-    reference. The parameters are the text before the first `{` of a chunk that opens its
-    method. A declaration in the method's body is not read: a loop or `catch` variable, a
-    lambda parameter or a block's local may be out of scope at the reference, where a
-    field of another type has its name. A bare word, a call, `this`, a reference through a
-    field or a local, a variable named twice, a variable in a later piece of a method
-    split for its size, and every other line pass nothing."""
+    namespace). Called with the site's verb (the first word of its facet name), the code
+    lines of its chunk (`_code_lines`, its string literals and comments read as
+    whitespace) from the chunk's first line through the site's line, and whether that
+    chunk opens its method. The site's line must hold exactly one method reference and one
+    call of the verb, since another call of it may be a registration the walk gave up; the
+    reference must follow that call, as an argument of it or of the call whose argument
+    holds it; and it must name `name` with a qualifier that is an owner
+    (`UserHandler::list`) or a parameter of the registering method declared with an owner's
+    type (`UserHandler h` … `h::list`), which the chunk names after a type-like word
+    nowhere else before the reference. The parameters are the text before the first `{` of
+    a chunk that opens its method. A declaration in the method's body is not read: a loop
+    or `catch` variable, a lambda parameter or a block's local may be out of scope at the
+    reference, where a field of another type has its name. A bare word, a call, `this`, a
+    reference through a field or a local, a variable named twice, a variable in a later
+    piece of a method split for its size, and every other line pass nothing."""
     if not owners:  # an empty alternation would match a declaration of any type
         return lambda _verb, _lines, _opens: False
     reference = re.compile(rf"(?<![\w$.])([A-Za-z_$][\w$]*)\s*::\s*{re.escape(name)}(?![\w$])")
@@ -496,7 +502,7 @@ def _java_passes(name: str, owners: Collection[str]) -> Callable[[str, Sequence[
     def passes(verb: str, lines: Sequence[str], opens: bool) -> bool:
         if not lines:
             return False
-        *above, line = _JAVA_NOT_CODE.sub(_as_space, "".join(lines)).split("\n")[: len(lines)]
+        *above, line = lines
         calls = list(islice(re.finditer(rf"(?<![\w$]){re.escape(verb)}\s*\(", line), 2))
         ref = reference.search(line) if line.count("::") == 1 else None
         if (
@@ -523,6 +529,15 @@ def _java_passes(name: str, owners: Collection[str]) -> Callable[[str, Sequence[
         return declared.search(params) is not None and len(list(islice(named, 2))) == 1
 
     return passes
+
+
+def _code_lines(chunk: dict[str, Any]) -> list[str] | None:
+    """A Java chunk's `retained_source_lines` with its string literals and comments read as
+    whitespace, each line without its break; None when the lines do not map."""
+    lines = retained_source_lines(chunk)
+    if lines is None:
+        return None
+    return _JAVA_NOT_CODE.sub(_as_space, "".join(lines)).split("\n")[: len(lines)]
 
 
 def _as_space(removed: re.Match[str]) -> str:
@@ -596,7 +611,8 @@ async def _registered_routes(
     sites, by a method reference of its type (`_java_passes`), and only when its type's
     simple name names one type in the namespace; any other target only against the other
     sites, as a word (`_passes`). `route_sites` reads no Java annotation route: it keys
-    its handler through the handler's span, and its line holds no method reference."""
+    its handler through the handler's span, and its line holds no method reference. The
+    lines are matched in a thread (`_passing_keys`)."""
     handlers: dict[str, list[dict[str, Any]]] = {}
     for t in targets:
         if t.get("kind") in _HANDLER_KINDS:
@@ -626,6 +642,28 @@ async def _registered_routes(
     chunks = await asyncio.gather(
         *(repo.lines_naming(org, ns, model, [_at(s) for s in sites], n) for n, sites in reads)
     )
+    return await asyncio.to_thread(_passing_keys, reads, chunks, java_owners, classes)
+
+
+def _passing_keys(
+    reads: Sequence[tuple[str, Sequence[dict[str, Any]]]],
+    chunks: Sequence[Sequence[dict[str, Any]]],
+    java_owners: Mapping[str, set[str]],
+    classes: Mapping[str, set[str]],
+) -> list[str]:
+    """The keys of the sites whose registration line passes a handler of their name, per
+    (name, sites) read and its chunks: a `.java` site's by `_java_passes` over its chunk's
+    code lines, each chunk stripped once, any other's by `_passes` over its line. A scan
+    over up to `MAX_REGISTRATION_NAMES` reads of 200 chunks each, kept off the event loop."""
+    # by (path, start_line, end_line), which `lines_naming` reads once per name
+    code: dict[tuple[str, int, int], list[str] | None] = {}
+
+    def code_lines(chunk: dict[str, Any]) -> list[str] | None:
+        key = (str(chunk["path"]), int(chunk["start_line"]), int(chunk["end_line"]))
+        if key not in code:
+            code[key] = _code_lines(chunk)
+        return code[key]
+
     keys: list[str] = []
     for (name, sites), rows in zip(reads, chunks, strict=True):
         files = _by_file(rows, "path")
@@ -633,11 +671,11 @@ async def _registered_routes(
         passes = _passes(name, classes.get(name, set()))
         for s in sites:
             path, line = _at(s)
-            held_chunks = files.get((path,))
-            if held_chunks and (
-                java_passes(str(s["name"]).split(" ", 1)[0], *_lines_to(held_chunks, line))
+            held = files.get((path,))
+            if held and (
+                java_passes(str(s["name"]).split(" ", 1)[0], *_lines_to(held, line, code_lines))
                 if path.endswith(".java")
-                else passes(_line_at(held_chunks, line))
+                else passes(_line_at(held, line))
             ):
                 keys += contracts.route_query_keys(str(s["name"]))
     return keys
@@ -805,8 +843,8 @@ def _matched_note(rows: Sequence[CrossRepoRow], keys: int, others: int, missing:
             f"; {', '.join(missing)} {'holds' if len(missing) == 1 else 'hold'} no extracted "
             "call, reference or import: run `loom code backfill --contract-facets` on a "
             "repository indexed before contract facts were extracted; one with no "
-            "TypeScript, JavaScript, Python, Go, protobuf, Thrift or GraphQL code, or that "
-            "calls no route, IDL type or package, stays named"
+            "TypeScript, JavaScript, Python, Go, Java, protobuf, Thrift or GraphQL code, or "
+            "that calls no route, IDL type or package, stays named"
         )
     return head
 

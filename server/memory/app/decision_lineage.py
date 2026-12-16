@@ -376,6 +376,15 @@ async def cascade_by_source(org: str, namespace: str, source_name: str) -> Casca
     return _tally(await store.cascade_counts(org, namespace, source_name=source_name))
 
 
+async def cascade_by_sources(
+    org: str, namespace: str, names: Sequence[str]
+) -> dict[str, CascadeTally]:
+    """`cascade_by_source` for several sources at once; a name with no edge answers
+    CascadeTally()."""
+    found = await store.cascade_by_sources(org, namespace, names)
+    return {name: _tally(found.get(name, {})) for name in names}
+
+
 async def source_decisions(org: str, namespace: str, source_name: str) -> SourceTally:
     """Decisions with a live edge to the source's documents (approximate: an edit by a
     person is not read)."""

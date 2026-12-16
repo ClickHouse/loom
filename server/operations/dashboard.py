@@ -203,6 +203,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             # polled by clients; the dashboard shows deployment health on its own pages
             "ops.incidents",
             "run.retract_credit",
+            # a person types loom: work close in a coding agent, whose plugin sends it
+            "session.brief_close",
             # billing reads each cell's month; a person reads one org's spend on the cost page
             "usage.month",
         ),
@@ -242,6 +244,12 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "a chat client calls it for the message its user picks, and the user finds saved "
         "messages there",
     ),
+    # ---- a pull request's description, edited on the forge
+    {
+        "decision.pr_block": (
+            "a PR description is edited on the forge; the CLI and plugins render the block"
+        ),
+    },
     # ---- a repository's instruction files, read from a checkout
     dict.fromkeys(("memory.instructions_plan", "memory.instructions_sync"), NEEDS_CHECKOUT),
     # ---- the dashboard does this through another op

@@ -34,6 +34,7 @@ from server.erasure.store import census as erasure_census
 from server.erasure.store import refusals as refusal_steps
 from server.erasure.store import steps_discussion_turns as discussion_turn_steps
 from server.erasure.store import steps_graph as graph_steps
+from server.erasure.store import steps_held as held_steps
 from server.erasure.store import steps_index_vectors as index_vector_steps
 from server.erasure.store import steps_ledgers as ledger_steps
 from server.erasure.store import steps_lineage as lineage_steps
@@ -41,7 +42,14 @@ from server.erasure.store import steps_living_documents as living_steps
 from server.erasure.store import steps_memory as memory_steps
 from server.erasure.store import steps_pg as pg_steps
 from server.erasure.store import steps_principals as principal_steps
-from server.erasure.store.mutations import current_saga, namespaces_of, recorded, recorded_at
+from server.erasure.store.mutations import (
+    current_doc_filter,
+    current_saga,
+    doc_filter_scope,
+    namespaces_of,
+    recorded,
+    recorded_at,
+)
 from server.knowledge.app import mirrors as knowledge_mirrors
 from server.knowledge.app.mcp_worker_credentials import REVOKE_WAIT_S, revoke_for_namespaces
 from server.knowledge.app.sources import retire_sources_of
@@ -454,6 +462,7 @@ async def _step_delete_documents_by_user(org: str, user_id: str) -> int:
     await memory_steps.delete_ingestions_by_user(org, user_id)
     n = await memory_steps.delete_documents_by_user(org, user_id)
     spellings = await folded_spellings(org, user_id)
+    # Both scrubs carry the legal-hold filter: a held document keeps the names.
     await pg_steps.scrub_pg_document_people(org, spellings)
     return n + await living_steps.scrub_document_people(org, spellings)
 
@@ -595,8 +604,150 @@ async def _step_drop_chunk_vectors_by_user(
 async def _step_drop_chunk_vectors_by_ns(
     org: str, namespace: _NS, *, sleep: _Sleep = asyncio.sleep
 ) -> int:
-    """The namespace's document index and its state (`_drop_index_by_ns`)."""
-    return await _drop_index_by_ns(DOCUMENT_INDEX, org, namespace, sleep)
+    """The namespace's document index and its state (`_drop_index_by_ns`). A namespace
+    with an active legal hold keeps its index state: its partitions are dropped and the
+    build refills them from the chunks the hold kept (`rebuild_document_index`). No
+    statement deletes a vector row: the table is partitioned by namespace and carries an
+    HNSW index, so a row delete would rewrite every part."""
+    names = namespaces_of(namespace)
+    f = current_doc_filter()
+    if f is not None and f.mode == "include":
+        held = names
+    else:
+        held = await held_steps.held_namespaces(org, "namespace", names)
+    if not held:
+        return await _drop_index_by_ns(DOCUMENT_INDEX, org, namespace, sleep)
+    others = [n for n in names if n not in held]
+    dropped = await rebuild_document_index(org, held, sleep=sleep)
+    if others:
+        dropped += await _drop_index_by_ns(DOCUMENT_INDEX, org, others, sleep)
+    return dropped
+
+
+async def rebuild_document_index(
+    org: str, namespaces: Sequence[str], *, sleep: _Sleep = asyncio.sleep
+) -> int:
+    """Drop the document index of `namespaces` and have it built again from their live
+    chunks, keeping its state: the sequence `_drop_index_by_user` runs (a fill wait, a
+    reset request marking the drop, `SEARCH_HOLD_SECONDS`, the partition drop, the
+    request that makes an overlapping build one no search uses). For a namespace whose
+    held documents stay while the erasure or a release deletes the others."""
+    names = sorted(set(namespaces))
+    if not names:
+        return 0
+    spec = DOCUMENT_INDEX
+    await _wait_out_fill(spec, org, names, sleep)
+    await index_state.request_reset(
+        spec, org, names, RESET_ERASURE, actor=_INDEX_RESET_ACTOR, drop=DROP_PENDING
+    )
+    await sleep(SEARCH_HOLD_SECONDS)
+    dropped = await index_vector_steps.drop_partitions_by_namespace(
+        org, names, table=spec.index_table
+    )
+    await index_state.request_reset(
+        spec, org, names, RESET_ERASURE, actor=_INDEX_RESET_ACTOR, drop=DROP_DONE
+    )
+    return dropped
+
+
+# The steps that delete rows of a document table (`mutations.DOC_FILTER_KINDS`): every one
+# runs beside legal holds, and the release runner runs exactly these for released
+# documents (`chunk_vectors.drop` aside, which keeps a held namespace's index state).
+DOCUMENT_STEPS: frozenset[str] = frozenset(
+    {
+        "pg_knowledge.delete",
+        "chunks.supersede",
+        "chunk_terms.erase",
+        "chunk_vectors.drop",
+        "documents.tombstone",
+        "living_documents.delete",
+        "document_drafts.delete",
+        "discussion_turns.delete",
+        "discussion_turns.delete_by_user",
+    }
+)
+
+
+async def beside_holds(
+    org: str,
+    scope_type: str,
+    scope: str | Sequence[str],
+    run: Callable[[], Awaitable[int]],
+    *,
+    user_id: str = "",
+    ch: _CHClient | None = None,
+) -> int:
+    """Run a document step so that it skips the documents a legal hold covers: with no
+    held document as it always ran; with the held ones' keys fitting one filter, once
+    under it; else once outside the held namespaces and once per page of their erasable
+    documents. HoldsUnreadable when the holds cannot be read: the step fails, and the
+    saga runs it again. `ch`: the client the step itself writes through."""
+    held_ns = await held_steps.held_namespaces(org, scope_type, scope, ch=ch)
+    if not held_ns:
+        return await run()
+    spellings = await folded_spellings(org, user_id) if scope_type == "user_id" else []
+    held = await held_steps.held_scope(
+        org, scope_type, scope, user_id=user_id, spellings=spellings, held_ns=held_ns, ch=ch
+    )
+    if held.empty():
+        return await run()
+    if (f := held_steps.exclusion(held)) is not None:
+        with doc_filter_scope(f):
+            return await run()
+    with doc_filter_scope(held.outside()):
+        n = await run()
+    async for page in held_steps.erasable_pages(
+        org, scope_type, scope, held, user_id=user_id, spellings=spellings, ch=ch
+    ):
+        with doc_filter_scope(page):
+            n += await run()
+    return n
+
+
+async def record_held_waits(
+    org: str,
+    scope_type: str,
+    scope: str | Sequence[str],
+    *,
+    erasure_id: str,
+    user_id: str = "",
+) -> int:
+    """The `erasure_hold_waits.record` step: one wait row per held document of the scope
+    that still holds a row in it, with the holds covering it, so the release leg finishes
+    the erasure for it once they are released. The rows written."""
+    from server.erasure.app import hold_waits
+    from server.knowledge.app import legal_holds
+
+    user = scope_type == "user_id"
+    kind = "user_id" if user else "namespace"
+    held_ns = await held_steps.held_namespaces(org, kind, scope)
+    if not held_ns:
+        return 0
+    spellings = await folded_spellings(org, user_id) if user else []
+    held = await held_steps.held_scope(
+        org, kind, scope, user_id=user_id, spellings=spellings, held_ns=held_ns
+    )
+    written = 0
+    for ns in held.namespaces:
+        names = {uri: name for ns_, uri, name in held.docs if ns_ == ns}
+        if not names:
+            continue
+        hs = await legal_holds.held_set(org, ns)
+        by_tags = await legal_holds.held_documents(org, ns, sorted(names), held=hs)
+        holds = {
+            uri: by_tags.get(uri) or hs.covers(name or None, uri) for uri, name in names.items()
+        }
+        written += await hold_waits.record_waits(
+            org,
+            ns,
+            erasure_id,
+            scope_type,
+            holds,
+            reference="",
+            user_id=user_id if user else "-",
+            source_names=names,
+        )
+    return written
 
 
 async def _step_drop_memory_vectors_by_user(
@@ -700,6 +851,7 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("delete_version_checks.delete", ledger_steps.delete_delete_version_checks_by_namespace),
     ("memory_webhook_outbox.delete", ledger_steps.delete_memory_webhook_outbox_by_namespace),
     ("learnings_queue.delete", ledger_steps.delete_learnings_queue_by_namespace),
+    ("pg_learnings.delete", pg_steps.delete_pg_learnings_by_namespace),
     ("namespace_guides.delete", ledger_steps.delete_namespace_guides_by_namespace),
     ("stewardship.delete", ledger_steps.delete_stewardship_by_namespace),
     ("decision_reviews.delete", ledger_steps.delete_decision_reviews_by_namespace),
@@ -708,6 +860,8 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("knowledge_suites.delete", ledger_steps.delete_knowledge_suites_by_namespace),
     ("tasks.delete", ledger_steps.delete_tasks_by_namespace),
     ("agent_runs.delete", ledger_steps.delete_agent_runs_by_namespace),
+    # Under the Postgres authority, the run ids claimed by begins that never released them.
+    ("pg_run_claims.delete", pg_steps.delete_pg_run_claims_by_namespace),
     ("run_ledger.delete", ledger_steps.delete_run_ledger_by_namespace),
     ("curation.tombstone", ledger_steps.delete_curation_by_namespace),
     ("consolidation_runs.delete", ledger_steps.delete_consolidation_runs_by_namespace),
@@ -731,8 +885,11 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("delete_version_checks.delete", ledger_steps.delete_delete_version_checks_by_user),
     ("memory_webhook_outbox.delete", ledger_steps.delete_memory_webhook_outbox_by_user),
     ("agent_runs.delete", ledger_steps.delete_agent_runs_by_user),
+    # Under the Postgres authority, the run ids the user's begins claimed and never released.
+    ("pg_run_claims.delete", pg_steps.delete_pg_run_claims_by_user),
     ("run_ledger.delete", _step_delete_run_ledger_by_user),
     ("learnings_queue.delete", ledger_steps.delete_learnings_queue_by_user),
+    ("pg_learnings.delete", pg_steps.delete_pg_learnings_by_user),
     ("consolidation_runs.delete", ledger_steps.delete_consolidation_runs_by_user),
     ("projection_failures.delete", ledger_steps.delete_projection_failures_by_user),
     # Org-wide, not by the stamped subject: a replay a service account stored
@@ -746,7 +903,14 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
 
 # The Postgres authority's own steps, each marking itself in `erasure_ledger.pg_steps`.
 PG_ONLY_STEPS = frozenset(
-    {"pg_memory.delete", "pg_knowledge.delete", "pg_cell_jobs.delete", "pg_suites.delete"}
+    {
+        "pg_memory.delete",
+        "pg_knowledge.delete",
+        "pg_cell_jobs.delete",
+        "pg_suites.delete",
+        "pg_learnings.delete",
+        "pg_run_claims.delete",
+    }
 )
 
 # The steps only a Postgres-authority saga runs: those, the capture of what the

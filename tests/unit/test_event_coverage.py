@@ -89,6 +89,11 @@ def test_unsupported_forge_wins_over_switches(monkeypatch: pytest.MonkeyPatch) -
     assert coverage_cause(entry, has_head=False) == "forge_unsupported"
 
 
+def test_an_entry_read_from_its_git_history_has_merged_prs_only() -> None:
+    entry = _entry(git_remote="https://git.example.internal/o/r.git", forge="git")
+    assert coverage_cause(entry, has_head=True) == "forge_merged_only"
+
+
 def test_a_repository_not_indexed_comes_first() -> None:
     assert coverage_cause(None, has_head=True) == "repo_not_indexed"
 

@@ -49,6 +49,7 @@ from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app import writes as kh
 from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
+from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain import source_worker_held as holds
 from server.knowledge.domain import source_worker_observations as observations
 from server.knowledge.domain import source_worker_schedule as schedule
@@ -2250,17 +2251,19 @@ def test_a_revocation_retires_every_copy(world: _World, library: _Library) -> No
         HOME,
     )
     assert entry.assigned and entry.queued_at
-    assert [(row["event_type"], row["subject"]) for row in library.audits] == [
-        (
-            "knowledge.delete",
-            {
-                "source_id": src.source_id,
-                "source_name": "notes",
-                "documents": 3,
-                "reason": "revoked",
-            },
-        )
-    ]
+    ((event, subject),) = [(row["event_type"], row["subject"]) for row in library.audits]
+    hashes = subject.pop("address_sha256s")
+    assert (event, subject) == (
+        "knowledge.delete",
+        {
+            "source_id": src.source_id,
+            "source_name": "notes",
+            "documents": 3,
+            "reason": "revoked",
+        },
+    )
+    retired = {assigned_uri(src.source_id, f"page-{n}") for n in range(3)}
+    assert sorted(hashes) == sorted(map(address_sha256, retired))
     assert world.detail()["status"] == "revoked" and world.leases == {}
     # The row stays active, so the worker must not wait for it as it does for a removal.
     assert world.rows["notes"].active
@@ -2491,8 +2494,9 @@ def test_a_turn_leaves_no_document_id_title_link_or_hash_in_the_audit_log(
     world: _World, library: _Library
 ) -> None:
     """Fails when the audit row of a commit, or of the retirement it asked for, names a
-    document: its id, title, link, address or either hash. The audit log outlives an
-    erasure of the namespace."""
+    document: its id, title, link, address or either content hash. The audit log outlives
+    an erasure of the namespace; the retirement keeps only the sha256 of the address, which
+    a document check matches."""
     src = world.assign()
     claim = _claim().claim
     sent = _upload("page-secret-id", source_link=LINK)
@@ -2521,7 +2525,13 @@ def test_a_turn_leaves_no_document_id_title_link_or_hash_in_the_audit_log(
     subject = asyncio.run(call())
     assert (subject["retired"], subject["counts"]["uploaded"]) == (1, 1)
     assert [row["subject"] for row in library.audits] == [
-        {"source_id": src.source_id, "source_name": "notes", "documents": 1, "reason": "reported"}
+        {
+            "source_id": src.source_id,
+            "source_name": "notes",
+            "documents": 1,
+            "reason": "reported",
+            "address_sha256s": [address_sha256(uri)],
+        }
     ]
     rows = json.dumps([subject, *library.audits], default=str)
     for secret in (

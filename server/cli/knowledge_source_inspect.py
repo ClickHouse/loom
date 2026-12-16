@@ -18,6 +18,7 @@ from typing import Any
 from server.cli.knowledge_source import (
     _call,
     _common,
+    _governance_lines,
     _held_lines,
     _one_line,
     _suite_held_lines,
@@ -32,7 +33,15 @@ DOCUMENTS_ANSWERED = 200
 
 # The objects of an inspect answer printed as a block, in the order they print: the
 # last two count the decisions mined from the source's documents.
-INSPECT_BLOCKS = ("access_rule", "sync", "assignment", "worker", "cascade", "decisions")
+INSPECT_BLOCKS = (
+    "access_rule",
+    "sync",
+    "effective_retention",
+    "assignment",
+    "worker",
+    "cascade",
+    "decisions",
+)
 # The lists printed a row a line, in the order they print: the list's name, the block
 # that holds it ("" for the answer itself) and the cells of a row, tab-separated. A
 # section with no cell prints each row whole.
@@ -42,6 +51,7 @@ INSPECT_SECTIONS = (
     ("resources", "worker", ()),
     ("documents", "", ("source_uri", "title", "ingested_at")),
     ("exclusions", "", ("source_uri", "title")),
+    ("pending_changes", "", ("id", "cause", "deletes_at", "documents")),
 )
 CHECK_SECTIONS = (("sample", "", ()), ("channels", "", ("id", "name", "status")))
 # The transport's keys of an answer, never a line of the source: `_call` words them on
@@ -49,11 +59,17 @@ CHECK_SECTIONS = (("sample", "", ()), ("channels", "", ("id", "name", "status"))
 NOTE_KEYS = ("ignored_args", "did_you_mean", "degraded")
 # Never a line of the text form: the mark of private source text, which `_call` words on
 # standard error, and for `inspect` the config, which says what the items say.
-INSPECT_UNPRINTED = ("config", "mirrored", *NOTE_KEYS)
+INSPECT_UNPRINTED = ("config", "mirrored", "deferred_deletions", *NOTE_KEYS)
 CHECK_UNPRINTED = ("mirrored", *NOTE_KEYS)
 # The block whose `false` prints no line: `silent` is false for every source that is not
 # silent, the empty block of a caller without the source's details included.
 SYNC = "sync"
+# The fields whose `false` prints no line either: `retention_unreadable` is false for
+# every source whose retention settings Loom reads.
+QUIET_WHEN_FALSE = ("retention_unreadable",)
+# A recording source's own field: every other kind answers it false, so it prints only
+# for a recording source, where `no` says its links are off.
+RECORDING_ONLY = ("recording_links",)
 # The count of `sync` whose 0 is an answer: a withheld source that holds no copy. One
 # that is not withheld answers null.
 COUNTED_AT_ZERO = "copies_withheld"
@@ -91,11 +107,12 @@ def _worded(value: Any, block: str, key: str) -> str:
     """How a value of an answer prints, '' for one that prints no line: yes or no, a
     number, text on one line (`_one_line`), a list of text joined by commas, an object
     as JSON. Nothing for an empty text, list or object, null, 0 and any other list; in
-    `sync` nothing for `false` either, and 0 for the withheld count."""
+    `sync` and for QUIET_WHEN_FALSE nothing for `false` either, and 0 for the withheld
+    count."""
     if value is True:
         return "yes"
     if value is False:
-        return "" if block == SYNC else "no"
+        return "" if block == SYNC or key in QUIET_WHEN_FALSE else "no"
     if isinstance(value, int | float):
         return str(value) if value or (block == SYNC and key == COUNTED_AT_ZERO) else ""
     if isinstance(value, str):
@@ -175,10 +192,18 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
     def waiting(out: dict[str, Any]) -> list[str]:
         # The lines `list` prints for a source, worded once.
         listed = {"sources": [out]}
-        return _held_lines(args, listed) + _suite_held_lines(args, listed)
+        return (
+            _held_lines(args, listed)
+            + _suite_held_lines(args, listed)
+            + _governance_lines(args, listed)
+        )
 
     def show(out: dict[str, Any]) -> None:
-        for line in _text(out, INSPECT_BLOCKS, INSPECT_SECTIONS, INSPECT_UNPRINTED):
+        recording = out.get("kind") == "recording"
+        unprinted = INSPECT_UNPRINTED if recording else (*INSPECT_UNPRINTED, *RECORDING_ONLY)
+        for line in _text(out, INSPECT_BLOCKS, INSPECT_SECTIONS, unprinted):
+            print(line)
+        for line in _deferred(out):
             print(line)
         for line in waiting(out):
             print(line, file=sys.stderr)
@@ -187,6 +212,23 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
     if args.json:
         return _call(args, "knowledge.source.inspect", body, notes=waiting)
     return _call(args, "knowledge.source.inspect", body, show=show)
+
+
+def _deferred(out: dict[str, Any]) -> list[str]:
+    """`deferred_deletions: 3` and a line per cause in words, for an admin's answer."""
+    held = out.get("deferred_deletions")
+    if not isinstance(held, dict):
+        return []
+    counts = {str(k): n for k, n in held.items() if type(n) is int and n > 0}
+    if not counts:
+        return []
+    from server.knowledge.domain.hold_causes import cause_words
+
+    kind = str(out.get("kind") or "")
+    return [
+        f"deferred_deletions: {sum(counts.values())}",
+        *(f"  {cause_words(cause, kind)}\t{n}" for cause, n in sorted(counts.items())),
+    ]
 
 
 def _cmd_check(args: argparse.Namespace) -> int:

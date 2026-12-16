@@ -1555,6 +1555,12 @@ WHERE agent = 'loom-decisions' AND user_id = '-' AND session_id = '-'
       WHERE agent = 'loom-decisions' AND user_id = '-' AND session_id = '-')
 ```
 
+A rollback to a build without the review's extractor guards (before rule 318) can let its
+extractor revive a decision a person marked wrong, or delete it, while it serves alone.
+Once the newer build serves again, its review worker rejects a revived decision again
+within six hours, and a deleted one stays deleted with its quote refused. Nothing is done
+by hand ([rolling upgrades](../architecture/rolling-upgrades.md), rule 332).
+
 There are no down-migrations. To return to an earlier schema, restore a backup taken
 before the upgrade ([backup and recovery](./backup-and-recovery.md)).
 

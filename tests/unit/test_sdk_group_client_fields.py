@@ -1,7 +1,8 @@
 """The Python SDK's group clients send a definition decision with its hashes, a
-namespace's review settings, the audit rows' field list and the health route's opt-in
-blocks: each when it is given, and no key or query for one that is not, so a call that
-does not use a field sends the request a server that predates the field knows."""
+namespace's review settings, the audit rows' field list and document filters, and the
+health route's opt-in blocks: each when it is given, and no key or query for one that is
+not, so a call that does not use a field sends the request a server that predates the
+field knows."""
 
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ import functools
 import json
 import typing
 from collections.abc import Callable
+from datetime import date
 from typing import Any
 
 import httpx
@@ -99,6 +101,17 @@ def test_audit_list_sends_fields_only_when_given() -> None:
     assert body["fields"] == ["event_type", "actor"]
     assert "fields" not in _body(lambda a: a.audit.list())
     assert "fields" not in _body(lambda a: a.audit.list(fields=[]))
+
+
+def test_audit_list_sends_the_document_filters_only_when_given() -> None:
+    link = "https://drive.google.com/file/d/1AbC/view?usp=sharing"
+    assert _body(lambda a: a.audit.list(document=link))["document"] == link
+    body = _body(
+        lambda a: a.audit.list(document_source="board-calls", document_day=date(2026, 11, 4))
+    )
+    assert (body["document_source"], body["document_day"]) == ("board-calls", "2026-11-04")
+    plain = _body(lambda a: a.audit.list())
+    assert not {"document", "document_source", "document_day"} & set(plain)
 
 
 def test_health_sends_include_as_one_query_value() -> None:

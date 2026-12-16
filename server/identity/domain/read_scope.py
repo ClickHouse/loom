@@ -330,6 +330,9 @@ SCOPED_OPS = frozenset(
         "profile.render",
         "profile.structured",
         "search.query",
+        # A close reads and marks the brief at the stored key, which carries the owner
+        # prefix of a narrowed token: another user's brief reads as missing.
+        "session.brief_close",
         "session.brief_delete",
         "session.brief_get",
         "session.brief_list",
@@ -580,6 +583,9 @@ NARROW_REFUSED_OPS = frozenset(
         # namespace's watermark.
         "memory.instructions_sync",
         "knowledge.source.live",
+        # A source's retention deletes every reader's copies: only a namespace-scoped
+        # token sets it.
+        "knowledge.source.set_retention",
         "knowledge.source.worker.claim",
         "knowledge.source.worker.commit",
         "knowledge.source.worker.put",

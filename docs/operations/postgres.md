@@ -76,27 +76,44 @@ One process opens at most
 pool + short sessions + long sessions + 1
 ```
 
-and a web process 2 more, the pool's [tenant
-reserve](../architecture/failure-and-recovery.md#tenant-reserve), which it opens only while
-`LOOM_TENANT_POOL_RESERVE` is above 0 and only for an org holding fewer than 2 pooled
-connections once the rest of the pool is in use. The pool is `LOOM_PG_POOL_MAX_SIZE`,
-opened on first use. A request that finds every connection in use waits
-`LOOM_PG_ACQUIRE_WAIT_MS` and answers 503 `OVERLOADED` with a `Retry-After`. One for an
-org with no row waits up to a second for the cell state read and three of its own waits,
+and a web process 3 more: the latch proof connection (a pooled connection its mirror latch
+proofs take in turn and no request takes, [the session
+rule](../architecture/document-sources.md#the-latch-under-the-postgres-authority)), and 2
+for the pool's [tenant reserve](../architecture/failure-and-recovery.md#tenant-reserve),
+which it opens only while `LOOM_TENANT_POOL_RESERVE` is above 0 and only for an org holding
+fewer than 2 pooled connections once the rest of the pool is in use. The pool is
+`LOOM_PG_POOL_MAX_SIZE`, opened on first use. A request that finds every connection in use
+waits `LOOM_PG_ACQUIRE_WAIT_MS` and answers 503 `OVERLOADED` with a `Retry-After`. One for
+an org with no row waits up to a second for the cell state read and three of its own waits,
 then answers 503 `BACKEND_UNAVAILABLE`, which `loom.pg.overloaded_total` does not count
 ([the org registry](../architecture/cells.md#the-org-registry)). Background work, and an
 erasure that holds its long session, wait up to `LOOM_PG_STATEMENT_TIMEOUT_MS`. Opening a
-connection is bounded apart, by the statement timeout, and a connect that fails answers
-503 `POSTGRES_UNAVAILABLE`, never `OVERLOADED`. Boot refuses a pool of fewer than 2, which
-one request can hold at once.
+connection is bounded apart, by the statement timeout, and a connect that fails answers 503
+`POSTGRES_UNAVAILABLE`, never `OVERLOADED`. Boot refuses a pool of fewer than 2, which one
+request can hold at once. `loom.pg.pool.latch_proof_in_use` and
+`loom.pg.pool.latch_proof_max` report the latch proof connection on its own:
+`loom.pg.pool.size` counts it, and `loom.pg.pool.in_use` and `loom.pg.pool.max` do not.
 
-Sessions outside the pool take a place of their class first, waiting as above:
+Sessions outside the pool take a place of their class first, waiting as above (the
+election's without a wait: a renewal that finds its place held fails at once):
 
-| Class | Cap                                   | Sessions                                                                                                                                                                                                                                             |
-| ----- | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| short | `LOOM_PG_DEDICATED_MAX_SESSIONS`      | a document source write's lock, on a session kept idle for up to 5 minutes after the write unless a task needs its place; a regression suite write (publish, submit_results, add_draft, dismiss_drafts); the capacity read; a CLI command's sessions |
-| long  | `LOOM_PG_DEDICATED_LONG_MAX_SESSIONS` | an erasure's steps (the regression suites' step included), an erasure's or redaction's removal from a pre-copy and its census count, the boot migration and its copy of the regression suites, a pre-copy pass's lock                                |
-| proof | 1                                     | the participant retirement proof, at shutdown and for a stopped process                                                                                                                                                                              |
+| Class    | Cap                                   | Sessions                                                                                                                                                                                                                                             |
+| -------- | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| short    | `LOOM_PG_DEDICATED_MAX_SESSIONS`      | a document source write's lock, on a session kept idle for up to 5 minutes after the write unless a task needs its place; a regression suite write (publish, submit_results, add_draft, dismiss_drafts); the capacity read; a CLI command's sessions |
+| long     | `LOOM_PG_DEDICATED_LONG_MAX_SESSIONS` | an erasure's steps (the regression suites' step included), an erasure's or redaction's removal from a pre-copy and its census count, the boot migration and its copy of the regression suites, a pre-copy pass's lock                                |
+| proof    | 1                                     | the participant retirement proof, at shutdown and for a stopped process                                                                                                                                                                              |
+| election | 1                                     | the workers election's renewals and release, on the process that holds it: one per deployment, so its 1 is counted once, beside the processes' figures                                                                                               |
+
+The election's session opens with the holder's first renewal and closes at its release, at a
+renewal that fails (the next one opens another) and at one that finds the row taken over or
+gone. A holder that lost its lease by time had its renewals fail, so its session is closed
+before another process can take the election; only a process whose event loop stalled keeps
+its idle session until it resumes and its next renewal finds the row taken over. So a pool
+every request holds cannot cost the holder its lease. Its calls still run on the process's
+event loop, and each one's bound ([what the boot checks](#what-the-boot-checks)) includes
+its wait for that loop: a holder that serves requests and whose loop stalls past the bound
+at two renewals in a row loses its lease. Its takes, and every process's read of the holder,
+use the pool.
 
 Work with no statement timeout takes the long class, except in a CLI process: nothing
 else in it competes for its short places, so the reads and copies of a `loom authority
@@ -155,13 +172,13 @@ margin for that window when nodes come and go often.
 
 The chart sets every size and counts what the release can open:
 
-| Value                                                                           | Default | For                                                                        |
-| ------------------------------------------------------------------------------- | ------- | -------------------------------------------------------------------------- |
-| `postgres.poolMaxSize`, `postgres.dedicatedMax`, `postgres.dedicatedLongMax`    | 4, 3, 1 | each web process (11 connections, the reserved 2 included) and Job pod (9) |
-| `workers.pgPoolMaxSize`, `workers.pgDedicatedMax`, `workers.pgDedicatedLongMax` | 8, 2, 2 | each workers process, a workers pod's or the web leader's child: 13        |
-| `postgres.connectionBudget`                                                     | unset   | the connections the release may open; set, the render checks it            |
-| `postgres.operatorReserve`                                                      | 16      | `kubectl exec` commands, each at its pod's values                          |
-| `postgres.previousConnections`                                                  | unset   | the running release's figure, for a render that cannot read the cluster    |
+| Value                                                                           | Default | For                                                                                                       |
+| ------------------------------------------------------------------------------- | ------- | --------------------------------------------------------------------------------------------------------- |
+| `postgres.poolMaxSize`, `postgres.dedicatedMax`, `postgres.dedicatedLongMax`    | 4, 3, 1 | each web process (12 connections, the reserved 2 and the latch proof connection included) and Job pod (9) |
+| `workers.pgPoolMaxSize`, `workers.pgDedicatedMax`, `workers.pgDedicatedLongMax` | 8, 2, 2 | each workers process, a workers pod's or the web leader's child: 13                                       |
+| `postgres.connectionBudget`                                                     | unset   | the connections the release may open; set, the render checks it                                           |
+| `postgres.operatorReserve`                                                      | 16      | `kubectl exec` commands, each at its pod's values                                                         |
+| `postgres.previousConnections`                                                  | unset   | the running release's figure, for a render that cannot read the cluster                                   |
 
 A web pod runs `webWorkers` processes (the chart counts 8, the image's most, while it is
 unset, and a set budget requires it). With `workers.enabled` false the web pod that leads
@@ -172,10 +189,14 @@ workers child, which one pod at a time runs, counts once, in the Deployment's); 
 Deployment also records the pods it counts in `loom.clickhouse.com/pg-pods`:
 
 ```text
-web     = pods x webWorkers x web process  (+ one workers process with workers.enabled false)
-workers = workers.replicaCount x workers process
-jobs    = (1 + 1 with analyticsExport.enabled) x job process  (a web process less its 2)
+web      = pods x webWorkers x web process  (+ one workers process with workers.enabled false)
+workers  = workers.replicaCount x workers process
+jobs     = (1 + 1 with analyticsExport.enabled) x job process  (a web process less its 3)
+election = 1, the workers election's session, which one process of the release holds
 ```
+
+No annotation carries `election`: the holder of the workers election opens it, a web or a
+workers process, one at a time, so the budget counts it once.
 
 `pods` is `replicaCount`, or `autoscaling.maxReplicas` with autoscaling on. A rollout runs
 more web pods than that. Kubernetes starts `maxSurge` new pods beside the old ones and stops
@@ -194,8 +215,8 @@ rest, and an unset one at Kubernetes' 25%), and a publish, which surges every po
 pods. With the budget set, every render refuses values that do not fit, and names each term:
 
 ```text
-web through a rollout + workers + jobs + operator reserve <= budget
-running pods + new web pods + workers peak + jobs + operator reserve <= budget
+web through a rollout + workers + jobs + election + operator reserve <= budget
+running pods + new web pods + workers peak + jobs + election + operator reserve <= budget
 ```
 
 The first covers the next rollout from these values: the rollout pods at the web figure a
@@ -221,9 +242,9 @@ ended (evicted, completed) holds no connection and is not counted. The chart rea
 StatefulSets and Pods.
 
 With `webWorkers: 8` and the other defaults (3 pods, `maxSurge: 1`, the workers child, one
-hook Job and the reserve) the release opens 3 x 8 x 11 + 13 = 277, a rollout's web pods 2 x
-88 + 13 more, and it needs 277 + 189 + 9 + 16 = 491. A budget of 900 holds 7 such pods. With
-nothing changed, the two totals are equal.
+hook Job and the reserve) the release opens 3 x 8 x 12 + 13 = 301, a rollout's web pods 2 x
+96 + 13 more, and it needs 301 + 205 + 9 + 1 + 16 = 532. A budget of 900 holds 6 such pods.
+With nothing changed, the two totals are equal.
 
 With a set budget the chart also refuses `LOOM_WEB_WORKERS`, `LOOM_BACKGROUND_WORKERS`
 and `LOOM_WORKERS_PROCESS` in `env`, `extraEnv`, `secrets.extra` and `settingsFile`,
@@ -273,7 +294,7 @@ A cell's web Deployment fits the most `pods` for which
 
 ```text
 rollout pods x webWorkers x web process + 2 x workers child
-  <= budget - workers - jobs - operator reserve
+  <= budget - workers - jobs - election - operator reserve
 ```
 
 where `workers child` is one workers process with `workers.enabled` false, else 0: the web
@@ -332,12 +353,18 @@ Postgres](clickhouse-cloud.md)).
 
 ## Self-hosted Postgres
 
-Run Postgres under an HA manager that keeps a synchronous standby, fences the old
-primary on promotion and promotes only a standby that holds every acknowledged commit.
-Configure it in its strict synchronous mode: at least one synchronous standby
-required, and writes refused rather than acknowledged by the primary alone when none
-is attached. A manager that is not strict empties `synchronous_standby_names` when its
-standby drops, and commits are then acknowledged by the primary alone.
+Run Postgres under an HA manager that keeps a synchronous standby, fences the old primary on
+promotion and promotes only a standby that holds every acknowledged commit. Configure it in
+its strict synchronous mode: at least one synchronous standby required, and writes refused
+rather than acknowledged by the primary alone when none is attached. A manager that is not
+strict empties `synchronous_standby_names` when its standby drops, and commits are then
+acknowledged by the primary alone. A failover then, or under `LOOM_PG_DURABILITY=local`, can
+lose an acknowledged take of the workers election and the token it drew: the old holder and
+a new one both run the background workers until the old one's next renewal finds no row, at
+most two thirds of `LOOM_SUPERVISOR_LEASE_TTL_S` after its last acknowledged one, and since
+the new take can draw the same token, the leader-only Postgres writes the election fences
+land from both ([background
+workers](../architecture/failure-and-recovery.md#background-workers)).
 
 Loom checks the standby setting at boot, and `GET /v1/health?include=postgres` reports
 `postgres.standby` while it serves: `synchronous` when the standbys a commit waits for
@@ -392,20 +419,30 @@ the [upgrade procedure](upgrades.md#upgrade-procedure) checks for them, and for 
 `pg_dump`, before the deploy. A boot that finds another boot migrating waits for it,
 without a limit, and starts once its migrations are done.
 
-Every Loom connection sets `synchronous_commit = on` itself, whatever the server's
-default. The boot warns when fewer standbys are attached than a commit waits for, when its
-role cannot see `pg_stat_replication`, and when the role lacks `pg_read_all_stats`, without
-which another role's open transaction escapes the [snapshot alert](#long-transactions).
-While the standbys are not attached a commit waits for them, up to
-`LOOM_PG_STATEMENT_TIMEOUT_MS` plus one second, and then answers 503
-`POSTGRES_UNAVAILABLE` with `outcome_unknown`: the cancelled wait leaves the commit on
-the primary alone. The delivery worker publishes it to ClickHouse only once the standbys
-hold it, so a failover in between leaves nothing of it in ClickHouse
+Every Loom connection sets `synchronous_commit = on` itself, whatever the server's default;
+only the cell heartbeat and a cell's reader acknowledgements, rows the next beat or read
+rewrites, commit after the local flush. The boot warns when fewer standbys are attached than
+a commit waits for, when its role cannot see `pg_stat_replication`, and when the role lacks
+`pg_read_all_stats`, without which another role's open transaction escapes the [snapshot
+alert](#long-transactions). While the standbys are not attached a commit waits for them, up
+to `LOOM_PG_STATEMENT_TIMEOUT_MS` plus one second, and then answers 503
+`POSTGRES_UNAVAILABLE` with `outcome_unknown`: the cancelled wait leaves the commit on the
+primary alone. The delivery worker publishes it to ClickHouse only once the standbys hold
+it, so a failover in between leaves nothing of it in ClickHouse
 ([storage authority](../architecture/storage-authority.md#only-durable-revisions-are-published)).
-A publisher that sends another session's commit reads it again in a transaction that
-commits a transactional logical message with the prefix `loom.durable`, so a
-change-data-capture consumer of the database receives one per such read; the boot
-refuses a role that may not write one.
+A publisher that sends another session's commit reads it again in a transaction that commits
+a transactional logical message with the prefix `loom.durable`, so a change-data-capture
+consumer of the database receives one per such read; the boot refuses a role that may not
+write one.
+
+The workers election's calls wait for the standbys too, but are cut at a twelfth of
+`LOOM_SUPERVISOR_LEASE_TTL_S` (2.5 s at the default 30). While the standbys' flush lags more
+than that, no process runs the background workers: the holder's renewals are cut, so it
+stops them, and no other process can take the election, since each cut renewal still commits
+on the primary and keeps its row live. A request's commit waits longer, so requests still
+commit, and the workers run again once the lag drops. The holder's `/v1/health` names the
+cut in `workers_lease_unreachable`. A larger `LOOM_SUPERVISOR_LEASE_TTL_S` widens the bound
+and delays the takeover after a holder dies.
 
 Every Loom connection to this database also turns `jit` off. Its statements are index
 lookups that run in milliseconds, and one that binds a page's worth of users or

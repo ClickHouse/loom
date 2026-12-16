@@ -633,7 +633,7 @@ class WhyPr(BaseModel):
     author: str = ""
     # When it merged, ISO-8601 UTC.
     merged_at: str = ""
-    # Its page on the forge; '' when the remote names none.
+    # Its page on GitHub or a Forgejo host; '' on any other server.
     url: str = ""
     # How many of the range's lines it last changed, blank, comment and brace lines left
     # out.
@@ -779,7 +779,7 @@ class CatchUpPr(BaseModel):
     author: str = ""
     # When it merged, ISO 8601 UTC.
     merged_at: str = ""
-    # Its page on the forge; '' when the remote names none.
+    # Its page on GitHub or a Forgejo host; '' on any other server.
     url: str = ""
     # The stored review brief's summary of the definitions it changed; '' without a
     # stored brief (none is built on this read).

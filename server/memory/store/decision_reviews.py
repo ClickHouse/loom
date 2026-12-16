@@ -249,22 +249,44 @@ def _after_params(after: Pair | None) -> dict[str, Any]:
     return {"has_after": 1, "after_ns": after[0], "after_id": after[1]}
 
 
+def _decisions_sql(where: str) -> str:
+    """The decisions of an org with a record matching `where`, one keyset page after
+    `after`, in ClickHouse's (namespace, memory_id) order."""
+    return f"""
+        SELECT DISTINCT namespace, memory_id, toString(memory_id) AS mid
+        FROM {TABLE}
+        WHERE org = {{org:String}} AND {where}
+          AND ({{has_after:UInt8}} = 0
+               OR (namespace, memory_id) > ({{after_ns:String}}, {{after_id:UUID}}))
+        ORDER BY namespace, memory_id
+        LIMIT {{limit:UInt32}}
+        """
+
+
+_REVIEWED_SINCE_SQL: Final = _decisions_sql("at >= {since:DateTime64(3)}")
+_WITH_REJECTS_SQL: Final = _decisions_sql("action = 'reject'")
+
+
 async def reviewed_since(
     org: str, since: datetime, *, after: Pair | None, limit: int, ch: _CHClient | None = None
 ) -> list[Pair]:
     """The decisions with a record written at or after `since`, one keyset page after
     `after`, in ClickHouse's (namespace, memory_id) order: the reconcile leg's candidates."""
     rows = await (ch or _default_client()).query_all(
-        f"""
-        SELECT DISTINCT namespace, memory_id, toString(memory_id) AS mid
-        FROM {TABLE}
-        WHERE org = {{org:String}} AND at >= {{since:DateTime64(3)}}
-          AND ({{has_after:UInt8}} = 0
-               OR (namespace, memory_id) > ({{after_ns:String}}, {{after_id:UUID}}))
-        ORDER BY namespace, memory_id
-        LIMIT {{limit:UInt32}}
-        """,
+        _REVIEWED_SINCE_SQL,
         {"org": org, "since": since, "limit": limit, **_after_params(after)},
+    )
+    return [(str(r["namespace"]), str(r["mid"])) for r in rows]
+
+
+async def decisions_with_rejects(
+    org: str, *, after: Pair | None, limit: int, ch: _CHClient | None = None
+) -> list[Pair]:
+    """The decisions with a reject record, withdrawn or not, one keyset page after `after`:
+    the reject sweep's candidates, which a build without the extractor's guards may have
+    revived with no new record."""
+    rows = await (ch or _default_client()).query_all(
+        _WITH_REJECTS_SQL, {"org": org, "limit": limit, **_after_params(after)}
     )
     return [(str(r["namespace"]), str(r["mid"])) for r in rows]
 

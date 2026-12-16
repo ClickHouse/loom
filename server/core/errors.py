@@ -6,10 +6,11 @@ server `code` is a class the SDK deserializes via `errors.from_response`.
 
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from typing import TYPE_CHECKING, Any, Literal, get_args
 
 if TYPE_CHECKING:
@@ -44,9 +45,14 @@ class ValidationError(LoomServerError):
     sent, with `detail.reason` where the op names one. `decision.review` answers it with
     `reason` `not_a_decision` for a memory that is no decision, `hash` for an
     `if_match_sha256` that is not a 64-character content hash, `marked_wrong` for a review
-    of a decision marked wrong, `nothing_to_withdraw` for a withdraw with no confirmation
-    of the caller's standing, and `review_history_full` for a decision past the review
-    record limit."""
+    of a decision marked wrong by someone the caller cannot reopen for,
+    `nothing_to_withdraw` for a withdraw with no confirmation or mark of the caller's
+    standing, `no_change` for a correction that changes nothing, `key_change` for one
+    that changes the category or scenario, `fields` for `fields` sent with an action other
+    than `correct`, `reason` for a `reason` sent with an action other than `reject`, and
+    `review_history_full` for a decision past the review record limit.
+    `memory.reject` answers it with `reason` `use_decision_review` for a decision the
+    decision extractor mined, which `decision.review` marks wrong."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -224,12 +230,14 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     it cannot read; a protection is removed only by its setter or an admin of the
     namespace (`reason: protection_owner`, with `can_remove`). `decision.review` answers it
     to a caller who may read the decision but not take the action, with `reason`:
-    `writer_required` (confirming a document's or a recorded decision, or a service
-    account's confirm, needs write access), `not_participant` (none of the caller's
-    verified emails is among the meeting's or the Slack conversation's recorded emails),
-    `no_participant_emails` (the item recorded none, so only writers confirm) or
-    `person_required` (a call with no person or service account behind it, or a service
-    account's withdraw); the message names no email.
+    `writer_required` (confirming a document's or a recorded decision, a service
+    account's confirm, and every correction or mark need write access), `not_participant`
+    (none of the caller's verified emails is among the meeting's or the Slack
+    conversation's recorded emails), `no_participant_emails` (the item recorded none, so
+    only writers confirm), `admin_required` (marking wrong a decision another person
+    confirmed or edited, or one that is pinned) or `person_required` (a call with no
+    person or service account behind it, or a service account's correction, mark or
+    withdraw); the message names no email.
     """
 
     code = "AUTH_INSUFFICIENT"
@@ -457,7 +465,10 @@ class PreconditionFailedError(LoomServerError):
     `reaffirm` without `successor_key`.
     `knowledge.update_metadata` answers it for `protected: true` on a repository's
     document (`reason: "mirrored_from_repository"`, with `repo` and `repo_path`): it is
-    read-only in Loom already; protect the file in the repository.
+    read-only in Loom already; protect the file in the repository. It answers it to a
+    `confirm` whose decision changed again since the version it names (`reason:
+    "decision_changed"`, with `index`, `namespace`, `key` and `version_now`): read the
+    decision again and confirm with `version_now`.
     `entity.decide` answers it with `blocking_decisions`, each `{decision_id, decision,
     names, actor, decided_at, reason}`: for a `same` or a `different` a decision in force
     refuses (`reason: "blocking_decisions"`; revoke the one named, then decide again),
@@ -468,13 +479,18 @@ class PreconditionFailedError(LoomServerError):
     `knowledge.draft_decide` answers it with `reason: "draft_decided"` and the `state` of
     a draft already decided the other way, and with `reason: "draft_live"` for a draft
     whose text the live revision already holds: reject it with a note.
-    `knowledge.legal_hold.place`, and `update` with `add_targets`, answer it on a build
-    that cannot place holds (`reason: "holds_not_in_release"`): this release reads and
-    releases holds; a later one places them. `knowledge.legal_hold.update` and `release`
-    answer it with `confirm` and a `preview_sha256` that no longer matches what the change
-    lets run (`reason: "preview_stale"`, a fresh `would_run`, no hash): show the new counts
-    and preview again. `decision.review` answers it to a confirm whose `if_match_sha256`
-    is not the decision's content: read the decision again and confirm what it says.
+    `knowledge.legal_hold.place`, and `update` with `add_targets`, answer it from a
+    server of an older release that cannot place holds (`reason:
+    "holds_not_in_release"`): it reads and releases holds; a later release places them.
+    `knowledge.legal_hold.update` and `release` answer it with `confirm` and a
+    `preview_sha256` that no longer matches what the change lets run (`reason:
+    "preview_stale"`, a fresh `would_run`, no hash): show the new counts and preview again.
+    `decision.review` answers it to a confirm whose `if_match_sha256` is not the
+    decision's content: read the decision again and confirm what it says.
+    `knowledge.source.set_retention` answers it with `reason` `preview_stale` (a fresh
+    `would_delete`, no hash), `change_pending` (with `pending_change`), `change_applied`
+    or `change_unreadable` (with `change_ids`: cancel each with `cancel_pending`): show
+    the new counts to the person and preview again.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 
@@ -1007,7 +1023,9 @@ class LegalHoldError(LoomServerError):
     document of the call (`held`, `held_count`) and their namespace (`namespace`, a
     move's destination for a deleted document there); a namespace admin's answer also
     names the holds (`hold_ids`), anyone else's none. Leave the documents out and call
-    again; a namespace admin releases a hold when its matter closes."""
+    again; a namespace admin releases a hold when its matter closes. namespace.delete,
+    collection.delete and code.repo.remove refuse the same way while a legal hold is active
+    on the namespace (`hold_ids` names the holds); nothing is removed."""
 
     code = "LEGAL_HOLD"
     status_code = 423
@@ -1105,7 +1123,13 @@ class OverloadedError(LoomServerError):
     `decision.review` while a live replica lacks the review records table (`retry_after_s`
     30), while another review of the decision is being saved (`retry_after_s` 1), or while
     a namespace erasure runs or the erasure ledger cannot be read when an attestation no
-    record explains must be recorded first (`retry_after_s` 2; nothing was written).
+    record explains must be recorded first (`retry_after_s` 2; nothing was written);
+    `session.brief_save` while another save of the same session brief held its claim past
+    the 10 s wait (`retry_after_s` 2; nothing was written); the fleet gate of a workstream
+    brief's close (`session.brief_close`) while a live replica lacks the workstream marks
+    table (`retry_after_s` 30); a `memory.move` of a requirement, hypothesis, experiment or
+    decision row that holds kind status or set-aside tags while a live replica runs a build
+    that drops them (`retry_after_s` 30; nothing was written).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 
@@ -1186,10 +1210,11 @@ class BackendUnavailableError(LoomServerError):
     code for their directory. `retry_after_s` is the wait: 1 s, unless the router named
     one, the mirror read asks for half of `LOOM_CODE_BOOTSTRAP_MIRROR_RETRY_S` (at most
     60 s either way), a credit retraction's mutation check or a session-protection proof
-    that was not read asks for 5 s, or a memory deletion met a write fence left to
-    expire, when it is the seconds until that fence expires (1 to 60). A knowledge report
-    or a correction answers it when the directory that names the token's person could not
-    be read, or when its write fence stayed contended: resend the same call. A list at
+    that was not read asks for 5 s, a brief save whose insert was not confirmed asks for
+    30 s, or a memory deletion met a write fence left to expire, when it is the seconds
+    until that fence expires (1 to 60). A knowledge report or a correction answers it
+    when the directory that names the token's person could not be read, or when its
+    write fence stayed contended: resend the same call. A list at
     another time answers it when each of its three readings of a page met an erasure the
     reading before it lacked: resend once the erasures have landed. `cost.summary` answers
     it when the cost rollup refreshed between its two reads three times running: resend
@@ -1215,6 +1240,14 @@ class BackendUnavailableError(LoomServerError):
     the same call, which writes the same decision. `entity.history` answers it with
     `reason: "identity_unavailable"` to a continuation by `entity` whose identity could
     not be read: resend the same cursor.
+
+    `session.brief_save` answers it with `outcome_unknown: true` once its insert was
+    sent and the claim it holds ran out or the insert was not confirmed: the revision may
+    be stored. Sent again after `retry_after_s` (30 s, by when an unconfirmed insert can
+    no longer land), the save answers `already-saved` when the brief's newest revision
+    holds its session and `event_cursor`; otherwise it is merged again, and items the
+    model words differently are kept twice. Before the insert it answers without the
+    field, and nothing was written.
 
     The router sends the code without raising this class; on an operator change it means
     the change may have been made.
@@ -1644,8 +1677,69 @@ def _with_help_link(headers: dict[str, str] | None, detail: object) -> dict[str,
 
 def loads_keeping_non_finite(text: str) -> Any:
     """JSON text parsed with any non-finite number (`Infinity`, `NaN`) kept as a
-    string, so the result serialises again: a 422 echoes what a client sent."""
+    string, so the result serialises again: a constraint of a 422's error may hold one."""
     return json.loads(text, parse_constant=str)
+
+
+def items_keeping_non_finite(text: str) -> Iterator[Any]:
+    """The items of a JSON array written without whitespace between them, decoded one
+    at a time as `loads_keeping_non_finite` decodes them: a reader that stops early
+    decodes none of the rest."""
+    decode = json.JSONDecoder(parse_constant=str).raw_decode
+    at = 1
+    while text[at] != "]":
+        item, at = decode(text, at)
+        yield item
+        if text[at] == ",":
+            at += 1
+
+
+ERRORS_LISTED = 20  # not a setting: a wire bound of a validation refusal
+ERROR_TEXT_CHARS = 500  # not a setting: a wire bound of a validation refusal
+LOC_SEGMENTS = 16  # not a setting: a wire bound of a validation refusal
+LOC_SEGMENT_CHARS = 64  # not a setting: a wire bound of a validation refusal
+_CUT = "…"
+
+
+def cut_text(text: str, chars: int) -> str:
+    """`text` when it is at most `chars` characters, else its first `chars - 1` and `…`."""
+    return text if len(text) <= chars else text[: chars - 1] + _CUT
+
+
+def _listed_loc(loc: Sequence[Any]) -> list[Any]:
+    kept = [
+        cut_text(segment, LOC_SEGMENT_CHARS) if isinstance(segment, str) else segment
+        for segment in loc[:LOC_SEGMENTS]
+    ]
+    return kept if len(loc) <= LOC_SEGMENTS else [*kept[: LOC_SEGMENTS - 1], _CUT]
+
+
+def _listed_error(error: dict[str, Any]) -> dict[str, Any]:
+    listed: dict[str, Any] = {}
+    if "type" in error:
+        listed["type"] = error["type"]
+    if "loc" in error:
+        listed["loc"] = _listed_loc(error["loc"])
+    if "msg" in error:
+        listed["msg"] = cut_text(str(error["msg"]), ERROR_TEXT_CHARS)
+    ctx = {
+        name: cut_text(value, ERROR_TEXT_CHARS) if isinstance(value, str) else value
+        for name, value in (error.get("ctx") or {}).items()
+        if not isinstance(value, list | dict)
+    }
+    if ctx:
+        listed["ctx"] = ctx
+    return listed
+
+
+def listed_errors(errors: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The errors a validation refusal lists: the first `ERRORS_LISTED` of `errors`,
+    each with its `type`, its `loc` (at most `LOC_SEGMENTS` segments, a string one at
+    most `LOC_SEGMENT_CHARS` characters), its `msg` and the scalar values of its `ctx`
+    (each text at most `ERROR_TEXT_CHARS` characters). A cut is marked `…`. No error
+    has `input`, and a `msg` or `ctx` text that quotes a value of the call is cut like
+    any other."""
+    return [_listed_error(error) for error in itertools.islice(errors, ERRORS_LISTED)]
 
 
 def register_exception_handler(app: FastAPI) -> None:
@@ -1688,7 +1782,11 @@ def register_exception_handler(app: FastAPI) -> None:
 
     @app.exception_handler(RequestValidationError)
     async def _handle_request_validation(_: Request, exc: RequestValidationError) -> JSONResponse:
-        # FastAPI's own 422, except that a non-finite input (`1e400`) is echoed as a
-        # string: JSON has no inf, and the response would fail as a 500.
-        errors = loads_keeping_non_finite(json.dumps(jsonable_encoder(exc.errors())))
+        # FastAPI's own 422 with the errors a refusal lists (`listed_errors`). An error's
+        # `input` is dropped before the encode, so no value of the body is serialised.
+        first = [
+            {name: value for name, value in error.items() if name not in ("input", "url")}
+            for error in itertools.islice(exc.errors(), ERRORS_LISTED)
+        ]
+        errors = listed_errors(loads_keeping_non_finite(json.dumps(jsonable_encoder(first))))
         return JSONResponse(status_code=422, content=flag_response({"detail": errors}))

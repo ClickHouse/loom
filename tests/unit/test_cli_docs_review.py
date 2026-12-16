@@ -8,10 +8,13 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import shlex
+import time
 from pathlib import Path
 from typing import Any
 
 import pytest
+from loom import cli
 from loom._person_only import LIMIT_TEXT
 from loom.cli_docs import CLI_TEXT
 from loom.cli_docs_review import actor_label
@@ -586,6 +589,28 @@ def test_review_policy_prints_then_applies_with_the_stored_owner_and_tags(
         "tags": tags,
         "document_review": "agent_drafts",
     }
+
+
+def test_a_row_that_is_not_saved_names_the_drafts_listing_of_its_run(
+    wired: Wire, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """Fails when the refusal of a row the saved drafts listing lacks names
+    `loom docs drafts` without the `--org`, `--server` or `--profile` the run was given
+    (run as printed, it lists the drafts of the default session's server and org), or
+    names one for a run given none."""
+    login = {"server": BASE_URL, "access_token": "t", "expires_at": int(time.time()) + 3600}
+    (tmp_path / "credentials").write_text(json.dumps({"profiles": {"work": login}}))
+    server = wired(ScriptedServer())
+    session = ["--server", BASE_URL, "--profile", "work"]
+    listing = shlex.join(["loom", "docs", "drafts", "--org", "acme", *session])
+    refusal = (
+        "loom docs diff: no row 2 in a drafts listing from this server and org; run `{}` first\n"
+    )
+    assert docs(capsys, "diff", "--row", "2", *session) == (2, "", refusal.format(listing))
+    assert session_of(listing) == ("acme", BASE_URL, "work")
+    assert cli.main(["docs", "diff", "--row", "2"]) == 2
+    assert capsys.readouterr().err == refusal.format("loom docs drafts")
+    assert server.bodies == {}
 
 
 def test_the_printed_commands_carry_the_session_options(

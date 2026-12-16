@@ -302,9 +302,14 @@ end
 
 `LOOM_LOG_LEVEL` takes the same names as the server and the Python SDK (`warning`,
 `critical`, ...); a value it can't read is logged as a warning and `:warn` applies. The
-API key never reaches the logger: credential headers (`Authorization`, `X-Api-Key`,
-cookies) show only their scheme and last four characters, and any bearer token in a line
-is rewritten the same way (`Loom::Logging.redact_headers`, `Loom::Logging.redact_text`).
+API key never reaches the logger: a credential header (`Authorization`,
+`Proxy-Authorization`, `X-Api-Key`, `Cookie`, `Set-Cookie`) is logged as `…` followed by
+the last four characters of the last word of its value, and by none when that word is
+eight characters or fewer; `Authorization` and `Proxy-Authorization` keep their scheme
+word when it is `Bearer`, `Basic` or `Token` in any letter case (`Bearer …1234`), a
+`Basic` credential shows no character, and a value of one word is all secret. Any bearer
+token in a line is rewritten the same way (`Loom::Logging.redact_headers`,
+`Loom::Logging.redact_text`).
 The `debug` line names the server and the op, not the request address. It,
 `client.inspect` and `Loom.configuration.inspect` name the server without any
 `user:password@`, query or fragment (`Loom::Logging.server_shown`), and neither `inspect`

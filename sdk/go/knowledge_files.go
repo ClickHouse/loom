@@ -341,7 +341,9 @@ func (c *clientTransport) fileOnce(
 	ctx = context.WithValue(ctx, redirectStateKey{}, redirects)
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+"/v1/"+op+"?"+query.Encode(), bytes.NewReader(body))
 	if err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", op, err)
+		// The op and the encoded query always parse, so the address is what did not.
+		// The error names the option and holds no part of the address.
+		return nil, nil, fmt.Errorf("%s: %w", op, errBaseURL)
 	}
 	contentType, accept := "", "application/octet-stream"
 	if method == http.MethodPost {

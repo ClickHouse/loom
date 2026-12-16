@@ -6,6 +6,12 @@ order. A map is written after its document row, at the row's own revision, and r
 key: a read names the revisions it serves. The table is the one home of a meeting's
 topic, participants, recording start and link. ClickHouse under either storage
 authority.
+
+A recording source's link switch rewrites its maps' link: a new version of each row
+with the link blanked or set, copied whole from the newest version (`blank_links`,
+`set_link`). The copy filters on key columns in an inner query, since the replaced
+column's alias would shadow the stored one, and the caller reads the rows back:
+an `INSERT … SELECT` reports no written rows.
 """
 
 from __future__ import annotations
@@ -15,8 +21,9 @@ import math
 import time
 from collections.abc import Mapping, Sequence
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, TypedDict, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, TypedDict, cast
 
+from server.core import ch_params
 from server.core.datetimes import as_aware_utc
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.discussion import Kind, Participant, TimePrecision, Turn, TurnMap
@@ -284,6 +291,167 @@ async def has_turn_map(
     return row is not None
 
 
+# The live documents of a source in a namespace: its tag.
+_TAGGED = (
+    "SELECT source_uri FROM loom.documents FINAL "
+    "WHERE org = {org:String} AND namespace = {namespace:String} AND has(tags, {tag:String})"
+)
+_PAIRS = "(source_uri, revision) IN {keys:Array(Tuple(String, UInt64))}"
+# A map's newest version whole, with its link replaced: the inner query filters on the
+# stored columns, never on the replaced one.
+_RELINK = (
+    f"INSERT INTO {TABLE} "
+    "SELECT * REPLACE ({link:String} AS recording_link, {version:UInt64} AS version) "
+    f"FROM (SELECT * FROM {TABLE} FINAL "
+    "WHERE org = {org:String} AND namespace = {namespace:String} AND "
+)
+
+
+class UnlinkedKey(NamedTuple):
+    """A map of a live transcript that serves no recording link, and its recording."""
+
+    source_uri: str
+    revision: int
+    version: int
+    item_id: str  # the store's instance id the document was read from
+
+
+async def linked_keys(
+    org: str, namespace: str, tag: str, *, limit: int, ch: _CHClient | None = None
+) -> list[tuple[str, int, int]]:
+    """(source_uri, revision, version) of up to `limit` maps of the source's documents
+    (`tag`) that hold a recording link, any revision."""
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT t.source_uri AS source_uri, t.revision AS revision, t.version AS version "
+        f"FROM {TABLE} AS t FINAL "
+        "WHERE t.org = {org:String} AND t.namespace = {namespace:String} "
+        f"AND t.recording_link != '' AND t.source_uri IN ({_TAGGED}) "
+        "LIMIT {limit:UInt32}",
+        {"org": org, "namespace": namespace, "tag": tag, "limit": limit},
+    )
+    return [(str(r["source_uri"]), int(r["revision"]), int(r["version"])) for r in rows]
+
+
+async def linked_among(
+    org: str, namespace: str, keys: Sequence[tuple[str, int]], *, ch: _CHClient | None = None
+) -> set[tuple[str, int]]:
+    """The (source_uri, revision) of `keys` whose newest map version still holds a link."""
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        f"SELECT source_uri, revision FROM {TABLE} FINAL "
+        f"WHERE org = {{org:String}} AND namespace = {{namespace:String}} AND {_PAIRS} "
+        "AND recording_link != ''",
+        {"org": org, "namespace": namespace, "keys": [tuple(k) for k in keys]},
+        "keys",
+    )
+    return {(str(r["source_uri"]), int(r["revision"])) for r in rows}
+
+
+async def blank_links(
+    org: str,
+    namespace: str,
+    keys: Sequence[tuple[str, int]],
+    *,
+    version: int,
+    ch: _CHClient | None = None,
+) -> None:
+    """A new version, past every one of them, of each map at `keys` with no link."""
+    client = ch or _default_client()
+    for part in ch_params.chunks([tuple(k) for k in keys]):
+        await client.execute(
+            f"{_RELINK}{_PAIRS})",
+            {"org": org, "namespace": namespace, "keys": part, "link": "", "version": version},
+        )
+
+
+async def set_link(
+    org: str,
+    namespace: str,
+    uri: str,
+    revision: int,
+    link: str,
+    *,
+    version: int,
+    ch: _CHClient | None = None,
+) -> None:
+    """A new version, at `version`, of the map at (uri, revision) holding `link`."""
+    await (ch or _default_client()).execute(
+        f"{_RELINK}source_uri = {{uri:String}} AND revision = {{revision:UInt64}})",
+        {
+            "org": org,
+            "namespace": namespace,
+            "uri": uri,
+            "revision": revision,
+            "link": link,
+            "version": version,
+        },
+    )
+
+
+async def unlinked_keys(
+    org: str,
+    namespace: str,
+    tag: str,
+    *,
+    after: str,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[UnlinkedKey]:
+    """Up to `limit` maps of the source's live documents (`tag`) past `after` by address,
+    in address order, that hold no link and place their turns; each with the instance id
+    its document was read from."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT t.source_uri AS source_uri, t.revision AS revision, t.version AS version, "
+        f"d.item_id AS item_id FROM {TABLE} AS t FINAL "
+        "INNER JOIN (SELECT source_uri, revision, "
+        "JSONExtractString(metadata, 'ingested_from') AS item_id FROM loom.documents FINAL "
+        "WHERE org = {org:String} AND namespace = {namespace:String} "
+        "AND superseded_at IS NULL AND has(tags, {tag:String}) "
+        "AND source_uri > {after:String}) AS d "
+        "ON t.source_uri = d.source_uri AND t.revision = d.revision "
+        "WHERE t.org = {org:String} AND t.namespace = {namespace:String} "
+        "AND t.recording_link = '' AND t.time_precision != 'section' "
+        "ORDER BY t.source_uri LIMIT {limit:UInt32}",
+        {"org": org, "namespace": namespace, "tag": tag, "after": after, "limit": limit},
+    )
+    return [
+        UnlinkedKey(str(r["source_uri"]), int(r["revision"]), int(r["version"]), str(r["item_id"]))
+        for r in rows
+    ]
+
+
+async def source_document_count(
+    org: str, namespace: str, tag: str, *, ch: _CHClient | None = None
+) -> int:
+    """How many live transcripts the source's documents (`tag`) hold."""
+    row = await (ch or _default_client()).query_one(
+        "SELECT count() AS n FROM loom.documents FINAL "
+        "WHERE org = {org:String} AND namespace = {namespace:String} "
+        "AND superseded_at IS NULL AND has(tags, {tag:String}) "
+        "AND JSONExtractString(metadata, 'ingested_format') = 'transcript'",
+        {"org": org, "namespace": namespace, "tag": tag},
+    )
+    return int((row or {}).get("n") or 0)
+
+
+async def topics(
+    org: str, keys: Sequence[MapKey], *, ch: _CHClient | None = None
+) -> dict[MapKey, str]:
+    """The topic of each map of `keys` that has one. No key, no read."""
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        f"SELECT namespace, source_uri, revision, topic FROM {TABLE} FINAL "
+        f"WHERE org = {{org:String}} AND {_KEYS}",
+        {"org": org, "keys": sorted(set(keys))},
+        "keys",
+    )
+    return {
+        (str(r["namespace"]), str(r["source_uri"]), int(r["revision"])): str(r["topic"])
+        for r in rows
+        if r.get("topic")
+    }
+
+
 async def revisions_of(
     ch: _CHClient, org: str, namespace: str, uris: Sequence[str]
 ) -> set[tuple[str, int]]:
@@ -315,13 +483,21 @@ __all__ = [
     "TABLE",
     "MapKey",
     "TurnRow",
+    "UnlinkedKey",
+    "blank_links",
     "delete_revisions",
     "has_turn_map",
     "item_rows",
+    "linked_among",
+    "linked_keys",
     "revisions_of",
+    "set_link",
+    "source_document_count",
+    "topics",
     "turn_map_of",
     "turn_maps",
     "turn_maps_many",
     "turn_row",
+    "unlinked_keys",
     "write_turn_maps",
 ]

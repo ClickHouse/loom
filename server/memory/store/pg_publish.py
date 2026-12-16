@@ -32,6 +32,7 @@ from server.core.error_summary import error_summary
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.insights.domain.audit_verify import REQUEUE_EVENT
+from server.memory.domain.record_kinds import KINDS
 from server.memory.store import pg_memory, review_gate
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.pg_memory import (
@@ -42,7 +43,7 @@ from server.memory.store.pg_memory import (
     AdmissionMoved,
     Committed,
 )
-from server.memory.store.records import tombstone_decision_records
+from server.memory.store.records import tombstone_kind_records
 from server.memory.store.rows import identity_key, next_version
 from server.memory.store.sql import _SEQUENTIAL
 from server.observability import pg_pipeline
@@ -64,12 +65,6 @@ async def read_partitions() -> dict[str, Partition | None]:
     )
     keys = {str(r["name"]): str(r["partition_key"]) for r in rows}
     return {t: partition_of(keys.get(t, "")) for t in SENT_TABLES}
-
-
-def blocks(rows: list[dict[str, Any]], partition: Partition | None) -> list[list[dict[str, Any]]]:
-    """`rows` in one insert, or for a partitioned table in blocks of at most 100
-    partitions (`partition_blocks`)."""
-    return [rows] if partition is None else partition_blocks(rows, partition)
 
 
 class WriterNotWired(RuntimeError):
@@ -192,7 +187,7 @@ async def publish(
 ) -> None:
     """Publish a commit through this process's batch (`pg_batch`): its rows, audit rows
     and the search `documents` its writer built, in one flush with every other commit
-    queued, then the old vectors it retires and the decision records. The commit stands
+    queued, then the old vectors it retires and the kind records. The commit stands
     whatever fails there: a failed insert or vector retirement is PublicationPending
     (`committed`), never an error a retry without an idempotency key would write again,
     and leaves the rest to the delivery worker; a record left owed is the worker's
@@ -224,16 +219,16 @@ async def publish_rows(
     the call; the audit rows' error is returned, for the delivery worker to count once its
     search documents are in (LOOM_PG_DELIVERY_MAX_ATTEMPTS). `retried`: an earlier attempt
     may have stored some of the audit rows, which are not inserted again. `partitions`: a
-    partitioned table's rows go in blocks (`blocks`)."""
+    partitioned table's rows go in blocks (`partition_blocks`)."""
     ch = ch or _default_client()
     split = partitions or {}
 
     async def memory_rows() -> None:
-        for block in blocks([dict(r) for r in rows], split.get("memory")):
+        for block in partition_blocks([dict(r) for r in rows], split.get("memory")):
             await insert_memory_versions(block, ch=ch, published=True)
 
     async def audit_rows() -> None:
-        for block in blocks([dict(a) for a in audits], split.get("audit_log")):
+        for block in partition_blocks([dict(a) for a in audits], split.get("audit_log")):
             await insert_audit_rows(block, ch=ch, retried=retried)
 
     with pg_lease.leased(deadline):
@@ -279,28 +274,30 @@ async def retire_old_vectors(
 
 
 class OwedRecord(NamedTuple):
-    """A delivery that owes its deleted decision's record retirement."""
+    """A delivery that owes the record retirement of its deleted requirement, hypothesis,
+    experiment or decision row."""
 
     row: Mapping[str, Any]
     delivery: tuple[str, str, int]  # (org, namespace, seq)
     token: int
 
 
-async def retire_decision_records(
+async def retire_kind_records(
     owing: Sequence[OwedRecord], *, deadline: float, ch: _CHClient
 ) -> BaseException | None:
-    """Retire the records of the deleted decisions these deliveries owe, a namespace at a
-    time, and clear each namespace's target as it lands. Here the delete is committed,
-    whatever its writer's answer was; the retirement keeps a record whose writer the
-    authority holds live, or written since. A namespace that fails stays owed and the
-    rest go on, but a Postgres outage stops the rest (they stay owed); the first error is
-    returned: the delivery worker counts a refusal, and releases its claims on an outage."""
-    by_ns: dict[tuple[str, str], list[OwedRecord]] = {}
+    """Retire the records of the deleted kind rows these deliveries owe, a namespace and
+    kind at a time (a kind's records are its type's schema), and clear each group's target
+    as it lands. Here the delete is committed, whatever its writer's answer was; the
+    retirement keeps a record whose writer the authority holds live, or written since. A
+    group that fails stays owed and the rest go on, but a Postgres outage stops the rest
+    (they stay owed); the first error is returned: the delivery worker counts a refusal,
+    and releases its claims on an outage."""
+    groups: dict[tuple[str, str, str], list[OwedRecord]] = {}
     for owed in owing:
         org, namespace, _ = owed.delivery
-        by_ns.setdefault((org, namespace), []).append(owed)
+        groups.setdefault((org, namespace, str(owed.row["memory_type"])), []).append(owed)
     first: BaseException | None = None
-    for (org, namespace), group in by_ns.items():
+    for (org, namespace, kind), group in groups.items():
         keys = sorted({str(o.row["memory_key"]) for o in group})
         try:
             # Drawn before the live read: a record written after it is above it, within
@@ -309,11 +306,19 @@ async def retire_decision_records(
             # Read durably: a writer's absence retires its record. A lease spent before the
             # read counts as the send's; one the standby wait ended is an outage.
             pg_lease.check_lease(deadline)
-            live = await pg_memory.live_decision_writers(org, namespace, keys, durable=True)
+            live = await pg_memory.live_kind_writers(
+                org, namespace, keys, memory_type=kind, durable=True
+            )
             pg_lease.check_lease_after_durable_read(deadline)
             with pg_lease.leased(deadline):
-                await tombstone_decision_records(
-                    org, namespace, keys, version=version, ch=ch, live=live
+                await tombstone_kind_records(
+                    org,
+                    namespace,
+                    keys,
+                    schema=KINDS[kind].schema,
+                    version=version,
+                    ch=ch,
+                    live=live,
                 )
             await pg_memory.complete(
                 [o.delivery for o in group],
@@ -322,7 +327,8 @@ async def retire_decision_records(
             )
         except Exception as e:  # noqa: BLE001 — the rows stand; the record stays owed
             log.warning(
-                "decision record retirement still owed in %s/%s: %s",
+                "%s record retirement still owed in %s/%s: %s",
+                kind,
                 org,
                 namespace,
                 error_summary(e),

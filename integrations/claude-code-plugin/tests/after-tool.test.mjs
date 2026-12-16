@@ -12,7 +12,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { hostEnv } from "./host-env.mjs";
-import { codeStashPath, followsCodeAnswer, recordsToolCall, shouldObserve } from "../lib/after-tool.mjs";
+import {
+  codeStashPath,
+  followsCodeAnswer,
+  observesCall,
+  recordsToolCall,
+  runsPluginListing,
+  shouldObserve,
+} from "../lib/after-tool.mjs";
 import { readRecalledStash } from "../lib/run-hook.mjs";
 
 const SESSION = "after-tool-1";
@@ -73,6 +80,36 @@ test("a Loom memory read is recorded for its served keys, whatever the skip list
     }
     assert.equal(recordsToolCall(call(`${LOOM}loom_memory_set`), env, tmp), false);
     assert.equal(recordsToolCall(call(`${LOOM}loom_search`), { LOOM_MODE: "code" }, tmp), false);
+  });
+});
+
+// The loom-runs skill's call: its helper line, then the script's command.
+const LISTING =
+  'LR="${CLAUDE_PLUGIN_ROOT:-$(ls -d ~/.codex/plugins/cache/loom/loom/*/ 2>/dev/null | sort -V | tail -1)}"; ' +
+  'LU="${LR%/}/bin/loom-runs.mjs"; LN="${LR%/}/bin/loom-node"; sh "$LN" "$LU" list';
+
+test("runsPluginListing: a shell call that runs the listing script, as a string or Codex's argv", () => {
+  assert.equal(runsPluginListing({ command: LISTING }), true);
+  assert.equal(runsPluginListing({ command: ["bash", "-lc", LISTING] }), true);
+  assert.equal(runsPluginListing({ command: "node /x/bin/loom-runs.mjs questions" }), true);
+  assert.equal(runsPluginListing({ command: "node C:\\Users\\me\\plugin\\bin\\loom-runs.mjs list" }), true);
+  for (const command of ["cat notes.txt", "loom runs", "node my-loom-runs.mjs", "cp loom-runs.mjs.bak /tmp"]) {
+    assert.equal(runsPluginListing({ command }), false, command);
+  }
+  assert.equal(runsPluginListing(undefined), false);
+});
+
+test("the listing script's call is never observed, whatever the skip list names", () => {
+  const listing = call("Bash", { command: LISTING });
+  for (const skip of [undefined, "", "Read,mcp__other__*"]) {
+    assert.equal(observesCall(listing, skip), false, String(skip));
+    assert.equal(observesCall(grep, skip), true, String(skip));
+  }
+  withTmp((tmp) => {
+    for (const LOOM_MODE of ["memory", "both"]) {
+      assert.equal(recordsToolCall(listing, { LOOM_MODE }, tmp), false, LOOM_MODE);
+      assert.equal(recordsToolCall(call("Bash", { command: "npm test" }), { LOOM_MODE }, tmp), true, LOOM_MODE);
+    }
   });
 });
 

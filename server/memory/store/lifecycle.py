@@ -22,6 +22,8 @@ from server.core.error_summary import error_summary
 from server.core.repo_base import _CHClient, _default_client
 from server.core.shielded import finish_cleanup
 from server.memory.domain.lock import assert_unlocked
+from server.memory.domain.memory_types import KIND_TYPES
+from server.memory.domain.record_kinds import KINDS
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import pg_memory, pg_publish
@@ -37,7 +39,7 @@ from server.memory.store.inserts import (
     insert_memory_versions,
 )
 from server.memory.store.reads import heads_by_ids, memory_rows_by_identity_keys
-from server.memory.store.records import tombstone_decision_records
+from server.memory.store.records import tombstone_kind_records
 from server.memory.store.redaction import delete_by_key
 from server.memory.store.rows import (
     IdentityKey,
@@ -50,6 +52,7 @@ from server.memory.store.rows import (
     next_version,
     row_field,
     version_over,
+    written_now,
 )
 from server.memory.store.sql import _MEMORY_FINAL_PROJECTION, _SEQUENTIAL
 from server.observability import degradations
@@ -75,6 +78,7 @@ async def write_versions_by_ids(
     exact: bool = False,
     guard_sha256: Mapping[str, str] | None = None,
     whole: bool = False,
+    carry: tuple[str, ...] = (),
 ) -> int:
     """Write a new version of each live row in `memory_ids`: `update(existing)`'s
     overrides on every persisted column carried forward, a fresh `version` unless it
@@ -91,7 +95,9 @@ async def write_versions_by_ids(
     rows (`mirror_status_to_embeddings(judged=True)`). `strict`: a failed status
     mirror raises instead of being logged. `exact`: the rows are committed only over the
     heads read here, else 503 (`insert_versions_over_heads`). `whole`: with an id that is
-    not found or that `skip` leaves, nothing is written.
+    not found or that `skip` leaves, nothing is written. `carry`: columns the vector rows
+    copy from every row written, active ones included (a kind row's `tags` and
+    `memory_type`), as well as its status.
     Returns the rows written, or confirmed."""
 
     if not memory_ids:
@@ -151,20 +157,31 @@ async def write_versions_by_ids(
             if on_unconfirmed is not None
             else [r for r in rows if heads.get(_key_in_org(r), -1) <= int(r["version"])]
         )
-    await _mirror_statuses(rows, ch=ch, judged=judged, strict=strict, sequential=strong)
+    await _mirror_statuses(
+        rows, ch=ch, judged=judged, strict=strict, sequential=strong, carry=carry
+    )
     return len(confirmed)
 
 
 async def _mirror_statuses(
-    rows: list[dict[str, Any]], *, ch: Any, judged: bool, strict: bool, sequential: bool
+    rows: list[dict[str, Any]],
+    *,
+    ch: Any,
+    judged: bool,
+    strict: bool,
+    sequential: bool,
+    carry: tuple[str, ...],
 ) -> None:
     """A status change on loom.memory mirrored onto the row memory.search reads: the pool
     filters and penalises on memory_embeddings.status, so without it search would keep
-    admitting superseded and unpenalised conflicted rows."""
-    status_changes = [r for r in rows if r.get("status") and r.get("status") != "active"]
-    if status_changes:
+    admitting superseded and unpenalised conflicted rows. With `carry`, every row is
+    mirrored with those columns too, since a search reads them from the vector row."""
+    mirrored = (
+        rows if carry else [r for r in rows if r.get("status") and r.get("status") != "active"]
+    )
+    if mirrored:
         await mirror_status_to_embeddings(
-            status_changes, ch=ch, judged=judged, strict=strict, sequential=sequential
+            mirrored, ch=ch, judged=judged, strict=strict, sequential=sequential, carry=carry
         )
 
 
@@ -665,6 +682,8 @@ async def reject_by_identity(
             "status": "rejected",
             "rejection_reason": reason,
             "version": version_over(row, version),
+            # A status write is a write: a review compares the head's time with its record.
+            "updated_at": written_now(),
         }
 
     await write_versions_by_ids(
@@ -693,7 +712,7 @@ async def _reject_heads(
 ) -> list[str]:
     """`reject_by_identity` under the Postgres authority: each head takes the status as a
     revision committed only over the version read, and its vectors move to that version
-    under the commit's lease (`_reject_vectors`), so an older search document still owed
+    under the commit's lease (`_status_vectors`), so an older search document still owed
     lands under them; a head written since is read again, and `skip` and the lock judge
     it again."""
     for _ in range(settings.pg_admission_rounds):
@@ -706,34 +725,91 @@ async def _reject_heads(
         ]
         for h in heads:
             assert_unlocked(h, "delete", op="memory.reject")
-        rows = [
-            build_memory_version_row(
-                h, status="rejected", rejection_reason=reason, version=version_over(h)
-            )
-            for h in heads
-        ]
-        if not rows:
+        if not heads:
             return []
-        try:
-            await insert_versions_over_heads(
-                rows, heads, ch=ch, then=functools.partial(_reject_vectors, rows, ch=ch)
-            )
+        if await _write_status(heads, status="rejected", reason=reason, ch=ch):
             return [str(h.memory_id) for h in heads]  # the pass that committed
-        except pg_memory.AdmissionContendedError:
-            continue  # a head moved since the read: read them again
     raise pg_memory.AdmissionContendedError("the key's heads kept changing")
 
 
-async def _reject_vectors(rows: list[dict[str, Any]], *, ch: Any) -> int:
-    """Copy each rejected head's own vectors at its version as 'rejected' and retire every
-    other vector below that version with no text (`reject_embedding_rows`); a redacted,
-    unhashed or unembedded head keeps none."""
+async def _write_status(heads: list[MemoryRow], *, status: str, reason: str, ch: Any) -> bool:
+    """Under Postgres, each head's status as a revision committed only over the version
+    read, its vectors moved under the commit's lease (`_status_vectors`); False when a head
+    moved since the read, so the caller reads them again. True for no head."""
+    rows = [
+        build_memory_version_row(
+            h,
+            status=status,
+            rejection_reason=reason,
+            version=version_over(h),
+            updated_at=written_now(),
+        )
+        for h in heads
+    ]
+    if not rows:
+        return True
+    try:
+        await insert_versions_over_heads(
+            rows, heads, ch=ch, then=functools.partial(_status_vectors, rows, status=status, ch=ch)
+        )
+    except pg_memory.AdmissionContendedError:
+        return False
+    return True
+
+
+async def _status_vectors(rows: list[dict[str, Any]], *, status: str, ch: Any) -> int:
+    """Copy each head's own vectors at its version with `status` and retire every other
+    vector below that version with no text (`reject_embedding_rows`); a redacted, unhashed
+    or unembedded head keeps none."""
     items = []
     for r in rows:
         sha = str(r.get("content_sha256") or "")
         keeps_vectors = is_content_hash(sha) and pg_memory.embedded(r)
         items.append((identity_key(r), int(r["version"]), sha if keeps_vectors else None))
-    return await reject_embedding_rows(items, ch=ch)
+    return await reject_embedding_rows(items, status=status, ch=ch)
+
+
+async def reopen_by_id(
+    org: str, namespace: str, memory_id: str, *, ch: _CHClient | None = None
+) -> bool:
+    """Set a rejected row back to `active` and clear its `rejection_reason`: the Revise a
+    person's withdrawn mark makes (decision.review withdraw). Committed only over the head
+    read; a head that is no longer `rejected` is left (False). Its vectors follow the
+    status, as a reject moves them. Under Postgres, `_reopen_heads`."""
+    ch = ch or _default_client()
+    if pg.enabled():
+        return await _reopen_heads(org, namespace, memory_id, ch=ch)
+    written: list[dict[str, Any]] = []
+    n = await write_versions_by_ids(
+        org,
+        [memory_id],
+        lambda row: {"status": "active", "rejection_reason": "", "updated_at": written_now()},
+        namespace=namespace,
+        ch=ch,
+        skip=lambda row: row.status != "rejected",
+        strong=True,
+        strict=True,
+        exact=True,
+        whole=True,
+        on_written=written.extend,
+    )
+    if written:
+        # write_versions_by_ids mirrors only a status other than active.
+        await mirror_status_to_embeddings(written, ch=ch, strict=True, sequential=True)
+    return n > 0
+
+
+async def _reopen_heads(org: str, namespace: str, memory_id: str, *, ch: Any) -> bool:
+    """`reopen_by_id` under the Postgres authority, as `_reject_heads` writes a reject: a
+    head written since the read is read again and judged again."""
+    for _ in range(settings.pg_admission_rounds):
+        found = await pg_memory.heads_by_ids(org, namespace, [memory_id])
+        heads = [h for h in map(_hydrate, found.values()) if h.status == "rejected"]
+        if not heads:
+            return False
+        if await _write_status(heads, status="active", reason="", ch=ch):
+            return True
+    raise pg_memory.AdmissionContendedError("the decision's head kept changing")
 
 
 async def consolidated_dependents_of(
@@ -1294,16 +1370,16 @@ async def tombstone_cascade_by_ids(
     tombstone version (`memory_change`), for the caller's webhook events."""
     ch = ch or _default_client()
     tombstoned: list[dict[str, Any]] = []
-    decisions: set[str] = set()
+    kinds: dict[str, set[str]] = {}  # each kind's keys
     # The tombstones' version, which the vector retire carries: drawn on first use, once
     # every row is read, so a write that landed before the read sorts below it, and above
     # a head written on a replica whose clock is ahead.
     drawn: int | None = None
-    decision_version = 0  # the highest of the decision rows' tombstones
+    kind_version = 0  # the highest of the kind rows' tombstones
     listed = {str(m) for m in memory_ids}
 
     def _tombstone(existing: MemoryRow) -> dict[str, Any]:
-        nonlocal drawn, decision_version
+        nonlocal drawn, kind_version
         if beside is not None:
             mid = str(existing.memory_id)
             if (other := beside.get(mid)) is not None:
@@ -1316,9 +1392,9 @@ async def tombstone_cascade_by_ids(
             drawn = next_version()
         v = version_over(existing, drawn)
         tombstoned.append(memory_change(existing, v))
-        if existing.memory_type == "decision":
-            decisions.add(existing.memory_key)
-            decision_version = max(decision_version, v)
+        if existing.memory_type in KIND_TYPES:
+            kinds.setdefault(existing.memory_type, set()).add(existing.memory_key)
+            kind_version = max(kind_version, v)
         overrides: dict[str, Any] = {
             "status": "tombstoned",
             "tombstoned_at": when,
@@ -1344,15 +1420,19 @@ async def tombstone_cascade_by_ids(
     )
     if not written:
         return []
-    # A decision's record goes with its writer's row, as on memory.delete; under Postgres
-    # the tombstone's publication retires it (`pg_publish.retire_decision_records`).
-    keys = sorted(decisions)
-    if keys and not pg.enabled():
+    # A kind's record goes with its writer's row, as on memory.delete; under Postgres the
+    # tombstone's publication retires it (`pg_publish.retire_kind_records`).
+    if pg.enabled():
+        return tombstoned
+    for kind, keys in sorted(kinds.items()):
         try:
-            await tombstone_decision_records(org, namespace, keys, version=decision_version, ch=ch)
+            await tombstone_kind_records(
+                org, namespace, sorted(keys), schema=KINDS[kind].schema, version=kind_version, ch=ch
+            )
         except Exception as e:  # noqa: BLE001 — the row tombstones stand
             _log.warning(
-                "decision records not retired in %s/%s for %d key(s): %s",
+                "%s records not retired in %s/%s for %d key(s): %s",
+                kind,
                 org,
                 namespace,
                 len(keys),

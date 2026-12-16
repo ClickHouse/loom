@@ -74,7 +74,7 @@ import {
   resolveRetryPolicy,
 } from "./retry.js";
 import { retryAfterFrom, retryHint } from "./retry-after.js";
-import { envVar, isBrowser, runtimeIdent } from "./runtime.js";
+import { envVar, HEADER_TEXT, isBrowser, runtimeIdent } from "./runtime.js";
 import {
   boundProtection,
   decodeAnswer,
@@ -150,9 +150,6 @@ export interface CallOptions {
   /** Per-call retry override; `{ maxAttempts: 1 }` disables retries for this call. */
   retry?: RetryOverride;
 }
-
-/** Printable ASCII: what every runtime's fetch carries in a header value. */
-const HEADER_TEXT = /^[\x20-\x7e]+$/;
 
 /** `runId` as an `X-Loom-Run-Id` value, or `undefined` when it names no run or cannot be a
  *  header value: a label never fails the call it is on. */

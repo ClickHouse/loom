@@ -227,6 +227,13 @@ def emit_agent_event(
     request's argument object; only its allow-listed projection reaches the
     row (event_args.project_args). Never the text.
     """
+    from server.observability.consumer import startup_recall
+
+    # The startup recall an MCP `initialize` runs is not a call the client made: a row of
+    # it would read as the caller's own pack to every reader that grades, bills or gates
+    # on the ledger. Its read receipts record what it served.
+    if startup_recall():
+        return
     from server.observability import cost_accumulator, sli
     from server.observability.event_args import (
         bounded_error,

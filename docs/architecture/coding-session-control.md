@@ -135,7 +135,9 @@ over the record, so no reader sees half of one. It holds:
   `/clear` was off;
 - `client`: the client whose hook wrote the record first;
 - `main_root`: the main checkout git named at the start that created the record
-  ([the record's main root](#the-records-main-root)).
+  ([the record's main root](#the-records-main-root));
+- `work`: the workstream the session is bound to, or `null`
+  ([workstreams](#workstreams)).
 
 A record that cannot be read (no permission, a symlink, a hard link, torn JSON, a wrong
 shape) reads as off and is never written. A record whose session never went off is
@@ -169,13 +171,20 @@ them. Lines such as `loom: recall …`, `loom: now recall …`, `loom: ok record
 refused line, and the importer reads it the same way. A host cannot rewrite a prompt, so the
 agent still sees a refused line wherever it is not blocked: always in Codex, which cannot
 block a prompt, and in Claude Code when more lines follow. A `loom:` line that names no
-switch passes through. Claude Code's launcher (`hooks/loom-record.mjs`) and the Codex and
-generic prompt hook (`hooks/loom-session-switch.mjs`) call `applyPromptSwitch`, which writes
-the record and returns one line for the person and one for the agent. An `off-record` that
-neither the record nor an offhold file can hold leaves the session on, so the hooks of the
-prompt's later events, such as its tool calls, would read it on: the prompt is not run.
-Claude Code blocks it, and Codex tells the agent not to carry out the prompt and to reply
-with Loom's line alone.
+switch passes through. Claude Code's launcher (`hooks/loom-record.mjs`), the Codex and
+generic prompt hook (`hooks/loom-session-switch.mjs`) and Cline's prompt hook
+(`integrations/cline/loom-cline.mjs`) call `applyPromptSwitch`, which writes the record and
+returns one line for the person and one for the agent. An `off-record` that neither the
+record nor an offhold file can hold leaves the session on, so the hooks of the prompt's
+later events, such as its tool calls, would read it on: the prompt is not run. Claude Code
+blocks it, and Codex tells the agent not to carry out the prompt and to reply with Loom's
+line alone. Cline shows the model nothing its prompt hook answers, so its hook keeps the
+answer for the next tool call: that call's context starts with it, or, for a prompt that
+must not run, Cline cancels the call with the person's line, which ends the agent's turn.
+Its hook keeps that answer in the temp directory, so an `off-record` kept nowhere because
+that directory cannot be written is not held under Cline: the prompt runs and its tool
+calls read the session on. Cline gives its prompt hook no way to stop the prompt, and with
+`~/.loom/state` unwritable too the hold has nowhere else to be kept.
 
 Codex runs its prompt hooks side by side, so a hook beside the switch writer may read the
 record first. Every hook therefore reads the session through `offView`, which reads an
@@ -207,9 +216,14 @@ and only the waited scripts that send nothing (`local`). A PreToolUse hook on th
 MCP tools (`hooks/loom-tool-hold.mjs`, wired by both plugins for a server with `loom` as a
 word of its name: Codex runs it for an MCP tool and honours its deny) denies the agent's
 own calls, and
-`bin/loom-brief.mjs` refuses with exit code 3. Codex runs that hook only once the person
-trusts it and the generic wiring has none, so under both every prompt of an off session
-also tells the agent not to call the tools.
+`bin/loom-brief.mjs` refuses with exit code 3. Cline's PreToolUse hook runs it too, only
+while the session is off, and cancels a denied call, which ends the agent's turn. Cline
+shows a cancelled call's line to the person and never to the model, so that line starts
+with the person's line of the prompt's switch when no earlier tool call carried it, and
+the agent is told the session is off by the first tool call that goes on after a later
+prompt. Codex runs that hook only once the person trusts it and the generic wiring has
+none, so under both, and under Cline, whose hold stops the agent's work, every prompt of
+an off session also tells the agent not to call the tools.
 
 ### What is never sent later
 
@@ -224,7 +238,8 @@ holds only that text, unless an earlier line or a span holds it off; the span an
 line a span accounts for (one that covers it, or starts within two minutes after it) is off
 as far as that span reaches: a bare `on-record` that ended it may leave no row. A
 transcript prompt's switch is read from its text blocks, each without the blocks a client
-writes to open it or in place of a prompt, the ones `loom ingest` strips too, such as an
+writes to open it or in place of a prompt, the ones `loom ingest-transcript` strips too,
+such as an
 IDE's open file, a system reminder or a shell command's output (`promptText`), so neither a
 pasted image nor such a block before the line hides it. The text after them stays as typed,
 so the rest of an `on-record` matches the key its prompt hook stored. A block ends at the
@@ -255,8 +270,8 @@ sends anything, by the first rule that matches:
 1. a readable record stands (a resume, also after a reboot cleared the temp directory);
 2. an unreadable one is off and never written;
 3. a fork of a session with a readable record takes its lineage, its spans (open ends
-   closed at the fork) and its copied-history bound, and is off from the fork when that
-   session is;
+   closed at the fork), its copied-history bound and its workstream, and is off from the
+   fork when that session is;
 4. a fork of an unknown session never sends its copied history, and neither does a session
    whose transcript fills 32 MiB before a row names another session, or opens but fails
    to read;
@@ -395,6 +410,40 @@ When any ended, it prints one attention line naming the keys that fit
 (`lib/attention.mjs::endedScopeAttention`): `2 session or branch notes ended since 5 Dec
 ("deploy_url", "skip_e2e"); offer to apply one everywhere with loom_op
 memory.apply_everywhere.`
+
+## Workstreams
+
+A workstream is named work that spans sessions and branches, with one session brief at
+`work/<name>`. The session record's `work` field binds a session to one:
+`{name, org, namespace, at_ms}`, or `null`. `setSessionWork` in `lib/session-lineage.mjs`
+writes it with every other field kept.
+
+- **Carried over.** A resume and a compaction keep the record, and with it the binding.
+  A fork copies its parent's binding when the parent's record can be read, and a fork of
+  an unknown session starts with none ([lineage at session start](#lineage-at-session-start)).
+  A `/clear` starts a new record with none. Codex starts a forked thread with the
+  SessionStart source `fork`, which the Codex plugin's start hook matches, so a Codex fork
+  also takes its parent's off spans.
+- **One brief key.** `resolveBriefKey` in `lib/session-brief.mjs` names the brief that
+  every brief hand-off (`briefHandOff`) and the `loom-brief` helper's `get` and `save`
+  use, in this order: `LOOM_SESSION_BRIEF_KEY`, then `work/<name>`, then
+  `autoBriefKey(project, branch)` with the branch as `git rev-parse --abbrev-ref HEAD`
+  gives it (`briefBranch`, letter case kept). `autoBriefKey` gives the same key as the
+  server's `auto_brief_key`, which `tests/unit/test_session_brief.py` checks. An explicit
+  key passed to the helper wins over all three.
+- **Tagged memories.** Each memory hand-off of a bound session carries `work:<name>`
+  (`workTags` in `lib/session-handoff.mjs`). The tag is not a scope tag, so it hides no
+  memory; a search can filter on it.
+- **Scope.** A binding applies only while the hooks' org and namespace are the ones it
+  names: once the token or the configured scope names another, the key and the tag
+  ignore it.
+- **Malformed values.** The record check does not read `work`, so a malformed binding
+  reads as none (`workOf`) and the rest of the record stays readable. A failed check
+  would read the whole session off.
+- **Interleaved writes.** The record is written without a lock, so a writer that read
+  it before the binding was written (a Stop noting line spans, an off or on switch) can
+  drop the binding with its own write. `setSessionWork` reads the record back and writes
+  once more when the binding is missing; a second miss returns false.
 
 ## User corrections
 

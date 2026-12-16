@@ -53,6 +53,7 @@ from fastapi import HTTPException
 from server.auth.authz import row_in_scope, unwielded_note, wielding_admits_read
 from server.auth.context import current_auth
 from server.auth.single_user import single_user_person, single_user_subject
+from server.core import request_work
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import AuthInsufficientError, PreconditionFailedError
@@ -169,6 +170,14 @@ def _matched_sha(row: MemoryRow, if_match_sha256: str) -> str:
     return sha
 
 
+def _not_found() -> MemoryVerifyOutput:
+    """memory.verify's answer for a row that is not there. By id it is the answer for an
+    id no namespace holds, so the call's ledger row names no namespace the lookup noted
+    (`request_work.drop_row_namespace`)."""
+    request_work.drop_row_namespace()
+    return MemoryVerifyOutput(found=False)
+
+
 async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
     # An attestation is a write: WRITER on the row's namespace, by the canonical
     # check (grants count; a scoped token's ns_roles entry is its ceiling).
@@ -194,7 +203,7 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
         )
     row = await _resolve_row(input)
     if row is None:
-        return MemoryVerifyOutput(found=False)
+        return _not_found()
 
     sha = _matched_sha(row, input.if_match_sha256)
     before = trust.verification_state(row.verified_by, row.verified_sha256, sha)
@@ -217,7 +226,7 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
             # under it.
             row = await id_namespace.live_head_by_id(row.org, row.namespace, str(row.memory_id))
             if row is None:
-                return MemoryVerifyOutput(found=False)
+                return _not_found()
             sha = _matched_sha(row, input.if_match_sha256)
             before = trust.verification_state(row.verified_by, row.verified_sha256, sha)
             plan = await decision_review.on_verify(row, actor=caller, revoke=input.revoke, sha=sha)

@@ -85,6 +85,30 @@ async def _modes(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _bm25_hybrid_codes_first(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """bm25_hybrid's fact read of a search that reads whole a namespace past
+    `memory_search_bm25_codes_min_rows`, codes first: its neighbour test asked of the
+    nearest rows."""
+    from server.core.vectors import codes_state, patch_parts
+    from server.memory.app import scan_ceiling
+    from server.settings import settings
+
+    q = _q(
+        search_mode="bm25_hybrid",
+        agent="*",
+        key_axis=c["key_axis"],
+        bm25_idfs={"deploy": 1.2, "window": 0.7},
+        execution_planes=["lexical"],  # the fact read; the other legs have their cases
+    )
+    scan_ceiling._keep((q.org, q.namespace), int(settings.memory_search_bm25_codes_min_rows) + 1)
+    read = codes_state.coded_columns()
+    codes_state.set_coded({f"{patch_parts.TABLE}.embedding"})  # the column carries codes
+    try:
+        await _vector_search(ch, q)
+    finally:
+        codes_state.set_coded(read)
+
+
 async def _filters(ch: RecordingCH, c: dict[str, Any]) -> None:
     await _vector_search(
         ch,
@@ -239,6 +263,13 @@ def cases() -> list[Case]:
             MODULE,
             _modes,
             {"search_mode": MODES, "scope": ("private", "shared"), "key_axis": (None, True, False)},
+            rows=_ROWS,
+        ),
+        Case(
+            "vector_search.bm25_hybrid_codes_first",
+            MODULE,
+            _bm25_hybrid_codes_first,
+            {"key_axis": (None, True, False)},
             rows=_ROWS,
         ),
         Case(

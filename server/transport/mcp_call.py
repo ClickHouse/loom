@@ -42,7 +42,11 @@ from server.core.ttl_cache import TtlCache
 from server.identity.app.caller_home import home_namespace, search_home
 from server.observability import capture_consent, genai, invocation, otel
 from server.observability.budgets import request_time_left_s
-from server.observability.consumer import ASSISTANT_CONSUMER, bind_current_consumer
+from server.observability.consumer import (
+    ASSISTANT_CONSUMER,
+    bind_current_consumer,
+    startup_recall,
+)
 from server.observability.ledger import required_call_exit, run_id_of
 from server.observability.run_context import claimed_run
 from server.operations.base import Operation
@@ -60,6 +64,7 @@ from server.transport import mcp_runs as _mcp_runs
 from server.transport._common import (
     begin_call,
     bind_request,
+    errors_more,
     ledger_arguments,
     ledger_identity,
     sli_columns,
@@ -93,7 +98,11 @@ from server.transport.mcp_config import (
     _err,
     _ok,
 )
-from server.transport.mcp_defaults import coerce_search_arguments, mcp_default_arguments
+from server.transport.mcp_defaults import (
+    coerce_read_arguments,
+    coerce_search_arguments,
+    mcp_default_arguments,
+)
 from server.transport.mcp_identity import (
     _caller_defaults,
     acting_org,
@@ -200,6 +209,8 @@ def _scope_arguments(
         arguments.setdefault("newest_first", True)
     if op_name == SEARCH_OP:
         coerce_search_arguments(arguments)
+    if op_name == "code.read":
+        coerce_read_arguments(arguments)
     apply_code_scope(op_name, arguments, current_code_scope())
 
 
@@ -626,6 +637,10 @@ def _stamp_session_run(
         from server.auth.context import current_auth
 
         if not defaults or not _mcp_runs.takes_run(op):
+            return None, False
+        # The startup recall reads for the session before it does anything, so a
+        # connection that never calls a tool opens no run.
+        if startup_recall():
             return None, False
         # An investigation's reads are not the work of a run: an assistant call's session
         # opens none.
@@ -1205,9 +1220,14 @@ def _validated_input(
                 errors,
                 ledger_identity(op.name, arguments, failed=True),
             )
-        return _ok(
-            req_id, tool_error(*feedback(op, arguments, errors, include_example=include_example))
+        told = feedback(
+            op,
+            arguments,
+            errors,
+            left_out=errors_more(e, errors),
+            include_example=include_example,
         )
+        return _ok(req_id, tool_error(*told))
     if (
         isinstance(input_obj, CodeSymbolInput)
         and not input_obj.include_body

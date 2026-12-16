@@ -43,6 +43,7 @@ from server.memory.api.models_context import (
     OutOfDateSlot,
     ScopedEnded,
 )
+from server.memory.api.models_kinds import KindState, kind_state
 from server.memory.api.models_lifecycle import MemoryStackInput
 from server.memory.api.models_procedure import ProcedureMatchInput
 from server.memory.api.models_profile import ProfileRenderInput
@@ -242,10 +243,12 @@ async def _advisory_mentor(
 ) -> None:
     """The store names the plane this agent is not using, from its own ledger profile, at
     session start. Cached per (org, namespace, agent); nothing rendered when no rule fires; a
-    failed read is an empty section, never an error."""
+    failed read is an empty section, never an error. Nothing for a request narrowed to one
+    user or session: the profile counts every user's calls under the agent."""
+    from server.identity.app.request_scope import request_narrowed
     from server.insights.app import mentor as _mentor_svc
 
-    if not wanted("mentor"):
+    if not wanted("mentor") or request_narrowed():
         return
     profile = await _mentor_svc.mentor_profile(input.org, input.namespace, input.agent or "-")
     body = _mentor_svc.render_pack_section(profile)
@@ -337,13 +340,15 @@ class _PackState:
         rows: list[tuple[str, str] | None] | None = None,
         receipts: list[Item | None] | None = None,
         guidance: list[UseGuidance | None] | None = None,
+        kinds: list[KindState | None] | None = None,
         discussion: list[DiscussionHit | None] | None = None,
     ) -> None:
         """`receipts` names what a read receipt records for each item line, in line
         order: a row of `rows` at the version its line was printed from, or the document
         passage a line holds. A section that passes none names its rows by key, for the
-        notes of its read. `discussion` names, in line order, who said each line cited
-        from a meeting or chat."""
+        notes of its read. `kinds` names, beside `guidance`, the kind state of each line's
+        row, by line and never by key: two rows of one key share a citation. `discussion`
+        names, in line order, who said each line cited from a meeting or chat."""
         input = self.input
         default_section_tokens = self.default_section_tokens
         if not body:
@@ -362,11 +367,12 @@ class _PackState:
                     item_index=index,
                     use_guidance=item,
                     upstream_changed=True if item.freshness.upstream == "changed" else None,
+                    kind_state=kind,
                 )
                 if item is not None
                 else None
-                for index, (citation, item) in enumerate(
-                    zip(citations or [], guidance, strict=True)
+                for index, (citation, item, kind) in enumerate(
+                    zip(citations or [], guidance, kinds or [None] * len(guidance), strict=True)
                 )
             ]
         if discussion is not None:
@@ -490,6 +496,7 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
     receipts: list[Item | None] = []
     layers: list[str] = []
     guidance: list[UseGuidance | None] = []
+    kinds: list[KindState | None] = []
     labels: list[str] = []  # the label each line prints, "" for none
     writer_shown = False  # a labelled line is a teammate's (its flag names a writer)
     printed = _slot_keys(st.out_of_date_slot)  # slot 1's memories print there alone
@@ -506,6 +513,7 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
         cite = f"stack:{layer}/{entry.memory_key or entry.memory_type}"
         citations.append(cite)
         guidance.append(getattr(entry, "use_guidance", None))
+        kinds.append(getattr(entry, "kind_state", None))
         stored = layer in STACK_ROW_LAYERS and entry.memory_key
         row = (entry.namespace or input.namespace, entry.memory_key) if stored else None
         rows.append(row)
@@ -535,6 +543,7 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
         rows=rows,
         receipts=receipts,
         guidance=guidance,
+        kinds=kinds,
         source_count=len(citations),
         extra_meta={
             "stack_layers": layers,
@@ -722,6 +731,7 @@ async def _pack_startup_recall(st: _PackState) -> None:
             # `updated_at`, never this
             code_first_written=r.created_at.isoformat() if r.created_at else "",
             use_guidance=use_guidance,
+            kind_state=kind_state(r.memory_type, r.tags),
             changed_in=session_change.changed_in(getattr(r, "tags", None)),
         )
         for h, use_guidance, flag, changed, label in zip(
@@ -752,6 +762,7 @@ async def _pack_startup_recall(st: _PackState) -> None:
         citations=packed.citations,
         rows=[(input.namespace, row_of[c]) for c in packed.citations],
         guidance=[item.use_guidance for item in packed.kept],
+        kinds=[item.kind_state for item in packed.kept],
         source_count=packed.source_count,
         extra_meta=meta,
     )
@@ -878,6 +889,7 @@ def _other_pins(
             conflict=(r.status == "conflicted"),
             author=author_label([getattr(r, "actor", "")]),
             use_guidance=use_guidance,
+            kind_state=kind_state(r.memory_type, r.tags),
         )
         for r, (use_guidance, flag, changed) in zip(pins, listed, strict=True)
     ]
@@ -923,6 +935,7 @@ async def _pack_other_namespaces(st: _PackState) -> None:
     citations: list[str] = []
     rows: list[tuple[str, str] | None] = []
     guidance: list[UseGuidance | None] = []
+    kinds: list[KindState | None] = []
     shown: list[str] = []
     pins_cut: list[str] = []
     # One guidance read for the pins of every namespace served.
@@ -944,10 +957,12 @@ async def _pack_other_namespaces(st: _PackState) -> None:
             citations.append(f"guide:{other.namespace}/{other.guide.revision}")
             rows.append(None)  # a guide is no memory row: it has no receipt
             guidance.append(None)  # and no use guidance
+            kinds.append(None)
         if packed.rendered:
             parts.append(packed.rendered)
             citations.extend(packed.citations)
             guidance.extend(item.use_guidance for item in packed.kept)
+            kinds.extend(item.kind_state for item in packed.kept)
             # Of two rows under one key the newer is printed (`pack_evidence`).
             row_of: dict[str, Any] = {}
             for r in other.pins:
@@ -967,6 +982,7 @@ async def _pack_other_namespaces(st: _PackState) -> None:
         citations=citations,
         rows=rows,
         guidance=guidance,
+        kinds=kinds,
         source_count=len(rows),
         extra_meta={"namespaces": shown, "pins_cut": pins_cut},
     )
@@ -1256,6 +1272,7 @@ async def _pack_decisions_from_hits(
         rows=None if abstained else [hit_row(h, input.namespace) for h in decision_hits],
         receipts=[hit_item(h, input.namespace) for h in decision_hits],
         guidance=[getattr(h, "use_guidance", None) for h in decision_hits],
+        kinds=[getattr(h, "kind_state", None) for h in decision_hits],
         source_count=len(decision_hits),
     )
     for entry, t in zip(st.item_guidance.get("decisions") or [], trusts, strict=False):
@@ -1378,6 +1395,7 @@ def _hit_evidence(
         code_rev=str(getattr(h, "code_rev", "") or ""),
         code_written=str(getattr(h, "created_at", "") or ""),
         use_guidance=getattr(h, "use_guidance", None),
+        kind_state=getattr(h, "kind_state", None),
         changed_in=changed_in,
         rest_call=rest_call(h),
     )
@@ -1460,6 +1478,7 @@ def _put_taken_up(st: _PackState, taken: list[Any], out: Any) -> None:
         rows=[hit_row(h, input.namespace) for h in printed],
         receipts=[hit_item(h, input.namespace) for h in printed],
         guidance=[item.use_guidance for item in packed.kept],
+        kinds=[item.kind_state for item in packed.kept],
         source_count=packed.source_count,
         extra_meta={
             "namespaces": list(dict.fromkeys(str(h.namespace) for h in printed)),
@@ -1657,6 +1676,7 @@ def _put_memories(
         # that one, at its own version.
         receipts=[section.receipt_of[id(item)] for item in packed.kept],
         guidance=[item.use_guidance for item in packed.kept],
+        kinds=[item.kind_state for item in packed.kept],
         source_count=packed.source_count,
         extra_meta={
             "evidence_groups": packed.groups,
