@@ -64,8 +64,7 @@ fn definitions(format: ToolFormat, names: &[&str]) -> Vec<Value> {
 /// Recall and ask use the configured agent, user and session as reader filters.
 /// An explicit run ID filters reads and lets ask load that run's notes.
 /// A RunHandle supplies ambient context without filtering reads to its run.
-/// Explicit-run recall includes run and session notes in the search scratchpad.
-/// Ambient-run recall reads its run notes separately from session notes.
+/// Recall also reads the current run's notes, separately from session notes.
 ///
 /// ```no_run
 /// use clickhouse_loom::{Client, Error, ToolFormat};
@@ -199,7 +198,12 @@ impl AgentTools {
             _ => unreachable!("enabled tool"),
         }
         let mut out = model_result(name, &body, result);
-        if name == "loom_recall" && client.run_context.is_some() {
+        if name == "loom_recall"
+            && (client.run_context.is_some()
+                || client.effective_identity()["run_id"]
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty() && id != "-"))
+        {
             let notes = client
                 .working_memory_render(
                     crate::WorkingMemoryRenderInput::new()
