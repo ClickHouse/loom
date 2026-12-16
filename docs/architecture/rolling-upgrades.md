@@ -7087,7 +7087,24 @@ full stop covers it.
      leaves the rows, which N-1 neither reads nor writes. The mixed-version gate does not
      check this rule.
 
-367. **The startup slot of a pack stays inside the read scope** (no migration, no stored
+367. **The ledger row and the rate buckets of a call whose namespace the gate does not
+     check follow N's rules on N only** (no migration, no stored form, no statement):
+     N files the ledger row of a call to an op that skips the gate's namespace check and
+     names a namespace in one of its input fields, or to a code op that skips that check,
+     under no namespace until a handler's check has admitted the caller on one, and draws
+     no namespace or actor bucket for the call: the early charge bounds it, with the
+     target org's bucket where that charge could not draw one: for a token of every org,
+     and for a call with no token that names a namespace. Until a check has placed
+     it, that row, and the row of an op addressed by a row's id, keeps of the call's
+     arguments the measurements, counts, flags, modes and fixed words alone
+     (`event_args.UNPLACED_ROW_KEYS`), with an empty `memory_key` column and, for a call
+     that failed after the gate admitted it, the error's code and class without its
+     message. Each build files its own rows and draws its own buckets, so a namespace's
+     view of the ledger holds the rows of both builds for the window. A rollback leaves
+     the rows where they are. `tests/unit/test_ledger_row_unchecked_namespace.py` checks
+     N's rows and buckets. The mixed-version gate does not check this rule.
+
+368. **The startup slot of a pack stays inside the read scope** (no migration, no stored
      form): on N the `out_of_date` slot of a session-start `context.pack` lists a request
      narrowed to one user or session only memories inside its read scope, counts only
      those in `total`, sets `gap` from them alone and names no `memory.verify` in
