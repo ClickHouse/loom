@@ -12,6 +12,7 @@ from a `workers.status` that still answers. With auth off nothing is left out.""
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -138,7 +139,8 @@ def test_with_auth_off_the_bot_listing_is_whole(monkeypatch: pytest.MonkeyPatch)
 # ---- revocations -----------------------------------------------------------------
 
 _OA = revocation.CUTOFF_PREFIX + revocation.ORG_ADMIN_PREFIX
-# Every stored key form, oldest first: (key, the org it names or '').
+# Every stored key form, oldest first: (key, the org it names, '' for none, None for an
+# org that cannot be told).
 _KEYS = (
     ("jti-1", ""),
     ("ann@acme.example", ""),
@@ -155,6 +157,9 @@ _KEYS = (
     # Neither names an org: an id is lowercase, and a group is not an end user.
     ("globex/user:U-80", ""),
     ("globex/group:g-1", ""),
+    # An org admin removal's key with no `/` after its org, which no writer stores: its
+    # org cannot be told, so no caller is admitted to it.
+    (_OA + "globex", None),
 )
 
 
@@ -193,15 +198,15 @@ def _listed(answer: Any) -> list[tuple[str, str, str]]:
 def _rows_of(keys: Any) -> list[tuple[str, str, str]]:
     """What the listing answers for `keys`, newest first."""
     out = []
-    for key, org in reversed(keys):
-        kind = "revocation"
+    for key, _ in reversed(keys):
+        kind, org = "revocation", ""
         if key.startswith(_OA):
-            kind = "org_admin"
+            kind, org = "org_admin", key.removeprefix(_OA).partition("/")[0]
         elif key.startswith(revocation.CUTOFF_PREFIX):
             kind = "cutoff"
         elif key.startswith(revocation.SCIM_PREFIX):
             kind = "scim"
-        out.append((kind, _subject(key), org if kind == "org_admin" else ""))
+        out.append((kind, _subject(key), org))
     return out
 
 
@@ -212,7 +217,7 @@ def test_the_revocations_leave_out_the_rows_that_name_a_refusing_org(
     _stored(tmp_path, monkeypatch)
     asked = _refusing(monkeypatch, "globex")
     answer = _client().get("/v1/admin/revocations", headers=_as_admin())
-    assert _listed(answer) == _rows_of([(k, org) for k, org in _KEYS if org != "globex"])
+    assert _listed(answer) == _rows_of([(k, org) for k, org in _KEYS if org in ("", "acme")])
     # Each org a row names is asked once.
     assert asked == [None, "acme", "globex"]
 
@@ -236,6 +241,54 @@ def test_the_revocations_limit_counts_listed_rows(
     assert _listed(answer) == _rows_of(keys[1:3])
 
 
+class _OneRow:
+    """A client that keeps the parameters of each statement it is sent, names `org` to
+    the statement of the named orgs, and answers the listing with the one row under
+    `key`, which names `org`, when the listing binds no orgs or binds `org`."""
+
+    def __init__(self, org: str, key: str) -> None:
+        self.org, self.key = org, key
+        self.sent: list[dict[str, Any]] = []
+
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        bound = dict(params or {})
+        self.sent.append(bound)
+        if "SELECT DISTINCT" in sql:
+            return [{"org": self.org}]
+        if self.org not in bound.get("orgs", [self.org]):
+            return []
+        at = datetime(2026, 1, 2, tzinfo=UTC)
+        return [{"jti": self.key, "revoked_at": at, "expires_at": at, "revoked_by": "admin:ops"}]
+
+
+def test_a_subject_and_a_since_narrow_the_rows_of_the_admitted_orgs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`?subject=` and `?since=` narrow the listing beside the orgs. A subject whose rows
+    name an org that refuses the caller answers as a subject with no revocation."""
+    subject, since = "globex/user:u-77", datetime(2026, 1, 1, tzinfo=UTC)
+    store = _OneRow("globex", subject)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: store)
+    query = {"subject": subject, "since": since.isoformat()}
+
+    asked = _refusing(monkeypatch, "globex")
+    answer = _client().get("/v1/admin/revocations", params=query, headers=_as_admin())
+    assert _listed(answer) == []
+    assert asked == [None, "globex"]
+    named, listed = store.sent
+    for bound in (named, listed):  # both statements read the subject's rows since `since`
+        assert bound["keys"] == revocation._keys_of([subject])
+        assert (bound["subject"], bound["since"]) == (subject, since)
+    assert "orgs" not in named and listed["orgs"] == []
+
+    # The same call from a caller the org admits binds the org and lists the row.
+    store.sent.clear()
+    _refusing(monkeypatch)
+    answer = _client().get("/v1/admin/revocations", params=query, headers=_as_admin())
+    assert _listed(answer) == [("revocation", subject, "")]
+    assert store.sent[1]["orgs"] == ["globex"]
+
+
 @needs_clickhouse
 def test_with_no_org_admitted_the_listings_keep_the_rows_that_name_no_org(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -245,7 +298,7 @@ def test_with_no_org_admitted_the_listings_keep_the_rows_that_name_no_org(
     client = _client()
     assert _bots(client.post("/v1/admin/bots.list", headers=_as_admin())) == []
     answer = client.get("/v1/admin/revocations", headers=_as_admin())
-    assert _listed(answer) == _rows_of([(k, org) for k, org in _KEYS if not org])
+    assert _listed(answer) == _rows_of([(k, org) for k, org in _KEYS if org == ""])
 
 
 @needs_clickhouse
@@ -273,8 +326,9 @@ def test_with_auth_off_every_revocation_is_listed(
 async def test_the_statements_org_is_the_handlers_for_every_stored_key_form(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The statement and the row builder name the same org for a key: the org of an org
-    admin removal's row, and of any other row the org of its end user subject."""
+    """The statement and the row builder name the same org for a key a writer stores: the
+    org of an org admin removal's row, and of any other row the org of its end user
+    subject. A removal's key with no `/` has no org in the statement."""
     kept = KeptCH(tmp_path, ddl("revoked_tokens"))
     await kept.insert(
         "loom.revoked_tokens",
@@ -298,9 +352,13 @@ async def test_the_statements_org_is_the_handlers_for_every_stored_key_form(
         else org_of_end_user_revocation(r["jti"])
         for r in await revocation.list_active()
     }
+    stored = [(key, org) for key, org in _KEYS if org is not None]
     assert by_handler == {
-        (kind, subject): org
-        for (_, org), (kind, subject, _) in zip(reversed(_KEYS), _rows_of(_KEYS), strict=True)
+        **{
+            (kind, subject): org
+            for (_, org), (kind, subject, _) in zip(reversed(stored), _rows_of(stored), strict=True)
+        },
+        ("org_admin", ""): "globex",  # the row builder reads the whole rest as the org
     }
     assert sorted(await revocation.named_orgs()) == ["acme", "globex"]
 
@@ -378,6 +436,15 @@ def test_an_unreadable_decision_leaves_the_repositories_out_of_a_status_that_ans
     _refusing(monkeypatch, unreadable="globex")
     entry = _anchors(_client().get("/v1/admin/workers.status", headers=_as_admin()))
     assert "repositories" not in entry
+
+
+def test_with_no_org_admitted_workers_status_lists_no_repository(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _passes(monkeypatch, _TWO_ORGS)
+    _refusing(monkeypatch, "acme", "globex")
+    entry = _anchors(_client().get("/v1/admin/workers.status", headers=_as_admin()))
+    assert entry["repositories"] == []
 
 
 def test_with_auth_off_workers_status_lists_every_repository(

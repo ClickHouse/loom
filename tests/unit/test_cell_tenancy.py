@@ -1129,6 +1129,68 @@ def test_an_unreadable_check_ends_the_other_checks_of_the_read(
     asyncio.run(_read())
 
 
+def test_the_restricted_sets_of_an_org_less_read_are_read_side_by_side_under_a_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each org's restricted set is a statement on a cold snapshot: one diagnostic reads
+    those of `_ORG_CHECKS_AT_ONCE` orgs at a time, not one after another."""
+    from server.identity.app import namespace_classification
+    from server.insights.app import admin_routes
+
+    running = peak = 0
+
+    async def _restricted(org: str) -> frozenset[str]:
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0)
+        running -= 1
+        return frozenset()
+
+    monkeypatch.setattr(namespace_classification, "restricted_set", _restricted)
+    orgs = [f"org-{i:02}" for i in range(3 * admin_routes._ORG_CHECKS_AT_ONCE)]
+    admin = _auth("ops", Role.PLATFORM_ADMIN)
+    assert asyncio.run(admin_routes.hidden_namespaces(admin, orgs)) == []
+    assert peak == admin_routes._ORG_CHECKS_AT_ONCE
+
+
+def test_an_unreadable_restricted_set_ends_the_other_reads_of_the_diagnostic(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first restricted set that cannot be read fails the diagnostic with its 503 and
+    cancels the reads still running, which would otherwise go on for an answer nobody
+    gets."""
+    from server.auth.directory import ClassificationUnavailable
+    from server.identity.app import namespace_classification
+    from server.insights.app import admin_routes
+
+    waiting: list[str] = []
+    cancelled: list[str] = []
+
+    async def _restricted(org: str) -> frozenset[str]:
+        if org == "a-unreadable":
+            raise ClassificationUnavailable("the directory cannot be read")
+        waiting.append(org)
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append(org)
+            raise
+        return frozenset()
+
+    monkeypatch.setattr(namespace_classification, "restricted_set", _restricted)
+    orgs = ["a-unreadable", *(f"b-{i}" for i in range(4))]
+
+    async def _read() -> None:
+        with pytest.raises(errors.BackendUnavailableError):
+            await admin_routes.hidden_namespaces(_auth("ops", Role.PLATFORM_ADMIN), orgs)
+        for _ in range(3):
+            await asyncio.sleep(0)
+        assert waiting and cancelled == waiting
+
+    asyncio.run(_read())
+
+
 def test_the_org_checks_of_one_read_share_one_scim_read_of_the_subject(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

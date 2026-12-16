@@ -603,11 +603,15 @@ def _as_pattern(prefix: str) -> str:
 # The org a stored key names, over `jti`: the org of an org admin removal, else the org of
 # an end user's key (`<org>/user:<id>`, under its own key, an operator cutoff's or SCIM's),
 # else ''. It answers what `list_active` gives a row as `org` and what
-# `principals.org_of_end_user_revocation` gives its subject.
+# `principals.org_of_end_user_revocation` gives its subject. An org admin removal's key
+# with no org to read, which no writer stores, answers NULL: it equals no org, so a
+# listing kept to a caller's orgs leaves the row out.
 _NAMED_ORG = (
-    "if(match(jti, {oa_re:String}), extract(jti, {oa_re:String}), extract(jti, {user_re:String}))"
+    "if(match(jti, {oa:String}), nullIf(extract(jti, {oa_re:String}), ''),"
+    " extract(jti, {user_re:String}))"
 )
 _NAMED_ORG_PARAMS = {
+    "oa": f"^{_as_pattern(CUTOFF_PREFIX + ORG_ADMIN_PREFIX)}",
     "oa_re": f"^{_as_pattern(CUTOFF_PREFIX + ORG_ADMIN_PREFIX)}([^/]*)/",
     "user_re": (
         f"(?s)^(?:{_as_pattern(CUTOFF_PREFIX)}|{_as_pattern(SCIM_PREFIX)})?(.+)/{USER}{ID_PATTERN}$"

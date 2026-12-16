@@ -277,6 +277,12 @@ def test_a_caller_the_gate_admits_reads_the_namespaces_rows(state) -> None:
     assert sorted(_tail({})) == _READABLE
 
 
+def test_a_token_that_names_the_namespace_reads_none_of_it_without_a_grant(state) -> None:
+    """Naming the namespace is one of the gate's two factors: with no direct grant stored
+    for the token's subject, the caller reads what the `*` claim reads."""
+    assert sorted(_tail({}, _token("ops", "vault"))) == _READABLE
+
+
 def test_with_restricted_reads_switched_off_the_admitted_caller_lists_none_of_it(
     state, monkeypatch: pytest.MonkeyPatch
 ) -> None:
