@@ -986,18 +986,19 @@ def extended_configs(checkout: Path, projects: Iterable[str] = ()) -> ExtendedCo
     moves an import as one in a tsconfig does, whatever the file is named. The walk starts
     from each tracked `tsconfig*.json` and `jsconfig*.json` and from the config of each of
     `projects` (`_indexer_config`), and follows each config's `references`
-    (`_referenced_configs`) and `extends`. A config a reference names counts under every
-    name it is reported by (`_reported_names`), whether the checkout holds it or not,
-    unless that name counts already: the indexer indexes the project through it
-    (`_walk_references`), and TypeScript reads it to build the project that references
-    it. The files an `extends` entry can name count up to the one TypeScript reads, the
-    first that exists (`_extends_candidates`, `_extended_config`), whether the checkout
-    holds them or not: a window that adds one before it, or changes or deletes it, changes
-    the config. The one it reads is followed in turn, where TypeScript reads it
-    (`_read_at`). When none exists, or the one read is unknown, each counts and each that
-    exists is followed. A config outside the checkout, or one that cannot be read, adds
-    nothing. An entry that can resolve through a bare `imports` target (`_unfollowed`)
-    leaves the walk not `followed`."""
+    (`_referenced_configs`) and `extends`. A config it starts from, or one a reference
+    names, counts under every name it is reported by (`_reported_names`), whether the
+    checkout holds it or not, unless that name counts already: TypeScript reads the file
+    a tracked link names through it, the indexer indexes a project through a referenced
+    config (`_walk_references`), and TypeScript reads that config to build the project
+    that references it. The files an `extends` entry can name count up to the one
+    TypeScript reads, the first that exists (`_extends_candidates`, `_extended_config`),
+    whether the checkout holds them or not: a window that adds one before it, or changes
+    or deletes it, changes the config. The one it reads is followed in turn, where
+    TypeScript reads it (`_read_at`). When none exists, or the one read is unknown, each
+    counts and each that exists is followed. A config outside the checkout, or one that
+    cannot be read, adds nothing. An entry that can resolve through a bare `imports`
+    target (`_unfollowed`) leaves the walk not `followed`."""
     root = checkout.resolve()
     listed = subprocess.run(
         ["git", "-C", str(checkout), "ls-files", "-z", "--"]
@@ -1005,7 +1006,8 @@ def extended_configs(checkout: Path, projects: Iterable[str] = ()) -> ExtendedCo
         check=True,
         capture_output=True,
     ).stdout
-    todo = [checkout / os.fsdecode(name) for name in listed.split(b"\0") if name]
+    tracked = [checkout / os.fsdecode(name) for name in listed.split(b"\0") if name]
+    todo: list[Path] = []
     found: set[str] = set()
     seen: set[Path] = set()
     followed = True
@@ -1016,8 +1018,8 @@ def extended_configs(checkout: Path, projects: Iterable[str] = ()) -> ExtendedCo
         if os.path.isfile(config):
             todo.append(config)
 
-    for project in projects:
-        read(_indexer_config(checkout, project))
+    for config in [*tracked, *(_indexer_config(checkout, project) for project in projects)]:
+        read(config)
     while todo:
         config = todo.pop()
         if config in seen:

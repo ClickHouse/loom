@@ -859,7 +859,8 @@ memory the workers process has. The full index of such a tree takes about an hou
   install. Dependency manifest/lockfile changes trigger a refresh before the next index; a
   failed or interrupted install is retried without advancing the compiler watermark. A
   window that changes a `tsconfig*.json` or `jsconfig*.json`, a config of another name that
-  a reference or `SCIP_TS_PROJECTS` names a project by, a config one of them extends
+  a reference or `SCIP_TS_PROJECTS` names a project by or a tracked `tsconfig*.json` or
+  `jsconfig*.json` link names, a config one of them extends
   (under any name; for a package `extends`, each file TypeScript can resolve the package's
   `exports` to under the `require`, `types`, `node` or `default` condition, or a
   `types@<range>` one, as it resolves a config, or, without `exports`, each file the
@@ -868,11 +869,11 @@ memory the workers process has. The full index of such a tree takes about an hou
   `imports` of the nearest `package.json` maps it to, then the rest of that lookup), a
   package manifest or a lockfile converts the whole
   index of the project (of each selected member, under an umbrella root; of every member
-  when the changed config is an extended one, a referenced one or one a project is named
-  by, or a `package.json` an `extends` entry that is no file path looks for, such as the
-  nearest one to its config, a created or deleted one included), since a
-  `paths` alias or a package's `exports` can retarget an import in a file that did not
-  change. An `imports` target that names a package rather than a `./`
+  when the changed config is an extended one, a referenced one, one a project is named
+  by or one a link names, or a `package.json` an `extends` entry that is no file path
+  looks for, such as the nearest one to its config, a created or deleted one included),
+  since a `paths` alias or a package's `exports` can retarget an import in a file that did
+  not change. An `imports` target that names a package rather than a `./`
   path can resolve to any file, and the harness does not follow it: while a config
   extends an entry that can reach one, every window that changes a path other than a
   TypeScript source converts those whole indexes. A window that deletes a config a

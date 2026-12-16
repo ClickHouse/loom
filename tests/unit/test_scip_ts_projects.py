@@ -581,6 +581,19 @@ def test_a_config_a_reference_or_a_project_names_counts_with_what_it_extends(
     assert out.returncode == 0, out.stderr
 
 
+def test_a_tracked_config_that_is_a_link_counts_the_file_it_names(tmp_path: Path) -> None:
+    """tsconfig.json is a tracked link to `project.json`, which TypeScript 5.9.3 reads
+    through it (`tsc --showConfig`): a window that moves only an alias there names
+    `project.json` alone, and changes a config."""
+    aliases = {"compilerOptions": {"paths": {"@t": ["./red.ts"]}}, "files": ["consumer.ts"]}
+    _write(tmp_path, "project.json", json.dumps(aliases))
+    (tmp_path / "tsconfig.json").symlink_to("project.json")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    assert _MOD.extended_configs(tmp_path).names == {"project.json"}
+    assert _run("has-config", tmp_path, "project.json").returncode == 0
+
+
 @pytest.mark.parametrize("path", ["packages/a/src/index.TS", "packages/a/src/x.Mjs"])
 def test_the_project_filter_reads_a_typescript_suffix_in_any_case(path: str) -> None:
     assert _MOD.select_projects_for_delta(["packages/a", "packages/b"], [path]) == ["packages/a"]

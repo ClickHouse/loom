@@ -819,6 +819,35 @@ def test_a_config_change_of_one_project_converts_its_whole_index(
     assert convert_args[convert_args.index("--base") + 1] == base
 
 
+def test_an_alias_change_in_the_file_a_tsconfig_link_names_converts_the_whole_index(
+    tmp_path: Path,
+) -> None:
+    """tsconfig.json is a tracked link to `project.json`, which holds the alias: moving it
+    changes only `project.json`, and the pass converts the whole index instead of
+    reporting no change."""
+    repo = _root_repo(tmp_path)
+    alias = {"compilerOptions": {"baseUrl": ".", "paths": {"@t": ["src/red.ts"]}}}
+    for rel, text in {
+        "src/red.ts": "export function f() {}\n",
+        "src/blue.ts": "export function f() {}\n",
+        "src/consumer.ts": 'import { f } from "@t";\nf();\n',
+        "project.json": json.dumps({**alias, "include": ["src"]}),
+    }.items():
+        (repo / rel).write_text(text)
+    (repo / "tsconfig.json").unlink()
+    (repo / "tsconfig.json").symlink_to("project.json")
+    base = _commit(repo, "alias to red")
+    alias["compilerOptions"]["paths"] = {"@t": ["src/blue.ts"]}
+    (repo / "project.json").write_text(json.dumps({**alias, "include": ["src"]}))
+    head = _commit(repo, "alias to blue")
+    log = _run(tmp_path, repo, base, head)
+    assert len(_runs(log)) == 1 and _project_args(_runs(log)[0]) == []
+    assert (tmp_path / "delta.json").is_file()
+    convert_args = _convert_args(log)
+    assert "--changed-files" not in convert_args
+    assert convert_args[convert_args.index("--base") + 1] == base
+
+
 @pytest.mark.parametrize(
     ("spec", "path"),
     [
