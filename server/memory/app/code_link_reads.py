@@ -18,6 +18,7 @@ from server.code.domain.index.remote import repo_tag
 from server.code.domain.index.repos import RegistryUnread, configured_repos, derived_once
 from server.core.ch import sequential_reads
 from server.core.hashing import hash_text
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import CodeLink
 from server.memory.domain import code_change
 from server.memory.domain.files import names_file
@@ -83,7 +84,11 @@ async def current_links(org: str, links: list[LinkRow]) -> list[LinkRow]:
     by_mid: dict[str, list[LinkRow]] = defaultdict(list)
     for a in links:
         by_mid[a["memory_id"]].append(a)
-    heads = await store.heads_by_identity(org, [store.linked_memory(a) for a in links])
+    # The links handed in name their memories. The heads only decide which of those
+    # links are current and none is served, so they are read whatever the request's scope.
+    heads = await store.heads_by_identity(
+        org, [store.linked_memory(a) for a in links], scope=WHOLE_NAMESPACE
+    )
     with derived_once():  # each memory is asked for its trunk
         return [a for h in heads for a in current(org, h, by_mid.get(str(h["mid"]), []))]
 

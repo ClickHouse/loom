@@ -581,6 +581,11 @@ NARROW_REFUSED_OPS = frozenset(
         # the runs of every user of the namespaces its principal reads.
         "code.why",
         "code.catch_up",
+        # The document `code.draft_doc` drafts lists the decisions of the repository's
+        # trunk, read with no user filter. `code.draft_targets` offers the scopes it
+        # drafts and tells a maintainer which drafts wait: it is refused with it.
+        "code.draft_doc",
+        "code.draft_targets",
         # A retirement erases the namespace, every user's rows in it: as `erasure.request`,
         # only a namespace-scoped caller may start it.
         "code.repo.remove",

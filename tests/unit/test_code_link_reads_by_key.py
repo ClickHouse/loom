@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import pytest
 
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.store import code_links, code_plane_reads
 from tests.unit import clickhouse_local
+from tests.unit.test_event_refs_store import _primary_keys
 
 pytestmark = [
     pytest.mark.skipif(
@@ -140,12 +142,14 @@ def _memory(
     status: str = "active",
     pinned: int = 0,
     confidence: float = 0.5,
+    user: str = "-",
+    session: str = "-",
 ) -> str:
     return (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
         "memory_id, value, status, tombstoned_at, pinned, confidence, version) VALUES "
-        f"('o', 'n', 'a', '-', '-', '{key}', '{mid}', '\"text of {key}\"', '{status}', "
-        f"{'now()' if gone else 'NULL'}, {pinned}, {confidence}, {version})"
+        f"('o', 'n', 'a', '{user}', '{session}', '{key}', '{mid}', '\"text of {key}\"', "
+        f"'{status}', {'now()' if gone else 'NULL'}, {pinned}, {confidence}, {version})"
     )
 
 
@@ -168,7 +172,7 @@ async def test_a_linked_memory_is_read_by_its_identity_while_it_holds_the_linked
         _memory("k3", ID["d"], 2, gone=True),  # deleted
     )
     linked = [_named("k1", ID["a"]), _named("k2", ID["b"]), _named("k3", ID["d"])]
-    heads = await code_links.heads_by_identity("o", linked, ch=ch)
+    heads = await code_links.heads_by_identity("o", linked, scope=WHOLE_NAMESPACE, ch=ch)
     # the deleted head is read, and the links of a deleted memory are dropped after
     assert sorted((h["memory_key"], h["tombstoned_at"] is not None) for h in heads) == [
         ("k1", False),
@@ -179,12 +183,60 @@ async def test_a_linked_memory_is_read_by_its_identity_while_it_holds_the_linked
     assert served[0]["created_at"]  # when it was first written, for the lesson's `first_written`
 
 
+class _Statements:
+    """A client that keeps each statement with its parameters and returns no rows."""
+
+    def __init__(self) -> None:
+        self.reads: list[tuple[str, dict[str, object]]] = []
+
+    async def query_all(self, sql: str, params: dict[str, object] | None = None) -> list:
+        self.reads.append((sql, dict(params or {})))
+        return []
+
+
+async def test_the_heads_read_stays_inside_the_read_scope() -> None:
+    """Heads of one user in two sessions and of a second user, each named by its
+    identity: under `own_user` the read answers the first user's, under `own_session`
+    that session's, and over the whole namespace all three. Each form narrows by the six
+    columns of the sort key."""
+    rows = (
+        _memory("k1", ID["a"], 1, user="u1", session="s1"),
+        _memory("k2", ID["b"], 1, user="u1", session="s2"),
+        _memory("k3", ID["c"], 1, user="u2", session="s1"),
+    )
+    ch = _memory_ch(*rows)
+    linked: list[code_links.LinkedMemory] = [
+        ("n", "a", "u1", "s1", "k1", ID["a"]),
+        ("n", "a", "u1", "s2", "k2", ID["b"]),
+        ("n", "a", "u2", "s1", "k3", ID["c"]),
+    ]
+    own_user = ReadFilters(scope="own_user", user_id="u1", session_id=None)
+    own_session = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
+
+    async def keys(scope: ReadFilters) -> list[str]:
+        heads = await code_links.heads_by_identity("o", linked, scope=scope, ch=ch)
+        return sorted(h["memory_key"] for h in heads)
+
+    assert await keys(own_user) == ["k1", "k2"]
+    assert await keys(own_session) == ["k1"]
+    assert await keys(WHOLE_NAMESPACE) == ["k1", "k2", "k3"]
+
+    recorded = _Statements()
+    for scope in (WHOLE_NAMESPACE, own_user, own_session):
+        await code_links.heads_by_identity("o", linked, scope=scope, ch=recorded)
+    setup = [clickhouse_local.ddl("memory"), rows[0]]
+    sort_key = ["org", "namespace", "agent", "user_id", "session_id", "memory_key"]
+    assert [_primary_keys(setup, sql, params) for sql, params in recorded.reads] == [sort_key] * 3
+    assert ["scope_uid" in p for _, p in recorded.reads] == [False, True, True]
+    assert ["scope_sid" in p for _, p in recorded.reads] == [False, False, True]
+
+
 async def test_no_memory_named_reads_nothing() -> None:
     class _CH:
         async def query_all(self, sql: str, params: object = None) -> list:
             raise AssertionError("read")
 
-    assert await code_links.heads_by_identity("o", [], ch=_CH()) == []
+    assert await code_links.heads_by_identity("o", [], scope=WHOLE_NAMESPACE, ch=_CH()) == []
     assert await code_plane_reads.served_excerpts("o", ["n"], [], limit=3, ch=_CH()) == []
 
 

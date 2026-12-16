@@ -324,7 +324,7 @@ async def _file_lookup(
         asked.append((trunks, kw["namespaces"]))
         return links
 
-    async def heads_by_identity(org: str, idents: list[Any]) -> list[dict[str, Any]]:
+    async def heads_by_identity(org: str, idents: list[Any], *, scope: Any) -> list[dict[str, Any]]:
         return heads
 
     def linked(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
