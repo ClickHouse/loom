@@ -1879,7 +1879,7 @@ export interface CodeIndexStatusInput {
   agent?: string;
   user_id?: string;
   consumer?: string;
-  /** Optional merge commit SHA: report whether every index tier covers it (commit_coverage.ready). */
+  /** Optional merge commit SHA: whether every index tier covers it (commit_coverage.ready); a tier before its first run counts only while something here can run it. */
   commit?: string;
   /** With `commit`: the PR's changed paths; the answer lists those a later merge changed. */
   paths?: string[];

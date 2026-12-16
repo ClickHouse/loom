@@ -702,7 +702,7 @@ Ask for a task-inbox message when the index covers a commit, instead of polling 
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `commit` | `str` | the full SHA |
 | `inbox` | `str` | The inbox the event is posted to, as sent. |
-| `ready` | `bool` | True once every tier covers the commit; the event is then on the inbox. |
+| `ready` | `bool` | True once the fast tier and every compiler tier the entry runs cover the commit, a tier before its first run only while code_scip_apply or a worker that can give it that run is on here; the event is then on the inbox. |
 | `emitted` | `bool` | True when this call posted the event (an already-covered commit). |
 | `delivered_at` | `datetime \| None` | When the ready event was posted to the inbox; None until it is. |
 | `event_id` | `str` | The event's task_id on the inbox, fixed per (namespace, commit, inbox). |
@@ -1193,7 +1193,7 @@ Health of the code index: indexed head commit, compiler-tier commit, row counts,
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
-| `commit` | `str` | `''` | Optional merge commit SHA: report whether every index tier covers it (commit_coverage.ready). |
+| `commit` | `str` | `''` | Optional merge commit SHA: whether every index tier covers it (commit_coverage.ready); a tier before its first run counts only while something here can run it. |
 | `paths` | `list[str]` | *(computed)* | With `commit`: the PR's changed paths; the answer lists those a later merge changed. |
 | `brief` | `bool \| None` | `None` | Compact answer without state/op catalogue/workers. |
 

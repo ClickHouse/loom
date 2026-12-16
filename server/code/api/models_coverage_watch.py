@@ -41,7 +41,9 @@ class CodeCoverageWatchOutput(BaseModel):
     commit: str  # the full SHA
     # The inbox the event is posted to, as sent.
     inbox: str
-    # True once every tier covers the commit; the event is then on the inbox.
+    # True once the fast tier and every compiler tier the entry runs cover the commit, a
+    # tier before its first run only while code_scip_apply or a worker that can give it
+    # that run is on here; the event is then on the inbox.
     ready: bool = False
     # True when this call posted the event (an already-covered commit).
     emitted: bool = False

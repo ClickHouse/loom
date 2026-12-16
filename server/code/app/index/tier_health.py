@@ -228,8 +228,10 @@ def unfed_producers() -> frozenset[str]:
     applies an uploaded index for any tier, is off: one whose workers that can run it first
     are all switched off on Loom Lite (`switched_off_tiers`; the clang delta only moves a
     watermark code_scip_full set), or one whose worker is off on purpose
-    (`TierSpec.off_note`) and switched off. The status notes each of them; a readiness
-    check waits on such a tier only once it has a watermark."""
+    (`TierSpec.off_note`) and switched off. A readiness check waits on such a tier only
+    once it has a watermark. The status names the switch of a tier switched off or off on
+    purpose; one whose only worker on is the clang delta gets the generic has-not-run
+    warning, which lists its workers."""
     from server.code.domain.index.compiler_tiers import TIERS
     from server.workers.registry import enabled_worker_names
 

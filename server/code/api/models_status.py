@@ -23,8 +23,9 @@ class CodeIndexStatusInput(_CodeIdentity):
     # Until the fast tier reaches the commit it answers as one the mirror does not hold.
     commit: str = Field(
         "",
-        description="Optional merge commit SHA: report whether every index tier covers it "
-        "(commit_coverage.ready).",
+        description="Optional merge commit SHA: whether every index tier covers it "
+        "(commit_coverage.ready); a tier before its first run counts only while something "
+        "here can run it.",
     )
     # The reviewer's changed files; `commit_coverage` then names which of them a later
     # merge changed (`paths_changed_overlap`).
