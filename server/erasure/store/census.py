@@ -1364,9 +1364,9 @@ async def worker_account_residue(
 
 
 def _pg_census(scope_type: str) -> dict[str, str]:
-    """The Postgres authority's substrates a scope counts, only under that authority; none
-    for a session, whose raw turns Postgres never holds."""
-    return pg_census(scope_type) if pg.enabled() and scope_type != "session" else {}
+    """The Postgres authority's substrates a scope counts, only under that authority: a
+    session's raw turns are only in ClickHouse, and its thread head in Postgres."""
+    return pg_census(scope_type) if pg.enabled() else {}
 
 
 def scope_predicate(table: str, scope_type: str) -> str | None:
@@ -1473,15 +1473,16 @@ async def residue_census(
     rows (`authority_copy.residue`). A user scope's `spellings` are the user's spellings,
     the user id among them, lower-cased: what a step keyed by spelling deletes under.
     Bucket objects are not counted here: see `object_residue`, which a namespace scope's
-    verify and `evidence_census` add. A session's raw turns are only in ClickHouse."""
+    verify and `evidence_census` add. Of a session, Postgres holds the thread head alone,
+    and a pre-copy nothing."""
     out = await table_residue(org, scope_type, scope_value, ch=ch, spellings=spellings)
-    if scope_type != "session":
-        held = await _pg_held(org, scope_type, scope_value, spellings or (), ch=ch)
-        out.update(
-            await pg_residue(
-                org, scope_type, scope_value, spellings=spellings or (), held_documents=held
-            )
+    held = await _pg_held(org, scope_type, scope_value, spellings or (), ch=ch)
+    out.update(
+        await pg_residue(
+            org, scope_type, scope_value, spellings=spellings or (), held_documents=held
         )
+    )
+    if scope_type != "session":
         out.update(await authority_copy.residue(org, scope_type, scope_value, ch=ch))
     return out
 
@@ -1667,8 +1668,6 @@ async def evidence_census(
     failed) costs only its own counts. Returns the counts and each such store's error."""
     out = await table_residue(org, scope_type, scope_value, ch=ch, spellings=spellings)
     errors: dict[str, Exception] = {}
-    if scope_type == "session":  # a session's raw turns are only in ClickHouse
-        return out, errors
     try:
         held = await _pg_held(org, scope_type, scope_value, spellings or (), ch=ch)
         out.update(
@@ -1676,7 +1675,8 @@ async def evidence_census(
                 org, scope_type, scope_value, spellings=spellings or (), held_documents=held
             )
         )
-        out.update(await authority_copy.residue(org, scope_type, scope_value, ch=ch))
+        if scope_type != "session":  # a pre-copy holds nothing of a session
+            out.update(await authority_copy.residue(org, scope_type, scope_value, ch=ch))
     except pg.AuthorityMismatch:
         raise  # another deployment's database: a refusal, not a store that failed
     except Exception as e:  # noqa: BLE001 — the counts above stand; the caller reports the error

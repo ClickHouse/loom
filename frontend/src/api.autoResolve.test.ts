@@ -217,6 +217,8 @@ describe("autoResolveReasonText", () => {
     expect(autoResolveReasonText("newest_wins_contradiction")).toBe(autoResolveReasonText("same_key_newest_wins"));
     // A person's keep in review retired it, and the words say so.
     expect(autoResolveReasonText("kept_in_review")).toBe("Replaced by a session memory kept in review");
+    // A decision.record that named it in `supersedes` retired it.
+    expect(autoResolveReasonText("decision_supersedes")).toBe("Replaced by a decision that supersedes it");
     expect(autoResolveReasonText("toString")).toBeNull();
   });
 });

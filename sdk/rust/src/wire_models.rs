@@ -30642,11 +30642,25 @@ impl DecisionChainInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct RestingDocumentOut {
+    pub namespace: String,
+    pub source_uri: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct DecisionOutcomeOutput {
     pub memory_key: String,
     pub updated: bool,
     #[serde(default = "default_decision_outcome_output_memories_credited")]
     pub memories_credited: Integer,
+    #[serde(default = "default_decision_outcome_output_resting_documents")]
+    pub resting_documents: Vec<RestingDocumentOut>,
+    #[serde(default = "default_decision_outcome_output_resting_documents_total")]
+    pub resting_documents_total: Integer,
+    #[serde(default = "default_decision_outcome_output_next")]
+    pub next: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -31171,6 +31185,25 @@ pub struct SettledNote {
     pub rows: Vec<SettledRow>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SupersedeSkippedReason {
+    #[serde(rename = "unknown")]
+    Unknown,
+    #[serde(rename = "same_key")]
+    SameKey,
+    #[serde(rename = "not_permitted")]
+    NotPermitted,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SupersedeSkipped {
+    pub key: String,
+    pub reason: SupersedeSkippedReason,
+    pub message: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct DecisionRecordOutput {
@@ -31194,6 +31227,14 @@ pub struct DecisionRecordOutput {
     pub answered_via: String,
     #[serde(default = "default_decision_record_output_addressed_to")]
     pub addressed_to: String,
+    #[serde(default = "default_decision_record_output_superseded_keys")]
+    pub superseded_keys: Vec<String>,
+    #[serde(default = "default_decision_record_output_supersedes_skipped")]
+    pub supersedes_skipped: Vec<SupersedeSkipped>,
+    #[serde(default = "default_decision_record_output_resting_documents")]
+    pub resting_documents: Vec<RestingDocumentOut>,
+    #[serde(default = "default_decision_record_output_resting_documents_total")]
+    pub resting_documents_total: Integer,
     #[serde(default = "default_decision_record_output_ignored_args")]
     pub ignored_args: Vec<String>,
     #[serde(default = "default_decision_record_output_next")]
@@ -31341,6 +31382,12 @@ pub struct DecisionRecordInput {
         deserialize_with = "present_value"
     )]
     pub answered_via: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub supersedes: Option<Vec<String>>,
 }
 impl DecisionRecordInput {
     pub fn new(
@@ -31373,6 +31420,7 @@ impl DecisionRecordInput {
             source_class: None,
             source_resource_id: None,
             answered_via: None,
+            supersedes: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -31467,6 +31515,10 @@ impl DecisionRecordInput {
     }
     pub fn answered_via(mut self, answered_via: impl Into<String>) -> Self {
         self.answered_via = Some(answered_via.into());
+        self
+    }
+    pub fn supersedes(mut self, supersedes: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.supersedes = Some(supersedes.into_iter().map(Into::into).collect());
         self
     }
     pub async fn send(
@@ -56221,6 +56273,10 @@ pub struct MemoryBacklinksOutput {
     pub evidence_count: Integer,
     #[serde(default = "default_memory_backlinks_output_related")]
     pub related: Vec<BacklinkRelated>,
+    #[serde(default = "default_memory_backlinks_output_resting_documents")]
+    pub resting_documents: Vec<RestingDocumentOut>,
+    #[serde(default = "default_memory_backlinks_output_resting_documents_total")]
+    pub resting_documents_total: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -103883,6 +103939,15 @@ fn default_chain_node_row_decision() -> Option<DecisionRow> {
 fn default_decision_outcome_output_memories_credited() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_decision_outcome_output_resting_documents() -> Vec<RestingDocumentOut> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_decision_outcome_output_resting_documents_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_decision_outcome_output_next() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_decision_pr_block_output_block() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -104010,6 +104075,18 @@ fn default_decision_record_output_answered_via() -> String {
 }
 fn default_decision_record_output_addressed_to() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_record_output_superseded_keys() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_decision_record_output_supersedes_skipped() -> Vec<SupersedeSkipped> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_decision_record_output_resting_documents() -> Vec<RestingDocumentOut> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_decision_record_output_resting_documents_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_decision_record_output_ignored_args() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
@@ -108203,6 +108280,12 @@ fn default_backlink_related_shared_entities() -> Vec<String> {
 }
 fn default_memory_backlinks_output_related() -> Vec<BacklinkRelated> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_backlinks_output_resting_documents() -> Vec<RestingDocumentOut> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_backlinks_output_resting_documents_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_brief_output_query() -> String {
     serde_json::from_str("\"\"").expect("schema default")

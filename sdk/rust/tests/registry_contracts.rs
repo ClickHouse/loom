@@ -2948,6 +2948,16 @@ fn memory_backlinks() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.backlinks:related"
     );
+    assert_eq!(
+        encoded["resting_documents"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.backlinks:resting_documents"
+    );
+    assert_eq!(
+        encoded["resting_documents_total"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.backlinks:resting_documents_total"
+    );
 }
 #[test]
 fn memory_history() {
@@ -8934,6 +8944,26 @@ fn decision_record() {
         "decision.record:addressed_to"
     );
     assert_eq!(
+        encoded["superseded_keys"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "decision.record:superseded_keys"
+    );
+    assert_eq!(
+        encoded["supersedes_skipped"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "decision.record:supersedes_skipped"
+    );
+    assert_eq!(
+        encoded["resting_documents"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "decision.record:resting_documents"
+    );
+    assert_eq!(
+        encoded["resting_documents_total"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "decision.record:resting_documents_total"
+    );
+    assert_eq!(
         encoded["ignored_args"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "decision.record:ignored_args"
@@ -8992,6 +9022,21 @@ fn decision_outcome() {
         encoded["memories_credited"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "decision.outcome:memories_credited"
+    );
+    assert_eq!(
+        encoded["resting_documents"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "decision.outcome:resting_documents"
+    );
+    assert_eq!(
+        encoded["resting_documents_total"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "decision.outcome:resting_documents_total"
+    );
+    assert_eq!(
+        encoded["next"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "decision.outcome:next"
     );
 }
 #[test]

@@ -22,8 +22,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind searches `namespace` alone, and names `namespaces` in
     # `ignored_args`.
     "decision.precedents": {"namespaces": ""},
-    # A server a release behind writes the decision without its depends_on edges.
-    "decision.record": {"depends_on": ""},
+    # A server a release behind writes the decision without its depends_on edges, and
+    # supersedes none of the decisions `supersedes` names.
+    "decision.record": {"depends_on": "", "supersedes": ""},
     # A namespace's rules, the protected prefixes among them; a server that stores them
     # answers them in `document_rules`. A server that does not keep the `link_suggestions`
     # switch names it in `ignored_args`; nothing else in the answer tells.
