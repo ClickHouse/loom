@@ -68,7 +68,10 @@ Commands fall into three kinds:
     holds, the command refuses (exit 2) before it reads a session or sends a request; a run
     that resolves no server, the `--dry-run` or `--list` of `ingest-transcript --file`, is
     not refused. A session's token is sent only to the server it signed in to, and is
-    refreshed once when that server answers 401. A stored session that cannot give a token
+    refreshed once when that server answers 401. It is sent without the white space at its
+    ends, and a session token that holds a character outside printable ASCII ends the command
+    (exit 1) before a request is built, with the reason the SDK's commands print, which names
+    `login:<profile>` and holds no part of the token. A stored session that cannot give a token
     ends the command (exit 1): no saved token stands in for it. The session is read through
     the Python SDK (`pip install clickhouse-loom`); without it these commands resolve in
     the hooks' order and refuse `--profile`. `memory-search` and the `knowledge source`,

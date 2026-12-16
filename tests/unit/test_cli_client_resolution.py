@@ -29,6 +29,7 @@ import pytest
 from server.cli import _client
 from tests.unit.cli_notes import DEGRADED_NOTE, IGNORED_NOTE, NOTED, NOTES, in_calls
 from tests.unit.login_session import bearer_server, empty_home, refreshes, sign_in
+from tests.unit.sdk_signin_header import NOT_HEADER_TEXT, no_part
 
 
 def _home(tmp_path: Path, *, config: dict[str, str] | None = None, token: str = "") -> Path:
@@ -702,6 +703,97 @@ def test_two_threads_refused_with_one_token_refresh_once(
     first.join(timeout=30)
     second.join(timeout=30)
     assert got == ["T2", "T2"] and calls == ["T1"]
+
+
+# ---- a session's token as a header carries it -----------------------------------------
+
+_PADDED = pytest.mark.parametrize(
+    "stored",
+    [" sk-madeup-key\n", "  sk-madeup-key  "],
+    ids=["a line feed after it", "spaces around it"],
+)
+_GET = f"{SESSION}/v1/memory.get"
+
+
+@_PADDED
+@pytest.mark.parametrize("profile", [None, "staging"], ids=["default profile", "--profile"])
+def test_a_session_token_is_sent_without_the_white_space_at_its_ends(
+    home: Path, monkeypatch: pytest.MonkeyPatch, stored: str, profile: str | None
+) -> None:
+    """Fails when `connect` answers a session's token with the white space the
+    credentials file holds at its ends, or a request carries it."""
+    sign_in(home, **{profile or "default": (SESSION, stored)})
+    args = _ns(profile=profile)
+    token, source = _client.connect(args)
+    assert (token, source) == ("sk-madeup-key", _client.SESSION_SOURCE)
+    seen = bearer_server(monkeypatch, {"sk-madeup-key"})
+    assert _client.post_op(args.server_url, "memory.get", {}, token) == (200, {"ok": True})
+    assert seen == [(_GET, "sk-madeup-key")]
+
+
+@_PADDED
+def test_a_401_to_a_stripped_token_asks_the_refresh_with_the_token_as_stored(
+    home: Path, monkeypatch: pytest.MonkeyPatch, stored: str
+) -> None:
+    """Fails when the header carries the white space, or when the refresh names the
+    header's text as the refused token: the SDK compares it with the stored text, so it
+    would answer the refused token again."""
+    sign_in(home, default=(SESSION, stored))
+    args = _ns()
+    token, _source = _client.connect(args)
+    asked, seen = refreshes(monkeypatch), bearer_server(monkeypatch, {"T2"})
+    assert _client.post_op(args.server_url, "memory.get", {}, token) == (200, {"ok": True})
+    assert [bearer for _url, bearer in seen] == ["sk-madeup-key", "T2"]
+    assert asked == [{"profile": "default", "refused": stored, "server": SESSION}]
+
+
+def test_a_refreshed_token_a_header_cannot_carry_is_not_sent(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a refreshed token that holds a character outside printable ASCII goes
+    on a request, when the session is asked again on a later 401, when the call goes on
+    with another credential, or when a line holds a part of the token."""
+    args, token = _connected(home)
+    _saved(home, config={"token": "cfg.tok"}, token="file.tok")
+    refreshed = "sk-made\nup-key"
+    asked = refreshes(monkeypatch, refreshed)
+    seen = bearer_server(monkeypatch, {"T2", "cfg.tok", "file.tok"})
+    assert _client.post_op(args.server_url, "memory.get", {}, token)[0] == 401
+    assert _client.post_op(args.server_url, "memory.get", {}, token)[0] == 401
+    assert [bearer for _url, bearer in seen] == ["T1", "T1"] and len(asked) == 1
+    out = capsys.readouterr()
+    assert out.err == f"the token from login:default {NOT_HEADER_TEXT}\n" and out.out == ""
+    assert no_part(out.err)
+    assert _client._session is None
+
+
+def test_a_session_token_of_white_space_only_is_no_token(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a session token that is only white space goes on a header, when a
+    saved token stands in for it, or when the empty text counts as one of the session's
+    tokens: a 401 to a call sent without a token would then be refreshed and resent."""
+    sign_in(home, default=(SESSION, " \n "))
+    _saved(home, config={"token": "cfg.tok"}, token="file.tok")
+    args = _ns()
+    assert _client.connect(args) == ("", _client.SESSION_SOURCE)
+    asked, sent = refreshes(monkeypatch), []
+    monkeypatch.setattr(_client, "_send_once", lambda req, _timeout: sent.append(req) or (401, {}))
+    assert _client.get_json(f"{args.server_url}/v1/health", "")[0] == 401
+    assert [req.has_header("Authorization") for req in sent] == [False]
+    assert _client.renewed("", _GET) == "" and asked == []
+
+
+def test_a_refresh_that_answers_white_space_only_leaves_the_401_standing(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a refreshed token that is only white space is answered as the token to
+    send again, or when the empty text then counts as one of the session's tokens and is
+    refreshed in its turn."""
+    _args, token = _connected(home)
+    asked = refreshes(monkeypatch, "  ")
+    assert _client.renewed(token, _GET) == ""
+    assert _client.renewed("", _GET) == "" and len(asked) == 1
 
 
 # ---- the three flags, on every client command -----------------------------------------

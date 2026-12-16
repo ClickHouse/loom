@@ -39,6 +39,7 @@ from tests.unit import test_sdk_cli_declaration as sdk_pin
 from tests.unit import test_sdk_hardening as address_pin
 from tests.unit.cli_commands import session_of
 from tests.unit.login_session import empty_home, jwt, sign_in
+from tests.unit.sdk_signin_header import NOT_HEADER_TEXT, no_part
 
 GIVEN = ["--server-url", "https://staging.example", "--profile", "work", "--org", "acme"]
 
@@ -879,6 +880,78 @@ def test_a_command_that_gets_no_answer_prints_no_part_of_a_credential(
         assert _client.REASON_NOT_SHOWN in out.err
     elif not port:
         assert http.client.InvalidURL.__name__ in out.err
+
+
+# ---- a session's token a header cannot carry ------------------------------------------
+
+# Commands signed by the stored session, as the words that reach `connect` first.
+_SIGNED = {
+    "workers status": ["workers", "status"],
+    "memory-search": ["memory-search", "--namespace", "n", "--query", "q"],
+    "knowledge source list": _LIST,
+    "ingest-transcript": ["ingest-transcript", "--file", "chat.md", "--namespace", "docs"],
+}
+_INSIDE = {"a line feed": "\n", "a tab": "\t", "U+00E9": "é", "U+20AC": "€"}
+
+
+def _refused_line(profile: str) -> str:
+    return f"the token from login:{profile} {NOT_HEADER_TEXT}\n"
+
+
+@pytest.mark.parametrize("inside", _INSIDE.values(), ids=_INSIDE)
+@pytest.mark.parametrize("command", _SIGNED)
+def test_a_session_token_that_is_not_printable_ascii_ends_the_command_before_a_request(
+    command: str, inside: str, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a command signed by a `loom login` session whose token holds a
+    character outside printable ASCII builds a request on it or opens a connection (the
+    fixture fails the case if one is opened), ends other than with exit 1 and the SDK's
+    reason alone on standard error, or prints a part of the token."""
+    (home / "chat.md").write_text("# user\nhello\n")
+    token = f"sk-made{inside}up-key"
+    sign_in(home, default=(_SESSION, token))
+    assert _exit_code(_SIGNED[command]) == 1
+    out = capsys.readouterr()
+    assert out.err == _refused_line("default") and out.out == ""
+    assert no_part(out.err)
+
+
+@pytest.mark.parametrize("named_by", ["--profile", "LOOM_PROFILE"])
+def test_the_refusal_names_the_profile_read_and_no_saved_token_stands_in(
+    named_by: str, home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the refusal names another profile than the one whose session was read,
+    by the flag or by `LOOM_PROFILE`, or when the command goes on with the config file's
+    token or the saved one and opens a connection."""
+    token = "sk-made\tup-key"
+    sign_in(home, default=(_SESSION, "T1"), staging=(_SESSION, token))
+    (home / ".loom" / "config.json").write_text(json.dumps({"token": "cfg.tok"}))
+    (home / ".loom" / "token").write_text("file.tok\n")
+    argv = ["workers", "status"]
+    if named_by == "--profile":
+        argv += ["--profile", "staging"]
+    else:
+        monkeypatch.setenv("LOOM_PROFILE", "staging")
+    assert _exit_code(argv) == 1
+    out = capsys.readouterr()
+    assert out.err == _refused_line("staging") and out.out == ""
+    assert no_part(out.err)
+
+
+def test_both_command_families_refuse_one_stored_token_with_one_reason(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a command of this package and a command of the SDK, given one stored
+    session whose token holds a character outside printable ASCII, end with different
+    exit codes or with reasons that differ after the SDK's `loom <command>: `."""
+    token = "sk-made\nup-key"
+    sign_in(home, default=(_SESSION, token))
+    assert sdk_cli.main(["whoami"]) == 1
+    sdk = capsys.readouterr()
+    assert _exit_code(["workers", "status"]) == 1
+    ours = capsys.readouterr()
+    assert sdk.err == "loom whoami: " + ours.err and ours.err == _refused_line("default")
+    assert sdk.out == ours.out == ""
 
 
 # The names this package reads a server address under.
