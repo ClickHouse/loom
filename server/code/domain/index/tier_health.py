@@ -530,60 +530,59 @@ _JVM_FIX_BY_WHY: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
-def _jvm_fix(kind: str, text: str) -> str:
-    """The fix for a JVM kind: a failed build's by the why of its last fixed line, the
-    others' by the kind alone."""
-    if kind == "jvm_build":
-        line = _jvm_line(text)
-        paren, colon = line.find(" ("), line.find(": ")
-        if paren != -1 and (colon == -1 or paren < colon):
-            for pattern, fix in _JVM_FIX_BY_WHY:
-                if pattern.match(line, paren + 1):
-                    return fix
-        return (
-            "The repository's build failed: the error names the root and the line of its "
-            "build log that says why. Builds run on JDK 21 with tests skipped, inside the "
-            "repository sandbox, which reaches only public hosts; a build step that needs a "
-            "service on a private network fails here. Fix the build; the tier retries every "
-            "pass."
-        )
-    if kind == "jvm_dependency":
-        return (
-            "The build could not download a dependency or plugin; the error names it. The "
-            "repository sandbox reaches public hosts on port 443 only (and 22, for git), so "
-            "a registry on a private address or on another port cannot be reached. A "
-            "repository whose .mvn/maven.config names its own settings file loses the "
-            "tier's proxy settings. For an operator's entry, a public registry that needs a "
-            "credential reads it from a variable LOOM_CODE_TIER_ENV_PASSTHROUGH names. "
-            "Otherwise the artifact is gone or the host did not answer; the tier retries "
-            "every pass."
-        )
-    if kind == "jvm_partly_built":
-        return (
-            "Part of this repository was not built: the note's text names each skipped root "
-            "with its reason, and the sources in no build root, which get no compiler rows; "
-            f"the built roots are indexed. {_JVM_ROOT_NEEDS} A commit that changes a root's "
-            "build files rebuilds that root at the next pass. The note clears at the first "
-            "pass that leaves no source out."
-        )
+def _jvm_build_fix(text: str) -> str:
+    """A failed JVM build's fix, by the why of the last fixed line in `text`."""
+    line = _jvm_line(text)
+    paren, colon = line.find(" ("), line.find(": ")
+    if paren != -1 and (colon == -1 or paren < colon):
+        for pattern, fix in _JVM_FIX_BY_WHY:
+            if pattern.match(line, paren + 1):
+                return fix
     return (
+        "The repository's build failed: the error names the root and the line of its "
+        "build log that says why. Builds run on JDK 21 with tests skipped, inside the "
+        "repository sandbox, which reaches only public hosts; a build step that needs a "
+        "service on a private network fails here. Fix the build; the tier retries every "
+        "pass."
+    )
+
+
+# The fix of every other JVM kind, by the kind alone.
+_JVM_FIXES: dict[str, str] = {
+    "jvm_dependency": (
+        "The build could not download a dependency or plugin; the error names it. The "
+        "repository sandbox reaches public hosts on port 443 only (and 22, for git), so "
+        "a registry on a private address or on another port cannot be reached. A "
+        "repository whose .mvn/maven.config names its own settings file loses the "
+        "tier's proxy settings. For an operator's entry, a public registry that needs a "
+        "credential reads it from a variable LOOM_CODE_TIER_ENV_PASSTHROUGH names. "
+        "Otherwise the artifact is gone or the host did not answer; the tier retries "
+        "every pass."
+    ),
+    "jvm_partly_built": (
+        "Part of this repository was not built: the note's text names each skipped root "
+        "with its reason, and the sources in no build root, which get no compiler rows; "
+        f"the built roots are indexed. {_JVM_ROOT_NEEDS} A commit that changes a root's "
+        "build files rebuilds that root at the next pass. The note clears at the first "
+        "pass that leaves no source out."
+    ),
+    "jvm_not_built": (
         "No build root of this repository built, so its Java, Kotlin and Scala files get no "
         "compiler rows; the note's text names each skipped root with its reason, and "
         f"the sources in no build root. {_JVM_ROOT_NEEDS} A commit that changes a "
         "root's build files rebuilds that root at the next pass. The note clears at the "
         "first pass that builds a root."
-    )
-
-
-# The kinds `_jvm_fix` answers for.
-_JVM_KINDS = frozenset({"jvm_build", "jvm_dependency", "jvm_partly_built", "jvm_not_built"})
+    ),
+}
 
 
 def fix_for(kind: str, text: str, *, name_where: bool = True) -> str:
     """The one fix for a failure of `kind`, naming what the error names; with
     `name_where=False` the same fix without the host, repository or submodule."""
-    if kind in _JVM_KINDS:
-        return _jvm_fix(kind, text)
+    if kind == "jvm_build":
+        return _jvm_build_fix(text)
+    if kind in _JVM_FIXES:
+        return _JVM_FIXES[kind]
     where = _where(text) if name_where else ""
     at = f" ({where})" if where else ""
     if kind == "credential" and _SSH_REFUSED.search(text):

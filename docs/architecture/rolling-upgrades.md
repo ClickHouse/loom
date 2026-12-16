@@ -6097,11 +6097,11 @@ full stop covers it.
      the window is uploaded again by its next run; `loom code scip-retry <batch_id>`
      applies the failed batch once N runs the workers, as long as no later JVM batch has
      applied. N-1 neither reads nor writes `scip_commit_jvm` or `scip_stale:jvm:` marks.
-     Its `scip_stale_paths` reads the JVM tier's `.java` and `.scala` compiler rows
-     against `scip_commit`: in a namespace with both a C++ tier and a JVM tier, a Java or
-     Scala file the fast tier rewrote reads as current once the C++ watermark passes
-     its file row, so N-1 serves that file's older JVM edges as current; in a
-     JVM-only namespace `scip_commit` is unset and those rows read as stale. N appends
+     Its `scip_stale_paths` reads the JVM tier's `.java`, `.kt` and `.scala` compiler
+     rows against `scip_commit`: in a namespace with both a C++ tier and a JVM tier, a
+     Java, Kotlin or Scala file the fast tier rewrote reads as current once the C++
+     watermark passes its file row, so N-1 serves that file's older JVM edges as current;
+     in a JVM-only namespace `scip_commit` is unset and those rows read as stale. N appends
      `scip_commit_jvm` to the counts fingerprint only once it is set, so the builds agree
      on the shared `coverage` row of every namespace without a JVM tier; in one with a
      JVM tier each build computes and publishes that row again after the other
@@ -6367,18 +6367,34 @@ full stop covers it.
      worker, which is on by default, so an operator stops host runs of the upload harness
      before the upgrade. N's harness yields where N's worker runs the entry, and N's
      `loom code entry-lock --tier` records nothing for a yielding run; N-1's records it
-     as ok. N's worker keeps the entry's dependency caches in `code_scip_jvm_cache` and
-     its note's inputs in `scip_commit_jvm_note`, which N-1 neither reads, writes nor
-     clears: a note N-1 left without a key gets one full pass from N, and a key of N's
-     that N-1 leaves in place, after a pass of it that left nothing out, costs at most
-     one full pass more. Builds from this release on rebuild every root of an entry only
-     for a key written under lower root rules, or without a build tool they find,
-     whatever record stands, so a roll between two such builds that moves an entry (its
-     shard between pods, or the workers lease) rebuilds it only when the older build
-     wrote the key and the newer one builds more. N's mirror round sweeps the compiler
-     tiers' cache roots and removes only directories whose marker names the root's tier;
-     N-1 sweeps none, so a removed repository's caches stay on a host that runs N-1 until
-     N runs there. N's Go worker marks its module cache entries `tier=go`, adopting one
+     as ok. N's worker keeps the entry's dependency caches in `code_scip_jvm_cache` and,
+     after each pass that succeeds, that pass's inputs in `scip_commit_jvm_note`: the
+     root rules, the build tools, the commit it moved `scip_commit_jvm` to and whether it
+     left sources out (`left_out`). N-1 neither reads, writes nor clears the key. N gives
+     an entry whose `scip_commit_jvm` is set one full pass, whatever its roots, when the
+     key is missing, empty or unreadable, names another commit than `scip_commit_jvm`,
+     or says nothing was left out while a note stands, and that pass writes the key.
+     The writer that moved the watermark may have skipped sources, so N clears it dated
+     `1970-01-01 00:00:01`, and N reads every Java, Kotlin and Scala file as stale until
+     the full pass moves it. This covers a Kotlin-only Gradle root under a build that
+     builds no Gradle: the root owns no source that build reads, so it writes no note,
+     while it moves `scip_commit_jvm` past Kotlin edits it does not read. It covers
+     every writer that keeps no key the same way: an N-1 upload, and a worker build
+     before this one, which writes the key empty, writes it without the commit or
+     leaves it alone. Each upload that applies and each pass of such a worker build that
+     succeeds costs N one more full pass of the entry, repeated at every pass while the
+     entry's build fails; a pass that finds the tier current, fails or skips costs
+     nothing. Builds from this release on rebuild every root of an entry whose key
+     says its pass left sources out only for a key written under lower root rules, or
+     without a build tool they find, whatever record stands, so a roll between two such
+     builds that moves an entry (its shard between pods, or the workers lease) rebuilds
+     it only when the older build wrote the key and the newer one builds more. A worker
+     build before this one reads N's key as a note's key under rules no lower than its
+     own, so it rebuilds nothing for it unless it finds a build tool N did not. N's mirror
+     round sweeps the compiler tiers' cache roots and removes only directories whose
+     marker names the root's tier; N-1 sweeps none, so a removed repository's caches
+     stay on a host that runs N-1 until N runs there. N's Go worker marks its module
+     cache entries `tier=go`, adopting one
      an earlier build left unmarked, and N-1's Go worker uses a marked entry as before.
      N's Go worker skips each entry under a module cache root that is not a directory of
      its own (the JVM cache root's rule, `tier_caches.unsafe_root`), where N-1's ran it.
@@ -6506,15 +6522,16 @@ full stop covers it.
      Postgres migration `055_mode_step_passes.sql`): under the Postgres authority, before
      a process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
-     ([how a table moves](storage-layout.md#how-a-table-moves)). N names five steps:
+     ([how a table moves](storage-layout.md#how-a-table-moves)). N names six steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `queue_carried:knowledge_uploads`, which copies the knowledge uploads
-     (rule 356), `learnings_copied`, which copies the learnings queue (rule 370), and
-     `heads_copied:knowledge_schema_checks`, the schema checks' copy (rule 380). A step
-     may be added only by a release whose upgrade is a full stop: a process of the build
-     before it would run sagas while the step copies. N is the first release after 1.4,
-     whose upgrade is a full stop, so no N-1 process runs beside N's first boot.
+     (rule 356), `learnings_copied`, which copies the learnings queue (rule 370),
+     `heads_copied:knowledge_schema_checks`, the schema checks' copy (rule 380), and
+     `state_copied:chunk_vector_state`, which copies the document vector index state (rule
+     383). A step may be added only by a release whose upgrade is a full stop: a process of
+     the build before it would run sagas while the step copies. N is the first release after
+     1.4, whose upgrade is a full stop, so no N-1 process runs beside N's first boot.
      Under the ClickHouse authority N runs no step and reads no record. A rollback is the
      full stop's restore; N-1 ignores the table. `tests/unit/test_mode_steps.py` and
      `tests/integration/test_mode_steps_pg.py` check the steps and the gate; the
@@ -7374,7 +7391,59 @@ full stop covers it.
      its `code.repos` and `code.index_status` serve it. A rollback keeps the value, which
      N-1 reads as above. The mixed-version gate does not check this rule.
 
-383. **A repository reference is read without the user info of its URL** (no migration):
+383. **The document vector index state in Postgres** (`loom.chunk_vector_state` in
+     Postgres): under the Postgres authority, N reads and writes the document index's
+     state and its postings' state in Postgres alone, each write one compare-and-set under
+     the row's lock, and never reads the ClickHouse table as a fallback. Before a process
+     of N serves under the Postgres authority, its boot copies once the rows a
+     ClickHouse-only deployment left in the ClickHouse table: those of 1.4 under the
+     Postgres authority, which kept the state in ClickHouse, or of a deployment moved from
+     the ClickHouse authority (the one-time step `state_copied:chunk_vector_state`,
+     `server/knowledge/app/vector_state_boot.py`). One process walks, under the step's
+     lock, and commits each page with its cursor; the others wait for the step to pass.
+     N-1 writes and reads ClickHouse alone, so neither build would serve the other's
+     writes: N is the first release after 1.4, whose upgrade is a full stop, so no N-1
+     process serves beside it, and the copy ends before the first process of N serves.
+     N's namespace erasure deletes the rows of both stores. Under the ClickHouse authority
+     N writes and reads ClickHouse alone, with N-1's statements, and the memory index's
+     state stays in ClickHouse in both modes. A rollback is the full stop's restore: the
+     state written under N is in Postgres alone. `tests/unit/test_vector_state_pg_mode.py`
+     and `tests/unit/test_chunk_vector_state_boot.py` check the reads, writes, copy and
+     erasure; the mixed-version gate does not check this rule.
+
+384. **The jobs table's identity columns, summary and indexes by kind** (Postgres migration
+     `072_jobs_identity.sql`): `loom.jobs` gains `agent`, `user_id`, `session_id` (each
+     `'-'` by default) and `summary` (`'{}'`), and indexes each holding the kinds that read
+     it, and `jobs_by_namespace_kind` replaces `jobs_by_namespace`. N's `claim` finds the
+     next org by a skip scan, and N adds `enqueue_many`, `copy`, `claim_keys`, `claim_ids`,
+     `withdraw` and an erasure's batched first phase over finished jobs (`erase_finished`),
+     which no kind calls yet but the erasure step. N-1 writes and claims every kind it has
+     (`instance_transfer`, `delete_version_check` and `conversation_threads.publish`) with
+     the statements it runs today, among them `enqueue_all`, `claim_spread` and
+     `fence_thread`. None of them names a new column, so the columns' defaults serve them: a
+     row N-1 writes reads as a job of no identity and an empty summary. N is the first
+     release after 1.4, whose upgrade is a full stop, so no N-1 process runs beside N
+     anyway. Under the ClickHouse authority there is no such table. A rollback is the full
+     stop's restore; N-1 ignores the new columns and indexes.
+     `tests/integration/test_jobs_kinds_pg.py` checks the statements and the plans; the
+     mixed-version gate does not check this rule.
+
+385. **The platform-admin listings and diagnostics keep to what the caller may read** (no
+     migration): N's `/v1/admin/bots.list` lists the bots of the orgs that admit the
+     caller, its `revocations` leaves out the rows that name an org that refuses the
+     caller, and its `workers.status` lists the repositories of the orgs that admit the
+     caller. N's `events.tail`, `budget.violations`, `consumers` and `fleet.cost` grouped
+     by namespace or agent leave out the rows of the restricted namespaces the caller may
+     not read, and its `audit.summary` naming one counts none of them. When a decision
+     cannot be read in one org, or the restricted set of an org a diagnostic reads, N
+     answers 503, and `workers.status` answers without its repositories. A call is
+     answered by the build of the replica it reaches, so each of these holds for every
+     call once every replica runs N. Nothing is stored, so a rollback needs no step.
+     `tests/unit/test_admin_listings_keep_to_admitted_orgs.py` and
+     `tests/unit/test_admin_diagnostics_restricted_namespaces.py` check N's side, and the
+     mixed-version gate does not check this rule.
+
+386. **A repository reference is read without the user info of its URL** (no migration):
      N reads the `repo`, `repos`, `repo_name`, `document_repo` and `source.repo` an op
      takes, and `--repo` of `loom decisions extract`, without the user info of a URL
      with a scheme and without characters that render as nothing (`without_user_info`),

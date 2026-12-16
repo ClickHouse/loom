@@ -15,6 +15,9 @@
 # file, the OS, the arch or the prefix refused. A failed download or checksum leaves an
 # existing prefix as it was.
 set -euo pipefail
+# What it installs is readable, and its programs runnable, by the user that runs the
+# harness, whatever the caller's umask (027 on a hardened host).
+umask 022
 
 usage() {
   echo "usage: install-jvm-toolchain.sh [--prefix DIR] [--arch amd64|arm64] [--pins FILE]" >&2
@@ -112,7 +115,7 @@ trap 'echo "install-jvm-toolchain: installing into $prefix failed" >&2; exit 1' 
 # Staged beside the prefix, on its filesystem, so the last step is a rename.
 mkdir -p -- "$(dirname -- "$prefix")"
 stage=$(mktemp -d -- "$prefix.new.XXXXXX")
-chmod 0755 "$stage"
+chmod 0755 "$stage" # mktemp -d makes it 0700, whatever the umask
 mkdir "$stage/jdk" "$stage/maven" "$stage/lib" "$stage/bin" "$stage/sbt"
 tar -xzf "$downloads/jdk.tar.gz" -C "$stage/jdk" --strip-components=1 --no-same-owner
 # What no build reads: jlink's modules, the JDK's sources, man pages and demos. legal/
