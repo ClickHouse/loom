@@ -226,6 +226,9 @@ async def test_a_crash_before_the_watermark_leaves_no_seed_armed() -> None:
     from server.code.app.index import bootstrap
 
     class _Crashing(_Repo):
+        async def chunk_embed_coverage(self, org: str, ns: str) -> tuple[int, int]:
+            return (4, 4)
+
         async def set_state(
             self, org: str, ns: str, key: str, value: str, detail: str = ""
         ) -> None:
@@ -244,6 +247,49 @@ async def test_a_crash_before_the_watermark_leaves_no_seed_armed() -> None:
     with pytest.raises(RuntimeError, match="died here"):
         await bootstrap.finish_first_index(repo, _ORG, "code-feat", "c" * 40, total=3)
     assert _doc() == {"phase": "done", "base": "code-main", "at": _doc()["at"]}
+
+
+async def test_a_finish_stopped_before_its_stamps_replays_without_writing_a_head(
+    monkeypatch: pytest.MonkeyPatch, seed_control: Any
+) -> None:
+    """A finish stopped before its stamps and embedding stage leaves no watermark, so a
+    refresh does not mark the seed done; the next pass replays the unfinished work and
+    writes the head last."""
+    from server.code.app.index import bootstrap, id_seed
+
+    head = "c" * 40
+    _hold(seed.FINISH, base="code-main", chunk_id_seed="code-main", head=head)
+
+    class _Finishing(_StateRepo):
+        async def chunk_embed_coverage(self, org: str, ns: str) -> tuple[int, int]:
+            return (4, 4)
+
+    repo = _Finishing()
+    real_stamps = bootstrap.record_backfill_stamps
+    calls = {"n": 0}
+
+    async def stamps(repo_: Any, org: str, ns: str) -> None:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("stopped before the stamps")
+        await real_stamps(repo_, org, ns)
+
+    monkeypatch.setattr(bootstrap, "record_backfill_stamps", stamps)
+    with pytest.raises(RuntimeError, match="stopped before the stamps"):
+        await bootstrap.finish_first_index(repo, _ORG, "code-feat", head, 4, seeded=True)
+    assert "git_head" not in repo.state.get("code-feat", {})
+
+    id_seed.reset()
+    await id_seed.refresh(repo)
+    assert _doc()["phase"] == seed.FINISH, "a refresh has no head to complete the finish at"
+
+    monkeypatch.setattr(bootstrap, "record_backfill_stamps", real_stamps)
+    await seed._finish(repo, _cfg(), head, "code-main")
+    assert repo.state["code-feat"]["git_head"]["value"] == head
+    assert repo.state["code-feat"]["extractor_stamp"]["value"]
+    assert repo.state["code-feat"][bootstrap.STAGE_KEY]["value"] in ("ready", "embedding")
+    assert _doc()["phase"] == seed_state.DONE
+    id_seed.reset()
 
 
 async def test_a_file_the_heal_cannot_index_does_not_abandon_the_seed(

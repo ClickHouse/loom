@@ -833,9 +833,12 @@ async def finish_first_index(
     if not seeded:
         await seed_build.clear(org, ns)
     await repo.set_state(org, ns, CURSOR_KEY, "")
-    await repo.set_state(org, ns, "git_head", head, detail="seeded" if seeded else "bootstrap")
     await record_backfill_stamps(repo, org, ns)
     stage = await _write_embed_stage(repo, org, ns, total=total, head=head[:12])
+    # The watermark is written last: a crash before it leaves the namespace with no head,
+    # so the seed document's `finish` is not completed by a refresh and the next pass
+    # replays the stamps and the stage before writing the head.
+    await repo.set_state(org, ns, "git_head", head, detail="seeded" if seeded else "bootstrap")
     logger.info(
         "bootstrap: %s/%s initial index complete at %s (%d files) → %s",
         org,
