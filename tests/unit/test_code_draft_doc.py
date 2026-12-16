@@ -709,6 +709,36 @@ async def test_a_tree_passes_over_a_protected_module(
     assert len(model.prompts) == 2  # m0 and m2
 
 
+async def test_a_tree_passes_over_a_module_its_paths_entry_refuses(world: World) -> None:
+    """A module whose `paths` entry the anchor grammar refuses is refused for one path
+    (422) and passed over by a tree, which says so in `degraded`."""
+    long = "svc/" + "m" * 200
+    world.index.groups = ["svc/a", "svc/b", long]
+    world.index.facts = {"svc": (PUBLIC,), **dict.fromkeys(world.index.groups, (PUBLIC,))}
+    with pytest.raises(ValidationError, match="glob_too_long"):
+        await _call(path=long)
+    answer = await _call(path="svc", tree=True)
+    assert [r.source_uri for r in answer.documents] == [
+        "code-doc:svc/a",
+        "code-doc:svc/b",
+        "code-doc-index:svc",
+    ]
+    assert answer.degraded == ["paths_refused_skipped"]
+
+
+async def test_remaining_past_2000_modules_is_a_lower_bound(world: World) -> None:
+    """The modules past the cursor are read up to TREE_GROUPS_READ: a tree with more says
+    its `remaining` is a lower bound, and the count is exact once fewer are left."""
+    world.index.groups = [f"svc/m{i:04}" for i in range(2_100)]
+    world.index.facts = {"svc": (PUBLIC,), **dict.fromkeys(world.index.groups, (PUBLIC,))}
+    first = await _call(path="svc", tree=True)
+    assert len(first.documents) == 10
+    assert (first.remaining, first.remaining_lower_bound) == (handler.TREE_GROUPS_READ - 10, True)
+    near_end = cursors.encode_bound_key(("code.draft_doc", "acme", RID, TRUNK, "svc"), "svc/m1999")
+    last = await _call(path="svc", tree=True, cursor=near_end)
+    assert (last.remaining, last.remaining_lower_bound) == (90, False)
+
+
 async def test_an_index_page_counts_the_modules_past_its_lines(world: World) -> None:
     world.index.facts = {"svc": (PUBLIC,)}
     scope = ("code.draft_doc", "acme", RID, TRUNK, "svc")

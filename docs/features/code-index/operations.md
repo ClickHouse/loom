@@ -791,12 +791,13 @@ loom docs from-code services --tree --repo acme/shop
 
 The caller needs reader on the repository and writer on the namespace written to. That
 is the repository's trunk code namespace unless `namespace` (`--namespace`) names
-another; on the trunk, writing needs maintainer. Every write is a draft, the first
-version included, whatever the namespace's review policy: no search returns it until a
-person publishes it from the Library or with `loom docs publish`. The drafts caps of
-[agent drafts](../living-documents.md#agent-drafts) apply, counted on the caller. With an
-`X-Loom-Code-Scope` MCP connection, a call that names no `repo` drafts from the scope's
-repository.
+another; on the trunk, writing needs maintainer. An SDK `Agent` sends its own namespace on
+every call, so a call through one sends `namespace: ""` to write to the trunk. Every write
+is a draft, the first version included, whatever the namespace's review policy: no search
+returns it until a person publishes it from the Library or with `loom docs publish`. The
+drafts caps of [agent drafts](../living-documents.md#agent-drafts) apply, counted on the
+caller. With an `X-Loom-Code-Scope` MCP connection, a call that names no `repo` drafts
+from the scope's repository.
 
 A document has a Purpose, then Entry points (50 at most), Public symbols (60, or
 "Top-level symbols" where the language states no visibility), Called by (20), Calls into
@@ -809,20 +810,20 @@ link template (`code.repo.set_documents`) each citation links to the indexed com
 Decisions lists the decided decisions of the trunk whose files or code links touch the
 scope, as a pull request's Loom block shows them: none kept for one person, session or
 branch, none of sensitivity `medium` or `high`, credentials masked. Each is listed with
-its scenario and outcome, and named in the frontmatter's `decisions`, so the published
-document rests on it. Undecided decisions are counted in one sentence that links to the
-trunk's Memories page, and never named.
+its scenario and outcome, and named in the frontmatter's `decisions`. Undecided decisions
+are counted in one sentence that links to the trunk's Memories page, and never named.
 
 The Purpose is the module's docstring or its README's first paragraph, cited. Without
 either, a model writes it from the facts when `code_draft_doc_model` (or the deployment's
 `llm_model`) is a configured, non-fake model, under the heading "Purpose (written by a
 model from the facts below)"; with no such model it reads "Purpose: not stated in the
-code.". Of the model's first five sentences, each must cite one of the facts sent to it
-and pass the verifier, or it is dropped; the rest are dropped unchecked. The namespace's
-daily cost cap skips the call, and a call that fails or runs past 30 seconds leaves the
-Purpose unstated: both report `purpose_model_skipped` in `degraded`, and the next run asks
-again. The answer's `cost_usd` is the model spend of the whole call, a document's whose
-write a drafts cap then refused included; a row's is its own draft's.
+code.". A sentence that does not cite one of the facts sent to it is dropped; of the rest,
+the first five are verified and kept when the index resolves them, and any further ones are
+dropped unchecked. The namespace's daily cost cap skips the call, and a call that fails or
+runs past 30 seconds leaves the Purpose unstated: both report `purpose_model_skipped` in
+`degraded`, and the next run asks again. The answer's `cost_usd` is the model spend of the
+whole call, a document's whose write a drafts cap then refused included; a row's is its own
+draft's.
 
 A digest of a document's inputs (its facts, its files' blob hashes, the versions of the
 decisions it lists, how its purpose is written) is stored with each draft and compared
@@ -836,11 +837,15 @@ page's `command` runs its whole tree again. See
 
 A tree call considers `max_documents` modules (10 by default, at most 20) and starts none
 after 90 seconds. Pass its `next_cursor` as `cursor` (`--resume`) to go on; the index page
-is written last, once every module was considered. It lists the first 500 modules, each
-with its first purpose sentence or `not drafted yet`, then how many more. A drafts cap
-stops a tree with `stopped` and the rows written so far. A document a person protected
-against agents' writes refuses an agent's call before any model is asked: a tree passes
-it over and reports `protected_skipped` in `degraded`, and a one-path call answers 423.
+is written last, once every module was considered. `remaining` counts the modules left;
+when more than 2,000 lay past the cursor it counts no further, and `remaining_lower_bound`
+is true. The index page lists the first 500 modules, each with its first purpose sentence
+or `not drafted yet`, then how many more. A drafts cap stops a tree with `stopped` and the
+rows written so far. A document a person protected against agents' writes refuses an
+agent's call before any model is asked: a tree passes it over and reports
+`protected_skipped` in `degraded`, and a one-path call answers 423. A module whose path a
+document's `paths` entry cannot hold is passed over with `paths_refused_skipped`, and a
+one-path call on it answers 422.
 
 Refusals: a repository the caller cannot read answers as missing (404); a path that is
 not indexed answers 404 with `reason: path_not_indexed`, the head and the closest indexed

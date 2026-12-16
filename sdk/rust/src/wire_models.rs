@@ -15783,6 +15783,8 @@ pub struct CodeDraftDocOutput {
     pub next_cursor: Option<String>,
     #[serde(default = "default_code_draft_doc_output_remaining")]
     pub remaining: Integer,
+    #[serde(default = "default_code_draft_doc_output_remaining_lower_bound")]
+    pub remaining_lower_bound: bool,
     #[serde(default = "default_code_draft_doc_output_stopped")]
     pub stopped: CodeDraftDocOutputStopped,
     #[serde(default = "default_code_draft_doc_output_degraded")]
@@ -100448,6 +100450,9 @@ fn default_code_draft_doc_output_next_cursor() -> Option<String> {
 }
 fn default_code_draft_doc_output_remaining() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_code_draft_doc_output_remaining_lower_bound() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_code_draft_doc_output_stopped() -> CodeDraftDocOutputStopped {
     serde_json::from_str("\"\"").expect("schema default")

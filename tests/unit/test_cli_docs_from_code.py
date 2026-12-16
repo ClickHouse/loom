@@ -110,6 +110,37 @@ def test_tree_rows_and_left_line(wired: Wire, capsys: pytest.CaptureFixture[str]
     )
 
 
+def test_the_resume_command_repeats_again_and_replace_edits(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The rest of the tree and its index page are drafted with the flags the run was
+    given; a count past 2,000 modules is a floor."""
+    answer = _answer([], next_cursor=RESUME, remaining=1_991, remaining_lower_bound=True)
+    server = wired(ScriptedServer(code_draft_doc=[answer, answer]))
+    flags = ("--again", "--replace-edits")
+    _, out, _ = docs(capsys, "from-code", "services", "--tree", "--repo", "acme/shop", *flags)
+    assert out == (
+        "1,991+ modules left: loom docs from-code services --tree --repo acme/shop --again "
+        "--replace-edits --resume c-91e2\n"
+    )
+    _, out, _ = docs(capsys, "from-code", "services", "--tree", "--repo", "acme/shop", "--again")
+    assert out.endswith(" --again --resume c-91e2\n")
+    first, second = server.sent("code.draft_doc")
+    assert (first["again"], first["replace_edits"]) == (True, True)
+    assert (second["again"], second["replace_edits"]) == (True, False)
+
+
+def test_an_unknown_outcome_prints_as_its_own_word(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wired(ScriptedServer(code_draft_doc=[_answer([_row("code-doc:src", "deferred")])]))
+    assert docs(capsys, "from-code", "src", "--tree", "--repo", "acme/shop") == (
+        0,
+        "deferred   code-doc:src\n",
+        "",
+    )
+
+
 def test_stopped_lines(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:
     rows = [_row("code-doc:services/auth", "unchanged")]
     answer = _answer(rows, next_cursor=RESUME, remaining=12, stopped="author_drafts_max")
@@ -231,6 +262,7 @@ def test_degraded_parts_print_a_line_each(wired: Wire, capsys: pytest.CaptureFix
         "called_by_unread",
         "files_truncated",
         "protected_skipped",
+        "paths_refused_skipped",
         "new_part",
     ]
     answer = _answer([row], degraded=degraded, ignored_args=["replace_edits"])
@@ -245,6 +277,8 @@ def test_degraded_parts_print_a_line_each(wired: Wire, capsys: pytest.CaptureFix
         "files: only the first 5,000 files under the path were read.",
         "protected: a person protected some of these documents against agents' writes; "
         "they were passed over.",
+        "paths: some modules' paths cannot be written as a document's paths entry; they were "
+        "passed over.",
         "new_part: left out this time.",
     ]
 

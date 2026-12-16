@@ -793,8 +793,8 @@ Draft a cited document of a directory, a file or a tree of modules.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `org` | `str` | `''` | Your org; '' takes the deployment's code org, else the token's. |
-| `namespace` | `str` | `''` | The namespace the documents are written to; '' (default) is the repository's trunk code namespace, where a maintainer publishes them. |
+| `org` | `str` | `''` | Your org; '' takes the deployment's code org (LOOM_CODE_ORG). |
+| `namespace` | `str` | `''` | The namespace written to; '' (default) is the repository's trunk, where a maintainer publishes them; an SDK Agent sends its own namespace unless you send ''. |
 | `repo` | `str` | `''` | The repository: owner/name, host/owner/name, repo:<id>, a git remote or one of its code namespaces; '' takes the MCP connection's code scope (X-Loom-Code-Scope); required otherwise. |
 | `path` | `str` | `''` | A directory (its files and those under it) or a file of the repository; '' or '.' (default) is the root. |
 | `tree` | `bool` | `False` | Draft one document per module under `path`, then an index page, `max_documents` a call; resume with `cursor`. |
@@ -810,9 +810,10 @@ Draft a cited document of a directory, a file or a tree of modules.
 | `documents` | `list[DraftDocRow]` | One row per document considered, in path order; the index page last. |
 | `as_of` | `dict[str, Any]` | The indexed head the drafts describe (branch, commit, indexed_at, stale, ...). |
 | `next_cursor` | `str \| None` | Pass as `cursor` to continue the tree; None when it is done. |
-| `remaining` | `int` | Modules of the tree not considered yet. |
+| `remaining` | `int` | Modules of the tree not considered yet; a lower bound with `remaining_lower_bound`. |
+| `remaining_lower_bound` | `bool` | True when more than 2,000 modules lay past the call's cursor, where the count stops: `remaining` is then a lower bound. |
 | `stopped` | `Literal['', 'author_drafts_max', 'namespace_drafts_max']` | Why the call stopped before its bound: a drafts cap; '' none. |
-| `degraded` | `list[str]` | Parts left out: purpose_model_skipped, files_truncated, called_by_unread, calls_into_unread, tests_unread, decisions_truncated; protected_skipped: a tree passed over a document a person protected against agents' writes. |
+| `degraded` | `list[str]` | Parts left out: purpose_model_skipped, files_truncated, called_by_unread, calls_into_unread, tests_unread, decisions_truncated, protected_skipped and paths_refused_skipped. |
 | `cost_usd` | `float` | Model spend of the call, USD. |
 
 ## `code.edit_context`

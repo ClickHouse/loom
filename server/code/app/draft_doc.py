@@ -694,6 +694,7 @@ def _answer(
     *,
     next_cursor: str | None = None,
     remaining: int = 0,
+    remaining_lower_bound: bool = False,
     stopped: Stopped = "",
 ) -> CodeDraftDocOutput:
     return CodeDraftDocOutput(
@@ -703,6 +704,7 @@ def _answer(
         as_of=as_of,
         next_cursor=next_cursor,
         remaining=remaining,
+        remaining_lower_bound=remaining_lower_bound,
         stopped=stopped,
         degraded=list(call.degraded),
         cost_usd=round(call.cost_usd, 6),
@@ -738,9 +740,11 @@ async def _tree(call: _Call, sf: ScopeFiles, as_of: dict[str, Any]) -> CodeDraft
             break
         group_path = str(g["group_path"])
         sg = await draft_doc_facts.resolve_scope(call.repo, call.org, call.trunk, group_path)
-        # A module whose files went away since the groups read, or whose paths entry the
-        # anchor grammar refuses, is passed over.
-        if sg is not None and not dd.paths_entry_fault(sg.scope):
+        # A module whose files went away since the groups read is passed over; so is one
+        # whose paths entry the anchor grammar refuses, as a one-path call refuses it.
+        if sg is not None and dd.paths_entry_fault(sg.scope):
+            call.degrade("paths_refused_skipped")
+        elif sg is not None:
             try:
                 rows.append(await _one(call, sg, tree_root=scope_key))
             except DraftLimitError as e:
@@ -766,7 +770,15 @@ async def _tree(call: _Call, sf: ScopeFiles, as_of: dict[str, Any]) -> CodeDraft
             call.degrade("protected_skipped")
             index_done = True
     next_cursor = None if index_done else cursors.encode_bound_key(cursor_scope, last)
-    return _answer(call, rows, as_of, next_cursor=next_cursor, remaining=remaining, stopped=stopped)
+    return _answer(
+        call,
+        rows,
+        as_of,
+        next_cursor=next_cursor,
+        remaining=remaining,
+        remaining_lower_bound=len(groups) >= TREE_GROUPS_READ,
+        stopped=stopped,
+    )
 
 
 def _stopped(e: DraftLimitError) -> Stopped:

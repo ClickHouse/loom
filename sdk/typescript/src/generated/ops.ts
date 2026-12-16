@@ -1416,9 +1416,9 @@ export interface CodeDiagramOutput {
 }
 
 export interface CodeDraftDocInput {
-  /** Your org; '' takes the deployment's code org, else the token's. */
+  /** Your org; '' takes the deployment's code org (LOOM_CODE_ORG). */
   org?: string;
-  /** The namespace the documents are written to; '' (default) is the repository's trunk code namespace, where a maintainer publishes them. */
+  /** The namespace written to; '' (default) is the repository's trunk, where a maintainer publishes them; an SDK Agent sends its own namespace unless you send ''. */
   namespace?: string;
   /** The repository: owner/name, host/owner/name, repo:<id>, a git remote or one of its code namespaces; '' takes the MCP connection's code scope (X-Loom-Code-Scope) */
   repo?: string;
@@ -1466,6 +1466,7 @@ export interface CodeDraftDocOutput {
   as_of?: Record<string, unknown>;
   next_cursor?: string | null;
   remaining?: number;
+  remaining_lower_bound?: boolean;
   stopped?: "" | "author_drafts_max" | "namespace_drafts_max";
   degraded?: string[];
   cost_usd?: number;

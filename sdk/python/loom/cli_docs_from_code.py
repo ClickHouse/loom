@@ -183,7 +183,9 @@ def _print_rows(rows: Sequence[Mapping[str, Any]]) -> None:
     in one column."""
     width = max((len(str(r.get("source_uri") or "")) for r in rows), default=0) + 2
     for r in rows:
-        label = CLI_TEXT[f"cli.from_code.label.{r.get('outcome')}"]
+        outcome = str(r.get("outcome") or "")
+        # A newer server's outcome prints as its own word
+        label = CLI_TEXT.get(f"cli.from_code.label.{outcome}", outcome)
         head = f"{label:<{LABEL_WIDTH}} {r.get('source_uri') or ''}"
         text = CLI_TEXT["cli.from_code.row"].format(
             head=head.ljust(LABEL_WIDTH + 1 + width), detail=_detail(r)
@@ -223,7 +225,8 @@ def _purpose(row: Mapping[str, Any]) -> str:
 def _print_end(args: argparse.Namespace, answer: Mapping[str, Any], repo: str) -> None:
     """Why a tree call stopped and the command that goes on, or how many modules are left
     and that command; nothing once the index page was considered. The command repeats the
-    `--namespace` given: the cursor is bound to the namespace written to."""
+    `--namespace` given, which the cursor is bound to, and `--again` and `--replace-edits`,
+    which the rest of the tree and its index page are drafted with."""
     cursor = answer.get("next_cursor")
     if not cursor:
         return
@@ -231,6 +234,10 @@ def _print_end(args: argparse.Namespace, answer: Mapping[str, Any], repo: str) -
     words = ["loom", "docs", "from-code", args.path, "--tree", "--repo", repo]
     if args.namespace:
         words += ["--namespace", args.namespace]
+    if args.again:
+        words.append("--again")
+    if args.replace_edits:
+        words.append("--replace-edits")
     command = shell_command(words, session_words(args), ["--resume", str(cursor)])
     stopped = str(answer.get("stopped") or "")
     if stopped:
@@ -239,6 +246,7 @@ def _print_end(args: argparse.Namespace, answer: Mapping[str, Any], repo: str) -
             say(key, n=DRAFTS_MAX[stopped], namespace=namespace)
         say("cli.from_code.stopped_then", namespace=namespace, command=command)
     elif remaining := int(answer.get("remaining") or 0):
-        say("cli.from_code.left", n=remaining, command=command)
+        more = "+" if answer.get("remaining_lower_bound") else ""
+        say("cli.from_code.left", n=f"{remaining:,}{more}", command=command)
     else:
         say("cli.from_code.index_left", command=command)

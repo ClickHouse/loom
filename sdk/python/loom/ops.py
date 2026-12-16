@@ -9588,6 +9588,7 @@ class CodeDraftDocOutput(TypedDict, total=False):
     as_of: NotRequired[dict[str, Any]]
     next_cursor: NotRequired[Optional[str]]
     remaining: NotRequired[int]
+    remaining_lower_bound: NotRequired[bool]
     stopped: NotRequired[Literal["", "author_drafts_max", "namespace_drafts_max"]]
     degraded: NotRequired[list[str]]
     cost_usd: NotRequired[float]

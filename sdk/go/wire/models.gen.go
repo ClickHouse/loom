@@ -2029,18 +2029,19 @@ type CodeDraftDocInput struct {
 
 // CodeDraftDocOutput is the response from code.draft_doc.
 type CodeDraftDocOutput struct {
-	IgnoredArgs *[]string                   `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string          `json:"did_you_mean,omitempty"`
-	Mirrored    *bool                       `json:"mirrored,omitempty"`
-	Degraded    *[]string                   `json:"degraded,omitempty"`
-	Namespace   string                      `json:"namespace"`
-	Repo        string                      `json:"repo"`
-	Documents   *[]DraftDocRow              `json:"documents,omitempty"`
-	AsOf        *map[string]json.RawMessage `json:"as_of,omitempty"`
-	NextCursor  Optional[string]            `json:"next_cursor,omitempty"`
-	Remaining   *int64                      `json:"remaining,omitempty"`
-	Stopped     *string                     `json:"stopped,omitempty"`
-	CostUsd     *float64                    `json:"cost_usd,omitempty"`
+	IgnoredArgs         *[]string                   `json:"ignored_args,omitempty"`
+	DidYouMean          *map[string]string          `json:"did_you_mean,omitempty"`
+	Mirrored            *bool                       `json:"mirrored,omitempty"`
+	Degraded            *[]string                   `json:"degraded,omitempty"`
+	Namespace           string                      `json:"namespace"`
+	Repo                string                      `json:"repo"`
+	Documents           *[]DraftDocRow              `json:"documents,omitempty"`
+	AsOf                *map[string]json.RawMessage `json:"as_of,omitempty"`
+	NextCursor          Optional[string]            `json:"next_cursor,omitempty"`
+	Remaining           *int64                      `json:"remaining,omitempty"`
+	RemainingLowerBound *bool                       `json:"remaining_lower_bound,omitempty"`
+	Stopped             *string                     `json:"stopped,omitempty"`
+	CostUsd             *float64                    `json:"cost_usd,omitempty"`
 }
 
 // CodeEdgeWire is a model used by Loom operations.

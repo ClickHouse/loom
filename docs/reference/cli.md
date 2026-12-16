@@ -399,9 +399,11 @@ draft), `skipped` (a person rejected a draft at the same inputs) or `not drafted
 edited it since its last draft). A skipped or edited row prints the command that drafts
 that one path anyway, with `--again` or `--replace-edits`; each acts on every document of
 a call, and an index page's command runs the whole tree again. The last line is the
-command that goes on, with `--resume` and the `--namespace` given, or why the call
-stopped: a drafts cap. One line follows for each part left out, such as a purpose no model
-wrote over the namespace's daily cost cap. `--json` prints the server's answer.
+command that goes on, with `--resume` and the `--namespace`, `--again` and
+`--replace-edits` given, after how many modules are left (the count ends in `+` past 2,000
+modules) or why the call stopped: a drafts cap. One line follows for each part left out,
+such as a purpose no model wrote over the namespace's daily cost cap. `--json` prints the
+server's answer.
 
 The command exits 0 when the server answered, whatever it drafted, and 2 when it could
 not run: no repository named outside a checkout, a refusal of the server (the server's

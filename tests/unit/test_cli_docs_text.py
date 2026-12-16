@@ -283,6 +283,7 @@ KEYS = {
     "cli.from_code.degraded.tests_unread",
     "cli.from_code.degraded.decisions_truncated",
     "cli.from_code.degraded.protected_skipped",
+    "cli.from_code.degraded.paths_refused_skipped",
     "cli.from_code.degraded.other",
     "cli.from_code.not_served",
 }

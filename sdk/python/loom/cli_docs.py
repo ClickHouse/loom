@@ -526,6 +526,10 @@ CLI_TEXT: Mapping[str, str] = {
         "protected: a person protected some of these documents against agents' writes; "
         "they were passed over."
     ),
+    "cli.from_code.degraded.paths_refused_skipped": (
+        "paths: some modules' paths cannot be written as a document's paths entry; they were "
+        "passed over."
+    ),
     "cli.from_code.degraded.other": "{code}: left out this time.",
     "cli.from_code.not_served": "this server does not draft documents from code yet; update it",
 }

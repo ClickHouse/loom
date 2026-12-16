@@ -591,7 +591,7 @@ HTTP 409, raised as `server.core.errors.DomainClaimedError`. 409 — another org
 
 #### `DRAFT_LIMIT`
 
-HTTP 409, raised as `server.core.errors.DraftLimitError`. 409 — an agent's text write under Agent drafts that would hold one draft too many: 20 waiting drafts per author in a namespace (`reason: author_drafts_max`) or 100 in the namespace… Category `input`, retryable: no.
+HTTP 409, raised as `server.core.errors.DraftLimitError`. 409 — an agent's text write under Agent drafts, or a one-path `code.draft_doc` call by anyone under any review policy (a tree's answers `stopped`), that would hold one draft too many: 20 waiting… Category `input`, retryable: no.
 
 #### `DRAFT_OUTDATED`
 

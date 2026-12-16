@@ -20,13 +20,13 @@ class CodeDraftDocInput(_KeepsNamedNamespace):
     org: str = Field(
         default="",
         max_length=128,
-        description="Your org; '' takes the deployment's code org, else the token's.",
+        description="Your org; '' takes the deployment's code org (LOOM_CODE_ORG).",
     )
     namespace: str = Field(
         default="",
         max_length=256,
-        description="The namespace the documents are written to; '' (default) is the "
-        "repository's trunk code namespace, where a maintainer publishes them.",
+        description="The namespace written to; '' (default) is the repository's trunk, where "
+        "a maintainer publishes them; an SDK Agent sends its own namespace unless you send ''.",
     )
     repo: str = Field(
         default="",
@@ -124,13 +124,17 @@ class CodeDraftDocOutput(BaseModel):
     as_of: dict[str, Any] = Field(default_factory=dict)
     # Pass as `cursor` to continue the tree; None when it is done.
     next_cursor: str | None = None
-    # Modules of the tree not considered yet.
+    # Modules of the tree not considered yet; a lower bound with `remaining_lower_bound`.
     remaining: int = 0
+    # True when more than 2,000 modules lay past the call's cursor, where the count stops:
+    # `remaining` is then a lower bound.
+    remaining_lower_bound: bool = False
     # Why the call stopped before its bound: a drafts cap; '' none.
     stopped: Stopped = ""
     # Parts left out: purpose_model_skipped, files_truncated, called_by_unread,
-    # calls_into_unread, tests_unread, decisions_truncated; protected_skipped: a tree passed
-    # over a document a person protected against agents' writes.
+    # calls_into_unread, tests_unread, decisions_truncated, protected_skipped and
+    # paths_refused_skipped. A tree passes over a document a person protected against
+    # agents' writes, and a module whose path a document's `paths` entry cannot hold.
     degraded: list[str] = Field(default_factory=list)
     # Model spend of the call, USD.
     cost_usd: float = 0.0

@@ -17096,6 +17096,11 @@ fn code_draft_doc() {
         "code.draft_doc:remaining"
     );
     assert_eq!(
+        encoded["remaining_lower_bound"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "code.draft_doc:remaining_lower_bound"
+    );
+    assert_eq!(
         encoded["stopped"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "code.draft_doc:stopped"
