@@ -581,7 +581,7 @@ def test_the_identity_read_gives_when_the_fast_tier_reached_git_head(identity, c
 
 def test_the_identity_read_gives_the_rules_the_apply_keeps_paths_by(identity, capsys) -> None:
     """The last field is the entry's path prefixes and its path denylist as the apply
-    builds it (`denylist_for`): the harness picks the modules to build by them."""
+    builds it (`denylist_for`): the harness picks the roots to build by them."""
     cfg = repo_config(
         org="org",
         namespace="code-x",
@@ -882,10 +882,9 @@ def docs_repos(tmp_path: Path) -> dict[str, object]:
 def test_a_window_without_jvm_changes_advances_the_watermark_with_an_empty_delta(
     docs_repos,
 ) -> None:
-    """Every module would skip (nothing JVM changed), and without a batch the
-    watermark never reaches head — each pass would rebuild the root build and
-    walk the modules again. The pass uploads one empty delta, the mechanism
-    the python tier uses."""
+    """No root builds (nothing JVM changed), and without a batch the watermark
+    never reaches head — each pass would read the same window again. The pass
+    uploads one empty delta, the mechanism the python tier uses."""
     r = docs_repos
     out, calls = _run(r, wm=str(r["c1"]), head=str(r["c2"]), bare=str(r["bare"]))
     assert "no jvm changes" in out
@@ -938,9 +937,9 @@ def test_the_build_commands_never_see_the_writer_token(repos) -> None:
 
 
 def test_the_standard_nested_maven_layout_counts_and_prefixes(tmp_path: Path) -> None:
-    """A module's sources live under src/main/java — the pathspec `*` crosses
-    `/`, so the module's own count sees them and the merge prefixes the
-    document path with the module directory."""
+    """A root's sources live under src/main/java: the root's languages see them,
+    so scip-java builds it, and the merge prefixes the document path with the
+    root's directory."""
     work = tmp_path / "work"
     work.mkdir()
     _git(work, "init", "-q", "-b", "main")
@@ -953,15 +952,15 @@ def test_the_standard_nested_maven_layout_counts_and_prefixes(tmp_path: Path) ->
     head = _git(work, "rev-parse", "HEAD")
     _bins(tmp_path)
     calls = _offline(tmp_path, work, "--full", head)
-    assert "scip-java index" in calls  # the nested sources were counted
-    assert "--prefix=m2" in calls  # and merged under the module directory
+    assert "scip-java index" in calls  # the nested sources gave the root Java
+    assert "--prefix=m2" in calls  # and merged under the root's directory
     assert "--changed-files" in calls  # the full run is bounded to tracked files
 
 
 def test_every_conversion_writes_its_own_part_and_one_merge_reads_them(tmp_path: Path) -> None:
-    """A module's scip-java output and its SemanticDB documents each go to a part of
-    the pass index of their own, and one merge at the end reads every part in the
-    order written: no conversion reads back the index the earlier ones built."""
+    """A root's scip-java output and each module's SemanticDB documents each go to a
+    part of the pass index of their own, and one merge at the end reads every part in
+    the order written: no conversion reads back the index the earlier ones built."""
     work = _payload_work(tmp_path, "parts-work", {"A.java": "class A {}\n"})
     (work / "lib").mkdir()
     (work / "lib" / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "lib"))
@@ -984,7 +983,7 @@ def test_every_conversion_writes_its_own_part_and_one_merge_reads_them(tmp_path:
 
 def test_a_deletions_only_window_tombstones_without_rebuilding(tmp_path: Path) -> None:
     """Every JVM change in the window is a deletion: no document to read, so
-    the pass emits the tombstones without running the root build or any
+    the pass emits the tombstones without building any root or running any
     producer."""
     r = _repos(tmp_path, "a.java", "class A {}\n", second_file="readme.txt")
     checkout = Path(str(r["checkout"]))
@@ -1158,7 +1157,7 @@ def test_a_pom_only_change_reindexes_every_maven_root(tmp_path: Path) -> None:
     assert any(c.endswith("a.scala") for c in changed), changed
     assert any(c.endswith("b.scala") for c in changed), changed
     assert "changed other/c.java" in calls
-    assert "semanticdb_to_scip.py" in calls  # the module was actually rebuilt
+    assert "semanticdb_to_scip.py" in calls  # the root was actually rebuilt
 
 
 def test_a_root_pom_only_change_reindexes_the_whole_tree(tmp_path: Path) -> None:
@@ -1841,7 +1840,7 @@ def test_a_deleted_child_pom_under_a_surviving_parent_retires_the_child_s_source
 
 @pytest.mark.parametrize("run", ["window", "full"])
 def test_a_changed_java_source_the_pass_index_lacks_is_retired(tmp_path: Path, run: str) -> None:
-    """A Java source of the pass's change list that no module's index documents (a
+    """A Java source of the pass's change list that no root's index documents (a
     pom's compiler excludes, a source directory Maven no longer reads) is retired, in
     a window and in a full run alike; a source the index documents is not."""
     work = _payload_work(

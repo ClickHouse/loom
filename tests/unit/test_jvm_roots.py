@@ -384,6 +384,24 @@ def test_maven_root_with_neither_language_skipped(tmp_path: Path) -> None:
     )
 
 
+def test_a_file_named_like_a_language_is_no_source_of_the_reactor(tmp_path: Path) -> None:
+    """Files named `java` and `scala` at the top, with no suffix, are no sources, as
+    `is_source` has it: a root whose only Java is a resource is skipped beside them."""
+    tree = _Tree(
+        tmp_path,
+        {
+            "pom.xml": _pom("r"),
+            "java": "not a source\n",
+            "SCALA": "not a source\n",
+            "src/main/resources/Gen.java": "class Gen {}\n",
+        },
+    )
+    assert tree.roots == [
+        jvm_roots.Root("maven", ".", "no Java or Scala source in its default reactor")
+    ]
+    assert tree.langs(".") == ""
+
+
 @pytest.mark.parametrize(
     ("path", "resource"),
     [

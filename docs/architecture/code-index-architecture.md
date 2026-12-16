@@ -654,19 +654,21 @@ marker in `.git` names, or one at a path Loom derives for the entry, and refuses
 tree before touching it. What a pass writes outside the checkout (the delta, the Maven
 repository, the build's `HOME`) lives in the entry's directory under
 `LOOM_CODE_SCIP_JVM_CACHE`, marked as the tier's, and is removed after the pass.
+
 The harness builds each Maven root that owns a changed source (each root that owns a
 source, on a first run) once and whole, its default reactor, each in a directory of its
 own under the pass's work directory that holds its targetroot, its index and, in the
 worker's job mode, its JVMs' temporary files. In upload and offline runs each build is a
 sandboxed job of its own, and that directory is the only path it writes beside the tree
 and the Maven repository, so no build reaches the pass's lists or another root's index;
-the index is taken out of it only as a regular file, never through a link. In the worker's job mode the whole
-pass is one repository job, and the sandbox around the pass is the boundary. A failed
-root does not stop the next one, so a pass names every failed root; it then publishes
-nothing, and the fixed line of each failed root, followed only by the closing line, ends
-the output, inside the tail the worker classifies. A root whose nearest `.mvn/jvm.config`
-(the one the mvn launcher reads, at or above the root's directory) sets `-Xmx` keeps the
-repository's heap for Maven's JVM.
+the index is taken out of it only as a regular file, never through a link. In the worker's
+job mode the whole pass is one repository job, and the sandbox around the pass is the
+boundary. A failed root does not stop the next one, so a pass names every failed root; it
+then publishes nothing, and the fixed line of each failed root, followed only by the
+closing line, ends the output, inside the tail the worker classifies. A root whose nearest
+`.mvn/jvm.config` (the one the mvn launcher reads, at or above the root's directory) sets
+`-Xmx` keeps the repository's heap for Maven's JVM.
+
 `scip_to_delta.py` writes `delta_version` 3 for any JVM producer (`scip-jvm`,
 `scip-java`, `jvm`), which a build that applies versions 1 and 2 only refuses instead of
 applying it as the C++ tier's. The JVM worker reads its own delta file at version 3 only;

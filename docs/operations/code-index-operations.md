@@ -1127,7 +1127,9 @@ What each place shows for the tier:
 
 Limits: the build's output is not removed after a pass; there is no weekly full JVM run;
 Kotlin is not indexed, under Maven or any other build; modules a Maven profile adds and
-Java no javac compiles get no compiler rows; a window that changes one source of a root
+Java no javac compiles get no compiler rows; a pom directory under a root that the root's
+`<modules>` (or `<subprojects>`) does not list, directly or through a listed module, is
+not built, so list it there to index it; a window that changes one source of a root
 builds the root's whole default reactor; a package-phase plugin with no skip property runs
 in every build; registries on private addresses and credentials for self-registered
 entries are not reachable; the image carries one JDK (21), so a Maven toolchain

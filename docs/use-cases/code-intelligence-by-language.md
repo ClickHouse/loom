@@ -63,11 +63,11 @@ include edges (Java, Kotlin and Scala files), inheritance, Spring, JAX-RS and Mi
 routes, SQL in Java strings, and the HTTP calls it makes as contract facts. Rust has the
 fast tier only; Java's compiler tier is a `scip-java` run over a Maven build, by the
 `code_scip_jvm_delta` worker where an operator turned it on, else uploaded. Java only in
-modules a Maven profile adds gets no compiler rows: a build runs each root's default
-reactor. In the fast
-tier, a call bound in the same file has confidence 1.0, through the enclosing class 0.8
-and by a repository-wide name match 0.6, a call it cannot bind is declined rather than
-guessed, and `code.impact` adds mapped tests and co-change partners at file level.
+modules a Maven profile adds, or in a pom directory the root's `<modules>` does not list,
+gets no compiler rows: a build runs each root's default reactor. In the fast tier, a call
+bound in the same file has confidence 1.0, through the enclosing class 0.8 and by a
+repository-wide name match 0.6, a call it cannot bind is declined rather than guessed,
+and `code.impact` adds mapped tests and co-change partners at file level.
 
 ## C# and PHP
 

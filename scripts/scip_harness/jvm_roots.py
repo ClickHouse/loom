@@ -185,8 +185,10 @@ def reactor_langs(root: Root, paths: Sequence[str], read: Callable[[str], str | 
     poms, reactor = _reactor(root, paths, read)
     langs: set[str] = set()
     for path in paths:
-        lang = path.rpartition(".")[2].lower()
-        if lang not in ("java", "scala") or lang in langs or is_resource(path):
+        if not is_source(path):
+            continue
+        lang = path.rpartition(".")[2].lower()  # "java" or "scala", as SUFFIXES has it
+        if lang in langs or is_resource(path):
             continue
         d = path.rpartition("/")[0] or "."
         while d not in poms and d not in (root.dir, "."):
