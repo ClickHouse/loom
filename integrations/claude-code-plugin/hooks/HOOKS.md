@@ -168,7 +168,8 @@ A person types `loom: off-record` as a prompt's first line (or runs the
 user-only `loom-switch` skill) to keep the rest of the session out of Loom,
 `loom: on-record` to resume, `loom: no-recall` to answer one prompt without
 recall or file context, `loom: save` to hand the session's recent turns to
-Loom now, and `loom: help`. Under Claude Code `loom-record`
+Loom now, `loom: save "<sentence>"` to keep one sentence as written, and
+`loom: help`. Under Claude Code `loom-record`
 applies the switch before anything else reads the session and blocks a
 prompt that is only a switch, or whose `off-record` could be kept nowhere,
 with the person's answer; under Codex and the generic wiring
@@ -237,6 +238,24 @@ be written ([Cline hooks](../../cline/README.md#off-the-record)).
   answers that nothing was saved, `save` followed by more text is refused
   with how to save, and Cline and the generic wiring, whose prompt hooks hand
   nothing off, answer that save is not available.
+- **Saving a sentence.** `loom: save "<sentence>"` posts one memory.set from
+  the prompt hook within the action's 12 seconds (`saveVerbatim` in
+  `lib/switch-actions.mjs`): the quoted text, up to 2,000 characters, under
+  the key `said_<slug>_<8 hex>`, which the namespace and the text decide, so a
+  resend restates the same row. It is tagged as a capture of the session is
+  (`captureTags`), with `work:<name>` when bound, `source_role:user` and
+  `save:<id>`, and carries the session's id and run id. A text `redactSecrets`
+  would change is not sent. The answer names the key and the first 60
+  characters with how to delete it, says it waits for review when the server
+  stored it as a proposal, names the key that already holds a merged text with
+  no delete hint, gives a refusal's reason, or asks to send it again when the
+  server was not reached. Beyond its memory.set the text is in no send and
+  no capture. The line
+  blocks its prompt in Claude Code, and gets the lead that tells the agent not
+  to carry out the prompt in Codex, even with lines after it, and then ends by
+  asking for them again. `LOOM_SESSION_MEMORY=off` does not stop it; the
+  generic wiring runs it, and Cline, whose prompt hook runs no action, answers
+  that save is not available.
 
 ## Events, in firing order
 
@@ -1943,9 +1962,10 @@ they had already run; none had the flag on its first <program> run.` The
   before that (an `off-record` that could be kept nowhere) or "Start your
   reply with this line" (one with more text; under Cline, whose agent reads
   it at its next tool call, "Tell the user this line"), then the person's
-  line. A `loom: save` runs its hand-off before the answer, with 12 seconds
-  for it (Codex's timeout for the hook is 15 seconds), and the report of an
-  earlier save follows the switch's lines.
+  line. A `loom: save` runs its hand-off, or a `loom: save "<sentence>"` its
+  write, before the answer, with 12 seconds for it (Codex's timeout for the
+  hook is 15 seconds), and the report of an earlier save follows the
+  switch's lines.
   While a session is off, every other prompt tells the agent not to call
   the Loom tools: Codex runs the tool hold only once it is trusted, and
   the generic wiring has none.

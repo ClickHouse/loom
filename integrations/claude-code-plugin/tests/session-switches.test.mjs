@@ -27,6 +27,7 @@ import {
   promptText,
   restKey,
   stripSwitch,
+  VERBATIM_MAX,
 } from "../lib/session-switches.mjs";
 import { withTmpdir } from "./host-env.mjs";
 
@@ -289,6 +290,90 @@ test("a save near miss alone is refused", () => {
   assert.equal(parseSwitch("loom: svae the file").kind, null);
 });
 
+test("verbatim parses with straight and curly quotes and keeps inner quotes", () => {
+  for (const [line, text] of [
+    ['loom: save "Use FINAL only in the admin path"', "Use FINAL only in the admin path"],
+    ["loom: Save “keep ledger row ids stable” ", "keep ledger row ids stable"],
+    ['/clickhouse-loom:loom-switch save "  spaces are trimmed  "', "spaces are trimmed"],
+    ['$loom-switch save "a" and "b"', 'a" and "b'],
+    ['loom: save "say \'yes\' to "retry" twice"', "say 'yes' to \"retry\" twice"],
+  ]) {
+    const sw = parseSwitch(line);
+    assert.deepEqual([sw.kind, sw.mode, sw.text, sw.typed, sw.rest], ["save", "verbatim", text, 'save "…"', ""], line);
+  }
+});
+
+test("an unquoted or empty-quoted save is refused with the full usage line", (t) => {
+  const b = box(t);
+  const usage =
+    'Loom: "save …" is not a switch; nothing changed. To keep this session\'s recent turns, type loom: save alone. To keep one sentence as written, type loom: save "<sentence>".';
+  for (const line of [
+    'loom: save ""',
+    'loom: save "   "',
+    "loom: save keep row ids",
+    'loom: save, "x"',
+    'loom: save "x".',
+    'loom: save "x',
+  ]) {
+    const sw = parseSwitch(`${line}\nmore`);
+    assert.deepEqual([sw.kind, sw.usage, sw.typed, sw.rest], ["refused", "save", "save …", "more"], line);
+    const r = b.apply(line);
+    assert.deepEqual([r.person, r.block, "action" in r], [usage, true, false], line);
+  }
+});
+
+test("a verbatim save over 2,000 characters is refused", (t) => {
+  const b = box(t);
+  assert.equal(VERBATIM_MAX, 2000);
+  // Code points, not UTF-16 units: 2,000 emoji are 4,000 units and still fit.
+  for (const text of ["x".repeat(VERBATIM_MAX), "😀".repeat(VERBATIM_MAX)]) {
+    const sw = parseSwitch(`loom: save "${text}"`);
+    assert.deepEqual([sw.kind, sw.text], ["save", text]);
+  }
+  const long = parseSwitch(`loom: save "${"x".repeat(VERBATIM_MAX + 1)}"\nmore`);
+  assert.deepEqual([long.kind, long.usage, long.typed, long.rest], ["refused", "save-long", "save …", "more"]);
+  const r = b.apply(`loom: save "${"x".repeat(VERBATIM_MAX + 1)}"`);
+  assert.deepEqual(
+    [r.person, r.agent, r.block, "action" in r],
+    ["Loom: a verbatim save holds at most 2,000 characters; nothing was kept.", "", true, false],
+  );
+});
+
+test("the text never reaches rest", () => {
+  const prompt = 'loom: save "the ledger keeps row ids"\nfix the bug';
+  const sw = parseSwitch(prompt);
+  assert.deepEqual([sw.kind, sw.rest], ["save", "fix the bug"]);
+  assert.equal(stripSwitch(prompt), "fix the bug");
+  assert.equal(isSwitchRow('loom: save "the ledger keeps row ids"'), true, "the save line is dropped from every send");
+  assert.equal(stripSwitch('loom: save "the ledger keeps row ids"'), "");
+});
+
+test("a verbatim save blocks whatever follows it and adds the resend sentence", (t) => {
+  const b = box(t);
+  const held = " Your other lines were not run; send them again without the save line.";
+  for (const client of ["claude-code", "codex", "generic"]) {
+    const r = b.apply('loom: save "keep row ids"\nfix the bug', { client });
+    assert.deepEqual([r.person, r.agent, r.block, r.stripped.prompt], ["", "", true, "fix the bug"], client);
+    assert.deepEqual(r.action, { kind: "save", sw: r.sw }, client);
+    assert.equal(r.sw.mode, "verbatim");
+  }
+  // The answers given here carry the sentence too; the action adds its own.
+  const long = b.apply(`loom: save "${"x".repeat(VERBATIM_MAX + 1)}"\nfix the bug`);
+  assert.deepEqual(
+    [long.person, long.block],
+    [`Loom: a verbatim save holds at most 2,000 characters; nothing was kept.${held}`, true],
+  );
+  b.apply("loom: off-record");
+  const off = b.apply('loom: save "keep row ids"\nfix the bug');
+  assert.deepEqual(
+    [off.person, off.block, "action" in off],
+    [`Loom: still off the record; nothing was saved. loom: on-record resumes.${held}`, true, false],
+  );
+  // A refused unquoted save holds nothing back.
+  b.apply("loom: on-record");
+  assert.equal(b.apply("loom: save keep row ids\nfix the bug").block, false);
+});
+
 test("skill form without a word is help; with a word, that switch", () => {
   assert.equal(parseSwitch("/clickhouse-loom:loom-switch").kind, "help");
   assert.equal(parseSwitch("/clickhouse-loom:loom-switch").skill, true);
@@ -387,6 +472,7 @@ test("agent line by outcome", () => {
     "T-NR-FAIL": "",
     "T-REFUSE": "",
     "T-REFUSE-SAVE": "",
+    "T-TOO-LONG": "",
     "T-NO-SAVE": "",
     "T-HELP": "",
   };
@@ -464,21 +550,30 @@ test("an off session's save answers T-STILL-SAVE", (t) => {
 
 test("a client whose prompt hook has no hand-off answers that save is not available", (t) => {
   const b = box(t);
+  const none = "Loom: save is not available in this client; nothing was saved.";
   for (const client of ["generic", "cline", ""]) {
     const r = b.apply("loom: save", { client });
-    assert.deepEqual(
-      [r.person, r.agent, "action" in r],
-      ["Loom: save is not available in this client; nothing was saved.", "", false],
-      client,
-    );
+    assert.deepEqual([r.person, r.agent, "action" in r], [none, "", false], client);
   }
+  // The verbatim form needs no hand-off, only a hook that runs its action: Cline's runs none.
+  assert.equal(b.apply('loom: save "keep row ids"', { client: "generic" }).action?.kind, "save");
+  const cline = b.run(() =>
+    applyPromptSwitch(
+      { session_id: "s1", prompt: 'loom: save "keep row ids"\nfix it' },
+      { client: "cline", runsActions: false, env: b.env, now: 1000 },
+    ),
+  );
+  assert.deepEqual(
+    [cline.person, cline.block, "action" in cline],
+    [`${none} Your other lines were not run; send them again without the save line.`, true, false],
+  );
 });
 
 test("save with text answers how to save; T-REFUSE and T-HELP list save", (t) => {
   const b = box(t);
   assert.equal(
     b.apply("loom: save the file").person,
-    'Loom: "save …" is not a switch; nothing changed. To keep this session\'s recent turns, type loom: save alone.',
+    'Loom: "save …" is not a switch; nothing changed. To keep this session\'s recent turns, type loom: save alone. To keep one sentence as written, type loom: save "<sentence>".',
   );
   assert.equal(
     b.apply("loom: svae").person,

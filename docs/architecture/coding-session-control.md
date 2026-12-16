@@ -161,8 +161,10 @@ words in any case and spacing, then any punctuation and the prompt's text
 form or one edit of `off`, `help` or `save`), which is refused rather than passed to the
 model as text. A one-word form (`off`, `on`, `help`, `save`) with text after it on its line
 is refused too, since the line may be ordinary text, and its refusal quotes the word alone
-(`"off …"`); the refusal of `save …` says to type `loom: save` alone. `save` followed only by
-punctuation is the save form. Past
+(`"off …"`); the refusal of `save …` says to type `loom: save` alone, or
+`loom: save "<sentence>"`. `save` followed only by punctuation is the save form, and `save`
+followed by a quoted text (`"` or `“` to `"` or `”`, the first quote to the last) of 1 to
+2,000 code points is the verbatim form; an empty or longer quote is refused. Past
 a whole-argument near miss, text after the first one to three words before any punctuation
 refuses the line only when running it would keep or search what the person meant to hide: a
 mistyped off-record form whose first word is `off` or one edit from it and that is no nearer
@@ -368,8 +370,9 @@ answer to the prompt included.
 ## Saving now
 
 `loom: save` hands the session's turns since its memory cursor to extraction from the
-prompt hook, instead of waiting for the next compaction, Stop rule or session end. The
-user-facing behaviour is in
+prompt hook, instead of waiting for the next compaction, Stop rule or session end.
+`loom: save "<sentence>"` writes the quoted text as one memory ([the verbatim
+form](#the-verbatim-form)). The user-facing behaviour is in
 [the Claude Code plugin page](../features/integrations/claude-code.md#off-the-record).
 
 ### The action
@@ -377,8 +380,10 @@ user-facing behaviour is in
 `applyPromptSwitch` answers a save itself where it cannot run: an off session gets "still
 off the record; nothing was saved", and a client whose prompt hook hands nothing off
 (Cline and the generic wiring; only `claude-code` and `codex` hand off) gets "save is not
-available in this client". Otherwise it returns `action: {kind: "save"}`, and the hook
-imports `lib/switch-actions.mjs`, which no other prompt loads, and runs `runSwitchAction`
+available in this client" for the window form, as Cline, whose prompt hook runs no action
+(`promptSwitchAnswer`), does for the verbatim form. Otherwise it returns
+`action: {kind: "save"}`, and the hook imports `lib/switch-actions.mjs`, which no other
+prompt loads, and runs `runSwitchAction`
 within `SWITCH_ACTION_MS` (12 seconds). `saveWindow` answers that session memory is off
 when the memory plane, `LOOM_SESSION_MEMORY` or a token is missing. Else it calls
 `memoryHandOff("save")` with a new window id, the tag `save:<id>`, `defer: false`, a
@@ -410,6 +415,45 @@ The action's answer is one of these:
 | nothing after the cursor, after an earlier hand-off | nothing to save, with that hand-off's age and, under 10 minutes, a findability note |
 | nothing, and no hand-off ever ran                   | nothing to save yet: fewer than 2 turns                                             |
 | no answer by the deadline, a failed spawn, a throw  | the save failed, with the reason                                                    |
+
+### The verbatim form
+
+`saveVerbatim` in `lib/switch-actions.mjs` posts one `memory.set` within the action's
+deadline and the hook's request bound, and answers from its reply; no flusher runs and
+no model is called on the client. The body:
+
+- `memory_key` is `said_<slug>_<8 hex>` (`verbatimKey`): the slug is the text's
+  lowercased `[a-z0-9]+` words joined by `_` and cut to 50 characters, the hex the start
+  of sha1 of `org|namespace|text`, so a resend of the same text restates the same row;
+- `value` is the text, `memory_type` is `semantic`, and `session_id` and
+  `run_id` are the session's, so the row lands in the session's run (both are left out
+  without a session id);
+- `tags` are a capture's (`captureTags` in `lib/session-memory.mjs`: `source:<client>`,
+  the scope's and the line of work's), `work:<name>` when the session is bound,
+  `source_role:user`, so the server reads the row as said by the person, and `save:<id>`;
+- no `proposed`, `pinned` or `sensitivity`: the server's blacklist, sensitivity check and
+  the namespace's review rule decide.
+
+A text that `redactSecrets` would change is not sent. The memory plane off or no token
+answers that session memory is off; `LOOM_SESSION_MEMORY=off` does not, since the person
+writes the memory and it is no capture. The reply is classed by `outcomeOf`:
+
+| Reply                                                                    | Answer                                                          |
+| ------------------------------------------------------------------------ | --------------------------------------------------------------- |
+| a write                                                                  | kept, with the first 60 characters, the key and the delete hint |
+| a write stored as a proposal (`status`, or a `review_required` advisory) | the same, and that it waits for review                          |
+| `noop`: the store held the content (`merged_into_key`)                   | already held under that key; nothing new kept, no delete hint   |
+| refused                                                                  | not kept, with the reason                                       |
+| unreached or unknown                                                     | could not reach the server; send it again                       |
+
+The merge answer offers no delete because the row that holds the text may be another
+writer's. The quoted text is in no `rest`, so beyond its `memory.set` it reaches no send
+(the run's prompt, a conversation turn, a recall lookup), no `stripSwitch` result and no
+import, and `isSwitchRow` drops the switch line from every capture, so the text is never
+extracted. Claude Code can erase a prompt but not rewrite it, so a verbatim save
+line blocks its prompt even with lines after it, kept or refused as too long, and the
+answer ends "Your other lines were not run; send them again without the save line.";
+Codex gets the lead that tells the agent not to carry out the prompt.
 
 ### The lease
 

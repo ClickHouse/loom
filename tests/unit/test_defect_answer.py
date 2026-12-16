@@ -217,6 +217,12 @@ SWITCH_MARKERS = (
     "Loom: nothing to save",
     "Loom: session memory is off here",
     "Loom: save is not available in this client",
+    'Loom kept: "',
+    "Loom already holds this as ",
+    "Loom could not reach the server",
+    "Loom: a verbatim save holds at most",
+    "Loom: that text looks like it holds a secret",
+    "Loom: not kept: ",
 )
 
 
