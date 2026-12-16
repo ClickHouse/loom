@@ -434,6 +434,29 @@ async def test_a_draft_names_its_publisher_and_a_rerun_is_unchanged(world: World
     assert again.note.startswith("Nothing changed in the code or decisions code-doc:svc")
 
 
+@pytest.mark.parametrize("limit", [1, 2])
+async def test_citation_groups_obey_the_request_limit(
+    world: World, monkeypatch: pytest.MonkeyPatch, limit: int
+) -> None:
+    monkeypatch.setattr(handler.settings, "code_draft_verify_concurrency", limit)
+    monkeypatch.setattr(handler, "VERIFY_PATHS_MAX", 1)
+    world.index.facts["svc"] = (PUBLIC, Fact("entry_points", "entry", "svc/b.py", 1, 1))
+    active = peak = 0
+
+    async def verify(*args: Any, **kwargs: Any) -> Any:
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0)
+        active -= 1
+        return await world.index.verify(*args, **kwargs)
+
+    monkeypatch.setattr(handler, "verify_index_citations", verify)
+    (row,) = (await _call(path="svc")).documents
+    assert row.citations_checked == 2
+    assert peak == limit
+
+
 async def test_a_failing_citation_drops_its_line(world: World) -> None:
     world.index.failing = {("svc/a.py", 30)}
     (row,) = (await _call(path="svc")).documents
