@@ -207,6 +207,13 @@ export interface KnowledgeSource {
   /** True when Loom could not read the stored retention: the values above are then the
    *  defaults, not what was saved. */
   retention_unreadable?: boolean;
+  /** A recording source: whether citations of its transcripts carry the Zoom share link;
+   *  false for any other source, absent from an older server. */
+  recording_links?: boolean;
+  /** A recording source: whether its credential reads meeting participants, and when
+   *  "unavailable", the scope it lacks; "" for any other source. */
+  participants?: "" | "available" | "unavailable";
+  missing_scope?: string;
   name: string;
   kind: string;
   /** "shared", "connected", "crawl" or "worker"; a later build may write another, which
@@ -443,6 +450,8 @@ export interface KnowledgeSourceAddResult {
   channels?: KnowledgeSourceChannel[];
   backfill_days?: number | null;
   notice?: string;
+  /** A recording source's recording links as added; absent from an older server. */
+  recording_links?: boolean;
 }
 
 export interface KnowledgeSourceCheckResult extends KnowledgeSourceProbe {
@@ -861,15 +870,19 @@ const TYPE_NOUNS: Record<string, [string, string]> = {
   other_document: ["document", "documents"],
 };
 
+/** An item type's noun for `n` of it: "meeting transcript", "Slack threads"; an unknown
+ *  type reads as itself. */
+export function typeNoun(type: string, n: number): string {
+  const [one, many] = TYPE_NOUNS[type] ?? [type, type];
+  return n === 1 ? one : many;
+}
+
 /** "214 meeting transcripts and 3 documents": the counts of `byType` above 0; `documents`
  *  documents when none is. */
 export function typedCounts(byType: RetentionByType | null | undefined, documents = 0): string {
   const parts = Object.entries(byType ?? {})
     .filter(([, n]) => typeof n === "number" && n > 0)
-    .map(([t, n]) => {
-      const [one, many] = TYPE_NOUNS[t] ?? [t, t];
-      return `${n} ${n === 1 ? one : many}`;
-    });
+    .map(([t, n]) => `${n} ${typeNoun(t, n as number)}`);
   if (!parts.length) return documentsWord(documents);
   return parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
 }
@@ -1216,6 +1229,8 @@ export interface SourceForm {
   mineDecisions: boolean;
   /** Shared credential only: the repository its documents describe (`repoValue`); "" none. */
   repo: string;
+  /** recording: whether citations carry each meeting's Zoom share link; on for a new source. */
+  recordingLinks: boolean;
 }
 
 /** `include` with `kind` ticked or unticked, always in INCLUDE_OPTIONS order, so a box
@@ -1245,6 +1260,7 @@ export function emptySourceForm(): SourceForm {
     credential: "",
     mineDecisions: true,
     repo: "",
+    recordingLinks: true,
   };
 }
 
@@ -1541,6 +1557,7 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
           ...(f.mineDecisions ? {} : { mine_decisions: false }),
           ...(f.repo ? { repo: f.repo } : {}),
         }),
+    ...(f.kind === "recording" ? { recording_links: f.recordingLinks } : {}),
     dry_run: dryRun,
   };
 }
@@ -1548,8 +1565,13 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
 /** A fingerprint of everything the check read: Add stays off until the form it would
  *  send is the one that passed. */
 export function sourceFormFingerprint(f: SourceForm): string {
-  // The statement is not what was checked: ticking the box keeps the check.
-  const { members_notified: _, ...checked } = sourceAddBody("", "", f, true) as Record<string, unknown>;
+  // Neither the statement nor the links switch is what was checked: changing them keeps
+  // the check.
+  const {
+    members_notified: _,
+    recording_links: __,
+    ...checked
+  } = sourceAddBody("", "", f, true) as Record<string, unknown>;
   return JSON.stringify(checked);
 }
 
@@ -1672,6 +1694,8 @@ export function missingScopeLine(probe: Pick<KnowledgeSourceProbe, "participants
     return "Without users:read, threads show member IDs instead of names, and people cannot be found by name or email.";
   if (probe.missing_scope === "users:read.email")
     return "Without users:read.email, people cannot be found by email address.";
+  if (probe.missing_scope?.startsWith("meeting:"))
+    return `Without ${probe.missing_scope}, meetings are stored with no participants.`;
   return "";
 }
 
@@ -1772,6 +1796,28 @@ export const READ_AGAIN_NOT_APPLIED =
  *  names it in `ignored_args`. */
 export const MEMBERS_NOTIFIED_NOT_APPLIED =
   "The server that answered did not apply members_notified: a Loom process runs an older build; retry once the rollout is done.";
+
+/** The answer of a server that added a recording source without the links switch the form
+ *  sent on: a build a release behind names `recording_links` in `ignored_args`. */
+export const RECORDING_LINKS_NOT_APPLIED =
+  "Added without recording links: the server that answered does not support them yet. Turn them on once every replica runs this build.";
+
+/** The add form's Recording links switch: its label and its help. */
+export const RECORDING_LINKS_LABEL = "Recording links";
+export const RECORDING_LINKS_HELP =
+  "Citations carry each meeting's Zoom share link with no passcode, which agents may paste. Zoom's sharing settings decide who can open it. People outside your Zoom account may be asked for the recording's passcode. The link opens the recording at its start.";
+
+/** A Zoom transcript's row and turn list when its source's recording links are off. */
+export const RECORDING_LINKS_OFF = "No link: recording links are off for this source";
+
+/** Under a Zoom recording's link. */
+export const ZOOM_PASSCODE_LINE = "People outside the host's Zoom account may be asked for the recording's passcode.";
+
+/** The line a recording source whose credential cannot read participants shows, naming
+ *  the scope to add. */
+export function participantsUnavailableLine(scope: string): string {
+  return `Participants: unavailable. Add the scope ${scope || "meeting:read:list_past_participants:admin"} to the Zoom app and rotate the credential.`;
+}
 
 /** Under the members' checkbox, until it is ticked. */
 export const TICK_ONCE_POSTED = "Tick this box once the notice is posted in each channel.";

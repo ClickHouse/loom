@@ -183,9 +183,11 @@ _SKIP_OPS = {
     "policy.set",
     "policy.delete",
     # The session brief plane's writes (the seed saves one
-    # brief as tenant A; a delete would remove the canary).
+    # brief as tenant A; a delete would remove the canary). A close is probed by
+    # test_a_close_of_another_users_workstream_answers_as_for_a_missing_one.
     "session.brief_save",
     "session.brief_delete",
+    "session.brief_close",
     # The stewardship plane's writes, behind the admin and writer gates
     # test_stewardship covers.
     "stewardship.assign",
@@ -3090,6 +3092,65 @@ def test_a_session_delete_without_reach_answers_as_for_an_unknown_session(
     )
     assert kept.status_code == 200 and kept.json()["found"] is True, kept.text
     assert kept.json()["msg_count"] >= 1
+
+
+def test_a_close_of_another_users_workstream_answers_as_for_a_missing_one(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """A token bound to user B closing the workstream brief user A saved gets the 404 a
+    key no one saved gets, a writer of another namespace the 403 of an unknown key, and
+    no mark is written. A's own close then succeeds, so the refusals are not vacuous."""
+    org = unique_org("leak-brief-close")
+    ns, ns_b = f"a-{uuid.uuid4().hex[:6]}", f"b-{uuid.uuid4().hex[:6]}"
+    name = f"x-{uuid.uuid4().hex[:6]}"
+
+    def person(user: str, namespace: str = ns) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=[namespace],
+            roles=["writer"],
+            subject=user,
+            is_service_account=False,
+            read_scope="own_user",
+            read_user_id=user,
+        )
+
+    def call(token: str, user: str, op: str, namespace: str = ns, **body: Any) -> httpx.Response:
+        payload = {"org": org, "namespace": namespace, "agent": "a", "user_id": user, **body}
+        return _post(control_plane_url, token, op, payload)
+
+    user_a, user_b = person("u-a"), person("u-b")
+    saved = call(
+        user_a,
+        "u-a",
+        "session.brief_save",
+        brief_key=f"work/{name}",
+        trigger="manual",
+        sections={"goal": "close me"},
+    )
+    assert saved.status_code == 200 and saved.json()["changed"], saved.text
+
+    def close(token: str, user: str, key: str, namespace: str = ns) -> httpx.Response:
+        return call(token, user, "session.brief_close", namespace, brief_key=key, state="closed")
+
+    for token, user, namespace, status in (
+        (user_b, "u-b", ns, 404),
+        (person("u-c", ns_b), "u-c", ns, 403),
+    ):
+        real = close(token, user, f"work/{name}", namespace)
+        absent = close(token, user, "work/never-saved", namespace)
+        assert (real.status_code, absent.status_code) == (status, status), (user, real.text)
+        assert real.json()["detail"] == absent.json()["detail"], (user, real.text, absent.text)
+    marks = ch_client.query(
+        "SELECT count() FROM loom.session_brief_marks WHERE org = {org:String}",
+        parameters={"org": org},
+    ).result_rows[0][0]
+    assert marks == 0
+
+    own = close(user_a, "u-a", f"work/{name}")
+    assert own.status_code == 200 and own.json()["state"] == "closed", own.text
+    got = call(user_a, "u-a", "session.brief_get", brief_key=f"work/{name}")
+    assert got.status_code == 200 and got.json()["closed_at"] is not None, got.text
 
 
 def test_apply_everywhere_other_org_reads_not_found(control_plane_url, seed, tokens) -> None:
@@ -12086,6 +12147,40 @@ def test_a_token_scoped_to_namespaces_reads_only_their_audit_rows(
         assert r.status_code == 403, r.text[:300]
         assert r.json()["detail"]["code"] == "AUTH_INSUFFICIENT", r.text[:300]
         assert nonce not in r.text
+
+
+def test_only_the_namespace_s_admin_checks_one_of_its_documents(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """`audit.list` with `document` answers a viewer of the namespace AUTH_INSUFFICIENT,
+    and an admin of another org no row of it: the admin check is on the caller's own org."""
+    from server.knowledge.app.removal_audit import REMOVED, RemovedRow, audit_removed
+
+    org, other, nonce = unique_org("leak-check-doc"), unique_org("leak-check-doc"), _canary()
+    ns, uri = f"legal-{nonce}", f"docs://{nonce}.pdf"
+    row = RemovedRow(org, ns, uri, "other_document", None, "retention", "")
+    _in_process.run(lambda: audit_removed([row], event_type=REMOVED, pass_id="p_1", actor="w:t"))
+    check = {"namespace": ns, "document": uri, "limit": 100}
+    admin = mint_test_token(org=org, namespaces=[ns], roles=["admin", "writer"], subject="ana")
+    wait_until(
+        lambda: (
+            _past_own_pace(control_plane_url, admin, "audit.list", {"org": org, **check})
+            .json()
+            .get("rows")
+        ),
+        description="the owner's admin to find the removal",
+    )
+    viewer = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="val")
+    r = _past_own_pace(control_plane_url, viewer, "audit.list", {"org": org, **check})
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "AUTH_INSUFFICIENT", r.text[:300]
+    stranger = mint_test_token(
+        org=other, namespaces=["*"], roles=["admin", "writer"], subject="eve"
+    )
+    r = _past_own_pace(control_plane_url, stranger, "audit.list", {"org": org, **check})
+    assert nonce not in r.text, f"another org's admin reads the check: {r.text[:300]}"
+    assert r.status_code in (200, 403), r.text[:300]
+    if r.status_code == 200:
+        assert r.json()["rows"] == []
 
 
 def test_a_token_scoped_to_namespaces_lists_only_their_erasures(

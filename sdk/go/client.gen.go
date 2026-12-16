@@ -2024,6 +2024,9 @@ type KeptOldEdge = wire.KeptOldEdge
 // KindCoverage is a model used by Loom operations.
 type KindCoverage = wire.KindCoverage
 
+// KindState is a model used by Loom operations.
+type KindState = wire.KindState
+
 // KnowledgeAddInput is the request to knowledge.add.
 type KnowledgeAddInput = wire.KnowledgeAddInput
 
@@ -4724,6 +4727,12 @@ type SeenSource = wire.SeenSource
 // ServedTo is a model used by Loom operations.
 type ServedTo = wire.ServedTo
 
+// SessionBriefCloseInput is the request to session.brief_close.
+type SessionBriefCloseInput = wire.SessionBriefCloseInput
+
+// SessionBriefCloseOutput is the response from session.brief_close.
+type SessionBriefCloseOutput = wire.SessionBriefCloseOutput
+
 // SessionBriefDeleteInput is the request to session.brief_delete.
 type SessionBriefDeleteInput = wire.SessionBriefDeleteInput
 
@@ -4759,6 +4768,9 @@ type SessionRow = wire.SessionRow
 
 // SessionTurn is a model used by Loom operations.
 type SessionTurn = wire.SessionTurn
+
+// SetAside is a model used by Loom operations.
+type SetAside = wire.SetAside
 
 // SettledNote is a model used by Loom operations.
 type SettledNote = wire.SettledNote
@@ -12087,6 +12099,20 @@ func (s LoomSearchService) Query(ctx context.Context, query string, opts ...Opti
 	return callOperation[SearchQueryOutput](s.client, ctx, "search.query", in)
 }
 
+// BriefClose calls session.brief_close.
+func (s SessionService) BriefClose(ctx context.Context, in SessionBriefCloseInput) (*SessionBriefCloseOutput, error) {
+	if in.Agent == "" {
+		in.Agent = s.client.identity.Agent
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[SessionBriefCloseOutput](s.client, ctx, "session.brief_close", in)
+}
+
 // BriefDelete calls session.brief_delete.
 // Use WithInput to supply additional request fields.
 func (s SessionService) BriefDelete(ctx context.Context, briefKey string, opts ...Option[SessionBriefDeleteInput]) (*SessionBriefDeleteOutput, error) {
@@ -13506,6 +13532,7 @@ var operationPolicies = map[string]operationPolicy{
 	"run.retract_credit":                     {idempotent: true, readOnly: false},
 	"run.revision_runs":                      {idempotent: true, readOnly: true},
 	"search.query":                           {idempotent: true, readOnly: true},
+	"session.brief_close":                    {idempotent: true, readOnly: false},
 	"session.brief_delete":                   {idempotent: true, readOnly: false},
 	"session.brief_get":                      {idempotent: true, readOnly: true},
 	"session.brief_list":                     {idempotent: true, readOnly: true},

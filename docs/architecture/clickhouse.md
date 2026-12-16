@@ -39,7 +39,7 @@ Retention is in [Partitioning and TTL](#partitioning-and-ttl).
 | Entity graph                 | `entity_edges`, `entity_degree`, `entity_triples`, `entity_edge_memories`, `entity_edge_rows`, `entity_triple_memories`, `entity_triple_rows`, `entity_type_rows`, `entity_vectors`, `entity_summaries`, `entity_canonical_map`, `entity_name_keys`, `entity_decisions`, `entity_communities`, `operator_edges` | The `memory.set` after-write projection, `entity_extractor`, `entity_communities`; `entity_degree_mv`                                          |
 | Code index                   | `code_files`, `code_chunks`, `code_symbols`, `code_edges`, `code_pr_history` and the other `code_*` tables                                                                                                                                                                                                      | `code_ingest`, the `code_scip_*` workers, `code_pr_history`, `code_embed_recovery`, `code_summary`, `code_graph_stats`                         |
 | Tracker                      | `qa_sources`, `qa_item_embeddings`, `qa_link_candidates`, `qa_test_daily`, `qa_rollup_days`, `qa_fail_hours`                                                                                                                                                                                                    | `tracker.source.add`, `tracker_embed`, `tracker_links`, `tracker_test_daily`                                                                   |
-| Runs, tasks, briefs          | `agent_runs`, `run_state`, `agent_turn_usage`, `session_outcomes_by_user`, `procedure_runs`, `tasks`, `task_events`, `task_leases`, `agent_run_claims`, `task_inboxes`, `session_briefs`, `context_blobs` and neighbours                                                                                        | `run.*`, `task.*` / `inbox.*`, `session.brief_*`, `context.offload`, `reflection_distill`                                                      |
+| Runs, tasks, briefs          | `agent_runs`, `run_state`, `agent_turn_usage`, `session_outcomes_by_user`, `procedure_runs`, `tasks`, `task_events`, `task_leases`, `agent_run_claims`, `task_inboxes`, `session_briefs`, `session_brief_marks`, `context_blobs` and neighbours                                                                 | `run.*`, `task.*` / `inbox.*`, `session.brief_*`, `context.offload`, `reflection_distill`                                                      |
 | Namespaces, auth, governance | `namespaces`, `namespace_grants`, `namespace_policies`, `namespace_types`, `namespace_snapshots`, `namespace_calibration_*`, `service_accounts`, `user_state`, `revoked_tokens`, `signing_keys`, `auth_attempts`, `runtime_overrides`, `oauth_state`, `idempotency`, `policy_decisions` and neighbours          | `namespace.*`, `grants.*`, sign-up and claim flows, `recalibration`, the idempotency cache                                                     |
 | Telemetry, audit, cost       | `events`, `agent_events`, `agent_cost_rollup_daily`, `audit_log`, `audit_checkpoints`, `search_trace_log`, `memory_exposures`, `read_receipts`, `memory_usage_events`, `memory_usage_totals`, `memory_served_daily`, `code_search_trace`, `worker_status` and neighbours                                        | The events stream, the op ledger, `observability/audit.py`, `audit_verifier`, the supervisor                                                   |
 | Service levels               | `loom_telemetry.sli_minute` (its own database: telemetry Loom derives from its tables lives outside `loom`)                                                                                                                                                                                                     | `sli_minute_refresh`, once a minute over the `agent_events` request rows with an SLO class                                                     |
@@ -138,10 +138,12 @@ two groups:
   deduplication dropped its first write, the `conversation_embeddings` rows
   (`conversation.append`, `conversation.save_message`, `conversation.compact`; under the
   width rule below), the `agent_events` flush, `memory_webhook_outbox`, `memory_evidence`,
-  `memory_belief_sources`, `policy_decisions`, `operator_edges` and `session_briefs` (with
-  the `session_brief_revisions` rows its view writes). `memory_webhook_attempts` stays
-  committed: one worker writes it twice a pass, one insert after the other, so batching
-  would save no parts.
+  `memory_belief_sources`, `policy_decisions`, `operator_edges` and a brief deletion's
+  `session_briefs` row (with the `session_brief_revisions` row its view writes). A brief
+  save is committed (`mirrored_insert_settings`): it inserts under the brief's claim,
+  which it holds until the insert is answered. `memory_webhook_attempts` stays committed:
+  one worker writes it twice a pass, one insert after the other, so batching would save no
+  parts.
 - **Waited async inserts either way** (`async_insert_settings`): `auth_attempts`, the policy
   witness's `agent_events` and `memory_exposures` rows, `memory_projection_failures`, the
   graph Undo markers, the `namespace_write_marks` flush, the usage-event flush, the
@@ -287,7 +289,7 @@ These tables stay committed:
 | `MergeTree`                                        | Append-only logs: `events`, `agent_events`, `audit_log`, `conversations`, `task_events`, `entity_edges`, traces                                                                                                                                                                   | Rows are facts about a moment.                                                        |
 | `SummingMergeTree`                                 | Counters: `entity_degree`, `memory_usage_totals`, `memory_served_daily`, `code_unit_signal`                                                                                                                                                                                       | A counter is an INSERT of a delta, never a read-modify-write.                         |
 | `AggregatingMergeTree`                             | Non-additive rollups: `memory_term_freq`, `memory_spelling_freq`, `chunk_term_freq`, `code_term_freq`, `session_term_freq`, `agent_cost_rollup_daily`, `memory_exposure_breadth_hourly`, `query_nodes`, `namespace_write_marks`, `subject_last_seen`, `loom_telemetry.sli_minute` | Partial aggregate states (a distinct count cannot be summed), finished with `-Merge`. |
-| `KeeperMap`                                        | `task_leases`, `agent_run_claims`, `oauth_signin_state` and the migration lock `loom._migration_lock` (and, outside the Postgres authority, the `workers_supervisor` lease, the claims and the compiler-tier `scip_entry:*` keys)                                                 | Linearizable compare-and-swap across processes.                                       |
+| `KeeperMap`                                        | `task_leases`, `oauth_signin_state` and the migration lock `loom._migration_lock` (and, outside the Postgres authority, `agent_run_claims`, the `workers_supervisor` lease, the claims and the compiler-tier `scip_entry:*` keys)                                                 | Linearizable compare-and-swap across processes.                                       |
 
 **One `keeper_map_path_prefix` per deployment.** The KeeperMap paths are fixed in the
 migrations (`/loom/migration_lock`, `/loom/instances`, `/loom/task_leases`,
@@ -2542,11 +2544,16 @@ versions.
   operations, not MergeTree content mutations; an elapsed TTL alone never permits
   provider-lock takeover. Under the Postgres authority the lock is a `loom.leases` row,
   taken over and deleted under the same conditions.
-- **Run id claims** (`loom.agent_run_claims`, KeeperMap) live only inside one
-  `run.begin`: claim, read the run row, write it, drop the claim. A later begin that
-  takes the free claim reads the row and goes to a fresh id. `run.complete` and the
-  erasure saga's `agent_runs.delete` step also drop claims, for a key a process that
-  died mid-begin left behind. All are Keeper key drops, not MergeTree mutations.
+- **Run id claims** (`loom.agent_run_claims`, KeeperMap) live only inside one `run.begin`:
+  claim, read the run row, write it, drop the claim. A later begin that takes the free claim
+  reads the row and goes to a fresh id. `run.complete` and the erasure saga's
+  `agent_runs.delete` step also drop claims, for a key a process that died mid-begin left
+  behind. All are Keeper key drops, not MergeTree mutations. Under the Postgres authority a
+  claim is a `loom.run_claims` row, taken by one `INSERT … ON CONFLICT` that returns the
+  holder, and the erasure step `pg_run_claims.delete`, right after `agent_runs.delete`,
+  deletes the ones left behind. No begin sends a KeeperMap statement: the first boot copies
+  the claims the KeeperMap holds and then empties it with
+  `TRUNCATE TABLE IF EXISTS loom.agent_run_claims`, also a Keeper key drop.
 - **Sign-in state** (`loom.oauth_signin_state`, KeeperMap) holds each code, device
   grant, finished IdP round trip and session's current refresh token. A value changes
   only by a strict-mode compare-and-set: an `INSERT` for a new key, otherwise an

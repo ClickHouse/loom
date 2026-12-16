@@ -145,14 +145,19 @@ def _no_vector_index_state() -> Iterator[None]:
 def mirror_latch_world(monkeypatch):
     """A fresh control-plane store, separate from a test's business-domain client.
 
-    Admission uses its real store algorithm; this models the CH boundary and
-    makes no claim about native Keeper ordering or real checked HTTP sessions.
+    Admission uses its real store algorithm; this models the CH boundary and the Postgres
+    latch row, and makes no claim about native Keeper ordering, real checked HTTP sessions
+    or Postgres's own statements.
     """
     from server.knowledge.store import mirror_latch
     from tests.unit.mirror_latch_fake import KeeperWorld
 
     world = KeeperWorld()
     monkeypatch.setattr(mirror_latch, "get_client", lambda: world)
+    # Under a patched Postgres authority the proofs read the same latch. The real module
+    # stays as it is: a test of its statements hands it back (`pg_latch_fake.installed`).
+    fake = types.SimpleNamespace(read=world.pg_read, ensure=world.pg_ensure)
+    monkeypatch.setattr(mirror_latch, "pg_mirror_latch", fake)
     yield world
 
 

@@ -37,6 +37,7 @@ from server.memory.api.models_common import (
     without_unscoped_fields,
 )
 from server.memory.api.models_instructions import InstructionRef
+from server.memory.api.models_kinds import KindStateOptional
 from server.memory.api.models_trust import (
     DecisionTrustOptional,
     QuoteOut,
@@ -152,7 +153,7 @@ class CodeLink(BaseModel):
     was_symbol: str = ""
 
 
-class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional):
+class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindStateOptional):
     # `_projection` (a ProjectedRow) is the requested field
     # whitelist (plus `found` / `unchanged`, and `resolved_from` when set), or None =
     # every field. This row's own serializer drops two unset optionals first.
@@ -1059,7 +1060,7 @@ class MemoryListInput(_Identity):
     known_version: int | str | None = None
 
 
-class _MemoryListEntry(ProjectedRow, PastTimeItem, DecisionTrustOptional):
+class _MemoryListEntry(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindStateOptional):
     # See MemoryGetOutput._projection; `memory_key` always rides.
     @model_serializer(mode="wrap")
     def _omit_past_time_fields_and_project(
@@ -1263,7 +1264,7 @@ class MemoryGetByIdInput(BaseModel):
     include_reviews: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
 
 
-class MemoryGetByIdOutput(PastTimeItem, DecisionTrustOptional):
+class MemoryGetByIdOutput(PastTimeItem, DecisionTrustOptional, KindStateOptional):
     @model_serializer(mode="wrap")
     def _omit_past_time_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)

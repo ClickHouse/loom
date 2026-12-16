@@ -53,7 +53,7 @@ from server.memory.domain.conflicts import (
     query_max_distance,
 )
 from server.memory.domain.embed_text import embedding_texts
-from server.memory.domain.memory_types import DEFINITION, is_embedded
+from server.memory.domain.memory_types import JUDGED_ALONE_TYPES, is_embedded
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import conflicts as conflicts_repo
 from server.memory.store import key_write_lock
@@ -114,11 +114,12 @@ type _Marks = list[tuple[RestateProbe, list[dict[str, Any]]]]
 def retired_text(retired: MemoryRow, new_value: str) -> str:
     """The text memory.set embeds for `retired`'s value, or "" when `new_value` replaces
     nothing searchable: the same value (by content hash, so keys written in another order
-    change nothing), a definition, or a row that has no vector."""
+    change nothing), a row judged alone (`JUDGED_ALONE_TYPES`), or a row that has no
+    vector."""
     stored = memory_repo.stored_value_text(retired)
     if (
         sha256_value_json(stored) == sha256_value_json(new_value)
-        or retired.memory_type == DEFINITION
+        or retired.memory_type in JUDGED_ALONE_TYPES
         or not is_embedded(retired.memory_type, str(retired.sensitivity or ""))
     ):
         return ""
@@ -127,15 +128,15 @@ def retired_text(retired: MemoryRow, new_value: str) -> str:
 
 def set_retired_text(w: _SetWrite) -> str:
     """`retired_text` for a memory.set over its key's live value; "" for a write that
-    probes nothing (a dry run, a proposal, a definition, an undecided write, a new key),
-    so its embed request carries no extra text."""
+    probes nothing (a dry run, a proposal, a write judged alone, an undecided write, a new
+    key), so its embed request carries no extra text."""
     head = w.existing
     if (
         head is None
         or w.input.dry_run
         or w.input.proposed
         or head.status not in SERVED_STATUSES
-        or w.input.memory_type == DEFINITION
+        or w.input.memory_type in JUDGED_ALONE_TYPES
         or memory_stage.row_stage(w.memory_row) == "undecided"
     ):
         return ""
@@ -192,11 +193,11 @@ def revision_probe(
 
 def _disputes(successor: Mapping[str, Any]) -> bool:
     """Whether the row a replacement built disputes other rows: served, decided, and of a
-    type with vectors that is not a definition, nor `high`. A row with no vector is never
+    type with vectors that is not judged alone, nor `high`. A row with no vector is never
     compared with another, as memory.set's plain insert compares it with none."""
     return (
         str(successor.get("status") or "active") in SERVED_STATUSES
-        and successor["memory_type"] != DEFINITION
+        and successor["memory_type"] not in JUDGED_ALONE_TYPES
         and is_embedded(str(successor["memory_type"]), str(successor.get("sensitivity") or ""))
         and memory_stage.row_stage(successor) != "undecided"
     )
@@ -519,7 +520,7 @@ def bulk_retired_texts(state: _BulkWriteState) -> list[tuple[str, str]]:
             or retired is None
             or str(row["memory_id"]) != str(retired.memory_id)
             or retired.status not in SERVED_STATUSES
-            or str(entry.memory_type) == DEFINITION
+            or str(entry.memory_type) in JUDGED_ALONE_TYPES
             or memory_stage.row_stage(row) == "undecided"
         ):
             continue

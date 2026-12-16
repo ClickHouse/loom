@@ -107,6 +107,12 @@ export interface AuditListInput {
   limit?: number;
   cursor?: string | null;
   fields?: string[] | null;
+  /** Only the rows about one document: its address, or a Drive or Slack link to it; needs `namespace` and a namespace admin; default all rows. */
+  document?: string | null;
+  /** With document_day: only the rows about this source's documents whose item time (a meeting's start) falls on that UTC day, at most 100 documents; needs `namespac */
+  document_source?: string | null;
+  /** The UTC day document_source's documents started on, YYYY-MM-DD; default none. */
+  document_day?: string | null;
 }
 
 export interface AuditListRow {
@@ -123,6 +129,7 @@ export interface AuditListRow {
 export interface AuditListOutput {
   rows: AuditListRow[];
   next_cursor?: string | null;
+  document_sha256s?: string[] | null;
 }
 
 export interface BlacklistAddInput {
@@ -3665,6 +3672,7 @@ export interface ContextBlock {
 }
 
 export interface ContextUseGuidance {
+  kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
@@ -3674,6 +3682,20 @@ export interface ContextUseGuidance {
   item_index: number;
   use_guidance: UseGuidance;
   upstream_changed?: boolean | null;
+}
+
+export interface KindState {
+  kind: "requirement" | "hypothesis" | "experiment" | "decision";
+  status?: string;
+  status_by?: string;
+  status_on?: string;
+  set_aside?: SetAside | null;
+}
+
+export interface SetAside {
+  reason: "priority" | "constraint" | "scope" | "premise" | "other";
+  note?: string;
+  on: string;
 }
 
 export interface ContextDiscussion {
@@ -7883,6 +7905,7 @@ export interface KnowledgeListEntry {
   namespace: string;
   source_uri: string;
   title: string;
+  topic?: string;
   description?: string;
   tags: string[];
   ingested_at: string; // date-time
@@ -8779,6 +8802,8 @@ export interface KnowledgeSourceAddInput {
   backfill_days?: number | null;
   /** Shared credential only: retention in force before the source's first sync pass; default none. */
   retention?: SourceRetentionInput | null;
+  /** Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; default false. The dashboard's form sends true */
+  recording_links?: boolean;
   /** Probe and write nothing. */
   dry_run?: boolean;
 }
@@ -8832,6 +8857,8 @@ export interface KnowledgeSourceAddOutput {
   backfill_days?: number | null;
   /** slack only: the notice to post in each channel before members_notified is sent: what Loom reads, who can see it, how long it is kept and how to exclude a thread */
   notice?: string;
+  /** Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; false for other kinds. */
+  recording_links?: boolean;
 }
 
 export interface KnowledgeSourceCheckInput {
@@ -9073,6 +9100,12 @@ export interface KnowledgeSourceInspectOutput {
   pending_changes?: PendingChange[];
   /** True when Loom could not read the source's stored retention: retention_days and retention_scope then show the defaults, not the stored values, and the source st */
   retention_unreadable?: boolean;
+  /** Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; false for other kinds. */
+  recording_links?: boolean;
+  /** Recording source: whether the credential reads meeting participants, as its last sync pass found; `unavailable` names the missing scope; '' for other kinds and  */
+  participants?: "" | "available" | "unavailable";
+  /** With participants `unavailable`: the scope the credential lacks; '' otherwise. */
+  missing_scope?: string;
   cascade?: CascadeCounts;
   decisions?: SourceDecisions;
 }
@@ -9130,6 +9163,12 @@ export interface KnowledgeSourceEntry {
   pending_changes?: PendingChange[];
   /** True when Loom could not read the source's stored retention: retention_days and retention_scope then show the defaults, not the stored values, and the source st */
   retention_unreadable?: boolean;
+  /** Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; false for other kinds. */
+  recording_links?: boolean;
+  /** Recording source: whether the credential reads meeting participants, as its last sync pass found; `unavailable` names the missing scope; '' for other kinds and  */
+  participants?: "" | "available" | "unavailable";
+  /** With participants `unavailable`: the scope the credential lacks; '' otherwise. */
+  missing_scope?: string;
   /** Decisions mined from this source's documents that were retired, deleted for good or kept after their document was removed; null when the counts could not be rea */
   cascade?: CascadeCounts | null;
 }
@@ -9431,6 +9470,10 @@ export interface KnowledgeSourceUpdateInput {
   members_notified?: boolean | null;
   /** slack only: channel ids the source holds to check and read again from now, each with its backfill_days before; after a channel turned private, was shared, delet */
   read_again?: string[];
+  /** Recording source only: whether citations of its transcripts carry the recording's Zoom share link with no passcode; default unchanged. Turning it on needs confi */
+  recording_links?: boolean | null;
+  /** The source's name, to confirm a change that exposes or lets content back in (turning recording links on). */
+  confirm?: string;
 }
 
 export interface KnowledgeSourceUpdateOutput {
@@ -9451,6 +9494,8 @@ export interface KnowledgeSourceUpdateOutput {
   copies_delete_at?: string;
   channels?: KnowledgeSourceChannel[];
   notice?: string;
+  /** Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode, as in force after the call; false for other ki */
+  recording_links?: boolean;
 }
 
 export interface KnowledgeSourceWorkerClaimInput {
@@ -10913,6 +10958,7 @@ export interface MemoryAskInput {
 }
 
 export interface MemorySearchHit {
+  kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
@@ -11210,6 +11256,7 @@ export interface MemoryBulkGetInput {
 }
 
 export interface MemoryGetOutput {
+  kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
@@ -12217,6 +12264,7 @@ export interface MemoryForFileInput {
 }
 
 export interface MemoryForFileHit {
+  kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
@@ -12398,6 +12446,7 @@ export interface MemoryGetByIdInput {
 }
 
 export interface MemoryGetByIdOutput {
+  kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
@@ -13080,6 +13129,7 @@ export interface MemoryListInput {
 }
 
 export interface MemoryListEntry {
+  kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
@@ -13887,7 +13937,7 @@ export interface MemorySearchInput {
   agent?: string;
   render?: "" | "reader";
   query: string;
-  memory_type?: "semantic" | "procedural" | "preference" | "reflection" | "decision" | null;
+  memory_type?: "semantic" | "procedural" | "preference" | "reflection" | "decision" | "requirement" | "hypothesis" | "experiment" | null;
   tags?: string[];
   scope?: "private" | "shared";
   namespace_scope?: "this" | "all_mine" | "taken_up" | null;
@@ -14026,7 +14076,7 @@ export interface MemorySearchTraceInput {
   agent?: string;
   render?: "" | "reader";
   query: string;
-  memory_type?: "semantic" | "procedural" | "preference" | "reflection" | "decision" | null;
+  memory_type?: "semantic" | "procedural" | "preference" | "reflection" | "decision" | "requirement" | "hypothesis" | "experiment" | null;
   tags?: string[];
   scope?: "private" | "shared";
   namespace_scope?: "this" | "all_mine" | null;
@@ -14267,6 +14317,7 @@ export interface MemoryStackInput {
 }
 
 export interface StackEntry {
+  kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
@@ -15793,6 +15844,7 @@ export interface WorklistKind {
 }
 
 export interface WorklistItem {
+  kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
@@ -17841,6 +17893,24 @@ export interface SearchQueryOutput {
   namespaces_skipped?: string[];
 }
 
+export interface SessionBriefCloseInput {
+  org: string;
+  namespace: string;
+  agent: string;
+  user_id?: string;
+  session_id?: string;
+  run_id?: string;
+  brief_key: string;
+  state: "closed" | "open";
+}
+
+export interface SessionBriefCloseOutput {
+  brief_key: string;
+  state: "closed" | "open";
+  at: string; // date-time
+  by?: string;
+}
+
 export interface SessionBriefDeleteInput {
   org: string;
   namespace: string;
@@ -17931,6 +18001,10 @@ export interface SessionBriefGetOutput {
   source_chars?: number;
   brief_chars?: number;
   deleted?: boolean;
+  closed_at?: string | null;
+  closed_by?: string;
+  branches?: string[];
+  repos?: string[];
 }
 
 export interface SessionBriefListInput {
@@ -19935,6 +20009,7 @@ export type OpName =
   | "run.retract_credit"
   | "run.revision_runs"
   | "search.query"
+  | "session.brief_close"
   | "session.brief_delete"
   | "session.brief_get"
   | "session.brief_list"
@@ -20468,6 +20543,7 @@ export interface OpMap {
   "run.retract_credit": { input: RunRetractCreditInput; output: RunRetractCreditOutput };
   "run.revision_runs": { input: RunRevisionRunsInput; output: RunRevisionRunsOutput };
   "search.query": { input: SearchQueryInput; output: SearchQueryOutput };
+  "session.brief_close": { input: SessionBriefCloseInput; output: SessionBriefCloseOutput };
   "session.brief_delete": { input: SessionBriefDeleteInput; output: SessionBriefDeleteOutput };
   "session.brief_get": { input: SessionBriefGetInput; output: SessionBriefGetOutput };
   "session.brief_list": { input: SessionBriefListInput; output: SessionBriefListOutput };
@@ -20542,7 +20618,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "admin.users", group: "admin", method: "users", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "agents.connected", group: "agents", method: "connected", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true },
   { name: "assistant.ask", group: "assistant", method: "ask", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false },
-  { name: "audit.list", group: "audit", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
+  { name: "audit.list", group: "audit", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"document": "", "document_day": "", "document_source": ""} },
   { name: "blacklist.add", group: "blacklist", method: "add", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 50, audit: true, readOnly: false },
   { name: "blacklist.list", group: "blacklist", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "blacklist.remove", group: "blacklist", method: "remove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
@@ -20757,7 +20833,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.schema_checks.run", group: "knowledge", method: "schemaChecksRun", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 32000, audit: false, readOnly: false, clientTimeoutMs: 135000 },
   { name: "knowledge.schema_checks.set", group: "knowledge", method: "schemaChecksSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"include_hidden": "", "include_turns": ""} },
-  { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "backfill_days": ""} },
+  { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "backfill_days": "", "recording_links": ""} },
   { name: "knowledge.source.check", group: "knowledge", method: "sourceCheck", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false },
   { name: "knowledge.source.exclude", group: "knowledge", method: "sourceExclude", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.inspect", group: "knowledge", method: "sourceInspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },
@@ -20771,7 +20847,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.rotate", group: "knowledge", method: "sourceRotate", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "knowledge.source.set_retention", group: "knowledge", method: "sourceSetRetention", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.sync_now", group: "knowledge", method: "sourceSyncNow", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
-  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "read_again": ""} },
+  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "read_again": "", "recording_links": "", "confirm": ""} },
   { name: "knowledge.source.worker.claim", group: "knowledge", method: "sourceWorkerClaim", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false },
   { name: "knowledge.source.worker.commit", group: "knowledge", method: "sourceWorkerCommit", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.source.worker.put", group: "knowledge", method: "sourceWorkerPut", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false },
@@ -21001,6 +21077,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "run.retract_credit", group: "run", method: "retractCredit", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "run.revision_runs", group: "run", method: "revisionRuns", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
   { name: "search.query", group: "search", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3500, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"include_turns": "", "since": "", "until": ""} },
+  { name: "session.brief_close", group: "session", method: "briefClose", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "session.brief_delete", group: "session", method: "briefDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 250, audit: true, readOnly: false },
   { name: "session.brief_get", group: "session", method: "briefGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "session.brief_list", group: "session", method: "briefList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },

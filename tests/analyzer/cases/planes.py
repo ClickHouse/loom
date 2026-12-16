@@ -137,6 +137,11 @@ _BY_NAME: dict[str, Any] = {
     "memory_sha256": "0" * 64,
     "peer_sha256": "0" * 64,
     "cursor": "",
+    # `audit.list` refuses a call that sends a document check's fields beside each other,
+    # and the check needs a namespace admin: its statements render in `_document_check`.
+    "document": None,
+    "document_source": None,
+    "document_day": None,
 }
 
 _SKIP_HANDLERS = {
@@ -1024,6 +1029,29 @@ async def _document_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
         await D.document_heads(ORG, NS, ["doc://a"], deleted=True, ch=ch)
     finally:
         pg_documents.head_hashes = real  # type: ignore[assignment]
+
+
+async def _document_check(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A document check's reads: the address hashes of a source's documents one day's
+    `.removed` and `.deferred` rows name, the page of rows about one document, and the
+    team ids its Slack links resolve through (in Postgres mode the sync states' copies
+    are read from Postgres, which this drive answers with none)."""
+    from server.core import pg_cursors
+    from server.insights.store import audit as A
+    from server.knowledge.store import sources as S
+
+    async def _none(*_: Any, **__: Any) -> list[str]:
+        return []
+
+    await A.removed_on_day(ORG, NS, "weekly-planning", _DT.date(), limit=100, ch=ch)
+    scope = {"scope_where": " AND namespace = {ns:String}", "scope_params": {"ns": NS}}
+    await A.list_page(ORG, **scope, document=(["0" * 64], ["doc://a"]), limit=101, ch=ch)
+    real = pg_cursors.require_done, pg_cursors.details
+    pg_cursors.require_done, pg_cursors.details = _none, _none  # type: ignore[assignment]
+    try:
+        await S.slack_team_ids(ORG, NS, ch=ch)
+    finally:
+        pg_cursors.require_done, pg_cursors.details = real  # type: ignore[assignment]
 
 
 async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2358,6 +2386,24 @@ async def _discussion_turn_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.item_rows(ORG, NS, ["doc://a", "doc://b"], ch=ch)
 
 
+async def _discussion_turn_links(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A recording source's link statements: the maps of its documents that hold a link,
+    which of a batch still do, a batch blanked and one map linked (each a new version of
+    the map whole), the maps a link is owed, the transcripts a confirm counts, and the
+    topics of a list page's transcripts."""
+    from server.knowledge.store import discussion_turns as store
+
+    tag = "source:calls"
+    keys = [("doc://a", 3), ("doc://b", 1)]
+    await store.linked_keys(ORG, NS, tag, limit=500, ch=ch)
+    await store.linked_among(ORG, NS, keys, ch=ch)
+    await store.blank_links(ORG, NS, keys, version=7, ch=ch)
+    await store.set_link(ORG, NS, "doc://a", 3, "https://zoom.us/rec/share/x", version=7, ch=ch)
+    await store.unlinked_keys(ORG, NS, tag, after="", limit=20, ch=ch)
+    await store.source_document_count(ORG, NS, tag, ch=ch)
+    await store.topics(ORG, [(NS, "doc://a", 3), ("n2", "doc://b", 1)], ch=ch)
+
+
 async def _waiting_corrections(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The worklist's corrections that stopped or whose plan waits: the namespace's, as
     an admin lists them, then one opener's."""
@@ -3312,6 +3358,14 @@ def cases() -> list[Case]:
     )
     out.append(
         Case(
+            "discussion_turns.links",
+            "server.knowledge.store.discussion_turns",
+            _discussion_turn_links,
+            {},
+        )
+    )
+    out.append(
+        Case(
             "waiting_corrections",
             "server.knowledge.store.corrections",
             _waiting_corrections,
@@ -3526,6 +3580,12 @@ def cases() -> list[Case]:
         Case("suite_drafts", "server.knowledge.store.suite_drafts", _suite_drafts, {}),
         Case("suite_copies", "server.knowledge.store.suite_copies", _suite_copies, {}),
         Case("ledger_repos", "server.insights.store.audit", _ledgers, {"filters": (False, True)}),
+        Case(
+            "document_check",
+            "server.insights.store.audit",
+            _document_check,
+            {"storage_authority": ("clickhouse", "postgres")},
+        ),
         Case(
             "plane_services",
             "server.memory.app.projection_failures",

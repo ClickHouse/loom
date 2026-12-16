@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from server.core.datetimes import to_naive_utc
-from server.memory.domain.memory_types import DEFINITION
+from server.memory.domain.memory_types import JUDGED_ALONE_TYPES
 
 
 @dataclass(frozen=True)
@@ -306,8 +306,8 @@ def intra_batch_supersessions(
     n = len(values)
     for j in range(n):
         vj = values[j] or ""
-        if not vj or (types and j < len(types) and types[j] == DEFINITION):
-            continue  # two definitions are two terms
+        if not vj or (types and j < len(types) and types[j] in JUDGED_ALONE_TYPES):
+            continue  # judged alone: two definitions are two terms, two hypotheses two claims
         for i in range(j):
             if types and i < len(types) and j < len(types) and types[i] != types[j]:
                 continue

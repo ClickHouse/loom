@@ -47,6 +47,8 @@ async def org(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
         monkeypatch.setattr(settings, "storage_authority", "postgres")
         monkeypatch.setattr(settings, "pg_dsn", dsn)
         monkeypatch.setattr(delete_checks_boot, "_PAGE", 2)
+        # The boot runs this step alone: the other steps read ClickHouse in tests of their own.
+        monkeypatch.setattr(boot, "MODE_STEPS", {STEP: boot.MODE_STEPS[STEP]})
         await get_client().connect()
         try:
             yield org

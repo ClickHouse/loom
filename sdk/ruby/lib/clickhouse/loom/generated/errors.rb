@@ -720,6 +720,11 @@ module ClickHouse
       CODE = "NOT_A_TRACKER_NAMESPACE"
     end
 
+    # `NOT_A_WORKSTREAM`: Server code
+    class NotAWorkstream < Error
+      CODE = "NOT_A_WORKSTREAM"
+    end
+
     # `NOT_FOUND`: Server code
     class NotFound < Error
       CODE = "NOT_FOUND"
@@ -1480,6 +1485,7 @@ module ClickHouse
       "NOT_A_REPO" => NotARepo,
       "NOT_A_SOURCE" => NotASource,
       "NOT_A_TRACKER_NAMESPACE" => NotATrackerNamespace,
+      "NOT_A_WORKSTREAM" => NotAWorkstream,
       "NOT_FOUND" => NotFound,
       "NOT_IN_LEDGER" => NotInLedger,
       "NO_CELL" => NoCell,

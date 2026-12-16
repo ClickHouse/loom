@@ -439,14 +439,17 @@ async def carry_clickhouse_only_rows(ch: Any) -> None:
     """The rows an earlier build kept in ClickHouse, moved into Postgres before this
     process or a worker it leads serves them from Postgres alone: the regression suites
     and instance transfers a ClickHouse-only deployment left, the document sources' sync
-    rows, which 1.4 kept in ClickHouse under the Postgres authority too, then each
-    one-time step's copy. Under ClickHouse-only each returns before any statement."""
+    rows, which 1.4 kept in ClickHouse under the Postgres authority too, the KeeperMap
+    mirror latch an earlier build left, then each one-time step's copy. Under
+    ClickHouse-only each returns before any statement. Runs before
+    `require_session_protection`, whose `ensure` reads the Postgres latch alone."""
     from server.identity.app import transfers_boot
-    from server.knowledge.app import source_states_boot, suites_boot
+    from server.knowledge.app import latch_boot, source_states_boot, suites_boot
 
     await suites_boot.copy_at_boot(ch)
     await transfers_boot.carry_at_boot(ch)
     await source_states_boot.copy_at_boot(ch)
+    await latch_boot.copy_at_boot(ch)
     await carry_moved_queues(ch)
 
 
@@ -456,12 +459,20 @@ def _carry_delete_version_checks(ch: Any, unfinished: Unfinished) -> Step:
     return delete_checks_boot.mode_step(ch, unfinished)
 
 
+def _run_claims_copied(ch: Any, unfinished: Unfinished) -> Step:
+    from server.tasks.app import run_claims_boot
+
+    return run_claims_boot.mode_step(ch, unfinished)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order they run:
 # each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, importing its plane's module itself. The CLI refuses
 # to run a saga until each has passed (`server.cli._ch.check_mode_steps`).
 MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
     "queue_carried:delete_version_checks": _carry_delete_version_checks,
+    # The run-id claims Keeper holds, then the KeeperMap emptied.
+    "run_claims_copied": _run_claims_copied,
 }
 
 
