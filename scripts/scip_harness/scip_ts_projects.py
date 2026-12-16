@@ -63,30 +63,38 @@ NO_REFERENCES_PREFIX = ".scip-norefs."
 _CONFIG_DIR = "${configdir}"
 _GLOB_CHARS = re.compile(r"[*?]")
 _GLOB_RE: dict[str, re.Pattern[str]] = {}
+_IMPLICIT_EXCLUDE = "(?!(?:node_modules|bower_components|jspm_packages)(?:/|$))"
 
 
 def _glob_regex(pattern: str) -> re.Pattern[str]:
     """A TypeScript `include` glob as a regex over a `/`-separated path: `*` and
-    `?` stay inside one path component and `**/` spans zero or more components.
-    A `*` or `**` wildcard does not match a dot-leading component unless the
-    pattern spells the dot literally, as TypeScript's file include matcher does."""
+    `?` stay inside one path component and `**` is recursive only as a whole
+    component. A component-start `*`, `?` or `**` does not match a dot-leading
+    component unless the pattern spells the dot literally, and a wildcard
+    component does not descend into node_modules, bower_components or
+    jspm_packages, as TypeScript's file include matcher does."""
     regex = _GLOB_RE.get(pattern)
     if regex is None:
         parts: list[str] = []
         i, n = 0, len(pattern)
         while i < n:
             at_component_start = i == 0 or pattern[i - 1] == "/"
-            if pattern.startswith("**/", i):
-                parts.append("(?:[^./][^/]*/)*")
+            if at_component_start:
+                end = pattern.find("/", i)
+                component = pattern[i:] if end < 0 else pattern[i:end]
+                if component != "**" and _GLOB_CHARS.search(component):
+                    parts.append(_IMPLICIT_EXCLUDE)
+            if pattern.startswith("**/", i) and at_component_start:
+                parts.append(f"(?:{_IMPLICIT_EXCLUDE}[^./][^/]*/)*")
                 i += 3
-            elif pattern.startswith("**", i):
-                parts.append("(?:[^./][^/]*/)*[^./][^/]*")
+            elif pattern.startswith("**", i) and at_component_start and i + 2 == n:
+                parts.append(f"(?:{_IMPLICIT_EXCLUDE}[^./][^/]*/)*{_IMPLICIT_EXCLUDE}[^./][^/]*")
                 i += 2
             elif pattern[i] == "*":
                 parts.append("(?:[^./][^/]*)?" if at_component_start else "[^/]*")
                 i += 1
             elif pattern[i] == "?":
-                parts.append("[^/]")
+                parts.append("[^./]" if at_component_start else "[^/]")
                 i += 1
             else:
                 parts.append(re.escape(pattern[i]))

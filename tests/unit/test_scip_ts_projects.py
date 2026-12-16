@@ -960,3 +960,79 @@ def test_delta_glob_wildcard_does_not_match_a_leading_dot_component(tmp_path: Pa
     assert select_projects_for_delta(projects, ["shared/.helper.ts"], checkout=tmp_path) == []
     assert select_projects_for_delta(projects, ["shared/a/.helper.ts"], checkout=tmp_path) == []
     assert select_projects_for_delta(projects, ["shared/.hidden/util.ts"], checkout=tmp_path) == []
+
+
+def test_delta_glob_question_at_component_start_does_not_match_a_leading_dot(
+    tmp_path: Path,
+) -> None:
+    """TypeScript's `?` at a component start excludes `.` and `/`; a later `?`
+    still matches any non-separator character."""
+    projects = ["packages/app", "packages/other"]
+    _write(
+        tmp_path,
+        "packages/app/tsconfig.json",
+        json.dumps({"include": ["src", "../../shared/?helper.ts"]}),
+    )
+    _write(tmp_path, "packages/other/tsconfig.json", json.dumps({"include": ["src"]}))
+    assert select_projects_for_delta(projects, ["shared/1helper.ts"], checkout=tmp_path) == [
+        "packages/app"
+    ]
+    assert select_projects_for_delta(projects, ["shared/.helper.ts"], checkout=tmp_path) == []
+    assert _MOD._entry_matches("shared/helper.ts", "shared/?elper.ts")
+    assert not _MOD._entry_matches("shared/.helper.ts", "shared/?elper.ts")
+    assert _MOD._entry_matches("shared/h.lper.ts", "shared/h?lper.ts")
+
+
+def test_delta_glob_double_star_inside_a_component_stays_in_one_component(
+    tmp_path: Path,
+) -> None:
+    """`**` is recursive only as a whole component; inside `foo**bar.ts` each
+    `*` stays in one component, and `**.ts` stays a component glob that can
+    still match a dot-leading name."""
+    projects = ["packages/app", "packages/other"]
+    _write(
+        tmp_path,
+        "packages/app/tsconfig.json",
+        json.dumps({"include": ["src", "../../shared/foo**bar.ts"]}),
+    )
+    _write(tmp_path, "packages/other/tsconfig.json", json.dumps({"include": ["src"]}))
+    assert select_projects_for_delta(projects, ["shared/fooXbarbar.ts"], checkout=tmp_path) == [
+        "packages/app"
+    ]
+    assert select_projects_for_delta(projects, ["shared/fooX/barbar.ts"], checkout=tmp_path) == []
+    _write(
+        tmp_path,
+        "packages/app/tsconfig.json",
+        json.dumps({"include": ["src", "../../shared/**.ts"]}),
+    )
+    assert select_projects_for_delta(projects, ["shared/.helper.ts"], checkout=tmp_path) == [
+        "packages/app"
+    ]
+    assert select_projects_for_delta(projects, ["shared/util.ts"], checkout=tmp_path) == [
+        "packages/app"
+    ]
+    assert select_projects_for_delta(projects, ["shared/a/util.ts"], checkout=tmp_path) == []
+
+
+def test_delta_glob_double_star_excludes_package_directories(tmp_path: Path) -> None:
+    """`**` does not descend into node_modules, bower_components or
+    jspm_packages unless the path names one literally."""
+    projects = ["packages/app", "packages/other"]
+    _write(
+        tmp_path,
+        "packages/app/tsconfig.json",
+        json.dumps({"include": ["src", "../../shared/**/*.ts"]}),
+    )
+    _write(tmp_path, "packages/other/tsconfig.json", json.dumps({"include": ["src"]}))
+    assert select_projects_for_delta(projects, ["shared/pkg/x.ts"], checkout=tmp_path) == [
+        "packages/app"
+    ]
+    assert (
+        select_projects_for_delta(projects, ["shared/node_modules/pkg/x.ts"], checkout=tmp_path)
+        == []
+    )
+    assert (
+        select_projects_for_delta(projects, ["shared/bower_components/pkg/x.ts"], checkout=tmp_path)
+        == []
+    )
+    assert _MOD._entry_matches("shared/node_modules/x.ts", "shared/node_modules/*.ts")
