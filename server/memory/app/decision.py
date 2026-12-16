@@ -22,14 +22,21 @@ from server.core.ch import get_client, own_write_reads, sequential_reads
 from server.core.ch_errors import is_connection_failure
 from server.core.datetimes import naive_utc_now as _now
 from server.core.errors import (
+    BackendUnavailableError,
     DependsOnNotLinkedError,
     LoomServerError,
     NotFoundError,
     PreconditionFailedError,
+    ValidationError,
 )
 from server.core.naming import SENTINEL, named
 from server.identity.app.request_scope import request_scope
 from server.knowledge.app.readable import readable_namespaces
+from server.knowledge.app.resting_documents import (
+    NONE_RESTING,
+    RestingDocuments,
+    resting_documents,
+)
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_decision import (
     ChainNodeRow,
@@ -48,11 +55,14 @@ from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import decisions as svc
 from server.memory.app import upstream_settle
 from server.memory.app.answer_provenance import record_provenance
+from server.memory.app.auto_resolution import Follow, follow_beside_response
+from server.memory.app.decision_supersede import SupersedeResult, named_keys, supersede_keys
 from server.memory.app.kind_edges import edge_input, edge_keys, link_structural
 from server.memory.app.kind_records import ensure_kind_schema, writer_heads
 from server.memory.app.sensitivity_level import decoded_text, resolve_level
 from server.memory.app.set_commit import count_attribute_tags, count_write
 from server.memory.app.upstream import RowRef
+from server.memory.domain.decision_digest import NO_OUTCOME, claims_digest, outcome_digest
 from server.memory.domain.decision_provenance import DecisionProvenance, known_answered_via
 from server.memory.domain.decision_schema import (
     DECISION_TAG,
@@ -85,6 +95,7 @@ from server.memory.store import (
     next_version,
     tombstone_kind_records,
 )
+from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 
 log = logging.getLogger(__name__)
@@ -275,6 +286,15 @@ def _pin_refusal(e: HTTPException) -> dict[str, Any] | None:
     return detail if detail.get("code") == "PINNED_CONFLICT" else None
 
 
+class WrittenDecision(NamedTuple):
+    """The record and the memory row a decision write left."""
+
+    record_id: str
+    # The memory row as stored, never empty: a decision never merges into a row under
+    # another key (`KEY_IDENTIFIED_TYPES`), so memory.set always stores it.
+    row: Mapping[str, Any]
+
+
 async def _write_decision(
     *,
     org: str,
@@ -293,14 +313,14 @@ async def _write_decision(
     if_match_sha256: str = "",
     pinned: bool = False,
     revises: WriterRecord | None = None,
-) -> str:
-    """Memory row + record under one key; returns the record_id. The row goes first: a
-    delete keeps the record only while its writer's row is live, so that row must exist
-    before the record does. `if_match_sha256` makes the row write conditional on the live
-    row's hash (memory.set answers 409 PRECONDITION_FAILED otherwise); `pinned` keeps a
-    pinned row's pin. `revises` is the record an outcome read: a re-record since then may
-    leave the row's hash as it was, so the record is checked again before the row and
-    before the record are written.
+) -> WrittenDecision:
+    """Memory row + record under one key; returns the record's id and the row as stored.
+    The row goes first: a delete keeps the record only while its writer's row is live, so
+    that row must exist before the record does. `if_match_sha256` makes the row write
+    conditional on the live row's hash (memory.set answers 409 PRECONDITION_FAILED
+    otherwise); `pinned` keeps a pinned row's pin. `revises` is the record an outcome
+    read: a re-record since then may leave the row's hash as it was, so the record is
+    checked again before the row and before the record are written.
 
     The record holds every SCHEMA_FIELDS name, so the schema gains the fields it lacks
     first, for an outcome as for a record. The schema reads, there and in the record
@@ -324,7 +344,7 @@ async def _write_decision(
 
     await check_revised()
     conf = payload.get("confidence")
-    await handle_memory_set(
+    stored = await handle_memory_set(
         MemorySetInput(
             org=org,
             namespace=namespace,
@@ -370,7 +390,7 @@ async def _write_decision(
         )
     except Exception as e:  # noqa: BLE001 — the decision is written
         log.warning("decision: closing record check failed for %s: %s", key, e)
-    return str(rec_out.record_id)
+    return WrittenDecision(str(rec_out.record_id), stored._row)
 
 
 async def _checked_statement(
@@ -404,9 +424,9 @@ async def _checked_statement(
 
 
 def _write_status(e: BaseException) -> int:
-    """The status a failed edge write answers under: a server error's own, 503 when
-    ClickHouse did not answer or timed out, else 500; never a 4xx, which would read as the
-    request's fault."""
+    """The status a write that failed once the decision was recorded (an edge, a
+    supersede) answers under: a server error's own, 503 when ClickHouse did not answer or
+    timed out, else 500; never a 4xx, which would read as the request's fault."""
     if isinstance(e, LoomServerError) and e.status_code >= 500:
         return e.status_code
     if isinstance(e, TimeoutError) or is_connection_failure(e):
@@ -453,17 +473,30 @@ async def _link_causes(
     return edges
 
 
+def _resting_detail(key: str, resting: RestingDocuments) -> tuple[str, dict[str, Any]]:
+    """What a failure after the write says of the documents resting on `key`, whose
+    claims the call revised: the same call sent again finds those claims stored and names
+    none. The message's last sentence ('' for none) and the answer's two fields."""
+    fields = {
+        "resting_documents": [d.model_dump() for d in resting.listed],
+        "resting_documents_total": resting.total,
+    }
+    return (f". {resting.sentence([key])}" if resting.total else ""), fields
+
+
 def _not_linked(
-    failed: dict[str, BaseException], key: str, record_id: str
+    failed: dict[str, BaseException], key: str, record_id: str, resting: RestingDocuments
 ) -> DependsOnNotLinkedError:
+    sentence, fields = _resting_detail(key, resting)
     return DependsOnNotLinkedError(
         f"decision {key} is recorded; the edges to these depends_on keys were not written: "
         "call decision.record again with the same fields, which restates the decision and "
-        "writes them, or add them with memory.link",
+        f"writes them, or add them with memory.link{sentence}",
         status=max(_write_status(e) for e in failed.values()),
         memory_key=key,
         record_id=record_id,
         depends_on_failed=list(failed),
+        **fields,
     )
 
 
@@ -473,6 +506,9 @@ async def handle_decision_record(
     """Record a decision. The transport passes `input` alone, and the server works out how
     the answer came from the call (`record_provenance`); a handler that answers a
     question in process passes the `provenance` it proved."""
+    if input.supersedes and input.stage == "proposed":
+        # An undecided row retires nothing (`key_supersession.same_key_victims`).
+        raise ValidationError(_SUPERSEDES_PROPOSED, reason="supersedes_proposed")
     empty = svc.fields_without_key_text(input.category, input.scenario)
     if empty:
         raise HTTPException(
@@ -491,8 +527,10 @@ async def handle_decision_record(
             input.org, input.namespace, input.run_id, input.answered_via
         )
     ch = get_client()
-    # superseded_prior needs only whether an active record exists.
+    # superseded_prior needs only whether an active record exists; a revision of its claims
+    # names the documents resting on it.
     prior = await active_record(input.org, input.namespace, SCHEMA_NAME, key, ch=ch)
+    prior_claims = claims_digest(svc.parse_record_json(prior.record_json)) if prior else ""
     made_at = (input.valid_at or _now()).isoformat()
     payload: dict[str, Any] = {
         "category": input.category.strip(),
@@ -519,7 +557,9 @@ async def handle_decision_record(
     )
     statement = memory_value(payload, proposed=PROPOSED_TAG in tags)
     check = await upstream_settle.check_depends_on(input.org, writer, depends_on, statement)
-    record_id = await _record(input, key, payload, tags)
+    written = await _record(input, key, payload, tags)
+    # Decided before a step that can fail: the same call sent again finds these claims stored.
+    revised = [key] if prior is not None and prior_claims != claims_digest(payload) else []
     evidence = [f"decision.record: {payload['scenario'][:200]}"]
     outcome = payload["outcome"][:120]
     failed = await link_structural(
@@ -536,10 +576,14 @@ async def handle_decision_record(
     )
     edges = await _link_causes(input, key, payload["outcome"], evidence)
     if failed:
-        raise _not_linked(failed, key, record_id)
+        resting = await _resting(input.org, input.namespace, revised)
+        raise _not_linked(failed, key, written.record_id, resting)
+    supersede = await _supersede(input, key, written, revised)
+    changed = [*supersede.superseded_keys, *revised]
+    resting = await _resting(input.org, input.namespace, changed)
     return DecisionRecordOutput(
         memory_key=key,
-        record_id=record_id,
+        record_id=written.record_id,
         superseded_prior=prior is not None,
         edges_written=edges,
         depends_on_linked=depends_on,
@@ -550,21 +594,97 @@ async def handle_decision_record(
         notes_settled=check.settled(),
         answered_via=provenance.answered_via,
         addressed_to=provenance.addressed_to,
+        superseded_keys=supersede.superseded_keys,
+        supersedes_skipped=supersede.skipped,
+        resting_documents=resting.listed,
+        resting_documents_total=resting.total,
         ignored_args=not_applied,
-        next=(
-            f"decision {key} recorded. When the outcome is known, call "
-            "decision.outcome(memory_key, realized_outcome, success) — it also credits "
-            "the memories the run relied on. Before a similar decision, call "
-            "decision.precedents."
+        next=" ".join(
+            [
+                f"decision {key} recorded. When the outcome is known, call "
+                "decision.outcome(memory_key, realized_outcome, success) — it also credits "
+                "the memories the run relied on. Before a similar decision, call "
+                "decision.precedents.",
+                *([resting.sentence(changed)] if resting.total else []),
+            ]
         ),
     )
 
 
+_SUPERSEDES_PROPOSED = (
+    "supersedes needs a decided decision: a proposed one supersedes nothing. Record it "
+    "with stage decided, or leave supersedes out."
+)
+
+
+async def _supersede(
+    input: DecisionRecordInput, key: str, written: WrittenDecision, revised: list[str]
+) -> SupersedeResult:
+    """The keys of `input.supersedes` the decision `key` superseded, and why each other
+    was not. The rows it retired are followed beside the response. A failure names the
+    documents resting on `revised`, the call's own key when it revised its claims."""
+    if not input.supersedes:
+        return SupersedeResult([], [])
+    follows: list[Follow] = []
+    try:
+        return await supersede_keys(input, new_key=key, new_row=written.row, follows=follows)
+    except Exception as e:  # re-raised: the decision is recorded, and the answer names it
+        named = named_keys(input.supersedes, key)
+        log.warning("decision.record: superseding %s failed for %s: %s", named, key, e)
+        resting = await _resting(input.org, input.namespace, revised)
+        raise _supersede_failed(e, key, named, resting) from e
+    finally:
+        follow_beside_response(
+            org=input.org,
+            namespace=input.namespace,
+            pairs=follows,
+            op="decision.record",
+            agent=input.agent,
+            user_id=input.user_id,
+        )
+
+
+def _supersede_failed(
+    e: BaseException, key: str, keys: list[str], resting: RestingDocuments
+) -> LoomServerError:
+    """The answer to a supersede of `keys` that failed once the decision `key` was
+    recorded, naming it, the op and the documents `resting` on its revised claims: a
+    server error's own code, status and detail (a retry hint, a timeout's bound), 503
+    BACKEND_UNAVAILABLE when the store did not answer, else 500 (`_write_status`)."""
+    sentence, fields = _resting_detail(key, resting)
+    message = (
+        f"decision {key} is recorded; superseding {', '.join(keys)} failed: call "
+        f"decision.record again with the same fields{sentence}"
+    )
+    status = _write_status(e)
+    if isinstance(e, LoomServerError) and e.status_code == status:
+        cause = e
+    else:
+        cause = BackendUnavailableError() if status == 503 else LoomServerError()
+    failed = LoomServerError(message, **{**cause.extra, "operation": "decision.record", **fields})
+    # The cause's class contract on this message: the transports answer the instance's.
+    failed.code, failed.status_code = cause.code, cause.status_code
+    return failed
+
+
+async def _resting(org: str, namespace: str, keys: list[str]) -> RestingDocuments:
+    """The documents the caller can read that rest on `keys`, which this call changed;
+    none when no key changed or the read failed."""
+    if not keys:
+        return NONE_RESTING
+    try:
+        return await resting_documents(org, namespace, keys)
+    except Exception as e:  # noqa: BLE001 — the decision is recorded; this only lists documents
+        log.warning("decision: resting documents of %s not read: %s", keys, e)
+        degradations.partial("decision", "resting_documents_unread", e)
+        return NONE_RESTING
+
+
 async def _record(
     input: DecisionRecordInput, key: str, payload: dict[str, Any], tags: list[str]
-) -> str:
-    """The decision's row and record, written; its record id. A pinned row refuses with
-    the advice to unpin it."""
+) -> WrittenDecision:
+    """The decision's row and record, written; their ids. A pinned row refuses with the
+    advice to unpin it."""
     try:
         return await _write_decision(
             org=input.org,
@@ -740,13 +860,13 @@ async def rewrite_decision(
     *,
     tags: list[str],
     if_match_sha256: str,
-) -> str:
+) -> WrittenDecision:
     """Write `payload` as a new version of the decision `row`, under the identity of its
     live record `writer`, committed only over the hash `if_match_sha256` of `row`.
     When the decision took effect (a mined meeting decision: when it was said) stays, and
     so do its files, source and pin: the record holds none of them, so a rewrite of its
     text cannot swap them. decision.outcome and a reviewer's correction (decision.review)
-    write through it. Returns the record_id."""
+    write through it. Returns what it wrote."""
     return await _write_decision(
         org=row.org,
         namespace=row.namespace,
@@ -857,6 +977,16 @@ async def handle_decision_outcome(input: DecisionOutcomeInput) -> DecisionOutcom
                 credited = int(getattr(out, "applied", 0) or 0) if input.success else len(used)
         except Exception as e:  # noqa: BLE001 — credit is additive
             log.warning("decision.outcome: run credit skipped for %s: %s", run_id, e)
+    # A new outcome changes what the documents resting on the decision rest on.
+    after = outcome_digest(payload)
+    before = outcome_digest(svc.parse_record_json(writer.record_json))
+    moved = [input.memory_key] if after not in (before, NO_OUTCOME) else []
+    resting = await _resting(input.org, input.namespace, moved)
     return DecisionOutcomeOutput(
-        memory_key=input.memory_key, updated=True, memories_credited=credited
+        memory_key=input.memory_key,
+        updated=True,
+        memories_credited=credited,
+        resting_documents=resting.listed,
+        resting_documents_total=resting.total,
+        next=resting.sentence(moved) if resting.total else "",
     )

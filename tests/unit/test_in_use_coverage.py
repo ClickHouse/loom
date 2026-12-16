@@ -186,6 +186,7 @@ PG_EXEMPT: dict[str, str] = {
         "and the state of its postings; no content, and both are built only from the "
         "name's own chunks"
     ),
+    "loom.threads_backfill": "the thread copy's one row: the last thread its walk copied",
     "loom.erasure_ledger": "the erasures requested of an org; holds no content",
     "loom.authority_mover_scopes": "a pre-copy's progress per scope; holds no content",
     "loom.job_memories": "which memories a job names; its job's own namespace is read",

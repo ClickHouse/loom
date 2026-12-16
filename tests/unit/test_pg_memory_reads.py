@@ -448,6 +448,12 @@ async def test_erased_ids_and_kind_writers_skip_what_cannot_be_stored(fake: _PG)
     assert writers == [("k", "a", "u", "s")]
     _, args = fake.only()
     assert args == ("o", "n", ["k"], "hypothesis")
+    fake.calls.clear()
+    # Standing writers only: a superseded head keeps no record a supersede closes.
+    await pg_memory.live_kind_writers("o", "n", ["k"], memory_type="decision", standing=True)
+    sql, args = fake.only()
+    assert "coalesce(row->>'status', 'active') = ANY($5::text[])" in sql
+    assert args == ("o", "n", ["k"], "decision", ["active", "duplicate", "conflicted"])
 
 
 @pytest.mark.asyncio

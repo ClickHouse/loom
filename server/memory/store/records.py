@@ -8,7 +8,7 @@ import uuid
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 from server.core import pg
 from server.core.ch import late_send, start_guard, write_limit_s
@@ -29,7 +29,7 @@ _ACTIVE = """org = {org:String}
   AND status = 'active'
   AND tombstoned_at IS NULL"""
 
-# The FROM and WHERE both writer sets below share: each key's live rows of the kind whose
+# The FROM and WHERE every writer set below shares: each key's live rows of the kind whose
 # records are read, whose type is the schema's name.
 _LIVE_KIND_ROWS = """
     FROM loom.memory FINAL
@@ -48,6 +48,12 @@ _LIVE_WRITERS = f"""
 _PROPOSED_WRITERS = f"""
     SELECT memory_key, agent, user_id, session_id{_LIVE_KIND_ROWS}
       AND has(tags, {{proposed:String}})
+  """
+
+# Each key's identities whose live row of the kind still stands (not superseded).
+_STANDING_WRITERS = f"""
+    SELECT memory_key, agent, user_id, session_id{_LIVE_KIND_ROWS}
+      AND {served_status_sql(include_duplicates=True)}
   """
 
 # Computed columns take new names: `AS status` would shadow the column in the WHERE.
@@ -71,13 +77,21 @@ WHERE {_ACTIVE}"""
 _CLOSE_ACTIVE_RECORD = f"""{_COPY_ACTIVE_RECORDS}
   AND memory_key = {{key:String}}"""
 
-# Retires each key's record unless its writer still has a live row of the kind under the key.
-_TOMBSTONE_KIND_RECORDS = f"""{_COPY_ACTIVE_RECORDS}
+
+def _close_kind_records(writers: str) -> str:
+    """Closes each key's record unless its writer is among `writers` under the key."""
+    return f"""{_COPY_ACTIVE_RECORDS}
   AND memory_key IN {{keys:Array(String)}}
-  AND (memory_key, identity_agent, user_id, session_id) NOT IN ({_LIVE_WRITERS})
+  AND (memory_key, identity_agent, user_id, session_id) NOT IN ({writers})
 {_SEQUENTIAL}"""
 
-# The same against the live writers the Postgres authority holds, read apart from the copy:
+
+# Retires each key's record unless its writer still has a live row of the kind under the key.
+_TOMBSTONE_KIND_RECORDS = _close_kind_records(_LIVE_WRITERS)
+# Supersedes it unless that row still stands: a superseded row keeps no record.
+_SUPERSEDE_KIND_RECORDS = _close_kind_records(_STANDING_WRITERS)
+
+# Either close against the live writers the Postgres authority holds, read apart from the copy:
 # only records below a version drawn before that read, and starting by `start_by` (server
 # ms) like a carried insert, so it never lands after an erasure waited out its publisher.
 _TOMBSTONE_KIND_RECORDS_EXCEPT_WRITERS = f"""{_COPY_ACTIVE_RECORDS}
@@ -346,29 +360,35 @@ async def tombstone_kind_records(
     version: int,
     ch: _CHClient | None = None,
     live: list[tuple[str, str, str, str]] | None = None,
+    status: Literal["tombstoned", "superseded"] = "tombstoned",
 ) -> None:
-    """Tombstone each key's active record of `schema`, a kind's (`record_kinds.KINDS`),
-    unless its writer still has a live row of that kind there, in one statement. Stamps
-    `tombstoned_at` and the closed `valid_to` with the current time. Every record under the
-    schema's name is the kind's, whoever registered the schema and whoever deleted the row.
+    """Close each key's active record of `schema`, a kind's (`record_kinds.KINDS`),
+    unless its writer still has a live row of that kind there, in one statement, stamping
+    the closed `valid_to` with the current time. Every record under the schema's name is
+    the kind's, whoever registered the schema and whoever deleted the row. `tombstoned` (a
+    delete) stamps `tombstoned_at` too; `superseded` (decision.record `supersedes`) closes
+    it as a newer record does, and counts a writer's row as live only while it stands, so
+    the writer of a superseded row keeps no record.
 
     Under Postgres the live writers are the heads the authority holds (`live` when the
     caller read them), and only records below `version` are copied."""
     ch = ch or _default_client()
     now = naive_utc_now_seconds()
+    superseding = status == "superseded"
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
         "schema": schema,
         "keys": keys,
-        "status": "tombstoned",
+        "status": status,
         "close": now,
         "ver": version,
         "now": now,
-        "tombstoned_at": now,
+        "tombstoned_at": None if superseding else now,
     }
     if not pg.enabled():
-        await ch.execute(_TOMBSTONE_KIND_RECORDS, params=params)
+        sql = _SUPERSEDE_KIND_RECORDS if superseding else _TOMBSTONE_KIND_RECORDS
+        await ch.execute(sql, params=params)
         return
     from server.core import rmt_carry
     from server.memory.store import pg_memory
@@ -376,7 +396,7 @@ async def tombstone_kind_records(
     if live is None:
         # Read durably: a writer's absence retires its record.
         live = await pg_memory.live_kind_writers(
-            org, namespace, keys, memory_type=schema, durable=True
+            org, namespace, keys, memory_type=schema, durable=True, standing=superseding
         )
     params["live"] = live
     params["start_by"] = round(await rmt_carry.measured_send_deadline(ch) * 1000)
