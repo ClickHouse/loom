@@ -230,7 +230,7 @@ def test_a_live_head_dropped_before_an_expired_entry_counts(clock: list[float]) 
 def test_a_voided_entry_is_treated_as_expired(clock: list[float]) -> None:
     c: TtlCache[str, int] = TtlCache(10.0, name="test", maxsize=2)
     void: set[str] = set()
-    c.voided = lambda key, _: key in void
+    c.is_voided = lambda key, _: key in void
     c.put("a", 1)
     c.put("b", 1)
     void.add("a")
