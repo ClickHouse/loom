@@ -287,19 +287,44 @@ What the pass does with the option:
   `LOOM_CODE_INGEST_DENYLIST_BUILTIN` is on. A changed `exclude` list retires the
   documents it refuses at the next pass. The entry's path prefixes do not narrow the
   selection: a README and a docs folder sit outside a source scope.
-- At a commit, option and exclusions it already brought over, the pass reads nothing.
-  Otherwise it lists the tree once, compares the selected files with the stored
-  documents, and reads and writes only the files whose content or link changed. A pass
-  that runs out of time repeats the comparison at its next run and writes nothing twice.
+- At a commit, option, exclusions and repository id it already brought over, the pass
+  reads nothing. Otherwise it lists the tree once, compares the selected files with the
+  stored documents, and reads and writes only the files whose content or link changed. A
+  pass that runs out of time repeats the comparison at its next run and writes nothing
+  twice.
 - A file that left the tree, or that the globs no longer select, has its document
   retired, with a `knowledge.delete` audit row. A document another writer holds at such
   an address is never overwritten or retired.
+- The documents follow the repository's id. When an entry's remote changes so that the
+  id changes (the repository was renamed, or moved to another owner or host), the next
+  pass writes each selected file at its address under the new id, then retires the
+  documents it wrote under any other id, each with a `knowledge.delete` audit row.
+  Turning the option off retires them under every id. A document another writer holds
+  at a `repo-doc:` address is kept whatever its id, and a document under legal hold is
+  kept until the first pass that compares again after the hold is released. An entry
+  whose remote names no host, owner and name has no id: the pass writes no document and
+  retires every one it wrote, until the remote names an id again.
+- The document under the new id is a new document. At an address that held none it
+  starts at revision 1, and nothing kept by address carries from the former one: what a
+  person set on it with `knowledge.update_metadata` (`check`, `auto_anchors`), its marks,
+  and the links that name its address. A
+  [protected prefix](../living-documents.md#protected-prefixes) that names the id is set
+  again. A get of the former address answers `found: false`, as for any deleted
+  document, and a former document that `knowledge.restore` brings back is retired again
+  at the next comparison. A file whose address under the new id another writer holds
+  keeps no document of the pass. Under an org's
+  [documents limit](../../architecture/org-quotas.md), the move needs room for the files
+  under both ids until the pass ends; where there is none, turning the option off and
+  on again retires the documents under every id, then writes the files under the new
+  one.
 - At most `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` files are documents. The selected paths
   past it, in path order, are left out and counted in `documents.left_out`. A file
   larger than `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES`, or an empty one, is not a
   document.
 - `code.repo.remove` erases the repository's namespace, these documents and the option
-  included.
+  included. An operator-configured entry taken out of the configuration without it gets
+  no pass: its namespace keeps the documents with the rest of its index until the
+  namespace is erased.
 
 Each row of `code.repos` carries `documents`: the option (`enabled`, `paths`,
 `link_template`), the `namespace` the documents are in, the `repo_id` in their
@@ -483,6 +508,33 @@ the compiler tier and other branches are in the
 never starts an operator-configured entry; one without a `git_head` watermark is skipped
 until `loom code backfill` runs. Every setting is in the
 [configuration reference](../../reference/configuration.md#code).
+
+A repository's id is derived from the host, owner and name of the entry's remote: its
+`git_remote`, or, when the entry names none, the scalar `LOOM_CODE_GIT_REMOTE` for an
+entry of the scalar repository and the remote derived from its `repo` for any other.
+Editing that remote to another host, owner or name gives the entry a new id. Two things
+follow the entry: its [Markdown documents](#markdown-files-as-documents), and the
+documents of a synced source on its trunk code namespace, which take the new `repo:<id>`
+tag over the source's next sync turns. The rest stays under the former id: a run's
+`repo_id` with its commit and pull request links, a namespace's `document_repo` and a
+source's `repo` until each is set again, and the address of a document `code.draft_doc`
+drafted outside the trunk (`code-doc:<host/owner/name>/<path>`).
+
+Reads that go by the entry's current id no longer find what was recorded under the
+former one:
+
+- The `code_pr_history` worker resolves a run's pending commits only under the entry's
+  current id, and it writes the marker of a `Loom-Run:` trailer again, under the new id,
+  when the pull request is ingested again.
+- A code answer lists no run for a pull request whose links were recorded under the
+  former id ([runs linked to a PR](history-and-prs.md#runs-linked-to-a-pr)).
+- `run.get`'s `code` answers a run recorded under the former id as it does for a
+  repository the caller does not read: a commit the worker resolved reads as `pending`
+  with cause `repo_not_indexed`, a pull request only a trailer names is left out, and no
+  pull request carries merge facts
+  ([commits and pull requests](../runs.md#commits-and-pull-requests)).
+- A memory outside the entry's code namespaces that is tagged `repo:<former id>` is no
+  longer linked to the code of the entry's trunk.
 
 An entry's `indexer` key says who builds its index: `local` (the default) or `external`.
 An `external` entry is not cloned, fetched or indexed by this deployment's workers, and
