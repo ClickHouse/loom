@@ -115,12 +115,22 @@ describe("ReadAgainDialog", () => {
     expect(screen.queryByRole("checkbox")).toBeNull();
   });
 
-  it("stays open when an older build did not apply read_again", async () => {
+  it("says an older build answered when one refuses the check or the save", async () => {
+    const older = () =>
+      new ApiError({
+        status: 422,
+        code: "BAD_CONFIG",
+        message: "name a channel to add or remove, mine_decisions or repo",
+      });
     vi.mocked(updateKnowledgeSource)
+      .mockRejectedValueOnce(older())
       .mockRejectedValueOnce(asked())
-      .mockResolvedValueOnce({ ...UPDATED, ignored_args: ["read_again"] });
+      .mockRejectedValueOnce(older());
     const { onDone, onClose } = open();
     await userEvent.click(screen.getByRole("button", { name: "Check" }));
+    expect(await screen.findByText(READ_AGAIN_NOT_APPLIED)).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Check again" }));
     await userEvent.click(await screen.findByRole("checkbox"));
     await userEvent.click(screen.getByRole("button", { name: "Read again" }));
     expect(await screen.findByText(READ_AGAIN_NOT_APPLIED)).toBeInTheDocument();

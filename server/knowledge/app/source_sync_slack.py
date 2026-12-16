@@ -1533,7 +1533,7 @@ async def _write(
     except (sync.SourceGone, leases.LeaseLost):
         raise
     except Exception as e:  # noqa: BLE001 — one item's write must not stop the others
-        log.warning("slack source %s/%s: a write failed: %s", t.src.namespace, t.src.name, e)
+        log.warning("slack write of %s failed: %s", address_sha256(uri), type(e).__name__)
         return sync.wait(f, t.result, f"write_failed:{type(e).__name__}", type(e).__name__)
     if written:
         # The turn's later legs (a walk over the days leg 1 listed) see this copy.

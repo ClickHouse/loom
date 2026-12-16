@@ -6350,9 +6350,15 @@ full stop covers it.
        turn serves is settled with nothing read; N's leg 1 lists the last two days at
        its next turn and its daily walk the rest, so the request costs one turn of
        freshness and drops nothing.
-     - names `read_again` in `ignored_args`. `APPLIED_FIELDS` names it, so the SDKs raise
-       `NotAppliedError`, the server CLI exits 1 and the dashboard's Read again says an
-       older build ignored it; no channel is read again and nothing is written.
+     - does not read `read_again`. An update that changes nothing else, which is what
+       the dashboard's Read again and the usual `--read-again` call send, names no change
+       N-1 knows: it is refused with `BAD_CONFIG` "name a channel to add or remove,
+       mine_decisions or repo" and writes nothing. The SDKs raise their `BAD_CONFIG`
+       error, the server CLI prints the refusal and exits 1, and the dashboard's Read
+       again knows those words and says an older build answered. An update with another
+       change N-1 applies is served and names `read_again` in `ignored_args`;
+       `APPLIED_FIELDS` names it, so the SDKs raise `NotAppliedError` and the server CLI
+       exits 1. Either way no channel is read again.
      - mines a Slack document N wrote without the six quiet hours. The mined revision is
        recorded as for any document, and N mines the document again at its next
        revision, so a conversation still going is mined once early, never left unmined.

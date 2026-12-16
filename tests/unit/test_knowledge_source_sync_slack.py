@@ -19,6 +19,7 @@ from typing import Any, Literal
 import httpx
 import pytest
 
+from server.code.app.index import pass_budget
 from server.code.app.index.pass_budget import PassBudget
 from server.knowledge.app import document_state, source_sync, source_sync_slack
 from server.knowledge.app.document_removals import RemoveResult
@@ -29,6 +30,7 @@ from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.knowledge.store import document_purge
 from server.knowledge.store.document_purge import PurgeResult
 from server.settings import settings
+from tests.unit.clock_fake import ManualClock
 from tests.unit.slack_fake import TEAM, TOKEN
 from tests.unit.test_knowledge_source_slack import (
     DESIGN,
@@ -668,6 +670,36 @@ def test_a_walk_s_start_retries_its_channel_s_given_up_items_once() -> None:
     assert result.waits[f"{LEADERSHIP}/3.000003"][1] == spent
 
 
+def test_a_given_up_thread_is_fetched_once_more_after_its_channel_s_next_walk_starts(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a given-up item is fetched again before its channel's next walk, or
+    more than once after it starts: three failed passes give it up, a fourth leaves it
+    alone, and the walk's grant lets the next listing fetch and write it."""
+    src = _added(world)
+    ts = _thread(world, DESIGN, DAY, [DAY + timedelta(minutes=5)])
+    fid, passes = f"{DESIGN}/{ts}", source_sync._WAIT_PASSES
+    for _ in range(passes):
+        world.slack.queue("conversations.replies", httpx.Response(503))
+    statuses = []
+    for _ in range(passes):
+        statuses.append(_turn(world, src, monkeypatch).status)
+        world.advance(900)
+    assert statuses == ["failed"] * (passes - 1) + ["ok"]
+    left = _turn(world, src, monkeypatch)
+    assert left.status == "ok" and not _requests_of(world, "conversations.replies")
+    assert left.waits[fid][1] == passes and docs.items == []
+    world.advance(settings.knowledge_source_sync_full_interval_seconds)
+    walk = _turn(world, src, monkeypatch)
+    fetches = len(_requests_of(world, "conversations.replies"))
+    assert walk.waits[fid][1] == passes - 1
+    world.advance(900)
+    after = _turn(world, src, monkeypatch)
+    fetches += len(_requests_of(world, "conversations.replies"))
+    assert fetches == 1 and fid not in after.waits
+    assert docs.written() == [_thread_uri(DESIGN, ts)]
+
+
 # ---- names and lanes --------------------------------------------------------------------
 
 
@@ -691,6 +723,26 @@ def test_names_are_read_once_and_an_email_only_with_its_scope(
     assert [p.email for p in docs.items[-1][1].turn_map.participants] == [""]
 
 
+def test_a_day_whose_name_lookup_failed_stores_no_listing_key_and_is_written_again(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a day written with a member's id in place of a name that could not be
+    looked up keeps its listing key: the next listing would skip it and keep the id."""
+    src = _added(world)
+    world.slack.messages[DESIGN] = [_msg(DAY, "hi")]
+    world.slack.queue("users.info", httpx.Response(503))
+    _turn(world, src, monkeypatch)
+    ((_, day, _),) = docs.items
+    assert day.metadata["source_listing_sha256"] == ""
+    assert [p.name for p in day.turn_map.participants] == [ANA]
+    world.advance(4000)
+    _turn(world, src, monkeypatch)
+    assert docs.written() == [_day_uri(DESIGN, DAY)] * 2
+    again = docs.items[-1][1]
+    assert again.metadata["source_listing_sha256"]
+    assert [p.name for p in again.turn_map.participants] == ["Ana Lima"]
+
+
 def test_sources_of_one_token_share_a_lane(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
     src = _added(world)
     other = dataclasses.replace(src, name="other-slack")
@@ -707,6 +759,72 @@ def test_a_turn_with_its_share_spent_lists_nothing(
     monkeypatch.setattr(source_sync_slack, "SLACK_TURN_SHARE", 0.0)
     result = _turn(world, src, monkeypatch)
     assert result.status == "ok" and "conversations.history" not in world.slack.methods()
+
+
+def _share_clock(monkeypatch: pytest.MonkeyPatch) -> tuple[ManualClock, float]:
+    """The clock a turn's share is measured on, moved only by the test, and the share's
+    seconds under `_turn`'s 450 s window."""
+    clock = ManualClock(t=time.monotonic())
+    fake = SimpleNamespace(monotonic=clock.monotonic)
+    monkeypatch.setattr(pass_budget, "time", fake)
+    monkeypatch.setattr(source_sync_slack, "time", fake)
+    return clock, source_sync_slack.SLACK_TURN_SHARE * 450.0
+
+
+def test_leg_1_stops_with_half_the_share_left_and_the_walks_take_the_rest(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when leg 1's phase leaves other than half the share: the first channel's
+    leg 1 ends just before half is spent, the second's just after, and the walks go on."""
+    src = _added(world, links=_links(DESIGN, LEADERSHIP, RANDOM))
+    clock, share = _share_clock(monkeypatch)
+    start, ends = clock.t, iter([0.49, 0.51])
+    recent: list[str] = []
+    walked: list[str] = []
+
+    async def _recent(t: Any, cid: str, phase: PassBudget) -> str:
+        recent.append(cid)
+        clock.t = start + next(ends) * share
+        return "bound"
+
+    async def _walk(t: Any, cid: str) -> str:
+        walked.append(cid)
+        return "done"
+
+    monkeypatch.setattr(source_sync_slack, "_list_recent", _recent)
+    monkeypatch.setattr(source_sync_slack, "_walk", _walk)
+    result = _turn(world, src, monkeypatch)
+    assert recent == [DESIGN, LEADERSHIP] and walked == [DESIGN, LEADERSHIP, RANDOM]
+    assert result.kind_state["slack_channel_cursor"] == RANDOM
+
+
+def test_the_reply_rounds_stop_with_a_quarter_of_the_share_left(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the rotation's phase leaves other than a quarter of the share: the first
+    re-read ends just before three quarters are spent, the second just after."""
+    src = _added(world)
+    old = world.now[0] - timedelta(days=10)
+    for h in range(3):
+        at = old + timedelta(hours=h)
+        _thread(world, DESIGN, at, [at + timedelta(minutes=5)])
+    _turn(world, src, monkeypatch)
+    stored = sorted(docs.written())
+    assert len(stored) == 3
+    world.advance(900)
+    clock, share = _share_clock(monkeypatch)
+    start, ends = clock.t, iter([0.74, 0.76])
+    reread: list[str] = []
+
+    async def _reread(t: Any, d: dict[str, str]) -> str:
+        reread.append(d["source_uri"])
+        clock.t = start + next(ends) * share
+        return "unchanged"
+
+    monkeypatch.setattr(source_sync_slack, "_recheck_thread", _reread)
+    result = _turn(world, src, monkeypatch)
+    assert reread == stored[:2]
+    assert result.kind_state[source_sync_slack.OLDER]["after"] == stored[1]
 
 
 def test_the_follow_gauge_reads_the_oldest_time_of_each_check(

@@ -12,6 +12,7 @@ import dataclasses
 import json
 import re
 import time
+from collections import Counter
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -57,7 +58,7 @@ from server.memory.domain.provenance import pipeline_actor_var
 from server.observability import audit
 from server.settings import settings
 from server.workers import pass_context
-from tests.unit.clock_fake import ManualClock
+from tests.unit.clock_fake import ManualClock, idle_time
 from tests.unit.source_claims_fake import claims as claims  # the fixture
 
 ORG, NS = "acme", "code-acme-app"
@@ -4456,6 +4457,53 @@ def test_one_token_s_sources_and_a_drive_source_between_them_all_turn_within_thr
     assert ends == [source_sync._cursor_of(slack[i]) for i in (6, 2, 8)]
     assert passes[0] == [s.name for s in rest[:7]]
     assert {name for ran in passes for name in ran} == {s.name for s in rest}
+
+
+@pytest.mark.parametrize(
+    ("tokens", "lanes"), [(100, source_sync.SLACK_TOKEN_LANES), (1, 1)], ids=["100", "one"]
+)
+def test_a_hundred_slack_sources_start_in_waves_and_the_next_pass_resumes_after_them(
+    monkeypatch: pytest.MonkeyPatch, tokens: int, lanes: int
+) -> None:
+    """100 Slack sources of 110 s turns and a 450 s window, on 100 tokens or one: each
+    pass starts a wave of turns at 0, 110, 220, 330 and 440 s, one per lane (80 or 5), and
+    its cursor names the first source of its order that did not start."""
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(pass_budget, "time", SimpleNamespace(monotonic=clock.monotonic))
+    rest = _slack_sources(100)
+    starts: list[tuple[str, float]] = []
+
+    async def _turn(src: KnowledgeSource, run: Any, result: Any, **kw: Any) -> None:
+        starts.append((src.name, clock.t))
+        await asyncio.sleep(110.0)
+
+    monkeypatch.setattr(source_sync_slack, "lane_of", lambda s: s.name if tokens > 1 else "one")
+    monkeypatch.setattr(source_sync, "_sync_one", _turn)
+    cursors: list[str] = []
+    monkeypatch.setattr(source_sync.pass_context, "set_cursor", cursors.append)
+    started = 5 * lanes
+    turned: set[str] = set()
+    loop = asyncio.new_event_loop()
+    try:
+        with idle_time(loop, clock):
+            for _ in range(2):
+                order = pass_budget.rotate_to(
+                    rest, cursors[-1] if cursors else "", key=source_sync._cursor_of
+                )
+                begun, starts[:] = clock.t, []
+                run = source_sync.Pass(budget=PassBudget(begun, begun + 450.0), left=1000)
+                result = source_sync.PassResult()
+                loop.run_until_complete(source_sync._sync_order(order, 0, rest, run, result))
+                waves = Counter(at - begun for _, at in starts)
+                assert waves == dict.fromkeys((0.0, 110.0, 220.0, 330.0, 440.0), lanes)
+                assert result.cut
+                assert [n for n, _ in starts] == [s.name for s in order[:started]]
+                assert cursors[-1] == source_sync._cursor_of(order[started])
+                turned |= {n for n, _ in starts}
+    finally:
+        loop.close()
+    # On 100 tokens two passes turn every source; one token's lane turns ten.
+    assert len(turned) == min(100, 2 * started)
 
 
 class _QueuedLease:

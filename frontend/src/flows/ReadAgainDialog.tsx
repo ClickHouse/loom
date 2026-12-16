@@ -17,7 +17,6 @@ import {
   slackRefusalLines,
   type KnowledgeSourceChannel,
 } from "../lib/knowledgeSources";
-import { notApplied } from "../lib/notApplied";
 import { useStore } from "../lib/state";
 import { SlackAttestation, SlackRefusal } from "./SlackNotice";
 import { CancelButton, DialogFrame, ErrorNote } from "./TaskDialogFrame";
@@ -34,6 +33,14 @@ export function readAgainBody(channel: string, days: number): string {
 /** The update's check answered with the notice: the channel is readable. */
 function noticeAsked(e: unknown): e is ApiError {
   return e instanceof ApiError && e.code === "BAD_CONFIG" && e.detail.reason === "members_not_notified";
+}
+
+/** An older build does not read `read_again`, so it refuses an update that changes nothing
+ *  else with these words, and writes nothing. */
+const OLDER_BUILD_REFUSAL = "name a channel to add or remove, mine_decisions or repo";
+
+function olderBuildRefused(e: unknown): boolean {
+  return e instanceof ApiError && e.code === "BAD_CONFIG" && e.serverMessage === OLDER_BUILD_REFUSAL;
 }
 
 export function ReadAgainDialog({
@@ -78,6 +85,10 @@ export function ReadAgainDialog({
   };
 
   const failed = (e: unknown) => {
+    if (olderBuildRefused(e)) {
+      setError(READ_AGAIN_NOT_APPLIED);
+      return;
+    }
     const lines = slackRefusalLines(e);
     if (lines) setRefusal(lines);
     else setError(humanizeError(e));
@@ -93,20 +104,14 @@ export function ReadAgainDialog({
     const controller = new AbortController();
     request.current = controller;
     try {
-      const out = await updateKnowledgeSource(
+      // Without the statement the update writes nothing and always refuses: with the notice
+      // once the channel is found readable.
+      await updateKnowledgeSource(
         { org, namespace },
         source,
         { read_again: [channel.id] },
         { signal: controller.signal },
       );
-      if (!mounted.current) return;
-      // The check writes nothing: an answer with a write comes from a server that did not
-      // know the field, or that read the channel again on its own.
-      if (notApplied(out, ["read_again"]).length) {
-        setError(READ_AGAIN_NOT_APPLIED);
-        return;
-      }
-      finish();
     } catch (e) {
       if (!mounted.current) return;
       if (noticeAsked(e)) setNotice(typeof e.detail.notice === "string" ? e.detail.notice : "");
@@ -122,17 +127,11 @@ export function ReadAgainDialog({
     setRefusal(null);
     setError(null);
     try {
-      const out = await updateKnowledgeSource({ org, namespace }, source, {
+      await updateKnowledgeSource({ org, namespace }, source, {
         read_again: [channel.id],
         members_notified: true,
       });
-      if (!mounted.current) return;
-      if (notApplied(out, ["read_again", "members_notified"]).length) {
-        // An older build served the call without the field: the dialog stays.
-        setError(READ_AGAIN_NOT_APPLIED);
-        return;
-      }
-      finish();
+      if (mounted.current) finish();
     } catch (e) {
       if (mounted.current) failed(e);
     } finally {

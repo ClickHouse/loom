@@ -1643,8 +1643,8 @@ export function slackErrorShown(
   return !channels.some((c) => c.status === "not_in_channel" && sync.error === `not_in_channel: #${c.name || c.id}`);
 }
 
-/** The answer a server that did not apply Read again gave: an older build names it in
- *  `ignored_args`. */
+/** Read again answered by an older build, which does not read `read_again` and refuses an
+ *  update that changes nothing else. */
 export const READ_AGAIN_NOT_APPLIED =
   "The server that answered did not apply read_again: a Loom process runs an older build; retry once the rollout is done.";
 
