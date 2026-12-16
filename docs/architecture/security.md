@@ -1057,10 +1057,9 @@ rule can `forbid` or `require` an op given what the same agent, session or user 
 before. The gate runs after authorization and before the handler. For a call addressed
 by a row's id, and for a copy into another namespace, the handler admits the caller on
 the namespace that holds the row, or on the one the copy writes to, and then asks the
-gate for that namespace (`policy_gate.gate_row`), before it writes or serves. No rule of
-a namespace is read for a caller the handler does not admit on it: a call by id is then
-answered as for a missing row, and a copy is refused 403 `AUTH_INSUFFICIENT`. In
-`enforce`:
+gate for that namespace (`policy_gate.gate_row`), before it writes or serves. The handler
+asks for no namespace it does not admit the caller on: a call by id is then answered as
+for a missing row, and a copy is refused 403 `AUTH_INSUFFICIENT`. In `enforce`:
 
 - a denial is 403 `POLICY_FORBIDDEN`;
 - an evaluation error denies a write-shaped op (`writer` or above) and allows a read.

@@ -6893,6 +6893,13 @@ full stop covers it.
      `tests/integration/test_session_brief_list_reads.py` check N's side; the
      mixed-version gate does not check this rule.
 
+355. **History rules for a call addressed by a row's id** (no migration): N asks the
+     rules of the namespace that holds the row, or that a copy writes to, in the op's
+     handler. They hold for these calls, and `policy.decisions` lists them, once every
+     replica runs N. Nothing is stored in a new shape, and a rollback needs no step.
+     `tests/unit/test_policy_row_namespace.py` checks N's side; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -1442,10 +1442,11 @@ verdict = await agent.policy.check(
 A call that names the namespace is judged by that namespace's rules before its handler runs. A call addressed by a
 row's id (`memory.get_by_id`, `memory.update_by_id`, `memory.apply_everywhere` and `memory.verify` by `memory_id`,
 `memory.redact`, `decision.review`, `blacklist.remove` of a namespace's pattern, `erasure.status` of a namespace's or a
-session's erasure) and a copy into the namespace (`memory.copy_to`, `memory.cross_promote`) are judged by the same
-rules once the handler has found the row and admitted the caller on its namespace, before it writes or serves. An id
-the caller cannot read answers as a missing one, and no rule is read for it. For these calls the leaves read the agent,
-user and session the call is recorded under in the trace.
+session's erasure, read with a token whose roles cover that namespace) and a copy into the namespace (`memory.copy_to`,
+`memory.cross_promote`) are judged by the same rules once the handler has found the row and admitted the caller on its
+namespace (for a copy, on the namespace it writes to), before it writes or serves. An id the caller cannot read answers
+as a missing one, and no rule is read for it. For a call judged in its handler, the leaves read the agent, user and
+session the call is recorded under in the trace.
 
 ### Modes
 
@@ -1486,7 +1487,8 @@ process recounts a namespace's live rows), in [configuration: auth](../reference
 - `$args.<field>` reads the call's own arguments. A call addressed by a row's id carries `memory_id` and no
   `memory_key`, so a rule for such an op references `$args.memory_id`. A leaf that references a field the call does
   not carry is unresolved and does not hold: a `require` rule over it denies the call and a `forbid` rule does not.
-- A stored answer replayed for a retried call (the same idempotency key) is not judged again.
+- A stored answer replayed for a retried call by a row's id (the same idempotency key) is not judged again by the rules
+  of the row's namespace.
 - A `breadth_within` `fraction` reads the namespace's live-row count only when the actor was shown at least one key, and
   may divide by a count up to twice `LOOM_POLICY_NAMESPACE_ROWS_TTL_SECONDS` old, so a namespace that grows or shrinks
   shifts the ratio by the rows written in that window. A count of 0 with keys shown makes the fraction 1, so a count
