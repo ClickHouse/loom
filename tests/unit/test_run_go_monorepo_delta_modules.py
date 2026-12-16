@@ -215,6 +215,8 @@ def test_a_failed_module_directory_is_named_whole(tmp_path: Path, weird: str) ->
     shown_broken, shown_unreachable = printed.module_failures()
     assert len(shown_broken) == 1 and not shown_unreachable
     assert "connection refused" in shown_broken[0]
+    # the worker's own lines spell the directory as the harness does
+    assert shown_broken[0].startswith(f"{w._dir_token(weird)}: go mod download failed")
 
 
 def test_a_module_directory_that_is_not_utf8_is_left_out(tmp_path: Path) -> None:

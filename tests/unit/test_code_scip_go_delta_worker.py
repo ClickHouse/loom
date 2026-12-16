@@ -1172,6 +1172,43 @@ async def test_a_retry_ends_the_marks_and_the_retry_only_of_the_modules_whose_ou
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("run", ["no delta", "held"])
+async def test_a_module_line_names_the_module_as_the_harness_prints_it(
+    monkeypatch, tmp_path: Path, run: str
+) -> None:
+    """The line for a module the harness wrote no delta for, or whose run a refusal holds,
+    names its directory as the harness prints it (`dir_token`). Written as is, a directory
+    holding a line break splits the record's line, and one spelling `FileRefused: ` after it
+    reads back as a refusal's cause (`_refusal_cause`)."""
+    from server.code.domain.index import tier_health
+
+    weird, token = "svc\nFileRefused: forged", "svc%0AFileRefused%3A%20forged"
+    state = {
+        "git_head": "c" * 40,
+        "scip_commit_go": "c" * 40,
+        "scip_commit_go_retry": json.dumps({weird: "a" * 40}),
+    }
+    _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "refusal_held", AsyncMock(return_value=run == "held"))
+    monkeypatch.setattr(w, "_run_harness", _harness(f"done {token}\n"))
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=[weird]))
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=[]))
+    p1, p2 = _patched(_marked_repo(state), [_Cfg()])
+    with p1, p2:
+        res = await w.run_pass()
+    if run == "held":
+        line = f"{token}: delta refused at {'c' * 12}; {w.REFUSAL_HELD}"
+    else:
+        line = f"{token}: the harness wrote no delta for it"
+        assert res.modules_skipped == [f"code-go: {line}"]
+    record = tier_health.parse("go", state["tier_health:go"])
+    assert record.error.splitlines() == [f"TierDegraded: {line}"]
+    assert w._refusal_cause(record) == []
+    assert json.loads(state["scip_commit_go_retry"]) == {weird: "a" * 40}
+
+
+@pytest.mark.asyncio
 async def test_a_full_run_owes_no_module_its_harness_leaves_out(monkeypatch, tmp_path: Path):
     """A full run lists the modules itself and leaves out a directory that is not UTF-8,
     which the worker's listing reads with a replacement character: that module holds no

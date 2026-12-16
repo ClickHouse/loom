@@ -747,7 +747,8 @@ async def _build(
             still_failing.update(dict.fromkeys(modules, base))  # still owed from that base
             unbuilt[base] = set(modules)
             held.extend(
-                f"{m}: delta refused at {target[:12]}; {REFUSAL_HELD}" for m in sorted(modules)
+                f"{_dir_token(m)}: delta refused at {target[:12]}; {REFUSAL_HELD}"
+                for m in sorted(modules)
             )
             continue
         with tempfile.TemporaryDirectory(prefix="scip_go_delta_") as tmp:
@@ -802,7 +803,9 @@ async def _build(
             # rows and could not run again by name: there such a module only ends no mark.
             if modules and (missing := selected - built - not_built):
                 still_failing.update(dict.fromkeys(missing, base))
-                failed.extend(f"{m}: the harness wrote no delta for it" for m in sorted(missing))
+                failed.extend(
+                    f"{_dir_token(m)}: the harness wrote no delta for it" for m in sorted(missing)
+                )
                 not_built |= missing
             if not_built:
                 unbuilt[base] = not_built
@@ -967,6 +970,12 @@ def _deltas(out_dir: Path, most: int) -> list[Path]:
                 if len(found) > most:
                     raise RuntimeError(f"Go harness wrote more deltas than its {most} module(s)")
     return sorted(found)
+
+
+def _dir_token(module: str) -> str:
+    """`module` as the harness prints it (`dir_token`): each byte outside
+    `A-Za-z0-9._/+@~-` written `%XX`, so a line naming it holds no line break."""
+    return urllib.parse.quote(module, safe="/+@", errors="surrogateescape")
 
 
 def _delta_module(path: Path) -> str:
