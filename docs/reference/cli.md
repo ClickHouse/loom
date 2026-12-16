@@ -30,7 +30,17 @@ Commands fall into three kinds:
   repairs). They run with the deployment's credentials, so run them where those
   credentials live.
 - **Client commands** talk to a running server over HTTP with a URL and a token.
-  `LOOM_CONFIG_FILE` moves `~/.loom/config.json` for all of them. A token from `--token`,
+  `LOOM_CONFIG_FILE` moves `~/.loom/config.json` for all of them, and a line that names
+  the config file as the source of a token or an address names the file read. `init`,
+  `demo`, `ingest-transcript`, `import-native-memory`, `workers status`, the `knowledge`
+  commands and `doctor --client` send each request to the address they resolved and
+  follow no redirect: an address that answers one, such as a proxy that redirects `http`
+  to `https`, ends the call with that status, and the address to give is the one the
+  redirect points to. That address is an `http` or `https` address with a host, and they
+  send nothing to any other value: `ingest-transcript`, `workers status` and the
+  `knowledge` commands say so in a line that shows the value without `user:password@`,
+  query or fragment, or as `<server-url>`, and `init` and `demo` say so for a value that
+  holds none of the three. A token from `--token`,
   `LOOM_API_KEY`, a token file or the config file is sent without the white space at its
   ends. One that holds a character outside printable ASCII, such as a line break inside it,
   ends the command (exit 1) before a request is built or an entry is written, with a line

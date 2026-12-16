@@ -39,11 +39,11 @@ from typing import Any
 
 from server.cli._client import (
     AGENT_SOURCE,
-    CONFIG_SOURCE,
     DEFAULT_BASE_URL,
     REASON_NOT_SHOWN,
     TOKEN_PLACEHOLDER,
     agent_mode,
+    config_source,
     found_token,
     jwt_claims,
     loom_config,
@@ -410,8 +410,8 @@ def token_shadow_check(token: str, source: str, home: Path, env: dict[str, str])
         return []  # an agent uses none of the tokens saved here
     others: list[tuple[str, str]] = []
     cfg = str(loom_config(home, env).get("token") or "").strip()
-    if cfg and source != CONFIG_SOURCE:
-        others.append(("~/.loom/config.json `token`", cfg))
+    if cfg and source != config_source(env):
+        others.append((f"{config_source(env)} `token`", cfg))
     env_tok = env.get("LOOM_API_KEY", "").strip()
     if env_tok and source != "LOOM_API_KEY":
         others.append(("LOOM_API_KEY", env_tok))

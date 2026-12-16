@@ -1,7 +1,8 @@
 """The HTTP calls of `loom ingest-transcript`, over urllib.
 
-Never through `_client`: that client may declare session protection, and this command
-posts stored session text, which a deployment with mirrored sources must keep refusing.
+Through none of `_client`'s senders: they may declare session protection, and this
+command posts stored session text, which a deployment with mirrored sources must keep
+refusing. Each request is opened by `_client.open_request`, which follows no redirect.
 """
 
 from __future__ import annotations
@@ -17,7 +18,8 @@ from dataclasses import dataclass
 from email.message import Message
 from typing import Any, Final
 
-from server.cli._client import count_notes, error_line, renewed, server_shown
+from server.cli import _client
+from server.cli._client import address_refusal, count_notes, error_line, renewed, server_shown
 from server.cli._ingest_off_record import LedgerMark
 
 # not a setting: a 429 is refused before any work, so a resend is safe
@@ -81,7 +83,7 @@ def _open(req: urllib.request.Request, headers: dict[str, str], timeout: float) 
     and the same request once more, and the second answer stands; the renewed token is
     left in `headers`, the dict the run's later calls are built from."""
     try:
-        return urllib.request.urlopen(req, timeout=timeout)
+        return _client.open_request(req, timeout=timeout)
     except urllib.error.HTTPError as e:
         scheme, _, sent = (req.get_header("Authorization") or "").partition(" ")
         token = renewed(sent, req.full_url) if e.code == 401 and scheme == "Bearer" else ""
@@ -90,14 +92,18 @@ def _open(req: urllib.request.Request, headers: dict[str, str], timeout: float) 
         e.close()
     headers["Authorization"] = f"Bearer {token}"
     req.add_header("Authorization", headers["Authorization"])
-    return urllib.request.urlopen(req, timeout=timeout)
+    return _client.open_request(req, timeout=timeout)
 
 
 def post_op(
     base: str, headers: dict[str, str], op: str, body: dict[str, Any], *, timeout: float
 ) -> OpReply:
     """POST one op and tell its outcomes apart: an HTTP status (a 404 from an older
-    replica, a 503 to retry), a network failure, no answer, or a JSON object."""
+    replica, a 503 to retry), a network failure, no answer, or a JSON object. Nothing
+    is sent to a `base` that `address_refusal` refuses."""
+    refusal = address_refusal(base)
+    if refusal:
+        return OpReply(0, {}, refusal, 7)
     req = urllib.request.Request(
         f"{base}/v1/{op}", data=json.dumps(body).encode("utf-8"), headers=headers, method="POST"
     )
@@ -171,7 +177,13 @@ def post_turn(
     written: int,
 ) -> tuple[int, dict[str, Any]]:
     """POST one `conversation.import` (with the turn's source time) or
-    `conversation.append` payload; (exit code, the answer)."""
+    `conversation.append` payload; (exit code, the answer). Nothing is sent to a `base`
+    that `address_refusal` refuses."""
+    where = f"thread {thread_id} turn {index}"
+    refusal = address_refusal(base)
+    if refusal:
+        print(f"ERROR: {where}: {refusal}", file=sys.stderr)
+        return 7, {}
     data = json.dumps(body).encode("utf-8")
     req = (
         urllib.request.Request(
@@ -182,7 +194,6 @@ def post_turn(
             f"{base}/v1/conversation.append", data=data, headers=headers, method="POST"
         )
     )
-    where = f"thread {thread_id} turn {index}"
     try:
         with _open(req, headers, 15) as resp:
             raw_resp = resp.read()

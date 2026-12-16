@@ -7,7 +7,6 @@ import argparse
 import io
 import json
 import sys
-import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -84,7 +83,7 @@ def sent(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
         requests.append(req)
         return _Resp({"status": "ok"})
 
-    monkeypatch.setattr(urllib.request, "urlopen", _urlopen)
+    monkeypatch.setattr(_client, "open_request", _urlopen)
     return requests
 
 
@@ -176,7 +175,7 @@ def test_transcript_ingest_never_declares(
     _streams(monkeypatch, out=True, err=True, env=env)
     server = TranscriptServer()
     server.undo_answers = [(200, {}, {"turns_removed": 1, "threads": 1, "more": False})]
-    monkeypatch.setattr(urllib.request, "urlopen", server.urlopen)
+    monkeypatch.setattr(_client, "open_request", server.urlopen)
     args = argparse.Namespace(
         server_url="http://x",
         token="t",
