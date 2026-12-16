@@ -115,6 +115,7 @@ from server.memory.domain.quote_turns import turn_labels
 from server.memory.domain.read_receipts import MEMORY, Item
 from server.memory.domain.request_repo import current_request_repo
 from server.memory.domain.search_types import SHARED_AGENT, hit_row, hit_row_key, names_row
+from server.memory.domain.transcript_rows import is_hint_key
 from server.memory.domain.trust import row_content_sha256
 from server.memory.domain.use_guidance import UseGuidance
 from server.observability import degradations
@@ -736,7 +737,7 @@ async def _pack_startup_recall(st: _PackState) -> None:
             text=_code_now(h, flag or changed) + memory_stage.decided_value(_value_text(r.value)),
             served_label=label,
             source="fact",
-            group=f"fact:{input.namespace}",
+            group=_line_group(h, input.namespace),
             score=float(r.confidence or 0.0),
             temporal_anchor=(
                 r.valid_at.isoformat()
@@ -756,6 +757,7 @@ async def _pack_startup_recall(st: _PackState) -> None:
             kind_state=kind_state(r.memory_type, r.tags),
             changed_in=session_change.changed_in(getattr(r, "tags", None)),
             discussion_labels=_gone_label(use_guidance),
+            skip_if_unfit=is_hint_key(r.memory_key),
         )
         for h, use_guidance, flag, changed, label in zip(
             hits, guidance, flags, upstream, labels, strict=True
@@ -919,6 +921,7 @@ def _other_pins(
             use_guidance=use_guidance,
             kind_state=kind_state(r.memory_type, r.tags),
             discussion_labels=_gone_label(use_guidance),
+            skip_if_unfit=is_hint_key(r.memory_key),
         )
         for r, use_guidance, flag, changed, t in zip(
             pins, listed.guidance, listed.flags, listed.upstream, listed.trust, strict=True
@@ -1446,6 +1449,7 @@ def _hit_evidence(
         discussion_labels=_gone_label(getattr(h, "use_guidance", None)),
         # A meeting decision's words to check, which the item drops with rather than lose.
         after=tuple(check_lines(getattr(h, "check_flags", None) or ())),
+        skip_if_unfit=is_hint_key(getattr(h, "memory_key", "")),
     )
 
 
@@ -1674,6 +1678,19 @@ async def _pack_memories(st: _PackState) -> None:
     _put_memories(st, out, hits, actors, tags_of)
 
 
+def _line_group(h: Any, namespace: str) -> str:
+    """The packing group of a hit's line: its resource, else its source and namespace. A
+    governed definition is a group of its own, so the per-group cap never moves one below
+    another row, and so is a hint note, so one skipped as too long holds no fact slot."""
+    if getattr(h, "governed", None):
+        return f"governed:{h.memory_key}"
+    if is_hint_key(h.memory_key):
+        return str(h.memory_key)
+    source = getattr(h, "source", "fact") or "fact"
+    ns = getattr(h, "namespace", "") or namespace
+    return getattr(h, "source_resource_id", "") or f"{source}:{ns}"
+
+
 def _put_memories(
     st: _PackState,
     out: MemorySearchOutput,
@@ -1696,20 +1713,10 @@ def _put_memories(
         return
     section = _MemoryLines(input.namespace)
     for h in hits:
-        ns = h.namespace or input.namespace
-        source = getattr(h, "source", "fact") or "fact"
-        resource = getattr(h, "source_resource_id", "") or ""
-        # A governed definition is its own group, so the per-group cap never moves one
-        # below another row.
-        group = (
-            f"governed:{h.memory_key}"
-            if getattr(h, "governed", None)
-            else resource or f"{source}:{ns}"
-        )
         item = _hit_evidence(
             h,
             input.namespace,
-            group=group,
+            group=_line_group(h, input.namespace),
             score=float(getattr(h, "rank_score", 0.0) or 0.0),
             author=_hit_author(actors, input, h, label=_writer_label),
             changed_in=session_change.changed_in(tags_of[id(h)]),

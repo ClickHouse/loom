@@ -577,6 +577,77 @@ async def test_a_session_erasure_waits_for_every_replica_to_know_the_scope(
     assert refused.value.status_code == 503
 
 
+def _speaker(namespaces: list[str]) -> str:
+    return json.dumps(
+        {
+            "namespaces": namespaces,
+            "identifiers": {"emails": ["ana@acme.com"], "slack_user_ids": [], "speaker_names": []},
+            "selection": {ns: {} for ns in namespaces},
+            "preview_turns": {ns: {} for ns in namespaces},
+        }
+    )
+
+
+async def test_a_speaker_erasure_waits_for_every_replica_to_know_the_scope(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _fleet_behind(*a: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(handlers.machines, "fleet_at", _fleet_behind)
+    set_current_auth(PRINCIPALS["admin"])
+    with pytest.raises(LoomServerError) as refused:
+        await handlers.handle_erasure_request(
+            ErasureRequestInput(
+                org="o",
+                scope_type="speaker",
+                scope_value=_speaker(["A"]),
+                requester="r",
+                preview_sha256="a" * 64,
+            )
+        )
+    assert refused.value.status_code == 503
+    assert refused.value.code == "OVERLOADED"
+
+
+async def test_a_reference_waits_for_every_replica_to_store_it(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _fleet_behind(*a: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(handlers.machines, "fleet_at", _fleet_behind)
+    set_current_auth(PRINCIPALS["admin"])
+    with pytest.raises(LoomServerError) as refused:
+        await handlers.handle_erasure_request(
+            ErasureRequestInput(
+                org="o", scope_type="namespace", scope_value="A", requester="r", reference="T-1"
+            )
+        )
+    assert refused.value.status_code == 503
+
+
+async def test_a_speaker_erasure_of_several_namespaces_needs_an_org_admin(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def request(who: str, namespaces: list[str]) -> str:
+        set_current_auth(PRINCIPALS[who])
+        return await _outcome(
+            handlers.handle_erasure_request(
+                ErasureRequestInput(
+                    org="o",
+                    scope_type="speaker",
+                    scope_value=_speaker(namespaces),
+                    requester="r",
+                    preview_sha256="a" * 64,
+                )
+            )
+        )
+
+    assert await request("admin", ["A", "B"]) == "403"
+    assert await request("writer", ["A"]) == "403"
+
+
 async def test_status_of_session_saga_requester_or_namespace_admin(
     world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -623,3 +694,47 @@ async def test_status_of_session_saga_requester_or_namespace_admin(
         request_work.begin()
         assert await status(who, "A", requester) == ("ok" if filed else "hidden")
         assert request_work.row_namespace() == filed
+
+
+@pytest.mark.parametrize(
+    ("who", "namespaces", "answer"),
+    [
+        # An org admin is decided by its view alone: its org role would pass the admin
+        # test on A, so a fall-through would serve R's name and counts.
+        ("org_admin", ["A", "R"], "hidden"),
+        ("org_admin", ["A", "col-board"], "hidden"),  # a collection it may not read
+        ("org_admin", ["A", "B"], "ok"),
+        ("org_admin_other_org", ["A"], "hidden"),
+        ("platform_admin", ["A", "col-board"], "ok"),  # it reads every collection
+        ("platform_admin", ["A", "R"], "hidden"),
+        ("admin", ["A"], "ok"),
+        ("admin", ["A", "B"], "ok"),  # an admin of one scope namespace, all of them visible
+        ("admin", ["A", "R"], "hidden"),
+        ("admin", ["A", "col-board"], "hidden"),
+        ("admin", ["B"], "hidden"),
+        ("scoped", ["A"], "ok"),
+        ("viewer", ["A"], "hidden"),
+        ("wildcard_viewer", ["A"], "hidden"),
+    ],
+)
+async def test_erasure_status_of_a_speaker_saga(
+    world: Any, monkeypatch: pytest.MonkeyPatch, who: str, namespaces: list[str], answer: str
+) -> None:
+    """`speaker_authz.saga_visible` decides a speaker saga's status: an org-wide admin, or
+    an admin of a scope namespace, whose view reaches every scope namespace (R is a
+    restricted namespace hidden from each caller here). A refusal is found=False."""
+    from tests.unit import speaker_world as sw
+
+    async def _hidden(org: str) -> list[str]:
+        return ["R"]
+
+    async def _readable(auth: AuthInfo, org: str) -> list[str]:
+        return []
+
+    monkeypatch.setattr("server.auth.context.restricted_namespaces_hidden_from", _hidden)
+    monkeypatch.setattr("server.auth.sharing.readable", _readable)
+    monkeypatch.setitem(
+        SCOPES, "speaker", ("speaker", sw.stored(sw.request(namespaces=namespaces)))
+    )
+    set_current_auth(PRINCIPALS[who])
+    assert await _status("speaker", monkeypatch) == answer
