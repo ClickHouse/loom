@@ -1335,19 +1335,20 @@ What each place shows for the tier:
 Limits: the build's output is not removed after a pass; there is no weekly full JVM run;
 Kotlin is indexed under Gradle only, and Scala under Maven only; Android builds are not
 built; Kotlin names fold with the fast tier's (`<dotted scope>::Class::member`, a
-companion's members under their class, a top-level function under the file's scope),
-and a companion object gets no row of its own; a Gradle build is read as written,
-so its build logic (`buildSrc/`, included builds) gets no compiler rows; modules a Maven profile adds and
-Java no javac compiles get no compiler rows; a pom directory under a root that the root's
+companion's members under their class, a top-level function under the file's scope), and a
+companion object gets no row of its own; Gradle build logic (`buildSrc/`, the builds a
+settings file includes) gets no compiler rows; modules a Maven profile adds and Java no
+javac compiles get no compiler rows; a pom directory under a root that the root's
 `<modules>` (or `<subprojects>`) does not list, directly or through a listed module, is
-not built, so list it there to index it; a window that changes one source of a root
-builds the root's whole default reactor; a package-phase plugin with no skip property runs
-in every build; registries on private addresses and credentials for self-registered
-entries are not reachable; the image carries one JDK (21), so a Maven toolchain
+not built, so list it there to index it; a window that changes one source of a root builds
+the root's whole default reactor; a package-phase plugin with no skip property runs in
+every build; registries on private addresses and credentials for self-registered entries
+are not reachable; the image carries one JDK (21), so a Maven toolchain
 (`toolchains.xml`), a Gradle toolchain without a resolver plugin, and a build for Java 7
-or older, or for a release above the tier's JDK, fail, and a build that runs `jlink` fails since the image's JDK has no `jmods/`; the
-worker checks out no submodule; sources a build generates are not indexed; a JVM build
-below the repository root is not inferred, so name `jvm` on such an entry.
+or older, or for a release above the tier's JDK, fail, and a build that runs `jlink` fails
+since the image's JDK has no `jmods/`; the worker checks out no submodule; sources a build
+generates are not indexed; a JVM build below the repository root is not inferred, so name
+`jvm` on such an entry.
 
 **Uploads.** Where the worker does not run, for an entry that names `jvm` as its `scip_producer` or in
 `scip_extra_producers`, run `scripts/scip_harness/run_jvm_delta.sh` with a writer token on

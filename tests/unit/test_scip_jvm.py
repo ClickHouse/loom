@@ -1186,7 +1186,7 @@ def test_kotlin_names_fold_with_the_fast_tier(tmp_path: Path):
 
 @pytest.mark.parametrize("descriptor", ["com/acme/UtilKt#helper().", "com/acme/helper()."])
 def test_kotlin_top_level_function_in_either_shape(tmp_path: Path, descriptor: str):
-    """A top-level function under the `<Stem>Kt` facade or directly under the package
+    """A top-level function under the file's `UtilKt` facade or directly under the package
     (scip-java 0.14.2's shape) is the file's member."""
     rows = _kotlin_rows(tmp_path, _UTIL_KT, [(descriptor, 2, 4, 10)])
     assert rows == [("app.src.main.kotlin.com.acme.Util::helper", "function", 3)]
@@ -1197,6 +1197,19 @@ def test_kotlin_top_level_function_in_either_shape(tmp_path: Path, descriptor: s
     [
         ("Main.kt", "MainKt#main().", "root.Main::main"),
         ("Main.kt", "main().", "root.Main::main"),
+        # kotlinc's facade name: the first character upper-cased, each but a letter or
+        # digit as `_`, and `_` before a leading digit
+        (
+            "app/src/main/kotlin/com/acme/main.kt",
+            "com/acme/MainKt#helper().",
+            "app.src.main.kotlin.com.acme.main::helper",
+        ),
+        (
+            "app/src/main/kotlin/com/acme/build-utils.kt",
+            "com/acme/Build_utilsKt#helper().",
+            "app.src.main.kotlin.com.acme.build-utils::helper",
+        ),
+        ("1util.kt", "_1utilKt#helper().", "root.1util::helper"),
         # the limits: names the fast tier spells otherwise, kept as the descriptor has them
         (_ITEM_KT, "com/acme/ItemKt#slug().", f"{_ITEM_SCOPE}::slug"),
         (
@@ -1229,13 +1242,13 @@ def test_kotlin_names(tmp_path: Path, rel: str, descriptor: str, want: str):
     ],
 )
 def test_kotlin_symbols_naming_nothing_in_the_source_are_none(descriptor: str):
-    assert c._parse_jvm_chain(descriptor, "kotlin", "Util") is None
+    assert c._parse_jvm_chain(descriptor, "kotlin", "UtilKt") is None
 
 
 def test_a_java_companion_or_facade_named_class_keeps_its_name():
     """The Kotlin rules read Kotlin documents alone: a Java class named `Companion` or
     `UtilKt` keeps its entry, joined with `.`."""
-    assert c._parse_jvm_chain("com/acme/Item#Companion#of().", "java", "Util") == (
+    assert c._parse_jvm_chain("com/acme/Item#Companion#of().", "java", "UtilKt") == (
         "Item.Companion.of",
         "function",
     )

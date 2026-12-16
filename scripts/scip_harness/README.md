@@ -274,12 +274,12 @@ packages. Measured on langfuse: 4,603 files, ~4 min, a 384 MB index.
 ONE delta under producer `scip-jvm`; the watermark is `scip_commit_jvm`, and
 it advances only when the whole window's batch applied — a partial
 application cannot strand an un-indexed module. The tree's build roots (below)
-decide what builds: a window builds each Maven root that owns a changed source its
-build indexes, a full run each root that owns a source, each once and whole, on a
-`>> jvm build: <dir> (maven)` line. A root builds its default reactor, the poms its
-own pom reaches through `<modules>` and Maven 4's `<subprojects>`, never through a
-profile, and never one module of it with `-pl`. A root with Java runs scip-java over
-Maven's `package`:
+decide what builds: a window builds each Maven or Gradle root that owns a changed
+source its build indexes, a full run each root that owns a source, each once and
+whole, on a `>> jvm build: <dir> (<tool>)` line. A Maven root builds its default
+reactor, the poms its own pom reaches through `<modules>` and Maven 4's
+`<subprojects>`, never through a profile, and never one module of it with `-pl`. A
+root with Java runs scip-java over Maven's `package`:
 
 ```bash
 scip-java index --build-tool=Maven --targetroot <rw>/tr --output <rw>/idx.scip \

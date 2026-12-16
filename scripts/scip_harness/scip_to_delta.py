@@ -572,17 +572,32 @@ def _jvm_scope(rel: str, path_prefix: str = "") -> str:
     return scope
 
 
-def _parse_jvm_chain(descriptor: str, lang: str = "java", stem: str = "") -> tuple[str, str] | None:
+def _kotlin_facade(rel: str) -> str:
+    """The facade class kotlinc names for a Kotlin file's top-level members: the file name
+    without its extension, each character but a letter or an ASCII digit as `_`, the first
+    upper-cased, or `_` put before a digit, then `Kt` (`main.kt` → `MainKt`,
+    `build-utils.kt` → `Build_utilsKt`). A facade renamed by `@file:JvmName` is not
+    derivable from the path."""
+    stem = rel.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+    name = "".join(ch if ch.isalpha() or ch in "0123456789" else "_" for ch in stem)
+    if not name or name[0].isdigit():
+        return f"_{name}Kt"
+    return f"{name[0].upper()}{name[1:]}Kt"
+
+
+def _parse_jvm_chain(
+    descriptor: str, lang: str = "java", facade: str = ""
+) -> tuple[str, str] | None:
     """The descriptor chain of a maven symbol → (type/member chain, shape-kind) or None
     for skip-worthy symbols: locals aside (the caller filters them), a parameter or type
     parameter, or a package-only chain. Namespace descriptors carry no chain entry — the
     document's path scope already holds the package.
 
     The chain joins as the document's language lane names it (`lang`): Java with `.`;
-    Kotlin with `::`, without the `<stem>Kt` facade class of a file's top-level members
-    (`stem` the file name without its extension) and without a `Companion` after a type,
-    whose members are the class's. A companion object's own symbols (its class, its
-    instance field, its constructor) name nothing in the source: None."""
+    Kotlin with `::`, without the file's facade class of its top-level members (`facade`,
+    `_kotlin_facade`) and without a `Companion` after a type, whose members are the
+    class's. A companion object's own symbols (its class, its instance field, its
+    constructor) name nothing in the source: None."""
     matches = list(_TS_DESC_RE.finditer(descriptor))
     if not matches or "".join(match[0] for match in matches) != descriptor:
         return None
@@ -615,7 +630,7 @@ def _parse_jvm_chain(descriptor: str, lang: str = "java", stem: str = "") -> tup
         elif term == "/":
             continue
         elif term == "#":
-            if kotlin and not chain and name == f"{stem}Kt":
+            if kotlin and not chain and name == facade:
                 continue  # the file's facade class
             chain.append(name)
             type_name = name
@@ -651,7 +666,7 @@ def _jvm_prepass(
     for doc in _stream_documents(data, scip_pb2, skips=skips):
         scope = _jvm_scope(doc.relative_path, path_prefix)
         lang = _jvm_lang(doc.relative_path)
-        stem = doc.relative_path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+        facade = _kotlin_facade(doc.relative_path) if lang == "kotlin" else ""
         table: dict[str, str] = {}
         for si in doc.symbols:
             kind = _JVM_SCIP_KINDS.get(names.get(si.kind, ""), "")
@@ -663,7 +678,7 @@ def _jvm_prepass(
             parts = occ.symbol.split(" ", 4)
             if len(parts) < 5 or parts[0] not in JVM_SCHEMES or parts[1] != JVM_MANAGER:
                 continue
-            chain = _parse_jvm_chain(parts[4], lang, stem)
+            chain = _parse_jvm_chain(parts[4], lang, facade)
             if chain is None:
                 continue
             out.setdefault(parts[4], (scope + "::" + chain[0], table.get(occ.symbol, chain[1])))

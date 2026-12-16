@@ -2236,9 +2236,8 @@ def _tree(tmp_path: Path, name: str, files: dict[str, str]) -> tuple[Path, str]:
 
 def test_a_refused_root_is_in_no_note(tmp_path: Path) -> None:
     """An entry indexing `app/` only, beside a Gradle root `tools` with a source and no
-    wrapper: the
-    root gets its skip line, as every skipped root does, but the entry keeps none of
-    its sources, so no note line names it and the pass reads as fully built."""
+    wrapper: the root gets its skip line, as every skipped root does, but the entry keeps
+    none of its sources, so no note line names it and the pass reads as fully built."""
     work, head = _tree(
         tmp_path,
         "refused-root",
