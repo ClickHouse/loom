@@ -98,12 +98,14 @@ publishes or rejects it in the Library; you cannot publish it, so tell the user 
 review it (`review_url`) and relay the row's `note`.
 
 - `unchanged`: nothing changed since the last draft or the published text.
-- `skipped` (`rejected`): a person rejected it at these inputs; send `again: true` only
-  when the user asks.
+- `skipped` (`rejected`): a person rejected it at these inputs; send `again: true` for
+  that one `path`, never with `tree`, and only when the user asks.
 - `edited_since_draft`: people edited the published document; send `replace_edits: true`
-  only when the user asks: their edits are replaced.
-- `tree: true` drafts 10 modules a call; pass `next_cursor` back as `cursor`. A `stopped`
-  answer means the drafts cap: ask the user to review the waiting drafts.
+  for that one `path`, never with `tree`, and only when the user asks: their edits are
+  replaced.
+- `tree: true` considers up to 10 modules a call (`max_documents`); pass `next_cursor` back
+  as `cursor` until it is null. A `stopped` answer means the drafts cap: ask the user to
+  review the waiting drafts.
 - Refused on the trunk ("needs maintainer"): pass `namespace` with one the user writes.
 - A note on a drafted document that names `loom docs from-code …` is its fix: run it,
   then a person publishes the new draft.

@@ -89,6 +89,6 @@ Pass `namespace` when you know the repository's code namespace
   chain callers + impact + history as a ritual.
 - If two loom calls in a row did not move you forward, grep.
 
-Open `reference.md` beside this file only for its full substitution table (impact,
-test_gate, pr_check, trace, verify, outline, grep neighbours, repository groups, directory
-reads, why, review briefs, catch-up), applying a rename plan or the verification gate.
+Open `reference.md` beside this file only for its full substitution table (impact, test_gate,
+pr_check, trace, verify, outline, grep neighbours, repository groups, directory reads, module
+drafts, why, review briefs, catch-up), applying a rename plan or the verification gate.

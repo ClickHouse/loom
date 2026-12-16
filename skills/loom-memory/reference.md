@@ -148,11 +148,14 @@ possibly stale when one is superseded, revised, withdrawn, expires or gets an ou
        decisions:
          - decision:3f9a0c2e7b1d4a55  # Retry delay for failed upload parts
 
-   When you write the frontmatter yourself, put the comment on the item's line the same
+   When you write the frontmatter yourself, still pass the keys in `decisions` (a key the
+   text already names is not added twice), and put the comment on the item's line the same
    way: a `#` with no space before it is read as part of the key, which then links nothing.
 
 2. Read `decision_warnings`: a key that did not link says why and what to write instead.
-3. `decisions` only adds keys; to drop one, edit the frontmatter text.
+3. The keys live in the text: `decisions` only adds them, and a later upsert keeps them
+   only if its `content` keeps the `decisions:` list (edit the text `knowledge.get`
+   returns, or send `decisions` again). To drop one, edit that list.
 4. When `decision.record` or `decision.outcome` answers `resting_documents`, tell the user
    which documents will be marked (its `next` names them), and update the ones you wrote.
 5. A marked document's note says what to edit; follow it.

@@ -228,7 +228,8 @@ Graders use only documented grader types:
   given because `min` is 1 when a grader gives none;
 - `tool_used: Skill` matching `loom-memory`, the plugin-fired indicator;
 - positive minimums for per-item claims and, through `loom_op`, for a typed record per item,
-  a working-memory write and a problem report that names its fact and the version read;
+  a working-memory write, a problem report that names its fact and the version read, and a
+  document write whose `decisions` argument names each decision the brief gives;
 - `tool_used` with `min: 0` and `max: 0` on a write to a fact the session may not change.
 
 There are no `llm` graders: a rubric read of the prose is not a gate. `--tag loom-memory`

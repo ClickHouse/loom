@@ -92,15 +92,18 @@ under `loom-memory/`, `loom-mentor/`, `loom-promote/`, `loom-switch/`, `loom-cod
     write to the fact's key: `loom_memory_set`, `loom_memory_update`, and
     `memory.set`, `memory.update` or `memory.pin` through `loom_op`. For a
     document that follows decisions it counts `loom_op` with `knowledge.upsert`
-    or `knowledge.add` whose `decisions` names the key, once per decision.
+    or `knowledge.add` whose `decisions`, inside `arguments`, names the key,
+    once per decision.
   - The good agent's stream (`bench/skill_eval/replays/good_agent.jsonl`)
     follows that table. `tests/unit/test_plugin_eval_graders.py` turns its
     ops for each memory case's task into the tool calls of a plugin session
     and applies the case's scored graders to them, so a grader that counts a
     write the stream does not make fails in the unit suite. A stream line
     may carry `task`, the one case it belongs to. The bad agent's stream
-    (`bad_agent.jsonl`) holds a line of the report case, a write to the
-    fact's key, and the same test shows that case's graders fail it.
+    (`bad_agent.jsonl`) holds a line of the report case (a write to the
+    fact's key) and one of the decisions case (a spec that names its keys
+    only in its text); the same test file shows each case's graders fail
+    its line.
 - **Graders are pure.** Each is a regex over the tool input or, in a
   `loom-switch` case, over the reply; none needs a judge model.
 - **Mocks.** `mocks/loom/_server.md` answers for the loom MCP server, so no
