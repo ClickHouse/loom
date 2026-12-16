@@ -1427,25 +1427,27 @@ back uncounted, fenced (`fenced_until`) at its claim's lease end, which an erasu
 redaction and the next claim's audit deferral wait out, and due again a quarter of its age
 later, 0.2 s to 5 s. Its suspects go again next pass, split anew, so the half beside a
 revision that hangs lands and that revision is alone within about log2 n passes among n.
-Whether a send with no outcome counts is the evidence rule: a send of the same process
-that landed after it started (`pg_delivery._landed_since`) shows that ClickHouse takes that
-process's inserts. The landing may be the other half of a suspects' send, a send beside the
-pass or a later pass of a lane, and nothing records it outside the process. A process that
-cannot reach ClickHouse sees no landing, so it counts nothing while other processes land
-rows. With that evidence a delivery sent alone silent again counts an attempt (`last_error`
-"no answer to a send of this row alone while other inserts landed"), and a suspect silent
-again counts a silent send on its delivery (`silent_sends`, migration 050): it is isolated
-from then on when that send held it alone, or at its third. A split alone never parts four
-or more revisions that all hang, nor helps a ClickHouse too slow for either half: at its
-third silent send a suspect is isolated anyway, and a healthy one isolated beside them lands
-alone. Without that evidence, as when ClickHouse is down or hangs every insert, or nothing
-else of the process lands meanwhile, nothing counts or is isolated: a revision that hangs
-alone in a quiet cell is retried uncounted while the suspects beside it land. A healthy
-revision sent beside one that hangs is never counted for it; a ClickHouse that times out one
-revision alone again and again while it lands every other insert parks that revision. An
-erasure's refusal lock, or its unfinished ledger row over the whole namespace, holds the
-namespace's claims back uncounted; a session erasure's row releases each claim it reaches
-alone. At `LOOM_PG_DELIVERY_MAX_ATTEMPTS` counted failures (a refused row, a refused
+Whether a send with no outcome counts is the evidence rule: another send of the same pass
+that landed, or a send of the same process that landed after it started
+(`pg_delivery._landed_since`), shows that ClickHouse takes that process's inserts. For a
+suspect, the landing is mostly the pass's fresh send, which lands before the suspects go, or
+the other half of its suspects' send; for a send beside the pass, any later landing of the
+process, a later pass of a lane among them. Nothing records it outside the process. A
+process that cannot reach ClickHouse sees no landing, so it counts nothing while other
+processes land rows. With that evidence a delivery sent alone silent again counts an attempt
+(`last_error` "no answer to a send of this row alone while other inserts landed"), and a
+suspect silent again counts a silent send on its delivery (`silent_sends`, migration 050):
+it is isolated from then on when that send held it alone, or at its third. A split alone
+never parts four or more revisions that all hang, nor helps a ClickHouse too slow for either
+half: at its third silent send a suspect is isolated anyway, and a healthy one isolated
+beside them lands alone. Without that evidence, as when ClickHouse is down or hangs every
+insert, or nothing else of the pass or the process lands, nothing counts or is isolated: in
+a quiet cell a revision that hangs is retried uncounted once the rows beside it landed. A
+healthy revision sent beside one that hangs is never counted for it; a ClickHouse that times
+out one revision alone again and again while it lands every other insert parks that
+revision. An erasure's refusal lock, or its unfinished ledger row over the whole namespace,
+holds the namespace's claims back uncounted; a session erasure's row releases each claim it
+reaches alone. At `LOOM_PG_DELIVERY_MAX_ATTEMPTS` counted failures (a refused row, a refused
 Postgres statement, a send alone with no outcome beside evidence) a delivery owing its
 search document and not its memory row publishes a stub the embedding worker fills (a stub
 with no outcome after its last publish failed counts that failure unparked, and the next

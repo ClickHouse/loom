@@ -308,7 +308,8 @@ async def test_suspects_that_hang_together_are_isolated_at_their_third_silent_se
         if not any((c.seq, c.namespace) in hang for c in claims):
             return await publish(claims, **kw)
         await asyncio.sleep(0.05)
-        pg_delivery._last_landed = time.monotonic()  # another send lands meanwhile
+        # Another send lands meanwhile.
+        monkeypatch.setattr(pg_delivery, "_last_landed", time.monotonic())
         raise TimeoutError
 
     def apart(claims: list[Any]) -> None:

@@ -864,15 +864,16 @@ async def _try(batch: list[Claimed], run: _Pass, *, may_count: bool = False) -> 
 
 async def _release_unanswered(run: _Pass) -> None:
     """Hand back the claims sends left with no outcome (`pg_memory.release_unanswered`),
-    uncounted unless the evidence rule says otherwise. A lane's: a send of this process that
-    landed since the claim's send started (`_landed_since`) shows that ClickHouse took rows
-    meanwhile. Then a claim sent alone counts an attempt: the claim after its last one parks
-    it or sends its stub (`pg_memory.claim_due`), and a stub past the limit parks here. A
-    suspect silent again adds one to its `silent_sends`, and is isolated from now on when
-    its send held only it or at its `_ISOLATE_AFTER`th; until then it stays a suspect, split
-    again next pass. Without that evidence (ClickHouse down, hung for every insert, or out
-    of this process's reach) none counts or is isolated. An admission's or a reconcile's
-    never count nor isolate."""
+    uncounted unless the evidence rule says otherwise. A lane's: another send of the pass
+    that landed, or a send of this process that landed since the claim's send started
+    (`_landed_since`), shows that ClickHouse took rows meanwhile. Then a claim sent alone
+    counts an attempt: the claim after its last one parks it or sends its stub
+    (`pg_memory.claim_due`), and a stub past the limit parks here. A suspect silent again
+    adds one to its `silent_sends`, and is isolated from now on when its send held only it
+    or at its `_ISOLATE_AFTER`th; until then it stays a suspect, split again next pass.
+    Without that evidence (ClickHouse down, hung for every insert, or out of this process's
+    reach) none counts or is isolated. An admission's or a reconcile's never count nor
+    isolate."""
     unanswered = [u for u in run.to_release if run.serves(u.claim)]
     run.to_release = []
     if not unanswered:
@@ -889,7 +890,9 @@ async def _release_unanswered(run: _Pass) -> None:
     silent: list[bool] = []
     counted: list[bool] = []
     for u in unanswered:
-        seen = _landed_since(u.started)
+        # The pass's fresh send lands before its suspects go, so a landing of the pass
+        # counts whenever it came.
+        seen = run.landed > 0 or _landed_since(u.started)
         if u.may_count and seen and u.claim.attempts >= limit:
             await _park(u.claim, u.error, run)
             continue

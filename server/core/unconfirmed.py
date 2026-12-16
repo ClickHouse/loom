@@ -6,13 +6,13 @@ may read any replica keeps a marker for such rows until a confirm
 (`server.memory.store.visibility`) sees them on every replica the cluster lists. A clear
 of a searched delivery that no confirm covered inserts one marker per cleared delivery per
 searched table, in its own transaction (`pg_memory.complete_each`), and a direct write one
-per table, namespace and partition of its insert (`direct_markers`), in the
-`pg.transaction()` block it runs in, before that block commits, or else in a transaction of
-its own before it returns (`mark_direct`): a replica takes a part whole, so one row of it,
-the witness, stands for the rest. A search's barrier waits on the markers it captured and
-confirms them itself (`captured`), a publication lane sweeps its share of the rest
-(`oldest`), and an erasure deletes the markers of what it erases (storage-authority.md,
-"Confirmed publication").
+per table, namespace and partition of its insert (`direct_markers`): a replica takes a part
+whole, so one row of it, the witness, stands for the rest. A direct write inserts its
+markers in the `pg.transaction()` block it runs in, before that block commits, or else in a
+transaction of its own before it returns (`mark_direct`). A search's barrier waits on the
+markers it captured and confirms them itself (`captured`), a publication lane sweeps its
+share of the rest (`oldest`), and an erasure deletes the markers of what it erases
+(storage-authority.md, "Confirmed publication").
 
 On one server there is no listing: an insert is visible at its acknowledgement, and no
 marker is written. Boot refuses a replicated `loom.memory` with no cluster listing its

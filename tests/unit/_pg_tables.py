@@ -6,13 +6,16 @@ from __future__ import annotations
 import re
 
 from server.core.paths import PG_MIGRATIONS_DIR
-
-_DROPPED = re.compile(r"^DROP TABLE IF EXISTS loom\.(\w+);", re.M)
+from tests.unit.test_migrations_additive import DROPPED_TABLE, _without_comments
 
 
 def migrated_sql() -> str:
-    sql = "\n".join(p.read_text() for p in sorted(PG_MIGRATIONS_DIR.glob("*.sql")))
-    for table in _DROPPED.findall(sql):
-        create = rf"CREATE (?:UNLOGGED )?TABLE IF NOT EXISTS loom\.{table} \(.*?\n\)[^;\n]*;"
-        sql = re.sub(create, "", sql, flags=re.S)
+    sql = ""
+    for path in sorted(PG_MIGRATIONS_DIR.glob("*.sql")):
+        text = path.read_text()
+        # Only the CREATEs before the drop go: a later file may create the table again.
+        for table in DROPPED_TABLE.findall(_without_comments(text)):
+            create = rf"CREATE (?:UNLOGGED )?TABLE IF NOT EXISTS loom\.{table} \(.*?\n\)[^;\n]*;"
+            sql = re.sub(create, "", sql, flags=re.S)
+        sql += text + "\n"
     return sql

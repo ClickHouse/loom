@@ -49,6 +49,14 @@ def _landed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pg_delivery, "_landed_since", lambda started: True)
 
 
+@pytest.fixture(autouse=True)
+def _nothing_landed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No send of this process has landed yet, whatever an earlier test published."""
+    from server.memory.app import pg_delivery
+
+    monkeypatch.setattr(pg_delivery, "_last_landed", -math.inf)
+
+
 @pytest.mark.parametrize(
     ("profile", "names", "sync", "refused", "warned"),
     [
@@ -3129,6 +3137,8 @@ async def test_a_failed_publish_counts_once_and_the_last_one_parks(
     released: list[tuple[int, bool]] = []
     if evidence:
         _landed(monkeypatch)
+    else:  # a landing just before the send started is no evidence
+        monkeypatch.setattr(pg_delivery, "_last_landed", time.monotonic())
 
     async def _publish(claims: list[pg_memory.Claimed], *, stub: bool = False, **_: Any) -> None:
         if claims[0].seq == 2:
@@ -4853,6 +4863,8 @@ async def test_a_send_with_no_answer_counts_only_by_the_evidence_rule(
 
     if evidence:
         _landed(monkeypatch)
+    else:  # a landing just before the send started is no evidence
+        monkeypatch.setattr(pg_delivery, "_last_landed", time.monotonic())
     seen = _delivery_pass(monkeypatch, _silent)
     suspect = SimpleNamespace(**{**vars(_pass_claim(1)), "suspect": True})
     isolated = SimpleNamespace(**{**vars(_pass_claim(2)), "isolate": True})
@@ -4896,6 +4908,27 @@ async def test_a_revision_that_hangs_holds_back_only_its_half_of_the_suspects(
     assert seen["published"] == [[0], [1, 2]]
     assert seen["released"] == [0] and seen["counted"] == []
     assert seen["isolated"] == [0]
+
+
+@pytest.mark.asyncio
+async def test_a_lone_suspect_silent_after_the_fresh_send_landed_is_isolated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pass sends its fresh claims and waits for them before it sends its suspects, so
+    the fresh landing comes before the suspect's send starts. It is still evidence: a lone
+    suspect left silent is isolated, and nothing counts."""
+    from server.memory.app import pg_delivery
+
+    async def _publish(batch: list[Any]) -> None:
+        if any(c.suspect for c in batch):
+            raise TimeoutError
+
+    seen = _delivery_pass(monkeypatch, _publish)
+    fresh = _pass_claim(0, ns="ns0")
+    suspect = SimpleNamespace(**{**vars(_pass_claim(1, ns="ns1")), "suspect": True})
+    assert await pg_delivery.publish_claims([fresh, suspect], refused=[], worker=True) == (1, 0)
+    assert seen["published"] == [[0], [1]] and seen["released"] == [1]
+    assert seen["isolated"] == seen["silent"] == [1] and seen["counted"] == []
 
 
 @pytest.mark.parametrize("hang", ["one in each half", "all four"])
