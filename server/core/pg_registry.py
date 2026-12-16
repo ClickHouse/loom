@@ -331,7 +331,8 @@ async def landing() -> AsyncIterator[None]:
     after the block's other steps (503 PUBLICATION_PENDING, `committed: true`, past
     `pg_mirror_wait_s`): the error tells the caller not to repeat the call, so it comes only
     once every step ran. A block inside another leaves its wait to the outer one, and a
-    block that raises waits on nothing."""
+    block that raises waits on nothing. As a decorator, each call of the function is a
+    block."""
     outer = _landing.get()
     if outer is not None and outer.open:
         yield
