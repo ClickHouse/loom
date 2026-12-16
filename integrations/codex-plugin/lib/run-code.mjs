@@ -121,8 +121,8 @@ function namedCommitters(part, call) {
  * it). Null for a call that failed (callFailed, MISSING_STATUS_PASSES),
  * another tool, or a command that did none of them. A git call after a `cd`
  * whose directory the shell would work out (cdTarget: `cd ~/x`, `cd "$DIR"`,
- * `cd -`) is not read. Read from the payload alone: it runs on every tool
- * call's host path.
+ * `cd -`), or after another directory move (`Set-Location`, `pushd`), is not
+ * read. Read from the payload alone: it runs on every tool call's host path.
  */
 export function codeSignalOf(event, payload) {
   if (!ranOk(event, payload)) return null;
@@ -159,6 +159,10 @@ export function prCallOf(event, payload) {
 // Claude Code's PowerShell tool is its shell on Windows without Git Bash: git's and gh's
 // words, and a `cd` to a literal path, read there as in Bash.
 const SHELLS = new Set(["Bash", "PowerShell"]);
+// A program that moves the shell's directory, in any case as PowerShell reads it.
+// placedParts follows only a `cd` to a literal path: `Set-Location`, its aliases and
+// Bash's `pushd` and `popd` end its reading.
+const DIR_MOVE = /^(?:cd|chdir|sl|set-location|pushd|push-location|popd|pop-location)$/i;
 
 /** Whether `payload` is a shell call that did not fail (callFailed,
  *  MISSING_STATUS_PASSES). */
@@ -168,14 +172,15 @@ const ranOk = (event, payload) =>
 /** The parts of the shell call of `payload`, each `{part, words, dir}` with
  *  its program's words and the directory it runs in, as the command's `cd`
  *  parts and Codex's `workdir` place it; a part after a `cd` whose directory
- *  the shell would work out (cdTarget) is left out. */
+ *  the shell would work out (cdTarget), or after another move
+ *  (DIR_MOVE), is left out. */
 function* placedParts(payload) {
   const input = payload.tool_input && typeof payload.tool_input === "object" ? payload.tool_input : {};
   let dir = path.resolve(checkoutDir(payload), typeof input.workdir === "string" ? input.workdir : "");
   for (const { part } of listParts(commandText(input))) {
     const words = programWords(part);
-    if (words[0] === "cd") {
-      const to = dir === null ? null : cdTarget(words);
+    if (DIR_MOVE.test(words[0] || "")) {
+      const to = dir === null || words[0] !== "cd" ? null : cdTarget(words);
       dir = to === null ? null : path.resolve(dir, to);
     } else if (dir !== null) {
       yield { part, words, dir };

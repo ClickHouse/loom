@@ -2091,8 +2091,9 @@ they had already run; none had the flag on its first <program> run.` The
   `git commit` (past git's own options, such as `-C`, `-c` and
   `--no-pager`), a `git push` and a `gh pr create` or `gh pr new`, each in
   the directory a `cd` before it, git's `-C` or Codex's `workdir` puts it
-  (a `cd` the shell would expand, such as `cd ~/x` or `cd "$DIR"`, and a
-  `--git-dir` or `--work-tree` call are not read; a Git Bash `/c/work`
+  (a part after a `cd` the shell would expand, such as `cd ~/x` or
+  `cd "$DIR"`, or after a `pushd`, `popd` or PowerShell `Set-Location`, and
+  a `--git-dir` or `--work-tree` call are not read; a Git Bash `/c/work`
   is `C:/work` on Windows). After a commit the hook reads HEAD back, never
   git's output: its full sha, the branch HEAD is on, its subject, redacted
   and then cut to 200 characters, and its committer time, with the branch

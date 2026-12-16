@@ -120,6 +120,11 @@ test("a commit, a push and a pull request are read from the command, and only fr
     }),
     only({ commit: true, push: true, pr: true }),
   );
+  // Nor after a PowerShell move it does not follow, which may be to another checkout.
+  assert.equal(
+    codeSignalOf("PostToolUse", { ...bash("sl ../wt2; git commit -m x", { cwd }), tool_name: "PowerShell" }),
+    null,
+  );
   // The directory the call ran in: a `cd` before it, git's -C, Codex's workdir.
   assert.equal(sig("cd ../web && git commit -m x").dir, path.resolve(cwd, "../web"));
   assert.equal(sig("git -C sub commit -m x").dir, path.join(cwd, "sub"));

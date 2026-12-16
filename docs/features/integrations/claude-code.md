@@ -455,8 +455,9 @@ Loom's line alone.
   shell, and the header helper runs under `sh` on macOS and Linux and `cmd.exe` on
   Windows. A hook that finds no `node` lets the session continue; Claude Code shows it as
   a hook error. Without Git Bash, commands run through Claude Code's PowerShell tool are
-  captured, the session's run reads their git and gh calls as it reads a Bash command's,
-  and the test gate reads the paths they name.
+  captured, the session's run reads their git and gh calls as it reads a Bash command's
+  up to a `Set-Location`, which it does not follow, and the test gate reads the paths
+  they name.
 - A **writer** token for the namespace the session writes to. A viewer token lets the
   tools read, but the server refuses every capture.
 

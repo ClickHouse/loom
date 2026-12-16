@@ -156,6 +156,10 @@ test("a gh pr create or gh pr edit that ran is a PR call; anything else is not",
     kind: "edit",
     dir: "/w/api",
   });
+  // A move it does not follow places nothing after it: the call may run in another checkout.
+  assert.equal(call("Set-Location api; gh pr edit 12 --title x", { tool_name: "PowerShell" }), null);
+  assert.equal(call("CD api; gh pr edit 12 --title x", { tool_name: "PowerShell" }), null);
+  assert.equal(call("pushd ../wt2 && gh pr create --fill"), null);
 });
 
 test("offers once per hash: the stored offer_hash, never the block's hash, decides", async (t) => {
