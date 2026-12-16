@@ -40,6 +40,8 @@ from server.memory.app import blacklist as blacklist_app
 from server.memory.app import handlers as memory_handlers
 from server.memory.app import update as memory_update
 from server.memory.app import verify as memory_verify
+from server.memory.app.decision_trust import RowTrust
+from server.memory.app.upstream import RowUpstream
 from server.memory.domain.review_state import Confirmation
 from server.memory.store import past_time as past_time_store
 from server.memory.store.rows import MemoryRow
@@ -249,8 +251,8 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
         out.reached.append("lease")
         yield
 
-    async def _nothing_upstream(*_a: Any, **_k: Any) -> tuple[list[Any], bool]:
-        return [], False
+    async def _nothing_upstream(*_a: Any, **_k: Any) -> RowUpstream:
+        return RowUpstream([], 0)
 
     updated = MemoryUpdateByIdOutput(updated=True, new_version=8, content_sha256="abc")
     reviewed = DecisionReviewOutput(
@@ -287,7 +289,7 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
     monkeypatch.setattr("server.memory.app.read_receipts.note_row", _served_row)
     monkeypatch.setattr("server.memory.app.instructions.instruction_refs_of", reaches("refs", []))
     monkeypatch.setattr(memory_handlers, "upstream_changes", _nothing_upstream)
-    monkeypatch.setattr(memory_handlers, "row_trust", reaches("trust"))
+    monkeypatch.setattr(memory_handlers, "row_trust", reaches("trust", RowTrust()))
     monkeypatch.setattr(mentor, "call_hint", lambda *_a, **_k: None)
     wired = wire(monkeypatch, [op for op in ALL_OPERATIONS if op.name in _OPS], rows)
     register_exception_handler(wired.app)
