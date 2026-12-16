@@ -4003,6 +4003,118 @@ def test_a_proposals_cursor_reads_back_only_in_its_own_scope(
     assert second.json()["total"] == 2
 
 
+def _suggested_across_users(
+    base: str, mint_test_token: Any
+) -> tuple[str, str, dict[str, str], dict[str, Any], list[dict[str, Any]]]:
+    """A namespace where person A wrote a row for user u-1 and person B one for user u-2,
+    with two suggestions put through the store as the suggestion pass writes them: a link
+    from B's row to A's, and a kind for B's row. Returns the org, the namespace, a token of
+    each person and one that reads the whole namespace, the rows by key and the
+    suggestions."""
+    from server.core.datetimes import naive_utc_now_ms
+    from server.memory.store import link_suggestions as suggestion_store
+    from tests.integration._suggestions import pending, read_back
+
+    org = unique_org("leak-suggest")
+    ns = f"sugg-{uuid.uuid4().hex[:6]}"
+
+    def person(user: str) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=[ns],
+            roles=["writer"],
+            subject=user,
+            is_service_account=False,
+            read_scope="own_user",
+            read_user_id=user,
+        )
+
+    tokens = {
+        "u-1": person("u-1"),
+        "u-2": person("u-2"),
+        "whole": mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject="lead"),
+    }
+    keys = {"u-1": f"payroll_{uuid.uuid4().hex[:6]}", "u-2": f"rota_{uuid.uuid4().hex[:6]}"}
+    for user, key in keys.items():
+        wrote = _post(
+            base,
+            tokens[user],
+            "memory.set",
+            {
+                "org": org,
+                "namespace": ns,
+                "agent": "a",
+                "user_id": user,
+                "memory_key": key,
+                "value": f"{_canary()} what {user} keeps under {key}",
+            },
+        )
+        assert wrote.status_code == 200, wrote.text[:300]
+    # Under the Postgres authority a row is read back once its write is published.
+    rows: dict[str, Any] = {}
+
+    def both_read() -> bool:
+        rows.update(_in_process.run(lambda: read_back(org, ns, list(keys.values()))))
+        return len(rows) == 2
+
+    wait_until(both_read, max_wait=15, description="both users' rows to be read back")
+    theirs, own = rows[keys["u-1"]], rows[keys["u-2"]]
+    now = naive_utc_now_ms()
+    stored = [
+        pending(own, theirs, at=now - timedelta(minutes=1)),
+        pending(own, at=now - timedelta(minutes=2), kind="hypothesis", status="open"),
+    ]
+    _in_process.run(lambda: suggestion_store.put_suggestions(stored))
+    return org, ns, tokens, rows, stored
+
+
+def test_suggestions_hide_another_users_row(control_plane_url, mint_test_token) -> None:
+    """`memory.suggestions` as B, whose token reads user u-2's rows alone, lists B's kind
+    suggestion and counts the link to A's row of user u-1 in `hidden`: neither A's key, its
+    text nor the link's id or fingerprint is in the answer. Positive control: a token that
+    reads the whole namespace lists both."""
+    org, ns, tokens, rows, stored = _suggested_across_users(control_plane_url, mint_test_token)
+    (theirs,) = [r for r in rows.values() if r.user_id == "u-1"]
+
+    def listed(token: str, **body: Any) -> httpx.Response:
+        payload = {"org": org, "namespace": ns, **body}
+        return _post(control_plane_url, token, "memory.suggestions", payload)
+
+    narrowed = listed(tokens["u-2"])
+    assert narrowed.status_code == 200, narrowed.text[:300]
+    answer = narrowed.json()
+    assert [s["id"] for s in answer["suggestions"]] == [stored[1]["id"]]
+    assert (answer["total"], answer["hidden"]) == (2, 1)
+    for leaked in (theirs.memory_key, theirs.value, stored[0]["id"], stored[0]["fingerprint"]):
+        assert leaked not in narrowed.text
+
+    whole = listed(tokens["whole"])
+    assert whole.status_code == 200, whole.text[:300]
+    assert [s["id"] for s in whole.json()["suggestions"]] == [s["id"] for s in stored]
+    assert whole.json()["hidden"] == 0
+
+
+def test_key_filter_on_an_unreadable_key_counts_nothing(control_plane_url, mint_test_token) -> None:
+    """`memory.suggestions` filtered to A's key of user u-1, as B whose token reads user u-2
+    alone, answers as for a key that holds no row: `total` 0 and `hidden` 0, with and
+    without `count_only`, so the count does not tell B the key is suggested on. Positive
+    control: the token that reads the whole namespace counts the link."""
+    org, ns, tokens, rows, _ = _suggested_across_users(control_plane_url, mint_test_token)
+    (theirs,) = [r for r in rows.values() if r.user_id == "u-1"]
+
+    def listed(token: str, key: str, count_only: bool) -> dict[str, Any]:
+        payload = {"org": org, "namespace": ns, "memory_keys": [key], "count_only": count_only}
+        r = _post(control_plane_url, token, "memory.suggestions", payload)
+        assert r.status_code == 200, r.text[:300]
+        return r.json()
+
+    empty = {"suggestions": [], "total": 0, "next_cursor": "", "hidden": 0}
+    for count_only in (False, True):
+        assert listed(tokens["u-2"], theirs.memory_key, count_only) == empty
+        assert listed(tokens["u-2"], "never-written", count_only) == empty
+        assert listed(tokens["whole"], theirs.memory_key, count_only)["total"] == 1
+
+
 def test_positive_control_tenant_a_reads_its_cited_document(
     control_plane_url, seed, tokens
 ) -> None:

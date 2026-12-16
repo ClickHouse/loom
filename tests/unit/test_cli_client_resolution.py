@@ -438,6 +438,11 @@ _SIGN_IN_AT = (
     "not signed in (profile 'staging'); "
     "run `loom login --server https://staging.example --profile staging`"
 )
+# What the SDK raises for the default profile's session at `SESSION` once it ended.
+_ENDED = (
+    "the session for profile 'default' ended (expired); "
+    f"run `loom login --server {SESSION} --profile default`"
+)
 
 
 @pytest.mark.parametrize(
@@ -545,7 +550,7 @@ def test_a_session_that_cannot_give_a_token_exits_one_and_takes_no_other_token(
     sign_in(home, default=(SESSION, "T1"))
     _saved(home, config={"token": "cfg.tok"}, token="file.tok")
     why = {
-        "AuthInvalid": "the session for profile 'default' ended (expired); run `loom login`",
+        "AuthInvalid": _ENDED,
         "BackendUnavailable": f"cannot reach {SESSION}: ConnectError",
     }[error]
 
@@ -624,7 +629,7 @@ def test_a_failed_refresh_fails_closed_and_says_why_once(
 
     args, token = _connected(home)
     _saved(home, config={"token": "cfg.tok"}, token="file.tok")
-    why = "the session for profile 'default' ended (expired); run `loom login`"
+    why = _ENDED
     asked = refreshes(monkeypatch, AuthInvalid(why))
     seen = bearer_server(monkeypatch, {"T2", "cfg.tok", "file.tok"})
     assert _client.post_op(args.server_url, "memory.get", {}, token)[0] == 401
@@ -632,6 +637,47 @@ def test_a_failed_refresh_fails_closed_and_says_why_once(
     assert [bearer for _url, bearer in seen] == ["T1", "T1"] and len(asked) == 1
     assert capsys.readouterr().err == why + "\n"
     assert _client._session is None
+
+
+def test_a_refused_refresh_prints_the_sign_in_at_the_session_s_server(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a client command whose session the server ended prints another line
+    than the SDK raises, or a sign-in that leaves out the server or the profile of the
+    session: the SDK drops the stored entry before it raises, so the line alone says
+    where to sign in again."""
+    from loom import credentials
+
+    args, token = _connected(home)
+
+    def sign_in_server(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/oauth/token":
+            # Marked as this build's answer: one without the mark is a previous build's.
+            mark = {"Loom-Sessions": "1"}
+            return httpx.Response(400, json={"error": "invalid_grant"}, headers=mark)
+        return httpx.Response(
+            200,
+            json={
+                name: f"{SESSION}/oauth/{route}"
+                for name, route in (
+                    ("device_authorization_endpoint", "device_authorization"),
+                    ("token_endpoint", "token"),
+                    ("revocation_endpoint", "revoke"),
+                )
+            },
+        )
+
+    real = httpx.Client
+
+    def client(*given: Any, **kw: Any) -> httpx.Client:
+        return real(*given, transport=httpx.MockTransport(sign_in_server), **kw)
+
+    monkeypatch.setattr(credentials.httpx, "Client", client)
+    seen = bearer_server(monkeypatch, set())
+    assert _client.post_op(args.server_url, "memory.get", {}, token)[0] == 401
+    assert [bearer for _url, bearer in seen] == ["T1"]
+    assert capsys.readouterr().err == _ENDED + "\n"
+    assert _client._session is None and credentials.signed_in_server() is None
 
 
 def test_a_refresh_is_not_asked_for_another_server(

@@ -6947,7 +6947,16 @@ full stop covers it.
      `content_sha256` columns; nothing is stored. The mixed-version gate does not check
      this rule.
 
-358. **The ledger row and the rate buckets of a call whose namespace the gate does not
+358. **`memory.suggestions` is served by N only** (no migration): N-1 answers it as an
+     unknown operation, 404 on `/v1/memory.suggestions` and through `loom_op`, which a
+     client reads as a server that predates the op, and the SDK methods raise `NotFound`.
+     The op reads the suggestion tables of rule 347 and writes nothing. Its cursor is new
+     in N, so no N-1 reader of it exists: it is sealed under the root secret and bound to
+     the caller's read scope, so any replica of N reads it back, and rotating the secret
+     retires it with a 422 `bad_cursor`, after which a client reads the first page again.
+     A rollback leaves nothing behind. The mixed-version gate does not check this rule.
+
+359. **The ledger row and the rate buckets of a call whose namespace the gate does not
      check follow N's rules on N only** (no migration, no stored form, no statement):
      N files the ledger row of a call to an op that skips the gate's namespace check and
      names a namespace in one of its input fields, or to a code op that skips that check,
