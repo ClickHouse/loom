@@ -10,8 +10,9 @@ from typing import Any, Literal
 
 from fastapi import HTTPException
 
-from server.core.ch import CHClient, caller_shaped, get_client
+from server.core.ch import caller_shaped, get_client
 from server.core.datetimes import naive_utc_now, utc_now
+from server.core.errors import ValidationError
 from server.core.past_time import resolve_instants
 from server.memory.api.models_records import (
     MemoryRecordConflictRow,
@@ -37,9 +38,19 @@ from server.memory.api.models_records import (
 )
 from server.memory.app.past_time_records import query_at
 from server.memory.domain import record_constraints
-from server.memory.domain.decision_schema import SCHEMA_NAME
+from server.memory.domain.record_kinds import (
+    KINDS,
+    NON_DECISION_KINDS,
+    STATED_FIELDS,
+    writer_assessment,
+)
 from server.memory.domain.record_values import FIELD_RE, _check_record_fields, coerce_record_value
-from server.memory.store import active_record, next_version, supersede_active_record
+from server.memory.store import (
+    ActiveRecord,
+    active_record,
+    next_version,
+    supersede_active_record,
+)
 from server.memory.store.record_query import _build_record_query, active_record_tally
 
 _FIELD_TYPES = {"string", "number", "integer", "boolean"}
@@ -308,6 +319,15 @@ async def handle_memory_schema_approve(
     return MemorySchemaDecisionOutput(name=input.name, status=status, updated=True)
 
 
+def _own(input: MemoryRecordWriteInput) -> tuple[str, str, str] | None:
+    """The writer whose records alone a write reads and supersedes: the caller, for a
+    requirement, hypothesis or experiment record, each its writer's own. None for any other
+    schema, a decision's included, which keeps one record a key."""
+    if input.schema_name not in NON_DECISION_KINDS:
+        return None
+    return (input.agent, input.user_id, input.session_id)
+
+
 @dataclass(frozen=True)
 class _RecordFold:
     """What folding an incoming record onto the key's active record produced."""
@@ -360,65 +380,80 @@ def _record_key(
     return memory_key, key_source
 
 
-async def _fold_onto_active_record(
-    ch: CHClient,
+def _keeping_stated(
+    input: MemoryRecordWriteInput, prior: ActiveRecord, field_map: dict[str, dict[str, Any]]
+) -> MemoryRecordWriteInput:
+    """`input` with the status its writer stated in `prior` when it names none: only
+    `hypothesis.record` states one, and a revision through either op keeps it. The stated
+    time is the one a status read takes (`record_kinds.writer_assessment`), so keeping it
+    never moves it later."""
+    if not input.fields.keys().isdisjoint(STATED_FIELDS):
+        return input
+    told = writer_assessment(prior.record_json, prior.created_at)
+    if told is None:
+        return input
+    kept = {"stated_status": told.outcome, "stated_at": told.at.isoformat(), "stated_by": told.by}
+    # A schema registered by hand under the name may lack a field the prior record holds.
+    fields = {n: RecordFieldInput(value=v) for n, v in kept.items() if v and n in field_map}
+    return input.model_copy(update={"fields": {**input.fields, **fields}})
+
+
+def _fold_onto_active_record(
     input: MemoryRecordWriteInput,
     memory_key: str,
+    prior_row: ActiveRecord | None,
     record_json: dict[str, Any],
     *,
     record_id: str,
     version: int,
     now: datetime,
 ) -> _RecordFold:
-    """Field-level fold onto the active record for this key: an empty incoming field keeps
-    the survivor's value, spelling variants are agreement, lists union, and a real
-    disagreement is recorded with both values before the incoming one wins. A decision
-    record keeps nothing of the survivor."""
-    fold_out: dict[str, Any] = {}
-    superseded_id = ""
-    conflict_rows: list[dict[str, Any]] = []
-    filled_fields: list[str] = []
-    if memory_key:
-        prior_row = await active_record(
-            input.org, input.namespace, input.schema_name, memory_key, ch=ch
-        )
-        if prior_row is not None:
-            from server.memory.domain.record_fold import fold, restate
+    """Field-level fold onto `prior_row`, the active record for this key: an empty incoming
+    field keeps the survivor's value, spelling variants are agreement, lists union, and a
+    real disagreement is recorded with both values before the incoming one wins. A record
+    of a kind (decision, requirement, hypothesis, experiment) keeps nothing of the
+    survivor, which for a requirement, hypothesis or experiment is its own writer's
+    record."""
+    if prior_row is None:
+        return _RecordFold(record_json, {}, "", [], [])
+    from server.memory.domain.record_fold import fold, restate
 
-            try:
-                prior_json = json.loads(prior_row.record_json or "{}")
-            except json.JSONDecodeError:
-                prior_json = {}
-            # A decision is one writer's statement, and the survivor may be another
-            # writer's: keeping its fields would serve them past their writer's delete.
-            combine = restate if input.schema_name == SCHEMA_NAME else fold
-            result = combine(prior_json, record_json)
-            record_json = result.merged
-            filled_fields = list(result.filled_from_prior)
-            fold_out = result.as_dict()
-            superseded_id = prior_row.record_id
-            prior_mid = prior_row.memory_id
-            conflict_rows = [
-                {
-                    "org": input.org,
-                    "namespace": input.namespace,
-                    "schema_name": input.schema_name,
-                    "memory_key": memory_key,
-                    "field_name": str(c["field"]),
-                    "prior_value": json.dumps(c["prior"], default=str),
-                    "incoming_value": json.dumps(c["incoming"], default=str),
-                    "prior_record_id": superseded_id,
-                    "incoming_record_id": record_id,
-                    "prior_memory_id": prior_mid,
-                    "incoming_memory_id": input.memory_id,
-                    "detected_at": now,
-                    "resolved_at": None,
-                    "version": version,
-                    "tombstoned_at": None,
-                }
-                for c in result.changed
-            ]
-    return _RecordFold(record_json, fold_out, superseded_id, conflict_rows, filled_fields)
+    try:
+        prior_json = json.loads(prior_row.record_json or "{}")
+    except json.JSONDecodeError:
+        prior_json = {}
+    # A kind's record is one writer's statement, and a decision's survivor may be another
+    # writer's: keeping its fields would serve them past their writer's delete, and an
+    # emptied field could never clear.
+    combine = restate if input.schema_name in KINDS else fold
+    result = combine(prior_json, record_json)
+    conflict_rows = [
+        {
+            "org": input.org,
+            "namespace": input.namespace,
+            "schema_name": input.schema_name,
+            "memory_key": memory_key,
+            "field_name": str(c["field"]),
+            "prior_value": json.dumps(c["prior"], default=str),
+            "incoming_value": json.dumps(c["incoming"], default=str),
+            "prior_record_id": prior_row.record_id,
+            "incoming_record_id": record_id,
+            "prior_memory_id": prior_row.memory_id,
+            "incoming_memory_id": input.memory_id,
+            "detected_at": now,
+            "resolved_at": None,
+            "version": version,
+            "tombstoned_at": None,
+        }
+        for c in result.changed
+    ]
+    return _RecordFold(
+        result.merged,
+        result.as_dict(),
+        prior_row.record_id,
+        conflict_rows,
+        list(result.filled_from_prior),
+    )
 
 
 def _record_field_rows(
@@ -519,6 +554,25 @@ async def _carry_folded_fields(
 async def handle_memory_record_write(
     input: MemoryRecordWriteInput,
 ) -> MemoryRecordWriteOutput:
+    """`memory.record.write`: `write_record`, except that a hypothesis record naming its
+    stated status is refused. That status is `hypothesis.record`'s alone, stamped with the
+    server's time and the caller's actor from its token, and it outranks every earlier
+    experiment; the record keeps the one its writer stated."""
+    if input.schema_name == KINDS["hypothesis"].schema and (
+        named := [f for f in STATED_FIELDS if f in input.fields]
+    ):
+        raise ValidationError(
+            "stated_status, stated_at and stated_by are set by hypothesis.record",
+            reason="field_not_allowed",
+            field=named[0],
+        )
+    return await write_record(input)
+
+
+async def write_record(input: MemoryRecordWriteInput) -> MemoryRecordWriteOutput:
+    """Write a record of an active schema over the key's active record (its writer's own,
+    for a requirement, hypothesis or experiment), any field the schema holds. A hypothesis
+    record that names no stated field keeps its writer's stated status."""
     schema = await _schema_by_name(input.org, input.namespace, input.schema_name)
     if not schema or str(schema.get("status")) != "active":
         raise HTTPException(
@@ -537,6 +591,20 @@ async def handle_memory_record_write(
     memory_key, key_source = _record_key(input, field_defs)
 
     ch = get_client()
+    prior = (
+        await active_record(
+            input.org,
+            input.namespace,
+            input.schema_name,
+            memory_key,
+            identity=_own(input),
+            ch=ch,
+        )
+        if memory_key
+        else None
+    )
+    if prior is not None and input.schema_name == KINDS["hypothesis"].schema:
+        input = _keeping_stated(input, prior, field_map)
     record_id = str(uuid.uuid4())
     now = naive_utc_now()
     version = next_version()
@@ -545,8 +613,8 @@ async def handle_memory_record_write(
         name: (field.value if isinstance(field, RecordFieldInput) else field)
         for name, field in input.fields.items()
     }
-    fold = await _fold_onto_active_record(
-        ch, input, memory_key, record_json, record_id=record_id, version=version, now=now
+    fold = _fold_onto_active_record(
+        input, memory_key, prior, record_json, record_id=record_id, version=version, now=now
     )
     record_json = fold.record_json
     # Supersede prior active state for this logical key before inserting: every
@@ -563,6 +631,7 @@ async def handle_memory_record_write(
             close_at=input.valid_at or now,
             version=version,
             now=now,
+            identity=_own(input),
             ch=ch,
         )
 

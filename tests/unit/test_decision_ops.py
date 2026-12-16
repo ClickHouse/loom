@@ -196,7 +196,12 @@ class _CH:
             key = (params or {}).get("key")
             if key not in self.records:
                 return None
-            return {"rid": "rec-1", "mid": None, "record_json": json.dumps(self.records[key])}
+            return {
+                "rid": "rec-1",
+                "mid": None,
+                "record_json": json.dumps(self.records[key]),
+                "created_at": datetime(2026, 1, 1),
+            }
         live_rows = "FROM loom.memory FINAL" in sql and "memory_type = {schema:String}" in sql
         if live_rows and (params or {}).get("schema") == "decision":
             (key,) = (params or {})["keys"]
@@ -911,6 +916,50 @@ def test_ops_registered_and_search_accepts_decision_type() -> None:
     )
 
 
+def test_record_checks_its_depends_on_edges_as_relation_pairs(env, monkeypatch) -> None:
+    import server.memory.app.ops as mops
+    from server.memory.app import upstream_settle
+
+    _, _, h = env
+    seen: list[tuple[list[tuple[str, str]], str]] = []
+
+    async def check_edges(org, writer, wanted, statement, *, op):
+        seen.append((list(wanted), op))
+        return upstream_settle.DependsOnCheck()
+
+    async def linked(*rows):
+        return None
+
+    monkeypatch.setattr(upstream_settle, "check_edges", check_edges)
+    monkeypatch.setattr(mops, "link_edge", linked)
+    asyncio.run(h.handle_decision_record(record_input(depends_on=["fact:a", "fact:b"])))
+    assert seen == [([("fact:a", "depends_on"), ("fact:b", "depends_on")], "decision.record")]
+
+
+def test_a_failed_depends_on_edge_answers_the_decisions_refusal(env, monkeypatch) -> None:
+    import server.memory.app.ops as mops
+    from server.core.errors import DependsOnNotLinkedError
+    from server.memory.app import upstream_settle
+
+    _, _, h = env
+
+    async def check_edges(*_a, **_k):
+        return upstream_settle.DependsOnCheck()
+
+    async def refused(*rows):
+        raise TimeoutError("ClickHouse did not answer")
+
+    monkeypatch.setattr(upstream_settle, "check_edges", check_edges)
+    monkeypatch.setattr(mops, "link_edge", refused)
+    with pytest.raises(DependsOnNotLinkedError) as e:
+        asyncio.run(h.handle_decision_record(record_input(depends_on=["fact:a"])))
+    assert e.value.status_code == 503
+    assert (
+        e.value.message.startswith("decision ") and "call decision.record again" in e.value.message
+    )
+    assert e.value.extra["depends_on_failed"] == ["fact:a"]
+
+
 def test_a_failing_closing_check_still_records_the_decision(env, monkeypatch) -> None:
     _, calls, h = env
 
@@ -1416,7 +1465,7 @@ def test_a_refused_decision_is_counted_as_blacklisted(monkeypatch, env) -> None:
 
     ch, _, h = env
     counted: list[str] = []
-    monkeypatch.setattr(h, "count_write", counted.append)
+    monkeypatch.setattr(kind_records, "count_write", counted.append)
     ch.blocked = ["do-not-store-this-phrase"]
     with pytest.raises(HTTPException):
         asyncio.run(h.handle_decision_record(record_input(reasoning="do-not-store-this-phrase")))
@@ -1458,7 +1507,7 @@ def test_a_failed_blacklist_read_is_counted_as_an_error(monkeypatch, env) -> Non
 
     _, calls, h = env
     counted: list[str] = []
-    monkeypatch.setattr(h, "count_write", counted.append)
+    monkeypatch.setattr(kind_records, "count_write", counted.append)
 
     async def unreadable(*, org, namespace, value, policy=None):
         raise RuntimeError("ClickHouse is down")
