@@ -6936,7 +6936,18 @@ full stop covers it.
      `tests/integration/test_knowledge_uploads_pg.py` check the paths; the
      mixed-version gate does not check this rule.
 
-357. **The ledger row and the rate buckets of a call whose namespace the gate does not
+357. **Explore's draft buttons and the redraft a note names are N's only**
+     (`code.draft_targets`, no migration): N serves the op, and N's dashboard calls it and
+     `code.draft_doc`. An N-1 replica answers both with a 404 that carries no code, which
+     the Explore panel reads as an absent op: it shows no button, or after a click says
+     the server does not draft documents from code. `code.draft_doc` keeps rule 350's
+     gate. A mark note of N names the command that drafts a code document again while its
+     live text is the drafted text; N-1's names the usual fix, so only the text differs.
+     N reads the drafted hash from the document's existing `metadata` and
+     `content_sha256` columns; nothing is stored. The mixed-version gate does not check
+     this rule.
+
+358. **The ledger row and the rate buckets of a call whose namespace the gate does not
      check follow N's rules on N only** (no migration, no stored form, no statement):
      N files the ledger row of a call to an op that skips the gate's namespace check and
      names a namespace in one of its input fields, or to a code op that skips that check,

@@ -8166,6 +8166,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::CodeDraftDocOutput>, crate::CallFailure> {
         self.call("code.draft_doc", &request, options).await
     }
+    /// Call `code.draft_targets`.
+    pub async fn code_draft_targets(
+        &self,
+        request: crate::CodeDraftTargetsInput,
+    ) -> Result<crate::CodeDraftTargetsOutput, crate::Error> {
+        self.code_draft_targets_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.draft_targets` with per-request options and metadata.
+    pub async fn code_draft_targets_with_options(
+        &self,
+        request: crate::CodeDraftTargetsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodeDraftTargetsOutput>, crate::CallFailure> {
+        self.call("code.draft_targets", &request, options).await
+    }
     /// Call `policy.set`.
     pub async fn policy_set(
         &self,

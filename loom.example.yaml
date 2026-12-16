@@ -3207,6 +3207,15 @@ settings:
   # Most transition events written per distilled session. [live]
   # observe_extract_max_events_per_session: 12
 
+  # Seconds a failed or empty ready session waits before a pass retakes it, doubled per
+  # further failure up to the cap; the default outlasts a pass and its interval. Above
+  # 0. [live]
+  # observe_extract_backoff_base_seconds: 1800
+
+  # Longest wait, in seconds, of a ready session whose distillation keeps failing. Above
+  # 0. [live]
+  # observe_extract_backoff_cap_seconds: 21600
+
   # Tool names (case-insensitive globs, comma-separated) whose observations are stored
   # content-less and already distilled: loom's own MCP tools (observing one copies a
   # memory outside the key the user can delete) and the harness's meta tools, which say
