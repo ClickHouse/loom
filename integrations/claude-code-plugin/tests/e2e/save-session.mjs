@@ -10,11 +10,16 @@
 // LOOM_API_KEY holds the token. The checkout is on feat/save and its
 // transcript holds 3 prompts and 3 replies, one of them a decision. Scenario
 // `save` types `loom: save`, waits up to 150 s for the save's outcome in the
-// session's notices file, then types a second prompt. `review` does the same
-// with capture review on. `off` types `loom: off-record`, then `loom: save`,
-// then the second prompt. The report is {session_id, save_id, outputs:
-// {save, next}: the hook's parsed stdout, notices: the notices file's events,
-// requests: [{at_ms, path, headers, body}] for the memory and brief posts}.
+// session's notices file, searches as another session on the branch would for
+// what the save kept until 60 s after the switch, then types a second prompt
+// and keeps the recorder up until the server answered the brief's post, within
+// the same 150 s. `review` does the same with capture review on. `off` types
+// `loom: off-record`, then `loom: save`, then the second prompt. The report is
+// {session_id, save_id, switch_ms: when the save was typed, found_ms: when the
+// first search that served a key the save kept started (null when none did),
+// outputs: {save, next}: the hook's parsed stdout, notices: the notices file's
+// events, requests: [{at_ms, answered_ms, path, headers, body}] for the memory
+// and brief posts}.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -36,6 +41,11 @@ const USAGE =
 // The posts a test reads back; every other request is forwarded and not kept.
 const KEPT_OPS = new Set(["/v1/memory.set_from_messages", "/v1/session.brief_save"]);
 const OUTCOME_MS = 150_000;
+const OUTCOMES = ["done", "failed", "unknown"];
+// A saved fact is findable from another session within this long of the switch.
+const FINDABLE_MS = 60_000;
+// Another session's search for the decision the transcript states.
+const QUERY = "export job retry policy exponential backoff";
 // The session's turns: the person states one decision the save must keep.
 const TURNS = [
   ["Which retry policy should the export job use?", "Exponential backoff or a fixed delay both fit the job."],
@@ -69,9 +79,11 @@ async function recorder(target) {
       const body = Buffer.concat(chunks);
       const headers = { ...req.headers };
       for (const h of ["host", "connection", "content-length", "transfer-encoding", "keep-alive"]) delete headers[h];
+      let kept = null;
       if (KEPT_OPS.has(req.url)) {
         const { authorization: _, ...shown } = headers;
-        requests.push({ at_ms: Date.now(), path: req.url, headers: shown, body: JSON.parse(body.toString("utf8")) });
+        kept = { at_ms: Date.now(), path: req.url, headers: shown, body: JSON.parse(body.toString("utf8")) };
+        requests.push(kept);
       }
       try {
         const r = await fetch(new URL(req.url, target), {
@@ -85,6 +97,7 @@ async function recorder(target) {
         res.writeHead(502);
         res.end();
       }
+      if (kept) kept.answered_ms = Date.now();
     });
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
@@ -134,14 +147,34 @@ function transcriptRows(sid) {
   ]);
 }
 
-/** The first outcome event of save `id` in the session's notices file, within `OUTCOME_MS`. */
-async function outcome(sid, tmp, id) {
-  const deadline = Date.now() + OUTCOME_MS;
+/** The first truthy answer of `check`, asked every `everyMs` until `deadline`
+ *  (epoch ms) and at least once; null when none came. */
+async function until(check, deadline, everyMs = 500) {
   for (;;) {
-    const ev = readNotices(sid, { tmp }).find((e) => e.id === id && ["done", "failed", "unknown"].includes(e.e));
-    if (ev || Date.now() > deadline) return ev ?? null;
-    await delay(500);
+    const answer = await check();
+    if (answer || Date.now() > deadline) return answer || null;
+    await delay(everyMs);
   }
+}
+
+/** When the first search that served one of `keys` started (epoch ms), asked
+ *  every 2 s until `deadline` from no session, on the repository and branch of
+ *  the save's post `post`; null when none did. */
+function foundAt(opts, post, keys, deadline) {
+  const line = Object.fromEntries(
+    ["x-loom-repo", "x-loom-branch"].filter((h) => post.headers[h]).map((h) => [h, post.headers[h]]),
+  );
+  const search = async () => {
+    const at = Date.now();
+    const r = await fetch(new URL("/v1/memory.search", opts.server), {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${process.env.LOOM_API_KEY}`, ...line },
+      body: JSON.stringify({ org: opts.org, namespace: opts.namespace, query: QUERY, top_k: 20 }),
+    }).catch(() => null);
+    const hits = r?.ok ? ((await r.json()).results ?? []) : [];
+    return hits.some((h) => keys.includes(h.memory_key)) && at;
+  };
+  return until(search, deadline, 2000);
 }
 
 async function main() {
@@ -185,12 +218,27 @@ async function main() {
   };
   const outputs = {};
   let saveId = "";
+  let switchMs = 0;
+  let foundMs = null;
   try {
     if (opts.scenario === "off") outputs.off = await prompt("loom: off-record");
+    switchMs = Date.now();
     outputs.save = await prompt("loom: save");
-    saveId = readNotices(sid, { tmp: box.tmp }).find((e) => e.e === "sent" && e.trigger === "save")?.id ?? "";
-    if (saveId && !(await outcome(sid, box.tmp, saveId))) throw new Error(`save ${saveId} had no outcome`);
+    const notices = () => readNotices(sid, { tmp: box.tmp });
+    saveId = notices().find((e) => e.e === "sent" && e.trigger === "save")?.id ?? "";
+    const deadline = switchMs + OUTCOME_MS;
+    if (saveId) {
+      const done = await until(() => notices().find((e) => e.id === saveId && OUTCOMES.includes(e.e)), deadline);
+      if (!done) throw new Error(`save ${saveId} had no outcome`);
+      // Before the second prompt and the brief, which do not bear on when the save was findable.
+      const post = rec.requests.find((r) => r.path === "/v1/memory.set_from_messages");
+      if (post && done.keys?.length) foundMs = await foundAt(opts, post, done.keys, switchMs + FINDABLE_MS);
+    }
     outputs.next = await prompt("Set the retry policy in the config now.");
+    // The brief moves in a flusher of its own, whose post the recorder must
+    // see through before it closes.
+    const briefAnswered = () => rec.requests.some((r) => r.path === "/v1/session.brief_save" && r.answered_ms);
+    if (saveId) await until(briefAnswered, deadline);
   } finally {
     rec.close();
     fs.writeFileSync(
@@ -198,6 +246,8 @@ async function main() {
       JSON.stringify({
         session_id: sid,
         save_id: saveId,
+        switch_ms: switchMs,
+        found_ms: foundMs,
         outputs,
         notices: readNotices(sid, { tmp: box.tmp }),
         requests: rec.requests,

@@ -274,3 +274,19 @@ export function takeNotices(sid, now = Date.now(), { agentKeys = true, skip, tmp
   for (const ev of due.told) appendNotice(file, ev);
   return due;
 }
+
+const joined = (a, b) => [a, b].filter(Boolean).join(" ");
+
+/**
+ * A prompt's answer `lines` ({person, agent, startedId?}) followed by what this
+ * session's earlier saves kept that is due now, leaving out the save
+ * `startedId` names, whose line comes at a later prompt. Where the agent never
+ * reads the person's line (`personToAgent`: Claude Code shows it to the person
+ * alone), the agent gets it for each part with no agent line of its own. Call
+ * it only for a prompt that reaches the model: what it returns is told.
+ */
+export function withDueNotices(sid, lines, { agentKeys = true, personToAgent = false, now = Date.now(), tmp } = {}) {
+  const due = takeNotices(sid, now, { agentKeys, skip: new Set([lines.startedId].filter(Boolean)), tmp });
+  const agentOf = (part) => part.agent || (personToAgent ? part.person : "");
+  return { person: joined(lines.person, due.person), agent: joined(agentOf(lines), agentOf(due)) };
+}

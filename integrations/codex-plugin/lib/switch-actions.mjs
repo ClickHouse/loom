@@ -27,8 +27,9 @@ export const SAVE_TIMEOUT_MS = 120_000;
 export const SAVE_LEASE_WAIT_MS = 2_000;
 /** A save's requests name it, so its cost and use can be counted. */
 export const SAVE_HEADERS = { "x-loom-hook-name": "loom-save" };
-// Past this age turns handed off are findable: the line stops saying they may not be yet.
-const FINDABLE_MS = 600_000;
+// From this age, in the whole minutes spokenAge prints, turns handed off are
+// findable: the line stops saying they may not be yet.
+const FINDABLE_MINUTES = 10;
 
 const DEPS = { memoryHandOff, briefHandOff, resolveToken };
 
@@ -45,7 +46,7 @@ const startedLine = (r) =>
 
 /** The line for a save with nothing new since a hand-off `ageMs` ago. */
 const nothingLine = (ageMs) =>
-  `Loom: nothing to save. Loom took this session's turns ${spokenAge(ageMs)} ago${ageMs < FINDABLE_MS ? "; they can take a minute to be findable" : ""}.`;
+  `Loom: nothing to save. Loom took this session's turns ${spokenAge(ageMs)} ago${Math.round(ageMs / 60_000) < FINDABLE_MINUTES ? "; they can take a minute to be findable" : ""}.`;
 const FEW_LINE = "Loom: nothing to save yet; this session has fewer than 2 turns.";
 const MEMORY_OFF_LINE = "Loom: session memory is off here, so nothing was saved.";
 

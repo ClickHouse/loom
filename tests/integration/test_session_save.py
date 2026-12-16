@@ -2,7 +2,8 @@
 brief, and the next prompt says what the save kept. One session per scenario
 (`integrations/claude-code-plugin/tests/e2e/save-session.mjs`) types the switch in a
 checkout on `feat/save` whose transcript holds three prompts and three replies, waits for
-the save's outcome, then types another prompt.
+the save's outcome, searches for what it kept as another session would, then types
+another prompt.
 
 Runs against a real Control Plane + ClickHouse (LOOM_BASE_URL, LOOM_CH_*), with node and
 git on PATH for the plugin session.
@@ -20,7 +21,6 @@ from typing import Any
 import httpx
 import pytest
 
-from tests.integration._eventually import wait_until
 from tests.integration._resources import ch_target, unique_org
 from tests.integration.test_proposals_own import needs_own
 
@@ -31,6 +31,8 @@ KEPT = re.compile(r"Loom kept (?:1 memory|\d+ memories) from your save: ")
 REVIEW = re.compile(r"Loom: (?:1 memory|\d+ memories) from your save waits? for your review")
 NONE = "Loom: nothing new to keep from your save."
 STILL_OFF = "Loom: still off the record; nothing was saved."
+# A saved fact is findable from another session within this long of the switch.
+FINDABLE_MS = 60_000
 
 
 def _call(base: str, token: str, op: str, body: dict[str, Any], **headers: str) -> dict[str, Any]:
@@ -112,8 +114,7 @@ def test_the_next_prompt_reports_the_save(control_plane_url: str, saved: dict[st
     line = _next_line(saved)
     assert KEPT.search(line), line
     assert NONE not in line
-    post = _save_post(saved)
-    body = post["body"]
+    body = _save_post(saved)["body"]
     listed = _call(
         control_plane_url,
         saved["token"],
@@ -129,32 +130,17 @@ def test_the_next_prompt_reports_the_save(control_plane_url: str, saved: dict[st
     rows = listed["entries"]
     assert rows, listed
     assert all(r.get("session_id") == saved["session_id"] for r in rows), rows
-    keys = {r["memory_key"] for r in rows}
-    line_headers = {
-        h: post["headers"][h.lower()]
-        for h in ("X-Loom-Repo", "X-Loom-Branch")
-        if h.lower() in post["headers"]
-    }
-
-    def found() -> bool:
-        hits = _call(
-            control_plane_url,
-            saved["token"],
-            "memory.search",
-            {
-                **saved["scope"],
-                "query": "export job retry policy exponential backoff",
-                "top_k": 20,
-            },
-            **line_headers,
-        )
-        return bool(keys & {h.get("memory_key") for h in hits.get("results", [])})
-
-    wait_until(found, max_wait=60, interval=2, description="another session to find the save")
+    # The driver searched from no session on the save's repository and branch, from the
+    # save's outcome until FINDABLE_MS after the switch, before anything else ran.
+    found = saved["found_ms"]
+    assert found is not None, "no search found the save within 60 s of the switch"
+    assert found - saved["switch_ms"] <= FINDABLE_MS, found - saved["switch_ms"]
 
 
 def test_the_brief_moved_with_trigger_stop(control_plane_url: str, saved: dict[str, Any]) -> None:
+    # The driver returns once the server answered the brief's post, so one read sees it.
     [post] = _posts(saved, "/v1/session.brief_save")
+    assert post.get("answered_ms"), post
     body = post["body"]
     assert body["trigger"] == "stop"
     assert body["brief_key"].endswith("/feat-save"), body["brief_key"]
@@ -165,6 +151,8 @@ def test_the_brief_moved_with_trigger_stop(control_plane_url: str, saved: dict[s
         {**saved["scope"], "agent": body["agent"], "brief_key": body["brief_key"]},
     )
     assert got["found"] and got["brief_key"] == body["brief_key"], got
+    assert got["trigger"] == "stop", got
+    assert saved["session_id"] in got["source_sessions"], got
 
 
 def test_a_user_pinned_token_reports_the_save(

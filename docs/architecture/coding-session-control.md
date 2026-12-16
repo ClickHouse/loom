@@ -430,12 +430,43 @@ held, the save posts with `defer: true`, joins the queue behind them in the sess
 order, and reports through the deferred path. A session with no queued window makes no
 extra request. The check runs on the client, so it also holds against an earlier server.
 
+### Outcomes
+
+The flusher classes the post's answer as it does for any hand-off (`outcomeOf` in
+`lib/flush-job.mjs`) and writes the outcome to the notices file (`runReport`). It polls
+for at most 10 minutes from the post's answer (`SAVE_POLL_MS`), each request bounded at
+15 seconds:
+
+- **Refused or unreached** (a 3xx or 4xx, a 5xx with a Loom error code, or no request
+  reached the server): the cursor rolls back, so the turns go again at the session's next
+  capture, and the line says the save failed, with the reason, and offers `loom: save` to
+  retry now. After a 401 or 403 it says this token cannot save here, so nothing was kept,
+  and promises no retry, since the same token fails again.
+- **Unknown** (no answer in time, a reset, a 5xx without a Loom error body,
+  `EXTRACTION_QUEUE_UNAVAILABLE` or `outcome_unknown`): the cursor stays moved and the
+  window is never resent, since a resend could extract it twice. The flusher lists the
+  rows tagged `save:<id>` every 30 seconds (`LIST_POLL_MS`) and reports the first list
+  that finds any; with none by the deadline, the line says Loom could not confirm what
+  the save kept.
+- **Deferred** (a reply with a queue id, as after the order check): the flusher asks
+  memory.extraction_status_mine every 15 seconds (`STATUS_POLL_MS`) and lists the rows
+  once the batch is done. A batch that failed, that the server does not know for the
+  token, or that is not done by the deadline reads as could not confirm.
+- **Inline** (an answer with no queue id): the flusher lists the rows at once, and the line names
+  what was kept, what waits for review, or that nothing was new; a list that fails reads
+  as could not confirm.
+- **Pending**: a save with no outcome yet is said to be still being processed, once,
+  and its outcome comes with a later prompt. A flusher that died writes no outcome, so
+  its save reads as could not confirm 60 seconds (`UNCONFIRMED_GRACE_MS`) past the
+  latest the flusher runs, or at once when a later hand-off of the session was sent
+  while the save held no queue id.
+
 ### Delivery
 
 The save's flusher writes what the save kept to the session's notices file
 (`lib/save-report.mjs`): the counts kept and held, the first titles and keys, or why it
 failed. The next prompt that reaches the model reports it: the prompt hook calls
-`takeNotices` with the started save's id skipped, so a save is never reported as pending
+`withDueNotices` with the started save's id skipped, so a save is never reported as pending
 in its own answer, and puts the due lines after the switch's own. A prompt Claude Code
 blocks delivers none; they wait for the next one. Under Codex the lines reach the agent
 in its context with the lead that asks it to relay them. A `loom: save` line that reaches

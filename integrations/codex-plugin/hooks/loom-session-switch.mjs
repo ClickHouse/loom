@@ -22,10 +22,8 @@
 import { hookClient } from "../lib/hook-client.mjs";
 import { planeEnabled, readStdinJson, runHookMain, scheduleExit } from "../lib/loom-client.mjs";
 import { relayContext, switchContext } from "../lib/run-hook.mjs";
-import { takeNotices } from "../lib/save-report.mjs";
+import { withDueNotices } from "../lib/save-report.mjs";
 import { applyPromptSwitch } from "../lib/session-switches.mjs";
-
-const join = (a, b) => [a, b].filter(Boolean).join(" ");
 
 async function main() {
   if (!planeEnabled("ledger")) return scheduleExit(0);
@@ -40,13 +38,10 @@ async function main() {
     scheduleExit(0, SWITCH_ACTION_MS + 1000);
     done = await runSwitchAction(switched, payload);
   } else scheduleExit(0);
-  // Not the save this prompt started, whose line comes at a later prompt.
-  const skip = new Set([done.startedId].filter(Boolean));
-  const due = takeNotices(payload.session_id, Date.now(), { agentKeys: !switched.view.off, skip });
-  const context = relayContext(
-    { ...switched, person: join(done.person, due.person), agent: join(done.agent, due.agent) },
-    client,
-  );
+  // Every prompt reaches the model, so what earlier saves kept is due here. The
+  // person's line is relayed whole, so the agent's lines stay their own.
+  const lines = withDueNotices(payload.session_id, done, { agentKeys: !switched.view.off });
+  const context = relayContext({ ...switched, ...lines }, client);
   return context
     ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: context } }
     : undefined;

@@ -102,7 +102,7 @@ import { readStdinText } from "../lib/hook-stdin.mjs";
 import { keepRunBegin, runLedgerEnabled, switchContext } from "../lib/run-hook.mjs";
 import { prCallOf } from "../lib/run-code.mjs";
 import { SIGNAL_EVENTS, claimSend, endRunState, noteSignal, progressDue, snapshotOf } from "../lib/run-progress.mjs";
-import { takeNotices } from "../lib/save-report.mjs";
+import { failedLine, withDueNotices } from "../lib/save-report.mjs";
 import { applyPromptSwitch, noRecallNow, offView } from "../lib/session-switches.mjs";
 import { commandText, readsOnly } from "../lib/shell-command.mjs";
 import { useHooksServer } from "../lib/plugin-options.mjs";
@@ -295,16 +295,14 @@ function run(raw, names, payload, waits, opts) {
 }
 
 /** A switch's action (applyPromptSwitch's `action`), its library loaded for it
- *  alone: its answer, or the switch's own where the library does not load.
+ *  alone: its answer, or that the save failed where the library does not load.
  *  Never rejects. */
 function act(switched, payload) {
   return import("../lib/switch-actions.mjs").then(
     ({ runSwitchAction }) => runSwitchAction(switched, payload),
-    () => switched,
+    () => ({ person: failedLine("plugin error"), agent: "" }),
   );
 }
-
-const join = (a, b) => [a, b].filter(Boolean).join(" ");
 
 /** Whether the scripts `names` record anything of `payload` at `event`. After
  *  a tool call loom-capture records an observation (`recordsToolCall`, never
@@ -460,19 +458,12 @@ async function hook(script, event, client) {
     (await import("../lib/command-flags.mjs")).endFlags(payload.session_id);
     (await import("../lib/command-cost.mjs")).endCommands(payload.session_id);
   }
-  let lines = switched;
-  if (prompt) {
-    // The prompt reaches the model: what earlier saves kept is due, but not
-    // the save this prompt started, whose line comes at a later one. The
-    // agent reads the person's line where a part has no line of its own.
-    const done = acted ? await acted : switched;
-    const skip = new Set([done.startedId].filter(Boolean));
-    const due = takeNotices(payload.session_id, Date.now(), { agentKeys: !off, skip });
-    lines = {
-      person: join(done.person, due.person),
-      agent: join(done.agent || done.person, due.agent || due.person),
-    };
-  }
+  // The prompt reaches the model: what earlier saves kept is due after its
+  // own lines. The systemMessage is the person's alone, so the agent reads the
+  // person's line where a part has no line of its own.
+  const lines = prompt
+    ? withDueNotices(payload.session_id, acted ? await acted : switched, { agentKeys: !off, personToAgent: true })
+    : switched;
   const answer = mergedAnswer(event, waited ? await waited : [], lines);
   // Exits itself: a host that never closes stdin would hold the process open.
   if (answer) printHookAnswer(answer, () => process.exit(0));

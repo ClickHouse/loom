@@ -87,6 +87,8 @@ test("an old hand-off drops the findable clause", async () => {
     "Loom: nothing to save. Loom took this session's turns 9 minutes ago; they can take a minute to be findable.",
   );
   assert.equal((await at(10 * MIN)).person, "Loom: nothing to save. Loom took this session's turns 10 minutes ago.");
+  // An age spoken as 10 minutes drops it too, so the line never contradicts itself.
+  assert.equal((await at(9.5 * MIN)).person, "Loom: nothing to save. Loom took this session's turns 10 minutes ago.");
   assert.equal((await at(3 * 3600_000)).person, "Loom: nothing to save. Loom took this session's turns 3 hours ago.");
 });
 
