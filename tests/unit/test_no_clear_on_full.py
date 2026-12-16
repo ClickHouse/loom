@@ -151,6 +151,7 @@ UNBOUNDED: dict[str, str] = {
     "server/knowledge/app/extractors.py::_unreadable": _CODE_KEYED,
     "server/knowledge/app/grep.py::_ORG_SLOTS": "in-flight: an org's running knowledge.grep calls, deleted when the count returns to 0",
     "server/knowledge/app/lexical_leg.py::_COUNTERS": _CODE_KEYED,
+    "server/knowledge/store/pg_documents.py::_taking_back": _IN_FLIGHT,
     "server/knowledge/workers/chunk_terms.py::_INSTRUMENTS": _CODE_KEYED,
     "server/llm/customer.py::_logged_at": _CODE_KEYED,
     "server/llm/gateway.py::_logged_at": "code-keyed: one entry per gateway status and code",

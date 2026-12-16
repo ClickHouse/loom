@@ -11,9 +11,11 @@ documents", describes the tables and the order.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import time
-from collections.abc import Mapping, Sequence, Set
+from collections.abc import AsyncIterator, Mapping, Sequence, Set
+from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
@@ -875,6 +877,49 @@ async def settled_age(after: datetime | None = None) -> float:
     return float(age or 0)
 
 
+# The take-backs of a namespace this process is sending, each entry a lock and its users:
+# they wait for one Postgres lock, so they go one at a time and hold one short place.
+_taking_back: dict[tuple[str, str], tuple[asyncio.Lock, int]] = {}
+
+
+@asynccontextmanager
+async def _take_back_turn(org: str, namespace: str) -> AsyncIterator[None]:
+    """This process's turn to take a commit of the namespace back, waited for until the
+    request's write deadline (504 past it)."""
+    key = (org, namespace)
+    lock, users = _taking_back.get(key, (asyncio.Lock(), 0))
+    _taking_back[key] = (lock, users + 1)
+    try:
+        try:
+            await asyncio.wait_for(lock.acquire(), write_deadline.left_s())
+        except TimeoutError:
+            raise write_deadline.refusal("a Postgres commit") from None
+        try:
+            yield
+        finally:
+            lock.release()
+    finally:
+        lock, users = _taking_back[key]
+        if users == 1:
+            del _taking_back[key]
+        else:
+            _taking_back[key] = (lock, users - 1)
+
+
+async def _lock_alone_until_deadline(conn: Any, org: str, namespace: str) -> None:
+    """The namespace's document lock alone, waited for until the request's write deadline
+    (504 past it)."""
+    try:
+        await conn.execute(
+            f"SELECT pg_advisory_xact_lock({pg.KNOWLEDGE_LOCK_KEY})",
+            org,
+            namespace,
+            timeout=write_deadline.left_s(),
+        )
+    except TimeoutError:
+        raise write_deadline.refusal("a Postgres commit") from None
+
+
 async def drop_version(org: str, namespace: str, source_uri: str, version: int) -> list[float]:
     """Delete the source's head while it is `version`, and that version's delivery: a
     commit its writer takes back. Returns the seconds left on the deleted delivery's
@@ -882,28 +927,15 @@ async def drop_version(org: str, namespace: str, source_uri: str, version: int) 
     a holder of it may still land the row. Errors answer as `pg.transaction`'s do.
 
     It holds the namespace's document lock alone, as it may delete the source's key
-    (`DROP_KEYS`): no commit is then between making the key and committing the rows
-    sealed under it. An erasure holds that lock across its ClickHouse reads, and a
-    take-back cut off leaves its copy half removed, so it waits on a short session with
-    no statement timeout, until the request's write deadline (504 past it, where the
-    commit is refused anyway). Not on a long one: an erasure in this process, often the
-    one the caller takes its commit back for, holds that place for its whole run. The
-    caller has committed to the take-back, so a request waits for the short place as
-    background work does."""
+    (`DROP_KEYS`), and waits for it on a short session, one take-back of the namespace at
+    a time in this process, until the request's write deadline (504 past it):
+    docs/operations/postgres.md says why."""
     with pg.background_waits():
-        async with pg.dedicated() as conn:
+        async with _take_back_turn(org, namespace), pg.dedicated() as conn:
             committing = False
             try:
                 async with conn.transaction():
-                    try:
-                        await conn.execute(
-                            f"SELECT pg_advisory_xact_lock({pg.KNOWLEDGE_LOCK_KEY})",
-                            org,
-                            namespace,
-                            timeout=write_deadline.left_s(),
-                        )
-                    except TimeoutError:
-                        raise write_deadline.refusal("a Postgres commit") from None
+                    await _lock_alone_until_deadline(conn, org, namespace)
                     live = await conn.fetchval(
                         "DELETE FROM loom.knowledge_heads WHERE org = $1 AND namespace = $2 "
                         "AND source_uri = $3 AND version = $4 RETURNING NOT deleted",

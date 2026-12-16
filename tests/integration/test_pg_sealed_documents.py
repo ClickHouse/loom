@@ -297,15 +297,14 @@ async def loom_sessions(
         await pg.close_pool()
 
 
-def _take_back_in_a_request() -> asyncio.Task[list[float]]:
-    """`drop_version` of kb://a's version 3 in a task of its own, as a request runs it:
-    its waits for a session end at `pg_acquire_wait_ms`, and its commit at the write
-    deadline."""
+def _take_back_in_a_request(uri: str = "kb://a") -> asyncio.Task[list[float]]:
+    """`drop_version` of the source's version 3 in a task of its own, run as a request
+    runs it: in a context answering a request, with a write deadline."""
 
     async def take_back() -> list[float]:
         pg.answer_request()
         write_deadline.start()
-        return await pg_documents.drop_version("o", "n", "kb://a", 3)
+        return await pg_documents.drop_version("o", "n", uri, 3)
 
     return asyncio.create_task(take_back())
 
@@ -390,6 +389,51 @@ async def test_a_take_back_in_a_request_waits_for_a_short_place_as_background_wo
     await asyncio.wait_for(_take_back_in_a_request(), 5)
     await writing
     assert ("n", name_key_id("kb://a")) not in await _keys(conn)
+
+
+async def _lock_waits(conn: Any) -> int:
+    return int(
+        await conn.fetchval(
+            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+        )
+    )
+
+
+async def test_a_namespaces_take_backs_hold_one_short_place_while_an_erasure_holds_its_lock(
+    conn: Any, dsn: str, loom_sessions: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A move's four take-backs of one namespace, waiting behind an erasure's lock, wait
+    in turn on one short place of the chart's three: a source write's lock session opens
+    meanwhile, and every take-back finishes once the erasure lets go."""
+    import asyncpg
+
+    uris = ["kb://a", "kb://b", "kb://c", "kb://d"]
+    await _document(conn, "n", "kb://c", "u1", content="the text of c")
+    await _document(conn, "n", "kb://d", "u2", content="the text of d")
+    await _seal(conn)
+    monkeypatch.setattr(settings, "pg_dedicated_max_sessions", 3)
+    erasure = await asyncpg.connect(dsn)
+    try:
+        async with erasure.transaction():
+            await erasure.execute(
+                f"SELECT pg_advisory_xact_lock({pg.KNOWLEDGE_LOCK_KEY})", "o", "n"
+            )
+            take_backs = [_take_back_in_a_request(uri) for uri in uris]
+            for _ in range(50):
+                if await _lock_waits(conn):
+                    break
+                await asyncio.sleep(0.1)
+            # Past the statement timeout: how long a fourth session waits for a place.
+            await asyncio.sleep(0.6)
+            assert await _lock_waits(conn) == 1
+            async with pg.lock_session():
+                pass
+            assert not any(t.done() for t in take_backs)
+    finally:
+        await erasure.close()
+    await asyncio.wait_for(asyncio.gather(*take_backs), 5)
+    assert await pg_documents.heads("o", "n", uris) == {}
+    assert not {k for k in await _keys(conn) if k[0] == "n"}
 
 
 async def test_a_read_leaves_an_unbacked_head_while_a_commit_holds_its_namespace(

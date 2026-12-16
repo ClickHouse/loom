@@ -109,17 +109,21 @@ Sessions outside the pool take a place of their class first, waiting as above:
 Work with no statement timeout takes the long class, with two exceptions. A knowledge
 take-back waits for its namespace's document lock on a short place, until its request's
 write deadline: an erasure in the process, often the one the take-back is for, holds the
-long place for its whole run. And in a CLI process nothing else competes for the short
-places, so the reads and copies of a `loom authority migrate` pre-copy take short ones. The
-pass holds its lock on a long place, so they still open under a short cap of 1.
+long place for its whole run, and its step holds that lock across its ClickHouse reads. A
+process sends one take-back of a namespace at a time, since they all wait for that lock, so
+a move's take-backs hold one short place between them. And in a CLI process nothing else
+competes for the short places, so the reads and copies of a `loom authority migrate`
+pre-copy take short ones. The pass holds its lock on a long place, so they still open under
+a short cap of 1.
 
-A regression suite write holds its short place for its namespace lock's wait (2 s at
-most) and its Postgres reads and insert. A publish that changes a suite's requirement
-also waits there for its audit row's ClickHouse insert, so a slow ClickHouse holds that
-one longer. Suite writes and document source writes share the short places, and nothing
-reserves one for either: the chart's three are sized for a source write beside two suite
-writes, and a request that finds all of them in use waits `pg_acquire_wait_ms` and
-answers 503 `OVERLOADED`. A suite write refused this way sends nothing.
+A regression suite write holds its short place for its namespace lock's wait (2 s at most)
+and its Postgres reads and insert. A publish that changes a suite's requirement also waits
+there for its audit row's ClickHouse insert, so a slow ClickHouse holds that one longer.
+Suite writes, document source writes and take-backs share the short places, and nothing
+reserves one for any of them: the chart's three are sized for a source write beside two
+suite writes, or beside one suite write and a namespace's take-backs waiting out an erasure.
+A request that finds all of them in use waits `pg_acquire_wait_ms` and answers 503
+`OVERLOADED`. A suite write refused this way sends nothing.
 
 `loom.pg.overloaded_total` counts each wait that ran out by `kind`: `pool` and a class
 name for requests and background work, and `proof` for a retirement proof that waited
