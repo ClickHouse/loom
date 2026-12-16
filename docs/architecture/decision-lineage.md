@@ -208,9 +208,10 @@ knowledge document, so `extract_document` loads a document into an `ExtractSourc
 - **Held candidates.** The support check reads, beside the extractor's stored rows, the
   lines of the PR's unedited Loom block (`block:<i>`), the statements of the team
   decisions the PR's linked runs recorded in the trunk (`run:<i>`, at most 5 runs and 50
-  decisions), and the decisions a person deleted (`deleted:<i>`). A candidate it names as
-  the same as one of them writes nothing and reports `already_in_block`,
-  `already_recorded` or `deleted_by_person`. Those ids never enter the verdicts on stored
+  decisions), and the decisions a person deleted (`deleted:<i>`, at most
+  `LOOM_MEMORY_DECISION_EXTRACT_KNOWN_MAX`). A candidate it names as the same as one of
+  them writes nothing and reports `already_in_block`, `already_recorded` or
+  `deleted_by_person`. Those ids never enter the verdicts on stored
   rows, so the retire step never judges them. A held candidate does not keep the retire
   step off the extractor's own row under its key: a row the description no longer states
   is deleted, or tagged `source-changed`, as any other.
@@ -222,14 +223,15 @@ knowledge document, so `extract_document` loads a document into an `ExtractSourc
   the source names, under any other trace (`lineage.deleted_by_principal`), and whose
   outcome quote the source still holds, is a decision a principal deleted
   (`memory.delete`, `memory.apply`, `memory.move`, a blacklist sweep). A candidate under
-  that key, or one the support check matches to it, writes nothing. A row the cascade
+  any such key, listed or past the cap, or one the support check matches to a listed
+  one, writes nothing. A row the cascade
   deleted is written again while the source states it. A pipeline that comes to
   tombstone extractor rows must drop or mark their edges, or its deletes read as a
   person's. An extractor of an earlier build tombstoned the row first and dropped the
   edge after, so where that drop failed the edge stays `live` under the extractor's own
   tombstone: nothing stored tells it from a person's `memory.delete_version`, and the
   decision is held as `deleted_by_person` once the source states it again in the same
-  words ([rolling upgrades](rolling-upgrades.md#the-rules), rule 332). Documents follow
+  words ([rolling upgrades](rolling-upgrades.md#the-rules), rule 336). Documents follow
   the same rule.
 - **Never gone.** A merged PR's description stays where it is and no knowledge document
   backs it. An address of the citation's shape (`lineage.PR_ADDRESS_PATTERN`, read by

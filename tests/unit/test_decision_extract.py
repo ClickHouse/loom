@@ -180,7 +180,7 @@ def _doc_source(uri: str = "doc.md") -> de.ExtractSource:
         block_claims=(),
         run_statements=(),
         max_candidates=0,
-        located=de._Located("", None, "document", None),
+        located=de.Located("", None, "document", None),
     )
 
 
@@ -2815,10 +2815,10 @@ def test_a_document_that_fits_the_window_is_read_whole_across_its_sections() -> 
         CorpusChunk("u", 0, "a" * 2000, ("Problem",)),
         CorpusChunk("u", 1, "b" * 900, ("Decision",)),
     ]
-    (whole,) = de._windows(chunks, set(), 3000)
+    (whole,) = de.source_windows(chunks, set(), 3000)
     assert whole.chunks == chunks
     # Past the window it is read in windows of whole sections.
-    assert [w.chunks for w in de._windows(chunks, set(), 2500)] == [chunks[:1], chunks[1:]]
+    assert [w.chunks for w in de.source_windows(chunks, set(), 2500)] == [chunks[:1], chunks[1:]]
 
 
 async def _two_windows(monkeypatch) -> None:
@@ -6395,6 +6395,31 @@ async def test_a_revision_of_an_edited_row_keeps_its_place_before_a_new_decision
 
 
 @pytest.mark.asyncio
+async def test_a_reworded_row_keeps_its_place_before_a_new_decision(monkeypatch) -> None:
+    """The PR holds five decisions and its description now words the fifth's scenario
+    otherwise, so its revision comes under a new key. A re-read emits a new decision
+    first: the revision still takes the fifth place, replacing the old row, and the new
+    decision is dropped."""
+    stored, (new,) = _retries(5), _retries(6)[5:]
+    reworded = {**stored[4], "scenario": "how a failed write to the store is retried, case 4"}
+    world = _pr_world(monkeypatch, [new, *stored[:4], reworded])
+    for c in stored:
+        world.record(_key(c), _same_fields(c), source_resource_id=PR_URI)
+    world.edges = [_pr_edge(r.memory_key, r.memory_id) for r in world.rows]
+    world.gone_keys.add(_key(stored[4]))
+    world.same_as[_key(stored[4])] = 5
+    report = await _pr_run()
+    assert report.error == ""
+    assert [r.memory_key for r in report.records] == [_key(c) for c in [*stored[:4], reworded]]
+    assert report.records[-1].action == "written"
+    assert [d.reason for d in report.dropped] == ["the pull request already has 5 decisions"]
+    assert report.replaced == [f"{_key(stored[4])} -> {_key(reworded)}"]
+    assert [d.memory_key for d in world.deletes] == [_key(stored[4])]
+    citing = {r.memory_key for r in world.rows if r.source_resource_id == PR_URI}
+    assert citing - {_key(stored[4])} == {_key(c) for c in [*stored[:4], reworded]}
+
+
+@pytest.mark.asyncio
 async def test_a_row_marked_wrong_takes_no_place_of_the_five(monkeypatch) -> None:
     """Four stated rows and one a person marked wrong cite the PR. A re-read that names
     the marked one and a new decision leaves the marked row as it is and writes the new
@@ -6474,6 +6499,28 @@ async def test_a_person_deleted_row_is_not_rewritten_in_the_same_words(monkeypat
     report = await _pr_run()
     assert [(r.memory_key, r.action) for r in report.records] == [(_key(cand), "deleted_by_person")]
     assert world.recorded == [] and world.last_reads == [[_key(cand)]]
+
+
+@pytest.mark.asyncio
+async def test_the_known_cap_bounds_the_prompts_never_the_deleted_key_hold(monkeypatch) -> None:
+    """With no known decision listed, the deleted one is not shown to the model, yet a
+    candidate under its key is still held: the cap must not undo a person's delete."""
+    from server.settings import settings
+
+    cand = _pr_candidate()
+    world = _pr_world(monkeypatch, [cand])
+    quote = lineage.Quote(
+        "Writes now retry with exponential backoff.", None, "", None, None, None, ""
+    )
+    world.edges = [_pr_edge(_key(cand), "id-old", quotes=(quote,))]
+    world.last[_key(cand)] = _gone("id-old")
+    world.history[_key(cand)] = _history(cand)
+    monkeypatch.setattr(settings, "memory_decision_extract_known_max", 0)
+    report = await _pr_run()
+    assert [(r.memory_key, r.action) for r in report.records] == [(_key(cand), "deleted_by_person")]
+    assert world.recorded == []
+    assert dx.PR_KNOWN_TAIL not in world.prompts[0][0]
+    assert dx.DELETED_ID_PREFIX not in world.support_prompts[0]
 
 
 @pytest.mark.asyncio

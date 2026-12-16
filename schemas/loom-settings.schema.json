@@ -5384,7 +5384,7 @@
           "default": 30,
           "minimum": 0,
           "type": "integer",
-          "description": "Decisions already recorded from a document that a re-run lists and judges against the text; one past this many is never flagged or retired. 0 = none."
+          "description": "Decisions already recorded from a document that a re-run lists and judges against the text (one past this many is never flagged or retired), and the decisions a person deleted that it lists. 0 = none."
         },
         "memory_decision_extract_restatement_top_k": {
           "default": 20,

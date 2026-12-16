@@ -135,9 +135,9 @@ def register_decisions_cli(sub: Any) -> None:
         "LOOM_CODE_PR_DECISIONS_MIN_CHARS calls no model and leaves the decisions an earlier "
         "read wrote as they are. Dry run by default (still calls "
         "the model); --apply writes. Runs whether read-back is on or off, for any merged "
-        "PR. Exits 1 when it could not run (not a trunk code namespace, the PR not merged "
-        "or not readable on the forge, no usable model), 2 when a write or a read it "
-        "needed was refused or failed.",
+        "PR. Exits 1 when it could not run (not a trunk code namespace, a repository with "
+        "no PR source, the PR not merged or not readable on the forge, no usable model), 2 "
+        "when a write or a read it needed was refused or failed.",
     )
     p_pr.add_argument("--org", required=True, help="The repository's org")
     p_pr.add_argument("--namespace", required=True, help="The repository's trunk code namespace")

@@ -26,11 +26,11 @@ from server.memory.app import decisions as svc
 from server.memory.app.decision_extract import (
     ExtractReport,
     ExtractSource,
+    Located,
     Target,
-    _Located,
-    _windows,
     extract_source,
     no_model_error,
+    source_windows,
 )
 from server.memory.domain import decision_extract as dx
 from server.memory.domain.decision_schema import PR_SOURCE_TAG
@@ -86,7 +86,7 @@ async def extract_pr(
         source_uri=uri,
         # The body opens with the title.
         title="",
-        windows=_windows(
+        windows=source_windows(
             dx.pr_chunks(uri, pr.body), set(), settings.memory_decision_extract_window_chars
         ),
         profile="pr_description",
@@ -105,7 +105,7 @@ async def extract_pr(
         run_statements=await _run_decisions(org, trunk, pr),
         max_candidates=dx.PR_MAX_CANDIDATES,
         # Unlocated: the stripped body is no stored text a quote's range could count in.
-        located=_Located("", None, "document", merged),
+        located=Located("", None, "document", merged),
     )
     # The rows go to the trunk, which is the repository's own namespace: no row tag.
     t = Target(trunk, trunk, trunk, f"repo:{pr.repo_id}")

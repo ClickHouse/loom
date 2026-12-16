@@ -486,7 +486,7 @@ class ExtractSource:
     # candidate (`_held`) taking no place; it replaces the per-section cap. 0 for no cap.
     max_candidates: int
     # What quotes are located in (`_located`); a PR's quotes are left unlocated.
-    located: _Located
+    located: Located
 
     def cite(self, doc_namespace: str, section: str) -> str:
         """A row's source_resource_id: the PR citation itself, or a document section's
@@ -619,7 +619,7 @@ async def extract_document(
         source = ExtractSource(
             source_uri=source_uri,
             title=doc.title or "",
-            windows=_windows(chunks, set(image_only), chars),
+            windows=source_windows(chunks, set(image_only), chars),
             profile="design_doc",
             metadata={**(doc.metadata or {}), "_tags": doc.tags or []},
             tags=(DESIGN_DOC_TAG,),
@@ -704,7 +704,7 @@ async def extract_source(
     return report
 
 
-async def _located(org: str, namespace: str, source_uri: str, doc: Any) -> _Located:
+async def _located(org: str, namespace: str, source_uri: str, doc: Any) -> Located:
     """The mined document as the run reads it: its text, kind, item time and, for a
     meeting or chat, the turn map of its revision. A map that cannot be read leaves the
     quotes without turns; mining goes on. A text served without hidden passages no longer
@@ -713,7 +713,7 @@ async def _located(org: str, namespace: str, source_uri: str, doc: Any) -> _Loca
     meta = doc.metadata or {}
     origin = origin_of(meta)
     if doc.hidden_omitted:
-        return _Located("", None, origin, item_time_of(meta))
+        return Located("", None, origin, item_time_of(meta))
     revision = int(doc.revision or 0)
     turn_map = None
     if origin in ("meeting", "chat"):
@@ -722,7 +722,7 @@ async def _located(org: str, namespace: str, source_uri: str, doc: Any) -> _Loca
             turn_map = maps.get((source_uri, revision))
         except Exception as e:  # noqa: BLE001 — a missing turn map degrades citations, never mining
             degradations.partial("decisions.extract", "turn_map_unread", e)
-    return _Located(doc.content or "", turn_map, origin, item_time_of(meta))
+    return Located(doc.content or "", turn_map, origin, item_time_of(meta))
 
 
 async def _record_edges(
@@ -921,12 +921,17 @@ _HOLDS_A_ROW: Final[frozenset[Action]] = frozenset(
 def _cap_order(source: ExtractSource, state: _Kept) -> list[tuple[dx.Candidate, str, list[str]]]:
     """The kept candidates in the order `_write_kept` reconciles them: under a cap the
     own rows' first, in the reply's order, so a revision of a row the text edited keeps
-    its place before a new decision takes it."""
+    its place before a new decision takes it, under the row's key or, when the text
+    words its scenario otherwise, as the heir of a row no longer stated."""
     if not source.max_candidates:
         return state.kept
+    first = state.own_keys | {
+        heir
+        for key, heir in state.heirs.items()
+        if key in state.own_keys and state.still.get(key) is False
+    }
     return sorted(
-        state.kept,
-        key=lambda k: svc.decision_key(k[0].category, k[0].scenario) not in state.own_keys,
+        state.kept, key=lambda k: svc.decision_key(k[0].category, k[0].scenario) not in first
     )
 
 
@@ -996,7 +1001,7 @@ def _held_error(org: str, e: LoomServerError) -> str:
     return f"model calls for {org} are held ({e.code}); try again later"
 
 
-def _windows(chunks: list[CorpusChunk], skipped: set[str], window_chars: int) -> list[Window]:
+def source_windows(chunks: list[CorpusChunk], skipped: set[str], window_chars: int) -> list[Window]:
     """The windows sent to the model: one when the sent text fits `window_chars`, else
     windows of whole sections. A section judged image-only (`skipped`) is not sent.
     An empty-path chunk of an image-only preamble is skipped only when its own text is
@@ -1276,9 +1281,9 @@ async def _deleted_by_person(
     the same words. Matched later by key or by the support check's `same_as`, so a read
     that words the scenario otherwise or quotes another span of the same text still finds
     it. A key with a live row of its own here is not looked up, and neither is one whose
-    outcome quote the source no longer holds: it now states the decision in other words."""
-    from server.settings import settings
-
+    outcome quote the source no longer holds: it now states the decision in other words.
+    Not capped: a key match takes no prompt room, and `_candidates` caps what the model
+    reads; a key left out would be written again over the person's delete."""
     texts = [c.text for w in source.windows for c in w.chunks]
     quoted = [
         k
@@ -1297,7 +1302,7 @@ async def _deleted_by_person(
             for k in quoted
             if (v := last.get(k)) is not None
             and deleted_by_principal(lineage.cited[k], v.memory_id, v.tombstoned, v.trace)
-        ][: settings.memory_decision_extract_known_max]
+        ]
         history = await records.decision_record_history(org, t.rows_namespace, gone) if gone else {}
     out: list[_Deleted] = []
     for key in gone:
@@ -1543,7 +1548,7 @@ class _Kept:
     # What people's reviews of the document's decisions forbid the run (`_Lineage`).
     reviews: _ReviewGuards = field(default_factory=lambda: _ReviewGuards())
     # The mined document as the run read it, set before the writes.
-    located: _Located | None = None
+    located: Located | None = None
     # key -> the located quotes of the candidate written under it, outcome first
     quotes: dict[str, tuple[Quote, ...]] = field(default_factory=dict)
 
@@ -1574,7 +1579,7 @@ def _fence_token() -> str:
 
 
 @dataclass(frozen=True, slots=True)
-class _Located:
+class Located:
     """The mined document's text to locate quotes in ('' when it was served without its
     hidden passages), turn map (None for a document, or a map not read), kind
     (`lineage.origin_of`) and item time."""
@@ -1585,7 +1590,7 @@ class _Located:
     item_time: datetime | None
 
 
-def _quotes(cand: dx.Candidate, loc: _Located | None) -> tuple[Quote, ...]:
+def _quotes(cand: dx.Candidate, loc: Located | None) -> tuple[Quote, ...]:
     """The candidate's quotes as its edge stores them, outcome first, located in the
     document's text and turn map when the run read them."""
     return locate_quotes(cand.quotes(), loc.doc_text if loc else "", loc.turn_map if loc else None)
@@ -1670,10 +1675,13 @@ async def _candidates(
     text is more than a caption. A window whose support check is lost keeps nothing and
     gives no verdict."""
     from server.llm.client import get_llm_client
+    from server.settings import settings
 
     llm = get_llm_client()
     profile = source.profile
-    asked = [(c, sc) for _k, c, sc in known] + [(d.category, d.scenario) for d in deleted]
+    # The model reads up to the known cap of them; every key is held (`_held`).
+    shown = deleted[: settings.memory_decision_extract_known_max]
+    asked = [(c, sc) for _k, c, sc in known] + [(d.category, d.scenario) for d in shown]
     system = dx.system_prompt(max_per_section, asked, profile=profile)
     read = functools.partial(
         _read_window, llm, system, fake_chosen=_fake_chosen(), deadline=deadline
@@ -1687,7 +1695,7 @@ async def _candidates(
     others = (
         [(f"{dx.BLOCK_ID_PREFIX}{i}", claim) for i, claim in enumerate(source.block_claims)]
         + [(f"{dx.RUN_ID_PREFIX}{i}", st) for i, st in enumerate(source.run_statements)]
-        + [(f"{dx.DELETED_ID_PREFIX}{i}", d.statement) for i, d in enumerate(deleted)]
+        + [(f"{dx.DELETED_ID_PREFIX}{i}", d.statement) for i, d in enumerate(shown)]
     )
     sent = [_sent(source, w) for w in source.windows]
     answered = 0

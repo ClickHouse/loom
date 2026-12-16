@@ -1043,7 +1043,8 @@ loom decisions extract-pr --org O --namespace CODE_NS --pr 42 --apply    # write
 - **What it writes**: at most 5 decisions a PR, each with an exact quote of its outcome
   and of at least one reason the support check supports. The decisions an earlier read
   wrote come first: one the description still states keeps its place, and one it now
-  words otherwise is revised in its place, so a new decision past the 5 is dropped. A
+  words otherwise is revised in its place, or replaced there when its scenario is worded
+  otherwise too, so a new decision past the 5 is dropped. A
   candidate it never writes (below) takes none of the 5, and neither does a row the
   description no longer states or one a person marked wrong. A section headed Summary or
   Background states the PR's own decisions, unlike a document's recap. Each goes into the trunk under the
@@ -1069,7 +1070,7 @@ loom decisions extract-pr --org O --namespace CODE_NS --pr 42 --apply    # write
 - **During an upgrade**: run `--apply` only once every server runs a build with this
   command. An older build's decision cascade reads a PR's address as a removed document
   and retires the rows read from it
-  ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 332).
+  ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 336).
 
 Before an edit, `memory.for_file` labels an undecided `external` row read from a PR
 description `(undecided, from an unverified PR author)`, and its legend says that the
