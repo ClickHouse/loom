@@ -472,7 +472,9 @@ reconcile backlog never delays the follow:
   org's trunk code namespaces first. This is the upgrade backfill, the catch-up of writes
   no effects followed (a previous build's, or one a crash cut), and the effect of a rules
   change. An erasure and the Postgres delivery worker ask for documents to be parsed early
-  through focus items (`anchor_reconcile.focus`). A setter asks for its namespace's or
+  through focus items (`anchor_reconcile.focus`); an erasure's and a decision purge's
+  items also settle the pages' decision marks (`settle`, written with the switch off too;
+  see [resting on decisions](#resting-on-decisions)). A setter asks for its namespace's or
   repository's documents, a page per turn read with sequential consistency, since a
   replica that has the item may not yet have the rules stored before it. An item of a
   kind the build does not know is left for the build that wrote it.
@@ -2166,8 +2168,10 @@ the address blank and the key 0, read through the reverse table), then deletes b
 tables' rows the scope declares or names; a user scope also deletes, whole, each edge
 the user wrote a version of and each whose newest version still names the user's
 document (an ended one, which the scrub leaves), so an older live version naming another
-owner never serves again. The scrubbed pages become reconcile focus items, so the links
-leg marks them `gone`. The links cursor is reset when it names an erased document, and
+owner never serves again. A namespace scope also rewrites the addresses of its decisions
+in the decision marks of the pages resting on them, before the deletes
+([resting on decisions](#resting-on-decisions)). The scrubbed pages become reconcile
+focus items, so the links leg marks them `gone`. The links cursor is reset when it names an erased document, and
 the tombstone purge pages both tables.
 
 ## Replaces
@@ -2342,13 +2346,103 @@ and digest now, its `target_user_id` from `document_links.edge_user`, so a user 
 deletes the edges to that user's decisions and never another writer's. Of two entries
 that name one part, the first closes it and the second answers `not_open`.
 
+**The decision-link pass.** The `doc_decision_links` worker
+(`server/knowledge/app/decision_link_pass.py`, every
+`LOOM_CODE_DOC_DECISION_LINKS_INTERVAL_SECONDS`, 20 by default, with
+`LOOM_CODE_DOC_ANCHORS_ENABLED`) marks a document when a decision it rests on changes. It
+is a worker of its own because its unit is a decision namespace, not a repository or an
+org's documents, and a reconcile backlog must not delay a mark. It returns at once while
+`decision_gate.links_open` reads closed ([rolling upgrades](./rolling-upgrades.md), rule
+400). Each pass reads, a few orgs at a time, one link
+probe per org (`document_links.link_probes`: per target namespace, the newest `rests_on`
+version of the reverse table, which only an edge write moves, never a merge) and the
+namespaces' write marks over the `memory` and `record` planes
+(`namespace_write_marks.raised_marks(planes=...)`, raised to the org-wide restart mark).
+The orgs come from `document_links.rests_on_namespaces`, read again every ten minutes; a
+new target namespace of a known org is in the next probe. A namespace whose mark, probe,
+retry set and next lapse are as its last check left them, and whose last head read was
+not cut, is quiet: the pass moves its cursors and reads nothing more.
+
+A due namespace is checked under its lease (`cluster_lease`, 120 s), with a room of
+`CHANGED_MAX` (2,000) keys: first its retry keys, then the keys whose `valid_to` lapsed
+since its lapse cursor (`decision_targets.lapsed_since`, kept only when an edge names them:
+`document_links.linked_among`, a prefix read of the reverse table), then the keys changed
+since its head cursor (`decision_targets.changed_since`, rows and records on one shared
+frontier). The head cursor goes back `DELTA_OVERLAP_NS` (ten minutes) each pass, so a
+version that reaches ClickHouse late within that window is read; a key read again in the
+overlap is planned only when its `key_states` fingerprint or its live edge count moved,
+which plans a late lower version and a late edge on the next due pass. No pass holds the
+linked keys of a namespace in memory. `_plan_keys` reads the edges of the planned keys
+(`document_links.rests_on_edges`, through the reverse table's prefix), plans each document
+(`decision_marks.plan_document`) and claims only the documents whose plan writes; a
+document another claim holds goes to the retry set, and so does a key whose state lags
+(Postgres replication). A head read cut by its limit, or not made because retries and
+lapses took the room, keeps the namespace due (`cut`) and its covered position at the
+frontier, so the versions past it are read with no new write.
+
+A cold start (no entry for the namespace) reads its head from ten minutes back, then, in a
+second phase after every due namespace's head, backfills from the low-water mark less ten
+minutes (`backfill_step`) up to where the head began; the first pass of a deployment
+starts from the namespace's oldest live edge (`document_links.oldest_live_version`). The
+low-water mark `w` is the least `through` of the targets: what every target has read or
+holds for retry, leaving out the targets of refused orgs and a target whose check failed
+for `FAILING_PASSES` (30) passes in a row. A rolling sweep (`sweep_step`) reads the reverse
+table in key order (`document_links.linked_slice`, `SWEEP_KEYS` a pass) once a day and
+plans what the deltas missed: a version that reached ClickHouse more than ten minutes after
+its stamp waits for it. The worker's cursor is one compact JSON value
+(`{"a": ..., "s": {"n", "b", "d"}, "w": ...}`, at most 160 bytes) naming the ring's last
+target, the sweep's position and cycle times, and `w`, by index and an eight-hex tag of
+`(org, namespace)`, so a change in the target list keeps its place. A pass's status counts
+the links checked, the marks opened and updated, the parts closed, the namespaces checked,
+skipped quiet and behind, the oldest unchecked change, the failing targets and the
+low-water mark's age.
+
+`decision_marks.classify` maps a decision's state now (`Now`) against the edge's seen state
+(`Seen`) to a change kind: `revised` (its claims moved), `outcome_recorded` (its outcome
+moved; `worked` from the recorded success), `superseded` (with its successor's address),
+`retired`, `expired` (a lapse) or none; a tag edit, a pin, a verification, the same text
+recorded again and a proposal decided with the same text move no claim or outcome and
+mark nothing. A part whose decision returns to the state the edge saw closes
+`decision_returned`; an edge's seen version and digest change only through a write or a
+confirm. An edge version is written only when its state or `target_user_id` changes. A
+pass that wrote what it planned plans nothing on the next.
+
+**Erasure and purge.** A decision's address is a key, not text, but it names the
+decision's namespace, so no mark row of another namespace keeps it once the decision holds
+no row. A namespace erasure's `living_documents.delete` step finds the pages of other
+namespaces resting on the erased namespaces from the `rests_on` link rows
+(`_resting_pages`) and from the `decision` mark rows themselves (`_marked_pages`, every
+version, closed episodes included), and before it deletes the edges rewrites every address
+in the erased namespaces, in those pages' open-marks rows (a tombstoned one keeps its
+`tombstoned_at`) and episodes, to `erased:<i>` (`_scrub_decision_parts`, through
+`marks.scrub_parts`; a successor in them becomes `''`). It does so whatever the anchors
+switch reads. The erasure steps of both scopes, and `purge_decisions` once a group is
+confirmed (`resting_documents.focus_resting`, which adds the pages whose mark rows name a
+purged address, `document_marks.pages_naming`), queue their pages as `settle` focus items
+(`anchor_reconcile.focus(..., settle=True)`), written whatever the anchors switch. The
+reconcile serves a `settle` item with `decision_link_pass.settle_documents`, the only focus
+items that read decisions: it reads the pages' open marks, live edges and decision
+episodes before any claim, the state of every address they name once a namespace, and
+claims only the pages a write is owed for. Under the claim it closes every open decision
+part with no live edge, or whose decision holds no row, `decision_gone`, plans the live
+edges as the pass does, and rewrites every address whose decision holds no row to
+`erased:<i>` in the page's open-marks rows and episodes. A page another claim holds is
+queued again. One residue remains: after a user erasure, a page whose edge to the user's
+only decision was purged before it keeps the address. `loom erasure-re-verify` counts,
+for a namespace saga, the `decision` mark rows of other namespaces whose newest version
+names an address in the erased namespaces whose decision holds no row, whatever that
+version's time (`resting_documents.erased_residue`), and `--resume` rewrites exactly those
+addresses (`steps_living_documents.scrub_decision_addresses`) and settles the pages, so a
+step run by an older build leaves nothing and a reference to a decision recorded since in
+a namespace of the same name stays.
+
 **Reads.** `knowledge.list` narrows a stale list by `cause` (one predicate on the open
 marks) and lists the documents that rest on one decision with `rests_on`
 (`document_links.resting_term`, a prefix read of the reverse table by
 `(org, target_namespace, target_key, kind)`). Marks and edges hold keys, change kinds
 and versions only: a decision's text is read when it is served, in the reader's scope
 (`decision_mark_reads`, over `decision_targets.reader_view`), so an erasure has no
-scenario to scrub in mark rows. A part carries `decision` (`DecisionPartOut`) and no
+scenario to scrub in mark rows, only addresses. A part carries `decision` (`DecisionPartOut`) and no
 repository; the mark is `change_readable` only when the reader reads the decision of
 every open part. `mark_notes.decision_note` words the readable parts (two by their lead
 sentence, the rest counted, one fix by text owner); a mark with none readable carries the

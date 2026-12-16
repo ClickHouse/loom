@@ -657,24 +657,37 @@ async def _living_documents_left(
     census, which an erasure run by a build with no step for them leaves: counted, and
     with `resume` deleted up to the census, so a document written since keeps its own.
     For a user, each key holding one of theirs loses every version before the census, so
-    FINAL serves no other writer's older one. The anchor reconcile then parses the touched
-    documents still live again and observes the pages whose links were scrubbed. How many
-    are left."""
+    FINAL serves no other writer's older one. For a namespace, also the decision mark rows
+    of other namespaces whose newest version names one of its decisions that holds no row
+    (`resting_documents.erased_residue`), whatever that version's time: counted, and with
+    `resume` scrubbed. The anchor reconcile then parses the touched documents still live
+    again, observes the pages whose links were scrubbed and settles their decision marks.
+    How many are left."""
     from server.erasure.store import mutations as erasure_mutations
     from server.erasure.store import steps_living_documents
-    from server.knowledge.app import anchor_reconcile
+    from server.knowledge.app import anchor_reconcile, resting_documents
 
     org = str(row["org"])
+    namespaces = (
+        ([scope] if isinstance(scope, str) else list(scope)) if scope_type == "namespace" else []
+    )
 
     async def count() -> int:
         return await steps_living_documents.count_before(
             org, scope_type, scope, spellings=spellings, verified_at=cut, ch=ch
         )
 
-    found = await count()
-    if not found or not resume:
+    async def residue() -> resting_documents.ErasedResidue:
+        if not namespaces:
+            return resting_documents.NO_RESIDUE
+        return await resting_documents.erased_residue(org, namespaces, ch=ch)
+
+    found, named = await count(), await residue()
+    if not (found or named.rows) or not resume:
         print(f"    parse records, anchors, marks and links before the census: {found}")
-        return found
+        if namespaces:
+            print(f"    decision marks naming an erased decision: {named.rows}")
+        return found + named.rows
     from server.erasure.app.saga_steps import beside_holds
 
     documents: set[tuple[str, str]] = set()
@@ -689,21 +702,32 @@ async def _living_documents_left(
         documents.update(docs)
         return n
 
+    deleted = scrubbed = 0
     with (
         erasure_mutations.saga_scope(str(row["id"])),
         erasure_mutations.step_scope("living_documents.delete"),
     ):
-        # A document under legal hold keeps its rows, as the saga's step keeps them.
-        deleted = await beside_holds(
-            org, scope_type, scope, delete, user_id=_held_user(scope_type, scope), ch=ch
-        )
-        await anchor_reconcile.focus(org, documents=sorted(documents), live_only=True)
-    left = await count()
+        if found:
+            # A document under legal hold keeps its rows, as the saga's step keeps them.
+            deleted = await beside_holds(
+                org, scope_type, scope, delete, user_id=_held_user(scope_type, scope), ch=ch
+            )
+        if named.rows:
+            scrubbed = await steps_living_documents.scrub_decision_addresses(
+                org, named.pages, named.addresses, ch=ch
+            )
+            documents.update(named.pages)
+        await anchor_reconcile.focus(org, documents=sorted(documents), live_only=True, settle=True)
+    left, left_named = await count(), (await residue()).rows
     print(
         f"    parse records, anchors, marks and links before the census: deleted {deleted};"
         f" left {left}"
     )
-    return left
+    if namespaces:
+        print(
+            f"    decision marks naming an erased decision: scrubbed {scrubbed}; left {left_named}"
+        )
+    return left + left_named
 
 
 async def _decision_sources_left(

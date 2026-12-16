@@ -1094,6 +1094,7 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await B.tombstone_pattern(_UUID, _DT, ch=ch)
     await W.blacklist_updated_at(ch=ch)
     await W.last_writes(ORG, [NS, "n2"], ch=ch)
+    await W.last_writes(ORG, [NS, "n2"], planes=("memory", "record"), ch=ch)
     await L.delete_procedure_runs_by_key(ORG, NS, "k1", ch=ch)
     await R.delete_llm_response_cache_by_key(ORG, "k1", ch=ch)
     await R.delete_ask_precedents_by_key(ORG, "k1", ch=ch)

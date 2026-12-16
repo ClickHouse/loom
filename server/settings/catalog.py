@@ -1927,6 +1927,9 @@ class CodeSettings(BaseModel):
     # Seconds an org's reconcile rests after a full cycle that re-parsed nothing; a
     # crash-repair probe still runs every 10 minutes while it rests.
     code_doc_anchors_reconcile_cycle_seconds: int = Field(default=21600, ge=600, le=604800)
+    # Seconds between decision-link passes, which mark documents resting on a decision that
+    # changed (enabled with code_doc_anchors_enabled).
+    code_doc_decision_links_interval_seconds: int = Field(default=20, ge=5)
     # --- dependents, closure repair and call guards ---------------------------
     # After a commit, re-extract edges only on untouched files whose call
     # sites or edges reference symbols it added, removed or tombstoned (or,

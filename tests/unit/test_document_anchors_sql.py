@@ -553,7 +553,8 @@ async def test_re_verify_keeps_what_was_written_since_a_users_census(
     stays. The documents touched are handed to the reconcile to parse again."""
     focused: list[Any] = []
 
-    async def focus(org: str, *, documents: Any, live_only: bool = False) -> None:
+    async def focus(org: str, *, documents: Any, live_only: bool = False, settle: bool) -> None:
+        assert settle
         focused.append((org, list(documents), live_only))
 
     monkeypatch.setattr(anchor_reconcile, "focus", focus)
@@ -788,6 +789,74 @@ async def test_the_open_marks_of_a_page_come_with_their_stored_flags(ch: KeptCH)
     (read,) = found[("docs", "doc://guide.md")]
     assert read.mark.mark_id == kept.mark_id and read.mark.parts == kept.parts
     assert (read.worst_state, read.demotes, read.sorts_last) == ("changed", True, False)
+
+
+async def test_a_decision_scrub_rewrites_open_closed_and_episode_rows(ch: KeptCH) -> None:
+    """The erasure's decision scrub on real SQL: the mark tables' page read finds a page
+    whose decision parts name an erased address, and the rewrite keys that part
+    `erased:<i>` in the open row (a tombstoned one keeps its tombstone) and the episode,
+    leaving the part naming another namespace's decision as it was."""
+    erased, kept = "docs/decision:00112233445566ff", "team-arch/decision:8899aabbccddeeff"
+
+    def change(key: str) -> marks.PartChange:
+        return marks.PartChange(
+            key=key,
+            kind="decision",
+            channel="frontmatter",
+            declared="",
+            state="revised",
+            change_kind="",
+            commit="",
+            author="",
+            place=None,
+            was=None,
+        )
+
+    def raised(uri: str) -> marks.Mark:
+        out = marks.raise_parts(
+            None,
+            [change(kept), change(erased)],
+            namespace="notes",
+            source_uri=uri,
+            cause="decision",
+            section_key="",
+            section_path=(),
+            section_sha256="",
+            at=AT,
+            mark_id=marks.episode_id("acme", "notes", uri, "", "decision", erased),
+        )
+        assert out is not None
+        return out
+
+    w = DocRow("acme", DocIdentity("writer", "ada", "s1"), "user:ada", {}, 1)
+    live, gone = raised("doc://live.md"), raised("doc://gone.md")
+    shut = marks.close_parts(
+        gone, {erased, kept}, marks.Close("decision_gone", "worker", "worker", "worker", AT)
+    )
+    assert shut is not None
+    await document_marks.insert(  # type: ignore[arg-type]
+        document_marks.OPEN,
+        [document_marks.open_row(live, w), document_marks.open_row(shut, w)],
+        ch=ch,
+    )
+    await document_marks.insert(  # type: ignore[arg-type]
+        document_marks.EPISODES, [document_marks.mark_row(live, w)], ch=ch
+    )
+    pages = await living_steps._marked_pages(ch, "acme", ["docs"])  # type: ignore[arg-type]
+    assert pages == {("notes", "doc://live.md"), ("notes", "doc://gone.md")}
+    assert await living_steps._marked_pages(ch, "acme", ["team"]) == set()  # type: ignore[arg-type]
+    n = await living_steps.scrub_decision_addresses("acme", pages, [erased], ch=ch)  # type: ignore[arg-type]
+    assert n == 3
+    for table in (document_marks.OPEN, document_marks.EPISODES):
+        rows = await ch.query_all(
+            f"SELECT source_uri, parts, tombstoned_at IS NOT NULL AS shut FROM {table} FINAL"
+            if table == document_marks.OPEN
+            else f"SELECT source_uri, parts, 0 AS shut FROM {table} FINAL"
+        )
+        for row in rows:
+            keys = [p["key"] for p in marks.decode_parts(row["parts"])]
+            assert keys == [kept, "erased:1"], (table, row)
+            assert bool(row["shut"]) == (row["source_uri"] == "doc://gone.md")
 
 
 async def test_the_section_index_of_a_page_reads_live_records(ch: KeptCH) -> None:

@@ -588,11 +588,21 @@ follows marks it.
 ## Resting on decisions
 
 A document rests on a decision of Loom's memory (a `decision:<hex>` key) through a
-`rests_on` link. A change to such a decision marks the document: a document-level mark
-with `cause: "decision"`, one part per changed decision, which the stale list counts as
-`possibly_stale`. A stale list with `cause: "decision"` keeps the documents with such a
-mark, and `rests_on` lists the documents that rest on one decision
+`rests_on` link. A change to such a decision marks the document within a minute: a
+document-level mark with `cause: "decision"`, one part per changed decision, which the
+stale list counts as `possibly_stale`. A stale list with `cause: "decision"` keeps the
+documents with such a mark, and `rests_on` lists the documents that rest on one decision
 ([the stale list](#the-stale-list)).
+
+A decision is changed for a document when it is superseded (by `decision.record`
+`supersedes` or by a resolved conflict), withdrawn, expired (its `valid_to` passed, with no write), revised (its
+outcome, reasoning or alternatives changed) or given an outcome
+(`decision.outcome`). A tag edit, a pin, a verification, the same text recorded again and
+a proposal decided with the same text change nothing a document says, and mark nothing.
+The `doc_decision_links` worker writes these marks, every
+`LOOM_CODE_DOC_DECISION_LINKS_INTERVAL_SECONDS` (20 by default) while
+`LOOM_CODE_DOC_ANCHORS_ENABLED` is on; a change that reaches the store more than ten
+minutes after it was made marks at the worker's daily sweep.
 
 ### Naming the decisions
 
@@ -772,7 +782,10 @@ A part also closes `decision_dropped` when the document no longer names its deci
 `rests_on` links; one whose frontmatter Loom cannot read keeps the links, the marks
 and the warnings of its keys), `decision_returned` when the decision is back as the
 document last saw it, and `decision_gone` when the decision holds no row: erased or
-removed for privacy. The stale history words the last two in the part's `note`:
+removed for privacy. An erasure of the decision's namespace, or of its only writer, and a
+privacy removal also take the decision's address out of the marks of every document that
+rested on it, open or closed: the part's key reads `erased:<n>`. The stale history words
+the last two in the part's `note`:
 `Decision removed: it was erased or removed for privacy; the part closed.` and
 `Decision back: "<scenario>" is again as this document last saw it; the part closed.`
 

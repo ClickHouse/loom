@@ -226,24 +226,27 @@ async def _step_delete_living_documents_by_user(org: str, user_id: str) -> int:
     or a repository's documents options record them as a setter; the anchor reconcile
     then parses the documents still live again, so another writer's anchors and marks
     come back from the text, and observes the pages built from the user's documents,
-    which find them gone. The rows deleted, not those rewritten."""
+    which find them gone, and settles their decision marks: a decision whose only
+    writer was the user holds no row now. The rows deleted, not those rewritten."""
     from server.knowledge.app import anchor_reconcile
 
     deleted, documents = await living_steps.delete_by_user(
         org, await folded_spellings(org, user_id)
     )
-    await anchor_reconcile.focus(org, documents=sorted(documents), live_only=True)
+    await anchor_reconcile.focus(org, documents=sorted(documents), live_only=True, settle=True)
     return deleted
 
 
 async def _step_delete_living_documents_by_ns(org: str, namespace: _NS) -> int:
-    """The namespace's parse records, anchors, marks, anchor rules and links, and the
-    links naming its documents; the anchor reconcile then observes the pages of other
-    namespaces built from them, which find them gone."""
+    """The namespace's parse records, anchors, marks, anchor rules and links, the links
+    naming its documents or resting on its decisions, and its decisions' addresses in
+    other namespaces' decision marks; the anchor reconcile then observes the pages of
+    other namespaces built from them, which find them gone, and settles the decision
+    marks of those resting on them."""
     from server.knowledge.app import anchor_reconcile
 
     deleted, scrubbed = await living_steps.delete_by_namespace(org, namespace)
-    await anchor_reconcile.focus(org, documents=sorted(scrubbed), live_only=True)
+    await anchor_reconcile.focus(org, documents=sorted(scrubbed), live_only=True, settle=True)
     return deleted
 
 

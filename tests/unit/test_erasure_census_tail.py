@@ -1021,9 +1021,10 @@ def _no_shared_history(monkeypatch) -> None:
 
 def _no_living_documents(monkeypatch) -> None:
     """The scope holds no parse record, anchor, draft or turn map written before the
-    census, and no document naming the user as its publisher or protector since
-    before it."""
+    census, no document naming the user as its publisher or protector since before it,
+    and no decision mark naming an erased decision."""
     from server.erasure.store import steps_discussion_turns
+    from server.knowledge.app import resting_documents
 
     async def none_counted(org, st, sv, *, spellings, verified_at, ch=None):
         return 0
@@ -1031,6 +1032,10 @@ def _no_living_documents(monkeypatch) -> None:
     async def none_naming(org, spellings, *, verified_at, ch=None):
         return 0
 
+    async def no_residue(org, namespaces, *, ch=None):
+        return resting_documents.NO_RESIDUE
+
+    monkeypatch.setattr(resting_documents, "erased_residue", no_residue)
     monkeypatch.setattr(living_steps, "count_before", none_counted)
     monkeypatch.setattr(living_steps, "count_drafts_before", none_counted)
     monkeypatch.setattr(living_steps, "count_document_people_before", none_naming)
@@ -1407,15 +1412,20 @@ async def test_completed_since_deletes_parse_records_and_anchors_up_to_the_censu
 
     focused: list[Any] = []
 
-    async def focus(org, *, documents, live_only=False):
-        focused.append((org, list(documents), live_only))
+    async def focus(org, *, documents, live_only=False, settle=False):
+        focused.append((org, list(documents), live_only, settle))
 
-    from server.knowledge.app import anchor_reconcile
+    async def no_residue(org, namespaces, *, ch=None):
+        assert (org, namespaces) == ("o", scope)
+        return resting_documents.NO_RESIDUE
+
+    from server.knowledge.app import anchor_reconcile, resting_documents
 
     monkeypatch.setattr(living_steps, "count_before", counted)
     monkeypatch.setattr(living_steps, "delete_by_namespace", by_namespace)
     monkeypatch.setattr(living_steps, "delete_by_user", by_user)
     monkeypatch.setattr(anchor_reconcile, "focus", focus)
+    monkeypatch.setattr(resting_documents, "erased_residue", no_residue)
     row = {"org": "o", "id": "c1"}
     left = await hygiene._living_documents_left(
         object(), row, scope_type, scope, spellings, since, resume=True
@@ -1424,9 +1434,10 @@ async def test_completed_since_deletes_parse_records_and_anchors_up_to_the_censu
     named = scope if scope_type == "namespace" else spellings
     assert steps == [("o", named, since, ("c1", "living_documents.delete"))]
     # a user's repair has the reconcile parse the touched documents still live again, a
-    # namespace's observe the pages whose edges to its documents were scrubbed
+    # namespace's observe the pages whose edges to its documents were scrubbed; both
+    # settle their decision marks
     touched = ("docs", "doc://a.md") if scope_type == "user" else ("notes", "doc://built.md")
-    assert focused == [("o", [touched], True)]
+    assert focused == [("o", [touched], True, True)]
     assert "parse records, anchors, marks and links before the census: deleted 5; left 0" in (
         capsys.readouterr().out
     )
@@ -1543,13 +1554,69 @@ async def test_completed_since_only_counts_parse_records_and_anchors_without_res
     async def no_step(*a, **k):
         raise AssertionError("read-only without --resume")
 
+    async def residue(*a, **k):
+        return resting_documents.ErasedResidue(1, (("notes", "doc://a.md"),), frozenset())
+
+    from server.knowledge.app import resting_documents
+
     monkeypatch.setattr(living_steps, "count_before", counted)
     monkeypatch.setattr(living_steps, "delete_by_namespace", no_step)
+    monkeypatch.setattr(living_steps, "scrub_decision_addresses", no_step)
+    monkeypatch.setattr(resting_documents, "erased_residue", residue)
     since = datetime(2026, 10, 17, 8, 0)
     left = await hygiene._living_documents_left(
         object(), {"org": "o", "id": "c1"}, "namespace", ["lme-1"], [], since, resume=False
     )
-    assert left == 2
+    assert left == 3
+
+
+async def test_completed_since_scrubs_decision_marks_naming_an_erased_decision(
+    monkeypatch, capsys
+) -> None:
+    """Fails when a namespace's repair leaves another namespace's decision mark rows
+    naming one of its decisions that holds no row, scrubs them with nothing found before
+    the census and no residue left to count, or does not settle the pages it scrubbed."""
+    from datetime import datetime
+
+    from server.cli import hygiene
+    from server.knowledge.app import anchor_reconcile, resting_documents
+
+    address = "lme-1/decision:00112233445566ff"
+    pages = (("notes", "doc://a.md"),)
+    residues = iter([resting_documents.ErasedResidue(2, pages, frozenset({address}))])
+    scrubbed: list[Any] = []
+    focused: list[Any] = []
+
+    async def counted(*a, **k):
+        return 0
+
+    async def residue(org, namespaces, *, ch=None):
+        return next(residues, resting_documents.NO_RESIDUE)
+
+    async def scrub(org, named_pages, addresses, *, ch=None):
+        scrubbed.append((org, named_pages, set(addresses), erasure_mutations.current_saga()))
+        return 2
+
+    async def focus(org, *, documents, live_only=False, settle=False):
+        focused.append((org, list(documents), live_only, settle))
+
+    async def no_step(*a, **k):
+        raise AssertionError("nothing before the census to delete")
+
+    monkeypatch.setattr(living_steps, "count_before", counted)
+    monkeypatch.setattr(living_steps, "delete_by_namespace", no_step)
+    monkeypatch.setattr(living_steps, "scrub_decision_addresses", scrub)
+    monkeypatch.setattr(resting_documents, "erased_residue", residue)
+    monkeypatch.setattr(anchor_reconcile, "focus", focus)
+    since = datetime(2026, 10, 17, 8, 0)
+    left = await hygiene._living_documents_left(
+        object(), {"org": "o", "id": "c1"}, "namespace", ["lme-1"], [], since, resume=True
+    )
+    assert left == 0
+    assert scrubbed == [("o", pages, {address}, ("c1", "living_documents.delete"))]
+    assert focused == [("o", list(pages), True, True)]
+    out = capsys.readouterr().out
+    assert "decision marks naming an erased decision: scrubbed 2; left 0" in out
 
 
 @pytest.mark.parametrize("scope_type", ["namespace", "user"])

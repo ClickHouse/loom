@@ -308,6 +308,158 @@ async def resting_pages(
     return [(str(r["namespace"]), str(r["source_uri"])) for r in rows]
 
 
+async def rests_on_namespaces(
+    refused: Collection[str], *, ch: _CHClient | None = None
+) -> list[tuple[str, str]]:
+    """(org, target_namespace) of every live rests_on edge, the orgs in `refused` left
+    out, sorted. No FINAL: an ended edge's namespace stays a candidate until a merge,
+    which costs one quiet check."""
+    rows = await (ch or _default_client()).query_all(
+        f"""SELECT org, target_namespace FROM {TARGETS_TABLE}
+        WHERE kind = 'rests_on' AND tombstoned_at IS NULL
+          AND org NOT IN {{refused:Array(String)}}
+        GROUP BY org, target_namespace ORDER BY org, target_namespace""",
+        {"refused": sorted(refused)},
+    )
+    return [(str(r["org"]), str(r["target_namespace"])) for r in rows]
+
+
+# One org's link probes: per target namespace, the newest rests_on version the reverse
+# table holds. A merge keeps each key's highest version, so a probe moves only when an
+# edge into the namespace is written or ended, never by a merge (a count() would move
+# with merges). No namespace list is bound: a namespace whose first rests_on edge was
+# just written is a target in the next pass.
+_LINK_PROBES_SQL = f"""
+SELECT target_namespace, max(version) AS v
+FROM {TARGETS_TABLE}
+PREWHERE org = {{org:String}} AND kind = 'rests_on'
+GROUP BY target_namespace"""
+
+
+async def link_probes(org: str, *, ch: _CHClient | None = None) -> dict[str, int]:
+    """target namespace -> its probe, for every namespace one of the org's rests_on rows
+    names (live or ended), in one statement: the decision-link pass's list of the org's
+    targets and the change signal of their edges."""
+    rows = await (ch or _default_client()).query_all(_LINK_PROBES_SQL, {"org": org})
+    return {str(r["target_namespace"]): int(r["v"]) for r in rows}
+
+
+# The target keys among {keys} that an edge with a live rests_on row names, with how many
+# such edges. No FINAL: an ended edge whose older live row a merge has not removed yet
+# still counts, which costs one plan that finds no edge.
+_LINKED_AMONG_SQL = f"""
+SELECT target_key, uniqExact(edge_id) AS edges
+FROM {TARGETS_TABLE}
+PREWHERE org = {{org:String}} AND target_namespace = {{ns:String}}
+  AND target_key IN {{keys:Array(UInt64)}}
+WHERE kind = 'rests_on' AND tombstoned_at IS NULL
+GROUP BY target_key"""
+
+
+async def linked_among(
+    org: str, namespace: str, keys: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """decision key -> the edges with a live row naming it, for the keys of `keys` a
+    rests_on edge names (absent otherwise). A hash two keys share answers both, which
+    costs a plan."""
+    by_hash: dict[int, list[str]] = {}
+    for k in sorted(set(keys)):
+        by_hash.setdefault(rules.target_key(org, namespace, k), []).append(k)
+    out: dict[str, int] = {}
+    for part in ch_params.chunks(sorted(by_hash)):
+        rows = await (ch or _default_client()).query_all(
+            _LINKED_AMONG_SQL, {"org": org, "ns": namespace, "keys": part}
+        )
+        for r in rows:
+            for k in by_hash.get(int(r["target_key"]), ()):
+                out[k] = int(r["edges"])
+    return out
+
+
+# The oldest live rests_on version into a namespace: a cold start's floor when the
+# decision-link pass holds no low-water mark yet.
+_OLDEST_LIVE_SQL = f"""
+SELECT min(version) AS v
+FROM {TARGETS_TABLE}
+PREWHERE org = {{org:String}} AND target_namespace = {{ns:String}}
+WHERE kind = 'rests_on' AND tombstoned_at IS NULL"""
+
+
+async def oldest_live_version(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
+    """The oldest version among the live rests_on rows into `namespace`, epoch ns; 0 with
+    none. No FINAL: an older row of an edge rewritten since answers an earlier floor,
+    which reads more history and misses nothing."""
+    rows = await (ch or _default_client()).query_all(
+        _OLDEST_LIVE_SQL, {"org": org, "ns": namespace}
+    )
+    return int(rows[0]["v"] or 0) if rows else 0
+
+
+# The next target keys of a namespace's live rests_on edges after {after}, in sort-key
+# order: the rolling sweep's slice.
+_LINKED_SLICE_SQL = f"""
+SELECT DISTINCT target_key
+FROM {TARGETS_TABLE}
+PREWHERE org = {{org:String}} AND target_namespace = {{ns:String}} AND target_key > {{after:UInt64}}
+WHERE kind = 'rests_on' AND tombstoned_at IS NULL
+ORDER BY target_key
+LIMIT {{limit:UInt32}}"""
+
+
+async def linked_slice(
+    org: str, namespace: str, *, after: int, limit: int, ch: _CHClient | None = None
+) -> tuple[list[LinkRow], int | None]:
+    """The live rests_on edges of the next `limit` target keys after `after` (0: the
+    namespace's start), and the last target key read, None past the namespace's last."""
+    rows = await (ch or _default_client()).query_all(
+        _LINKED_SLICE_SQL, {"org": org, "ns": namespace, "after": after, "limit": limit}
+    )
+    found = [int(r["target_key"]) for r in rows]
+    if not found:
+        return [], None
+    edges = await rests_on_edges(org, namespace, target_keys=found, ch=ch)
+    return edges, (found[-1] if len(found) >= limit else None)
+
+
+RESTING_PER_KEY = 1_000  # not a setting: the live edges one decision key's read takes
+
+
+async def rests_on_edges(
+    org: str,
+    namespace: str,
+    keys: Sequence[str] = (),
+    *,
+    target_keys: Sequence[int] = (),
+    ch: _CHClient | None = None,
+) -> list[LinkRow]:
+    """The live rests_on edges naming the decision `keys` of `namespace` (the exact key
+    matched) or the target keys `target_keys`: the reverse table's prefix (org,
+    target_namespace, target_key IN, kind) for their edge keys, then this table's newest
+    versions by those keys."""
+    names, wanted = set(keys), set(target_keys)
+    hashes = wanted | {rules.target_key(org, namespace, k) for k in names}
+    out: list[LinkRow] = []
+    for part in ch_params.chunks(sorted(hashes)):
+        rows = await (ch or _default_client()).query_all(
+            f"""
+            SELECT * FROM {TABLE} FINAL
+            WHERE org = {{org:String}} AND kind = 'rests_on'
+              AND (org, namespace, source_uri, kind, edge_id) IN (
+                  SELECT org, namespace, source_uri, kind, edge_id FROM {TARGETS_TABLE}
+                  WHERE org = {{org:String}} AND target_namespace = {{ns:String}}
+                    AND target_key IN {{tk:Array(UInt64)}} AND kind = 'rests_on'
+                    AND tombstoned_at IS NULL)
+              AND target_namespace = {{ns:String}} AND tombstoned_at IS NULL
+            LIMIT {{n:UInt32}}
+            """,
+            {"org": org, "ns": namespace, "tk": part, "n": RESTING_PER_KEY * len(part)},
+        )
+        out += [
+            _row(r) for r in rows if str(r["target_uri"]) in names or int(r["target_key"]) in wanted
+        ]
+    return out
+
+
 async def indexed_keys(
     org: str, page: Sequence[LinkRow], *, ch: _CHClient | None = None
 ) -> set[EdgeKey]:

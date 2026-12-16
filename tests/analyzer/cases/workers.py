@@ -707,6 +707,28 @@ async def _resting_pages(ch: RecordingCH, c: dict[str, Any]) -> None:
     await document_links.resting_pages(ORG, NS, keys, limit=1000, ch=ch)
 
 
+async def _decision_link_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The decision-link pass's reads: the namespaces with rests_on edges, an org's
+    probes, the keys among some decisions that edges name, a namespace's oldest live
+    edge and next slice, the edges by key and by target hash; the decision mark rows of
+    some pages, and the pages and rows naming some addresses."""
+    from server.knowledge.store import document_links, document_marks
+
+    keys = ["decision:0123456789abcdef", "decision:fedcba9876543210"]
+    docs = [(NS, "doc://a"), ("n2", "doc://b")]
+    needles = ['"n/decision:0123456789abcdef"']
+    await document_links.rests_on_namespaces(["refused"], ch=ch)
+    await document_links.link_probes(ORG, ch=ch)
+    await document_links.linked_among(ORG, NS, keys, ch=ch)
+    await document_links.oldest_live_version(ORG, NS, ch=ch)
+    await document_links.linked_slice(ORG, NS, after=7, limit=100, ch=ch)
+    await document_links.rests_on_edges(ORG, NS, keys, target_keys=[11], ch=ch)
+    await document_marks.decision_episodes(ORG, docs, per=200, ch=ch)
+    await document_marks.decision_open_rows(ORG, docs, ch=ch)
+    await document_marks.pages_naming(ORG, needles, ch=ch)
+    await document_marks.decision_rows_naming(ORG, needles, outside=[NS], ch=ch)
+
+
 async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.knowledge.store import source_retirements as queue
 
@@ -891,6 +913,12 @@ def cases() -> list[Case]:
             "knowledge.resting_pages",
             "server.knowledge.store.document_links",
             _resting_pages,
+            {},
+        ),
+        Case(
+            "knowledge.decision_link_reads",
+            "server.knowledge.store.document_links",
+            _decision_link_reads,
             {},
         ),
         Case("workers.audit_publish", "server.memory.store.pg_publish", _audit_publish, {}),

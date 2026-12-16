@@ -429,6 +429,58 @@ async def _document_steps(ch: RecordingCH, user: bool, scope: Any) -> None:
             await step(ch=ch)
 
 
+_ERASED_ADDRESS = "n/decision:0123456789abcdef"
+
+
+def _decision_scrub_rows():
+    """A resting page whose decision row names an erased address, so the scrub's
+    rewrite renders; each rewrite's count finds the row, then none left."""
+    from server.knowledge.domain import marks
+
+    change = marks.PartChange(
+        key=_ERASED_ADDRESS,
+        kind="decision",
+        channel="frontmatter",
+        declared="",
+        state="revised",
+        change_kind="",
+        commit="",
+        author="",
+        place=None,
+        was=None,
+    )
+    row = {
+        "namespace": "n3",
+        "source_uri": "doc://r",
+        "mark_id": _ID,
+        "parts": marks.encode_parts([marks._new_part(change, datetime(2026, 1, 1))]),
+    }
+    counts: dict[str, int] = {}
+
+    def rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if "AS mark_id, parts FROM loom.document_" in sql:
+            return [row]
+        if "SELECT DISTINCT namespace, source_uri FROM" in sql:
+            return [{"namespace": "n3", "source_uri": "doc://r"}]
+        if "count()" in sql:
+            counts[sql] = counts.get(sql, 0) + 1
+            return [{"n": counts[sql] % 2}]
+        return []
+
+    return rows
+
+
+async def _decision_scrub(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A namespace erasure's decision scrub (the pages resting on its decisions, the
+    pages its decisions' addresses name, the decision rows of those pages and their
+    rewrites) and a repair's scrub of named addresses."""
+    from server.erasure.store import steps_living_documents as living
+
+    with contextlib.suppress(Exception):
+        await living.delete_by_namespace(ORG, ["n", "n2"], ch=ch)
+    await living.scrub_decision_addresses(ORG, [("n3", "doc://r")], [_ERASED_ADDRESS], ch=ch)
+
+
 async def _legal_hold_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A scope with a held namespace: its held namespaces, whether it skips a held
     document, the held scope's four reads, the census's held addresses, a page of
@@ -601,6 +653,13 @@ def cases() -> list[Case]:
                 "mode": ("exclude", "outside", "include"),
             },
             rows=_held_rows,
+        ),
+        Case(
+            "erasure.decision_scrub",
+            "server.erasure.store.steps_living_documents",
+            _decision_scrub,
+            {},
+            rows=_decision_scrub_rows(),
         ),
         Case(
             "erasure.hold_waits",
