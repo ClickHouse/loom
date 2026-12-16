@@ -1944,7 +1944,8 @@ Scala owes this step after `--languages scala` in a repository that also holds `
 Kotlin call or base that names a Scala definition binds only when its own file is read
 again. The re-read command `code.coverage` and the Health tab give for Scala covers the
 Scala files only. On a build that also owes this step for another reason, one run after
-`--languages scala` covers both.
+`--languages scala` covers both. A build that resolves Scala imports owes
+`--languages scala` once more (`--embed` is harmless).
 
 **Contract facts.** The [contract facts](../architecture/code-index-architecture.md#contract-facets)
 that tie a call in one repository to what another defines or publishes (HTTP client

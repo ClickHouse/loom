@@ -7,7 +7,11 @@ A Gradle, Maven or sbt source set keeps each language in its own directory
 (`src/main/java`, `src/main/kotlin`, `src/main/scala`), and a test set (`src/test/...`)
 compiles against the main set, so an import is tried under the importing file's own root,
 the JVM roots beside it and, from a set other than `main`, the main roots. A class lives in
-a file named after it in any of the three languages, the importing file's own first. The
+a file named after it in any of the three languages, the importing file's own first. A
+Scala package's object (`package.scala`) holds members of the package beside its files: a
+Scala import of a lower-case name tries it last, unless a directory of that name holds
+files (a package, which no package object member may be named like), and a wildcard tries
+the object file of what it opens, then the package object of the package it opens. The
 platforms' own packages name no repository file.
 
 A type name binds repository-wide only to a type declared in a file the name can come from:
@@ -52,6 +56,10 @@ PLATFORM_PREFIXES: tuple[str, ...] = (
 # The mark of a specifier tried under the file's directory and each ancestor: the class's
 # full package path, for a file whose directories leave out the head of its package
 ANY_ROOT = "?"
+# The end of a Scala wildcard import's specifier (`a/b/*`): the package or object it opens
+WILDCARD = "/*"
+# The file of a Scala package's object, in the package's directory
+_PACKAGE_OBJECT = "package.scala"
 # The source directories of a Gradle, Maven or sbt source set
 LANG_DIRS: tuple[str, ...] = ("java", "kotlin", "scala")
 # sbt's directory of the sources of one Scala version (`scala-2.13`, `scala-3`), read as a
@@ -202,14 +210,28 @@ def candidates(from_path: str, spec: str, lang: str) -> list[str]:
     class's own file, then the file of the name before it when that name starts upper-case
     (a nested class, a member of an object; a lower-case name is a package, never a file);
     for a `?` specifier, the class's file under the importing file's directory, each
-    ancestor and the root, nearest first."""
+    ancestor and the root, nearest first. A Scala wildcard (`<stem>/*`) names the files of
+    its stem, then the package object in the stem's directory. A Scala name that starts
+    lower-case (a function, a value) may be a member of its package's object, tried last;
+    an upper-case one is not: any file of the package may declare a class, trait or object,
+    so for most the package object would be the wrong file."""
     exts = EXTENSIONS[lang]
-    if spec.startswith(ANY_ROOT):
-        stem = spec[len(ANY_ROOT) :]
-        return [c for ext in exts for c in ancestor_candidates(from_path, stem + ext)]
-    parent = spec.rpartition("/")[0]
-    stems = (spec, parent) if parent.rpartition("/")[2][:1].isupper() else (spec,)
-    return [f"{s}{ext}" for s in stems for ext in exts]
+    stem = spec.removesuffix(WILDCARD)
+    opens = stem != spec
+    if stem.startswith(ANY_ROOT):
+        stem = stem[len(ANY_ROOT) :]
+        found = [c for ext in exts for c in ancestor_candidates(from_path, stem + ext)]
+        if opens:
+            found += ancestor_candidates(from_path, f"{stem}/{_PACKAGE_OBJECT}")
+        return found
+    parent, _, name = stem.rpartition("/")
+    stems = (stem, parent) if parent.rpartition("/")[2][:1].isupper() else (stem,)
+    found = [f"{s}{ext}" for s in stems for ext in exts]
+    if opens:
+        found.append(f"{stem}/{_PACKAGE_OBJECT}")
+    elif lang == "scala" and parent and not name[:1].isupper():
+        found.append(f"{parent}/{_PACKAGE_OBJECT}")
+    return found
 
 
 def wanted_paths(from_path: str, specs: list[str], lang: str) -> list[str]:
@@ -222,14 +244,41 @@ def wanted_paths(from_path: str, specs: list[str], lang: str) -> list[str]:
 
 def resolve_imports(from_path: str, specs: list[str], present: set[str], lang: str) -> list[str]:
     """The indexed files the imports name: per specifier, the first of its candidates
-    `present` holds, unless that is the importing file itself; a class of a library
-    resolves to nothing."""
-    out: dict[str, None] = {}
+    `present` holds, unless that is the importing file itself or a Scala package object
+    the name rules out (`_package_specs`); a class of a library resolves to nothing."""
+    hits: dict[str, str] = {}
     for spec in specs:
         hit = next((c for c in candidates(from_path, spec, lang) if c in present), None)
         if hit and hit != from_path:
-            out[hit] = None
-    return list(out)
+            hits[spec] = hit
+    ruled_out = _package_specs(specs, hits, present) if lang == "scala" else set()
+    return list(dict.fromkeys(hit for spec, hit in hits.items() if spec not in ruled_out))
+
+
+def _package_specs(specs: list[str], hits: Mapping[str, str], present: Collection[str]) -> set[str]:
+    """The Scala specifiers imported by name whose hit is their package's object but whose
+    name is a package: a directory `<segment>/<name>/` holds an indexed file anywhere in the
+    live set, another sbt subproject included, `<segment>/<name>` being the last two
+    segments of any of the file's specifiers that ends in the name. Scala lets no package
+    object declare a member named like a package, so the include would be the wrong file.
+    One pass over the live set, and none without such a hit."""
+    by_name: dict[str, str] = {}
+    for spec, hit in hits.items():
+        parent, _, name = spec.rpartition("/")
+        if not spec.endswith(WILDCARD) and hit == f"{parent}/{_PACKAGE_OBJECT}":
+            by_name[spec] = name
+    if not by_name:
+        return set()
+    names = set(by_name.values())
+    dirs: dict[str, str] = {}
+    for spec in specs:
+        tail = spec.removesuffix(WILDCARD).removeprefix(ANY_ROOT).split("/")[-2:]
+        if tail[-1] in names:
+            dirs[f"/{'/'.join(tail)}/"] = tail[-1]
+    # every path `/`-led, so a directory matches at a path's start as inside it
+    listing = "/" + "\n/".join(present)
+    packages = {name for d, name in dirs.items() if d in listing}
+    return {spec for spec, name in by_name.items() if name in packages}
 
 
 def _spec_dirs(from_path: str, spec: str) -> list[str]:
@@ -326,23 +375,26 @@ class TypeOrigins:
         type_table: Mapping[str, list[tuple[str, str, str]]],
     ) -> None:
         """Scala's rule: a wildcard is a repository package when a candidate of one of the
-        file's type names lies directly in its directory, or (once Scala imports resolve) a
-        file of its name resolved; with any other wildcard the file is `foreign`, since a
-        wildcard shadows its own package, and so it is when no package in force is known.
-        Otherwise a name comes from a file directly in a directory of one origin: a
-        wildcard (with the object files it opens), or a package in force."""
+        file's type names lies directly in its directory, or its object's file or package
+        object resolved (one of its specifiers' `candidates` is an include); with any other
+        wildcard the file is `foreign`, since a wildcard shadows its own package, and so it
+        is when no package in force is known. Otherwise a name comes from a file directly in
+        a directory of one origin: a wildcard (with the object files it opens), or a package
+        in force."""
         if not packages:
             self._foreign = True
             return
-        stems = {w: [spec.removesuffix("/*") for spec in w.specs] for w in wildcards}
         opened = {
-            w: [d for st in sts for d in _spec_dirs(self._from, st)] for w, sts in stems.items()
+            w: [d for spec in w.specs for d in _spec_dirs(self._from, spec.removesuffix(WILDCARD))]
+            for w in wildcards
+        }
+        files = {
+            w: [c for spec in w.specs for c in candidates(self._from, spec, "scala")]
+            for w in wildcards
         }
         scopes = [c[1].partition("::")[0] for cands in type_table.values() for c in cands]
         for w, dirs in opened.items():
-            resolved = any(
-                c in self._includes for st in stems[w] for c in candidates(self._from, st, "scala")
-            )
+            resolved = any(c in self._includes for c in files[w])
             if not resolved and not any(self._directly_in(sc, dirs) for sc in scopes):
                 self._foreign = True
                 return
@@ -351,11 +403,10 @@ class TypeOrigins:
             *(frozenset(self._package_dirs(p)) for p in packages),
         )
         # the object files the wildcards open, each by the first wildcard's origin
-        for i, sts in enumerate(stems.values()):
-            for st in sts:
-                for c in candidates(self._from, st, "scala"):
-                    if c in self._present:
-                        self._object_scopes.setdefault(dotted_scope(c), i)
+        for i, cs in enumerate(files.values()):
+            for c in cs:
+                if c in self._present:
+                    self._object_scopes.setdefault(dotted_scope(c), i)
         # the packages a directory outside every origin may hold a copy of, `.`-led
         self._elsewhere = tuple(
             f".{p}" for p in dict.fromkeys([*(w.dotted for w in wildcards), *packages]) if p
@@ -465,6 +516,7 @@ __all__ = [
     "LANG_DIRS",
     "PLATFORM_PREFIXES",
     "SCALA_DEFAULT_TYPES",
+    "WILDCARD",
     "JvmImport",
     "TypeOrigins",
     "candidates",
