@@ -511,6 +511,9 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/chunk_terms.py": "retirement and sync, count, "
     "through: knowledge.app.search._where",
     "server/knowledge/store/chunks.py": "store",
+    # A recording source's link legs read its documents' addresses, and a confirm counts
+    # its transcripts; a recording source's copies are never withheld.
+    "server/knowledge/store/discussion_turns.py": "retirement and sync, count",
     # A page's keys and sizes are read under its withhold term, and its text for the
     # keys the sizes' statement returned.
     "server/knowledge/store/document_grep.py": "through: knowledge.app.grep.run_grep",

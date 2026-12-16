@@ -449,6 +449,7 @@ class GovernanceView:
     unknown_time: int
     pending: int  # held included for an admin, left out otherwise
     pending_changes: list[PendingChange]
+    recording_links: bool = False  # a recording source's switch; off when unreadable
 
     def fields(self) -> dict[str, Any]:
         """The entry fields list and inspect set."""
@@ -460,6 +461,7 @@ class GovernanceView:
             "retention_pending": self.pending,
             "pending_changes": self.pending_changes,
             "retention_unreadable": self.controls_unreadable,
+            "recording_links": self.recording_links,
         }
 
 
@@ -552,6 +554,7 @@ def _view(
         if admin
         else max(0, counts["retention_pending"] - held),
         pending_changes=pending,
+        recording_links=src.kind == "recording" and controls.recording_links,
     )
 
 

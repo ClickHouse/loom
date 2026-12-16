@@ -165,11 +165,16 @@ async def delete_context_blobs_by_user(
 
 
 # A session brief condenses a session's work — its goal, decisions, errors
-# and file paths — so it is memory content. The current
-# revision (RMT) and the append-only history (MergeTree, filled by a view)
-# both carry the user axis; erasure deletes both outright rather than
-# tombstoning, because the history table has no tombstone to hide behind.
-_SESSION_BRIEF_TABLES = ("loom.session_briefs", "loom.session_brief_revisions")
+# and file paths — so it is memory content. The current revision (RMT), the
+# append-only history (MergeTree, filled by a view) and a person's close or
+# reopen marks (RMT) all carry the user axis; erasure deletes them outright
+# rather than tombstoning, because the history table has no tombstone to hide
+# behind.
+_SESSION_BRIEF_TABLES = (
+    "loom.session_briefs",
+    "loom.session_brief_revisions",
+    "loom.session_brief_marks",
+)
 
 
 async def _session_briefs_scoped(
@@ -1279,7 +1284,12 @@ async def _delete_run_claims(
     org: str, scope_where: str, params: dict[str, Any], ch: _CHClient | None
 ) -> None:
     """agent_run_claims: the run ids and user ids of runs not yet closed. KeeperMap,
-    so a key drop rather than a part mutation (never in system.mutations)."""
+    so a key drop rather than a part mutation (never in system.mutations). Under the
+    Postgres authority, nothing: the first boot emptied the KeeperMap before its step
+    `run_claims_copied` passed, and the claims are Postgres rows
+    (`pg_run_claims.delete`)."""
+    if pg.enabled():
+        return
     ch = ch or _default_client()
     await erasure_mutations.run_keeper_delete(
         "loom.agent_run_claims",

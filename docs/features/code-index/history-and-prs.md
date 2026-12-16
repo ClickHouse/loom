@@ -20,7 +20,7 @@ incident records join in through a linked [tracker](../tracker/overview.md).
 | Capability                                                                   | Needs                                                                                                                                                                                                                                                                                                                                                                                                                                    | Without it                                                                                                                                                                                                                                                                                                            |
 | ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Reading order of a review brief                                              | The repository in the code index, and a brief Loom can serve (stored, or built on the read from the PR ledger or the mirror). The steps' conventions need the PR's files and diff: a merged PR's row in the PR ledger (`LOOM_CODE_PR_HISTORY_ENABLED`) and its merge commit in the repository's git mirror on the host that answers (the read starts no clone), an open PR's head in that mirror, or the files and diff the caller posts | The brief keeps its stored order, and a server that does not order it names `order` in `ignored_args`. Without the PR's files or diff, no step has conventions and `reading_causes` names `conventions_unknown:<n>`                                                                                                   |
-| Why a line exists                                                            | The repository in the code index, PR history on (`LOOM_CODE_PR_HISTORY_ENABLED`), and a host whose PR history Loom reads (GitHub or Forgejo)                                                                                                                                                                                                                                                                                             | [`code.why`](../../reference/operations/code.md#codewhy) answers `verdict: unknown` with cause `pr_history_off` or `repo_not_indexed`                                                                                                                                                                                 |
+| Why a line exists                                                            | The repository in the code index, PR history on (`LOOM_CODE_PR_HISTORY_ENABLED`), and a repository on GitHub or a Forgejo host, or one this Loom indexes itself with `forge: git` ([self-hosted servers](#self-hosted-servers))                                                                                                                                                                                                          | [`code.why`](../../reference/operations/code.md#codewhy) answers `verdict: unknown` with cause `pr_history_off` or `repo_not_indexed`                                                                                                                                                                                 |
 | Catch up on an area                                                          | The repository in the code index and PR history on (`LOOM_CODE_PR_HISTORY_ENABLED`). Keeping a position also needs read receipts on (`LOOM_READ_RECEIPTS_ENABLED`)                                                                                                                                                                                                                                                                       | [`code.catch_up`](../../reference/operations/code.md#codecatch_up) lists nothing, with `coverage.pr_history: "off"` or `coverage.indexed: false`. With receipts off, `since: "last"` reads the last 30 days and no position is kept (`remember_cause: "receipts_off"`)                                                |
 | Across people: overlaps with a teammate's run in a namespace you do not read | The other run begun with `presence: on`, its repository in the code index, a token that reads the repository's code namespace (admin on it to see who), and `LOOM_RUN_PRESENCE_SCOPE` not `off`                                                                                                                                                                                                                                          | Only the runs of namespaces you read are answered; any other run is left out and not counted ([who sees a run](../runs.md#who-sees-a-run))                                                                                                                                                                            |
 | Across people: a teammate's run in full (goal, summary, decisions, commands) | Read on the namespace the run was recorded in: a shared team namespace (the plugin's namespace setting) or a grant                                                                                                                                                                                                                                                                                                                       | A maintainer of the repository sees a run linked to its pull requests as presence: its person, client, checks and requirement coverage, with "Details hidden" ([linked-run presence](../runs.md#linked-run-presence)). Anyone else reads "No run you can read is linked.", the same sentence as when no run is linked |
@@ -90,8 +90,9 @@ anchor parser reads the block's markers as Loom's, with no `unknown_marker` warn
 
 ### History stays inside the indexed head
 
-The worker fills `loom.code_pr_history` from the forge up to now, and the mirror follows
-its branch, whatever commit the index is at. A namespace that indexes an older commit (a
+The worker fills `loom.code_pr_history` from the forge up to now (from the mirror up to
+the indexed head for an entry with `forge: git`), and the mirror follows its branch,
+whatever commit the index is at. A namespace that indexes an older commit (a
 release branch, a pinned deployment, a bisect checkout) holds changes its code does not
 have, such as a later fix and the test it added.
 
@@ -200,6 +201,49 @@ Forgejo 12 or later. Review comments, the issue mirror and open-PR heads stay Gi
 no merged-date search, so the branch is matched on each PR's `base.ref` and
 `backfill-prs` walks closed PRs newest close first back to
 `LOOM_CODE_PR_BACKFILL_MONTHS`, resuming after the close time it stopped at.
+
+## Self-hosted servers
+
+An entry in `LOOM_CODE_REPOS_JSON` with `"forge": "git"` says that its server numbers
+pull requests the way GitHub does, so that `#N` in a commit names pull request N, as on
+GitHub Enterprise, Gitea or Bitbucket Server. Such an entry, indexed by this Loom, reads
+its merged PRs from its mirror's first-parent history of `git_branch`, up to the indexed
+head, so the ledger never holds a change the index does not. The remote does not say
+which server it is, and every reader of the ledger (blame, the out-of-date checks,
+co-change) takes `#N` for a pull request, so an entry without the setting has no PR
+history. Leave it unset on GitLab and Azure DevOps, whose `#N` names an issue or a work
+item; on gitlab.com and bitbucket.org, under any of their host names, it is ignored. The
+Repositories page does not set `forge`. Such an entry never inherits
+`LOOM_CODE_GITHUB_TOKEN`: a private repository needs the entry's own `github_token`. Give such an entry's `repo` as
+`host/owner/name`: an `owner/name` reads as a GitHub repository elsewhere in Loom. A
+first-parent commit becomes a row
+when its message names the pull request the way the server writes it:
+
+| Server                       | Message                                    | Title                     |
+| ---------------------------- | ------------------------------------------ | ------------------------- |
+| GitHub Enterprise            | `Merge pull request #N from …`             | the body's first line     |
+| Gitea, Forgejo               | `Merge pull request '<title>' (#N) from …` | the quoted title          |
+| Bitbucket Server 7 and later | `Pull request #N: <title>`                 | the rest of the subject   |
+| Bitbucket Server before 7    | `Merge pull request #N in … from …`        | the subject               |
+| any of them, squash merge    | `<title> (#N)`                             | the subject before `(#N)` |
+
+A commit that names no number (a direct push, a fast-forward or rebase merge) is left
+out: a made-up number would be served as a pull request. A row holds the commit's files
+and line counts against its first parent, the author of the merged branch's tip (the
+commit's own for a squash), and its commit time as the merge time. Labels, reviewers, the
+open time and the source branch stay empty, and the row links to no PR page, since the
+server's link form is not known. Blame reads the same message forms.
+
+Each pass reads the newest 20,000 first-parent commits in the window back to
+`LOOM_CODE_PR_BACKFILL_MONTHS`, after the head the last pass read when the branch still
+holds it. `loom code backfill-prs` rereads the window at once and leaves the worker's
+cursor where it is; it exits 1 with the reason when it reads nothing. A release-branch
+entry leaves out the commits on the first-parent chain of the trunk branch, its history
+from before the cut, so a trunk PR is not counted twice; it waits while the mirror has no
+trunk branch. A trunk another Loom indexes is never fetched here, so a release branch
+whose trunk is indexed elsewhere counts its history from before the cut as its own. An
+entry another Loom indexes (`indexer: external`) has no mirror here and
+no PR history.
 
 ## Which op answers which question
 

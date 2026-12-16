@@ -69,8 +69,8 @@ TIERS: tuple[TierSpec, ...] = (
         "Java / Scala",
         "scip_commit_jvm",
         ("code_scip_jvm_delta", "code_scip_apply"),
-        "Per-merge delta in the tier's working tree, a Maven build per module; a first run "
-        "indexes the tree. Uploads through code.scip_ingest move it too.",
+        "Per-merge delta in the tier's working tree, one build per Maven root the window "
+        "touches; a first run indexes the tree. Uploads through code.scip_ingest move it too.",
         "scip-java's worker is off by default in this release "
         "(LOOM_CODE_SCIP_JVM_DELTA_ENABLED): turned on, it runs the repository's Maven build "
         "on every merge and downloads every dependency on each pass.",
