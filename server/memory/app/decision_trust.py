@@ -397,6 +397,7 @@ def row_facts(row: Row, *, current_sha256: str | None = None) -> RowFacts:
         verified_sha256=str(_field(row, "verified_sha256") or ""),
         verified_at=as_aware_utc(verified_at) if verified_at is not None else None,
         updated_at=as_aware_utc(updated_at) if updated_at is not None else None,
+        rejection_reason=str(_field(row, "rejection_reason") or ""),
     )
 
 
@@ -598,17 +599,22 @@ async def _roles(
     with `admin` those they administer (a namespace admin reopens another person's mark),
     and whether every grant was read. A grant that cannot be read answers no, named in
     `degraded`."""
-    roles = (Role.WRITER, Role.ADMIN) if admin else (Role.WRITER,)
-    reach = await asyncio.gather(*(row_reach(org, ns, role) for role in roles for ns in namespaces))
-    unread = any(r is None for r in reach)
+
+    async def reach(role: Role) -> list[bool | None]:
+        return await asyncio.gather(*(row_reach(org, ns, role) for ns in namespaces))
+
+    none: list[bool | None] = [False] * len(namespaces)
+    writes, admins = await asyncio.gather(
+        reach(Role.WRITER), reach(Role.ADMIN) if admin else skipped(none)
+    )
+    unread = None in writes or None in admins
     if unread:
         degradations.partial("decision_trust", "roles_unread")
-    n = len(namespaces)
-    granted = [
-        {ns for ns, r in zip(namespaces, reach[i * n : (i + 1) * n], strict=True) if r}
-        for i in range(len(roles))
-    ]
-    return granted[0], granted[1] if admin else set(), not unread
+    return (
+        {ns for ns, r in zip(namespaces, writes, strict=True) if r},
+        {ns for ns, r in zip(namespaces, admins, strict=True) if r},
+        not unread,
+    )
 
 
 async def _apply_reviews(

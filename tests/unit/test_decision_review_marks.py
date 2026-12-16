@@ -22,7 +22,7 @@ from server.memory.api.models_decision import CorrectFields
 from server.memory.app import decision_review as dr
 from server.memory.domain.lineage import LineageEdge
 from server.memory.domain.review_copy import ERROR_COPY
-from server.memory.domain.review_state import standing_reject
+from server.memory.domain.review_state import reject_reason_text, standing_reject
 from server.memory.store import MemoryRow
 from server.memory.store.records import WriterRecord
 from server.observability import degradations
@@ -114,11 +114,9 @@ class _Marks:
                 T0 - timedelta(days=2),
             )
 
-        async def rewrite_decision(
-            org, namespace, key, row, writer, payload, *, tags, if_match_sha256
-        ):
+        async def rewrite_decision(row, writer, payload, *, tags, if_match_sha256):
             head = op.head
-            assert (org, namespace, key) == (head.org, head.namespace, head.memory_key)
+            assert row.memory_id == head.memory_id
             if served_content_sha256(head.value) != if_match_sha256:
                 raise HTTPException(409, detail={"code": "PRECONDITION_FAILED"})
             marks.rewrites.append({"payload": payload, "tags": tags, "sha": if_match_sha256})
@@ -193,7 +191,10 @@ async def test_a_correction_keeps_the_key_and_changes_something(m: _Marks) -> No
     with pytest.raises(ValidationError) as fields:
         await _review(BEN, "confirm", fields=CorrectFields(outcome="x"))
     assert fields.value.to_detail()["reason"] == "fields"
-    # `fields` with another action is refused before the lease.
+    with pytest.raises(ValidationError) as reason:
+        await _review(BEN, "withdraw", reason="Not decided here")
+    assert reason.value.to_detail()["reason"] == "reason"
+    # `fields` and `reason` with another action are refused before the lease.
     assert len(m.op.world.leases) == leases
     assert m.op.world.records == [] and m.rewrites == []
 
@@ -344,11 +345,71 @@ async def test_a_mark_whose_status_write_failed_is_finished_by_its_repeat(m: _Ma
 async def test_a_reopen_whose_status_write_failed_is_finished_by_its_repeat(m: _Marks) -> None:
     await _mark()
     m.fail_status = [RuntimeError("timeout")]
-    with degradations.scoped():
-        first = await _review(BEN, "withdraw")
-    assert first.reopened is False and m.op.head.status == "rejected"
+    with pytest.raises(RuntimeError):
+        await _review(BEN, "withdraw")
+    assert m.op.head.status == "rejected"  # the withdraw stands; its reopen did not land
     again = await _review(BEN, "withdraw")
     assert (again.changed, again.reopened, again.status) == (False, True, "active")
+    assert [r.action for r in m.op.world.records] == ["reject", "withdraw"]
+
+
+def _clock_stopped(m: _Marks, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every write in one wall-clock second: `loom.memory.updated_at` keeps whole seconds."""
+    m.op.clock = m.op.clock.replace(microsecond=200_000)
+    monkeypatch.setattr(dr, "_now", lambda: m.op.clock)
+
+
+async def test_a_withdraw_in_the_marks_second_reopens_the_decision(
+    m: _Marks, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clock_stopped(m, monkeypatch)
+    m.edges = [edge("live", "zoom://a")]
+    await _mark()
+    out = await _review(BEN, "withdraw")
+    assert (out.status, out.reopened) == ("active", True)
+    assert m.status_writes == ["rejected", "active"] and m.states() == {"zoom://a": ("live", "")}
+
+
+async def test_a_reopen_failed_in_the_marks_second_is_finished_by_its_repeat_or_the_leg(
+    m: _Marks, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clock_stopped(m, monkeypatch)
+    mark = await _mark()
+    m.fail_status = [RuntimeError("timeout")]
+    with pytest.raises(RuntimeError):
+        await _review(BEN, "withdraw")
+    # The head's rejection is the withdrawn mark's own, written in the withdraw's second.
+    assert m.op.head.rejection_reason == reject_reason_text(mark.review_id)
+    head, records = await dr._reread("o", "ns", MID)
+    assert head is not None and dr._disagrees(head, records, m.edges)
+    assert await dr._repair("o", "ns", MID) == 1 and m.op.head.status == "active"
+    again = await _review(BEN, "withdraw")
+    assert (again.changed, again.reopened, again.status) == (False, True, "active")
+
+
+async def test_an_admins_reopen_in_the_second_of_a_rejection_no_record_explains(
+    m: _Marks, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clock_stopped(m, monkeypatch)
+    m.op.world.heads[MID] = m.op.head.model_copy(
+        update={"status": "rejected", "updated_at": m.op.clock.replace(tzinfo=None)}
+    )
+    out = await _review(CARL, "withdraw")
+    assert (out.status, out.reopened, out.as_admin) == ("active", True, True)
+
+
+async def test_an_admins_reopen_after_a_later_rejection_records_a_new_reopen(m: _Marks) -> None:
+    rejected = {"status": "rejected", "updated_at": (T0 - timedelta(days=1)).replace(tzinfo=None)}
+    m.op.world.heads[MID] = m.op.head.model_copy(update=rejected)
+    await _review(CARL, "withdraw")
+    # memory.reject rejects it again, stamped after the admin's reopen.
+    m.op.clock += timedelta(seconds=30)
+    m.op.world.heads[MID] = m.op.head.model_copy(
+        update={"status": "rejected", "updated_at": m.op.clock.replace(tzinfo=None)}
+    )
+    out = await _review(CARL, "withdraw")
+    assert (out.changed, out.reopened, out.status) == (True, True, "active")
+    assert [(r.action, r.fields) for r in m.op.world.records] == [("withdraw", ("as_admin",))] * 2
 
 
 async def test_another_paths_reject_after_the_withdraw_wins(m: _Marks) -> None:
@@ -403,5 +464,5 @@ async def test_the_leg_takes_no_lease_for_a_rejected_decision_whose_edges_all_ca
 
 
 def test_the_reject_text_names_the_review_and_never_the_reason() -> None:
-    assert dr.reject_reason_text("r1") == "marked wrong in review r1"
+    assert reject_reason_text("r1") == "marked wrong in review r1"
     assert ERROR_COPY["use_decision_review"].startswith("A decision mined from a meeting")

@@ -618,8 +618,9 @@ review of other content than that hash answers 409 and writes nothing.
 - `action=reject` marks the decision wrong: it is rejected at the content the person read,
   leaves search, and the decision extractor never mines it again from that quote (its
   edges are refused). `reason` (up to 500 characters) is kept only on the record and
-  served only to writers; the row's `rejection_reason` says `marked wrong in review
-<review_id>`. A lock that refuses a delete refuses the mark (423) before any record.
+  served only to writers, and with another action answers 422 `reason`; the row's
+  `rejection_reason` says `marked wrong in review <review_id>`. A lock that refuses a
+  delete refuses the mark (423) before any record.
   This is the one way to mark a mined decision wrong: `memory.reject` of a decision the
   extractor mined answers 422 `use_decision_review`.
 - `action=withdraw` takes back the caller's own confirmation (the text stays as it is) or

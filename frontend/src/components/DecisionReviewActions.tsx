@@ -29,7 +29,12 @@ const ICONS = { confirm: "check", correct: "pencil", reject: "cross", withdraw: 
 const DISCUSSION: readonly DecisionOrigin[] = ["meeting", "chat"];
 export const CHANGED_LINE = "Someone changed this decision since you opened it. Reload it to review the current text.";
 export const WITHDRAWN = "Confirmation withdrawn.";
-export const WITHDRAWN_EDIT_STAYS = "Confirmation withdrawn. Your edit stays.";
+// A correction's withdraw keeps the edit, and names how the drawer changes it: Edit and
+// confirm… on a meeting or chat decision, the drawer's own Edit elsewhere.
+export const WITHDRAWN_EDIT_STAYS = {
+  discussion: "Confirmation withdrawn. Your edit stays; use Edit and confirm… to change it.",
+  other: "Confirmation withdrawn. Your edit stays; use Edit to change it.",
+} as const;
 export const WITHDRAW_EDIT_STAYS = "Withdraw my confirmation (your edit stays)";
 export const MARKED_WRONG = "Marked as wrong.";
 export const REOPENED = "Decision reopened.";
@@ -112,19 +117,18 @@ export function DecisionReviewActions({
         ...opts,
       });
       sent = true;
+      const undo = { action: { label: "Undo", run: () => void send("withdraw") } };
+      const participant = r.participant ? " (participant)" : "";
       if (action === "withdraw") {
         if (r.reopened) toast(r.as_admin ? REOPENED_AS_ADMIN : REOPENED, "ok");
-        else toast(fields.caller_review === "correct" ? WITHDRAWN_EDIT_STAYS : WITHDRAWN, "ok");
-      } else if (action === "reject") {
-        toast(MARKED_WRONG, "ok", { action: { label: "Undo", run: () => void send("withdraw") } });
-      } else if (r.actor?.startsWith("process:")) toast("Checked by a process.", "ok");
-      else {
-        const participant = r.participant ? " (participant)" : "";
-        const what = action === "correct" ? "Edited and confirmed" : "Confirmed";
-        toast(`${what}. Shown as confirmed by you${participant}.`, "ok", {
-          action: { label: "Undo", run: () => void send("withdraw") },
-        });
-      }
+        else if (fields.caller_review === "correct")
+          toast(WITHDRAWN_EDIT_STAYS[discussion ? "discussion" : "other"], "ok");
+        else toast(WITHDRAWN, "ok");
+      } else if (action === "reject") toast(MARKED_WRONG, "ok", undo);
+      else if (r.actor?.startsWith("process:")) toast("Checked by a process.", "ok");
+      // No Undo after an edit: a withdraw takes back the confirmation, never the edit.
+      else if (action === "correct") toast(`Edited and confirmed. Shown as confirmed by you${participant}.`, "ok");
+      else toast(`Confirmed. Shown as confirmed by you${participant}.`, "ok", undo);
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) toast(CHANGED_LINE, "info");
       else toastError(`${failedLabel(action, rejected)} failed`, e);

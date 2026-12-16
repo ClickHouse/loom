@@ -7,6 +7,7 @@ import { versionLabel, versionPhrase } from "../lib/pastTimeWords";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { axeViolations } from "../test/axe";
+import { REVIEWS_UNREAD_LINE } from "./DecisionTrust";
 import { MemoryInspector } from "./MemoryInspector";
 
 // The drawer's lifecycle actions write through the row's own identity, and each is
@@ -568,6 +569,31 @@ describe("MemoryInspector lifecycle actions", () => {
       await open("writer", { ...LIVE, status: "rejected" });
       await userEvent.hover(screen.getByRole("button", { name: "About rejected" }));
       expect(await screen.findByRole("tooltip")).toHaveTextContent("The write-time LLM judge rejected this candidate");
+    });
+
+    it("says a rejected decision's reviews went unread instead of naming no reviewer", async () => {
+      const unread = {
+        state: "unconfirmed" as const,
+        by: [],
+        process_checked: false,
+        stale_review: false,
+        needs_evidence: false,
+        marked_wrong: null,
+      };
+      await open(
+        "writer",
+        reviewed({
+          origin: "meeting",
+          status: "rejected",
+          confirmation: unread,
+          degraded: ["decision_trust: review_records_unread (TimeoutError)"],
+        }),
+      );
+      expect(screen.getByText("Rejected", { selector: "*" })).toBeInTheDocument();
+      await userEvent.hover(screen.getByRole("button", { name: "About rejected" }));
+      const tip = await screen.findByRole("tooltip");
+      expect(tip).toHaveTextContent(REVIEWS_UNREAD_LINE);
+      expect(tip).not.toHaveTextContent("no reviewer is recorded");
     });
   });
 

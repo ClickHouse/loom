@@ -575,9 +575,12 @@ line:
 loom review show <memory_id> --namespace eng --save d.json
 loom review confirm <memory_id> --namespace eng --from d.json --apply
 loom review correct <memory_id> --namespace eng --outcome "Keep the in-process cache at 80 MB" --from d.json --apply
-loom review reject <memory_id> --namespace eng --reason "Not decided in this meeting" --from d.json --apply
+loom review reject <memory_id> --namespace eng --reason "Not decided in this meeting" --sha256 <content_sha256> --apply
 loom review withdraw <memory_id> --namespace eng --apply
 ```
+
+A correction changes the decision's text, so the reject after it names the `content_sha256` the correction printed;
+`--from d.json` still holds the hash of the text before it.
 
 The [op's page](./memory/history-and-provenance.md#reviewing-a-decision-decisionreview) has the rules and every
 surface.

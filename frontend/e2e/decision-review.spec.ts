@@ -96,9 +96,10 @@ test("a writer edits and confirms a meeting decision, sending only the field cha
   await expect(outcome).toHaveValue("Drop the Redis session cache");
   await outcome.fill("Keep the in-process cache at 80 MB");
   await editor.getByRole("button", { name: "Save and confirm" }).click();
-  await expect(
-    page.locator("[data-toast-viewport] [data-toast-kind]").filter({ hasText: "Edited and confirmed." }),
-  ).toBeVisible();
+  const edited = page.locator("[data-toast-viewport] [data-toast-kind]").filter({ hasText: "Edited and confirmed." });
+  await expect(edited).toBeVisible();
+  // No Undo: a withdraw takes back the confirmation, never the edit.
+  await expect(edited.getByRole("button", { name: "Undo" })).toHaveCount(0);
   expect(reviews[0]).toMatchObject({
     action: "correct",
     if_match_sha256: meetingDecision(KEY).content_sha256,

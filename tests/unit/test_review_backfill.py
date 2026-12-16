@@ -424,6 +424,37 @@ async def test_a_withdrawn_mark_on_a_rejected_decision_reopens_it_with_its_edges
     ]
 
 
+async def test_a_reopen_whose_projection_moves_too_names_the_legs_cause(leg: _Leg) -> None:
+    mark = leg.world.add("reject", "human:alice", 1)
+    leg.world.add("withdraw", "human:alice", 2, withdraws=mark.review_id)
+    leg.world.add("confirm", "human:bob", 3)
+    leg.heads[("ns", MID)] = _decision(status="rejected", updated_at=T0 + timedelta(seconds=1))
+    leg.reviewed = [("ns", MID)]
+    assert (await leg.run()).reconciled == 1
+    assert leg.status_writes == [(MID, "active")] and len(leg.writes) == 1
+    causes = [
+        kw["subject"]["cause"] for name, kw in leg.world.audits if name.startswith("decision.")
+    ]
+    assert causes == ["reopen_unapplied", "reconcile", "projection"]
+
+
+async def test_a_status_write_its_guard_skipped_is_neither_audited_nor_counted(
+    leg: _Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    leg.world.add("reject", "human:alice", 1)
+    leg.heads[("ns", MID)] = _decision(updated_at=T0)
+    leg.edges[KEY] = [_edge("live", "zoom://a")]
+    leg.reviewed = [("ns", MID)]
+
+    async def moved(*args: Any, **kw: Any) -> list[str]:
+        return []  # the head moved since `converge` read it
+
+    monkeypatch.setattr(dr, "reject_by_identity", moved)
+    assert (await leg.run()).reconciled == 0
+    assert _reconciles(leg) == [] and leg.edge_writes == []
+    assert leg.state["pending"] == []
+
+
 async def test_a_persons_write_after_the_mark_is_left(leg: _Leg) -> None:
     leg.world.add("reject", "human:alice", 1)
     leg.heads[("ns", MID)] = _decision(

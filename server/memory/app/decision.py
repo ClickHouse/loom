@@ -842,9 +842,6 @@ def _outcome_tags(row: MemoryRow, payload: dict[str, Any]) -> list[str]:
 
 
 async def rewrite_decision(
-    org: str,
-    namespace: str,
-    key: str,
     row: MemoryRow,
     writer: WriterRecord,
     payload: dict[str, Any],
@@ -852,20 +849,20 @@ async def rewrite_decision(
     tags: list[str],
     if_match_sha256: str,
 ) -> str:
-    """Write `payload` as a new version of the decision at `key`, under the identity of its
-    live record `writer`, committed only over the hash `if_match_sha256` of its row `row`.
+    """Write `payload` as a new version of the decision `row`, under the identity of its
+    live record `writer`, committed only over the hash `if_match_sha256` of `row`.
     When the decision took effect (a mined meeting decision: when it was said) stays, and
     so do its files, source and pin: the record holds none of them, so a rewrite of its
     text cannot swap them. decision.outcome and a reviewer's correction (decision.review)
     write through it. Returns the record_id."""
     return await _write_decision(
-        org=org,
-        namespace=namespace,
+        org=row.org,
+        namespace=row.namespace,
         agent=writer.agent,
         user_id=writer.user_id,
         session_id=writer.session_id,
         run_id=str(payload.get("run_id") or "-"),
-        key=key,
+        key=row.memory_key,
         payload=payload,
         tags=tags,
         valid_at=row.valid_at,
@@ -920,9 +917,6 @@ async def handle_decision_outcome(input: DecisionOutcomeInput) -> DecisionOutcom
     # Conditional on the row read with the record, so a delete since then is not written back.
     try:
         await rewrite_decision(
-            input.org,
-            input.namespace,
-            input.memory_key,
             row,
             writer,
             payload,

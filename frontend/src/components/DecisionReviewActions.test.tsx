@@ -13,7 +13,6 @@ import {
   REOPENED,
   REOPENED_AS_ADMIN,
   WITHDRAW_EDIT_STAYS,
-  WITHDRAWN_EDIT_STAYS,
   changedFields,
   decisionLink,
   type ReviewFields,
@@ -227,7 +226,8 @@ describe("DecisionReviewActions", () => {
         fields: { outcome: "Keep the in-process cache at 80 MB" },
       }),
     );
-    expect(toast).toHaveBeenCalledWith("Edited and confirmed. Shown as confirmed by you.", "ok", expect.anything());
+    // No Undo: a withdraw would take back the confirmation and leave the edit.
+    expect(toast).toHaveBeenCalledWith("Edited and confirmed. Shown as confirmed by you.", "ok");
   });
 
   it("counts a blank, an unchanged or a reordered-whitespace field as no change", () => {
@@ -313,15 +313,17 @@ describe("DecisionReviewActions", () => {
     expect(screen.queryByRole("button", { name: COPY_LINK })).toBeNull();
   });
 
-  it.each(["meeting", "recorded"] as const)(
-    "says a %s decision's edit stays when its editor withdraws their confirmation",
-    async (origin) => {
-      vi.mocked(reviewDecision).mockResolvedValue(result(false));
-      show({ review_actions: ["withdraw"], caller_review: "correct" }, origin);
-      await userEvent.click(screen.getByRole("button", { name: WITHDRAW_EDIT_STAYS }));
-      await waitFor(() => expect(toast).toHaveBeenCalledWith(WITHDRAWN_EDIT_STAYS, "ok"));
-    },
-  );
+  it.each([
+    ["meeting", "Confirmation withdrawn. Your edit stays; use Edit and confirm… to change it."],
+    ["chat", "Confirmation withdrawn. Your edit stays; use Edit and confirm… to change it."],
+    ["document", "Confirmation withdrawn. Your edit stays; use Edit to change it."],
+    ["recorded", "Confirmation withdrawn. Your edit stays; use Edit to change it."],
+  ] as const)("says a %s decision's edit stays when its editor withdraws their confirmation", async (origin, said) => {
+    vi.mocked(reviewDecision).mockResolvedValue(result(false));
+    show({ review_actions: ["withdraw"], caller_review: "correct" }, origin);
+    await userEvent.click(screen.getByRole("button", { name: WITHDRAW_EDIT_STAYS }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(said, "ok"));
+  });
 
   it.each([
     ["decision_trust: review_records_unread (TimeoutError)", REVIEWS_UNREAD_LINE],

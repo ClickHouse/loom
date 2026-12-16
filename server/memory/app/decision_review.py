@@ -1,14 +1,25 @@
-"""Review records of decisions, written and projected (docs/architecture/memory-architecture.md,
+"""Review records of decisions, written and converged (docs/architecture/memory-architecture.md,
 "Decision reviews"). The records in `loom.decision_reviews` are the truth of a decision's
-confirmation; `loom.memory.verified_by` is their projection, written only here
+confirmation and of a person's mark; the decision's status, its lineage edges and
+`loom.memory.verified_by` follow them. `verified_by` is written only here
 (`sync_projection`) or by memory.verify from `on_verify`'s plan.
 
-`decision.review` (a person's confirm, or the withdrawal of their own confirmation),
+`decision.review` confirms; corrects (the reviewer's version first, then a `correct`
+record that confirms it); marks wrong (a `reject` record, then the decision rejected at
+the content marked); or withdraws the caller's own confirmation or mark, a withdrawn mark
+reopening the decision, as does a namespace admin's withdraw of another person's mark.
+Each runs under the decision's review lease, then `converge` writes what still differs:
+the status `review_state.expected_status` asks (a standing mark beats a later extractor
+write; any other write after the deciding record, such as another path's Contract after
+a withdraw, wins), the edges `review_state.edge_moves` names, then the attestation.
 `memory.verify` and `stewardship.review` of a decision write their record under the
-decision's review lease, then the attestation the records project. A write that fails
-after its record stands is finished by a retry (a repeat, which writes no record) or by
-the review leg of the decision_cascade worker, which reconciles every decision with a new
-record and stores an upgrade record for each attestation no record explains.
+same lease, then the attestation the records project.
+
+A write that fails after its record stands is finished by a retry (a repeat, which writes
+no record) or by the review leg of the decision_cascade worker: it converges every
+decision with a record since its cursor, and every decision with a reject record each
+BACKFILL_EVERY_S (the reject sweep), each write leaving a `decision.review.reconcile`
+audit row, and stores an upgrade record for each attestation no record explains.
 
 Records and the leg are written only once every replica runs the build that reads them
 (`review_fleet_ready`)."""
@@ -85,6 +96,7 @@ from server.memory.domain.review_state import (
     NOT_A_DECISION,
     NOTHING_TO_WITHDRAW,
     PERSON_REQUIRED,
+    REASON,
     REVIEW_HISTORY_FULL,
     WRITER_REQUIRED,
     Confirmation,
@@ -103,6 +115,7 @@ from server.memory.domain.review_state import (
     own_reject,
     own_standing,
     projection,
+    reject_reason_text,
     reopens,
     repeat_of,
     standing_reject,
@@ -144,8 +157,6 @@ _NO_RECORD: Final = "the decision has no live record to correct; read it again"
 _HASHED: Final = ("confirm", "correct", "reject")
 # The tags the server works out again on every write.
 _SERVER_LABELS: Final = (SENSITIVITY_TAG_PREFIX, ATTRIBUTE_TAG_PREFIX)
-# A mark's `rejection_reason`: the review that made it, never the reason given.
-MARKED_WRONG_REASON: Final = "marked wrong in review "
 _SHA256: Final = re.compile(r"[0-9a-f]{64}")
 # The confirmation states under which a decision's check flags read as checked.
 _CHECKED: Final = ("confirmed", "corrected")
@@ -633,6 +644,8 @@ async def handle_decision_review(input: DecisionReviewInput) -> DecisionReviewOu
         _check_lock(row, input.action)
     if input.fields is not None and input.action != "correct":
         raise ValidationError(ERROR_COPY[FIELDS], reason=FIELDS, field="fields")
+    if input.reason and input.action != "reject":
+        raise ValidationError(ERROR_COPY[REASON], reason=REASON, field="reason")
     async with review_lease(row.org, str(row.memory_id)):
         return await _review(input, row, actor)
 
@@ -706,7 +719,7 @@ async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> Dec
     reason = offer.refusals.get(action)
     if reason == PERSON_REQUIRED:
         raise AuthInsufficientError(refusal_text(action, reason, origin=origin), reason=reason)
-    record = _repeated(action, records, actor, sha, head.status)
+    record = _repeated(action, records, actor, facts, offer.actions)
     changed = record is None
     after: MemoryRow | None = head
     if record is not None:
@@ -777,13 +790,21 @@ async def _origin(head: MemoryRow, reads: _ReviewReads) -> str:
 
 
 def _repeated(
-    action: str, records: Sequence[ReviewRecord], actor: str, sha: str, status: str
+    action: str,
+    records: Sequence[ReviewRecord],
+    actor: str,
+    facts: RowFacts,
+    offered: Collection[str],
 ) -> ReviewRecord | None:
     """The caller's record a repeat of `action` finds standing, which it writes no record
     over: their confirmation (a process's check) at this content for a confirm; their
     standing mark of this content for a reject; for a withdraw with nothing of theirs left
-    to undo, their newest record when it is a withdraw (on a rejected decision, one that
-    reopened it)."""
+    to undo, their newest record when it is a withdraw. On a rejected decision that
+    withdraw must have reopened it, and for a caller `offered` a withdraw (a namespace
+    admin) `converge` must still finish that reopen: a rejection since is a new one, which
+    their withdraw reopens with a record of its own. Another caller's repeat answers as
+    it is: another path's reject after their withdraw wins."""
+    sha = facts.current_sha256
     if action == "confirm":
         return repeat_of(records, actor=actor, current_sha256=sha)
     if action == "reject":
@@ -791,14 +812,18 @@ def _repeated(
         return mine if mine is not None and mine.sha256_before == sha else None
     if action != "withdraw":
         return None  # a correction's retry meets the content it wrote (409)
-    rejected = status == "rejected"
+    rejected = facts.status == "rejected"
     if rejected and standing_reject(records) is not None:
         return None  # a mark to withdraw
     if not rejected and own_standing(records, actor) is not None:
         return None  # a confirmation to withdraw
     last = next((r for r in reversed(records) if r.actor == actor), None)
-    if last is None or last.action != "withdraw" or (rejected and not reopens(last, records)):
+    if last is None or last.action != "withdraw":
         return None
+    if rejected and not reopens(last, records):
+        return None
+    if rejected and "withdraw" in offered and expected_status(records, facts) != "active":
+        return None  # rejected again since their reopen
     return last
 
 
@@ -811,7 +836,8 @@ async def _dispatch(
     participant: bool,
 ) -> tuple[ReviewRecord, MemoryRow | None]:
     """Record the caller's action and make its own write: a correction's version, a mark's
-    status. The record written and the head to converge, None for one gone since."""
+    status, a reopen's status. The record written and the head to converge, None for one
+    gone since."""
     if input.action == "correct":
         return await _correct(input, head, records, actor, sha, participant)
     if input.action == "reject":
@@ -830,6 +856,10 @@ async def _dispatch(
         return record, await _write_reject(head, [*records, record], record, sha, undo=True)
     record = _review_record(input, head, records, actor, sha, participant=participant)
     await store.insert_records([_stored_row(head, record)])
+    if record.action == "withdraw" and head.status == "rejected":
+        # Written here, not left to `converge`: a mark's own status write may share the
+        # withdraw's second, which `expected_status` cannot order by time alone.
+        return record, await _reopen(head)
     return record, head
 
 
@@ -923,16 +953,7 @@ async def _correct(
     # The row's tags without the server's labels, which the write works out again.
     tags = [t for t in head.tags if not t.startswith(_SERVER_LABELS)]
     try:
-        await rewrite_decision(
-            head.org,
-            head.namespace,
-            head.memory_key,
-            head,
-            writer,
-            payload,
-            tags=tags,
-            if_match_sha256=sha,
-        )
+        await rewrite_decision(head, writer, payload, tags=tags, if_match_sha256=sha)
     except HTTPException as e:
         # memory.set's hash mismatch, or its fence finding the key deleted since the read.
         if not isinstance(e.detail, dict) or e.detail.get("code") != "PRECONDITION_FAILED":
@@ -955,12 +976,6 @@ async def _correct(
     )
     await store.insert_records([_stored_row(new, record)])
     return record, new
-
-
-def reject_reason_text(review_id: str) -> str:
-    """The `rejection_reason` a mark writes: the review that made it, never its reason,
-    which only the record keeps (writers alone read it, and an erasure scrubs it)."""
-    return MARKED_WRONG_REASON + review_id
 
 
 async def _write_reject(
@@ -1079,18 +1094,21 @@ async def converge(
     status = _status_move(folded, facts)
     if status:
         head = await _write_status(row, folded, status)
-        cause = "reject_unapplied" if status == "rejected" else "reopen_unapplied"
-        await _reconciled(row, caller, status, deciding_record(folded), cause)
         if head is None:
-            return Converged(status)
+            return Converged()
+        if head.status == status:
+            unapplied = "reject_unapplied" if status == "rejected" else "reopen_unapplied"
+            await _reconciled(head, caller, status, deciding_record(folded), unapplied)
+        else:
+            status = ""  # the write's guard left a head that moved since the read
         row, facts = head, row_facts(head)
     standing = standing_reject(folded)
-    moved = await _move_edges(row, facts, standing, edges)
+    moved, behind = await _move_edges(row, facts, standing, edges)
     if moved:
         state = "refused" if standing is not None else "live"
         await _reconciled(row, caller, facts.status, standing, f"edges_{state}")
     written = await sync_projection(row, records, cause=cause, caller=caller)
-    if moved < 0:
+    if behind:
         raise ReviewBehind(f"the edges of {row.memory_id} moved while they were written")
     return Converged(status, moved, written)
 
@@ -1099,47 +1117,52 @@ async def _write_status(
     row: MemoryRow, records: Sequence[ReviewRecord], status: str
 ) -> MemoryRow | None:
     """Reject the decision at the content `row` holds, or reopen it; its head read again."""
-    mid = str(row.memory_id)
     if status == "active":
-        await reopen_by_id(row.org, row.namespace, mid)
-    else:
-        sha = served_content_sha256(row.value)
-        standing = standing_reject(records)
-        await reject_by_identity(
-            row.org,
-            row.namespace,
-            row.agent,
-            row.user_id,
-            row.memory_key,
-            reject_reason_text(standing.review_id if standing is not None else ""),
-            skip=lambda h: (
-                str(h.memory_id) != mid
-                or served_content_sha256(h.value) != sha
-                or h.status == "rejected"
-            ),
-        )
+        return await _reopen(row)
+    mid = str(row.memory_id)
+    sha = served_content_sha256(row.value)
+    standing = standing_reject(records)
+    await reject_by_identity(
+        row.org,
+        row.namespace,
+        row.agent,
+        row.user_id,
+        row.memory_key,
+        reject_reason_text(standing.review_id if standing is not None else ""),
+        skip=lambda h: (
+            str(h.memory_id) != mid
+            or served_content_sha256(h.value) != sha
+            or h.status == "rejected"
+        ),
+    )
     return await _head(row.org, row.namespace, mid)
+
+
+async def _reopen(row: MemoryRow) -> MemoryRow | None:
+    """Set the rejected decision `row` back to active; its head read again."""
+    await reopen_by_id(row.org, row.namespace, str(row.memory_id))
+    return await _head(row.org, row.namespace, str(row.memory_id))
 
 
 async def _move_edges(
     row: MemoryRow, facts: RowFacts, standing: ReviewRecord | None, edges: Sequence[LineageEdge]
-) -> int:
+) -> tuple[int, bool]:
     """The edges `edge_moves` names, rewritten over the versions read; an answer cut short
     (another write landed on an edge) reads them again and decides again once. The edges
-    rewritten; negative when the second answer was cut short too."""
+    rewritten, and whether the second answer was cut short too."""
     target, moved = edge_moves(facts, standing, edges)
     if not moved:
-        return 0
+        return 0, False
     written = await decision_sources.set_edge_state(moved, state=target)
     if written == len(moved):
-        return written
+        return written, False
     with own_write_reads():
         again = await decision_sources.edges_of_decisions(row.org, [_key_of(row)])
     target, moved = edge_moves(facts, standing, again.get(_key_of(row), []))
     if not moved:
-        return written
+        return written, False
     more = await decision_sources.set_edge_state(moved, state=target)
-    return written + more if more == len(moved) else -1
+    return written + more, more != len(moved)
 
 
 async def _reconciled(
@@ -1510,7 +1533,6 @@ async def _backfill_one(org: str, namespace: str, memory_id: str) -> int:
 
 __all__ = [
     "CONVERGES",
-    "MARKED_WRONG_REASON",
     "RECONCILE_ACTOR",
     "Converged",
     "LegCounts",
@@ -1523,7 +1545,6 @@ __all__ = [
     "on_stewardship",
     "on_verify",
     "persist_adopted",
-    "reject_reason_text",
     "review_fleet_ready",
     "review_audit_subject",
     "review_lease",

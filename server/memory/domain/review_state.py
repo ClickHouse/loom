@@ -45,19 +45,23 @@ HASH = "hash"
 NO_CHANGE = "no_change"
 KEY_CHANGE = "key_change"
 FIELDS = "fields"
+REASON = "reason"
 # What memory.reject answers for a decision the extractor mined.
 USE_DECISION_REVIEW = "use_decision_review"
 # Also what memory.verify and stewardship.review answer for a decision past the record
 # limit.
 REVIEW_HISTORY_FULL = "review_history_full"
-# not a setting: the wire contract of decision.review's note and a reject's reason
+# not a setting: the wire contract of decision.review's note
 MAX_NOTE_CHARS = 500
+# not a setting: the wire contract of a reject's reason
 MAX_REASON_CHARS = 500
 # The fields a correction may change, the values `ReviewRecord.fields` holds for `correct`.
 CORRECTABLE_FIELDS = ("outcome", "reasoning", "alternatives")
 # The one `fields` value that is not a field name: on a `withdraw`, a namespace admin
 # undid another person's reject, or a rejection no record explains.
 AS_ADMIN = "as_admin"
+# A mark's `rejection_reason`: the review that made it, never the reason given.
+MARKED_WRONG_REASON = "marked wrong in review "
 # A person's records, and a process's, by the kind of confirmation they are.
 PERSON_ACTIONS = ("confirm", "correct")
 _STANDING_ACTIONS = (*PERSON_ACTIONS, "process_checked")
@@ -99,6 +103,7 @@ class RowFacts:
     # The head's `updated_at`, aware UTC: every status write stamps it, which
     # `expected_status` compares with the record that asked for the status.
     updated_at: datetime | None = None
+    rejection_reason: str = ""  # a mark's names its review (`reject_reason_text`)
 
 
 # Whether a person stands behind a decision at its current content.
@@ -329,6 +334,12 @@ def deciding_record(records: Sequence[ReviewRecord]) -> ReviewRecord | None:
     return next((r for r in reversed(ordered) if r.action == "reject" or _reopens(r, by_id)), None)
 
 
+def reject_reason_text(review_id: str) -> str:
+    """The `rejection_reason` a mark writes: the review that made it, never its reason,
+    which only the record keeps (writers alone read it, and an erasure scrubs it)."""
+    return MARKED_WRONG_REASON + review_id
+
+
 _EXTRACTOR_HEADS = frozenset(trust.fold_principal(a) for a in EXTRACTOR_ACTORS)
 
 
@@ -337,14 +348,19 @@ def expected_status(records: Sequence[ReviewRecord], row: RowFacts) -> str | Non
     - a standing reject asks `rejected` when the head was written before its second and
       holds the content it marked; or, on an extractor row whose head the extractor wrote,
       whatever the head's time or content: a person's mark beats a later re-mine;
-    - a withdraw asks `active` when the head was written before its second;
+    - a withdraw asks `active` when the head was written before its second, or in that
+      second by the status write of the mark it undid (the head's `rejection_reason`
+      names that mark): `updated_at` keeps whole seconds, and a reopen whose own write
+      failed in the mark's second is still finished by its retry or the leg;
     - else None: a write after the record, or in its second, wins (a person's Revise,
       another path's Contract)."""
     deciding = deciding_record(records)
     if deciding is None:
         return None
     updated = _aware(row.updated_at)
-    older = updated is not None and _second(updated) < _second(deciding.at)
+    written = _second(updated) if updated is not None else None
+    at = _second(deciding.at)
+    older = written is not None and written < at
     standing = standing_reject(records)
     if deciding.action == "reject":
         if standing is None:
@@ -352,7 +368,14 @@ def expected_status(records: Sequence[ReviewRecord], row: RowFacts) -> str | Non
         if row.extractor_row and row.head_actor in _EXTRACTOR_HEADS:
             return "rejected"
         return "rejected" if older and standing.sha256_before == row.current_sha256 else None
-    return "active" if older and standing is None else None
+    if standing is not None:
+        return None
+    undone = (
+        written == at
+        and bool(deciding.withdraws)
+        and row.rejection_reason == reject_reason_text(deciding.withdraws)
+    )
+    return "active" if older or undone else None
 
 
 def kept_by_another(row: RowFacts, records: Sequence[ReviewRecord], caller: str) -> bool:
@@ -582,6 +605,7 @@ __all__ = [
     "HASH",
     "KEY_CHANGE",
     "MARKED_WRONG",
+    "MARKED_WRONG_REASON",
     "MAX_NOTE_CHARS",
     "MAX_REASON_CHARS",
     "NOTHING_TO_WITHDRAW",
@@ -590,6 +614,7 @@ __all__ = [
     "NOT_PARTICIPANT",
     "NO_PARTICIPANT_EMAILS",
     "PERSON_REQUIRED",
+    "REASON",
     "RECORD_ACTIONS",
     "REVIEW_ACTIONS",
     "REVIEW_HISTORY_FULL",
@@ -616,6 +641,7 @@ __all__ = [
     "own_reject",
     "own_standing",
     "projection",
+    "reject_reason_text",
     "reopens",
     "repeat_of",
     "standing_reject",

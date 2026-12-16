@@ -175,8 +175,8 @@ Confirm, correct or mark wrong a decision, or withdraw your own confirmation or 
 | `memory_id` | `str` | required | The decision row's memory_id (memory.get_by_id, decision.precedents). |
 | `action` | `Literal['confirm', 'correct', 'reject', 'withdraw']` | required | confirm: you confirm the decision as written (for a meeting or Slack decision: that the conversation decided it, not that you agree); correct: edit the outcome, reasoning or alternatives and confirm; reject: mark it wrong (it leaves search… |
 | `if_match_sha256` | `str` | `''` | The content_sha256 you read (64 hex); required for confirm, correct and reject, ignored for withdraw. |
-| `fields` | `CorrectFields \| None` | `None` | correct only: the fields you changed. |
-| `reason` | `str` | `''` | reject only: why it is wrong (at most 500 characters), shown to writers of the namespace. |
+| `fields` | `CorrectFields \| None` | `None` | correct only (refused with another action: fields): the fields you changed. |
+| `reason` | `str` | `''` | reject only (refused with another action: reason): why it is wrong (at most 500 characters), shown to writers of the namespace. |
 | `note` | `str` | `''` | A note kept with the review (at most 500 characters), shown to writers of the namespace. |
 
 | Output field | Type | Meaning |

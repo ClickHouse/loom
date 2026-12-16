@@ -288,10 +288,10 @@ class DecisionReviewInput(BaseModel):
     # The content_sha256 you read (64 hex); required for confirm, correct and reject,
     # ignored for withdraw.
     if_match_sha256: str = ""
-    # correct only: the fields you changed.
+    # correct only (refused with another action: fields): the fields you changed.
     fields: CorrectFields | None = None
-    # reject only: why it is wrong (at most 500 characters), shown to writers of the
-    # namespace.
+    # reject only (refused with another action: reason): why it is wrong (at most 500
+    # characters), shown to writers of the namespace.
     reason: str = Field(default="", max_length=MAX_REASON_CHARS)
     # A note kept with the review (at most 500 characters), shown to writers of the
     # namespace.

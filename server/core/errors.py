@@ -49,7 +49,8 @@ class ValidationError(LoomServerError):
     `nothing_to_withdraw` for a withdraw with no confirmation or mark of the caller's
     standing, `no_change` for a correction that changes nothing, `key_change` for one
     that changes the category or scenario, `fields` for `fields` sent with an action other
-    than `correct`, and `review_history_full` for a decision past the review record limit.
+    than `correct`, `reason` for a `reason` sent with an action other than `reject`, and
+    `review_history_full` for a decision past the review record limit.
     `memory.reject` answers it with `reason` `use_decision_review` for a decision the
     decision extractor mined, which `decision.review` marks wrong."""
 

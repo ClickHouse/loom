@@ -37,6 +37,7 @@ from server.memory.domain.review_state import (
     next_second,
     own_reject,
     projection,
+    reject_reason_text,
     repeat_of,
     standing_reject,
     stands_at,
@@ -560,6 +561,21 @@ def test_a_withdrawn_mark_or_an_admin_reopen_asks_active_of_an_older_head() -> N
         expected_status([mark, withdraw(mark, A, 3)], facts(status="rejected", updated_at=at(5)))
         is None
     )
+
+
+def test_a_withdraw_in_its_marks_second_asks_active_of_that_marks_own_rejection() -> None:
+    mark = rec("reject", A, 1.2)
+    undo = withdraw(mark, A, 1.9)
+    own = {"status": "rejected", "updated_at": at(1.4)}
+    marked = facts(rejection_reason=reject_reason_text(mark.review_id), **own)
+    assert expected_status([mark, undo], marked) == "active"
+    # Another rejection in that second, or the mark's text written after it, wins.
+    assert expected_status([mark, undo], facts(rejection_reason="duplicate", **own)) is None
+    later = facts(status="rejected", updated_at=at(2), rejection_reason=marked.rejection_reason)
+    assert expected_status([mark, undo], later) is None
+    # An admin's reopen of a rejection no record explains names no mark.
+    reopen = rec("withdraw", B, 1.9, withdraws="", fields=(AS_ADMIN,))
+    assert expected_status([reopen], facts(rejection_reason=reject_reason_text(""), **own)) is None
 
 
 def test_a_standing_mark_beats_a_later_re_mine_of_an_extractor_row() -> None:

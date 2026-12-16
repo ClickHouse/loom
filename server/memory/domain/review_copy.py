@@ -26,6 +26,7 @@ from server.memory.domain.review_state import (
     NOT_PARTICIPANT,
     NOTHING_TO_WITHDRAW,
     PERSON_REQUIRED,
+    REASON,
     REVIEW_HISTORY_FULL,
     USE_DECISION_REVIEW,
     WRITER_REQUIRED,
@@ -115,6 +116,7 @@ ERROR_COPY: Final[dict[str, str]] = {
         "new decision with decision.record and mark this one wrong."
     ),
     FIELDS: "fields is taken only with action correct.",
+    REASON: "reason is taken only with action reject.",
     USE_DECISION_REVIEW: (
         "A decision mined from a meeting, chat or document is marked wrong with "
         "decision.review (the review queue, or loom review reject), which records who "

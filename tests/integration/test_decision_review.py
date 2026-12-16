@@ -7,7 +7,8 @@ with a correction's texts; decision.review confirms and withdraws, read back wit
 review actions it offers; a service account's confirm is a process check it cannot
 withdraw; a person corrects a meeting decision, marks it wrong and reopens it, and the
 extractor's re-mine neither writes the meeting's wording back nor brings the marked quote
-back; and the record store's keyset pages and pair reads name each decision once.
+back; a mark withdrawn at once reopens the decision; and the record store's keyset pages
+and pair reads name each decision once.
 
 The decisions are written and read over HTTP; the meeting, its mining and the store's
 statements run in-process. Runs under both authorities (the `integration-postgres` job
@@ -520,6 +521,23 @@ async def test_a_person_corrects_marks_wrong_and_reopens_a_meeting_decision(
         got["content_sha256"],
         "corrected",
     )
+
+
+@pytest.mark.asyncio
+async def test_a_mark_withdrawn_at_once_reopens_the_decision(
+    control_plane_url: str, meeting_model: None
+) -> None:
+    """Fails when a withdraw in the second of the mark's own status write (`updated_at`
+    keeps whole seconds) leaves the decision rejected: three marks, each withdrawn at
+    once, the dashboard's Undo."""
+    team = _Meeting(control_plane_url, "decision-undo-mark")
+    row = await team.mine()
+    for _ in range(3):
+        team.review(ANA, row, "reject", if_match_sha256=row["content_sha256"])
+        undone = team.review(ANA, row, "withdraw")
+        assert (undone["reopened"], undone["status"]) == (True, "active"), undone
+    assert await team.status() == "active"
+    assert await team.edge_states() == {"live"}
 
 
 @pytest.mark.asyncio

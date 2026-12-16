@@ -372,18 +372,12 @@ export function MemoryInspector({
   // The inspection whose row `detail` holds: the section reads keyed to the row (Evidence)
   // wait for it, since a key change leaves the previous row on screen for a render.
   const detailOf = useRef(-1);
-  const [links, setLinks] = useState<{
-    in: MemoryBacklinkEdge[];
-    out: MemoryBacklinkEdge[];
-  } | null>(null);
+  const [links, setLinks] = useState<{ in: MemoryBacklinkEdge[]; out: MemoryBacklinkEdge[] } | null>(null);
   // The Lock or Mark-as-wrong dialog, over the drawer.
   const [reasonDialog, setReasonDialog] = useState<"lock" | "reject" | null>(null);
   const [redacting, setRedacting] = useState<{ entry: MemoryHistoryEntry; label: string } | null>(null);
   // The earlier version being brought back, confirmed in a dialog over the drawer.
-  const [bringingBack, setBringingBack] = useState<{
-    entry: MemoryHistoryEntry;
-    label: string;
-  } | null>(null);
+  const [bringingBack, setBringingBack] = useState<{ entry: MemoryHistoryEntry; label: string } | null>(null);
   const [conflictCount, setConflictCount] = useState<number>(0);
   const [loading, setLoading] = useState(true);
   // A Restore in flight for the memory on screen; reset when the drawer moves on.
@@ -432,10 +426,7 @@ export function MemoryInspector({
   // same way.
   const [sections, setSections] = useState<Record<SectionId, boolean>>(
     // Over the closed set: a state remembered before a section existed holds no entry for it.
-    () => ({
-      ...CLOSED,
-      ...readSession<Partial<Record<SectionId, boolean>>>(SECTIONS_KEY, SECTIONS_KEPT_MS),
-    }),
+    () => ({ ...CLOSED, ...readSession<Partial<Record<SectionId, boolean>>>(SECTIONS_KEY, SECTIONS_KEPT_MS) }),
   );
   const [servedAbsent, setServedAbsent] = useState(
     () => readSession<boolean>(SERVED_ABSENT_KEY, SECTIONS_KEPT_MS) === true,
@@ -1001,12 +992,7 @@ export function MemoryInspector({
         await reread();
         return;
       }
-      setDetail({
-        ...detail,
-        verified_by: r.verified_by,
-        verified_at: r.verified_at,
-        verification: r.verification,
-      });
+      setDetail({ ...detail, verified_by: r.verified_by, verified_at: r.verified_at, verification: r.verification });
       onChanged();
     } catch (e) {
       await verifyFailed(e, "Verify failed");
@@ -1058,12 +1044,7 @@ export function MemoryInspector({
         await reread();
         return;
       }
-      setDetail({
-        ...detail,
-        verified_by: r.verified_by,
-        verified_at: r.verified_at,
-        verification: r.verification,
-      });
+      setDetail({ ...detail, verified_by: r.verified_by, verified_at: r.verified_at, verification: r.verification });
       if (n > 0 && detail.memory_id && hitRow)
         rememberRow(detail.memory_id, hitRow, parseChTime(r.verified_at)?.getTime() ?? 0);
       toast(n > 0 ? stillTrueDone(n, { outOfDate, moved }) : STILL_TRUE_DONE, "ok");
@@ -1655,12 +1636,7 @@ export function MemoryInspector({
         !repository &&
           (detail.lock_mode
             ? { label: "Unlock", icon: "lock", reason: lockReason, onSelect: onUnlock }
-            : {
-                label: "Lock…",
-                icon: "lock",
-                reason: lockReason,
-                onSelect: handOff(() => setReasonDialog("lock")),
-              }),
+            : { label: "Lock…", icon: "lock", reason: lockReason, onSelect: handOff(() => setReasonDialog("lock")) }),
         !repository &&
           shareable && {
             label: "Share with every agent",
@@ -1668,12 +1644,7 @@ export function MemoryInspector({
             reason: shareReason,
             onSelect: () => void onShare(),
           },
-        !repository && {
-          label: "Stop sharing",
-          icon: "user",
-          reason: unshareReason,
-          onSelect: () => void onUnshare(),
-        },
+        !repository && { label: "Stop sharing", icon: "user", reason: unshareReason, onSelect: () => void onUnshare() },
         !repository &&
           !editing &&
           !valueLocked && {
@@ -1693,24 +1664,11 @@ export function MemoryInspector({
             label: "Runs that read this",
             icon: "list-numbered",
             onSelect: handOff(() =>
-              useStore.getState().navigate("runs", {
-                query: { served_key: memoryKey },
-                back: `memory ${memoryKey}`,
-              }),
+              useStore.getState().navigate("runs", { query: { served_key: memoryKey }, back: `memory ${memoryKey}` }),
             ),
           },
-        {
-          label: "This helped",
-          icon: "check",
-          reason: judgeReason,
-          onSelect: () => void onOutcome("positive"),
-        },
-        {
-          label: "This misled",
-          icon: "warning",
-          reason: judgeReason,
-          onSelect: () => void onOutcome("negative"),
-        },
+        { label: "This helped", icon: "check", reason: judgeReason, onSelect: () => void onOutcome("positive") },
+        { label: "This misled", icon: "warning", reason: judgeReason, onSelect: () => void onOutcome("negative") },
         !repository &&
           !discussionReviewed && {
             label: "Report a problem…",
@@ -3652,13 +3610,18 @@ export function rejectionLine(reason: string): string {
   return reason.startsWith(MARKED_IN_REVIEW) ? "Marked wrong in a review" : `Rejected: ${reason}`;
 }
 
+type RejectedDecision = {
+  origin?: DecisionOrigin | null;
+  confirmation?: DecisionConfirmation | null;
+  degraded?: string[] | null;
+};
+
 /** What a rejected decision's badge says: "Marked wrong" with who marked it and when, for
- *  one a review marked; "Rejected" without a reviewer otherwise. */
-export function rejectedDecision(d: { origin?: DecisionOrigin | null; confirmation?: DecisionConfirmation | null }): {
-  state: BadgeState;
-  text: string;
-  about: string;
-} {
+ *  one a review marked; "Rejected" without a reviewer otherwise. A read whose review records
+ *  went unread says so, never that no reviewer is recorded. */
+export function rejectedDecision(d: RejectedDecision): { state: BadgeState; text: string; about: string } {
+  const notice = reviewNotice(d.degraded ?? undefined);
+  if (notice && !notice.labelKept) return { state: "danger", text: "Rejected", about: notice.line };
   const mark = d.confirmation?.marked_wrong;
   if (!mark) {
     return {
@@ -3686,7 +3649,7 @@ function LifecycleBadge({
 }: {
   status?: string;
   pinned: boolean;
-  decision?: { origin?: DecisionOrigin | null; confirmation?: DecisionConfirmation | null };
+  decision?: RejectedDecision;
 }) {
   // 'active' is the default — only badge it when also pinned.
   const key = !status || status === "active" ? (pinned ? "pinned" : "") : status;
@@ -3891,9 +3854,7 @@ function EntitySummary({
         // A failed read says so: "mentioned only in this memory" would be a claim.
         if (live) setMentions({ failed: errorLine(e, { read: true }) });
       });
-    relatedFacts({ org: identity.org, namespace: identity.namespace }, want, {
-      top_k: POPOVER_LIST,
-    })
+    relatedFacts({ org: identity.org, namespace: identity.namespace }, want, { top_k: POPOVER_LIST })
       .then((r) => {
         if (live) setNeighbours((r.related || []).map((n) => n.entity).slice(0, POPOVER_LIST));
       })

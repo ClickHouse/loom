@@ -1,7 +1,7 @@
 // A person's review of a decision (decision.review): confirm it as written, edit and
-// confirm it, mark it wrong, or withdraw their own confirmation or mark. Mirrors DecisionReviewInput and DecisionReviewOutput in
-// server/memory/api/models_decision.py; imported by path, so it rides in the memory
-// drawer's chunk alone.
+// confirm it, mark it wrong, or withdraw their own confirmation or mark. Mirrors
+// DecisionReviewInput and DecisionReviewOutput in server/memory/api/models_decision.py;
+// imported by path, so it rides in the memory drawer's chunk alone.
 import { post, type DecisionConfirmation } from "../api";
 
 /** What a person does to a decision with decision.review. */
