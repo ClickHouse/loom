@@ -426,6 +426,23 @@ def test_a_dispute_a_retired_row_and_changed_code_decide_before_a_passed_recheck
     assert code.reasons[:2] == ["code_recheck_needed", "source_recheck_needed"]
 
 
+def test_a_due_decision_whose_document_was_removed_has_no_source_to_recheck() -> None:
+    # As a changed source does not, a passed time does not send a decision a person keeps
+    # after its document was removed to recheck that source: the hit still says it is due.
+    from server.memory.domain.use_guidance import DiscussionFacts
+
+    gone = DiscussionFacts(unconfirmed=False, flags_open=False, source_gone=True)
+    guided = guidance_for_row(
+        _guidance_row(recheck_at=_NOW, memory_type="decision"),
+        code_state="not_applicable",
+        dispute="none",
+        discussion=gone,
+    )
+    assert guided.next_step != "recheck_source"
+    assert "source_recheck_needed" not in guided.reasons and "source_removed" in guided.reasons
+    assert guided.freshness.recheck == "due"
+
+
 def test_a_changed_source_and_a_passed_recheck_time_name_their_reason_once() -> None:
     both = guidance_for_row(
         _guidance_row(recheck_at=_NOW),

@@ -445,8 +445,13 @@ def _decided(
         ),
         # A passed recheck time gives the reason a changed source does, so a client built
         # from the closed enum of reasons before recheck times reads the hit;
-        # `freshness.recheck` says which of the two it is.
-        (freshness.recheck == "due", "recheck_source", "source_recheck_needed"),
+        # `freshness.recheck` says which of the two it is. A decision whose document was
+        # removed has no source to recheck: its hit still says `recheck_due`.
+        (
+            freshness.recheck == "due" and not removed,
+            "recheck_source",
+            "source_recheck_needed",
+        ),
         # Never in the unknown rules below: a repository with no out-of-date checks keeps
         # the guidance it had.
         (freshness.event == "closed", "recheck_source", "event_recheck_needed"),
