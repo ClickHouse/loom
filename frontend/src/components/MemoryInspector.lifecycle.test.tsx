@@ -35,7 +35,10 @@ vi.mock("./Toast", () => ({
   toastWithId: vi.fn(),
   ToastViewport: () => null,
 }));
-vi.mock("./ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true), ConfirmViewport: () => null }));
+vi.mock("./ConfirmDialog", () => ({
+  confirmAction: vi.fn(async () => true),
+  ConfirmViewport: () => null,
+}));
 
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
@@ -147,7 +150,9 @@ describe("MemoryInspector lifecycle actions", () => {
       );
       expect(await screen.findByText(/Memory not found/)).toBeInTheDocument();
       expect(screen.queryByText("oat milk, no sugar")).toBeNull();
-      expect(api.getMemory).toHaveBeenCalledWith(row, "coffee_pref", { include_recall_breakdown: true });
+      expect(api.getMemory).toHaveBeenCalledWith(row, "coffee_pref", {
+        include_recall_breakdown: true,
+      });
     },
   );
 
@@ -259,7 +264,12 @@ describe("MemoryInspector lifecycle actions", () => {
 
   it("leaves a repository member's edit and delete to the server, whatever the role", async () => {
     vi.mocked(api.getMemory).mockResolvedValue(LIVE);
-    useStore.setState({ authed: true, whoami: person, myNamespaces: [{ ...grant("viewer"), kind: "code" }], identity });
+    useStore.setState({
+      authed: true,
+      whoami: person,
+      myNamespaces: [{ ...grant("viewer"), kind: "code" }],
+      identity,
+    });
     render(<MemoryInspector identity={identity} memoryKey="coffee_pref" onClose={() => {}} onChanged={() => {}} />);
     await screen.findByText("oat milk, no sugar");
     for (const name of ["Edit", "Delete"])
@@ -352,7 +362,10 @@ describe("MemoryInspector lifecycle actions", () => {
   });
 
   it("says an outcome was not recorded", async () => {
-    vi.mocked(lc.recordMemoryOutcome).mockResolvedValueOnce({ recorded: false, quarantined: false });
+    vi.mocked(lc.recordMemoryOutcome).mockResolvedValueOnce({
+      recorded: false,
+      quarantined: false,
+    });
     await open("writer");
     await userEvent.click(within(await menu()).getByRole("menuitem", { name: "This helped" }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Couldn't record that", "error"));
@@ -399,13 +412,19 @@ describe("MemoryInspector lifecycle actions", () => {
     await open("writer", { ...LIVE, content_sha256: "abc" });
     await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Verify" }));
     await waitFor(() =>
-      expect(api.verifyMemory).toHaveBeenCalledWith(row, "coffee_pref", { revoke: false, ifMatchSha256: "abc" }),
+      expect(api.verifyMemory).toHaveBeenCalledWith(row, "coffee_pref", {
+        revoke: false,
+        ifMatchSha256: "abc",
+      }),
     );
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Verified as human:o@example.com", "ok"));
 
     await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Remove verification" }));
     await waitFor(() =>
-      expect(api.verifyMemory).toHaveBeenLastCalledWith(row, "coffee_pref", { revoke: true, ifMatchSha256: "abc" }),
+      expect(api.verifyMemory).toHaveBeenLastCalledWith(row, "coffee_pref", {
+        revoke: true,
+        ifMatchSha256: "abc",
+      }),
     );
   });
 
@@ -437,13 +456,137 @@ describe("MemoryInspector lifecycle actions", () => {
     expect(within(await menu()).getByRole("menuitem", { name: "Verify" })).toBeInTheDocument();
   });
 
+  describe("a decision's review", () => {
+    const reviewed = (over: Partial<MemoryDetail>): MemoryDetail => ({
+      ...LIVE,
+      memory_type: "decision",
+      content_sha256: "abc",
+      review_actions: ["confirm", "correct", "reject"],
+      review_refusals: {},
+      review_refusal_text: {},
+      ...over,
+    });
+    const extractor = { agent: "loom-decisions", user_id: "-", session_id: "-" };
+    const marks = () => screen.queryAllByRole("button", { name: "Mark as wrong…" });
+
+    it.each([
+      ["meeting", {}],
+      ["document", extractor],
+    ] as const)("gives a %s decision one Mark as wrong…, the review's", async (origin, who) => {
+      await open("writer", reviewed({ origin, ...who }));
+      expect(marks()).toHaveLength(1);
+      expect(within(await menu()).queryByRole("menuitem", { name: "Mark as wrong…" })).toBeNull();
+      await userEvent.keyboard("{Escape}");
+      await userEvent.click(marks()[0]!);
+      expect(await screen.findByRole("dialog", { name: "Mark as wrong" })).toHaveTextContent(
+        "Mark this decision as wrong? It leaves search",
+      );
+      expect(lc.rejectMemory).not.toHaveBeenCalled();
+    });
+
+    it("gives an extractor decision without review fields no Mark as wrong…", async () => {
+      await open("writer", { ...LIVE, memory_type: "decision", origin: "meeting", ...extractor });
+      expect(marks()).toHaveLength(0);
+      expect(within(await menu()).queryByRole("menuitem", { name: "Mark as wrong…" })).toBeNull();
+    });
+
+    it("shows a refused mark once, closed with the server's sentence", async () => {
+      const text = "Marking a decision wrong needs write access to this namespace.";
+      await open(
+        "viewer",
+        reviewed({
+          origin: "recorded",
+          review_actions: [],
+          review_refusals: { reject: "writer_required" },
+          review_refusal_text: { reject: text },
+        }),
+      );
+      expect(marks()).toHaveLength(1);
+      expect(marks()[0]).toHaveAttribute("aria-disabled", "true");
+      expect(within(await menu()).queryByRole("menuitem", { name: "Mark as wrong…" })).toBeNull();
+    });
+
+    it("keeps the drawer's Mark as wrong… on a recorded decision without review fields and on other rows", async () => {
+      await open("writer", { ...LIVE, memory_type: "decision", origin: "recorded" });
+      expect(within(await menu()).getByRole("menuitem", { name: "Mark as wrong…" })).toBeInTheDocument();
+      cleanup();
+      await open("writer");
+      expect(within(await menu()).getByRole("menuitem", { name: "Mark as wrong…" })).toBeInTheDocument();
+    });
+
+    it.each(["meeting", "chat"] as const)(
+      "edits a %s decision only through Edit and confirm…, with no Delete or Report",
+      async (origin) => {
+        await open("writer", reviewed({ origin }));
+        expect(screen.getByRole("button", { name: "Edit and confirm…" })).toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+        expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
+        const items = within(await menu());
+        expect(items.queryByRole("menuitem", { name: "Report a problem…" })).toBeNull();
+        expect(items.getByRole("menuitem", { name: "Pin" })).toBeInTheDocument();
+      },
+    );
+
+    it.each(["document", "recorded"] as const)("keeps Edit, Delete and Report on a %s decision", async (origin) => {
+      await open("writer", reviewed({ origin }));
+      expect(screen.queryByRole("button", { name: "Edit and confirm…" })).toBeNull();
+      expect(screen.getAllByRole("button", { name: "Edit" }).length).toBeGreaterThan(0);
+      expect(screen.getAllByRole("button", { name: "Delete" }).length).toBeGreaterThan(0);
+      expect(within(await menu()).getByRole("menuitem", { name: "Report a problem…" })).toBeInTheDocument();
+    });
+
+    it("says who marked a rejected decision wrong, or that no reviewer is recorded", async () => {
+      const marked = {
+        state: "unconfirmed" as const,
+        by: [],
+        process_checked: false,
+        stale_review: false,
+        needs_evidence: false,
+        marked_wrong: { actor: "human:ben@acme.com", at: "2026-11-04T10:00:00Z" },
+      };
+      await open("writer", reviewed({ origin: "meeting", status: "rejected", confirmation: marked }));
+      expect(screen.getByText("Marked wrong", { selector: "*" })).toBeInTheDocument();
+      const about = screen.getByRole("button", { name: "About marked wrong" });
+      await userEvent.hover(about);
+      const tip = await screen.findByRole("tooltip");
+      expect(tip).toHaveTextContent("marked this decision wrong on Nov 4, 2026");
+      expect(tip).toHaveTextContent("won't be mined again from this quote");
+      cleanup();
+      await open(
+        "writer",
+        reviewed({
+          origin: "recorded",
+          status: "rejected",
+          confirmation: { ...marked, marked_wrong: null },
+        }),
+      );
+      await userEvent.hover(screen.getByRole("button", { name: "About rejected" }));
+      expect(await screen.findByRole("tooltip")).toHaveTextContent(
+        "rejected without a review, so no reviewer is recorded",
+      );
+      cleanup();
+      await open("writer", { ...LIVE, status: "rejected" });
+      await userEvent.hover(screen.getByRole("button", { name: "About rejected" }));
+      expect(await screen.findByRole("tooltip")).toHaveTextContent("The write-time LLM judge rejected this candidate");
+    });
+  });
+
   it("offers Still true on an out-of-date decision only where Confirm is not offered", async () => {
     const outOfDate: MemoryDetail = {
       ...LIVE,
       memory_type: "decision",
       origin: "meeting",
       content_sha256: "abc",
-      events: [{ ref: "#4127", kind: "pr", state: "merged", at: "2026-12-09T15:00:00Z", cue: "waiting", marks: true }],
+      events: [
+        {
+          ref: "#4127",
+          kind: "pr",
+          state: "merged",
+          at: "2026-12-09T15:00:00Z",
+          cue: "waiting",
+          marks: true,
+        },
+      ],
       review_actions: ["confirm"],
       review_refusals: {},
       review_refusal_text: {},
@@ -459,10 +602,18 @@ describe("MemoryInspector lifecycle actions", () => {
   });
 
   it("reads the memory again when a verify is refused because the content changed", async () => {
-    const refused = new ApiError({ status: 409, code: "PRECONDITION_FAILED", detail: { current_sha256: "def" } });
+    const refused = new ApiError({
+      status: 409,
+      code: "PRECONDITION_FAILED",
+      detail: { current_sha256: "def" },
+    });
     vi.mocked(api.verifyMemory).mockRejectedValueOnce(refused);
     await open("writer", { ...LIVE, content_sha256: "abc" });
-    vi.mocked(api.getMemory).mockResolvedValue({ ...LIVE, value: "oat milk, one sugar", content_sha256: "ghi" });
+    vi.mocked(api.getMemory).mockResolvedValue({
+      ...LIVE,
+      value: "oat milk, one sugar",
+      content_sha256: "ghi",
+    });
     await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Verify" }));
     await waitFor(() =>
       expect(toastWithId).toHaveBeenCalledWith(
@@ -484,7 +635,10 @@ describe("MemoryInspector lifecycle actions", () => {
     });
     await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Verify" }));
     await waitFor(() =>
-      expect(api.verifyMemory).toHaveBeenLastCalledWith(row, "coffee_pref", { revoke: false, ifMatchSha256: "ghi" }),
+      expect(api.verifyMemory).toHaveBeenLastCalledWith(row, "coffee_pref", {
+        revoke: false,
+        ifMatchSha256: "ghi",
+      }),
     );
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Verified as human:o@example.com", "ok"));
     expect(toastError).not.toHaveBeenCalled();
@@ -769,7 +923,9 @@ describe("MemoryInspector lifecycle actions", () => {
     await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Stop sharing" }));
     await waitFor(() => expect(lc.unshareMemory).toHaveBeenCalledWith(identity, "coffee_pref"));
     expect(confirmAction).toHaveBeenCalledTimes(2);
-    expect(vi.mocked(confirmAction).mock.calls[1][0]).toMatchObject({ title: "Stop sharing coffee_pref in team?" });
+    expect(vi.mocked(confirmAction).mock.calls[1][0]).toMatchObject({
+      title: "Stop sharing coffee_pref in team?",
+    });
   });
 
   it("shares nothing when the confirmation is declined", async () => {
@@ -781,7 +937,14 @@ describe("MemoryInspector lifecycle actions", () => {
   });
 
   it("reads the evidence of the memory it moved to, under that memory's own identity", async () => {
-    const other = { ...LIVE, memory_id: "m-other", value: "black", agent: "cursor", user_id: "bob", session_id: "s9" };
+    const other = {
+      ...LIVE,
+      memory_id: "m-other",
+      value: "black",
+      agent: "cursor",
+      user_id: "bob",
+      session_id: "s9",
+    };
     vi.mocked(api.getMemory).mockImplementation(async (_id, key) => (key === "coffee_pref" ? LIVE : other));
     useStore.setState({ authed: true, whoami: person, myNamespaces: [grant("viewer")], identity });
     const { rerender } = render(
@@ -888,7 +1051,10 @@ describe("MemoryInspector lifecycle actions", () => {
   });
 
   it("keeps the redact dialog open with the reason when the version is live", async () => {
-    vi.mocked(lc.redactMemoryVersion).mockResolvedValueOnce({ redacted: false, refused_head: true });
+    vi.mocked(lc.redactMemoryVersion).mockResolvedValueOnce({
+      redacted: false,
+      refused_head: true,
+    });
     const dialog = await openRedact();
     await confirmRedact(dialog);
     const alert = await within(dialog).findByRole("alert");
@@ -899,7 +1065,10 @@ describe("MemoryInspector lifecycle actions", () => {
   it("a version that is no longer recorded keeps the dialog open", async () => {
     // The same answer for a version that is gone and for a caller without admin on its
     // namespace: the sentence confirms neither.
-    vi.mocked(lc.redactMemoryVersion).mockResolvedValueOnce({ redacted: false, refused_head: false });
+    vi.mocked(lc.redactMemoryVersion).mockResolvedValueOnce({
+      redacted: false,
+      refused_head: false,
+    });
     const dialog = await openRedact();
     await confirmRedact(dialog);
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
@@ -922,7 +1091,9 @@ describe("MemoryInspector lifecycle actions", () => {
     const reads = vi.mocked(api.getMemory).mock.calls.length;
     await userEvent.click(within(await menu()).getByRole("menuitem", { name: "This misled" }));
     await waitFor(() => expect(vi.mocked(api.getMemory).mock.calls.length).toBe(reads + 1));
-    expect(vi.mocked(api.getMemory).mock.calls.at(-1)?.[2]).toEqual({ include_recall_breakdown: true });
+    expect(vi.mocked(api.getMemory).mock.calls.at(-1)?.[2]).toEqual({
+      include_recall_breakdown: true,
+    });
   });
 });
 

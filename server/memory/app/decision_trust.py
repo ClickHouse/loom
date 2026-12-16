@@ -63,6 +63,7 @@ from server.memory.domain.review_state import (
     adopted,
     allowed_actions,
     derive_confirmation,
+    own_reject,
     own_standing,
 )
 from server.memory.store import MemoryRow, decision_reviews, decision_sources
@@ -140,6 +141,7 @@ def review_offer(
     caller: str,
     aliases: Iterable[str],
     can_write: bool,
+    is_admin: bool,
     origin: str,
     facts: ItemFacts | None,
     row: RowFacts,
@@ -148,7 +150,8 @@ def review_offer(
     """The review actions `caller` (the folded deciding actor) may take on the decision:
     a person whose verified email (`aliases`, lower-cased) is among the recorded emails of
     the meeting or chat it was mined from (`facts`) took part, and confirms with read
-    access; a name never matches. `records` are the adopted records."""
+    access; a name never matches. `records` are the adopted records; `is_admin`: the
+    caller administers the decision's namespace."""
     emails = (
         facts.participant_emails
         if facts is not None and origin in DISCUSSION_ORIGINS
@@ -157,6 +160,7 @@ def review_offer(
     participant = caller.startswith(trust.HUMAN_PREFIX) and not emails.isdisjoint(aliases)
     actions, refusals = allowed_actions(
         can_write=can_write,
+        is_admin=is_admin,
         caller=caller,
         caller_participant=participant,
         item_has_emails=bool(emails),
@@ -380,6 +384,7 @@ def row_facts(row: Row, *, current_sha256: str | None = None) -> RowFacts:
             else trust.row_content_sha256(row)
         )
     verified_at = _field(row, "verified_at")
+    updated_at = _field(row, "updated_at")
     return RowFacts(
         memory_id=str(_field(row, "memory_id")),
         memory_type=str(_field(row, "memory_type") or ""),
@@ -391,6 +396,7 @@ def row_facts(row: Row, *, current_sha256: str | None = None) -> RowFacts:
         verified_by=str(_field(row, "verified_by") or ""),
         verified_sha256=str(_field(row, "verified_sha256") or ""),
         verified_at=as_aware_utc(verified_at) if verified_at is not None else None,
+        updated_at=as_aware_utc(updated_at) if updated_at is not None else None,
     )
 
 
@@ -402,11 +408,13 @@ def _lacks_facts(row: Row) -> TypeGuard[Mapping[str, Any]]:
 class _Reviews(NamedTuple):
     """What the review read found: memory_id -> the row its facts are read from, the
     records (None when unread), the namespaces the caller may write, and for a read with
-    actions the caller (the folded deciding actor) and their lower-cased spellings."""
+    actions those they administer, the caller (the folded deciding actor) and their
+    lower-cased spellings."""
 
     facts: dict[str, RowFacts]
     records: decision_reviews.RecordsRead | None
     writable: frozenset[str]
+    administered: frozenset[str] = frozenset()
     caller: str = ""
     aliases: Sequence[str] = ()
     roles_read: bool = True  # the write roles and spellings were read
@@ -533,9 +541,9 @@ async def _review_round(
     heads, records, writable, aliases = await asyncio.gather(
         _bounded(guidance_heads([(org, *_key(r)) for r in lacking]), timeout_s),
         _bounded(decision_reviews.records_of(org, pairs), timeout_s),
-        _bounded(_writable(org, namespaces), timeout_s)
+        _bounded(_roles(org, namespaces, admin=actions), timeout_s)
         if with_reviews or actions
-        else skipped((set[str](), True)),
+        else skipped((set[str](), set[str](), True)),
         _bounded(caller_aliases(org, actor), timeout_s),
         return_exceptions=True,
     )
@@ -549,11 +557,12 @@ async def _review_round(
     if isinstance(records, BaseException):
         degradations.partial("decision_trust", "review_records_unread", records)
         records = None
+    administered: set[str] = set()
     if isinstance(writable, BaseException):
         degradations.partial("decision_trust", "roles_unread", writable)
         writable, roles_read = set(), False
     else:
-        writable, complete = writable
+        writable, administered, complete = writable
         roles_read = roles_read and complete
     found: dict[str, RowFacts] = {}
     unfolded = False
@@ -571,18 +580,35 @@ async def _review_round(
         # folded from the columns it lacks, and the read says its records went unread.
         degradations.partial("decision_trust", "review_records_unread")
     caller = trust.fold_principal(actor)
-    return _Reviews(found, records, frozenset(writable), caller, aliases, roles_read)
+    return _Reviews(
+        found,
+        records,
+        frozenset(writable),
+        frozenset(administered),
+        caller,
+        aliases,
+        roles_read,
+    )
 
 
-async def _writable(org: str, namespaces: Sequence[str]) -> tuple[set[str], bool]:
+async def _roles(
+    org: str, namespaces: Sequence[str], *, admin: bool
+) -> tuple[set[str], set[str], bool]:
     """The namespaces the caller may write (a review's reason and note are theirs alone),
+    with `admin` those they administer (a namespace admin reopens another person's mark),
     and whether every grant was read. A grant that cannot be read answers no, named in
     `degraded`."""
-    reach = await asyncio.gather(*(row_reach(org, ns, Role.WRITER) for ns in namespaces))
+    roles = (Role.WRITER, Role.ADMIN) if admin else (Role.WRITER,)
+    reach = await asyncio.gather(*(row_reach(org, ns, role) for role in roles for ns in namespaces))
     unread = any(r is None for r in reach)
     if unread:
         degradations.partial("decision_trust", "roles_unread")
-    return {ns for ns, r in zip(namespaces, reach, strict=True) if r}, not unread
+    n = len(namespaces)
+    granted = [
+        {ns for ns, r in zip(namespaces, reach[i * n : (i + 1) * n], strict=True) if r}
+        for i in range(len(roles))
+    ]
+    return granted[0], granted[1] if admin else set(), not unread
 
 
 async def _apply_reviews(
@@ -629,7 +655,15 @@ async def _apply_reviews(
             and reviews.roles_read
             and (mid in row_docs or t.origin not in DISCUSSION_ORIGINS)
         ):
-            _offer(t, reviews, records, facts, row_docs.get(mid), can_write=ns in reviews.writable)
+            _offer(
+                t,
+                reviews,
+                records,
+                facts,
+                row_docs.get(mid),
+                can_write=ns in reviews.writable,
+                is_admin=ns in reviews.administered,
+            )
 
 
 def _offer(
@@ -640,22 +674,35 @@ def _offer(
     facts: ItemFacts | None,
     *,
     can_write: bool,
+    is_admin: bool,
 ) -> None:
     """Set the review actions `reviews.caller` may take on the decision `t` serves, with
-    the sentence of each refusal naming only the caller's own emails."""
+    the sentence of each refusal naming only the caller's own emails, and the caller's
+    own standing review: their mark on a rejected decision, else their confirmation."""
     offer = review_offer(
         caller=reviews.caller,
         aliases=reviews.aliases,
         can_write=can_write,
+        is_admin=is_admin,
         origin=t.origin,
         facts=facts,
         row=row,
         records=records,
     )
-    mine = own_standing(records, reviews.caller)
+    mine = (
+        own_reject(records, reviews.caller)
+        if row.status == "rejected"
+        else own_standing(records, reviews.caller)
+    )
     t.review_actions, t.review_refusals = offer.actions, offer.refusals
     t.review_refusal_text = {
-        action: refusal_text(action, reason, origin=t.origin, emails=reviews.aliases)
+        action: refusal_text(
+            action,
+            reason,
+            origin=t.origin,
+            participant=offer.participant,
+            emails=reviews.aliases,
+        )
         for action, reason in offer.refusals.items()
     }
     t.caller_participant = offer.participant

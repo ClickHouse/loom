@@ -841,6 +841,43 @@ def _outcome_tags(row: MemoryRow, payload: dict[str, Any]) -> list[str]:
     return [*_decision_tags(category, outcome_known=True, success=success), *kept]
 
 
+async def rewrite_decision(
+    org: str,
+    namespace: str,
+    key: str,
+    row: MemoryRow,
+    writer: WriterRecord,
+    payload: dict[str, Any],
+    *,
+    tags: list[str],
+    if_match_sha256: str,
+) -> str:
+    """Write `payload` as a new version of the decision at `key`, under the identity of its
+    live record `writer`, committed only over the hash `if_match_sha256` of its row `row`.
+    When the decision took effect (a mined meeting decision: when it was said) stays, and
+    so do its files, source and pin: the record holds none of them, so a rewrite of its
+    text cannot swap them. decision.outcome and a reviewer's correction (decision.review)
+    write through it. Returns the record_id."""
+    return await _write_decision(
+        org=org,
+        namespace=namespace,
+        agent=writer.agent,
+        user_id=writer.user_id,
+        session_id=writer.session_id,
+        run_id=str(payload.get("run_id") or "-"),
+        key=key,
+        payload=payload,
+        tags=tags,
+        valid_at=row.valid_at,
+        files=row.files,
+        source_class=row.source_class if is_declarable(row.source_class) else None,
+        source_resource_id=row.source_resource_id,
+        if_match_sha256=if_match_sha256,
+        pinned=row.pinned,
+        revises=writer,
+    )
+
+
 def _decision_changed() -> PreconditionFailedError:
     return PreconditionFailedError(
         "the decision changed while its outcome was being written; call decision.outcome again"
@@ -882,27 +919,15 @@ async def handle_decision_outcome(input: DecisionOutcomeInput) -> DecisionOutcom
         raise _no_active_decision(input.org, input.namespace, input.memory_key)
     # Conditional on the row read with the record, so a delete since then is not written back.
     try:
-        await _write_decision(
-            org=input.org,
-            namespace=input.namespace,
-            agent=writer.agent,
-            user_id=writer.user_id,
-            session_id=writer.session_id,
-            run_id=str(payload.get("run_id") or "-"),
-            key=input.memory_key,
-            payload=payload,
+        await rewrite_decision(
+            input.org,
+            input.namespace,
+            input.memory_key,
+            row,
+            writer,
+            payload,
             tags=_outcome_tags(row, payload),
-            # When the decision took effect (a mined meeting decision: when it was said)
-            # stays; the outcome records what happened since.
-            valid_at=row.valid_at,
-            # The record holds neither files nor source: the row keeps its own, so the
-            # outcome's text cannot swap them.
-            files=row.files,
-            source_class=row.source_class if is_declarable(row.source_class) else None,
-            source_resource_id=row.source_resource_id,
             if_match_sha256=served_sha256(row),
-            pinned=row.pinned,
-            revises=writer,
         )
     except HTTPException as e:
         # memory.set's hash mismatch, its write fence finding the key deleted since the

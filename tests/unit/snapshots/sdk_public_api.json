@@ -802,6 +802,10 @@
               "body",
               "options"
             ],
+            "pr_block": [
+              "body",
+              "options"
+            ],
             "precedents": [
               "body",
               "options"
@@ -3105,6 +3109,10 @@
           "memory_id",
           "action",
           "if_match_sha256",
+          "outcome",
+          "reasoning",
+          "alternatives",
+          "reason",
           "note"
         ]
       }

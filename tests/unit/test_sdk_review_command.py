@@ -1,12 +1,14 @@
-"""`loom review show|confirm|withdraw`, against a server answering memory.get_by_id and
-decision.review as the wire models serve them. These tests fail when `show` prints other
+"""`loom review show|confirm|correct|reject|withdraw`, against a server answering
+memory.get_by_id, decision.chain and decision.review as the wire models serve them. These tests fail when `show` prints other
 lines than the decision, its origin and confirmation, why a review is closed to the
 caller in the server's words, the quote as served (its offset text, never one made from
 milliseconds), its check flags and its full hash; when `--history` prints a record
 other than as stored (the actor's prefix, a correction's texts, a withdrawn reject);
 when it prints review records the server did not read as a decision nobody reviewed;
 when it asks for the review records without `--history`; when a review is sent without
---apply or a yes at a terminal, or with another hash than the one given or shown."""
+--apply or a yes at a terminal, or with another hash than the one given or shown; when
+a correction sends other fields than its flags give, or a mark's output names no way to
+withdraw it."""
 
 from __future__ import annotations
 
@@ -120,6 +122,7 @@ class _Server:
         self.read_refusal: dict[str, Any] | None = None  # memory.get_by_id's
         self.calls: list[dict[str, Any]] = []
         self.reviews: list[dict[str, Any]] = []
+        self.chains: list[dict[str, Any]] = []
         self.requests: list[str] = []
 
     async def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -133,6 +136,10 @@ class _Server:
             return httpx.Response(
                 200, json={"build_commit": "abc1234", "schema_version": "1", "ops": ops}
             )
+        if op == "decision.chain":
+            self.chains.append(json.loads(request.content))
+            seed = {"memory_key": "decision:redis", "outcome": "Drop the Redis session cache"}
+            return httpx.Response(200, json={"seed_decision": seed, "nodes": []})
         if op == "decision.review":
             self.reviews.append(json.loads(request.content))
             if self.refusal is not None:
@@ -520,7 +527,103 @@ def test_off_a_terminal_a_confirm_needs_a_hash(
     assert server.requests == []
 
 
-async def test_the_sdk_takes_only_confirm_and_withdraw() -> None:
+async def test_the_sdk_takes_the_four_review_actions() -> None:
     client = DecisionClient(agent=None)  # type: ignore[arg-type]
     with pytest.raises(ValueError):
-        await client.review(MID, "correct")  # type: ignore[arg-type]
+        await client.review(MID, "verify")  # type: ignore[arg-type]
+
+
+def test_correct_and_reject_send_their_flags_only_with_apply(
+    server: _Server, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("sys.stdin", _Stdin("", tty=False))
+    fix = ("--outcome", "Keep it at 80 MB", "--alternative", "Drop it", "--alternative", "Both")
+    assert _act("correct", "--sha256", SHA, *fix) == 0
+    assert server.requests == [] and "--apply" in capsys.readouterr().out
+    assert _act("correct", "--sha256", SHA, *fix, "--apply") == 0
+    sent = server.reviews[-1]
+    assert (sent["action"], sent["if_match_sha256"]) == ("correct", SHA)
+    assert sent["fields"] == {"outcome": "Keep it at 80 MB", "alternatives": ["Drop it", "Both"]}
+    capsys.readouterr()
+    server.reviewed = _reviewed(content_sha256="d" * 64)
+    assert _act("correct", "--sha256", SHA, "--reasoning", "Measured", "--apply") == 0
+    assert capsys.readouterr().out == (
+        f"Edited and confirmed by ana@acme.com (participant). content_sha256 {'d' * 64}\n"
+    )
+    server.reviewed = _reviewed(status="rejected")
+    assert _act("reject", "--sha256", SHA, "--reason", "Not decided here", "--apply") == 0
+    sent = server.reviews[-1]
+    assert (sent["action"], sent["reason"], sent["if_match_sha256"]) == (
+        "reject",
+        "Not decided here",
+        SHA,
+    )
+    assert capsys.readouterr().out == (
+        f"Marked as wrong. Withdraw the mark with: loom review withdraw {MID} --namespace eng"
+        " --apply\n"
+    )
+    assert _act("correct", "--sha256", SHA, "--apply") == 2  # nothing to correct
+
+
+def test_a_withdraw_that_reopened_says_so(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.reviewed = _reviewed(reopened=True)
+    assert _act("withdraw", "--apply") == 0
+    assert capsys.readouterr().out == "Decision reopened.\n"
+    server.reviewed = _reviewed(reopened=True, as_admin=True)
+    assert _act("withdraw", "--apply") == 0
+    assert capsys.readouterr().out == "Decision reopened as namespace admin.\n"
+
+
+@pytest.mark.parametrize(
+    ("argv", "body"),
+    [
+        (("correct", "--outcome", "Keep it at 80 MB"), {"fields": {"outcome": "Keep it at 80 MB"}}),
+        (("reject", "--reason", "Not decided here"), {"reason": "Not decided here"}),
+    ],
+)
+def test_at_a_terminal_correct_and_reject_send_the_shown_hash_after_a_yes(
+    server: _Server,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    argv: tuple[str, ...],
+    body: dict[str, Any],
+) -> None:
+    monkeypatch.setattr("sys.stdin", _Stdin("y\n"))
+    assert _act(*argv) == 0
+    captured = capsys.readouterr()
+    assert f"content_sha256 {SHA}\n" in captured.out
+    assert f"Send {argv[0]} for this text? [y/N] " in captured.err
+    if argv[0] == "correct":
+        assert "outcome: Drop the Redis session cache -> Keep it at 80 MB" in captured.out
+    ((sent,),) = [server.reviews]
+    assert sent["action"] == argv[0] and sent["if_match_sha256"] == SHA
+    assert {k: sent[k] for k in body} == body
+
+
+@pytest.mark.parametrize("answer", ["n\n", "\n", ""])
+@pytest.mark.parametrize("argv", [("correct", "--outcome", "X"), ("reject", "--reason", "R")])
+def test_at_a_terminal_anything_but_yes_sends_no_correction_or_mark(
+    server: _Server,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    answer: str,
+    argv: tuple[str, ...],
+) -> None:
+    monkeypatch.setattr("sys.stdin", _Stdin(answer))
+    assert _act(*argv) == 1
+    assert "Nothing was sent." in capsys.readouterr().err
+    assert server.reviews == []
+
+
+@pytest.mark.parametrize("argv", [("correct", "--outcome", "X"), ("reject", "--reason", "R")])
+def test_off_a_terminal_correct_and_reject_need_a_hash(
+    server: _Server,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    argv: tuple[str, ...],
+) -> None:
+    monkeypatch.setattr("sys.stdin", _Stdin("y\n", tty=False))
+    assert _act(*argv, "--apply") == 2
+    assert server.requests == []

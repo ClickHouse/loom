@@ -1157,6 +1157,9 @@ type CopyRuleRow = wire.CopyRuleRow
 // CopyRuleSchedule is a model used by Loom operations.
 type CopyRuleSchedule = wire.CopyRuleSchedule
 
+// CorrectFields is a model used by Loom operations.
+type CorrectFields = wire.CorrectFields
+
 // Correction is a model used by Loom operations.
 type Correction = wire.Correction
 

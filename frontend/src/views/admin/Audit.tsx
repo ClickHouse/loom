@@ -153,10 +153,18 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
     }
     case "memory.touch":
       return `Touched "${s("memory_key")}"`;
-    case "decision.review":
-      return s("action") === "withdraw" ? "Confirmation withdrawn" : "Decision confirmed";
+    case "decision.review": {
+      const action = s("action");
+      if (action === "correct") return "Decision edited and confirmed";
+      if (action === "reject") return "Decision marked wrong";
+      if (action === "withdraw" && subject["as_admin"] === true) return "Decision reopened by a namespace admin";
+      if (action === "withdraw" && subject["reopened"] === true) return "Decision reopened";
+      return action === "withdraw" ? "Confirmation withdrawn" : "Decision confirmed";
+    }
     case "decision.review.projection":
       return "Confirmation shown on the decision updated";
+    case "decision.review.reconcile":
+      return "Review applied by the review worker";
     case "memory.auto_supersede": {
       // A retirement the re-read after the write could not confirm is not counted as done.
       const entries = Array.isArray(subject["retired"]) ? (subject["retired"] as unknown[]) : [];

@@ -8846,6 +8846,16 @@ fn decision_review() {
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "decision.review:participant"
     );
+    assert_eq!(
+        encoded["reopened"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "decision.review:reopened"
+    );
+    assert_eq!(
+        encoded["as_admin"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "decision.review:as_admin"
+    );
 }
 #[test]
 fn decision_pr_block() {

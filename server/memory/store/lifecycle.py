@@ -50,6 +50,7 @@ from server.memory.store.rows import (
     next_version,
     row_field,
     version_over,
+    written_now,
 )
 from server.memory.store.sql import _MEMORY_FINAL_PROJECTION, _SEQUENTIAL
 from server.observability import degradations
@@ -665,6 +666,8 @@ async def reject_by_identity(
             "status": "rejected",
             "rejection_reason": reason,
             "version": version_over(row, version),
+            # A status write is a write: a review compares the head's time with its record.
+            "updated_at": written_now(),
         }
 
     await write_versions_by_ids(
@@ -693,7 +696,7 @@ async def _reject_heads(
 ) -> list[str]:
     """`reject_by_identity` under the Postgres authority: each head takes the status as a
     revision committed only over the version read, and its vectors move to that version
-    under the commit's lease (`_reject_vectors`), so an older search document still owed
+    under the commit's lease (`_status_vectors`), so an older search document still owed
     lands under them; a head written since is read again, and `skip` and the lock judge
     it again."""
     for _ in range(settings.pg_admission_rounds):
@@ -706,34 +709,91 @@ async def _reject_heads(
         ]
         for h in heads:
             assert_unlocked(h, "delete", op="memory.reject")
-        rows = [
-            build_memory_version_row(
-                h, status="rejected", rejection_reason=reason, version=version_over(h)
-            )
-            for h in heads
-        ]
-        if not rows:
+        if not heads:
             return []
-        try:
-            await insert_versions_over_heads(
-                rows, heads, ch=ch, then=functools.partial(_reject_vectors, rows, ch=ch)
-            )
+        if await _write_status(heads, status="rejected", reason=reason, ch=ch):
             return [str(h.memory_id) for h in heads]  # the pass that committed
-        except pg_memory.AdmissionContendedError:
-            continue  # a head moved since the read: read them again
     raise pg_memory.AdmissionContendedError("the key's heads kept changing")
 
 
-async def _reject_vectors(rows: list[dict[str, Any]], *, ch: Any) -> int:
-    """Copy each rejected head's own vectors at its version as 'rejected' and retire every
-    other vector below that version with no text (`reject_embedding_rows`); a redacted,
-    unhashed or unembedded head keeps none."""
+async def _write_status(heads: list[MemoryRow], *, status: str, reason: str, ch: Any) -> bool:
+    """Under Postgres, each head's status as a revision committed only over the version
+    read, its vectors moved under the commit's lease (`_status_vectors`); False when a head
+    moved since the read, so the caller reads them again. True for no head."""
+    rows = [
+        build_memory_version_row(
+            h,
+            status=status,
+            rejection_reason=reason,
+            version=version_over(h),
+            updated_at=written_now(),
+        )
+        for h in heads
+    ]
+    if not rows:
+        return True
+    try:
+        await insert_versions_over_heads(
+            rows, heads, ch=ch, then=functools.partial(_status_vectors, rows, status=status, ch=ch)
+        )
+    except pg_memory.AdmissionContendedError:
+        return False
+    return True
+
+
+async def _status_vectors(rows: list[dict[str, Any]], *, status: str, ch: Any) -> int:
+    """Copy each head's own vectors at its version with `status` and retire every other
+    vector below that version with no text (`reject_embedding_rows`); a redacted, unhashed
+    or unembedded head keeps none."""
     items = []
     for r in rows:
         sha = str(r.get("content_sha256") or "")
         keeps_vectors = is_content_hash(sha) and pg_memory.embedded(r)
         items.append((identity_key(r), int(r["version"]), sha if keeps_vectors else None))
-    return await reject_embedding_rows(items, ch=ch)
+    return await reject_embedding_rows(items, status=status, ch=ch)
+
+
+async def reopen_by_id(
+    org: str, namespace: str, memory_id: str, *, ch: _CHClient | None = None
+) -> bool:
+    """Set a rejected row back to `active` and clear its `rejection_reason`: the Revise a
+    person's withdrawn mark makes (decision.review withdraw). Committed only over the head
+    read; a head that is no longer `rejected` is left (False). Its vectors follow the
+    status, as a reject moves them. Under Postgres, `_reopen_heads`."""
+    ch = ch or _default_client()
+    if pg.enabled():
+        return await _reopen_heads(org, namespace, memory_id, ch=ch)
+    written: list[dict[str, Any]] = []
+    n = await write_versions_by_ids(
+        org,
+        [memory_id],
+        lambda row: {"status": "active", "rejection_reason": "", "updated_at": written_now()},
+        namespace=namespace,
+        ch=ch,
+        skip=lambda row: row.status != "rejected",
+        strong=True,
+        strict=True,
+        exact=True,
+        whole=True,
+        on_written=written.extend,
+    )
+    if written:
+        # write_versions_by_ids mirrors only a status other than active.
+        await mirror_status_to_embeddings(written, ch=ch, strict=True, sequential=True)
+    return n > 0
+
+
+async def _reopen_heads(org: str, namespace: str, memory_id: str, *, ch: Any) -> bool:
+    """`reopen_by_id` under the Postgres authority, as `_reject_heads` writes a reject: a
+    head written since the read is read again and judged again."""
+    for _ in range(settings.pg_admission_rounds):
+        found = await pg_memory.heads_by_ids(org, namespace, [memory_id])
+        heads = [h for h in map(_hydrate, found.values()) if h.status == "rejected"]
+        if not heads:
+            return False
+        if await _write_status(heads, status="active", reason="", ch=ch):
+            return True
+    raise pg_memory.AdmissionContendedError("the decision's head kept changing")
 
 
 async def consolidated_dependents_of(

@@ -539,35 +539,47 @@ An agent's `context.pack` decision line names where a mined decision's outcome w
 knowledge line prints: `date=` and `at=` (the UTC day and time of the turn), `speaker=`, `offset=` (as `2/0:05` in the
 second of several recording files) and `link=`, each left out when unknown. A line with `date=` prints no other date.
 
-### Confirming a decision
+### Reviewing a decision
 
 A person confirms a decision as written with `decision.review` (`action=confirm`, with the `content_sha256` they read),
-or withdraws their own confirmation (`action=withdraw`), which leaves the text as it is. A confirm of a meeting or
-Slack decision says the conversation decided it, not that the person agrees. Every read serves the decision's
-`confirmation` ([a decision's review records](./memory/history-and-provenance.md#a-decisions-review-records)).
+edits and confirms it (`action=correct`), marks it wrong (`action=reject`), or withdraws their own confirmation or mark
+(`action=withdraw`). A confirm of a meeting or Slack decision says the conversation decided it, not that the person
+agrees. A correction is the reviewer's own version of the outcome, reasoning or alternatives under the same key; the
+category and scenario stay. A decision marked wrong leaves search, and Loom does not mine it again from the same quote.
+Every read serves the decision's `confirmation`
+([a decision's review records](./memory/history-and-provenance.md#a-decisions-review-records)).
 
-- A writer of the decision's namespace confirms any decision.
+- A writer of the decision's namespace confirms, corrects and marks wrong any decision. Marking wrong a decision another
+  person confirmed or edited, or a pinned one, needs a namespace admin.
 - A person who took part confirms a meeting or Slack decision with read access: Loom matches the verified emails tied
   to their account (an SSO account's email, or one linked through an invitation,
   [Membership and grants](./namespaces-and-sharing.md#membership-and-grants)) against the attendee or Slack emails the
   item recorded, case ignored, and never by display name. A person whose email is not on the list reads which email
-  Loom tried, so one signed in under another address knows to link it.
-- A service account's confirm is recorded as checked by a process, not as a confirmation, and only a person withdraws.
+  Loom tried, so one signed in under another address knows to link it. Correcting or marking wrong needs write access:
+  the participant sends the decision's link to someone who can edit there.
+- The person who marked a decision wrong, or a namespace admin, reopens it by withdrawing the mark.
+- A service account's confirm is recorded as checked by a process, not as a confirmation, and only a person corrects,
+  marks wrong or withdraws.
 
 `memory.get` and `memory.get_by_id` of a decision serve `review_actions`, and for each action closed to the caller its
 reason in `review_refusals` and its sentence in `review_refusal_text`. In the memory drawer the decision shows
-**Confirm**, with a tooltip saying what a confirm means there, or **Withdraw my confirmation**; a closed action shows
-its sentence. **Confirm** takes the place of **Verify** on every decision that offers review actions, recorded ones
-included. A [repository's trunk](./dashboard.md#a-repositorys-trunk) offers neither in its drawer. From the command
+**Confirm**, with a tooltip saying what a confirm means there, **Edit and confirm…** on a meeting or Slack decision,
+**Mark as wrong…**, and **Withdraw my confirmation** (or **Reopen** on a decision marked wrong); a closed action shows
+its sentence, and a participant who may not edit gets **Copy link to this decision**. **Confirm** takes the place of
+**Verify** on every decision that offers review actions, recorded ones included. A meeting or Slack decision with review
+actions is edited only through **Edit and confirm…**: the drawer's **Edit**, **Delete** and **Report a problem…** stay
+off it. A [repository's trunk](./dashboard.md#a-repositorys-trunk) offers none of these in its drawer. From the command
 line:
 
 ```bash
 loom review show <memory_id> --namespace eng --save d.json
 loom review confirm <memory_id> --namespace eng --from d.json --apply
+loom review correct <memory_id> --namespace eng --outcome "Keep the in-process cache at 80 MB" --from d.json --apply
+loom review reject <memory_id> --namespace eng --reason "Not decided in this meeting" --from d.json --apply
 loom review withdraw <memory_id> --namespace eng --apply
 ```
 
-The [op's page](./memory/history-and-provenance.md#confirming-a-decision-decisionreview) has the rules and every
+The [op's page](./memory/history-and-provenance.md#reviewing-a-decision-decisionreview) has the rules and every
 surface.
 
 ### Decisions that rest on assumptions

@@ -14358,17 +14358,29 @@ class DecisionReviewInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     memory_id: Required[str]
-    action: Required[Literal["confirm", "withdraw"]]
+    action: Required[Literal["confirm", "correct", "reject", "withdraw"]]
     if_match_sha256: NotRequired[str]
+    fields: NotRequired[Optional["CorrectFields"]]
+    reason: NotRequired[str]
     note: NotRequired[str]
+
+
+class CorrectFields(TypedDict, total=False):
+    outcome: NotRequired[Optional[str]]
+    reasoning: NotRequired[Optional[str]]
+    alternatives: NotRequired[Optional[list[str]]]
+    category: NotRequired[Optional[str]]
+    scenario: NotRequired[Optional[str]]
 
 
 class DecisionReviewBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     memory_id: Required[str]
-    action: Required[Literal["confirm", "withdraw"]]
+    action: Required[Literal["confirm", "correct", "reject", "withdraw"]]
     if_match_sha256: NotRequired[str]
+    fields: NotRequired[Optional["CorrectFields"]]
+    reason: NotRequired[str]
     note: NotRequired[str]
 
 
@@ -14385,6 +14397,8 @@ class DecisionReviewOutput(TypedDict, total=False):
     check_flags_reviewed: NotRequired[int]
     sha256_before: NotRequired[str]
     participant: NotRequired[bool]
+    reopened: NotRequired[bool]
+    as_admin: NotRequired[bool]
 
 
 class EntityDecideInput(TypedDict, total=False):

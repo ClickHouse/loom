@@ -45,9 +45,13 @@ class ValidationError(LoomServerError):
     sent, with `detail.reason` where the op names one. `decision.review` answers it with
     `reason` `not_a_decision` for a memory that is no decision, `hash` for an
     `if_match_sha256` that is not a 64-character content hash, `marked_wrong` for a review
-    of a decision marked wrong, `nothing_to_withdraw` for a withdraw with no confirmation
-    of the caller's standing, and `review_history_full` for a decision past the review
-    record limit."""
+    of a decision marked wrong by someone the caller cannot reopen for,
+    `nothing_to_withdraw` for a withdraw with no confirmation or mark of the caller's
+    standing, `no_change` for a correction that changes nothing, `key_change` for one
+    that changes the category or scenario, `fields` for `fields` sent with an action other
+    than `correct`, and `review_history_full` for a decision past the review record limit.
+    `memory.reject` answers it with `reason` `use_decision_review` for a decision the
+    decision extractor mined, which `decision.review` marks wrong."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -225,12 +229,14 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     it cannot read; a protection is removed only by its setter or an admin of the
     namespace (`reason: protection_owner`, with `can_remove`). `decision.review` answers it
     to a caller who may read the decision but not take the action, with `reason`:
-    `writer_required` (confirming a document's or a recorded decision, or a service
-    account's confirm, needs write access), `not_participant` (none of the caller's
-    verified emails is among the meeting's or the Slack conversation's recorded emails),
-    `no_participant_emails` (the item recorded none, so only writers confirm) or
-    `person_required` (a call with no person or service account behind it, or a service
-    account's withdraw); the message names no email.
+    `writer_required` (confirming a document's or a recorded decision, a service
+    account's confirm, and every correction or mark need write access), `not_participant`
+    (none of the caller's verified emails is among the meeting's or the Slack
+    conversation's recorded emails), `no_participant_emails` (the item recorded none, so
+    only writers confirm), `admin_required` (marking wrong a decision another person
+    confirmed or edited, or one that is pinned) or `person_required` (a call with no
+    person or service account behind it, or a service account's correction, mark or
+    withdraw); the message names no email.
     """
 
     code = "AUTH_INSUFFICIENT"

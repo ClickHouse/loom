@@ -2280,8 +2280,8 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _decision_reviews(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements of the review record store (`server.memory.store.decision_reviews`):
-    a decision's records, the upgrade backfill's candidates and namespaces, the reconcile
-    leg's keyset pages and its stored state, the deletes of a purge and of an upgrade
+    a decision's records, the upgrade backfill's candidates and namespaces, the keyset
+    pages of the reconcile leg and of its reject sweep and its stored state, the deletes of a purge and of an upgrade
     record an erasure reached; then the versions a correction's texts are read from."""
     from server.memory.store import decision_reviews as store
     from server.memory.store import history
@@ -2293,6 +2293,8 @@ async def _decision_reviews(ch: RecordingCH, c: dict[str, Any]) -> None:
     since = _dt.datetime(2026, 1, 2, 3, 4, 5)
     await store.reviewed_since(ORG, since, after=None, limit=500, ch=ch)
     await store.reviewed_since(ORG, since, after=(NS, _UUID), limit=500, ch=ch)
+    await store.decisions_with_rejects(ORG, after=None, limit=500, ch=ch)
+    await store.decisions_with_rejects(ORG, after=(NS, _UUID), limit=500, ch=ch)
     await store.reviewed_orgs(refused=["x"], ch=ch)
     await store.delete_by_review_ids(ORG, NS, _UUID, ["r1"], ch=ch)
     await store.delete_by_memory_ids(ORG, NS, [_UUID], ch=ch)

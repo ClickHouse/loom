@@ -12,6 +12,8 @@ import { TextField } from "@clickhouse/click-ui/TextField";
 import { Title } from "@clickhouse/click-ui/Title";
 import type {
   CodeLink,
+  DecisionConfirmation,
+  DecisionOrigin,
   DecisionQuote,
   Identity,
   MemoryDetail,
@@ -58,6 +60,7 @@ import {
 } from "../api";
 import { LockMemoryDialog, RedactVersionDialog, RejectMemoryDialog } from "../flows/MemoryReasonDialogs";
 import { navigationHref, useStore } from "../lib/state";
+import { actorName } from "../lib/grantSubject";
 import { keyedTarget, openerUsable } from "../lib/place";
 import { graphSeedHref, isModifiedClick, openGraphAt } from "../lib/graphLink";
 import { ApiError, isPublicationPending } from "../lib/errors";
@@ -90,6 +93,7 @@ import {
   absoluteTime,
   relativeTime,
   formatValue,
+  utcDate,
   PROPOSED_TAG,
   SENTINEL_AGENTS,
   tagLabel,
@@ -368,12 +372,18 @@ export function MemoryInspector({
   // The inspection whose row `detail` holds: the section reads keyed to the row (Evidence)
   // wait for it, since a key change leaves the previous row on screen for a render.
   const detailOf = useRef(-1);
-  const [links, setLinks] = useState<{ in: MemoryBacklinkEdge[]; out: MemoryBacklinkEdge[] } | null>(null);
+  const [links, setLinks] = useState<{
+    in: MemoryBacklinkEdge[];
+    out: MemoryBacklinkEdge[];
+  } | null>(null);
   // The Lock or Mark-as-wrong dialog, over the drawer.
   const [reasonDialog, setReasonDialog] = useState<"lock" | "reject" | null>(null);
   const [redacting, setRedacting] = useState<{ entry: MemoryHistoryEntry; label: string } | null>(null);
   // The earlier version being brought back, confirmed in a dialog over the drawer.
-  const [bringingBack, setBringingBack] = useState<{ entry: MemoryHistoryEntry; label: string } | null>(null);
+  const [bringingBack, setBringingBack] = useState<{
+    entry: MemoryHistoryEntry;
+    label: string;
+  } | null>(null);
   const [conflictCount, setConflictCount] = useState<number>(0);
   const [loading, setLoading] = useState(true);
   // A Restore in flight for the memory on screen; reset when the drawer moves on.
@@ -422,7 +432,10 @@ export function MemoryInspector({
   // same way.
   const [sections, setSections] = useState<Record<SectionId, boolean>>(
     // Over the closed set: a state remembered before a section existed holds no entry for it.
-    () => ({ ...CLOSED, ...readSession<Partial<Record<SectionId, boolean>>>(SECTIONS_KEY, SECTIONS_KEPT_MS) }),
+    () => ({
+      ...CLOSED,
+      ...readSession<Partial<Record<SectionId, boolean>>>(SECTIONS_KEY, SECTIONS_KEPT_MS),
+    }),
   );
   const [servedAbsent, setServedAbsent] = useState(
     () => readSession<boolean>(SERVED_ABSENT_KEY, SECTIONS_KEPT_MS) === true,
@@ -801,6 +814,17 @@ export function MemoryInspector({
   // where the reviews went unread. A server a release behind serves none: Verify stays. A
   // trunk offers neither, as it offers no Verify: its confirmation label says unread reviews.
   const reviewed = !repository && detail?.memory_type === "decision" && Array.isArray(detail.review_actions);
+  // A meeting or chat decision with review fields is edited through Edit and confirm…,
+  // which records who stands behind the new text: the drawer's Edit, Delete and Report a
+  // problem… stay off it. A document-origin or recorded decision keeps them.
+  const discussionReviewed = reviewed && (detail?.origin === "meeting" || detail?.origin === "chat");
+  // One Mark as wrong… per decision: the review's wherever the read names `reject`, which
+  // records who marked it; the drawer's own (memory.reject) elsewhere, never on the
+  // decision extractor's rows, which memory.reject refuses.
+  const reviewMarks = reviewed && (!!detail?.review_actions?.includes("reject") || !!detail?.review_refusals?.reject);
+  const extractorRow =
+    detail?.agent === "loom-decisions" && [detail.user_id, detail.session_id].every((v) => !v || v === "-");
+  const drawerMarks = !reviewMarks && !(detail?.memory_type === "decision" && extractorRow);
   const reviewState = reviewed ? reviewNotice(detail?.degraded) : null;
   const reviewsUnreadHere = reviewState !== null && !reviewState.labelKept;
   const stillTrueHidden = reviewsUnreadHere || (reviewed && !!detail?.review_actions?.includes("confirm"));
@@ -977,7 +1001,12 @@ export function MemoryInspector({
         await reread();
         return;
       }
-      setDetail({ ...detail, verified_by: r.verified_by, verified_at: r.verified_at, verification: r.verification });
+      setDetail({
+        ...detail,
+        verified_by: r.verified_by,
+        verified_at: r.verified_at,
+        verification: r.verification,
+      });
       onChanged();
     } catch (e) {
       await verifyFailed(e, "Verify failed");
@@ -1029,7 +1058,12 @@ export function MemoryInspector({
         await reread();
         return;
       }
-      setDetail({ ...detail, verified_by: r.verified_by, verified_at: r.verified_at, verification: r.verification });
+      setDetail({
+        ...detail,
+        verified_by: r.verified_by,
+        verified_at: r.verified_at,
+        verification: r.verification,
+      });
       if (n > 0 && detail.memory_id && hitRow)
         rememberRow(detail.memory_id, hitRow, parseChTime(r.verified_at)?.getTime() ?? 0);
       toast(n > 0 ? stillTrueDone(n, { outOfDate, moved }) : STILL_TRUE_DONE, "ok");
@@ -1621,7 +1655,12 @@ export function MemoryInspector({
         !repository &&
           (detail.lock_mode
             ? { label: "Unlock", icon: "lock", reason: lockReason, onSelect: onUnlock }
-            : { label: "Lock…", icon: "lock", reason: lockReason, onSelect: handOff(() => setReasonDialog("lock")) }),
+            : {
+                label: "Lock…",
+                icon: "lock",
+                reason: lockReason,
+                onSelect: handOff(() => setReasonDialog("lock")),
+              }),
         !repository &&
           shareable && {
             label: "Share with every agent",
@@ -1629,7 +1668,12 @@ export function MemoryInspector({
             reason: shareReason,
             onSelect: () => void onShare(),
           },
-        !repository && { label: "Stop sharing", icon: "user", reason: unshareReason, onSelect: () => void onUnshare() },
+        !repository && {
+          label: "Stop sharing",
+          icon: "user",
+          reason: unshareReason,
+          onSelect: () => void onUnshare(),
+        },
         !repository &&
           !editing &&
           !valueLocked && {
@@ -1649,32 +1693,47 @@ export function MemoryInspector({
             label: "Runs that read this",
             icon: "list-numbered",
             onSelect: handOff(() =>
-              useStore.getState().navigate("runs", { query: { served_key: memoryKey }, back: `memory ${memoryKey}` }),
+              useStore.getState().navigate("runs", {
+                query: { served_key: memoryKey },
+                back: `memory ${memoryKey}`,
+              }),
             ),
           },
-        { label: "This helped", icon: "check", reason: judgeReason, onSelect: () => void onOutcome("positive") },
-        { label: "This misled", icon: "warning", reason: judgeReason, onSelect: () => void onOutcome("negative") },
-        !repository && {
-          label: "Report a problem…",
-          icon: "flag",
-          reason: reportReason,
-          onSelect: handOff(() => {
-            const row = rowIdentity(identity, detail);
-            setReportOf({
-              target: { kind: "memory", key: memoryKey, agent: row.agent },
-              // The version as the text the read served: a number would round it.
-              read: {
-                write: {
-                  kind: "memory",
-                  version: detail.version_text ?? undefined,
-                  sha256: detail.content_sha256 ?? "",
-                },
-              },
-              owner: { user_id: row.user_id, session_id: row.session_id },
-            });
-          }),
+        {
+          label: "This helped",
+          icon: "check",
+          reason: judgeReason,
+          onSelect: () => void onOutcome("positive"),
+        },
+        {
+          label: "This misled",
+          icon: "warning",
+          reason: judgeReason,
+          onSelect: () => void onOutcome("negative"),
         },
         !repository &&
+          !discussionReviewed && {
+            label: "Report a problem…",
+            icon: "flag",
+            reason: reportReason,
+            onSelect: handOff(() => {
+              const row = rowIdentity(identity, detail);
+              setReportOf({
+                target: { kind: "memory", key: memoryKey, agent: row.agent },
+                // The version as the text the read served: a number would round it.
+                read: {
+                  write: {
+                    kind: "memory",
+                    version: detail.version_text ?? undefined,
+                    sha256: detail.content_sha256 ?? "",
+                  },
+                },
+                owner: { user_id: row.user_id, session_id: row.session_id },
+              });
+            }),
+          },
+        !repository &&
+          drawerMarks &&
           !detail.lock_mode && {
             label: "Mark as wrong…",
             icon: "cross",
@@ -1735,7 +1794,11 @@ export function MemoryInspector({
               <Dialog.Title asChild>
                 <h2 className="font-mono text-text truncate m-0">{memoryKey}</h2>
               </Dialog.Title>
-              <LifecycleBadge status={detail?.status} pinned={!!detail?.pinned} />
+              <LifecycleBadge
+                status={detail?.status}
+                pinned={!!detail?.pinned}
+                decision={detail?.memory_type === "decision" ? detail : undefined}
+              />
               {detail?.stage === "undecided" && <UndecidedBadge />}
               {scopeText && <Badge size="sm" state="neutral" text={scopeText} />}
               {detail?.status === "duplicate" && detail.canonical_key && (
@@ -1782,14 +1845,14 @@ export function MemoryInspector({
                     </Unavailable>
                   )}
                   {/* The drawer's own Edit and Delete, offered where the footer offers them. */}
-                  {!editing && !renaming && !valueLocked && (
+                  {!editing && !renaming && !valueLocked && !discussionReviewed && (
                     <Unavailable reason={setReason}>
                       <Button type="secondary" htmlType="button" iconLeft="pencil" onClick={onStartEdit}>
                         Edit
                       </Button>
                     </Unavailable>
                   )}
-                  {!deleteLocked && (
+                  {!deleteLocked && !discussionReviewed && (
                     <Unavailable reason={deleteReason}>
                       <Button type="danger" htmlType="button" iconLeft="trash" onClick={onDelete}>
                         Delete
@@ -1903,7 +1966,9 @@ export function MemoryInspector({
                       org={identity.org}
                       namespace={identity.namespace}
                       memoryId={detail.memory_id}
+                      memoryKey={memoryKey}
                       origin={detail.origin ?? "recorded"}
+                      status={detail.status}
                       contentSha256={detail.content_sha256 ?? ""}
                       fields={detail}
                       onReviewed={() => void reread()}
@@ -2480,7 +2545,7 @@ export function MemoryInspector({
                                 data-testid="history-rejection-reason"
                                 className="px-2 pb-1.5 text-xs text-text-muted whitespace-pre-wrap [overflow-wrap:anywhere]"
                               >
-                                Rejected: {h.rejection_reason}
+                                {rejectionLine(h.rejection_reason)}
                               </p>
                             )}
                             {isOpen && history[0] && (
@@ -2609,7 +2674,7 @@ export function MemoryInspector({
               they wrap to two rows on a narrow drawer. */}
           {!reading && detail && detail.found && (
             <footer className="px-5 py-3 border-t border-border bg-surface flex flex-wrap items-center gap-2 shrink-0">
-              {!editing && !renaming && !valueLocked && (
+              {!editing && !renaming && !valueLocked && !discussionReviewed && (
                 <Unavailable reason={setReason}>
                   <Button type="secondary" htmlType="button" iconLeft="pencil" onClick={onStartEdit}>
                     Edit
@@ -2685,7 +2750,7 @@ export function MemoryInspector({
                 </Tip>
               )}
               <div className="flex-1" />
-              {!deleteLocked && (
+              {!deleteLocked && !discussionReviewed && (
                 <Unavailable reason={deleteReason}>
                   <Button type="danger" htmlType="button" iconLeft="trash" onClick={onDelete}>
                     Delete
@@ -3578,13 +3643,55 @@ const LIFECYCLE: Record<string, { state: BadgeState; text: string; about: string
   },
 };
 
+// A decision's mark sets `rejection_reason` to this and the review's id: the review
+// history names who marked it, and the reason stays on the record.
+const MARKED_IN_REVIEW = "marked wrong in review ";
+
+/** A history version's `rejection_reason`, as its line reads. */
+export function rejectionLine(reason: string): string {
+  return reason.startsWith(MARKED_IN_REVIEW) ? "Marked wrong in a review" : `Rejected: ${reason}`;
+}
+
+/** What a rejected decision's badge says: "Marked wrong" with who marked it and when, for
+ *  one a review marked; "Rejected" without a reviewer otherwise. */
+export function rejectedDecision(d: { origin?: DecisionOrigin | null; confirmation?: DecisionConfirmation | null }): {
+  state: BadgeState;
+  text: string;
+  about: string;
+} {
+  const mark = d.confirmation?.marked_wrong;
+  if (!mark) {
+    return {
+      state: "danger",
+      text: "Rejected",
+      about:
+        "This decision was rejected without a review, so no reviewer is recorded. A namespace admin can reopen it.",
+    };
+  }
+  const who = mark.actor === "<erased>" ? "Someone" : actorName(mark.actor);
+  const mined = d.origin && d.origin !== "recorded" ? " and won't be mined again from this quote" : "";
+  return {
+    state: "danger",
+    text: "Marked wrong",
+    about: `${who} marked this decision wrong on ${utcDate(mark.at)}. It is out of search${mined}. The person who marked it, or a namespace admin, can reopen it.`,
+  };
+}
+
 /** Lifecycle-state badge for the Inspector header, with what the state means on an info
- *  button beside it. */
-function LifecycleBadge({ status, pinned }: { status?: string; pinned: boolean }) {
+ *  button beside it. A rejected decision's says whether a review marked it wrong. */
+function LifecycleBadge({
+  status,
+  pinned,
+  decision,
+}: {
+  status?: string;
+  pinned: boolean;
+  decision?: { origin?: DecisionOrigin | null; confirmation?: DecisionConfirmation | null };
+}) {
   // 'active' is the default — only badge it when also pinned.
   const key = !status || status === "active" ? (pinned ? "pinned" : "") : status;
   if (!key) return null;
-  const info = LIFECYCLE[key];
+  const info = key === "rejected" && decision ? rejectedDecision(decision) : LIFECYCLE[key];
   if (!info) return <Badge size="sm" state="neutral" text={key} />;
   return (
     <span className="inline-flex items-center gap-0.5">
@@ -3784,7 +3891,9 @@ function EntitySummary({
         // A failed read says so: "mentioned only in this memory" would be a claim.
         if (live) setMentions({ failed: errorLine(e, { read: true }) });
       });
-    relatedFacts({ org: identity.org, namespace: identity.namespace }, want, { top_k: POPOVER_LIST })
+    relatedFacts({ org: identity.org, namespace: identity.namespace }, want, {
+      top_k: POPOVER_LIST,
+    })
       .then((r) => {
         if (live) setNeighbours((r.related || []).map((n) => n.entity).slice(0, POPOVER_LIST));
       })

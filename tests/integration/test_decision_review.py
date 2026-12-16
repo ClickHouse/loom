@@ -5,11 +5,13 @@ newest confirmation's time); a repeat writes no record; a revoke clears what sta
 steward's review is recorded the same way; `include_reviews` serves the records in order
 with a correction's texts; decision.review confirms and withdraws, read back with the
 review actions it offers; a service account's confirm is a process check it cannot
-withdraw; and the record store's keyset pages and pair reads name each decision once.
+withdraw; a person corrects a meeting decision, marks it wrong and reopens it, and the
+extractor's re-mine neither writes the meeting's wording back nor brings the marked quote
+back; and the record store's keyset pages and pair reads name each decision once.
 
-The decisions are written and read over HTTP; the records a test needs that no op writes
-yet (a correction) and the store's statements run in-process. Skips without
-LOOM_BASE_URL and LOOM_CH_HOST.
+The decisions are written and read over HTTP; the meeting, its mining and the store's
+statements run in-process. Runs under both authorities (the `integration-postgres` job
+names the file). Skips without LOOM_BASE_URL and LOOM_CH_HOST.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration import _lineage as lineage
 from tests.integration._eventually import wait_until
 from tests.integration._resources import unique_org
 
@@ -237,7 +240,11 @@ def test_people_confirm_and_withdraw_and_each_read_says_what_they_may_do(
     team = _Team(control_plane_url, "decision-review-op")
     row = team.record("pin the runner image by digest")
     offered = team.call("memory.get_by_id", ANA, memory_id=row["memory_id"])
-    assert (offered["review_actions"], offered["review_refusals"]) == (["confirm"], {})
+    # The writer of the recorded decision stands behind it: marking it wrong needs an admin.
+    assert (offered["review_actions"], offered["review_refusals"]) == (
+        ["confirm", "correct"],
+        {"reject": "admin_required"},
+    )
     assert (offered["caller_participant"], offered["caller_review"]) == (False, "")
 
     a = team.review(ANA, row, "confirm", note="matches the runbook")
@@ -249,7 +256,7 @@ def test_people_confirm_and_withdraw_and_each_read_says_what_they_may_do(
     assert (again["changed"], again["review_id"]) == (False, b["review_id"])
 
     mine = team.call("memory.get_by_id", BO, memory_id=row["memory_id"])
-    assert (mine["review_actions"], mine["caller_review"]) == (["withdraw"], "confirm")
+    assert (mine["review_actions"], mine["caller_review"]) == (["correct", "withdraw"], "confirm")
 
     team.review(ANA, row, "withdraw")
     got = team.by_id(row["memory_id"], include_reviews=True)
@@ -302,7 +309,9 @@ def test_a_service_accounts_confirm_is_a_process_check_it_cannot_withdraw(
         ("process_checked", "process:ci-bot")
     ]
     seen = team.call("memory.get_by_id", "ci-bot", memory_id=row["memory_id"])
-    assert seen["review_refusals"] == {"withdraw": "person_required"}
+    assert seen["review_refusals"] == dict.fromkeys(
+        ("correct", "reject", "withdraw"), "person_required"
+    )
     refused = team.post("decision.review", "ci-bot", memory_id=row["memory_id"], action="withdraw")
     assert refused.status_code == 403, refused.text
     detail = refused.json()["detail"]
@@ -409,3 +418,141 @@ async def test_pages_and_pair_reads_name_each_decision_once(ch_client) -> None:
             actors[pair],
             "confirm",
         )
+
+
+class _Meeting(_Team):
+    """A team whose namespace holds a decision the extractor mined from a meeting."""
+
+    async def mine(self) -> dict[str, Any]:
+        self.uri = await lineage.add_meeting(self.org, self.ns)
+        (self.key,) = await lineage.mine(self.org, self.ns, self.uri)
+        mid = (await lineage.rows(self.org, self.ns))[self.key]["memory_id"]
+        return self.by_id(mid)
+
+    async def status(self) -> str:
+        """The status of the extractor's head row, as ClickHouse holds it."""
+        return str((await lineage.rows(self.org, self.ns))[self.key]["status"])
+
+    async def edge_states(self) -> set[str]:
+        return {e["state"] for e in await lineage.edges(self.org, memory_key=self.key)}
+
+    async def remine(self) -> dict[str, str]:
+        """Mine the meeting again; each key's action in the run's report."""
+        report = await lineage.extract(self.org, self.ns, self.uri)
+        return {r.memory_key: r.action for r in report.records}
+
+
+@pytest.fixture
+async def meeting_model(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """This process's client connected and the fake model chosen on purpose (the
+    extractor refuses one it fell back to)."""
+    from server.core.ch import get_client
+    from server.settings import Settings, settings
+
+    await get_client().connect()
+    monkeypatch.setattr(settings, "llm_provider", "fake")
+    monkeypatch.setattr(Settings, "llm_provider_inferred", lambda self: False)
+
+
+@pytest.mark.asyncio
+async def test_a_person_corrects_marks_wrong_and_reopens_a_meeting_decision(
+    control_plane_url: str, meeting_model: None
+) -> None:
+    """Fails when a correction of the outcome is not served with its record, when a
+    re-mine after it writes the meeting's wording back, when a mark leaves the decision
+    active or its edge live, when a repeated mark writes a record, when a re-mine brings
+    the marked quote back, when the mark's reason is stored as the row's rejection reason,
+    when memory.reject rejects the extractor's decision, or when withdrawing the mark does
+    not reopen the decision and its edge with the correction still standing."""
+    team = _Meeting(control_plane_url, "decision-mark")
+    row = await team.mine()
+    offered = team.call("memory.get_by_id", ANA, memory_id=row["memory_id"])
+    assert set(offered["review_actions"]) == {"confirm", "correct", "reject"}, offered
+
+    fixed = team.review(
+        ANA,
+        row,
+        "correct",
+        if_match_sha256=row["content_sha256"],
+        fields={"outcome": "We ship the export on Monday."},
+        note="the date was misheard",
+    )
+    assert (fixed["changed"], fixed["confirmation"]["state"]) == (True, "corrected")
+    got = team.by_id(row["memory_id"], include_reviews=True)
+    assert got["content_sha256"] != row["content_sha256"]
+    assert "Decided We ship the export on Monday" in got["value"], got["value"]
+    ((action, fields),) = [(r["action"], r["fields"]) for r in got["reviews"]]
+    assert (action, fields) == ("correct", ["outcome"])
+    assert (await team.remine()).get(team.key) == "reviewer_corrected"
+    assert team.by_id(row["memory_id"])["content_sha256"] == got["content_sha256"]
+
+    marked = team.review(
+        ANA, got, "reject", if_match_sha256=got["content_sha256"], reason="never decided"
+    )
+    assert (marked["changed"], marked["status"]) == (True, "rejected")
+    again = team.review(ANA, got, "reject", if_match_sha256=got["content_sha256"])
+    assert (again["changed"], again["review_id"]) == (False, marked["review_id"])
+    seen = team.by_id(row["memory_id"])
+    assert seen["confirmation"]["marked_wrong"], seen
+    assert await team.status() == "rejected"
+    assert await team.edge_states() == {"refused"}
+    history = team.call("memory.history", ANA, agent=row["agent"], memory_key=team.key)
+    reasons = [v.get("rejection_reason") or "" for v in history["rows"]]
+    assert f"marked wrong in review {marked['review_id']}" in reasons
+    assert not any("never decided" in r for r in reasons)
+    assert (await team.remine()).get(team.key) != "written"
+    assert await team.status() == "rejected"
+
+    refused = team.post("memory.reject", ANA, agent=row["agent"], memory_key=team.key)
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["detail"]["reason"] == "use_decision_review"
+
+    reopened = team.review(ANA, seen, "withdraw")
+    assert (reopened["changed"], reopened["reopened"], reopened["status"]) == (
+        True,
+        True,
+        "active",
+    )
+    assert await team.status() == "active"
+    assert await team.edge_states() == {"live"}
+    back = team.by_id(row["memory_id"])
+    assert (back["content_sha256"], back["confirmation"]["state"]) == (
+        got["content_sha256"],
+        "corrected",
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_reopen_commits_the_postgres_head_and_search_reads_it_active(
+    control_plane_url: str, meeting_model: None
+) -> None:
+    """Under the Postgres authority: fails when a reopen leaves `memory_current` rejected,
+    or when memory.search does not serve the reopened decision as active."""
+    from uuid import UUID
+
+    from server.core import pg
+
+    if not pg.enabled():
+        pytest.skip("the Postgres authority's heads")
+    team = _Meeting(control_plane_url, "decision-reopen-pg")
+    row = await team.mine()
+    team.review(ANA, row, "reject", if_match_sha256=row["content_sha256"])
+    team.review(ANA, row, "withdraw")
+
+    async with pg.connection() as conn:
+        status = await conn.fetchval(
+            "SELECT coalesce(row->>'status', 'active') FROM loom.memory_current"
+            " WHERE org = $1 AND memory_id = $2",
+            team.org,
+            UUID(row["memory_id"]),
+        )
+    assert status == "active"
+
+    def served() -> dict[str, Any] | None:
+        hits = team.call(
+            "memory.search", ANA, agent="*", query="We ship the export on Friday.", top_k=5
+        )["results"]
+        return next((h for h in hits if h["memory_id"] == row["memory_id"]), None)
+
+    hit = wait_until(served, max_wait=60, description="the reopened decision in search")
+    assert hit is not None and hit.get("status", "active") == "active", hit
