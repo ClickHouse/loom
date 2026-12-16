@@ -7,7 +7,8 @@ alone it answers HTTP 202 with an empty body, and in a batch it has no entry in 
 A session id is 1 to 1,024 visible ASCII characters (0x21 to 0x7E); a header of any other
 value is read as no header. A client name is a string that is not blank and can be listed;
 any other value is read as no name. A `namespace` argument that cannot be listed is refused
-NAMESPACE_NOT_ACCESSIBLE on every tool before any read, as `(name not shown)`."""
+NAMESPACE_NOT_ACCESSIBLE on every tool but `loom_search`, which drops the argument, before
+any read, as `(name not shown)`."""
 
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ from pydantic import BaseModel
 
 from server.core.ratelimit import CallerCharge
 from server.operations import registry
+from server.settings import settings
 from server.transport import mcp, mcp_auth, mcp_identity
 from server.transport.mcp_config import _TRANSPORT_ERROR_ID, INVALID_REQUEST
 from tests.unit.nesting_transports import IDENT, probe, tool, wire
@@ -164,12 +166,29 @@ def test_a_notification_is_accepted_and_a_null_id_is_an_invalid_request(
     )
 
 
+@pytest.mark.parametrize(
+    ("mode", "kind"), [("required", "tools-list"), ("discovery_only", "write")]
+)
 def test_a_message_with_no_id_and_no_token_is_still_refused(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch, mode: str, kind: str
+) -> None:
+    """The bearer is checked before dispatch, whatever the message carries: a method the
+    auth mode gates answers 401 and nothing runs."""
+    monkeypatch.setattr(settings, "mcp_auth_mode", mode)
+    monkeypatch.setattr(mcp, "_verify_bearer", AsyncMock(return_value=None))
+    assert _post(env["client"], _NO_ID.get(kind) or _write(env)).status_code == 401
+    assert [env[k] for k in ("ran", "rows", "charged", "dispatched")] == [[], [], [], []]
+
+
+def test_a_message_with_no_id_and_a_refused_token_is_still_refused(
     env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The bearer is checked before dispatch, whatever the message carries."""
-    monkeypatch.setattr(mcp, "_verify_bearer", AsyncMock(return_value=None))
-    assert _post(env["client"], _NO_ID["tools-list"]).status_code == 401
+    """A bearer that fails verification answers 401 before any message is read."""
+    monkeypatch.setattr(mcp, "_verify_bearer", mcp_auth._verify_bearer)
+    answer = _post(env["client"], _write(env), {"Authorization": "Bearer refused"})
+    assert answer.status_code == 401
+    assert 'error="invalid_token"' in answer.headers["www-authenticate"]
+    assert [env[k] for k in ("ran", "rows", "charged", "dispatched")] == [[], [], [], []]
 
 
 # ---------------------------------------------------------------- the session id header
