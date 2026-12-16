@@ -2312,13 +2312,17 @@ ends and a dropped part still closes, so a version-6 record never sits beside an
 text no longer names. Open, a version-6 record whose frontmatter names decisions
 (`anchor_grammar.names_decisions`: a `decisions` property, a skipped one or a
 `decisions` link warning) is behind its text (`anchor_grammar.parse_current`), and every
-other version-6 record stays current. The first reconcile pass that reads the gate open
-queues one `decisions_behind` focus item per org
-(`anchor_reconcile._queue_decisions_behind`; once per process until it reads the gate
-closed again), served before the org's rest, so a resting org links them within a pass.
-The item pages those records with `document_parses.decisions_behind_page`, which names
-`org` and `parse_version` in an explicit `PREWHERE`, since ClickHouse moves no condition
-of a `FINAL` read there; a key it returns from an older version is read again by `needs`.
+other version-6 record stays current. The reconcile queues one `decisions_behind` focus
+item per org (`anchor_reconcile._queue_decisions_behind`, on the org's first turn that
+reads the gate open, and again after a page of the org reads it closed), served before
+the org's rest, so a resting org links them within a pass. In place of a second item, a
+pending one moves back to its start: while the gate read closed, the crash probe may have
+read records before its position as current. A page of the reconcile reads the gate once,
+for which records are behind and the version its waves write; the decisions item waits
+while the gate reads closed. The item pages those records with
+`document_parses.decisions_behind_page`, which names `org` and `parse_version` in an
+explicit `PREWHERE`, since ClickHouse moves no condition of a `FINAL` read there; a key it
+returns from an older version is read again by `needs`.
 Once every such record is version 7, an item costs one scan of the org's prefix of
 `document_parses` before its short page ends it.
 

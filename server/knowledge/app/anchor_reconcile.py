@@ -67,9 +67,9 @@ _ORGS: tuple[float, list[str]] = (float("-inf"), [])
 _turns = itertools.count()  # each pass starts one org further on
 # Orgs whose version-6 records naming decisions this process queued since it started, or
 # since a page of the org last read the decision links gate closed (`_links_open`). One
-# item an org: a restart, or a gate that read closed and opens again, queues one more,
-# which finds nothing once every such record is version 7, after one scan of the org's
-# parse records.
+# item an org: a restart, or a gate that read closed and opens again, queues one more or
+# moves the pending one back to its start, which finds nothing once every such record is
+# version 7, after one scan of the org's parse records.
 _DECISIONS_QUEUED: set[str] = set()
 DECISIONS_ITEM: Final = "c"  # focus item kind: {"decisions_behind": True, "after": [ns, uri]}
 
@@ -122,8 +122,8 @@ async def _focus_item(org: str, kind: str, value: dict[str, Any]) -> None:
 
 async def _links_open(org: str) -> bool:
     """The decision links gate, read once for one page of `org`. A closed read lets the
-    org queue its decisions item again: the records the page reads as current re-parse
-    once the gate opens."""
+    org queue its decisions item again, or start the pending one over: the records the
+    page reads as current re-parse once the gate opens."""
     if await decision_gate.links_open():
         return True
     _DECISIONS_QUEUED.discard(org)
@@ -132,13 +132,23 @@ async def _links_open(org: str) -> bool:
 
 async def _queue_decisions_behind(org: str) -> None:
     """On the first turn that reads the decision links gate open for `org`, a focus item
-    paging its version-6 records whose frontmatter names decisions, unless one is
-    pending: the crash probe read them as current while the gate was closed, and a
-    resting org would reach them only at its next cycle."""
+    paging its version-6 records whose frontmatter names decisions, or the pending one
+    moved back to its start: the crash probe read them as current while the gate was
+    closed, a pending item's position may have passed them, and a resting org would
+    reach them only at its next cycle."""
     if not await _links_open(org) or org in _DECISIONS_QUEUED:
         return
-    if not await code.worker_cursors(f"{FOCUS_PREFIX}{org}/{DECISIONS_ITEM}/", namespace=CURSOR_NS):
+    pending = await code.worker_cursors(
+        f"{FOCUS_PREFIX}{org}/{DECISIONS_ITEM}/", namespace=CURSOR_NS
+    )
+    if not pending:
         await _focus_item(org, DECISIONS_ITEM, {"decisions_behind": True, "after": None})
+    for name, raw in pending.items():
+        item = json.loads(raw)
+        if item.get("after") is not None:
+            await Cursor[dict[str, Any]](name, {}, namespace=CURSOR_NS).write(
+                item | {"after": None}
+            )
     _DECISIONS_QUEUED.add(org)
 
 
@@ -261,7 +271,7 @@ async def _scope_page(org: str, name: str, item: dict[str, Any], result: AnchorP
     before the item, and a replica that has the item but not yet the rules would find
     every record current and end the item. The decision links gate is read once for the
     page; a decisions item waits while it reads closed, as every record the item pages is
-    current then."""
+    current then, and starts over once it reads open (`_queue_decisions_behind`)."""
     links_open = await _links_open(org)
     if "decisions_behind" in item and not links_open:
         return

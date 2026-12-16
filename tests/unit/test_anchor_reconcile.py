@@ -453,7 +453,9 @@ async def test_a_decisions_item_waits_while_the_gate_reads_closed(
 ) -> None:
     """Fails when a decisions item pages on while the gate reads closed, which reads every
     record it pages as current, or when the gate reading open again queues a second item
-    beside it: the records it passed would stay unlinked until the org's next cycle."""
+    beside it or resumes it at its position: a record written before that position while
+    the gate read closed, which the crash probe read as current then, would stay unlinked
+    until the org's next cycle."""
     await anchor_reconcile.reconcile_cursor(ORG).write(
         {"after": None, "rest_until": "2999-01-01T00:00:00.000+00:00"}
     )
@@ -484,7 +486,7 @@ async def test_a_decisions_item_waits_while_the_gate_reads_closed(
     assert ORG not in anchor_reconcile._DECISIONS_QUEUED
     gate["open"] = True
     await anchor_reconcile._org(ORG, AnchorPassResult(), until=float("inf"))
-    assert paged == [("docs", "doc://a.md")]
+    assert paged == [None]
     assert (world["reparsed"], world["gates"]) == ([[("docs", "doc://b.md")]], [True])
     assert await code.worker_cursors(f"focus/{ORG}/c/", namespace="code_doc_anchors") == {}
     assert ORG in anchor_reconcile._DECISIONS_QUEUED
@@ -970,8 +972,8 @@ async def test_a_page_finds_and_rewrites_records_under_one_gate_read(
     monkeypatch: pytest.MonkeyPatch, written: list[Any]
 ) -> None:
     """Fails when the waves that re-parse a page's records read the decision links gate
-    again: a closed read there writes version 6 again for a record the page found behind
-    of version 7, and a decisions item pages past it."""
+    again: a closed read there writes version 6 again for a version-6 record the page
+    found behind, and a decisions item pages past it."""
     cur, doc = _v6(names_decisions=True)
     _stored_rows(monkeypatch, [_stored("docs", "doc://named.md")])
     reads = iter([True, False])
