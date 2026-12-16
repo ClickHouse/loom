@@ -231,7 +231,7 @@ knowledge document, so `extract_document` loads a document into an `ExtractSourc
   edge after, so where that drop failed the edge stays `live` under the extractor's own
   tombstone: nothing stored tells it from a person's `memory.delete_version`, and the
   decision is held as `deleted_by_person` once the source states it again in the same
-  words ([rolling upgrades](rolling-upgrades.md#the-rules), rule 337). Documents follow
+  words ([rolling upgrades](rolling-upgrades.md#the-rules), rule 345). Documents follow
   the same rule.
 - **Never gone.** A merged PR's description stays where it is and no knowledge document
   backs it. An address of the citation's shape (`lineage.PR_ADDRESS_PATTERN`, read by
