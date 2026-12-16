@@ -2128,7 +2128,7 @@
         "code_scip_go_modcache": {
           "default": "var/gocache",
           "type": "string",
-          "description": "Root of the Go module caches kept across passes: one per entry beneath it (<root>/<org>/<namespace>), never shared between repositories, removed with the entry. Give it its own directory, not one that holds HOME, the Loom install or Loom's data, nor one that is, holds or sits in code_scip_jvm_cache."
+          "description": "Root of the Go module caches kept across passes: one per entry beneath it (<root>/<org>/<namespace>), never shared between repositories, removed with the entry. Give it its own directory, not one that holds HOME, the Loom install or the env file, nor one that is, holds or sits in code_repos_root, code_scip_checkout_dir or code_scip_jvm_cache."
         },
         "code_scip_go_path": {
           "default": "scip-go",
@@ -2153,7 +2153,7 @@
         "code_scip_jvm_cache": {
           "default": "var/jvmcache",
           "type": "string",
-          "description": "Root of the JVM build caches kept across passes: one directory per entry beneath it (<root>/<org>/<namespace>), never shared between repositories, removed with the entry. Typically 0.5 to 5 GB per JVM entry; give it its own directory, not one that holds HOME, the Loom install or Loom's data, nor one that is, holds or sits in code_scip_go_modcache."
+          "description": "Root of the JVM build caches kept across passes: one directory per entry beneath it (<root>/<org>/<namespace>), never shared between repositories, removed with the entry. Typically 0.5 to 5 GB per JVM entry; give it its own directory, not one that holds HOME, the Loom install or the env file, nor one that is, holds or sits in code_repos_root, code_scip_checkout_dir or code_scip_go_modcache."
         },
         "code_scip_jvm_delta_enabled": {
           "default": true,

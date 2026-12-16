@@ -206,17 +206,28 @@ def test_ensure_entry_adopt_refuses_an_entry_it_cannot_search(tmp_path: Path) ->
     entry.chmod(0o700)
 
 
-def test_ensure_entry_refuses_a_link(tmp_path: Path, outside: Path) -> None:
+@pytest.mark.parametrize("planted", ["link", "file"])
+@pytest.mark.parametrize("at", ["o", "o/ns"])
+def test_ensure_entry_refuses_a_link(tmp_path: Path, outside: Path, planted: str, at: str) -> None:
+    """A link or a regular file at <root>/<org> or at the entry is refused with its own
+    text, never followed, and the tier writes nothing."""
     root = tmp_path / "root"
-    root.mkdir()
-    (root / "o").symlink_to(outside)
+    path = root / at
+    path.parent.mkdir(parents=True)
+    if planted == "link":
+        path.symlink_to(outside)
+    else:
+        path.write_text("an operator's file\n")
+    before = sorted(root.rglob("*"))
     with pytest.raises(ToolOutputError) as error:
         tier_caches.ensure_entry(str(root), CFG, "jvm")
     assert error.value.kind == "permission"
     assert str(error.value) == (
-        f"'{root / 'o'}': permission denied (a link or not a directory where the tier "
-        "keeps its cache)"
+        f"'{path}': permission denied (a link or not a directory where the tier keeps its cache)"
     )
+    assert sorted(root.rglob("*")) == before
+    if planted == "file":
+        assert path.read_text() == "an operator's file\n"
 
 
 def test_ensure_entry_refuses_a_planted_marker_link(tmp_path: Path, outside: Path) -> None:
@@ -521,6 +532,12 @@ def test_unsafe_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     link.symlink_to(home)
     for root in ("/", home, home.parent, REPO_ROOT, repos, checkout, env_dir, link):
         assert tier_caches.unsafe_root(str(root)), root
+    # inside a checkout, which a tier job can write, or inside the repositories' root
+    for root, name, path in (
+        (checkout / "x", "code_scip_checkout_dir", checkout),
+        (repos / "checkout-ns" / "x", "code_repos_root", repos),
+    ):
+        assert tier_caches.unsafe_root(str(root)) == f"{root} is, holds or sits in {name} ({path})"
     fresh = tmp_path / "fresh"
     fresh.mkdir()
     assert tier_caches.unsafe_root(str(fresh)) == ""

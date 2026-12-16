@@ -997,10 +997,11 @@ source under `src/<set>/resources/`, a Gradle build's own logic) is retired too,
 build, so a commit that changes only such sources builds no root. Only the sources the
 entry keeps count, so a root whose sources the entry's `path_prefixes` or denylist refuse
 is not built and is named in no note line. When no root that builds owns a source, the
-harness prints `>> jvm: no build root builds this tree:` with each skipped root and its
-reason, and the sources under no root: the worker records it as the `jvm_not_built` note
-(_Notes_ below), and an upload exits 1 with nothing uploaded and the watermark where it
-was. When a root builds and other sources are left out, the harness prints
+harness prints `>> jvm: no build root builds this tree:` with each skipped root that owns
+a source and its reason, and the sources under no root: the worker records it as the
+`jvm_not_built` note (_Notes_ below), and an upload exits 1 with nothing uploaded and the
+watermark where it was. When a root builds and other sources are left out, the harness
+prints
 `>> jvm: sources left out of the build:` with the same entries, and the worker records it
 as the `jvm_partly_built` note. A note line names up to five skipped roots in byte order,
 then the sources under no root with their count and the first one's path, then the Kotlin
@@ -1270,10 +1271,11 @@ commit is gone, and a rebuild after a note's inputs changed, _Notes_ below) empt
 entry first, the marker kept, so it downloads the entry's dependencies again. The tier
 refuses, with kind `permission`, an existing entry directory that holds anything and that
 it did not mark, and leaves it as it was. The root must be a directory of its own: one
-that is or holds HOME, the Loom install, `LOOM_CODE_REPOS_ROOT`,
-`LOOM_CODE_SCIP_CHECKOUT_DIR` or the env file, or that is, holds or sits in
-`LOOM_CODE_SCIP_GO_MODCACHE`, is a skip naming the reason. The cache sweep removes an
-entry's directory once no active entry names it ([tier cache
+that is or holds HOME, the Loom install or the env file, or that is, holds or sits in
+`LOOM_CODE_REPOS_ROOT`, `LOOM_CODE_SCIP_CHECKOUT_DIR` or `LOOM_CODE_SCIP_GO_MODCACHE`, is
+a skip naming the reason: a tier job can write its checkout, so a root inside a checkout
+would let one repository's build write every other entry's cache. The cache sweep
+removes an entry's directory once no active entry names it ([tier cache
 directories](#tier-cache-directories)).
 
 **The tier's checkout.** The tier builds in its own checkout: `scip_checkout_dir` when the
