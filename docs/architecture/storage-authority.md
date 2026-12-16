@@ -1453,12 +1453,13 @@ confirm is sent and no marker is written.
 - **Erasure** deletes the markers of the revisions it deletes, in the statement that deletes
   them (`pg_followers.UNMARKED_CTE`, which the decision purge's delete of revisions shares),
   and a namespace's erasure every marker of the namespace once it has waited out the
-  publishers of what it removed, in the transaction that marks the saga's step: a digest's
-  send that a page waited out commits its marker after its insert lands, holding no lock the
-  page takes, and a restore from before that commit runs the step again. In a user's scope a
-  direct write's marker names no revision and stands for an insert other users' rows may
-  share, so it is left to the sweep. The census (`pg:loom.memory_unconfirmed`, step
-  `pg_memory.delete`) counts a revision's markers, and in a namespace scope every marker.
+  publishers of what it removed, since a digest's send that a page waited out commits its
+  marker after its insert lands, holding no lock the page takes. The transaction of that
+  delete marks the saga's step, so a restored copy holds the mark and none of those markers,
+  or lacks the mark, and a replay runs the step again. In a user's scope a direct write's
+  marker names no revision and stands for an insert other users' rows may share, so it is
+  left to the sweep. The census (`pg:loom.memory_unconfirmed`, step `pg_memory.delete`)
+  counts a revision's markers, and in a namespace scope every marker.
 - **Boot** reads the engine of `loom.memory` (`system.tables`): under the Postgres authority
   a Replicated or Shared engine needs `LOOM_CH_CLUSTER` to name a cluster of one shard
   listing its replicas (`system.clusters`), at least as many hosts as a Replicated

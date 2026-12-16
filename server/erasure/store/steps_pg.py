@@ -141,10 +141,9 @@ async def _erase(org: str, namespaces: list[str] | None, user_id: str | None) ->
     await pg.wait_out(leases)
     if namespaces is not None:
         # Every row of the namespaces is gone, so every marker goes: a direct write's too,
-        # which names no revision. After the wait, as a digest send the pages waited out
-        # commits its marker once its insert has landed, holding no lock a page takes. With
-        # the step's mark, so a copy restored with the mark holds none of these markers and
-        # one restored from before it runs the step again.
+        # which names no revision. After the wait: a digest send the pages waited out
+        # commits its marker once its insert lands, holding no lock a page takes. The mark
+        # commits with the delete, so a restored copy holds both or neither.
         async with pg.dedicated(session_class="long") as conn, conn.transaction():
             await conn.execute(_DELETE_MARKERS, org, namespaces)
             await _mark_step(conn, org)

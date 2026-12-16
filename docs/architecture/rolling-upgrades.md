@@ -3237,7 +3237,7 @@ full stop covers it.
      in the same page as the consolidated rows it fed, so N-1's read of the dependents
      through the keys still held misses none still present. N resumes an N-1 run the same
      way, and an N-1 run committed all of its scope or none. Only N's last page of a user's
-     scope marks the step, and a namespace's step marks it after its wait (rule 330), so a
+     scope marks the step, and a namespace's step marks it after its wait (rule 337), so a
      restore between pages runs it again on either build. A rollback needs no step.
      `tests/integration/test_pg_authority.py` checks a run stopped between pages and
      resumed, and the mixed-version gate does not check this rule.
@@ -6596,9 +6596,10 @@ full stop covers it.
      scope's rows, and `memory.refusals.delivered` (rule 153) is the one capture of
      `loom.session_summaries`, which `memory.refusals` no longer reads. A namespace's
      `pg_memory.delete` deletes the namespace's unconfirmed markers after that wait, not on
-     its last page, and marks the step in the same transaction: on a replicated ClickHouse a
-     digest's marker commits once its insert has landed, holding no lock the page takes, and
-     a restore from before that commit runs the step again. A replay after a ClickHouse
+     its last page, since on a replicated ClickHouse a digest's marker commits once its
+     insert has landed, holding no lock the page takes. The transaction that deletes them
+     marks the step, so a restored copy either holds the mark and none of those markers, or
+     lacks the mark, and a replay over it runs the step again. A replay after a ClickHouse
      restore runs `memory.refusals` but not `memory.refusals.delivered`, so it no longer
      captures digests; the refusals the first run recorded from them are in Postgres, which
      that restore leaves alone (rule 153). A 1.4 process fences its digests, and its refusal

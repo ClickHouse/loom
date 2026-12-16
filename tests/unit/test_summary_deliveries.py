@@ -268,19 +268,14 @@ class _PageConn:
         return {"n": 1, "live": 1, "left_s": [2.0]}
 
 
-@pytest.mark.parametrize("user_id", [None, "u"])
-@pytest.mark.parametrize("left_s", [12.5, None])
-async def test_an_erasure_page_waits_out_the_digest_sends_of_its_scope(
+async def _one_page(
     monkeypatch: pytest.MonkeyPatch,
     log: list[tuple[str, Any]],
     user_id: str | None,
     left_s: float | None,
-) -> None:
-    """The page reads the latest lease of the digest sends in flight in its scope and adds
-    it to the leases the step waits out. A namespace's page reads its namespaces' rows once
-    it holds their locks, and a user's page the user's rows once it holds the user's erasure
-    lock: the lock a digest's checking transaction shares. A user's last page marks the
-    step; a namespace's step marks after its wait."""
+) -> tuple[list[float], bool]:
+    """One erasure page over one memory of namespace `n`, its locks and the step's mark
+    logged: the leases it returns and whether it was the last page."""
     memory_id = uuid.uuid4()
 
     class _Policy:
@@ -307,7 +302,23 @@ async def test_an_erasure_page_waits_out_the_digest_sends_of_its_scope(
     monkeypatch.setattr(steps_pg.usage_counts, "apply", nothing)
     conn = _PageConn(log, left_s)
     _, leases, last = await steps_pg._erase_page(conn, "o", ["n"], user_id, 100)
-    assert last and ("mark" in _kinds(log)) == (user_id is not None)
+    return leases, last
+
+
+@pytest.mark.parametrize("user_id", [None, "u"])
+@pytest.mark.parametrize("left_s", [12.5, None])
+async def test_an_erasure_page_waits_out_the_digest_sends_of_its_scope(
+    monkeypatch: pytest.MonkeyPatch,
+    log: list[tuple[str, Any]],
+    user_id: str | None,
+    left_s: float | None,
+) -> None:
+    """The page reads the latest lease of the digest sends in flight in its scope and adds
+    it to the leases the step waits out. A namespace's page reads its namespaces' rows once
+    it holds their locks, and a user's page the user's rows once it holds the user's erasure
+    lock: the lock a digest's checking transaction shares."""
+    leases, last = await _one_page(monkeypatch, log, user_id, left_s)
+    assert last
     assert leases == [2.0] + ([12.5] if left_s is not None else [])
     sql, args = _args(log, "sends")
     if user_id is None:
@@ -317,6 +328,17 @@ async def test_an_erasure_page_waits_out_the_digest_sends_of_its_scope(
     kinds = _kinds(log)
     held = "namespace-lock" if user_id is None else "erasure-lock"
     assert kinds.index("sends") > kinds.index(held)
+
+
+@pytest.mark.parametrize("user_id", [None, "u"])
+async def test_only_a_users_last_page_marks_the_step(
+    monkeypatch: pytest.MonkeyPatch, log: list[tuple[str, Any]], user_id: str | None
+) -> None:
+    """A user's last page marks the step in its own transaction; a namespace's page marks
+    nothing, since its step marks after its wait (`_erase`)."""
+    _, last = await _one_page(monkeypatch, log, user_id, None)
+    assert last
+    assert ("mark" in _kinds(log)) == (user_id is not None)
 
 
 @pytest.mark.parametrize("user_id", [None, "u"])
