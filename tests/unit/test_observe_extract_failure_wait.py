@@ -10,7 +10,8 @@ from typing import Any
 
 import pytest
 
-from server.core.errors import ModelCallRefused, OverloadedError
+from server.core.errors import BackendTimeoutError, ModelCallRefused, OverloadedError
+from server.core.pg import PostgresUnavailableError
 from server.llm import customer
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.workers import observe_extract
@@ -135,6 +136,8 @@ async def test_a_held_call_waits_its_hold_and_keeps_the_failure_wait(monkeypatch
     "error",
     [
         OverloadedError("pool busy"),
+        BackendTimeoutError("statement ran past its deadline"),
+        PostgresUnavailableError("the connection closed"),
         AdmissionContendedError("marks contended"),
         customer.SwitchUnread("switch too old"),
     ],
@@ -204,3 +207,27 @@ async def test_a_waiting_session_takes_no_rank_from_the_sessions_behind_it(monke
     cfg = observe_extract.ObserveExtractConfig(max_sessions_per_pass=2)
     got = await observe_extract.find_ready_sessions(cfg, ch=ch, refused=[])
     assert [s["session_id"] for s in got] == ["s1", "busy"]
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_session_is_left_out_of_the_buffer_scan_too(monkeypatch) -> None:
+    monkeypatch.setattr(customer, "switched_off_orgs", _no_switched_off_orgs)
+    monkeypatch.setattr(observe_extract, "time", ManualClock(t=1000.0))
+    monkeypatch.setattr(observe_extract, "_backoff", {})
+    monkeypatch.setattr(settings, "observe_extract_backoff_base_seconds", BASE)
+    ch = LocalCH(
+        ddl("memory"),
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_id, "
+        "memory_key, memory_type, tags, value) SELECT 'o', 'ns', 'a', '-', 'full', "
+        "generateUUIDv4(), concat('obs:full:', toString(number)), 'episodic', "
+        "['observation'], repeat('x', 100) FROM numbers(3)",
+    )
+    cfg = observe_extract.ObserveExtractConfig(
+        max_sessions_per_pass=2, buffer_chars=50, buffer_min_observations=1
+    )
+    got = await observe_extract.find_ready_sessions(cfg, ch=ch, refused=[])
+    assert [(s["session_id"], s["trigger"]) for s in got] == [("full", "buffer")]
+    observe_extract._note_failure(
+        {"org": "o", "namespace": "ns", "agent": "a", "user_id": "-", "session_id": "full"}
+    )
+    assert await observe_extract.find_ready_sessions(cfg, ch=ch, refused=[]) == []

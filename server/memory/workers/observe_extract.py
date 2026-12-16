@@ -22,7 +22,8 @@ from typing import Any, NamedTuple
 
 from server.core import ch_params, org_registry
 from server.core.error_summary import error_summary
-from server.core.errors import BackendUnavailableError, OverloadedError
+from server.core.errors import BACKEND_NOT_NOW
+from server.core.pg import PostgresUnavailableError
 from server.llm import customer
 from server.memory.app.observe_replay import _extract_replay, replay_messages
 from server.memory.domain.observation_tags import (
@@ -52,9 +53,10 @@ class _Wait(NamedTuple):
 _backoff: dict[tuple[str, ...], _Wait] = {}
 
 
-# Loom's own stores busy or unread, or a stale switch or policy copy (`SwitchUnread`): none
-# is the session's doing, and each holds every session alike, so none waits.
-_NOT_THE_SESSIONS = (OverloadedError, BackendUnavailableError, AdmissionContendedError)
+# Loom's own stores busy, slow or down, or a stale switch or policy copy (`SwitchUnread`, a
+# BackendUnavailableError): none is the session's doing, and each holds every session
+# alike, so none waits.
+_NOT_THE_SESSIONS = (*BACKEND_NOT_NOW, PostgresUnavailableError, AdmissionContendedError)
 
 
 def _session_key(session: dict[str, Any]) -> tuple[str, ...]:
