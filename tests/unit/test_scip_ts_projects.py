@@ -460,6 +460,25 @@ def test_delta_matches_a_glob_fixed_part_literally(tmp_path: Path) -> None:
     assert select_projects_for_delta(projects, ["app.v1/src/a.ts"], checkout=tmp_path) == ["app.v1"]
 
 
+def test_delta_matches_a_trailing_slash_double_star_directory_glob(tmp_path: Path) -> None:
+    """`../../shared/**/` is a directory glob: it matches files recursively under
+    shared, not a literal trailing `/` that matches nothing."""
+    projects = ["packages/app", "packages/other"]
+    _write(
+        tmp_path,
+        "packages/app/tsconfig.json",
+        json.dumps({"include": ["src", "../../shared/**/"]}),
+    )
+    _write(tmp_path, "packages/other/tsconfig.json", json.dumps({"include": ["src"]}))
+    assert select_projects_for_delta(projects, ["shared/x.ts"], checkout=tmp_path) == [
+        "packages/app"
+    ]
+    assert select_projects_for_delta(projects, ["shared/a/b/x.ts"], checkout=tmp_path) == [
+        "packages/app"
+    ]
+    assert select_projects_for_delta(projects, ["root.ts"], checkout=tmp_path) == []
+
+
 def test_delta_does_not_select_a_member_whose_directory_has_no_tsconfig(
     tmp_path: Path,
 ) -> None:
