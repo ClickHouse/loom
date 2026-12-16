@@ -344,7 +344,7 @@ def test_f1_two_wildcards_are_two_origins() -> None:
     assert _bound(beside, {"Request": [own, v2]}, present) == set()
 
 
-def test_f1_another_languages_file_in_a_package_directory_gives_nothing_up() -> None:
+def test_f1_a_typescript_file_in_a_package_directory_gives_nothing_up() -> None:
     users = "app/controllers/Users.scala"
     user = ("user", "app.models.User::User", "class")
     pf = parse_scala(

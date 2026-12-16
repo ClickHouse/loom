@@ -70,7 +70,7 @@ _MAIN = "main"
 _ELSEWHERE = -1
 # The extensions of the files in such a directory that declare no type a Scala site names:
 # Python's and the TypeScript family's, which the name gate also places by path
-_SCRIPT_EXTENSIONS = (*LANGUAGE_EXTENSIONS["python"], *LANGUAGE_EXTENSIONS["typescript"])
+_PY_TS_EXTENSIONS = (*LANGUAGE_EXTENSIONS["python"], *LANGUAGE_EXTENSIONS["typescript"])
 # The public top-level types of package java.lang in Java SE 21, which every Java file
 # imports. Generated, not hand-picked: `jimage list` over the java.base module of a JDK 21
 # for the `java/lang/<Name>.class` entries, then the types `javap -public` prints as public.
@@ -414,7 +414,7 @@ class TypeOrigins:
             return False
         base = scope.replace(".", "/")
         return self._jvm_file(base) or not any(
-            f"{base}{ext}" in self._present for ext in _SCRIPT_EXTENSIONS
+            f"{base}{ext}" in self._present for ext in _PY_TS_EXTENSIONS
         )
 
     def _files(self, name: str) -> list[str]:

@@ -161,7 +161,7 @@ def test_scala_names_come_from_the_packages_in_force_and_repository_wildcards() 
     present = {
         "src/main/scala/com/acme/billing/Item.scala",
         "src/main/scala/com/acme/model/Item.scala",
-        "src/main/java/com/acme/other/Item.java",
+        "src/main/scala/com/acme/other/Item.scala",
     }
     # the own package's file; another package's is not
     assert _scala_origins([], table, present).candidates("Item", [own, other]) == [own]
