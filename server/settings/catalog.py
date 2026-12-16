@@ -7409,6 +7409,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # measured; estimated at about 3 s p95 at 500 files. A purpose model's wait is not
     # Loom time. A tree call is the "tree" shape.
     "code.draft_doc": 60000,
+    # Explore's draft buttons: one key-range count over the file's module (the whole
+    # repository's files for a root file), a cached role read and, for a maintainer, two
+    # draft-state reads of at most two addresses. Not measured.
+    "code.draft_targets": 1000,
     # <=200 locations -> <=10 batched symbol-table reads
     "code.enclosing": 800,
     "code.examples": 500,

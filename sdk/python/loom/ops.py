@@ -75,6 +75,7 @@ OpName = Literal[
     "code.coverage_claim",
     "code.diagram",
     "code.draft_doc",
+    "code.draft_targets",
     "code.edit_context",
     "code.enclosing",
     "code.examples",
@@ -611,6 +612,7 @@ OP_NAMES: tuple[str, ...] = (
     "code.coverage_claim",
     "code.diagram",
     "code.draft_doc",
+    "code.draft_targets",
     "code.edit_context",
     "code.enclosing",
     "code.examples",
@@ -1488,6 +1490,18 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
         client_timeout_s=150,
+    ),
+    "code.draft_targets": OpSpec(
+        "code.draft_targets",
+        "CodeDraftTargetsInput",
+        "CodeDraftTargetsBody",
+        "CodeDraftTargetsOutput",
+        True,
+        "viewer",
+        "experimental",
+        1000,
+        False,
+        True,
     ),
     "code.edit_context": OpSpec(
         "code.edit_context",
@@ -9626,6 +9640,41 @@ class DraftDocRejection(TypedDict, total=False):
     note: Required[str]
 
 
+class CodeDraftTargetsInput(TypedDict, total=False):
+    "The scopes Explore offers to draft for the file a person views."
+
+    org: NotRequired[str]
+    repo: Required[str]
+    path: Required[str]
+
+
+class CodeDraftTargetsBody(TypedDict, total=False):
+    "The scopes Explore offers to draft for the file a person views."
+
+    org: NotRequired[str]
+    repo: Required[str]
+    path: Required[str]
+
+
+class CodeDraftTargetsOutput(TypedDict, total=False):
+    repo: Required[str]
+    namespace: Required[str]
+    may_draft: Required[bool]
+    targets: NotRequired[list["DraftTarget"]]
+    degraded: NotRequired[list[str]]
+
+
+class DraftTarget(TypedDict, total=False):
+    path: Required[str]
+    kind: Required[Literal["directory", "module"]]
+    files: Required[int]
+    source_uri: Required[str]
+    state: Required[Literal["none", "waiting", "unknown"]]
+    draft_id: NotRequired[str]
+    review_url: NotRequired[str]
+    command: Required[str]
+
+
 class CodeEditContextInput(TypedDict, total=False):
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
@@ -17026,6 +17075,7 @@ class TextOwner(TypedDict, total=False):
     link: NotRequired[str]
     source_name: NotRequired[str]
     source_link: NotRequired[str]
+    redraft: NotRequired[str]
 
 
 class CoveringAnchor(TypedDict, total=False):

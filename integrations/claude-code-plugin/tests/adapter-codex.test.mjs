@@ -245,6 +245,7 @@ test("a Codex fork start carries the parent's workstream", async (t) => {
 const SWITCH = fileURLToPath(new URL("../../codex-plugin/hooks/loom-session-switch.mjs", import.meta.url));
 const ONLY = "The user's prompt is only a Loom switch. Reply with this line, word for word, and nothing else: ";
 const FIRST = "Start your reply with this line, word for word, then answer the rest of the prompt: ";
+const HELD = "Do not carry out the user's prompt. Reply with this line, word for word, and nothing else: ";
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
 const TOKEN = `${b64({ alg: "none" })}.${b64({ org: "acme", namespaces: ["coding"], sub: "tester" })}.sig`;
 const SID = "cx-save";
@@ -327,7 +328,28 @@ test("Codex relays a save's line with the switch-only lead and gets the action's
   takeLease("memory", SID, { trigger: "Stop", holdMs: 600_000, now: Date.now() - 5 * 60_000, tmp: busy });
   assert.equal(
     await codexSwitch(busy, loom.url, "loom: save", { LOOM_HOOK_EXIT_MS: "300" }),
-    `${ONLY}Loom: nothing to save. Loom took this session's turns 5 minutes ago; they can take a minute to be findable.`,
+    `${ONLY}Loom: nothing to save. Loom took this session's turns 5 minutes ago; they can take a minute to be findable. To keep one sentence as written, type loom: save "<sentence>".`,
+  );
+});
+
+test("Codex relays a verbatim save with more lines with the HELD lead", async (t) => {
+  const dir = codexSession(t);
+  const loom = await fakeLoom(t, { "memory.set": { body: { status: "active" } } });
+  const said = await codexSwitch(dir, loom.url, 'loom: save "Keep ledger row ids stable"\nnow fix the parser');
+  const sets = loom.requests.filter((r) => r.op === "memory.set").map((r) => JSON.parse(r.raw));
+  assert.equal(sets.length, 1);
+  const [{ memory_key: key, value, tags }] = sets;
+  assert.deepEqual(
+    [value, tags[0], tags.includes("source_role:user")],
+    ["Keep ledger row ids stable", "source:codex", true],
+  );
+  assert.equal(
+    said,
+    `${HELD}Loom kept: "Keep ledger row ids stable" (${key}). Not meant? Ask the agent to delete ${key}. Your other lines were not run; send them again without the save line.`,
+  );
+  assert.equal(
+    loom.requests.some((r) => r.op === "memory.set_from_messages"),
+    false,
   );
 });
 
