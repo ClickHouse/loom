@@ -19,10 +19,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("loom.workers.code_ingest")
 
-# not a setting: the bound of one merge's review brief in the commit step. A brief takes
-# seconds; one still running past it waits on a read that may not return before the pass
-# ends, and the commit's lane and `git_head` with it. A cut brief is built on its first
-# read.
+# The bound of one merge's review brief in the commit step. A brief takes seconds; one
+# still running past it waits on a read that may not return before the pass ends, and
+# the commit's lane and `git_head` with it. A cut brief is built on its first read.
+# not a setting: it keeps a stuck brief from holding the commit's lane past the pass
 _BRIEF_SECONDS = 60.0
 
 
