@@ -5,8 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
-import shlex
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -21,7 +20,14 @@ from loom.cli_docs import (
     refuse_not_applied,
 )
 from loom.cli_holds import cause_words
-from loom.cli_output import notes, print_note_lines
+from loom.cli_output import (
+    notes,
+    option,
+    print_note_lines,
+    printed_command,
+    session_words,
+    typed_command,
+)
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -76,20 +82,25 @@ async def run_deleted(args: argparse.Namespace, agent: Agent) -> int:
     if args.json:
         print(json.dumps(answer, indent=2, default=str))
     else:
+        session = session_words(args)
         for row in rows:
-            for text in row_lines(row, namespace=agent.namespace, org=args.org or ""):
+            for text in row_lines(row, namespace=agent.namespace, session=session):
                 print(line(text))
         if cursor := answer.get("next_cursor"):
-            more = ["loom", "docs", "deleted", *([args.prefix] if args.prefix else [])]
-            more += ["--cursor", cursor, *_scope(agent.namespace, args.org or "")]
-            print(line(CLI_TEXT["cli.deleted.more"].format(command=shlex.join(more))))
+            # The prefix as typed: its escape would reach the next run as another prefix.
+            typed = ["loom", "docs", "deleted", *([args.prefix] if args.prefix else [])]
+            served = [*option("--cursor", str(cursor)), *option("--namespace", agent.namespace)]
+            command = typed_command(typed, (), [*served, *session])
+            print(line(CLI_TEXT["cli.deleted.more"].format(command=command)))
     print_note_lines(notes(answer))
     return EXIT_OK if rows else EXIT_NEGATIVE
 
 
-def row_lines(row: Mapping[str, Any], *, namespace: str, org: str) -> list[str]:
+def row_lines(row: Mapping[str, Any], *, namespace: str, session: Sequence[str]) -> list[str]:
     """The document's line, then its note line when its source may delete a restored copy
-    again, then the command that restores it or lets it back in."""
+    again, then the command that restores it or lets it back in. The command names the
+    namespace that was listed, then `session`, the session options of the listing's run:
+    it acts where the listing read, never at `loom call`'s own default."""
     reason = str(row.get("deleted_reason") or "")
     source = str(row.get("deleted_source") or "")
     who = f" by {row['deleted_by']}" if row.get("deleted_by") else ""
@@ -102,26 +113,22 @@ def row_lines(row: Mapping[str, Any], *, namespace: str, org: str) -> list[str]:
         if part
     )
     uri = str(row["source_uri"])
-    scope = _scope(namespace, org)
+    listed = option("--namespace", namespace)
     if reason == "excluded":
         remove = "remove:=" + json.dumps([uri])
-        command = ["loom", "call", "knowledge.source.exclude", f"name={source}", remove, *scope]
+        command = ["loom", "call", "knowledge.source.exclude", f"name={source}", remove, *listed]
         return [
             f"{head}  {words}",
-            CLI_TEXT["cli.deleted.let_in"].format(command=shlex.join(command)),
+            CLI_TEXT["cli.deleted.let_in"].format(command=printed_command(command, session)),
         ]
     out = [f"{head}  {words}{_decisions(row)}"]
     if reason in _NOTES:
         out.append(CLI_TEXT[_NOTES[reason]].format(source=source))
-    command = ["loom", "call", "knowledge.restore", f"source_uri={uri}", *scope]
-    out.append(CLI_TEXT["cli.deleted.restore"].format(command=shlex.join(command)))
+    # JSON, as `remove` above, where the printer would escape a character of the address.
+    field = f"source_uri={uri}" if uri.isprintable() else "source_uri:=" + json.dumps(uri)
+    command = ["loom", "call", "knowledge.restore", field, *listed]
+    out.append(CLI_TEXT["cli.deleted.restore"].format(command=printed_command(command, session)))
     return out
-
-
-def _scope(namespace: str, org: str) -> list[str]:
-    """The namespace that was listed, and the org when one was given: a printed command
-    acts where the listing read, never at `loom call`'s own default."""
-    return ["--namespace", namespace, *(["--org", org] if org else [])]
 
 
 def _decisions(row: Mapping[str, Any]) -> str:

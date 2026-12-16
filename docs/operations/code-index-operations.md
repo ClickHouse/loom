@@ -1820,7 +1820,12 @@ file, and may write it when a commit elsewhere adds or removes a definition of a
 file's calls use, because the worker then derives the file's edges again. Until the run,
 `code.callers` on a Java override answers `lower_bound` with `dispatch_seeds_missing`;
 that cause also stays after it on an override whose base the index does not find, so it
-does not show whether the run happened either.
+does not show whether the run happened either. A build that reads Java HTTP client calls
+owes `--contract-facets` (below), once, whether or not the cross-repository leg names the
+repository: a repository that also holds TypeScript, Python, Go or IDL code is not named.
+That step re-reads every contract file at the watermark, every Java file included. When
+this paragraph's step runs after every replica runs such a build, it already writes the
+Java files' client facts, and `--contract-facets` is then not needed.
 
 **Contract facts.** The [contract facts](../architecture/code-index-architecture.md#contract-facets)
 that tie a call in one repository to what another defines or publishes (HTTP client
@@ -1835,7 +1840,7 @@ docker exec loom-workers loom code backfill --namespace "$NS" --commit "$HEAD" -
 
 `--contract-facets` is repair mode over every file at the commit that can state a
 contract fact (TypeScript, JavaScript, Vue, Svelte, Astro, Angular template, Python, Go,
-protobuf, Thrift and GraphQL files, `package.json`, `pyproject.toml` and `go.mod`). It
+Java, protobuf, Thrift and GraphQL files, `package.json`, `pyproject.toml` and `go.mod`). It
 then retires the contract facts of the files the index no longer holds, and prints how
 many. Those are rows left at a path that no longer exists by a build that does not
 maintain the table, which deletes or renames a file without them. The step skips a path
@@ -2007,7 +2012,7 @@ past that row: a batch that publishes meanwhile holds a later version and keeps 
 and its batch id, and the next pass builds from it (a Go pass runs every module). A batch
 the previous build publishes during a rolling upgrade can take a native pass's version
 when ClickHouse's clock is not past the row the pass read
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 327). The pass that moves
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 328). The pass that moves
 the stamp forward leaves it as it is until no write that read the row can still take its
 version, and a later pass moves it. The Python and C++ workers, and `code_scip_apply` for
 an uploaded batch, stamp the watermark two seconds before their last read of the files to

@@ -17,9 +17,9 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import defaultdict
-from collections.abc import Collection, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager
-from dataclasses import replace
+from collections.abc import AsyncIterator, Collection, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from server.code.app import memory_links as code
@@ -36,8 +36,11 @@ from server.code.domain.anchor import (
 )
 from server.code.domain.anchor_rows import FileRead
 from server.code.domain.declaration import fingerprint_version
-from server.core import org_registry
+from server.code.domain.index.state import StateEntry
+from server.core import org_registry, pg
+from server.core.background import bounded_gather
 from server.core.ch import sequential_reads
+from server.core.leases import Lease
 from server.memory.app import code_link_pass as link_pass
 from server.memory.app import event_refs
 from server.memory.app.code_link_reads import (
@@ -49,6 +52,7 @@ from server.memory.app.code_link_reads import (
 from server.memory.domain import fix_record, session_change
 from server.memory.domain.code_link_keys import IDENTITY, QueuePosition
 from server.memory.store import code_links as store
+from server.memory.store import event_refs as refs_store
 from server.memory.store.code_links import LinkRow
 from server.memory.store.key_write_lock import LeaseBusy
 from server.settings import settings
@@ -87,7 +91,12 @@ async def link_memories(
     """Link these memory heads, org by org, and keep the PRs and issues their text names
     (`event_refs`). An org that is not active on this cell (in `refused`, the pass's
     `org_registry.work_refused`) is passed over: its memories are linked again by a later
-    write or the backfill."""
+    write or the backfill. Under Postgres the heads of every org go as one page
+    (`link_page`)."""
+    if pg.enabled():
+        taken = [h for h in heads if org_registry.takes_work(str(h["org"]), refused)]
+        await link_page(await may_name_code(taken), result)
+        return
     by_org: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in heads:
         by_org[str(r["org"])].append(r)
@@ -124,6 +133,26 @@ async def _link_org(
     existing: dict[str, list[LinkRow]] = defaultdict(list)
     for a in await store.for_memories(org, [r["mid"] for r in rows]):
         existing[a["memory_id"]].append(a)
+    todo, stale = _sort_out(org, rows, existing)
+    out = store.tombstones(stale)
+    result.unlinked += len(stale)
+    linked: list[str] = []
+    for cns, memories in todo.items():
+        waiting, made = await _link_repository(org, cns, memories, existing, result)
+        out += waiting
+        linked += made
+    await store.insert(out)
+    if linked and rereads:
+        read = {r["mid"]: r["inputs"] for memories in todo.values() for r in memories}
+        await _relink_rewritten(org, linked, read, result, rereads - 1)
+
+
+def _sort_out(
+    org: str, rows: list[dict[str, Any]], existing: Mapping[str, list[LinkRow]]
+) -> tuple[dict[str, list[dict[str, Any]]], list[LinkRow]]:
+    """Of one org's memories, whose live links `existing` holds by memory id: those to
+    link, by code namespace, each with its inputs hash; and the links that no longer
+    hold."""
     todo: dict[str, list[dict[str, Any]]] = defaultdict(list)
     stale: list[LinkRow] = []
     for r in rows:
@@ -145,17 +174,55 @@ async def _link_org(
             todo[cns].append(r)
         else:
             stale.extend(links)
-    out = store.tombstones(stale)
-    result.unlinked += len(stale)
-    linked: list[str] = []
-    for cns, memories in todo.items():
-        waiting, made = await _link_repository(org, cns, memories, existing, result)
-        out += waiting
-        linked += made
-    await store.insert(out)
-    if linked and rereads:
-        read = {r["mid"]: r["inputs"] for memories in todo.values() for r in memories}
-        await _relink_rewritten(org, linked, read, result, rereads - 1)
+    return todo, stale
+
+
+@dataclass
+class _Built:
+    """One repository's links of a set of memories, built at its indexed head and not yet
+    inserted: the `*` markers of those that must wait, the memories linked and their rows
+    (`made` links, and the tombstones of the `gone` ones that no longer hold)."""
+
+    org: str
+    cns: str
+    waiting: list[LinkRow]
+    memories: list[dict[str, Any]] = field(default_factory=list)
+    rows: list[LinkRow] = field(default_factory=list)
+    made: int = 0
+    gone: int = 0
+
+    def parked(self) -> list[LinkRow]:
+        """Every memory behind its marker: the rows a recheck ahead of them leaves."""
+        return self.waiting + [_awaiting(r, self.cns) for r in self.memories]
+
+
+async def _build(
+    org: str,
+    cns: str,
+    memories: list[dict[str, Any]],
+    existing: dict[str, list[LinkRow]],
+    result: link_pass.PassResult,
+    head: str | None = None,
+) -> _Built:
+    """One repository's links of `memories`, at `head` (read here unless given). On a host
+    without the repository's mirror they all wait behind the marker, for a pass on a host
+    that has it, and `result` names the repository and why: no failure of the pass."""
+    if gap := await code.mirror_gap(org, cns):
+        result.skip(f"link {org}/{cns}", gap)
+        return _Built(org, cns, [_awaiting(r, cns) for r in memories])
+    files = link_pass.repo_reads(org, cns)
+    try:
+        made, gone, unparsed = await link_each(org, cns, memories, existing, files, head)
+    except Exception as e:  # noqa: BLE001 — one repository's failure never stops the pass
+        result.failed(f"link {org}/{cns}: {e}", e, f"{cns}:link")
+        return _Built(org, cns, [_awaiting(r, cns) for r in memories])
+    waiting = [_awaiting(r, cns) for r, _ in unparsed]
+    if unparsed:
+        paths = ", ".join(sorted({path for _, path in unparsed}))
+        result.errors.append(f"link {org}/{cns}: did not parse: {paths}")
+        parked = {r["mid"] for r, _ in unparsed}
+        memories = [r for r in memories if r["mid"] not in parked]
+    return _Built(org, cns, waiting, memories, made + store.tombstones(gone), len(made), len(gone))
 
 
 async def _link_repository(
@@ -165,32 +232,30 @@ async def _link_repository(
     existing: dict[str, list[LinkRow]],
     result: link_pass.PassResult,
 ) -> tuple[list[LinkRow], list[str]]:
-    """Link one repository's `memories`: the `*` markers of those that must wait, and the
-    ids of those linked. On a host without the repository's mirror they all wait behind
-    the marker, for a pass on a host that has it, and `result` names the repository and
-    why: no failure of the pass."""
-    if gap := await code.mirror_gap(org, cns):
-        result.skip(f"link {org}/{cns}", gap)
-        return [_awaiting(r, cns) for r in memories], []
-    files = link_pass.repo_reads(org, cns)
-    try:
-        rows_out, gone, unparsed = await link_each(org, cns, memories, existing, files)
-    except Exception as e:  # noqa: BLE001 — one repository's failure never stops the pass
-        result.failed(f"link {org}/{cns}: {e}", e, f"{cns}:link")
-        return [_awaiting(r, cns) for r in memories], []
-    waiting = [_awaiting(r, cns) for r, _ in unparsed]
-    if unparsed:
-        paths = ", ".join(sorted({path for _, path in unparsed}))
-        result.errors.append(f"link {org}/{cns}: did not parse: {paths}")
-        parked = {r["mid"] for r, _ in unparsed}
-        memories = [r for r in memories if r["mid"] not in parked]
-    if not await _insert_at_head(org, cns, rows_out + store.tombstones(gone)):
+    """Link one repository's `memories` (`_build`): the `*` markers of those that must
+    wait, and the ids of those linked."""
+    built = await _build(org, cns, memories, existing, result)
+    if not await _insert_at_head(org, cns, built.rows):
         # its pending scan, under the lease, links them at its own head
         link_pass.log.debug("link %s/%s: a recheck is ahead of these links", org, cns)
-        return waiting + [_awaiting(r, cns) for r in memories], []
-    result.linked += len(rows_out)
-    result.unlinked += len(gone)
-    return waiting, [r["mid"] for r in memories]
+        return built.parked(), []
+    _count(built, result)
+    return built.waiting, [r["mid"] for r in built.memories]
+
+
+def _count(built: _Built, result: link_pass.PassResult) -> None:
+    result.linked += built.made
+    result.unlinked += built.gone
+
+
+def _built_at(inserted: Sequence[LinkRow]) -> set[str]:
+    """The heads `inserted` links were built at: none for markers and tombstones alone,
+    which go in under no lease."""
+    return {
+        r["checked_commit"]
+        for r in inserted
+        if r["path"] and r["state"] != "pending" and r["tombstoned_at"] is None
+    }
 
 
 async def _insert_at_head(org: str, cns: str, inserted: list[LinkRow]) -> bool:
@@ -199,11 +264,7 @@ async def _insert_at_head(org: str, cns: str, inserted: list[LinkRow]) -> bool:
     the lease or checked a later head: it never saw these links, and the caller leaves
     them to its pending scan. A pass that starts after the insert reads them
     (docs/architecture/code-index-architecture.md)."""
-    built = {
-        r["checked_commit"]
-        for r in inserted
-        if r["path"] and r["state"] != "pending" and r["tombstoned_at"] is None
-    }
+    built = _built_at(inserted)
     if not built:
         if inserted:
             await store.insert(inserted)
@@ -231,6 +292,165 @@ async def _relink_rewritten(
         await _link_org(org, newer, result, rereads=rereads)
 
 
+@dataclass(frozen=True)
+class HeadsToLink:
+    """`may_name_code`'s answer: the heads kept, and the live links and PR and issue refs
+    of the memories they hold."""
+
+    heads: list[dict[str, Any]]
+    links: list[LinkRow]
+    refs: list[dict[str, Any]]
+
+
+async def may_name_code(heads: list[dict[str, Any]]) -> HeadsToLink:
+    """Of these heads, of any number of orgs, those that may name code, with their live
+    links and refs: the queue read's filter (`store._heads`) on Postgres heads. A head is
+    kept when it is tagged `repo:`, written in a code namespace, or holds a link or a ref
+    (it loses them once it names no repository). One read of the links and one of the
+    refs, whatever the number of orgs."""
+    links = await store.for_memories_in([(str(h["org"]), str(h["mid"])) for h in heads])
+    refs = await refs_store.refs_for_memories_in(
+        [(str(h["org"]), str(h["namespace"]), str(h["mid"])) for h in heads]
+    )
+    held = {tuple(str(row[c]) for c in IDENTITY) for row in [*links, *refs]}
+    code_namespaces = set(code.code_namespaces())
+    kept = [
+        h
+        for h in heads
+        if any(str(t).startswith("repo:") for t in h.get("tags") or [])
+        or str(h["namespace"]) in code_namespaces
+        or tuple(str(h[c]) for c in IDENTITY) in held
+    ]
+    return HeadsToLink(kept, links, refs)
+
+
+async def link_page(page: HeadsToLink, result: link_pass.PassResult) -> None:
+    """Under Postgres, link a page of heads of any number of orgs (`may_name_code`'s) and
+    keep their refs. Each (org, repository) is linked as `_link_org` links it, at most
+    `memory_code_links_repository_concurrency` at once, and its rows go in under its lease
+    while its indexed head is the one they were built at."""
+    await _link_page(page.heads, page.links, result, rereads=2)
+    await event_refs.extract_page(page.heads, page.refs, result)
+
+
+async def _link_page(
+    heads: list[dict[str, Any]],
+    links: list[LinkRow],
+    result: link_pass.PassResult,
+    *,
+    rereads: int,
+) -> None:
+    """The links of `link_page`, given the live `links` of the heads' memories; relink, up
+    to `rereads` times, the memories rewritten while they were linked."""
+    existing: dict[str, dict[str, list[LinkRow]]] = defaultdict(lambda: defaultdict(list))
+    for a in links:
+        existing[a["org"]][a["memory_id"]].append(a)
+    by_org: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for h in heads:
+        by_org[str(h["org"])].append(h)
+    tombstones: list[LinkRow] = []
+    todo: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for org, rows in by_org.items():
+        org_todo, stale = _sort_out(org, rows, existing[org])
+        tombstones += store.tombstones(stale)
+        result.unlinked += len(stale)
+        todo |= {(org, cns): memories for cns, memories in org_todo.items()}
+    states = await code.index_states(list(todo), ["git_head"]) if todo else {}
+    # the first failure outside `_build`'s own catch stops the other builds
+    built = await bounded_gather(
+        int(settings.memory_code_links_repository_concurrency),
+        (
+            _build(org, cns, memories, existing[org], result, _head(states, org, cns))
+            for (org, cns), memories in todo.items()
+        ),
+    )
+    linked = await _insert_page(built, tombstones, result)
+    if linked and rereads:
+        read = {(org, r["mid"]): r["inputs"] for (org, _), ms in todo.items() for r in ms}
+        await _relink_page(linked, read, result, rereads - 1)
+
+
+async def _insert_page(
+    built: list[_Built], tombstones: list[LinkRow], result: link_pass.PassResult
+) -> list[dict[str, Any]]:
+    """Insert `tombstones` and the rows of each of `built` in one statement. Rows built at a
+    head go in under their repository's lease (`_leases`), held until the insert ends, while
+    one sequential read finds that head still indexed; the memories of a repository whose
+    lease is busy or whose head moved wait behind the marker for its pending scan, as
+    `_insert_at_head` leaves them. Returns the memories linked."""
+    at = {(b.org, b.cns): _built_at(b.rows) for b in built}
+    rows = list(tombstones)
+    linked: list[dict[str, Any]] = []
+    async with _leases([pair for pair, heads in at.items() if heads]) as held:
+        now: dict[tuple[str, str], dict[str, StateEntry]] = {}
+        if held:
+            with sequential_reads():
+                now = await code.index_states(sorted(held), ["git_head"])
+        for b in built:
+            pair = (b.org, b.cns)
+            landed = not at[pair] or (pair in held and at[pair] == {_head(now, *pair)})
+            if not landed:
+                link_pass.log.debug("link %s/%s: a recheck is ahead of these links", *pair)
+                rows += b.parked()
+                continue
+            rows += b.waiting + b.rows
+            _count(b, result)
+            linked += b.memories
+        await store.insert(rows)
+    return linked
+
+
+def _head(states: Mapping[tuple[str, str], Mapping[str, StateEntry]], org: str, cns: str) -> str:
+    """The indexed head of (`org`, `cns`) in an `index_states` read; '' before its first."""
+    return str(states.get((org, cns), {}).get("git_head", {}).get("value") or "")
+
+
+@asynccontextmanager
+async def _leases(repositories: list[tuple[str, str]]) -> AsyncIterator[set[tuple[str, str]]]:
+    """Hold the lease of each of these (org, repository) pairs for the block, and yield the
+    pairs held: a busy one is left out. At most `memory_code_links_repository_concurrency`
+    are taken at once. Each is renewed from the block's task, so that losing one cancels the
+    block (LeaseLost). An error other than a busy lease is raised once every lease taken is
+    released."""
+    taken: dict[tuple[str, str], Lease] = {}
+
+    async def take(org: str, cns: str) -> None:
+        taken[(org, cns)] = await link_pass.repository_locks.take(link_pass.lock_name(org, cns))
+
+    async with AsyncExitStack() as stack:
+        try:
+            outcomes = await bounded_gather(
+                int(settings.memory_code_links_repository_concurrency),
+                (take(org, cns) for org, cns in repositories),
+                return_exceptions=True,
+            )
+        finally:
+            # entered even when the takes are cancelled, so that the stack releases each
+            for lease in taken.values():
+                await stack.enter_async_context(lease.renewed())
+        for e in outcomes:
+            if isinstance(e, BaseException) and not isinstance(e, LeaseBusy):
+                raise e
+        yield set(taken)
+
+
+async def _relink_page(
+    linked: list[dict[str, Any]],
+    read: dict[tuple[str, str], str],
+    result: link_pass.PassResult,
+    rereads: int,
+) -> None:
+    """`_relink_rewritten` for the memories of every org a page linked: one read of their
+    heads, and the rewritten ones linked again as a smaller page."""
+    heads = await store.memory_heads_in(
+        [(str(m["org"]), str(m["namespace"]), str(m["mid"])) for m in linked]
+    )
+    newer = [h for h in heads if inputs_now(h["org"], h) != read.get((h["org"], h["mid"]))]
+    if newer:
+        links = await store.for_memories_in([(str(h["org"]), str(h["mid"])) for h in newer])
+        await _link_page(newer, links, result, rereads=rereads)
+
+
 def _names_a_repository(memory: dict[str, Any], tags: list[str], links: list[LinkRow]) -> bool:
     """Whether `memory` still names a repository: a `repo:` tag, or written in the code
     namespace its links are in."""
@@ -244,10 +464,13 @@ async def link_each(
     memories: list[dict[str, Any]],
     existing: dict[str, list[LinkRow]],
     files: RepoReads,
+    head: str | None = None,
 ) -> tuple[list[LinkRow], list[LinkRow], list[tuple[dict[str, Any], str]]]:
-    """`_link`, and the memories it could not link, each with the file it names that does
-    not parse; the others are linked all the same."""
-    head = await code.indexed_head(org, cns)  # one head for the batch, as its insert checks
+    """`_link` at `head` (the indexed head, read here unless given), and the memories it
+    could not link, each with the file it names that does not parse; the others are
+    linked all the same."""
+    if head is None:
+        head = await code.indexed_head(org, cns)  # one head for the batch, as its insert checks
     try:
         return *await _link(org, cns, memories, existing, files, head), []
     except code.ParseFailed:
@@ -612,7 +835,7 @@ async def sweep_unlinkable(
     return ({"after": list(nxt)} if nxt else {"done_at": time.time()}), dropped
 
 
-def queue_lease(*, wait_s: float | None = None) -> AbstractAsyncContextManager[None]:
+def queue_lease(*, wait_s: float | None = None) -> AbstractAsyncContextManager[Lease]:
     """The lease on reading the memory queue; LeaseBusy while another host holds it past
     `wait_s`."""
     return link_pass.repository_locks.lease("code_links/queue", wait_s=wait_s)

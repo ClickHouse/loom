@@ -366,11 +366,11 @@ position read takes the highest `version` among the caller's rows of the scope
 back and one older than the TTL reads as none. A list from a date or a commit can end
 before the caller's position: its newest pull request is then not written, and the
 answer says `already_past`. It reads with sequential consistency: the call after a
-"mark as caught up" may land on another replica. The row is a waited insert
-(`batched_insert_settings`), never queued with the read batch, which can drop rows under
-load: an answer says `remembered: true` only once the row is written. The setting and
-the replica gate below apply as to every receipt, and a user erasure deletes the rows by
-their `actor`, a namespace erasure with the namespace.
+"mark as caught up" may land on another replica. The row is a waited async insert with
+the request window (`async_insert_settings`), never queued with the read batch, which
+can drop rows under load: an answer says `remembered: true` only once the row is
+written. The setting and the replica gate below apply as to every receipt, and a user
+erasure deletes the rows by their `actor`, a namespace erasure with the namespace.
 
 ### A read scope that does not resolve
 

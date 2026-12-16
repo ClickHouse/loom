@@ -250,6 +250,11 @@ its id with the chosen `value` and the newest version's `content_sha256` as
 `if_match_sha256`. A row written with a `char_limit` takes a third: a version does not
 carry the cap, so `memory.get` reads it and the revision passes it back.
 
+From a terminal, `loom history restore <key> --namespace <ns> --version <stamp>` prints
+the two texts and the hash of the current one, and writes with
+`--apply --if-match-sha256 <hash>`; `loom history versions <key> --namespace <ns>` prints
+the stamps.
+
 ```python
 from loom import Agent
 
@@ -835,6 +840,15 @@ loom call stewardship.assign namespace=<ns> target_kind=memory target_key=glossa
   agent=<agent> steward=ana@example.com review_every_days:=90
 loom call stewardship.list namespace=<ns>
 ```
+
+From a terminal, `loom stewardship list --namespace <ns>` (`--mine`, `--problems`),
+`loom stewardship show --kind memory <key> --agent <agent> --namespace <ns>`,
+`loom stewardship assign --kind document <source_uri> --namespace <ns> --steward <account> --every <days>`
+and
+`loom stewardship review --kind memory <key> --agent <agent> --namespace <ns> --result confirmed --sha256 <content_sha256>`
+do the same; `assign` and `review` are dry runs until `--apply`, and
+`loom reports file --namespace <ns> --kind incorrect --target-kind memory --target-key <key> --problem "<text>" agent=<agent> target_version=<version_text>`
+files the report a correction request needs.
 
 A memory target is addressed by the row's agent and key: `agent` is the agent that wrote
 the memory, as `memory.list` returns it. `loom call`, the Python SDK and MCP send the

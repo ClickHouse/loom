@@ -57,7 +57,7 @@ from server.insights.app.mentor_rules import (
 from server.insights.store.mentor import ProfileReads
 from server.memory.domain.excerpt import EXCERPT_LIMIT
 from server.memory.domain.namespace_shapes import EPISODIC_BLOB_CHARS
-from server.observability.consumer import INSPECTOR_CONSUMERS
+from server.observability.consumer import INSPECTOR_CONSUMERS, startup_recall
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -555,6 +555,10 @@ def call_hint(
         if not profile_read_applies(org, namespace):
             return None
         if agent in _SILENT_CALLERS or str(arguments.get("consumer") or "") in _SILENT_CALLERS:
+            return None
+        # The startup recall keeps only its rendered pack: a hint on it would be marked
+        # shown and never reach the agent.
+        if startup_recall():
             return None
         st = _session(session_key or f"{org}/{namespace}/{agent}")
         res = (

@@ -14,6 +14,8 @@
 // no token, an op the deployment does not serve (404), a token without the read (403), a slow
 // server, an empty board.
 
+import { msOf } from "./run-intent.mjs";
+
 export const CACHE_TTL_MS = 60 * 1000;
 const WAITING = ["triage", "todo"];
 /** A question inbox (`questions-<namespace>`): its tasks wait on a person. */
@@ -43,13 +45,7 @@ export function summarizeCounts(result, now = Date.now()) {
     if (r.status === "triage") triage += n;
     else todo += n;
     perInbox.set(inbox, (perInbox.get(inbox) || 0) + n);
-    const t = r.oldest
-      ? Date.parse(
-          String(r.oldest)
-            .replace(" ", "T")
-            .replace(/(Z|[+-]\d\d:?\d\d)?$/, "Z"),
-        )
-      : NaN;
+    const t = msOf(r.oldest);
     if (Number.isFinite(t)) {
       const age = Math.max(0, now - t);
       oldestMs = oldestMs === null ? age : Math.max(oldestMs, age);

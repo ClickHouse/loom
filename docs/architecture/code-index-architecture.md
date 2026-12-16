@@ -492,11 +492,21 @@ regexes over the source with the import bindings read once per file:
 
 - `http_calls.py`: client calls in TypeScript and JavaScript (`fetch`, axios, a known or
   factory-made client, openapi-fetch's upper-case methods), Python (`requests`, `httpx`
-  and the sessions a file opens) and Go (`net/http`). `contracts.call_names` gives a
-  call's rows: `M /path` (1.0), each placeholder written `{}`, and up to three
-  `~M /tail` suffixes (0.6) that meet a server mounted under a prefix; or `^M /path`
-  (0.8) alone when the URL starts with a variable base. A receiver that is a client
-  only by its name and the file's imports takes 0.9 of each.
+  and the sessions a file opens), Go (`net/http`) and Java (calls on a `RestTemplate`,
+  `RestOperations`, `WebClient` or `RestClient` the file declares, a URL that is only a
+  path read as after an unknown base). `contracts.call_names` gives a call's rows:
+  `M /path` (1.0), each placeholder written `{}`, and up to three `~M /tail` suffixes (0.6)
+  that meet a server mounted under a prefix; or `^M /path` (0.8) alone when the URL starts
+  with a variable base. A receiver that is a client only by its name and the file's imports
+  takes 0.9 of each.
+- `java_clients.py`: the methods of Java declarative client interfaces (OpenFeign,
+  MicroProfile REST Client, Micronaut `@Client`), one `http_call` per method that maps one
+  verb and one path, at its annotation's line, read from the tree with
+  `java_annotations.py` rather than with regexes. A Spring HTTP interface is not read,
+  because a controller can implement one to serve its API. A file whose tree has a syntax
+  error gives none, because the base and prefix rules check that an annotation is absent,
+  which a partly read tree cannot show; `http_calls.py` reads the same file's receiver
+  calls from the text and keeps them.
 - `idl_keys.py`: protobuf, Thrift and GraphQL definitions as `idl_def`
   (`proto:<package>.<Name>`, `thrift:<namespace>.<Name>`, `graphql:<Type>` and
   `graphql:<root>.<field>`), and references to them as `idl_ref`: generated-stub
@@ -1867,6 +1877,16 @@ of the batch and moves the queue cursor on. The pending scan, which runs under t
 lease, links the parked memories at its own head. A writer that finds the lease held
 does the same. No link is stored in a state that waits for a pass, and the read side
 trusts a link only when the checked head is the indexed head.
+
+Under the Postgres memory authority the writer reads the heads Postgres holds, so a
+committed write is linked before ClickHouse holds its row, and it links a page of writes
+of every org together. It builds each repository's links first, at most
+`memory_code_links_repository_concurrency` repositories at a time, then takes their
+leases, reads their indexed heads in one sequential read and inserts the whole page in
+one statement before it releases the leases. A repository whose lease is held or whose
+head moved is parked as above. The number of statements a page makes does not grow with
+the orgs in it. The sweep's check that a memory is still linkable reads Postgres too, so
+it keeps the links of a head whose row ClickHouse does not hold yet.
 
 The indexed head and every read a pass makes of the links run under
 `sequential_reads()`, so the pass sees a head another replica indexed and a link another
