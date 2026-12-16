@@ -4,15 +4,16 @@ issued again in the restored copy (docs/operations/backup-and-recovery.md).
 
 `export` reads the current store and writes the record: the refusal fingerprints of every
 delete and erasure, the tombstones of the deletes a writer asked for, of blacklist sweeps
-and of an earlier apply's carry, the redactions, the live blacklist patterns, the
-completed erasures and the grant revocations, each with its time. It holds no memory
-value, but unsalted SHA-256 digests of deleted and redacted values, of the value the
-head of a redacted version's key serves when the version's row or the head has no hash,
-and of the evidence, rejection reason and terms that head holds when it may serve the
-version's value, which give away a short or guessable one to enumeration, and in clear
-the keys, user ids, erasure scopes, blacklist patterns, grant subjects, the actors and
-requesters of the removals and the reasons given for redactions and patterns, because
-issuing them again needs them: it is written owner-only.
+and of an earlier apply's carry, the redactions, an earlier apply's kept heads among them,
+the live blacklist patterns, the completed erasures and the grant revocations, each with
+its time. It holds no memory value, but unsalted SHA-256 digests of deleted and redacted
+values, of the value the head of a redacted version's key serves when the version's row
+or the head has no hash, and of the evidence, rejection reason and terms that head holds
+when it may serve the version's value, which give away a short or guessable one to
+enumeration, and in clear the keys, user ids, erasure scopes, blacklist patterns, grant
+subjects, the actors and requesters of the removals and the reasons given for
+redactions and patterns, because issuing them again needs them: it is written
+owner-only.
 
 `apply`, run with every server and worker stopped, issues again in the restored copy each
 entry the copy lacks, after reading what it holds, and each erasure completed from the
@@ -200,6 +201,27 @@ _REDACTION_ENDS = (
     "WHERE a.ts >= w.mark GROUP BY w.namespace, w.agent, w.user_id, w.session_id, "
     "w.memory_key, w.memory_id, w.mark"
 )
+# The copy's heads an earlier apply kept, with what it cleared beside the value
+# (`_scrub_beside`): its `memory.redact` row names the head, which no mark records, and a
+# later restore of an older backup brings the cleared quotes or terms back. The row holds
+# the caller's reason as a digest, and its actor; with the head's own digests.
+_KEPT_HEADS = (
+    "SELECT h.namespace AS namespace, h.memory_id AS memory_id, h.version AS version, "
+    "concat({{reason:String}}, '|', a.redactor) AS redaction_reason, a.at AS redacted_at, "
+    "h.sha AS sha, h.served AS head_served, h.quotes AS head_quotes, h.terms AS head_terms "
+    "FROM (SELECT namespace, toUUIDOrNull(JSONExtractString(subject, 'memory_id')) AS mid, "
+    "JSONExtractUInt(subject, 'version') AS v, max(ts) AS at, "
+    "argMax(JSONExtractString(subject, 'redacted_by'), ts) AS redactor FROM loom.audit_log "
+    "WHERE org = {{org:String}} AND event_type = 'memory.redact' "
+    "AND JSONExtractBool(subject, 'restore_carry') GROUP BY namespace, mid, v) AS a "
+    "INNER JOIN (SELECT namespace, memory_id, version, "
+    "toStringCutToZero(content_sha256) AS sha, {served} AS served, {quotes} AS quotes, "
+    "{terms} AS terms FROM loom.memory FINAL WHERE org = {{org:String}} "
+    "AND redacted_at IS NULL AND tombstoned_at IS NULL) AS h "
+    "ON a.namespace = h.namespace AND a.mid = h.memory_id AND a.v = h.version"
+)
+# The reason a kept head's entry names: the apply's row holds the caller's as a digest.
+KEPT_REASON = "restore-carry"
 _COPY_VERSIONS = (
     "SELECT toString(memory_id) AS mid, version, any(redacted_at) AS redacted_at "
     "FROM loom.memory_versions WHERE org = {org:String} "
@@ -594,6 +616,9 @@ async def _entries(
                 | _head_keeps(r["sha"], head_sha, head_served, beside)
                 | {"ended_at": _when(ended_at) if ended else ""}
             )
+        heads = _KEPT_HEADS.format(served=SERVED_VALUE, quotes=QUOTES_DIGEST, terms=TERMS_DIGEST)
+        async for r in stream_rows(ch, heads, {"org": org, "reason": KEPT_REASON}):
+            yield _kept_head_entry(org, r)
     async for r in stream_rows(ch, _BLACKLIST, {}):
         if kept(r["org"]):
             yield {"kind": "blacklist", "at": _when(r.pop("created_at")), **r}
@@ -623,6 +648,18 @@ def _delete_entry(org: str, r: dict[str, Any]) -> dict[str, Any]:
     if (carried := restore_carry_delete(trace)) is not None:
         r["version"], r["checked"] = carried
     return {"kind": "memory_delete", "at": _when(at), "org": org, **r}
+
+
+def _kept_head_entry(org: str, r: dict[str, Any]) -> dict[str, Any]:
+    """A head an earlier apply kept with what it cleared beside the value, as a redaction
+    of that version whose store's head is itself: a copy whose head the version is keeps
+    its value and loses what it holds beside it otherwise; one that holds it below
+    another head scrubs it, as the store's first redaction of it did."""
+    at, sha = _when(r.pop("redacted_at")), r.pop("sha")
+    beside = {"head_quotes": r.pop("head_quotes"), "head_terms": r.pop("head_terms")}
+    keeps = _head_keeps(sha, sha, r.pop("head_served"), beside)
+    entry = {"kind": "redaction", "at": at, "org": org, **r, "memory_id": str(r["memory_id"])}
+    return entry | {"sha": sha} | keeps | {"ended_at": at}
 
 
 def _value_sha(served: str) -> str:
@@ -741,19 +778,20 @@ async def _open_sessions(
     that the ledger dropped unfinished, has no `erasure.completed` row after its last
     start. Another request's receipt stands for it only once it deletes no more
     (`_SESSIONS_OPEN`). A completed row the ledger read holds closes it only when it is
-    later than its last start by more than the clocks' skew and the row's second: the
+    later than its last start by more than the erasure ledger's bound on the clocks'
+    skew (`LEDGER_CLOCK_MARGIN_S`) and the row's second: the
     recovery worker can run again a saga it listed before a run completed it, which
     writes its start, on its own process's clock, and may delete before its first
     checkpoint. A start a receipt of its own run follows is closed by the read. Each
     names its org's `state` when the org is not active."""
     from server.cli.instance_export import stream_rows
     from server.core import org_names
+    from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
     from server.erasure.domain.ledger_sql import SESSION_RUN_DAYS
-    from server.storage.retention_state import CLOCK_MARGIN_S
 
     # The export refused an unfinished one: each is completed.
     completed = {str(r["id"]): _at(r["completed_at"]) for r in held if r["completed_at"]}
-    skew = timedelta(seconds=CLOCK_MARGIN_S + 1)
+    skew = timedelta(seconds=LEDGER_CLOCK_MARGIN_S + 1)
 
     def closed(r: dict[str, Any]) -> bool:
         done = completed.get(str(r["id"]))
@@ -1772,7 +1810,7 @@ async def _scrub_beside(run: _Apply, e: dict[str, Any], *, quotes: bool, terms: 
     """The copy's head, a version the store redacted while its own head serves the same
     value: the value stays, and of what the redaction cleared beside it, its quotes
     (evidence and rejection reason) and its terms, which equal values need not share, the
-    part the store's head holds other than the copy's head goes. So do the cached answers
+    part the copy's head holds other than the store's head is cleared. So are the cached answers
     and precedents of the key, which `memory.redact` deleted. The version's `memory.redact`
     row is written before the head's rows, which a run again reads: a repeated row is
     harmless, a missing one is not."""

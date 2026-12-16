@@ -355,8 +355,7 @@ async def scrub_beside_value(
         Scrub("loom.memory_versions", _VERSIONS_BESIDE_SCRUB, where, params),
         Scrub("loom.memory", _MEMORY_BESIDE_SCRUB, where, params),
     ]
-    held = [await ch.query_one(s.count_sql(), params=s.params) for s in scrubs]
-    if not any(int((row or {}).get("n") or 0) for row in held):
+    if not any((await run_scrubs(scrubs, apply=False, ch=ch)).values()):
         return 0
     if terms:
         await reemit_embedding_rows_for_key(

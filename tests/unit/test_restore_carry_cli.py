@@ -118,6 +118,7 @@ def _store(
     changes: list[dict[str, Any]] | None = None,
     audit_ttl: str | None = None,
     ledger: list[dict[str, Any]] | None = None,
+    kept: Answer | None = None,
 ) -> RecordingCH:
     """A current store holding one removal of each kind and no running erasure; with
     `patterns` false, its blacklist read fails. `tombstone` overrides columns of the
@@ -127,7 +128,8 @@ def _store(
     a process of a build from the session scope's migration to the receipts' last beat (none
     ever, by default); `clock` the server's, and `changes` and `audit_ttl` the record of the
     audit log's retention changes and its clause (`_instances`); `ledger` the live ledger's
-    rows after its one completed erasure."""
+    rows after its one completed erasure; `kept` the heads an earlier apply kept with what
+    it cleared beside their value."""
     ch = _instances(_authority(RecordingCH()), older_build, clock, audit_days, changes, audit_ttl)
     ch.on("FROM loom.org_directory", [{"org": o, "state": st} for o, st in (states or {}).items()])
     ch.on("event_type = 'erasure.started'", started or [])
@@ -187,6 +189,7 @@ def _store(
         "ended_at": "2000-01-01 00:00:03.000",
     }
     ch.on("redacted_at IS NOT NULL", [redacted])
+    ch.on("GROUP BY namespace, mid, v", kept or [])
     ch.on(
         "FROM loom.memory_versions",
         [
@@ -2084,6 +2087,96 @@ def test_the_export_carries_the_census_time_of_a_session_erasure_the_ledger_hold
     assert "verified_at" not in erasures["e-1"]
 
 
+def test_the_export_carries_a_head_an_earlier_apply_kept_with_what_it_cleared(
+    tmp_path: Path,
+) -> None:
+    """An apply that kept a copy's head and cleared what it held beside the value wrote no
+    mark, only its `memory.redact` row: the export of that copy carries the head as a
+    redaction of its version whose store's head is itself, with its own digests, so a
+    later restore of an older backup clears them again. Its reason, which the row holds
+    as a digest, reads `restore-carry`; its actor is kept."""
+    kept = {
+        "namespace": "n",
+        "memory_id": str(uuid.UUID(int=7)),
+        "version": 4,
+        "redaction_reason": "restore-carry|human:erin",
+        "redacted_at": "2000-01-02 00:00:00.000",
+        "sha": "c" * 64,
+        "head_served": '"approved"',
+        "head_quotes": "d" * 64,
+        "head_terms": "f" * 64,
+    }
+    out = tmp_path / "carry.jsonl"
+    ch = _store(kept=[kept])
+    assert asyncio.run(restore_carry.export(ch, out)) == 0
+    entries = [json.loads(line) for line in out.read_text().splitlines()[1:-1]]
+    (_, carried) = [e for e in entries if e["kind"] == "redaction"]
+    assert carried == {
+        "kind": "redaction",
+        "at": "2000-01-02T00:00:00+00:00",
+        "org": "o",
+        "namespace": "n",
+        "memory_id": str(uuid.UUID(int=7)),
+        "version": 4,
+        "redaction_reason": "restore-carry|human:erin",
+        "sha": "c" * 64,
+        "head_keeps": 1,
+        "head_value": "",
+        "head_quotes": "d" * 64,
+        "head_terms": "f" * 64,
+        "ended_at": "2000-01-02T00:00:00+00:00",
+    }
+    (read,) = ch.statements("GROUP BY namespace, mid, v")
+    assert read.params == {"org": "o", "reason": restore_carry.KEPT_REASON}
+
+
+@pytest.mark.skipif(
+    __import__("tests.unit.clickhouse_local", fromlist=["CLICKHOUSE"]).CLICKHOUSE is None,
+    reason="clickhouse binary not installed",
+)
+def test_the_kept_heads_read_names_the_live_heads_an_apply_s_row_names() -> None:
+    """On clickhouse-local. A head an apply's `memory.redact` row names, live and unmarked,
+    is read with its digests, which equal those the copy's heads read gives the same row;
+    one a caller's row names, a marked version and a deleted head are not, nor a row of
+    another namespace of the memory id."""
+    from server.memory.store import redaction
+    from server.memory.store.sql import SERVED_VALUE
+    from tests.unit import clickhouse_local
+
+    s = "a" * 64
+    heads = [
+        _version_row("ns1", "k1", _M, 2, s, evidence="", entities=["alice"]),
+        _version_row("ns1", "k3", _N, 3, s, evidence="a quote"),
+        _version_row("ns1", "k4", _M, 4, s, redacted_at="2026-01-01 00:00:00"),
+        _version_row("ns1", "k5", _M, 5, s, tombstoned_at="2026-01-01 00:00:00"),
+    ]
+
+    def audit(version: int, mid: str, carried: bool, ns: str = "ns1") -> str:
+        subject = {"memory_id": mid, "version": version, "redacted_by": "human:erin"}
+        subject |= {"restore_carry": True} if carried else {}
+        row = {"ts": "2026-01-02 00:00:00.000", "event_type": "memory.redact", "org": "o"}
+        row |= {"namespace": ns, "actor": "x", "subject": json.dumps(subject), "request_id": ""}
+        return json.dumps(row)
+
+    rows = [audit(2, _M, True), audit(3, _N, False), audit(4, _M, True), audit(5, _M, True)]
+    rows.append(audit(3, _N, True, ns="ns2"))
+    setup = [clickhouse_local.ddl(t) for t in ("memory", "audit_log")]
+    setup += [_insert("memory", r) for r in heads] + [_insert("audit_log", r) for r in rows]
+    digests = {"quotes": redaction.QUOTES_DIGEST, "terms": redaction.TERMS_DIGEST}
+    sql = restore_carry._KEPT_HEADS.format(served=SERVED_VALUE, **digests)
+    (got,) = clickhouse_local.run(setup, sql, {"org": "o", "reason": restore_carry.KEPT_REASON})
+    assert (int(got["version"]), got["redaction_reason"]) == (2, "restore-carry|human:erin")
+    assert (got["sha"], json.loads(got["head_served"])) == (s, "text a")
+    copy = restore_carry._COPY_HEADS.format(
+        served=SERVED_VALUE,
+        holds_quotes=redaction.HOLDS_QUOTES,
+        holds_terms=redaction.HOLDS_TERMS,
+        **digests,
+    )
+    (head,) = clickhouse_local.run(setup, copy, {"org": "o", "pairs": [(_M, 2)]})
+    assert (got["head_quotes"], got["head_terms"]) == (head["quotes"], head["terms"])
+
+
 def test_the_export_refuses_a_session_erasure_no_receipt_follows(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -2091,7 +2184,7 @@ def test_the_export_refuses_a_session_erasure_no_receipt_follows(
     dropped unfinished, may have deleted turns the record would not name: its started row
     outlives the ledger's, and the export refuses until a request completes for it. A
     completed row the ledger still holds closes it only when later than its last start
-    by more than the clocks' skew and the row's second: the recovery worker can run again
+    by more than the erasure ledger's 60-second clock bound and the row's second: the recovery worker can run again
     a saga it listed before a run completed it, and that run may delete before its first
     checkpoint. Another org's is not this export's, and a
     deleted org's goes with its deletion. One run again is closed by another request's
@@ -2114,8 +2207,9 @@ def test_the_export_refuses_a_session_erasure_no_receipt_follows(
         }
 
     out = tmp_path / "carry.jsonl"
-    # e-1 completed at 00:00:00 in the ledger, past the skew after its last start.
-    ledger_run = row("e-1", "o", at="1999-12-31 23:59:00.000", last="1999-12-31 23:59:53.900")
+    # e-1 completed at 00:00:00 in the ledger, past the ledger's clock bound after its
+    # last start.
+    ledger_run = row("e-1", "o", at="1999-12-31 23:58:00.000", last="1999-12-31 23:58:58.900")
     held = _store(started=[ledger_run, row("e-x", "x")])
     assert asyncio.run(restore_carry.export(held, out, orgs={"o"})) == 0
     capsys.readouterr()
@@ -2143,8 +2237,8 @@ def test_the_export_refuses_a_session_erasure_no_receipt_follows(
     # A run again after the ledger's completed row, which stopped before its first
     # checkpoint: the ledger's row of the saga is the earlier run's. So may be one that
     # reads as started in the completion's second, or before it within the skew.
-    for last in ("2000-01-01 00:00:05.000", "2000-01-01 00:00:00.400", "1999-12-31 23:59:55.000"):
-        rerun = _store(started=[row("e-1", "o", at="1999-12-31 23:59:00.000", last=last)])
+    for last in ("2000-01-01 00:00:05.000", "2000-01-01 00:00:00.400", "1999-12-31 23:59:00.000"):
+        rerun = _store(started=[row("e-1", "o", at="1999-12-31 23:58:00.000", last=last)])
         assert asyncio.run(restore_carry.export(rerun, out, orgs={"o"})) == 2, last
         assert "e-1 (o " in capsys.readouterr().err
         assert not out.exists()

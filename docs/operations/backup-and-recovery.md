@@ -718,7 +718,10 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   version it checked: the apply removes no later version, since a write that call did not
   see was written again above its tombstone. It holds each redaction, the live blacklist
   patterns, the completed erasures of the ledger's last 89 days and the grant
-  revocations, each with its time. A session's erasure is read from the audit row of its
+  revocations, each with its time. In a copy an earlier apply wrote to, it also holds as
+  a redaction each head that apply kept with what it cleared beside the value (below),
+  from that apply's `memory.redact` row: its reason reads `restore-carry`, since the row
+  holds the caller's as a digest. A session's erasure is read from the audit row of its
   completion once the ledger, which keeps a session saga's rows for 6 days, no longer holds
   it, as long as the audit log keeps the row (`LOOM_RETENTION_AUDIT_LOG_DAYS` as the server
   installed it, for good at 0): a session saga writes that row before its completed row, and
@@ -739,7 +742,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   the saga writes a start row before its steps, a resumed one too, and one not written
   fails the run before any delete. Its own `erasure.completed` row from its last start on
   closes it, and so does its completed ledger row once it is later than that start by
-  more than the clocks' 5-second skew bound and its second, or another request's
+  more than the erasure ledger's 60-second clock bound and its second, or another request's
   receipt of the session from 7 days after its last start on, once the
   saga deletes no more: one before then may be followed by the saga's resumed deletes. A
   request for it again also removes the turns written to the session since. It names each,
@@ -868,9 +871,9 @@ unredacted, or holds scrubbed by a redaction that may not have reached its deriv
 and no apply has ended since, in place when it is the copy's head (the write that
 replaced it was lost with the restore) unless the store's head still serves its text,
 which a redaction leaves: that head keeps its value, and loses its evidence and
-rejection reason when the store's head holds others, and its extracted terms when the
-store's head holds others, since equal values need not share them, with the cached
-answers and precedents of its key. A redaction may have stopped when its call ended
+rejection reason, and its extracted terms, each where the store's head holds others,
+since equal values need not share them, with the cached answers and precedents of its
+key. A redaction may have stopped when its call ended
 after the backup started, by the store's audit row of the version or of the version on its key
 whose call gave it the same mark, else by its time; or when a failed apply's call marked
 it. The apply also writes each refusal fingerprint the copy does not hold for the
