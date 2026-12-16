@@ -2019,7 +2019,7 @@ def _verified_before_point(
     saga's rows, one that holds no checkpoint from before the point naming every step is
     from before the census, or the point is later than the backup's start: every step runs.
     Past the ledger's window the point alone decides."""
-    from server.erasure.app.saga_steps import SESSION_STEPS
+    from server.erasure.app.saga import SESSION_CARRIED_STEPS
     from server.erasure.domain.ledger_sql import SESSION_ROW_DAYS
 
     if e["scope_type"] != "session" or not e.get("verified_at"):
@@ -2029,8 +2029,7 @@ def _verified_before_point(
         return None
     window = datetime.now(UTC) - timedelta(days=SESSION_ROW_DAYS)
     if datetime.fromisoformat(e["requested_at"]) > window:
-        steps = {name for name, _ in SESSION_STEPS}
-        if trusted is None or not steps <= set(trusted["done"]):
+        if trusted is None or not SESSION_CARRIED_STEPS <= set(trusted["done"]):
             return None
     return verified_at
 

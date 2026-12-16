@@ -169,7 +169,7 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     from server.cli import restore_carry
     from server.core import instances
     from server.erasure.app import saga
-    from server.erasure.app.saga_steps import SESSION_STEPS
+    from server.erasure.app.saga_steps import SESSION_STEPS, authority_steps
     from server.erasure.store import ledger as erasure_ledger
     from server.knowledge.store import connected_accounts
     from server.memory.app import handlers
@@ -273,7 +273,7 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
         requested_at=datetime.now(UTC).replace(tzinfo=None),
         attempts=1,
     )
-    every = sorted([name for name, _ in SESSION_STEPS] + ["verify.residue"])
+    every = sorted([name for name, _ in authority_steps(SESSION_STEPS)] + ["verify.residue"])
     await saga.checkpoint(
         row=kept_row, status="in_progress", steps_completed=every, current_step=len(every)
     )

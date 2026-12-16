@@ -606,7 +606,7 @@ async def test_a_carried_session_saga_completes_with_no_step_after_its_receipt(
     assert running["actor"] == f"{erasure_ledger.APPLY_ACTOR_PREFIX}x"
     assert receipt["verified_at"] == "2026-01-02T03:04:05.678000+00:00"
     assert receipt["requested_at"] == "2026-01-09T12:00:00+00:00" and receipt["steps"] == []
-    names = [name for name, _ in SESSION_STEPS] + ["verify.residue"]
+    names = [*STEP_NAMES, "verify.residue"]
     assert done["steps_completed"] == sorted(names) and done["current_step"] == 99
     assert done["verified_at"] == verified and done["residue_count"] == 0
     assert (

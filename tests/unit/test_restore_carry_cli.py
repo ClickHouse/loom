@@ -2614,9 +2614,11 @@ def test_a_carried_session_erasure_runs_again(
     with `started` unset), as a recovery run does, and skips no step the copy shows done:
     the saga fences no write, so the copy holds the turns written after a step ran, which
     its last run deleted."""
-    from server.erasure.app.saga_steps import SESSION_STEPS
+    from server.erasure.app.saga_steps import SESSION_STEPS, authority_steps
 
-    ledger = _ledger("in_progress", [n for n, _ in SESSION_STEPS]) | {"saga_scope": "session"}
+    ledger = _ledger("in_progress", [n for n, _ in authority_steps(SESSION_STEPS)]) | {
+        "saga_scope": "session"
+    }
     copy = _Copy(
         monkeypatch,
         _copy(RecordingCH().on("AND (last_checkpoint_at < {before:DateTime}", [ledger])),
@@ -2646,10 +2648,12 @@ def test_a_session_erasure_whose_last_census_is_before_the_point_runs_no_step(
     write bound does not apply, and one within the clocks' skew of the point runs the
     saga again."""
     from server.erasure.app import saga
-    from server.erasure.app.saga_steps import SESSION_STEPS
+    from server.erasure.app.saga_steps import SESSION_STEPS, authority_steps
     from server.storage.retention_state import CLOCK_MARGIN_S
 
-    ledger = _ledger("in_progress", [n for n, _ in SESSION_STEPS]) | {"saga_scope": "session"}
+    ledger = _ledger("in_progress", [n for n, _ in authority_steps(SESSION_STEPS)]) | {
+        "saga_scope": "session"
+    }
     copy = _Copy(
         monkeypatch,
         _copy(RecordingCH().on("AND (last_checkpoint_at < {before:DateTime}", [ledger])),
@@ -2729,10 +2733,10 @@ def test_a_session_erasure_runs_every_step_unless_the_copy_holds_its_checkpoint(
     every step runs: so does one with a step left. Past that window the point decides.
     The census is read against the point to the second, as the ledger stores it."""
     from server.erasure.app import saga
-    from server.erasure.app.saga_steps import SESSION_STEPS
+    from server.erasure.app.saga_steps import SESSION_STEPS, authority_steps
     from server.storage.retention_state import CLOCK_MARGIN_S
 
-    names = [n for n, _ in SESSION_STEPS]
+    names = [n for n, _ in authority_steps(SESSION_STEPS)]  # a ClickHouse saga's
     census = {"verified_at": _iso(POINT - timedelta(seconds=10))}
 
     def applied(entry: dict[str, Any], rows: list[Any], point: datetime = POINT) -> list[str]:

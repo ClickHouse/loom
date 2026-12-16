@@ -44,6 +44,7 @@ from server.erasure.app.backends import ErasureBackendError, ExternalEraseBacken
 from server.erasure.app.saga_steps import (
     DOCUMENT_STEPS,
     NAMESPACE_STEPS,
+    PG_AUTHORITY_STEPS,
     PG_ONLY_STEPS,
     SESSION_STEPS,
     USER_STEPS,
@@ -202,8 +203,12 @@ def input_from_ledger_row(row: Mapping[str, Any]) -> ErasureRequestInput:
 # The actor the recovery worker writes as: a process, no principal.
 RECOVERY_WORKER_ACTOR = "erasure-recovery-worker"
 
-# The steps that delete a session's rows, which a run from the apply's checkpoint runs none of.
-_SESSION_STEP_NAMES = frozenset(name for name, _ in SESSION_STEPS)
+# The steps that delete a session's rows, which a run from the apply's checkpoint runs none
+# of: the ClickHouse authority's, which the apply runs under and a saga of the copy's
+# ledger checkpoints (`restore_carry._verified_before_point`).
+SESSION_CARRIED_STEPS = frozenset(
+    name for name, _ in SESSION_STEPS if name not in PG_AUTHORITY_STEPS
+)
 
 # The first schema whose builds write a session saga's audit rows before its ledger rows,
 # failing the request, or the saga, when one is not written (`begin_erasure`,
@@ -599,7 +604,7 @@ async def _run_steps(run: _Run, residue: Mapping[str, Any] | str | None) -> Exce
         await erasure_pg_ledger.record(row)
     # What the census tail counts if a step fails before `verify.residue`.
     census_scope = census_scope_type(input.scope_type)
-    if input.scope_type == "session" and not run.started and _SESSION_STEP_NAMES <= run.completed:
+    if input.scope_type == "session" and not run.started and SESSION_CARRIED_STEPS <= run.completed:
         # `complete_session_carried` checkpointed this saga as every step done, under the
         # apply's actor and with the census time it carries, and its receipt or completed
         # row did not land: the copy holds the saga's deletes and the turns written to the
@@ -863,7 +868,7 @@ async def complete_session_carried(
     receipt or the completed row is not written, a run of the saga from that checkpoint
     writes them and runs no step (`run_saga`). The receipt is written before the
     completed row, as `_record_completed` writes it, and raises when it is not."""
-    steps = sorted(_SESSION_STEP_NAMES)
+    steps = sorted(SESSION_CARRIED_STEPS)
     await checkpoint(
         row=row,
         status="in_progress",
@@ -929,7 +934,7 @@ async def _record_carried(run: _Run, head: erasure_ledger.CarriedHead) -> Erasur
 
 
 def _carried_steps() -> list[str]:
-    return sorted([*_SESSION_STEP_NAMES, "verify.residue"])
+    return sorted([*SESSION_CARRIED_STEPS, "verify.residue"])
 
 
 async def _forget_ledger_row(org: str, erasure_id: str) -> None:
