@@ -2522,7 +2522,7 @@ async def test_changed_file_cleanup_filters_the_served_label_in_the_default_tabl
 
 async def test_error_payloads_are_only_paths_with_a_live_copied_payload() -> None:
     """An error file whose copied payload was already retired has no live row at or below
-    the copy mark and is not returned again; the query checks every chunk table and symbols."""
+    the copy mark and is not returned again; the query checks every copied table."""
     from server.code.store.index import CodeRepo
 
     asked: list[tuple[str, dict[str, Any]]] = []
@@ -2538,7 +2538,25 @@ async def test_error_payloads_are_only_paths_with_a_live_copied_payload() -> Non
     assert out == ["src/live.py"]
     union_sql, union_params = asked[-1]
     assert "loom.code_symbols FINAL" in union_sql
+    assert "loom.code_contract_facets FINAL" in union_sql
     assert "version <= {mark:UInt64}" in union_sql and union_params["mark"] == 100
+
+
+async def test_error_payloads_resume_checks_the_contract_facets_after_chunks_and_symbols() -> None:
+    """A cleanup interrupted after chunks and symbols were retired but before the copied
+    contract facets were tombstoned still finds the path live and resumes on the rest."""
+    from server.code.store.index import CodeRepo
+
+    class _Ch:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            if "loom.code_files FINAL" in sql:
+                return [{"path": "src/a.py"}]
+            if "loom.code_contract_facets FINAL" in sql:
+                return [{"path": "src/a.py"}]
+            return []
+
+    out = await CodeRepo(_Ch()).seed_error_payloads(_ORG, "code-feat", 100)
+    assert out == ["src/a.py"], "the live contract facet keeps the path in cleanup"
 
 
 async def test_a_retire_of_error_payloads_without_a_copy_mark_stops(seed_control: Any) -> None:
