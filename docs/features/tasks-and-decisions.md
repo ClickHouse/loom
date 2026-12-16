@@ -472,9 +472,10 @@ and its record stays active. Each retirement is recorded as `memory.auto_superse
   recorded for the whole namespace by a writer who is not a person is stored as a proposal, which no read serves until
   a person accepts it. It supersedes nothing: every named key is answered `not_permitted`, and each named decision
   stays served. Once the decision is accepted, the same call again restates it unchanged and supersedes.
-- **A failure after the write**: the call answers a 5xx naming the recorded key: 503 `BACKEND_UNAVAILABLE` when the
-  store did not answer or did not confirm a retirement, otherwise the failure's own server status or 500. The same
-  call again re-records the same text, which changes nothing, and supersedes.
+- **A failure after the write**: the call answers a 5xx naming the recorded key, with `operation` `decision.record`:
+  503 `BACKEND_UNAVAILABLE` when the store did not answer or did not confirm a retirement, a server error's own code
+  and detail (its `retry_after_s`, a timeout's bound), otherwise 500. The same call again re-records the same text,
+  which changes nothing, and supersedes.
 - **The same call again**: a key whose rows already left behind this decision is answered in `superseded_keys` again,
   so a call that failed after some rows retired still closes the key's record and names its resting documents.
 - **A server a release behind** names `supersedes` in `ignored_args` and supersedes nothing; the Python SDK raises
@@ -483,10 +484,11 @@ and its record stays active. Each retirement is recorded as `memory.auto_superse
 When a call changes a decision that documents rest on ([resting on decisions](living-documents.md#resting-on-decisions)),
 the answer names them: a key it superseded, or its own key when the scenario, outcome, reasoning or alternatives
 changed. `resting_documents` lists up to 20 of those documents you can read (`namespace`, `source_uri` and `title`),
-`resting_documents_total` counts them up to 1,000, and `next` ends with a sentence that names them: tell the user, and
-update the documents you wrote. `decision.outcome` answers the same two fields and the sentence when the realized
-outcome or `success` changes. Before a change, `memory.backlinks` on a decision key lists the documents that rest on
-it, up to its `limit`. A document counts only when you can read its namespace.
+`resting_documents_total` counts those you can read among the first 1,000 in (namespace, source_uri) order, and `next`
+ends with a sentence that names them: tell the user, and update the documents you wrote. `decision.outcome` answers
+the same two fields and the sentence when the realized outcome or `success` changes. Before a change,
+`memory.backlinks` on a decision key lists the documents that rest on it, up to its `limit`. A document counts only
+when you can read its namespace.
 
 ### How a decision was answered
 

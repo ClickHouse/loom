@@ -633,19 +633,21 @@ async def _supersede(
 
 def _supersede_failed(e: BaseException, key: str, keys: list[str]) -> LoomServerError:
     """The answer to a supersede that failed once the decision `key` was recorded, naming
-    it: 503 BACKEND_UNAVAILABLE when the store did not answer, a server error's own code
-    and status, else 500 (`_write_status`)."""
+    it and the op: a server error's own code, status and detail (a retry hint, a
+    timeout's bound), 503 BACKEND_UNAVAILABLE when the store did not answer, else 500
+    (`_write_status`)."""
     message = (
         f"decision {key} is recorded; superseding {', '.join(keys)} failed: call "
         "decision.record again with the same fields"
     )
     status = _write_status(e)
-    if status == 503:
-        return BackendUnavailableError(message, operation="decision.record")
-    failed = LoomServerError(message)
     if isinstance(e, LoomServerError) and e.status_code == status:
-        failed.code = e.code
-    failed.status_code = status
+        cause = e
+    else:
+        cause = BackendUnavailableError() if status == 503 else LoomServerError()
+    failed = LoomServerError(message, **{**cause.extra, "operation": "decision.record"})
+    # The cause's class contract on this message: the transports answer the instance's.
+    failed.code, failed.status_code = cause.code, cause.status_code
     return failed
 
 

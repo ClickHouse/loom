@@ -12,7 +12,6 @@ from typing import Any
 import pytest
 
 from server.knowledge.app import resting_documents as rd
-from server.knowledge.store.documents import DocumentHead
 from server.memory.api.models_decision import RestingDocumentOut
 
 _D = "decision:0123456789abcdef"
@@ -38,9 +37,6 @@ async def test_lists_twenty_readable_and_counts_readable_only(
     async def readable(org, targets, *, verified=False):
         return {t for t in targets if t[0] != "private"}
 
-    async def heads(org, targets, *, deleted=False):
-        return {t: DocumentHead(1, "", "-", 1) for t in targets if t != gone}
-
     async def page_documents(org, addresses, **kw):
         asked["titles"] = list(addresses)
         return [
@@ -50,17 +46,19 @@ async def test_lists_twenty_readable_and_counts_readable_only(
                 "title": "" if uri == "page-00.md" else uri.upper(),
             }
             for ns, uri in addresses
+            if (ns, uri) != gone
         ]
 
     monkeypatch.setattr(document_links, "resting_pages", resting_pages)
     monkeypatch.setattr(link_targets, "readable", readable)
-    monkeypatch.setattr(link_targets, "document_heads", heads)
     monkeypatch.setattr(documents, "page_documents", page_documents)
     out = await rd.resting_documents("o", "n", [_D])
     assert asked["pages"] == ("o", "n", [_D], rd.RESTING_COUNTED)
-    # 25 pages: 3 in a namespace the caller cannot read, 1 deleted.
+    # 25 pages: 3 in a namespace the caller cannot read, 1 deleted. One read of the
+    # readable ones answers both the live ones and their titles.
+    assert asked["titles"] == pages[:22]
     assert out.total == 21 and len(out.listed) == rd.RESTING_LISTED == 20
-    assert len(asked["titles"]) == 20 and gone not in asked["titles"]
+    assert gone not in {(d.namespace, d.source_uri) for d in out.listed}
     # A document with no title is named by its source_uri.
     assert out.listed[0] == RestingDocumentOut(
         namespace="docs", source_uri="page-00.md", title="page-00.md"
@@ -92,15 +90,15 @@ def _docs(n: int) -> list[RestingDocumentOut]:
 def test_sentence_forms() -> None:
     tail = "Tell the user; update the ones you wrote with knowledge.upsert."
     one = rd.RestingDocuments(_docs(1), 1)
-    assert one.sentence([_D]) == (
-        f"1 document rests on {_D} and will be marked possibly stale: T0. {tail}"
-    )
+    assert one.sentence([_D]) == f"1 document rests on {_D}, which this call changed: T0. {tail}"
     three = rd.RestingDocuments(_docs(3), 3)
     assert three.sentence([_D]) == (
-        f"3 documents rest on {_D} and will be marked possibly stale: T0; T1; T2. {tail}"
+        f"3 documents rest on {_D}, which this call changed: T0; T1; T2. {tail}"
     )
-    assert three.sentence([_D, _E]).startswith(f"3 documents rest on {_D} and {_E} and will")
-    assert three.sentence([_D, _E, _D]).startswith(f"3 documents rest on {_D}, {_E} and {_D} ")
+    assert three.sentence([_D, _E]).startswith(f"3 documents rest on {_D} and {_E}, which")
+    assert three.sentence([_D, _E, _D]).startswith(
+        f"3 documents rest on {_D}, {_E} and {_D}, which"
+    )
     many = rd.RestingDocuments(_docs(20), 25)
     assert many.sentence([_D]).endswith(f"T18; T19 and 5 more. {tail}")
 

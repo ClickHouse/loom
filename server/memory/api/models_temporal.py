@@ -162,7 +162,8 @@ class MemoryBacklinksOutput(BaseModel):
     related: list[_BacklinkRelated] = Field(default_factory=list)
     # For a decision key: the documents you can read that rest on it, at most `limit`.
     resting_documents: list[RestingDocumentOut] = Field(default_factory=list)
-    # How many such documents you can read, counted up to 1000.
+    # How many you can read of the first 1000 documents resting on it, in (namespace,
+    # source_uri) order.
     resting_documents_total: int = 0
 
 

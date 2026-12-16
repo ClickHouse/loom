@@ -695,9 +695,12 @@ authority bounds what retires.
 When a call changes a decision (a key it superseded, its own key when the claims digest
 moved, or the outcome digest on `decision.outcome`), the answer names the documents that
 rest on it (`server/knowledge/app/resting_documents.py`): one prefix read of
-`loom.document_link_targets` for the keys, then the documents `link_targets.readable`
-lets the caller know of with a live head, at most 20 listed with their titles and the
-count up to 1,000. `memory.backlinks` answers the same list for a decision key.
+`loom.document_link_targets` for the keys, up to 1,000 documents in (namespace,
+source_uri) order; of those, the ones `link_targets.readable` lets the caller know of;
+then one keyed read of `loom.documents` for the live ones and their titles, so the list
+and the count come from the same read. At most 20 are listed. A readable document past
+the first 1,000 is neither listed nor counted. `memory.backlinks` answers the same list
+for a decision key.
 
 ## Storage and rolling upgrades
 

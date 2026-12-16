@@ -394,7 +394,7 @@ What points at one memory: its version chain, the digests whose lineage names it
 | `evidence_count` | `int` | Distinct live evidence items (belief sources) that support this key. |
 | `related` | `list[_BacklinkRelated]` | Other memories sharing an entity with this key, most shared first (up to four shared entities listed per memory). |
 | `resting_documents` | `list[RestingDocumentOut]` | For a decision key: the documents you can read that rest on it, at most `limit`. |
-| `resting_documents_total` | `int` | How many such documents you can read, counted up to 1000. |
+| `resting_documents_total` | `int` | How many you can read of the first 1000 documents resting on it, in (namespace, source_uri) order. |
 
 ## `memory.brief`
 

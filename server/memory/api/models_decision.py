@@ -165,9 +165,10 @@ class DecisionRecordOutput(BaseModel):
     # The `supersedes` keys not superseded, each with why.
     supersedes_skipped: list[SupersedeSkipped] = Field(default_factory=list)
     # Documents you can read that rest on a decision this call changed (one it superseded,
-    # or this key when its claims changed); they will be marked possibly stale. At most 20.
+    # or this key when its claims changed). At most 20.
     resting_documents: list[RestingDocumentOut] = Field(default_factory=list)
-    # How many such documents you can read, counted up to 1000.
+    # How many you can read of the first 1000 documents resting on those decisions, in
+    # (namespace, source_uri) order.
     resting_documents_total: int = 0
     # Request fields not applied: `answered_via` when it was not stored as sent.
     ignored_args: list[str] = Field(default_factory=list)
@@ -295,12 +296,13 @@ class DecisionOutcomeOutput(BaseModel):
     updated: bool
     # memories credited through the run ledger (run.complete memories_used).
     memories_credited: int = 0
-    # Documents you can read that rest on this decision, when the recorded outcome changed;
-    # they will be marked possibly stale. At most 20.
+    # Documents you can read that rest on this decision, when the recorded outcome changed.
+    # At most 20.
     resting_documents: list[RestingDocumentOut] = Field(default_factory=list)
-    # How many such documents you can read, counted up to 1000.
+    # How many you can read of the first 1000 documents resting on this decision, in
+    # (namespace, source_uri) order.
     resting_documents_total: int = 0
-    # Plain-text hint: which documents will be marked, '' when none.
+    # Plain-text hint naming the documents that rest on this decision, '' when none.
     next: str = ""
 
 

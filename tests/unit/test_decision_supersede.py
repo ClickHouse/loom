@@ -13,9 +13,9 @@ import pytest
 from server.core.errors import (
     AuthInsufficientError,
     BackendTimeoutError,
-    BackendUnavailableError,
     LoomServerError,
     NotFoundError,
+    OverloadedError,
     ValidationError,
 )
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -308,18 +308,40 @@ async def test_proposed_with_supersedes_is_refused(monkeypatch: pytest.MonkeyPat
 
 
 @pytest.mark.parametrize(
-    ("failure", "status", "code"),
+    ("failure", "status", "code", "detail"),
     [
-        (TimeoutError("ClickHouse did not answer"), 503, "BACKEND_UNAVAILABLE"),
-        (BackendTimeoutError("the write ran past 60 s"), 504, "BACKEND_TIMEOUT"),
-        (NotFoundError("no such schema"), 500, "INTERNAL_ERROR"),
-        (KeyError("memory_id"), 500, "INTERNAL_ERROR"),
+        (
+            TimeoutError("ClickHouse did not answer"),
+            503,
+            "BACKEND_UNAVAILABLE",
+            {"retry_after_s": 1},
+        ),
+        (
+            BackendTimeoutError("the write ran past 60 s", statement_class="write", timeout_s=60),
+            504,
+            "BACKEND_TIMEOUT",
+            {"statement_class": "write", "timeout_s": 60},
+        ),
+        (
+            OverloadedError("the pool is busy", retry_after_s=30),
+            503,
+            "OVERLOADED",
+            {"retry_after_s": 30},
+        ),
+        (NotFoundError("no such schema"), 500, "INTERNAL_ERROR", {}),
+        (KeyError("memory_id"), 500, "INTERNAL_ERROR", {}),
     ],
 )
 async def test_supersede_failure_names_the_recorded_key(
-    world: _World, monkeypatch: pytest.MonkeyPatch, failure: Exception, status: int, code: str
+    world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: Exception,
+    status: int,
+    code: str,
+    detail: dict[str, Any],
 ) -> None:
-    # 503 only when the store did not answer: a defect answers 500, never a 4xx.
+    # 503 only when the store did not answer: a defect answers 500, never a 4xx. A server
+    # error keeps its code and detail, its retry hint included, under this op's name.
     from server.memory.app import decision as h
 
     followed: list[Any] = []
@@ -330,6 +352,9 @@ async def test_supersede_failure_names_the_recorded_key(
     with pytest.raises(LoomServerError) as failed:
         await h._supersede(record_input(supersedes=[_D]), _NEW, written)
     assert (failed.value.status_code, failed.value.code) == (status, code)
+    assert failed.value.extra.items() >= {**detail, "operation": "decision.record"}.items()
+    hint = detail.get("retry_after_s")
+    assert failed.value.headers() == (None if hint is None else {"Retry-After": str(hint)})
     message = failed.value.message
     assert f"decision {_NEW} is recorded" in message and _D in message
     assert "call decision.record again with the same fields" in message
@@ -356,8 +381,9 @@ async def test_the_same_call_again_supersedes_what_a_failed_call_retired(
     world.fail, world.fail_after_write = TimeoutError("the mirror did not answer"), True
     inp = record_input(supersedes=[_D, _E, _F], user_id="u1", session_id="s1")
     written = h.WrittenDecision(record_id="rec-1", memory_id=_NEW_ID, row=_NEW_ROW)
-    with pytest.raises(BackendUnavailableError):
+    with pytest.raises(LoomServerError) as failed:
         await h._supersede(inp, _NEW, written)
+    assert failed.value.code == "BACKEND_UNAVAILABLE"
     assert sorted(world.retired) == ["team-d", "team-e"] and world.closed == []
     world.fail = None
     result = await h._supersede(inp, _NEW, written)
@@ -379,8 +405,9 @@ async def test_a_retirement_no_read_confirmed_fails_the_call_until_it_is_sent_ag
     world.unconfirmed = {"team-d"}
     inp = record_input(supersedes=[_D, _E], user_id="u1", session_id="s1")
     written = h.WrittenDecision(record_id="rec-1", memory_id=_NEW_ID, row=_NEW_ROW)
-    with pytest.raises(BackendUnavailableError) as failed:
+    with pytest.raises(LoomServerError) as failed:
         await h._supersede(inp, _NEW, written)
+    assert (failed.value.status_code, failed.value.code) == (503, "BACKEND_UNAVAILABLE")
     assert f"decision {_NEW} is recorded" in failed.value.message
     assert {v["memory_id"]: v.get("unconfirmed") for v in world.settled} == {
         "team-d": True,

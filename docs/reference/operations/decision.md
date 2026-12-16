@@ -48,9 +48,9 @@ Close the loop on a decision once reality has answered: record what actually hap
 | `memory_key` | `str` | The decision's key, echoed. |
 | `updated` | `bool` | Always true: a missing decision answers 404 instead. |
 | `memories_credited` | `int` | memories credited through the run ledger (run.complete memories_used). |
-| `resting_documents` | `list[RestingDocumentOut]` | Documents you can read that rest on this decision, when the recorded outcome changed; they will be marked possibly stale. |
-| `resting_documents_total` | `int` | How many such documents you can read, counted up to 1000. |
-| `next` | `str` | Plain-text hint: which documents will be marked, '' when none. |
+| `resting_documents` | `list[RestingDocumentOut]` | Documents you can read that rest on this decision, when the recorded outcome changed. |
+| `resting_documents_total` | `int` | How many you can read of the first 1000 documents resting on this decision, in (namespace, source_uri) order. |
+| `next` | `str` | Plain-text hint naming the documents that rest on this decision, '' when none. |
 
 ## `decision.pr_block`
 
@@ -166,8 +166,8 @@ Record a DECISION as a first-class object — call it whenever you choose betwee
 | `addressed_to` | `str` | The person the decision is for, set by the server (the run's person for an `in_session` decision); '' for anyone. |
 | `superseded_keys` | `list[str]` | The `supersedes` keys superseded behind this decision, in the order sent; the same call sent again answers them here again. |
 | `supersedes_skipped` | `list[SupersedeSkipped]` | The `supersedes` keys not superseded, each with why. |
-| `resting_documents` | `list[RestingDocumentOut]` | Documents you can read that rest on a decision this call changed (one it superseded, or this key when its claims changed); they will be marked possibly stale. |
-| `resting_documents_total` | `int` | How many such documents you can read, counted up to 1000. |
+| `resting_documents` | `list[RestingDocumentOut]` | Documents you can read that rest on a decision this call changed (one it superseded, or this key when its claims changed). |
+| `resting_documents_total` | `int` | How many you can read of the first 1000 documents resting on those decisions, in (namespace, source_uri) order. |
 | `ignored_args` | `list[str]` | Request fields not applied: `answered_via` when it was not stored as sent. |
 | `next` | `str` | Plain-text hint naming the follow-up operations. |
 

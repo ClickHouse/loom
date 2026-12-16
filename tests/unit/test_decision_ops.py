@@ -593,9 +593,8 @@ def test_record_answers_resting_documents_for_superseded_and_revised_keys(env, m
     assert out.superseded_keys == [old] and out.resting_documents_total == 1
     assert [d.title for d in out.resting_documents] == ["Rollback runbook"]
     assert out.next.endswith(
-        f"1 document rests on {old} and {first.memory_key} and will be marked possibly "
-        "stale: Rollback runbook. Tell the user; update the ones you wrote with "
-        "knowledge.upsert."
+        f"1 document rests on {old} and {first.memory_key}, which this call changed: "
+        "Rollback runbook. Tell the user; update the ones you wrote with knowledge.upsert."
     )
     # The same text again, superseding nothing: no key changed, so no document is named.
     again = asyncio.run(h.handle_decision_record(record_input(reasoning="The fix failed review.")))
