@@ -292,6 +292,7 @@ class WrittenDecision(NamedTuple):
 
     record_id: str
     memory_id: str
+    row: Mapping[str, Any]  # the memory row as stored; empty when memory.set stored none
 
 
 async def _write_decision(
@@ -389,7 +390,7 @@ async def _write_decision(
         )
     except Exception as e:  # noqa: BLE001 — the decision is written
         log.warning("decision: closing record check failed for %s: %s", key, e)
-    return WrittenDecision(str(rec_out.record_id), stored.memory_id)
+    return WrittenDecision(str(rec_out.record_id), stored.memory_id, stored._row)
 
 
 async def _checked_statement(
@@ -611,7 +612,11 @@ async def _supersede(
     follows: list[Follow] = []
     try:
         result = await supersede_keys(
-            input, new_key=key, new_memory_id=written.memory_id, follows=follows
+            input,
+            new_key=key,
+            new_memory_id=written.memory_id,
+            new_row=written.row,
+            follows=follows,
         )
     except Exception as e:  # re-raised: the decision is recorded, and the answer names it
         log.warning("decision.record: superseding %s failed for %s: %s", input.supersedes, key, e)

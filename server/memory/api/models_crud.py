@@ -663,6 +663,9 @@ class MemorySetOutput(BaseModel):
     # a merge or a dry run). Chunks are a second way to find the row, not a
     # condition of the write: a chunk failure leaves the row in and this 0.
     chunks_written: int = 0
+    # Not on the wire: the row this write stored, for an in-process caller that ranks it
+    # without reading it back (`standing.behind`); empty when nothing was stored.
+    _row: dict[str, Any] = PrivateAttr(default_factory=dict)
 
 
 class MemoryDeleteInput(_Identity):

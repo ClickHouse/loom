@@ -21,6 +21,7 @@ from server.core.errors import (
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import decision_supersede as ds
 from server.memory.app import decisions as svc
+from server.memory.app.standing import behind as standing_behind
 from tests.unit.decision_inputs import record_input
 
 _NEW = svc.decision_key("deploy", "Roll back or hotfix the 26.5 image?")
@@ -28,6 +29,7 @@ _D = svc.decision_key("deploy", "Ship the hotfix on Fridays?")
 _E = svc.decision_key("deploy", "Pin the base image?")
 _F = svc.decision_key("deploy", "Canary every release?")
 _NEW_ID = "new-row"
+_NEW_ROW = {"memory_id": _NEW_ID, "source_class": "asserted"}  # the decision as stored
 
 
 def _row(mid: str, key: str, *, user: str = "-", session: str = "-", **kw: Any) -> dict:
@@ -93,6 +95,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     async def behind(org, namespace, victims, *, ch=None, known=()):
         assert all(v["superseded_by"] == _NEW_ID for v in victims)
+        assert list(known) == [_NEW_ROW], "the new decision ranks as stored, unread"
         return {v["memory_id"]: w.behind.get(v["memory_id"], 0.5) for v in victims}
 
     async def owe(*, org, namespace, victims, reason, agent=""):
@@ -154,7 +157,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
 async def _supersede(*keys: str, user_id: str = "u1", session_id: str = "s1") -> ds.SupersedeResult:
     inp = record_input(supersedes=list(keys), user_id=user_id, session_id=session_id)
-    return await ds.supersede_keys(inp, new_key=_NEW, new_memory_id=_NEW_ID, follows=[])
+    return await ds.supersede_keys(
+        inp, new_key=_NEW, new_memory_id=_NEW_ID, new_row=_NEW_ROW, follows=[]
+    )
 
 
 def _skipped(result: ds.SupersedeResult) -> dict[str, tuple[str, str]]:
@@ -237,6 +242,40 @@ async def test_pinned_row_is_not_permitted_with_the_unpin_message(world: _World)
     assert result.superseded_keys == [] and world.closed == []
 
 
+@pytest.mark.parametrize(
+    ("source_class", "retired", "kept"),
+    [("asserted", ["team-d"], []), ("external", [], ["team-d"])],
+)
+async def test_the_new_decision_ranks_as_stored_with_no_read_of_it(
+    world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    source_class: str,
+    retired: list[str],
+    kept: list[str],
+) -> None:
+    # Ranked from a read back that failed, the new decision would stand lowest and every
+    # row it names would stay live above it. Its class as stored decides instead.
+    from server.memory import store
+    from server.memory.app import standing as row_standing
+
+    async def unread(*_a: Any, **_k: Any) -> Any:
+        raise TimeoutError("no replica answered")
+
+    monkeypatch.setattr(row_standing, "behind", standing_behind)
+    monkeypatch.setattr(store, "get_by_id", unread)
+    world.rows = [_row("team-d", _D, source_class="asserted")]
+    inp = record_input(supersedes=[_D], user_id="u1", session_id="s1")
+    new_row = {**_NEW_ROW, "source_class": source_class}
+    result = await ds.supersede_keys(
+        inp, new_key=_NEW, new_memory_id=_NEW_ID, new_row=new_row, follows=[]
+    )
+    assert world.retired == retired and [k["memory_id"] for k in world.kept] == kept
+    if retired:
+        assert result.superseded_keys == [_D] and result.skipped == []
+    else:  # an external decision stands below the asserted one it names
+        assert _skipped(result) == {_D: ("not_permitted", ds._OUTRANKED)}
+
+
 async def test_proposed_with_supersedes_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.memory.app import decision as h
 
@@ -270,7 +309,7 @@ async def test_supersede_failure_names_the_recorded_key(
     monkeypatch.setattr(h, "follow_beside_response", lambda **kw: followed.append(kw))
     world.rows = [_row("team-d", _D)]
     world.fail = failure
-    written = h.WrittenDecision(record_id="rec-1", memory_id=_NEW_ID)
+    written = h.WrittenDecision(record_id="rec-1", memory_id=_NEW_ID, row=_NEW_ROW)
     with pytest.raises(LoomServerError) as failed:
         await h._supersede(record_input(supersedes=[_D]), _NEW, written)
     assert (failed.value.status_code, failed.value.code) == (status, code)
@@ -299,7 +338,7 @@ async def test_the_same_call_again_supersedes_what_a_failed_call_retired(
     ]
     world.fail, world.fail_after_write = TimeoutError("the mirror did not answer"), True
     inp = record_input(supersedes=[_D, _E, _F], user_id="u1", session_id="s1")
-    written = h.WrittenDecision(record_id="rec-1", memory_id=_NEW_ID)
+    written = h.WrittenDecision(record_id="rec-1", memory_id=_NEW_ID, row=_NEW_ROW)
     with pytest.raises(BackendUnavailableError):
         await h._supersede(inp, _NEW, written)
     assert sorted(world.retired) == ["team-d", "team-e"] and world.closed == []
@@ -322,7 +361,7 @@ async def test_a_retirement_no_read_confirmed_fails_the_call_until_it_is_sent_ag
     world.rows = [_row("team-d", _D), _row("team-e", _E)]
     world.unconfirmed = {"team-d"}
     inp = record_input(supersedes=[_D, _E], user_id="u1", session_id="s1")
-    written = h.WrittenDecision(record_id="rec-1", memory_id=_NEW_ID)
+    written = h.WrittenDecision(record_id="rec-1", memory_id=_NEW_ID, row=_NEW_ROW)
     with pytest.raises(BackendUnavailableError) as failed:
         await h._supersede(inp, _NEW, written)
     assert f"decision {_NEW} is recorded" in failed.value.message

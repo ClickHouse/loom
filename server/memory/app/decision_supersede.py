@@ -79,16 +79,21 @@ def _may_retire(row: Mapping[str, Any], user_id: str, session_id: str) -> bool:
 
 
 async def supersede_keys(
-    input: DecisionRecordInput, *, new_key: str, new_memory_id: str, follows: list[Follow]
+    input: DecisionRecordInput,
+    *,
+    new_key: str,
+    new_memory_id: str,
+    new_row: Mapping[str, Any],
+    follows: list[Follow],
 ) -> SupersedeResult:
     """Retire the live decision rows of `input.supersedes` the caller may retire behind
-    `new_memory_id`, the row of the decision `new_key` this call wrote, and close the
-    records of the keys left with no live row; each key not superseded is answered with
-    why. The retired pairs go to `follows`. A key whose rows already left behind
-    `new_memory_id` (the same call, sent again after it failed) answers as superseded, and
-    its record closes too. A retirement no read confirmed raises BackendUnavailableError
-    before any record closes. A key outside the caller's read scope answers as one that
-    holds no live decision."""
+    `new_memory_id`, the row of the decision `new_key` this call wrote (`new_row`, as
+    stored, ranks it with no read), and close the records of the keys left with no live
+    row; each key not superseded is answered with why. The retired pairs go to `follows`.
+    A key whose rows already left behind `new_memory_id` (the same call, sent again after
+    it failed) answers as superseded, and its record closes too. A retirement no read
+    confirmed raises BackendUnavailableError before any record closes. A key outside the
+    caller's read scope answers as one that holds no live decision."""
     keys = list(dict.fromkeys(k.strip() for k in input.supersedes))
     unknown = _UNKNOWN.format(namespace=input.namespace)
     wanted = [k for k in keys if k != new_key and is_decision_key(k)]
@@ -100,7 +105,7 @@ async def supersede_keys(
         for r in live
         if _may_retire(r, input.user_id, input.session_id) and not r.get("pinned")
     ]
-    retired, held, outranked = await _retire(input, planned, follows)
+    retired, held, outranked = await _retire(input, planned, new_row, follows)
     superseded: list[str] = []
     skipped: list[SupersedeSkipped] = []
     for key in keys:
@@ -153,17 +158,22 @@ async def _decision_rows(
 
 
 async def _retire(
-    input: DecisionRecordInput, planned: list[dict[str, Any]], follows: list[Follow]
+    input: DecisionRecordInput,
+    planned: list[dict[str, Any]],
+    new_row: Mapping[str, Any],
+    follows: list[Follow],
 ) -> tuple[set[str], set[str], set[str]]:
-    """Retire `planned` as same-key supersession does: the ids whose retirement the
-    re-read confirmed, those left live as pinned or locked, and those left live as
-    outranking their successor (both rows flagged for review). A retirement the re-read
-    could not confirm raises BackendUnavailableError once it is recorded: the same call
-    sent again finds the row behind the new one, or retires it again."""
+    """Retire `planned` behind `new_row` as same-key supersession does: the ids whose
+    retirement the re-read confirmed, those left live as pinned or locked, and those left
+    live as outranking their successor (both rows flagged for review). A retirement the
+    re-read could not confirm raises BackendUnavailableError once it is recorded: the
+    same call sent again finds the row behind the new one, or retires it again."""
     if not planned:
         return set(), set(), set()
     org, ns, ch = input.org, input.namespace, get_client()
-    tracker = _Tracker(await row_standing.behind(org, ns, planned, ch=ch))
+    # Ranked as stored: a read back of the row this call wrote that missed would rank it
+    # lowest, below every row it names.
+    tracker = _Tracker(await row_standing.behind(org, ns, planned, ch=ch, known=[new_row]))
     intent = await owe_retirements(
         org=org, namespace=ns, victims=planned, reason=DECISION_SUPERSEDES, agent=input.agent
     )

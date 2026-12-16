@@ -257,7 +257,9 @@ def env(monkeypatch):
             ch.proposed.add(inp.memory_key)
         else:
             ch.proposed.discard(inp.memory_key)
-        return SimpleNamespace(version=1, memory_id=f"mem-{inp.memory_key}")
+        mid = f"mem-{inp.memory_key}"
+        row = {"memory_id": mid, "source_class": inp.source_class or "asserted"}
+        return SimpleNamespace(version=1, memory_id=mid, _row=row)
 
     async def fake_link(inp):
         calls["link"].append(inp)
@@ -573,9 +575,10 @@ def test_record_answers_resting_documents_for_superseded_and_revised_keys(env, m
     old = svc.decision_key("Deploy", "Hotfix forward on a bad image?")
     named: list[list[str]] = []
 
-    async def supersede(input, *, new_key, new_memory_id, follows):
+    async def supersede(input, *, new_key, new_memory_id, new_row, follows):
         named.append(list(input.supersedes))
         assert new_memory_id == f"mem-{new_key}"
+        assert new_row == {"memory_id": new_memory_id, "source_class": "asserted"}
         return SupersedeResult([old], [])
 
     monkeypatch.setattr(h, "supersede_keys", supersede)
@@ -639,7 +642,7 @@ def test_a_failed_resting_read_lists_none_and_the_decision_stands(env, monkeypat
     ch, calls, h = env
     old = svc.decision_key("Deploy", "Hotfix forward on a bad image?")
 
-    async def supersede(input, *, new_key, new_memory_id, follows):
+    async def supersede(input, *, new_key, new_memory_id, new_row, follows):
         return SupersedeResult([old], [])
 
     async def unread(org, ns, keys, *, cap=20):
