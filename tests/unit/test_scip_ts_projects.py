@@ -384,6 +384,12 @@ def test_delta_selects_a_member_whose_include_glob_names_a_sibling_file(
     assert select_projects_for_delta(projects, ["app/src/a.ts"], checkout=tmp_path) == ["app"]
     assert select_projects_for_delta(projects, ["other-extra.ts"], checkout=tmp_path) == []
     assert select_projects_for_delta(projects, ["other/extra.ts"], checkout=tmp_path) == ["other"]
+    # a glob opening a component right after `..`: the fixed part ends in a
+    # separator, so the container is already the parent — the entry names the
+    # files directly beside the member, one component only
+    _write(tmp_path, "app/tsconfig.json", json.dumps({"include": ["src", "../*.ts"]}))
+    assert select_projects_for_delta(projects, ["root.ts"], checkout=tmp_path) == ["app"]
+    assert select_projects_for_delta(projects, ["other/x.ts"], checkout=tmp_path) == ["other"]
     # the same rule one level down: `../nest/app*.ts` from `app` reaches the
     # sibling directory `nest`, not the member's own directory
     _write(
