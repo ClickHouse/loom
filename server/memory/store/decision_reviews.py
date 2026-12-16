@@ -208,6 +208,45 @@ async def records_of(
     return RecordsRead(by_id, frozenset(over))
 
 
+# S-R5: the decisions whose current content is the correction of the person who attests
+# it. Both IN tuples read the raw UUID column; `n` is the number of candidates, which
+# bounds the distinct ids answered.
+_CORRECTED_SQL: Final = f"""
+SELECT DISTINCT toString(memory_id) AS mid
+FROM {TABLE}
+WHERE org = {{org:String}}
+  AND (namespace, memory_id) IN {{pairs:Array(Tuple(String, UUID))}}
+  AND action = 'correct'
+  AND (namespace, memory_id, actor, sha256_after)
+      IN {{quads:Array(Tuple(String, UUID, String, String))}}
+LIMIT {{n:UInt32}}
+"""
+
+
+async def corrected_in_review(
+    org: str, candidates: Sequence[tuple[str, str, str, str]], *, ch: _CHClient | None = None
+) -> set[str]:
+    """The memory ids among `candidates`, each (namespace, memory_id, folded actor, content
+    hash), whose content is that actor's correction: a `correct` record of theirs whose
+    `sha256_after` is the content, the edit they confirmed in the same review. Each id as
+    the candidate names it."""
+    named = {mid: m for _ns, m, _a, _s in candidates if (mid := _uuid_text(m))}
+    quads = sorted({(ns, _uuid_text(m), actor, sha) for ns, m, actor, sha in candidates})
+    quads = [q for q in quads if q[1]]
+    if not quads:
+        return set()
+    rows = await (ch or _default_client()).query_all(
+        _CORRECTED_SQL,
+        {
+            "org": org,
+            "pairs": sorted({(ns, mid) for ns, mid, _a, _s in quads}),
+            "quads": quads,
+            "n": len(quads),
+        },
+    )
+    return {named[str(r["mid"])] for r in rows if str(r["mid"]) in named}
+
+
 async def attested_without_records(
     org: str, namespace: str, *, limit: int, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:

@@ -2879,6 +2879,8 @@ pub enum ConfirmationState {
     Confirmed,
     #[serde(rename = "corrected")]
     Corrected,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2924,6 +2926,8 @@ pub enum CheckFlagOutCategory {
     Term,
     #[serde(rename = "term_near")]
     TermNear,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2939,6 +2943,8 @@ pub enum CheckFlagOutField {
     Alternatives,
     #[serde(rename = "quote")]
     Quote,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3029,6 +3035,12 @@ pub enum UseGuidanceReasonsItem {
     StageUndecided,
     #[serde(rename = "document_replaced")]
     DocumentReplaced,
+    #[serde(rename = "discussion_unconfirmed")]
+    DiscussionUnconfirmed,
+    #[serde(rename = "check_flags_open")]
+    CheckFlagsOpen,
+    #[serde(rename = "source_removed")]
+    SourceRemoved,
     #[serde(other)]
     Unknown,
 }
@@ -7554,6 +7566,12 @@ pub struct MemoryGetOutput {
         deserialize_with = "present_nullable"
     )]
     pub caller_review: Option<Option<MemoryGetOutputCallerReview>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub use_guidance: Option<Option<UseGuidance>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -31708,6 +31726,8 @@ pub struct QueueRow {
     pub caller_participant: bool,
     #[serde(default = "default_queue_row_caller_review")]
     pub caller_review: QueueRowCallerReview,
+    #[serde(default = "default_queue_row_use_guidance")]
+    pub use_guidance: Option<UseGuidance>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -40178,7 +40198,11 @@ pub struct PostingsState {
 pub struct DecisionStage {
     pub total: Integer,
     pub confirmed: Integer,
+    #[serde(default = "default_decision_stage_pinned")]
+    pub pinned: Integer,
     pub unconfirmed: Integer,
+    #[serde(default = "default_decision_stage_process_checked")]
+    pub process_checked: Integer,
     pub source_changed: Integer,
     pub outcome_known: Integer,
 }
@@ -56488,6 +56512,12 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub use_guidance: Option<Option<UseGuidance>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub superseded_by: Option<String>,
@@ -61170,6 +61200,8 @@ pub struct MemoryGetByIdOutput {
     pub caller_participant: Option<bool>,
     #[serde(default = "default_memory_get_by_id_output_caller_review")]
     pub caller_review: Option<MemoryGetByIdOutputCallerReview>,
+    #[serde(default = "default_memory_get_by_id_output_use_guidance")]
+    pub use_guidance: Option<UseGuidance>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -103661,6 +103693,9 @@ fn default_queue_row_caller_participant() -> bool {
 fn default_queue_row_caller_review() -> QueueRowCallerReview {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_queue_row_use_guidance() -> Option<UseGuidance> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_decision_review_queue_output_older_total() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -104985,6 +105020,12 @@ fn default_knowledge_inspect_output_postings() -> Option<PostingsState> {
 }
 fn default_decision_totals_refs() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_decision_stage_pinned() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_decision_stage_process_checked() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_decision_totals_all_documents() -> Option<DocumentDecisions> {
     serde_json::from_str("null").expect("schema default")
@@ -108576,6 +108617,9 @@ fn default_memory_get_by_id_output_caller_participant() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_get_by_id_output_caller_review() -> Option<MemoryGetByIdOutputCallerReview> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_get_by_id_output_use_guidance() -> Option<UseGuidance> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_health_output_harmed_ever() -> Integer {

@@ -745,7 +745,7 @@ export interface CodeLesson {
 
 export interface UseGuidance {
   next_step: "inspect_only" | "clarify_dispute" | "recheck_source" | "obtain_review" | "validate_lead" | "follow_if_applicable";
-  reasons: Array<"diagnostic_only" | "evidence_refuted" | "not_pursued" | "dispute_unresolved" | "source_recheck_needed" | "code_recheck_needed" | "event_recheck_needed" | "upstream_recheck_needed" | "decision_recheck_needed" | "review_pending" | "review_hash_mismatch" | "required_evidence_unknown" | "procedure_candidate" | "human_review_current" | "process_review_current" | "no_attestation" | "review_unknown" | "source_asserted" | "source_unchanged" | "code_unchanged" | "freshness_unknown" | "dispute_unknown" | "stage_undecided" | "document_replaced">;
+  reasons: Array<"diagnostic_only" | "evidence_refuted" | "not_pursued" | "dispute_unresolved" | "source_recheck_needed" | "code_recheck_needed" | "event_recheck_needed" | "upstream_recheck_needed" | "decision_recheck_needed" | "review_pending" | "review_hash_mismatch" | "required_evidence_unknown" | "procedure_candidate" | "human_review_current" | "process_review_current" | "no_attestation" | "review_unknown" | "source_asserted" | "source_unchanged" | "code_unchanged" | "freshness_unknown" | "dispute_unknown" | "stage_undecided" | "document_replaced" | "discussion_unconfirmed" | "check_flags_open" | "source_removed">;
   source_class: "asserted" | "extracted" | "observed" | "derived" | "imported" | "external" | "unknown";
   lifecycle: GuidanceLifecycle;
   review: "human" | "process" | "stale" | "none" | "unknown";
@@ -4973,6 +4973,7 @@ export interface QueueRow {
   review_refusal_text?: Record<string, string>;
   caller_participant?: boolean;
   caller_review?: "" | "confirm" | "correct" | "reject";
+  use_guidance?: UseGuidance | null;
 }
 
 export interface QueueItem {
@@ -7545,7 +7546,9 @@ export interface DocumentDecisions {
 export interface DecisionStage {
   total: number;
   confirmed: number;
+  pinned?: number;
   unconfirmed: number;
+  process_checked?: number;
   source_changed: number;
   outcome_known: number;
 }
@@ -11542,6 +11545,7 @@ export interface MemoryGetOutput {
   review_refusal_text?: Record<string, string> | null;
   caller_participant?: boolean | null;
   caller_review?: "" | "confirm" | "correct" | "reject" | null;
+  use_guidance?: UseGuidance | null;
   superseded_by?: string;
   duplicate_of?: string;
   conflict_verdict?: string;
@@ -12734,6 +12738,7 @@ export interface MemoryGetByIdOutput {
   review_refusal_text?: Record<string, string> | null;
   caller_participant?: boolean | null;
   caller_review?: "" | "confirm" | "correct" | "reject" | null;
+  use_guidance?: UseGuidance | null;
 }
 
 export interface MemoryHealthInput {

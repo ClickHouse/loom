@@ -49,7 +49,6 @@ from server.memory.api.models_procedure import ProcedureMatchInput
 from server.memory.api.models_profile import ProfileRenderInput
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
 from server.memory.api.models_trust import QuoteOut
-from server.memory.api.models_upstream import UpstreamFlag
 from server.memory.api.models_working_memory import WorkingMemoryRenderInput
 from server.memory.app.decision_trust import TrustFields, apply_trust, trust_fields
 from server.memory.app.instruction_hide import drop_stated
@@ -65,7 +64,7 @@ from server.memory.app.serve_line import (
     pack_hits,
     printed_scope_label,
 )
-from server.memory.app.stack import recall_guidance_with_events
+from server.memory.app.stack import RecallGuidance, recall_guidance_with_events
 from server.memory.domain import (
     code_change,
     memory_stage,
@@ -102,7 +101,6 @@ from server.memory.domain.context_layout import (
 from server.memory.domain.cut_mark import rest_call
 from server.memory.domain.decision_statement import memory_value, states_reason
 from server.memory.domain.entity_identity import hidden_name_line
-from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.evidence_pack import (
     EvidenceItem,
     OtherDefinitions,
@@ -527,7 +525,8 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
         author = author_label([entry.actor]) if layer in STACK_ROW_LAYERS else ""
         cited = label_part(f"{layer}/{entry.memory_key}")
         # A pinned or recent row is decided, and neither is refuted nor set aside (the stack
-        # leaves both out): only an event, an upstream change or its scope labels it.
+        # leaves both out): only an event, an upstream change, its scope or an unconfirmed
+        # meeting or chat decision labels it.
         event = getattr(entry, "event", None)
         label = served_label.line_label(
             "",
@@ -536,11 +535,14 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
             not_current="",
             upstream=getattr(entry, "_upstream_change", None),
             scope=getattr(entry, "_scope_label", ""),
+            unconfirmed=served_label.unconfirmed_of(entry),
         )
-        labels.append(label)
+        gone = _gone_label(guidance[-1])
+        labels.append(label + gone)
         # Every stored line prints `by=`, the caller's own too: the flag says whose it is.
         writer_shown = writer_shown or bool(event and event.writer)
-        lines.append(one_item(f"- [{cited}{author}] {served_label.lead(label)}{entry.value}"))
+        lead = served_label.lead(label)
+        lines.append(one_item(f"- [{cited}{author}{gone}] {lead}{entry.value}"))
     legend = served_label.legend(labels, writer_shown=writer_shown)
     st.put(
         "memory_stack",
@@ -642,12 +644,10 @@ def _startup_listing(
     return ident, shape
 
 
-async def _listed_guidance(
-    org: str, rows: list[Any]
-) -> tuple[list[UseGuidance], list[EventFlag | None], list[UpstreamFlag | None]]:
+async def _listed_guidance(org: str, rows: list[Any]) -> RecallGuidance:
     """The use guidance of each listed row, built on the revision the listing read, the
-    event flag of each row that is out of date and the newest change of each row a memory
-    it rests on changed."""
+    event flag of each row that is out of date, the newest change of each row a memory
+    it rests on changed, and each decision's trust fields."""
     return await recall_guidance_with_events(
         org,
         [
@@ -709,15 +709,22 @@ async def _pack_startup_recall(st: _PackState) -> None:
     for h in hits:
         note_row(h.row)  # the revision this recall read
 
-    guidance, flags, upstream = await _listed_guidance(input.org, [h.row for h in hits])
+    guidance, flags, upstream, trust = await _listed_guidance(input.org, [h.row for h in hits])
     labels = [
         # No undecided row is listed: a pinned idea prints the option alone, and only an
-        # event, an upstream change or the row's scope labels a row. The listing leaves out
-        # refuted and set-aside rows too (`standing_only`), so none prints that label.
+        # event, an upstream change, the row's scope or an unconfirmed meeting or chat
+        # decision labels a row. The listing leaves out refuted and set-aside rows too
+        # (`standing_only`), so none prints that label.
         served_label.line_label(
-            "", "", flag, not_current="", upstream=changed, scope=printed_scope_label(h)
+            "",
+            "",
+            flag,
+            not_current="",
+            upstream=changed,
+            scope=printed_scope_label(h),
+            unconfirmed=served_label.unconfirmed_of(t),
         )
-        for h, flag, changed in zip(hits, flags, upstream, strict=True)
+        for h, flag, changed, t in zip(hits, flags, upstream, trust, strict=True)
     ]
     evidence = [
         EvidenceItem(
@@ -744,6 +751,7 @@ async def _pack_startup_recall(st: _PackState) -> None:
             use_guidance=use_guidance,
             kind_state=kind_state(r.memory_type, r.tags),
             changed_in=session_change.changed_in(getattr(r, "tags", None)),
+            discussion_labels=_gone_label(use_guidance),
         )
         for h, use_guidance, flag, changed, label in zip(
             hits, guidance, flags, upstream, labels, strict=True
@@ -870,24 +878,28 @@ def _other_guide_item(namespace: str, guide: Any, room: int) -> str:
 
 
 def _other_pins(
-    namespace: str,
-    pins: list[Any],
-    listed: list[tuple[UseGuidance, EventFlag | None, UpstreamFlag | None]],
-    room: int,
+    namespace: str, pins: list[Any], listed: RecallGuidance, room: int
 ) -> PackedEvidence:
     """Another namespace's pinned rows as evidence lines of at most `room` characters,
     in the order listed (newest first), each with its use guidance and its label (out of
-    date, upstream changed, or its scope), from `listed`. Every line names its writer:
-    none of them is in the `memories` section, where a line with no `by=` is the
-    reader's own."""
+    date, upstream changed, its scope, or an unconfirmed meeting or chat decision), from
+    `listed`, the guidance read of `pins`. Every line names its writer: none of them is
+    in the `memories` section, where a line with no `by=` is the reader's own."""
     evidence = [
         EvidenceItem(
             citation=f"memory:{namespace}/{r.memory_key}",
             text=memory_stage.decided_value(_value_text(r.value)),
-            # A pin is decided: only an event, an upstream change or its scope labels it.
-            # Listed as the startup recall lists, with no refuted or set-aside row.
+            # A pin is decided: only an event, an upstream change, its scope or an
+            # unconfirmed meeting or chat decision labels it. Listed as the startup recall
+            # lists, with no refuted or set-aside row.
             served_label=served_label.line_label(
-                "", "", flag, not_current="", upstream=changed, scope=line_scope_label(r.tags)
+                "",
+                "",
+                flag,
+                not_current="",
+                upstream=changed,
+                scope=line_scope_label(r.tags),
+                unconfirmed=served_label.unconfirmed_of(t),
             ),
             source="fact",
             group=f"fact:{namespace}",
@@ -902,8 +914,11 @@ def _other_pins(
             author=author_label([getattr(r, "actor", "")]),
             use_guidance=use_guidance,
             kind_state=kind_state(r.memory_type, r.tags),
+            discussion_labels=_gone_label(use_guidance),
         )
-        for r, (use_guidance, flag, changed) in zip(pins, listed, strict=True)
+        for r, use_guidance, flag, changed, t in zip(
+            pins, listed.guidance, listed.flags, listed.upstream, listed.trust, strict=True
+        )
     ]
     return pack_evidence(evidence, char_budget=room, max_per_group=_OTHER_NAMESPACE_PINS)
 
@@ -951,19 +966,23 @@ async def _pack_other_namespaces(st: _PackState) -> None:
     shown: list[str] = []
     pins_cut: list[str] = []
     # One guidance read for the pins of every namespace served.
-    all_guidance, all_flags, all_upstream = await _listed_guidance(
-        input.org, [pin for other in served for pin in other.pins]
-    )
-    listed = iter(zip(all_guidance, all_flags, all_upstream, strict=True))
+    listed = await _listed_guidance(input.org, [pin for other in served for pin in other.pins])
+    start = 0
     for other in served:
         guide = _other_guide_item(other.namespace, other.guide, (room + 1) // 2)
-        listed_pins = [next(listed) for _ in other.pins]
+        end = start + len(other.pins)
         packed = _other_pins(
             other.namespace,
             other.pins,
-            listed_pins,
+            RecallGuidance(
+                listed.guidance[start:end],
+                listed.flags[start:end],
+                listed.upstream[start:end],
+                listed.trust[start:end],
+            ),
             room - (len(guide) + 1 if guide else 0),
         )
+        start = end
         if guide:
             parts.append(guide)
             citations.append(f"guide:{other.namespace}/{other.guide.revision}")
@@ -1249,9 +1268,13 @@ async def _pack_decisions_from_hits(
             contradicted_on=str(getattr(h, "contradicted_by_user", "") or ""),
             upstream=getattr(h, "upstream_change", None),
             scope=printed_scope_label(h),
+            # The section's own trust read, which a hit served without its fields has too.
+            unconfirmed=served_label.unconfirmed_of(t if t is not None else h),
         )
         quote = _turn_quote(t)
         turn = _turn_labels(t, quote)
+        if t is not None and t.source_gone:
+            turn += served_label.SOURCE_GONE_LABEL
         labels.append(label + turn)
         served = served_label.text(
             excerpt, stage, str(getattr(h, "memory_type", "") or ""), json_text=True
@@ -1389,6 +1412,7 @@ def _hit_evidence(
         contradicted_on=str(getattr(h, "contradicted_by_user", "") or ""),
         upstream=getattr(h, "upstream_change", None),
         scope=printed_scope_label(h),
+        unconfirmed=served_label.unconfirmed_of(h),
     )
     return EvidenceItem(
         citation=_hit_citation(h, home),
@@ -1412,7 +1436,16 @@ def _hit_evidence(
         kind_state=getattr(h, "kind_state", None),
         changed_in=changed_in,
         rest_call=rest_call(h),
+        discussion_labels=_gone_label(getattr(h, "use_guidance", None)),
     )
+
+
+def _gone_label(guidance: UseGuidance | None) -> str:
+    """The bracket label ` source_gone=true` of a decision a person keeps after its
+    document was removed, which its guidance, decided with its trust fields, names
+    (`source_removed`); "" for any other row."""
+    removed = guidance is not None and "source_removed" in guidance.reasons
+    return served_label.SOURCE_GONE_LABEL if removed else ""
 
 
 def _asks_taken_up(st: _PackState) -> bool:

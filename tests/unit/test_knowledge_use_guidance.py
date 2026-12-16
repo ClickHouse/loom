@@ -527,3 +527,16 @@ def test_fresh_section_is_code_unchanged() -> None:
 def test_unknown_section_is_freshness_unknown() -> None:
     g = document_guidance("asserted", code_state="unknown")
     assert g.freshness.code == "unknown" and "freshness_unknown" in g.reasons
+
+
+def test_a_document_hit_reads_no_decision_reason() -> None:
+    """`source_removed` and the lead reasons are a decision's own: a document whose source
+    is missing still asks for a recheck, and its guidance decided again at another code
+    state names none of them."""
+    from server.memory.domain.use_guidance import at_code_state
+
+    g = document_guidance("extracted", "missing")
+    assert g.next_step == "recheck_source" and "source_recheck_needed" in g.reasons
+    for guidance in (g, at_code_state(g, "changed")):
+        named = {"discussion_unconfirmed", "check_flags_open", "source_removed"}
+        assert not named & set(guidance.reasons)

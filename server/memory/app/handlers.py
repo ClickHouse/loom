@@ -54,7 +54,7 @@ from server.memory.api.models_instructions import InstructionRef
 from server.memory.api.models_kinds import kind_state
 from server.memory.api.models_upstream import UpstreamChange
 from server.memory.app import graph_write_marks, past_time, pg_admission, webhooks
-from server.memory.app.decision_trust import apply_trust, row_trust, wanted_trust_fields
+from server.memory.app.decision_trust import apply_row_trust, row_trust
 from server.memory.app.extract.line_isolation import in_line_rows
 from server.memory.app.get_output import (
     duplicate_of_shown,
@@ -735,7 +735,11 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         instruction_refs(),
         upstream(),
         row_trust(
-            input.org, row, wanted_trust_fields(input.fields), with_reviews=input.include_reviews
+            input.org,
+            row,
+            input.fields,
+            with_reviews=input.include_reviews,
+            guidance_op="memory.get",
         ),
     )
     out = row_output(
@@ -756,7 +760,7 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         upstream_changes_more=more,
         **served,
     )
-    apply_trust(out, trust)
+    apply_row_trust(out, trust)
     return out
 
 
@@ -2092,7 +2096,9 @@ async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOut
             input.org, row.namespace, str(row.memory_id), sha, op="memory.get_by_id"
         ),
         upstream_changes(input.org, row, scope=request_scope(), op="memory.get_by_id"),
-        row_trust(input.org, row, with_reviews=input.include_reviews),
+        row_trust(
+            input.org, row, with_reviews=input.include_reviews, guidance_op="memory.get_by_id"
+        ),
     )
     out = _by_id_output(
         row,
@@ -2102,5 +2108,5 @@ async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOut
         upstream_changes=changed,
         upstream_changes_more=more,
     )
-    apply_trust(out, trust)
+    apply_row_trust(out, trust)
     return out

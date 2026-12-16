@@ -1401,6 +1401,35 @@ const OFFSET_PART =
   "offset=: how far into the recording the first cited turn starts, as m:ss, or as N/m:ss when it is " +
   "in recording file N of a meeting stopped and started, while link= opens the recording at its start";
 
+// The parts that explain an unconfirmed meeting or chat decision and a kept one whose
+// document was removed (server/memory/domain/served_label.py).
+const UNCONFIRMED_PART =
+  "unconfirmed meeting or chat: mined from a meeting or chat and confirmed by no person, so treat it " +
+  "as a lead and cite the speaker and time";
+const SOURCE_GONE_PART =
+  "source_gone=true: the document it was mined from was removed, so its quote can no longer be checked";
+
+test("the unconfirmed and source-gone parts stay only while a kept line carries their labels", () => {
+  const lead =
+    "- [decision:app/store by=loom-decisions date=2026-11-03 speaker=Ana%20Ruiz source_gone=true] " +
+    "(unconfirmed meeting) pick a store";
+  const pack = memories([
+    ["", legend(UNCONFIRMED_PART, SOURCE_GONE_PART, SPEAKER_PART)],
+    ["decision:app/store", lead],
+  ]);
+  assert.deepEqual(recalled(renderRecall(pack, []).text), [
+    legend(UNCONFIRMED_PART, SOURCE_GONE_PART, SPEAKER_PART),
+    lead,
+  ]);
+  // A line with neither label drops both parts.
+  const plain = "- [decision:app/store by=loom-decisions date=2026-11-03 speaker=Ben] pick a store";
+  const none = memories([
+    ["", legend(UNCONFIRMED_PART, SOURCE_GONE_PART, SPEAKER_PART)],
+    ["decision:app/store", plain],
+  ]);
+  assert.deepEqual(recalled(renderRecall(none, []).text), [legend(SPEAKER_PART), plain]);
+});
+
 test("the parts that explain who spoke and when stay while a kept line carries their labels", () => {
   const said =
     "- [memory:app/sync by=human:ben date=2026-11-03 speaker=Ben,Ana at=14:12Z offset=12:34 " +

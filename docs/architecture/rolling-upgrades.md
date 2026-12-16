@@ -7003,6 +7003,20 @@ full stop covers it.
      returns. No rollback goes below rule 336 once any `rests_on` or `decision` mark row
      exists, as rule 336 says. The mixed-version gate does not check this rule.
 
+362. **Served labels, guidance reasons and inspect buckets** (no migration): the
+     `use_guidance` reasons `discussion_unconfirmed`, `check_flags_open` and
+     `source_removed`, the served labels `(unconfirmed meeting)`, `(unconfirmed chat)`
+     and ` source_gone=true` with their legend parts, and `use_guidance` on
+     `memory.get`, `memory.get_by_id` and the review queue's rows are N's only and
+     additive: a client that branches on `next_step` reads both builds, and one that
+     lists reasons reads three new values from N. `knowledge.inspect` changes meaning,
+     which is a break: N counts `confirmed` as a person's confirmation at the current
+     content and adds `pinned` and `process_checked`, while N-1 answers the old
+     `confirmed` (pinned or attested) without them, so the same namespace reads more
+     confirmed decisions on an N-1 replica. The dashboard reads a missing `pinned` or
+     `process_checked` as 0. Nothing is stored: a rollback leaves nothing behind, and no
+     erasure is affected. The mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

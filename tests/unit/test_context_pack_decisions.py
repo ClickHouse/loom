@@ -7,6 +7,7 @@ One memory.search feeds two planes on the wire: facts stay in
 from __future__ import annotations
 
 import asyncio
+import re
 from types import SimpleNamespace as NS
 from typing import Any
 
@@ -739,3 +740,129 @@ def test_a_recorded_decision_line_is_unchanged(monkeypatch: pytest.MonkeyPatch) 
     assert "- [ns/d1 by=unknown] 2026-11-03 " in dec
     assert "date=" not in dec
     assert "speaker=" not in dec and served_label.SPEAKER_PART not in dec
+
+
+# ------------------------------------------------------------------ unconfirmed leads
+
+
+def test_an_unconfirmed_meeting_decision_reads_as_a_lead(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a meeting decision no person confirmed reads as a decision to follow, or
+    when its legend part prints after the turn parts or with a "; " or a quote in it."""
+    from datetime import UTC, datetime
+
+    later = _quote(
+        speaker="Ana Ruiz",
+        offset_start_ms=5_000,
+        said_at=datetime(2026, 11, 3, 14, 20, tzinfo=UTC),
+        recording_file=2,
+    )
+    _mined_world(monkeypatch, later, files=2)
+    dec = _pack().sections["decisions"]
+    assert dec.count("(unconfirmed meeting)") == 1
+    assert "speaker=Ana%20Ruiz at=14:20Z offset=2/0:05 " in dec
+    legend = dec.splitlines()[0]
+    order = [
+        legend.index(part)
+        for part in (
+            served_label.UNCONFIRMED_PART,
+            served_label.SPEAKER_PART,
+            served_label.AT_PART,
+            served_label.OFFSET_PART,
+        )
+    ]
+    assert order == sorted(order)
+    assert "N/m:ss" in served_label.OFFSET_PART
+    assert served_label.SOURCE_GONE_PART not in dec
+    for part in (served_label.UNCONFIRMED_PART, served_label.SOURCE_GONE_PART):
+        assert "; " not in part and not re.search(r"[\"']", part), part
+
+
+def test_a_kept_decision_whose_document_left_says_source_gone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a decision a person kept after its document was removed prints no
+    `source_gone=true`, or its legend part prints after the turn parts."""
+    from dataclasses import replace
+
+    from server.memory.app import decision_trust
+    from server.memory.domain.lineage import REMOVAL_CAUSES
+
+    _mined_world(monkeypatch, _quote(), files=1)
+    read = decision_trust.decision_sources.edges_of_decisions
+
+    async def kept(org: str, keys: list[Any]) -> dict[Any, Any]:
+        out = await read(org, keys)
+        return {
+            k: [replace(e, state="kept", cause=REMOVAL_CAUSES[0]) for e in edges]
+            for k, edges in out.items()
+        }
+
+    monkeypatch.setattr(decision_trust.decision_sources, "edges_of_decisions", kept)
+    dec = _pack().sections["decisions"]
+    assert " link=https://zoom.us/rec/share/x source_gone=true]" in dec
+    legend = dec.splitlines()[0]
+    assert legend.index(served_label.SOURCE_GONE_PART) < legend.index(served_label.SPEAKER_PART)
+
+
+def test_a_confirmed_or_corrected_meeting_decision_prints_no_label(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a meeting decision a person confirmed, or corrected and confirmed in one
+    review, still reads as a lead."""
+    from dataclasses import replace
+
+    from server.memory.app import context_pack
+    from server.memory.domain.review_state import Confirmation
+
+    _mined_world(monkeypatch, _quote(), files=1)
+    read = context_pack._decision_trust
+    for state in ("confirmed", "corrected"):
+
+        async def reviewed(input: Any, hits: list[Any], state: str = state) -> list[Any]:
+            found = await read(input, hits)
+            return [t and replace(t, confirmation=Confirmation(state=state)) for t in found]
+
+        monkeypatch.setattr(context_pack, "_decision_trust", reviewed)
+        dec = _pack().sections["decisions"]
+        assert "unconfirmed" not in dec, state
+        assert served_label.UNCONFIRMED_PART not in dec, state
+
+
+def test_a_cut_from_the_end_keeps_the_source_gone_bracket(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bracket and the label print before the text: a section cut inside the line's
+    text keeps both."""
+    from dataclasses import replace
+
+    from server.memory.app import decision_trust
+    from server.memory.domain.lineage import REMOVAL_CAUSES
+
+    _mined_world(monkeypatch, _quote(), files=1)
+    read = decision_trust.decision_sources.edges_of_decisions
+
+    async def kept(org: str, keys: list[Any]) -> dict[Any, Any]:
+        out = await read(org, keys)
+        return {
+            k: [replace(e, state="kept", cause=REMOVAL_CAUSES[0]) for e in edges]
+            for k, edges in out.items()
+        }
+
+    monkeypatch.setattr(decision_trust.decision_sources, "edges_of_decisions", kept)
+    whole = _pack().sections["decisions"]
+    kept_to = whole.index("(unconfirmed meeting)") + len("(unconfirmed meeting)")
+    tokens = (kept_to + 16) // 4 + 2  # the cut keeps the budget less its marker
+    assert tokens * 4 < len(whole)
+    cut = asyncio.run(
+        handle_context_pack(
+            ContextPackInput(
+                org="o",
+                namespace="ns",
+                agent="a",
+                query="store",
+                section_token_budgets={"decisions": tokens},
+            )
+        )
+    ).sections["decisions"]
+    assert cut.endswith("[truncated]") and len(cut) < len(whole)
+    assert " source_gone=true] (unconfirmed meeting)" in cut

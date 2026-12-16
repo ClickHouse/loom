@@ -7637,6 +7637,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # 200 first pages of 20 in a namespace of 150,000 extractor decisions (75,000 mined
     # from 25,000 meetings and Slack conversations) measured p50 207 ms and p99 235 ms
     # with the default 30-day window, and p50 316 ms and p99 403 ms with window_days 0.
+    # Each row also decides its `use_guidance` from the reads above: three runs of 200
+    # pages of 20 of 40 decisions mined from meetings measured p50 115 ms and p99 143 to
+    # 145 ms, where one run against a build without it measured p50 112 ms and p99 126 ms.
     "decision.review_queue": 2000,
     # A strict identity read of the names (150 ms), the preview counts in the 150 ms
     # left; a commit adds the audit row, the identity key and the decision's rows.
@@ -8607,7 +8610,16 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # reads against a build without the review fields, alternated with these, measured
     # p50 37 ms and p99 46 ms for memory.get, p50 53 ms and p99 73 ms for
     # memory.get_by_id: after a person's first read their spellings and grant come from
-    # the caches. A second run moved each p99 by up to 12 ms, under both budgets.
+    # the caches. A second run moved each p99 by up to 12 ms, under both budgets. The
+    # same read round also decides the row's `use_guidance` when the caller wants it: its
+    # code-link, source and event reads side by side, each cut at 50 ms
+    # (`decision_trust.ROW_GUIDANCE_TIMEOUT_S`). Against a local server, timed over HTTP
+    # after 20 warm-up calls, three runs of 200 reads by a writer, cycling over 40
+    # decisions each mined from its own meeting with a located quote, measured p50 48 ms
+    # and p99 56 to 83 ms for memory.get, p50 64 to 66 ms and p99 80 to 93 ms for
+    # memory.get_by_id; one run against a build without the guidance measured p50 46 ms
+    # and p99 59 ms, and p50 63 ms and p99 80 ms. The guidance adds 30 ms to memory.get's
+    # shape and 15 ms to memory.get_by_id's.
     # "audited_decision": both, the audit-row wait and the trust read: the "audited"
     # figure plus what "decision" adds to the base budget. Not measured.
     # "decision_reviews": `include_reviews` on a decision: the trust read, the caller's
@@ -8618,14 +8630,14 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # that figure.
     "memory.get": {
         "audited": 75,
-        "decision": 60,
-        "audited_decision": 110,
+        "decision": 90,
+        "audited_decision": 140,
         "decision_reviews": 150,
     },
     "memory.get_by_id": {
         "audited": 100,
-        "decision": 90,
-        "audited_decision": 140,
+        "decision": 105,
+        "audited_decision": 155,
         "decision_reviews": 150,
     },
     "memory.history": {"audited": 130},

@@ -247,7 +247,12 @@ service account's attestation, a writer's own and one made before an edit do not
 and a row with no stored content hash does not pass. The row must also be live and of a
 status a default search serves, whatever `include_duplicates`, `include_superseded` and
 `include_proposed` say. A hit's `verified` is true for any live attestation, so it does
-not tell these rows apart; the filter does.
+not tell these rows apart; the filter does. One writer's own attestation counts: a
+decision whose current content is a reviewer's correction (`decision.review
+action=correct`), which made them its writer, passes while nobody else confirmed it,
+since the review records hold that person's `correct` record with that content as its
+result. The check reads those records once per filtered pass, for the decisions that
+fail only on that rule, and drops them when the read fails.
 
 The filter runs on the ranked pool before the page is cut, so the page fills with
 reviewed rows from below the unfiltered cut, and the pool is widened by

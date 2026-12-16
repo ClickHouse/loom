@@ -8764,6 +8764,9 @@ class UseGuidance(TypedDict, total=False):
                 "dispute_unknown",
                 "stage_undecided",
                 "document_replaced",
+                "discussion_unconfirmed",
+                "check_flags_open",
+                "source_removed",
             ]
         ]
     ]
@@ -14701,6 +14704,7 @@ class QueueRow(TypedDict, total=False):
     review_refusal_text: NotRequired[dict[str, str]]
     caller_participant: NotRequired[bool]
     caller_review: NotRequired[Literal["", "confirm", "correct", "reject"]]
+    use_guidance: NotRequired[Optional["UseGuidance"]]
 
 
 class QueueItem(TypedDict, total=False):
@@ -18140,7 +18144,9 @@ class DecisionStage(TypedDict, total=False):
 
     total: Required[int]
     confirmed: Required[int]
+    pinned: NotRequired[int]
     unconfirmed: Required[int]
+    process_checked: NotRequired[int]
     source_changed: Required[int]
     outcome_known: Required[int]
 
@@ -23219,6 +23225,7 @@ class MemoryGetOutput(TypedDict, total=False):
     review_refusal_text: NotRequired[Optional[dict[str, str]]]
     caller_participant: NotRequired[Optional[bool]]
     caller_review: NotRequired[Optional[Literal["", "confirm", "correct", "reject"]]]
+    use_guidance: NotRequired[Optional["UseGuidance"]]
     superseded_by: NotRequired[str]
     duplicate_of: NotRequired[str]
     conflict_verdict: NotRequired[str]
@@ -24859,6 +24866,7 @@ class MemoryGetByIdOutput(TypedDict, total=False):
     review_refusal_text: NotRequired[Optional[dict[str, str]]]
     caller_participant: NotRequired[Optional[bool]]
     caller_review: NotRequired[Optional[Literal["", "confirm", "correct", "reject"]]]
+    use_guidance: NotRequired[Optional["UseGuidance"]]
 
 
 class MemoryHealthInput(TypedDict, total=False):

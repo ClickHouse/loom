@@ -8,7 +8,16 @@ review actions it offers; a service account's confirm is a process check it cann
 withdraw; a person corrects a meeting decision, marks it wrong and reopens it, and the
 extractor's re-mine neither writes the meeting's wording back nor brings the marked quote
 back; a mark withdrawn at once reopens the decision; and the record store's keyset pages
-and pair reads name each decision once.
+and pair reads name each decision once. A meeting decision no person confirmed reads as a
+lead (`use_guidance`) by id and on the queue until a person confirms it, and
+knowledge.inspect counts it unconfirmed; a reviewer's confirmed correction passes
+`reviewed_only`. A decision marked wrong is purged by a privacy removal of its meeting,
+stays marked through a restorable delete, a restore and a re-mine, is retired once its
+mark is withdrawn, and a kept one marked wrong is purged by a later privacy removal. A
+legal hold's release keeps it marked when it carries out a held retirement and purges it
+when it carries out a held privacy removal. An edge the uploader's erasure stamped keeps
+its cause through a mark, a withdraw and the review leg, and the next pass purges the
+decision.
 
 The decisions are written and read over HTTP; the meeting, its mining and the store's
 statements run in-process. Runs under both authorities (the `integration-postgres` job
@@ -18,6 +27,7 @@ names the file). Skips without LOOM_BASE_URL and LOOM_CH_HOST.
 from __future__ import annotations
 
 import random
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -39,6 +49,7 @@ DECISION = {
     "alternatives": ["float on the latest tag"],
 }
 ANA, BO, WRITER, VIC = "ana@loom.test", "bo@loom.test", "wren@loom.test", "vic@loom.test"
+UPLOADER = "u-upload"
 
 
 def _person(org: str, ns: str, subject: str, role: str = "writer") -> str:
@@ -443,6 +454,19 @@ class _Meeting(_Team):
         return {r.memory_key: r.action for r in report.records}
 
 
+class _Upload(_Meeting):
+    """A team whose namespace holds a decision the extractor mined from a document
+    UPLOADER wrote."""
+
+    async def mine(self) -> dict[str, Any]:
+        self.uri = f"doc://upload-{uuid.uuid4().hex[:8]}.md"
+        with lineage.as_person(self.org, [self.ns], f"{UPLOADER}@loom.test", UPLOADER):
+            await lineage.add(self.org, self.ns, self.uri)
+        self.key = (await lineage.mine(self.org, self.ns, self.uri))[0]
+        mid = (await lineage.rows(self.org, self.ns))[self.key]["memory_id"]
+        return self.by_id(mid)
+
+
 @pytest.fixture
 async def meeting_model(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """This process's client connected and the fake model chosen on purpose (the
@@ -574,3 +598,382 @@ async def test_a_reopen_commits_the_postgres_head_and_search_reads_it_active(
 
     hit = wait_until(served, max_wait=60, description="the reopened decision in search")
     assert hit is not None and hit.get("status", "active") == "active", hit
+
+
+def _leads(team: _Team, memory_id: str) -> dict[str, Any]:
+    """The decision's use guidance, as memory.get_by_id serves it."""
+    guidance = team.by_id(memory_id).get("use_guidance")
+    assert guidance is not None, "a decision read by id carries its use guidance"
+    return dict(guidance)
+
+
+def _decided(team: _Team) -> dict[str, Any]:
+    """The namespace's decided decisions citing its documents, as knowledge.inspect
+    counts them."""
+    out = team.call("knowledge.inspect", sample_limit=0)
+    return dict(out["decisions"]["all_documents"]["decided"])
+
+
+def _queued(team: _Meeting, memory_id: str) -> dict[str, Any] | None:
+    rows = team.call("decision.review_queue", ANA, memory_key=team.key, window_days=0)["rows"]
+    return next((r for r in rows if r["memory_id"] == memory_id), None)
+
+
+@pytest.mark.asyncio
+async def test_an_unconfirmed_meeting_decision_reads_as_a_lead_until_a_person_confirms_it(
+    control_plane_url: str, meeting_model: None
+) -> None:
+    """AC-T9 and AC-T18: fails when memory.get_by_id or the queue serves a meeting decision
+    no person confirmed as one to follow, when a confirmation does not make its review
+    `human`, when both withdrawals leave it `human`, or when knowledge.inspect counts it in
+    the wrong bucket."""
+    team = _Meeting(control_plane_url, "decision-leads")
+    row = await team.mine()
+    mid = row["memory_id"]
+    g = _leads(team, mid)
+    assert (g["next_step"], g["review"]) == ("validate_lead", "none"), g
+    named = [r for r in g["reasons"] if r in ("no_attestation", "discussion_unconfirmed")]
+    assert named == ["no_attestation", "discussion_unconfirmed"], g
+    queued = _queued(team, mid)
+    assert queued is not None and queued["use_guidance"]["next_step"] == "validate_lead"
+    assert "discussion_unconfirmed" in queued["use_guidance"]["reasons"]
+
+    decided = _decided(team)
+    assert (decided["total"], decided["confirmed"], decided["unconfirmed"]) == (1, 0, 1), decided
+
+    team.review(ANA, row, "confirm")
+    team.review(BO, row, "confirm")
+    g = _leads(team, mid)
+    assert g["review"] == "human" and "discussion_unconfirmed" not in g["reasons"], g
+    decided = _decided(team)
+    assert (decided["confirmed"], decided["pinned"], decided["unconfirmed"]) == (1, 0, 0)
+
+    team.review(ANA, row, "withdraw")
+    assert _leads(team, mid)["review"] == "human"  # B still stands
+    team.review(BO, row, "withdraw")
+    g = _leads(team, mid)
+    assert g["review"] == "none" and "discussion_unconfirmed" in g["reasons"], g
+
+
+@pytest.mark.asyncio
+async def test_a_reviewers_confirmed_correction_passes_a_reviewed_only_search(
+    control_plane_url: str, meeting_model: None
+) -> None:
+    """AC-T11: fails when a decision whose head is the reviewer's own correction, which
+    nobody else confirmed, is dropped by `reviewed_only`, or when an unreviewed one is
+    served."""
+    team = _Meeting(control_plane_url, "decision-reviewed-only")
+    row = await team.mine()
+
+    def served() -> list[str]:
+        hits = team.call(
+            "memory.search",
+            ANA,
+            agent="*",
+            query="We ship the export on Monday.",
+            top_k=10,
+            reviewed_only=True,
+            bodies="full",
+        )["results"]
+        return [h["memory_key"] for h in hits]
+
+    assert team.key not in served()
+    team.review(
+        ANA,
+        row,
+        "correct",
+        if_match_sha256=row["content_sha256"],
+        fields={"outcome": "We ship the export on Monday."},
+    )
+    keys = wait_until(lambda: served() or None, max_wait=60, description="the corrected decision")
+    assert team.key in (keys or []), keys
+
+
+# ------------------------------------------------------------------ refused edges
+
+
+@pytest.fixture
+async def cascading(meeting_model: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "decision_cascade_enabled", True)
+
+
+async def _cascade(team: _Meeting) -> None:
+    """One sweep of the namespace, as the lineage worker runs it."""
+    from collections import Counter
+
+    from server.memory.app import decision_cascade
+
+    await lineage.projected(team.org, team.ns)
+    await decision_cascade.cascade_namespace(team.org, team.ns, [team.ns], Counter())
+
+
+async def _edge(team: _Meeting) -> dict[str, Any]:
+    (edge,) = await lineage.edges(team.org, memory_key=team.key)
+    return edge
+
+
+async def _until_purged(team: _Meeting) -> list[dict[str, Any]]:
+    """Cascade passes until every edge left of the decision is `deleted`, at most 30; the
+    edges left. A purge under the cause `erasure` leaves none."""
+    for _ in range(30):
+        await _cascade(team)
+        edges = await lineage.edges(team.org, memory_key=team.key)
+        if all(e["state"] == "deleted" for e in edges):
+            break
+    return edges
+
+
+async def _standing(team: _Meeting) -> tuple[str, str, str]:
+    """The head row's status, and its edge's state and cause."""
+    edge = await _edge(team)
+    return await team.status(), str(edge["state"]), str(edge["cause"])
+
+
+async def _erase_uploads(org: str, user_id: str) -> None:
+    """The user erasure's steps for the documents `user_id` wrote, in the saga's order:
+    the Postgres authority's heads, the edges quoting them (stamped `erasure`, with no
+    removal record), then the documents."""
+    from server.core import pg
+    from server.erasure.store import steps_lineage, steps_memory, steps_pg
+
+    if pg.enabled():
+        await steps_pg.delete_pg_knowledge_by_user(org, user_id)
+    assert await steps_lineage.scrub_user_edges(org, user_id) >= 1
+    await steps_memory.delete_documents_by_user(org, user_id)
+
+
+async def _records_of(team: _Meeting, memory_id: str) -> int:
+    from server.core.ch import get_client
+
+    row = await get_client().query_one(
+        "SELECT count() AS n FROM loom.decision_reviews"
+        " WHERE org = {org:String} AND memory_id = {id:UUID}",
+        {"org": team.org, "id": memory_id},
+    )
+    return int((row or {}).get("n") or 0)
+
+
+@pytest.mark.asyncio
+async def test_a_decision_marked_wrong_whose_meeting_a_privacy_removal_takes_is_purged(
+    control_plane_url: str, cascading: None
+) -> None:
+    """I16-1: fails when a refused decision outlives a privacy removal of its meeting: a
+    row of its key, a review record of its id, or an edge that keeps its quotes."""
+    team = _Meeting(control_plane_url, "refused-privacy")
+    row = await team.mine()
+    team.review(ANA, row, "reject", if_match_sha256=row["content_sha256"])
+    assert (await _edge(team))["state"] == "refused"
+    await lineage.privacy_remove(team.org, team.ns, team.uri)
+    (edge,) = await _until_purged(team)
+    assert (edge["state"], edge["quotes"]) == ("deleted", "[]"), edge
+    assert team.key not in await lineage.rows(team.org, team.ns)
+    assert await _records_of(team, row["memory_id"]) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_decision_marked_wrong_whose_meeting_is_deleted_stays_marked(
+    control_plane_url: str, cascading: None
+) -> None:
+    """I16-2: fails when a restorable delete of the meeting retires a decision a person
+    marked wrong, or moves its refused edge."""
+    team = _Meeting(control_plane_url, "refused-delete")
+    row = await team.mine()
+    team.review(ANA, row, "reject", if_match_sha256=row["content_sha256"])
+    await lineage.delete(team.org, team.ns, team.uri)
+    await _cascade(team)
+    await _cascade(team)
+    assert await team.status() == "rejected"
+    assert (await lineage.rows(team.org, team.ns))[team.key]["tombstoned_at"] is None
+    assert (await _edge(team))["state"] == "refused"
+
+
+@pytest.mark.asyncio
+async def test_a_mark_withdrawn_after_the_meeting_left_lets_the_cascade_retire_it(
+    control_plane_url: str, cascading: None
+) -> None:
+    """I16-4: fails when the withdraw leaves the edge refused, or when the next pass does
+    not retire the reopened decision as deleted."""
+    team = _Meeting(control_plane_url, "refused-withdraw")
+    row = await team.mine()
+    team.review(ANA, row, "reject", if_match_sha256=row["content_sha256"])
+    await lineage.delete(team.org, team.ns, team.uri)
+    team.review(ANA, row, "withdraw")
+    assert (await _edge(team))["state"] == "live"
+    for _ in range(30):
+        await _cascade(team)
+        if (await _edge(team))["state"] == "retired":
+            break
+    edge = await _edge(team)
+    assert (edge["state"], edge["cause"]) == ("retired", "deleted"), edge
+    assert (await lineage.rows(team.org, team.ns))[team.key]["tombstoned_at"] is not None
+
+
+@pytest.mark.asyncio
+async def test_a_restored_meeting_mined_again_writes_nothing_over_a_mark(
+    control_plane_url: str, cascading: None
+) -> None:
+    """I16-3: fails when a restore and a re-mine bring a decision marked wrong back."""
+    from server.knowledge.api.models_knowledge import KnowledgeRestoreInput
+    from server.knowledge.app.restore import handle_knowledge_restore
+
+    team = _Meeting(control_plane_url, "refused-restore")
+    row = await team.mine()
+    team.review(ANA, row, "reject", if_match_sha256=row["content_sha256"])
+    await lineage.delete(team.org, team.ns, team.uri)
+    await _cascade(team)
+    await handle_knowledge_restore(
+        KnowledgeRestoreInput(org=team.org, namespace=team.ns, source_uri=team.uri)
+    )
+    await _cascade(team)
+    assert (await team.remine()).get(team.key) != "written"
+    assert await team.status() == "rejected"
+    assert (await _edge(team))["state"] == "refused"
+
+
+@pytest.mark.asyncio
+async def test_a_decision_kept_after_its_meeting_left_then_marked_wrong_is_purged_later(
+    control_plane_url: str, cascading: None
+) -> None:
+    """I16-5: fails when a mark leaves a kept edge kept, or when a later privacy removal
+    does not purge the decision, or a restore brings it back."""
+    from server.knowledge.api.models_knowledge import KnowledgeRestoreInput
+    from server.knowledge.app.restore import handle_knowledge_restore
+
+    team = _Meeting(control_plane_url, "refused-kept")
+    await team.mine()
+    await lineage.delete(team.org, team.ns, team.uri)
+    await lineage.pin(team.org, team.ns, team.key)
+    for _ in range(30):
+        await _cascade(team)
+        if (await _edge(team))["state"] == "kept":
+            break
+    assert (await _edge(team))["state"] == "kept"
+    pinned = team.by_id(str((await lineage.rows(team.org, team.ns))[team.key]["memory_id"]))
+    assert pinned["source_gone"] is True
+    # marking wrong a pinned decision needs a namespace admin
+    team.call(
+        "decision.review",
+        memory_id=pinned["memory_id"],
+        action="reject",
+        if_match_sha256=pinned["content_sha256"],
+    )
+    assert (await _edge(team))["state"] == "refused"
+    await lineage.privacy_remove(team.org, team.ns, team.uri)
+    await _until_purged(team)
+    assert team.key not in await lineage.rows(team.org, team.ns)
+    out = await handle_knowledge_restore(
+        KnowledgeRestoreInput(org=team.org, namespace=team.ns, source_uri=team.uri)
+    )
+    assert out.restored is False
+    assert team.key not in await lineage.rows(team.org, team.ns)
+
+
+@pytest.mark.asyncio
+async def test_a_released_hold_retiring_the_meeting_leaves_a_decision_marked_wrong(
+    control_plane_url: str, cascading: None
+) -> None:
+    """I16-6 (a): fails when a held retirement that a release carries out (the documents
+    deleted, the record `removed`) retires a decision a person marked wrong, moves its
+    refused edge, or gives it the release's audit reason as a cause."""
+    from server.knowledge.api.models_knowledge import KnowledgeBulkDeleteInput
+    from server.knowledge.app import document_removals
+    from server.knowledge.app.writes import handle_knowledge_bulk_delete
+    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+    from server.memory.domain.provenance import pipeline_actor
+
+    team = _Meeting(control_plane_url, "refused-release")
+    row = await team.mine()
+    team.review(ANA, row, "reject", if_match_sha256=row["content_sha256"])
+    deferred = await document_removals.defer_restorable(
+        team.org,
+        team.ns,
+        {team.uri: (1,)},
+        cause="store_retired",
+        source_name="calls",
+        pass_id="p_hold",
+        actor=SYNC_WORKER_ACTOR,
+    )
+    assert deferred == 1
+    record = await document_removals.removal_of(team.org, team.ns, team.uri)
+    assert record is not None and record.state == "deferred", record
+    with pipeline_actor(SYNC_WORKER_ACTOR):
+        await handle_knowledge_bulk_delete(
+            KnowledgeBulkDeleteInput(org=team.org, namespace=team.ns, source_uris=[team.uri])
+        )
+    assert await document_removals.set_state(
+        team.org, team.ns, [record], "removed", pass_id="p_release"
+    )
+    await _cascade(team)
+    await _cascade(team)
+    assert await _standing(team) == ("rejected", "refused", "")
+    assert (await lineage.rows(team.org, team.ns))[team.key]["tombstoned_at"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_released_hold_removing_the_meeting_for_privacy_purges_a_decision_marked_wrong(
+    control_plane_url: str, cascading: None
+) -> None:
+    """I16-6 (b): fails when a privacy removal a legal hold deferred, carried out over its
+    own `deferred` record, leaves a decision a person marked wrong, a review record of it
+    or a quote on its edge, or gives the edge the release's audit reason as a cause."""
+    from server.knowledge.app import document_removals
+
+    team = _Meeting(control_plane_url, "refused-held")
+    row = await team.mine()
+    team.review(ANA, row, "reject", if_match_sha256=row["content_sha256"])
+    await lineage.privacy_remove(team.org, team.ns, team.uri, held=True)
+    held = await document_removals.removal_of(team.org, team.ns, team.uri)
+    assert held is not None and (held.state, held.cause) == ("deferred", "retention"), held
+    await lineage.privacy_remove(team.org, team.ns, team.uri)
+    done = await document_removals.removal_of(team.org, team.ns, team.uri)
+    assert done is not None and (done.removal_id, done.state) == (held.removal_id, "removed")
+    (edge,) = await _until_purged(team)
+    assert (edge["state"], edge["quotes"], edge["cause"]) == ("deleted", "[]", "retention")
+    assert team.key not in await lineage.rows(team.org, team.ns)
+    assert await _records_of(team, row["memory_id"]) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_decision_marked_wrong_after_its_uploaders_erasure_is_purged(
+    control_plane_url: str, cascading: None
+) -> None:
+    """I16-8: fails when a mark rewrites the live edge the uploader's erasure stamped
+    (`erasure`, no removal record), or when the next pass leaves the decision, a review
+    record of it or its edge (a purge under `erasure` deletes every edge of the key)."""
+    team = _Upload(control_plane_url, "refused-erased")
+    row = await team.mine()
+    await _erase_uploads(team.org, UPLOADER)
+    team.review(ANA, row, "reject", if_match_sha256=row["content_sha256"])
+    assert await _standing(team) == ("rejected", "live", "erasure")
+    assert await _until_purged(team) == []
+    assert team.key not in await lineage.rows(team.org, team.ns)
+    assert await _records_of(team, row["memory_id"]) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_mark_withdrawn_after_the_uploaders_erasure_leaves_the_decision_to_the_purge(
+    control_plane_url: str, cascading: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """I16-9: fails when a withdraw or the review leg moves the refused edge the uploader's
+    erasure stamped back to live or clears its cause, or when the next cascade pass leaves
+    the reopened decision, a review record of it or its edge."""
+    from server.memory.app import decision_review
+    from server.settings import settings
+
+    team = _Upload(control_plane_url, "refused-erased-withdraw")
+    row = await team.mine()
+    team.review(ANA, row, "reject", if_match_sha256=row["content_sha256"])
+    assert (await _edge(team))["state"] == "refused"
+    await _erase_uploads(team.org, UPLOADER)
+    team.review(ANA, row, "withdraw")
+    assert await _standing(team) == ("active", "refused", "erasure")
+    monkeypatch.setattr(settings, "decision_cascade_enabled", False)
+    assert await decision_review.review_fleet_ready()
+    await decision_review.review_records_leg(team.org, (), stop_at=time.monotonic() + 60)
+    assert await _standing(team) == ("active", "refused", "erasure")
+    monkeypatch.setattr(settings, "decision_cascade_enabled", True)
+    assert await _until_purged(team) == []
+    assert team.key not in await lineage.rows(team.org, team.ns)
+    assert await _records_of(team, row["memory_id"]) == 0
