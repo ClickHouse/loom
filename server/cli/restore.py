@@ -528,7 +528,9 @@ async def _reconcile(
     # A head queued after a failed erasure or redaction would publish what it left.
     shared = 0 if failed else await _shared_heads(ch, store, live=live, steps=steps)
     conversations = await _conversations(ch, store, after, failed=failed, live=live, steps=steps)
-    return max(shared, conversations)
+    # Once every step before it completed, as the conversation steps.
+    offloads = 0 if failed or conversations else await _context_offloads(ch, store, steps=steps)
+    return max(shared, conversations, offloads)
 
 
 async def _reopen_org_deletions(point: datetime, steps: list[StepTime]) -> None:
@@ -699,6 +701,26 @@ async def _conversation_states(
             print(f"loom reconcile: conversation state reconcile failed: {e}", file=sys.stderr)
             return 1
         step.rows = done.rows
+        print(f"  {done.line()}")
+    return 0
+
+
+async def _context_offloads(ch: Any, store: Restored, *, steps: list[StepTime]) -> int:
+    """Under the Postgres authority, the context offload heads whose bytes the restore left
+    in no store deleted once the erasures ran again (`offload_restore`): 0, or 1 with its
+    failure on one line."""
+    from server.core import pg
+    from server.memory.app import offload_restore
+
+    if not pg.enabled():
+        return 0
+    with _timed(steps, "context_offloads") as step:
+        try:
+            done = await offload_restore.reconcile(store, ch=ch)
+        except Exception as e:  # noqa: BLE001 — a failure is reported on one line, not a traceback
+            print(f"loom reconcile: context offload reconcile failed: {e}", file=sys.stderr)
+            return 1
+        step.rows = done.deleted
         print(f"  {done.line()}")
     return 0
 
