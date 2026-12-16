@@ -5,9 +5,11 @@
  * address through `serverShown`: without any `user:password@`, query or fragment, where
  * a credential can ride. `checkBaseUrl` is the check a client makes of the address it
  * is built on, so every text of that client names an address shown as given.
+ * `checkOpName` is the check a call by name makes of its op name.
  */
 
 import { classed, LoomError } from "./errors.js";
+import { HEADER_TEXT } from "./runtime.js";
 
 /** What a text holds in place of a server address that cannot be shown. No client takes it as an address. */
 export const SERVER_PLACEHOLDER = "<server-url>";
@@ -18,6 +20,12 @@ export const SERVER_PLACEHOLDER = "<server-url>";
  * slash, so an `@` after one is not the end of a user info.
  */
 const USER_INFO = /^([a-z][a-z0-9+.-]*:\/\/)[^/\\?#]*@/i;
+
+/** An op name: two or more parts joined by `.`, each an ASCII letter followed by ASCII letters, digits and `_`. */
+const OP_NAME = /^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+$/;
+
+/** The longest op name a refusal repeats: a line of a log holds it whole. */
+const MAX_OP_NAME_SHOWN = 64;
 
 /** Whether `URL`, the parser a request is sent with, reads `url` as an http(s) URL; it reads none without a host. */
 function sendable(url: string): boolean {
@@ -58,6 +66,20 @@ export function checkBaseUrl(baseUrl: string, who = "Transport"): void {
   const advice = shown === SERVER_PLACEHOLDER && baseUrl.includes("@") ? "; an @ in its path is written %40" : "";
   throw classed(
     new LoomError(`${who}: baseUrl must be an http(s) URL without user:password@, query or fragment${advice}`),
+    "input",
+    false,
+  );
+}
+
+/**
+ * Refuse a value that is no op name before a request is built on it. The refusal
+ * repeats the value only when it is 1 to `MAX_OP_NAME_SHOWN` characters of printable ASCII.
+ */
+export function checkOpName(name: unknown): void {
+  if (typeof name === "string" && OP_NAME.test(name)) return;
+  const shown = typeof name === "string" && name.length <= MAX_OP_NAME_SHOWN && HEADER_TEXT.test(name);
+  throw classed(
+    new LoomError(`${shown ? name : "the op name given"}: not an op name a request can carry`),
     "input",
     false,
   );

@@ -40,6 +40,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from loom._address import op_path
 from loom.errors import LoomError
 from loom.run import RECALL_READ_PATHS, run_header
 from loom.transport import Transport, consumer_label, first_key
@@ -339,7 +340,8 @@ class ReferenceClient:
         `client_timeout_s` where that is longer, which the transport this client built
         applies to the read alone (`_timeout_for`). The transport retries per its policy
         and waits out a 429 for at most `max_retry_wait_s`; a failure is a
-        `CallResult(ok=False)` unless `fail_soft=False`."""
+        `CallResult(ok=False)` unless `fail_soft=False`. A name that is no dotted
+        identifier fails with a `ValueError` and nothing is sent."""
         body: dict[str, Any] = dict(payload or {})
         if with_identity:
             body = {**self.identity(op), **body}
@@ -348,7 +350,7 @@ class ReferenceClient:
         t0 = time.perf_counter()
         try:
             r = await self._transport.post_with_meta(
-                f"/v1/{op}",
+                op_path(op),
                 body,
                 timeout_s=timeout_s if timeout_s is not None else self._timeout_for(op),
                 **self._run_label(),

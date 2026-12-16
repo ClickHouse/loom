@@ -25,6 +25,7 @@ import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -645,6 +646,65 @@ class LoomClientTest {
     assertThrows(
         SessionProtectionUnavailableException.class,
         () -> clients.get(0).withAutomaticCapture().call("memory get", Map.of()));
+  }
+
+  /** What is wrong with {@code thrown} as the op-name refusal {@code text}, or null. */
+  private static String wrongRefusal(RuntimeException thrown, String text) {
+    if (thrown.getClass() != IllegalArgumentException.class) {
+      return "threw " + thrown.getClass().getSimpleName();
+    }
+    if (!text.equals(thrown.getMessage())) {
+      return "said another text";
+    }
+    if (thrown.getCause() != null || thrown.getSuppressed().length != 0) {
+      return "has a cause";
+    }
+    return null;
+  }
+
+  /**
+   * The shared op name vectors, the file the other clients read: a name the table marks as sent
+   * is posted to /v1/&lt;op&gt;, and any other name is refused with the vector's text before a
+   * request is built. A failure names the vector, never its op.
+   */
+  @Test
+  void aCallByNameGivesEachSharedOpNameVectorItsOutcome() throws IOException {
+    Path file =
+        Path.of(System.getProperty("basedir", ".")).resolve("../testdata/op_name_vectors.json");
+    JsonNode vectors = JSON.readTree(file.toFile()).get("vectors");
+    RecordingStore store = new RecordingStore();
+    LoomClient client = onAddress(urlWithUser()).sessionProtection(store).build();
+    List<String> failures = new ArrayList<>();
+    int refused = 0;
+    for (JsonNode vector : vectors) {
+      String op = vector.get("op").asText();
+      boolean sent = vector.get("sent").asBoolean();
+      refused += sent ? 0 : 1;
+      int before = seen.size();
+      String wrong;
+      try {
+        client.call(op, Map.of());
+        boolean posted =
+            seen.size() == before + 1
+                && "POST".equals(seen.get(before).method())
+                && ("/v1/" + op).equals(seen.get(before).path());
+        wrong = !sent ? "was sent" : posted ? null : "went elsewhere";
+      } catch (RuntimeException e) {
+        wrong = sent ? "was refused" : wrongRefusal(e, vector.get("text").asText());
+        if (wrong == null && seen.size() != before) {
+          wrong = "was requested";
+        }
+      }
+      if (wrong != null) {
+        failures.add(vector.get("name").asText() + ": " + wrong);
+      }
+    }
+    assertEquals(List.of(), failures);
+    // A table without rows of both outcomes would pass the loop.
+    assertTrue(refused > 0 && seen.size() > 0);
+    assertEquals(vectors.size() - refused, seen.size());
+    assertEquals(0, store.reads.get());
+    assertEquals(0, store.marks.get());
   }
 
   @Test

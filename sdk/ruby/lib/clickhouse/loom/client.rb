@@ -79,7 +79,10 @@ module ClickHouse
       # for each level, and a value that holds itself recurses to the bound before it is
       # refused.
       WRITE_DEPTH_LIMIT = 256
-      private_constant :UNCHECKED, :BYTE_ORDER_MARK, :WRITE_DEPTH_LIMIT
+      # An op name: two or more parts joined by a dot, each an ASCII letter followed by
+      # ASCII letters, digits and underscores. \A and \z: ^ and $ end at a line.
+      OP_NAME = /\A[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+\z/
+      private_constant :UNCHECKED, :BYTE_ORDER_MARK, :WRITE_DEPTH_LIMIT, :OP_NAME
 
       # The bound identity sent with every call ("org", "namespace", "agent"; blank ones left out).
       attr_reader :identity
@@ -166,7 +169,13 @@ module ClickHouse
       # or of an op the generated table does not know, the client reads its store and
       # raises AutomaticCaptureSuppressed once it reads anything but :clean; a client
       # without a store raises SessionProtectionUnavailable. Nothing is sent either way.
+      #
+      # An op name is a String of two or more parts joined by a dot, each an ASCII letter
+      # followed by ASCII letters, digits and underscores. Any other +op+ raises
+      # ArgumentError before anything is sent and before the store is read; the message
+      # repeats +op+ only when it is 1 to 64 characters of printable ASCII.
       def call(op, input = nil, idempotency_key: nil, retry_policy: nil, automatic_capture: false)
+        check_op_name!(op)
         spec = Generated::OPS[op]
         sent = @identity.merge((input || {}).transform_keys(&:to_s))
         policy = RetryPolicy.resolve(@retry_policy, retry_policy, "call #{op}")
@@ -576,13 +585,22 @@ module ClickHouse
         end
       end
 
-      # Where +op+ is posted. The base URL parsed when the client was built, so an address
-      # URI() refuses here is refused for the op name. Raised with no cause, so the op name
-      # is all the error names.
+      # Where +op+ is posted. The base URL parsed when the client was built and +op+ is an
+      # op name, so URI() reads the address.
       def request_uri(op)
         URI("#{@base_url}/v1/#{op}")
-      rescue URI::InvalidURIError
-        raise ArgumentError, "#{op}: not an op name a request can carry", cause: nil
+      end
+
+      # Refuses an +op+ that is no op name. The error has no cause, so the op name is all
+      # it can name, and it repeats that only when it is 1 to 64 characters of printable
+      # ASCII: a line of a log holds it whole.
+      def check_op_name!(op)
+        # A String that is not ASCII, or whose bytes are no valid text, reaches no pattern.
+        ascii = op.is_a?(String) && op.ascii_only?
+        return if ascii && op.match?(OP_NAME)
+
+        shown = ascii && op.match?(/\A[\x20-\x7E]{1,64}\z/)
+        raise ArgumentError, "#{shown ? op : "the op name given"}: not an op name a request can carry", cause: nil
       end
 
       # A 2xx answer is decoded as the check of a client with a store decodes it.
