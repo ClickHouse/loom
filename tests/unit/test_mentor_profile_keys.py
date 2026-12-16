@@ -219,6 +219,28 @@ def test_the_brief_names_no_key_the_ledger_no_longer_holds(
     assert _named(out.model_dump_json()) == []
 
 
+def test_the_brief_names_no_key_or_prefix_under_the_rules_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = _wired(monkeypatch)
+    assert tm._codes(tm._profile()) >= _KEYED
+    # The ledger still holds the key and the prefix, each one under its rule's count.
+    ch.by_marker[tm.M_HOT] = [
+        {
+            "max_sets_one_key": mentor_rules.HOT_SET_PER_SESSION - 1,
+            "max_gets_one_key": 40,
+            "hot_set_key": _LEASE,
+            "hot_get_key": _POINTER,
+        }
+    ]
+    ch.by_marker[tm.M_PREFIX] = [
+        {"top_prefix_sets": mentor_rules.RECORDS_MIN_SAME_PREFIX - 1, "top_prefix": _PREFIX}
+    ]
+    out = _brief()  # the profile is still cached
+    assert {h.code for h in out.hints} >= _KEYED
+    assert _named(out.model_dump_json()) == []
+
+
 def test_the_brief_names_the_read_key_when_the_hint_fired_on_reads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -341,9 +363,11 @@ def test_no_outlet_names_a_key_once_its_ledger_rows_are_scrubbed(
     assert m.cached_profile("o", "ns", "bot") is profile
     told = {name: outlet("bot") for name, outlet in _OUTLETS.items()}
     told["brief"] = _brief("bot").model_dump_json()
+    # The key the ledger now holds most was written once, under the rule's count: the
+    # brief does not name it as the key the hint is about.
     for outlet, text in told.items():
         assert "coordination_loop" in text, outlet
-        assert _named(text, (lease, prefix, ERASED)) == [], (outlet, text)
+        assert _named(text, (lease, prefix, ERASED, "user-a/note")) == [], (outlet, text)
 
     clock[0] += 2
     again = asyncio.run(m.mentor_profile("o", "ns", "bot"))

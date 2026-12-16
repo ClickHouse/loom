@@ -1957,14 +1957,16 @@ burst of new namespaces do not queue ahead of requests. A call that finds that m
 flight starts none; a later call of the same agent starts it, and its profile hints arrive
 later.
 
-A hint on a response, in a pack or at the MCP handshake gives counts and names no memory
-key. `coordination_loop` says how often one key was written or read in one session, and
-`records_for_identities` how many numbered writes share one prefix. `mentor.brief` names
-that key (`evidence.key`) and that prefix (`evidence.top_prefix`): it reads them from the
-request ledger at each brief, so it names what the ledger holds at that moment. The entry
-is absent when no key or prefix in the ledger reaches the rule's threshold at that moment,
-or when the read fails (`mentor.brief: keys_unread` in `degraded`). A server process keeps
-a profile's counts for the profile's lifetime, never a key.
+A hint from the agent's profile gives counts and names no memory key, on a response, in a
+pack and at the MCP handshake. A hint fired by a call's own arguments can name the key
+that call sent (`set_churn`). `coordination_loop` says how often one key was written or
+read in one session, and `records_for_identities` how many numbered writes share one
+prefix. `mentor.brief` names that key (`evidence.key`) and that prefix
+(`evidence.top_prefix`): it reads them from the request ledger at each brief, so it names
+what the ledger holds at that moment. The entry is absent when no key or prefix in the
+ledger reaches the rule's threshold at that moment, or when the read fails
+(`mentor.brief: keys_unread` in `degraded`). A server process keeps a profile's counts for
+the profile's lifetime, never a key.
 
 A brief's `usage_evidence` lists what the agent's use of Loom shows, one rung each, with
 who recorded it (`server`: Loom saw it; `client`: a caller reported it, unverified). The
