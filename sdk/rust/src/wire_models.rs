@@ -89094,6 +89094,22 @@ pub struct SessionBriefSummary {
     pub age_seconds: Integer,
     #[serde(default = "default_session_brief_summary_brief_chars")]
     pub brief_chars: Integer,
+    #[serde(default = "default_session_brief_summary_repo")]
+    pub repo: String,
+    #[serde(default = "default_session_brief_summary_branches_count")]
+    pub branches_count: Integer,
+    #[serde(default = "default_session_brief_summary_branches")]
+    pub branches: Vec<String>,
+    #[serde(default = "default_session_brief_summary_repos")]
+    pub repos: Vec<String>,
+    #[serde(default = "default_session_brief_summary_closed_at")]
+    pub closed_at: Option<String>,
+    #[serde(default = "default_session_brief_summary_closed_by")]
+    pub closed_by: String,
+    #[serde(default = "default_session_brief_summary_branch_saved_at")]
+    pub branch_saved_at: Option<String>,
+    #[serde(default = "default_session_brief_summary_mine")]
+    pub mine: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -89103,6 +89119,17 @@ pub struct SessionBriefListOutput {
     pub briefs: Vec<SessionBriefSummary>,
     #[serde(default = "default_session_brief_list_output_rendered")]
     pub rendered: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SessionBriefListInputState {
+    #[serde(rename = "any")]
+    Any,
+    #[serde(rename = "open")]
+    Open,
+    #[serde(rename = "closed")]
+    Closed,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -89168,6 +89195,36 @@ pub struct SessionBriefListInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub key_prefixes: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub state: Option<SessionBriefListInputState>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub repo: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub branch: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub saved_within_days: Option<Integer>,
 }
 impl Default for SessionBriefListInput {
     fn default() -> Self {
@@ -89187,6 +89244,11 @@ impl SessionBriefListInput {
             mine_only: None,
             from_session: None,
             limit: None,
+            key_prefixes: None,
+            state: None,
+            repo: None,
+            branch: None,
+            saved_within_days: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -89227,6 +89289,29 @@ impl SessionBriefListInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn key_prefixes(
+        mut self,
+        key_prefixes: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.key_prefixes = Some(key_prefixes.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn state(mut self, state: SessionBriefListInputState) -> Self {
+        self.state = Some(state);
+        self
+    }
+    pub fn repo(mut self, repo: impl Into<String>) -> Self {
+        self.repo = Some(repo.into());
+        self
+    }
+    pub fn branch(mut self, branch: impl Into<String>) -> Self {
+        self.branch = Some(branch.into());
+        self
+    }
+    pub fn saved_within_days(mut self, saved_within_days: impl Into<Integer>) -> Self {
+        self.saved_within_days = Some(saved_within_days.into());
         self
     }
     pub async fn send(
@@ -112084,6 +112169,30 @@ fn default_session_brief_summary_age_seconds() -> Integer {
 }
 fn default_session_brief_summary_brief_chars() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_session_brief_summary_repo() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_session_brief_summary_branches_count() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_session_brief_summary_branches() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_session_brief_summary_repos() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_session_brief_summary_closed_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_session_brief_summary_closed_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_session_brief_summary_branch_saved_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_session_brief_summary_mine() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_session_brief_list_output_briefs() -> Vec<SessionBriefSummary> {
     serde_json::from_str("[]").expect("schema default")
