@@ -8,6 +8,7 @@ from typing import Any
 
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.search.scoring import _score_explanation
+from server.memory.domain.transcript_rows import HINT_KEY_PREFIX
 
 log = logging.getLogger(__name__)
 
@@ -254,6 +255,36 @@ def _floor_exempt(h: Any) -> bool:
     # identifier lift) is not semantic noise however low its cosine — the floor is a
     # statement about cosine.
     return bool(comps.get("compound_match")) or float(comps.get("identifier_match") or 0.0) >= 1.0
+
+
+def _hint_serve_order(h: Any, home_ns: str) -> tuple[bool, bool, bool, float, float]:
+    """How likely the window serves and keeps a hint, as a sort key (higher first)."""
+    return (
+        _floor_exempt(h),  # an identifier match is pinned above every row and never floored
+        str(getattr(h, "source", "") or "") == "fact",  # anchor rows rank below every pooled row
+        str(getattr(h, "namespace", "") or home_ns)
+        == home_ns,  # a foreign row meets a higher floor
+        float(getattr(h, "similarity", 0.0) or 0.0),  # what the noise floor reads
+        float(getattr(h, "rank_score", 0.0) or 0.0),
+    )
+
+
+def keep_one_hint(hits: list[Any], home_ns: str) -> tuple[list[Any], int]:
+    """`hits` with one session hint note (`hint:<session>`, from a vector leg or the anchor
+    pool) and (kept, hints dropped): the one the window would serve and keep, by
+    `_hint_serve_order`. Sessions in one place write hints that restate each other in other
+    words. A gate after the cap can still drop the kept hint; the answer then has none."""
+    hints = [
+        h
+        for h in hits
+        if str(getattr(h, "source", "") or "") in ("fact", "anchor")
+        and str(getattr(h, "memory_key", "") or "").startswith(HINT_KEY_PREFIX)
+    ]
+    if len(hints) < 2:
+        return hits, 0
+    best = max(hints, key=lambda h: _hint_serve_order(h, home_ns))
+    extra = {id(h) for h in hints if h is not best}
+    return [h for h in hits if id(h) not in extra], len(extra)
 
 
 def _apply_min_similarity_floor(

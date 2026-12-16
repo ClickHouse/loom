@@ -108,10 +108,10 @@ async def _maybe_iterative_retry(ctx: SearchContext) -> None:
             )
             final_hits = merge_retry_rows(final_hits, retry_out.results, input.namespace)
             if getattr(input, "quality_filter", False):
-                from server.memory.domain.fact_quality import keep_best_hint
+                from server.memory.app.search.evidence import keep_one_hint
 
-                # each pass kept its own closest hint
-                final_hits, extra_hints = keep_best_hint(final_hits)
+                # each pass kept its own hint
+                final_hits, extra_hints = keep_one_hint(final_hits, input.namespace)
                 if extra_hints:
                     dropped = ctx.actual_work.setdefault("quality_dropped", {})
                     dropped["hint"] = dropped.get("hint", 0) + extra_hints

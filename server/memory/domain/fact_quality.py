@@ -26,8 +26,8 @@ A session's hint note (`hint:<session>`, the environment facts and pitfalls the
 distiller wrote for the next agent in the same place) is a note of several claims, not
 one: no class applies to it ("command 'pytest' was not found" is a pitfall there, a
 tool outcome in a fact), and no fact is tested as its restatement, nor it as a fact's.
-A pool keeps only its closest hint (`keep_best_hint`): sessions that worked in one place
-write hints that restate each other in different words.
+A pool keeps one hint (`search.evidence.keep_one_hint`): sessions that worked in one
+place write hints that restate each other in different words.
 """
 
 from __future__ import annotations
@@ -359,37 +359,6 @@ def drop_junk_and_restatements(hits: list[Any]) -> tuple[list[Any], dict[str, in
     return ordered, dropped
 
 
-# The hit sources that are stored rows: a vector leg's and the entity/temporal anchor
-# pool's (`search_tag_filter._TAGGED_ROW_SOURCES`).
-_ROW_SOURCES = frozenset({"fact", "anchor"})
-
-
-def _is_hint(h: Any) -> bool:
-    return str(getattr(h, "source", "fact") or "fact") in _ROW_SOURCES and str(
-        getattr(h, "memory_key", "") or ""
-    ).startswith(HINT_KEY_PREFIX)
-
-
-def keep_best_hint(hits: list[Any]) -> tuple[list[Any], int]:
-    """`hits` with one hint note, the closest: the highest similarity, then the highest
-    rank score; returns (kept, hints dropped). Run on the pool after its last drop, so no
-    pool trim takes the one kept after the others left. The noise floor and the abstain
-    flag read similarity, so the kept hint passes them whenever any hint would; like any
-    row it can still rank outside the `top_k` window."""
-    hints = [h for h in hits if _is_hint(h)]
-    if len(hints) < 2:
-        return hits, 0
-    best = max(
-        hints,
-        key=lambda h: (
-            float(getattr(h, "similarity", 0.0) or 0.0),
-            float(getattr(h, "rank_score", 0.0) or 0.0),
-        ),
-    )
-    extra = {id(h) for h in hints if h is not best}
-    return [h for h in hits if id(h) not in extra], len(extra)
-
-
 def _drop_redundant_evidence(hits: list[Any], dropped: dict[str, int]) -> list[Any]:
     """A summary or chunk that states a fact ranked above it adds nothing the
     fact does not (the fact was distilled from it): the non-fact whose words
@@ -399,7 +368,7 @@ def _drop_redundant_evidence(hits: list[Any], dropped: dict[str, int]) -> list[A
     facts: list[frozenset[str]] = []
     for h in hits:
         src = str(getattr(h, "source", "fact") or "fact")
-        if src != "fact" and _is_hint(h):
+        if src == "anchor" and str(getattr(h, "memory_key", "") or "").startswith(HINT_KEY_PREFIX):
             out.append(h)
             continue
         words = content_words(_hit_text(h))

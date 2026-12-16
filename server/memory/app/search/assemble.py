@@ -74,11 +74,10 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
     seated canonical is judged too), then the hard tag belt — last, because the canonical
     a duplicate is exchanged for entered the pool through no leg's WHERE and is the row
     the belt exists to judge — then the date check under `since` or `until`, the
-    agent-scope drop, the review check under `reviewed_only`, the code-removed note and,
-    with the quality filter, the one hint note it keeps, the closest (after every other
-    drop, so none of them takes the hint kept once the others left). On the whole fused
-    pool, so a dropped row leaves no hole in top_k and a parked page's tail is as clean as
-    the first page."""
+    agent-scope drop, the review check under `reviewed_only`, the code-removed note and
+    last, under the quality filter, the hint cap (`keep_one_hint`), so no earlier drop
+    takes the hint it kept. On the whole fused pool, so a dropped row leaves no hole in
+    top_k and a parked page's tail is as clean as the first page."""
     _drop_excluded_keys(ctx)
     pooled = len(ctx.all_hits)
     ctx.all_hits = collapse_rows(ctx.all_hits, ctx.input.namespace)
@@ -117,9 +116,9 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
     if pooled != len(ctx.all_hits):
         ctx.actual_work["code_removed_dropped"] = pooled - len(ctx.all_hits)
     if getattr(ctx.input, "quality_filter", False):
-        from server.memory.domain.fact_quality import keep_best_hint
+        from server.memory.app.search.evidence import keep_one_hint
 
-        ctx.all_hits, extra_hints = keep_best_hint(ctx.all_hits)
+        ctx.all_hits, extra_hints = keep_one_hint(ctx.all_hits, ctx.input.namespace)
         if extra_hints:
             ctx.actual_work.setdefault("quality_dropped", {})["hint"] = extra_hints
 

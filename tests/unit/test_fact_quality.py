@@ -219,24 +219,40 @@ def test_a_hint_note_and_a_fact_never_restate_each_other(hint_first):
 _OTHER_HINT = "Black checkout notes\n- Run tests with the 3.10 pytest."
 
 
-def test_keep_best_hint_keeps_the_closest():
+def _keep_one_hint(hits):
+    from server.memory.app.search.evidence import keep_one_hint
+
+    return keep_one_hint(hits, "n")
+
+
+def test_the_hint_kept_is_the_closest_of_a_kind():
     # An entity boost ranks the first above the second; the noise floor (0.64) after the
     # cap reads similarity and would take it, leaving no hint.
     boosted = _hit("hint:aa", _ENV_HINT, sim=0.60, rank=0.80)
     fact = _hit("user_coffee_type", "User's coffee type is espresso", sim=0.7, rank=0.75)
     closer = _hit("hint:bb", _OTHER_HINT, sim=0.68, rank=0.72)
-    assert fq.keep_best_hint([boosted, fact, closer]) == ([fact, closer], 1)
+    assert _keep_one_hint([boosted, fact, closer]) == ([fact, closer], 1)
     # equal similarity: the higher rank
     tied = _hit("hint:cc", _OTHER_HINT, sim=0.68, rank=0.9)
-    assert fq.keep_best_hint([closer, tied]) == ([tied], 1)
-    assert fq.keep_best_hint([boosted, fact]) == ([boosted, fact], 0)
+    assert _keep_one_hint([closer, tied]) == ([tied], 1)
+    assert _keep_one_hint([boosted, fact]) == ([boosted, fact], 0)
 
 
-def test_an_anchor_pool_hint_counts_toward_the_one_kept():
-    vector = _hit("hint:aa", _ENV_HINT, sim=0.6)
-    anchor = _hit("hint:bb", _OTHER_HINT, source="anchor", sim=0.7)
+def test_the_hint_kept_is_the_one_the_window_serves():
+    pooled = _hit("hint:aa", _ENV_HINT, sim=0.66)
+    # The anchor pool's rows rank below every pooled row: the tail, outside a full window.
+    anchor = _hit("hint:bb", _OTHER_HINT, source="anchor", sim=0.70)
     chunk = _hit("chunk:1", "hint:cc", source="chunk", sim=0.9)  # no stored row
-    assert fq.keep_best_hint([vector, anchor, chunk]) == ([anchor, chunk], 1)
+    assert _keep_one_hint([pooled, anchor, chunk]) == ([pooled, chunk], 1)
+    assert _keep_one_hint([anchor, chunk]) == ([anchor, chunk], 0)
+    # A row naming the query's identifier is pinned first and never floored.
+    named = _hit("hint:dd", _OTHER_HINT, sim=0.40)
+    named.score_components = {"identifier_match": 1.0}
+    assert _keep_one_hint([pooled, named]) == ([named], 1)
+    # loom_search holds a row of another namespace to a higher floor.
+    foreign = _hit("hint:ee", _OTHER_HINT, sim=0.70)
+    foreign.namespace = "other"
+    assert _keep_one_hint([foreign, pooled]) == ([pooled], 1)
 
 
 def test_an_anchor_pool_hint_is_no_restated_evidence():

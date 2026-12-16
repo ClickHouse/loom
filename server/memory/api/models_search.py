@@ -215,7 +215,7 @@ class MemorySearchInput(BaseModel):
     # Drop stored rows that are not facts (trajectory steps,
     # session narration, code-location trivia, probes, one-moment
     # status — server/memory/domain/fact_quality.py), restatements of a
-    # higher-ranked fact and every session hint note but the closest from
+    # higher-ranked fact and every session hint note but one from
     # the pool before the window is cut, so the window is filled with real
     # facts. The agent-facing reads (loom_search,
     # context.pack) set it; memory.search leaves it off for benches and SDK
