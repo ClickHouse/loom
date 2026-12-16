@@ -34,19 +34,20 @@ async def time_op(
     refuses is sent again after its wait, and only the send that was served is timed."""
     took: list[float] = []
     request_ids: list[str] = []
-    last_ms = [0.0]
+    last_ms = 0.0
 
     async def send(n: int) -> httpx.Response:
+        nonlocal last_ms
         started = time.perf_counter()
         r = await c.post(f"/v1/{op}", json=body(n), headers={"Authorization": f"Bearer {tok}"})
-        last_ms[0] = (time.perf_counter() - started) * 1000
+        last_ms = (time.perf_counter() - started) * 1000
         return r
 
     for n in range(WARM_UP + MEASURED):
         r = await past_rate_limit(functools.partial(send, n))
         assert r.status_code == 200, (op, n, r.status_code, r.text[:400])
         if n >= WARM_UP:
-            took.append(last_ms[0])
+            took.append(last_ms)
             request_ids.append(r.headers["X-Request-Id"])
     cuts = statistics.quantiles(took, n=100)
     return Timing(p50_ms=cuts[49], p99_ms=cuts[98], request_ids=request_ids)

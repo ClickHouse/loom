@@ -844,8 +844,9 @@ def rebase_sections(
     Ours repeats every part of base the save left alone, and that stale copy must not
     undo the head's change, so only what ours changed or added counts: history sections
     keep the head's items and add ours'; the files, constraints and pointers ours added
-    go ahead of the head's; a state section and the client summary take ours where it
-    changed from base (emptied too), else the head's."""
+    go ahead of the head's, and a file ours removed from base leaves the head's too; a
+    state section and the client summary take ours where it changed from base (emptied
+    too), else the head's."""
     b = base or BriefSections()
 
     def history(attr: str, key: str) -> list[Any]:
@@ -860,8 +861,11 @@ def rebase_sections(
         mine = getattr(ours, attr)
         return mine if mine != getattr(b, attr) else getattr(head, attr)
 
-    # A file whose role ours rewrote counts as added, and replaces the head's entry.
+    # A file whose role ours rewrote counts as added, and replaces the head's entry; a
+    # path ours removed from base (a written `files` replaces the list) leaves the head's.
     files = [f for f in ours.files if f not in b.files]
+    dropped = {_norm_path(f.path) for f in b.files} - {_norm_path(f.path) for f in ours.files}
+    kept = [f for f in head.files if _norm_path(f.path) not in dropped]
     summary = ours if ours.client_summary != b.client_summary else head
     return BriefSections(
         goal=state("goal"),
@@ -872,7 +876,7 @@ def rebase_sections(
         done=history("done", "what"),
         open_questions=state("open_questions")[: LIST_CAPS["open_questions"]],
         next_steps=state("next_steps")[: LIST_CAPS["next_steps"]],
-        files=_union_files(files, head.files, LIST_CAPS["files"]),
+        files=_union_files(files, kept, LIST_CAPS["files"]),
         constraints=_union_str(added("constraints"), head.constraints, LIST_CAPS["constraints"]),
         pointers=_union_str(added("pointers"), head.pointers, LIST_CAPS["pointers"]),
         client_summary=summary.client_summary,

@@ -100,6 +100,19 @@ def test_only_what_ours_added_goes_ahead_of_the_heads_files_constraints_and_poin
     ]
 
 
+def test_a_file_ours_removed_from_base_leaves_the_heads_files() -> None:
+    def paths(*names: str) -> list[sb.BriefFile]:
+        return [sb.BriefFile(path=n) for n in names]
+
+    # A written `files` replaces the list: ours dropped a.py and b.py, the head added h.py.
+    out = sb.rebase_sections(
+        _brief(files=paths("h.py", "a.py", "b.py")),
+        _brief(files=paths("a.py", "b.py")),
+        _brief(files=paths("x.py")),
+    )
+    assert [f.path for f in out.files] == ["x.py", "h.py"]
+
+
 def test_a_state_section_takes_ours_where_it_changed_from_base_else_the_heads() -> None:
     def state(tag: str) -> sb.BriefSections:
         return _brief(
