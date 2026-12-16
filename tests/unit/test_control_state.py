@@ -219,7 +219,7 @@ async def test_a_sweep_is_bounded_in_documents_and_in_time(
             rows = [doc for doc in docs if after_key is None or doc.key > after_key]
             return rows if limit is None else rows[:limit]
 
-        async def delete_if(self, key: str, rev: int, gen: str) -> bool:
+        async def delete_if(self, key: str, rev: int, gen: str, *, term: Any = None) -> bool:
             deleted.append((key, gen))
             return True
 
@@ -589,7 +589,7 @@ async def test_a_stalled_key_cannot_starve_the_next_key(
             rows = [doc for doc in docs if after_key is None or doc.key > after_key]
             return rows if limit is None else rows[:limit]
 
-        async def delete_if(self, key: str, rev: int, gen: str) -> bool:
+        async def delete_if(self, key: str, rev: int, gen: str, *, term: Any = None) -> bool:
             if stall == "delete" and key == "f:a":
                 await asyncio.sleep(60)
             deleted.append(key)
@@ -642,7 +642,7 @@ async def test_the_sweep_cursor_continues_past_a_live_page_and_across_prefixes(
                 keys = keys[:limit]
             return [docs[k] for k in keys]
 
-        async def delete_if(self, key: str, rev: int, gen: str) -> bool:
+        async def delete_if(self, key: str, rev: int, gen: str, *, term: Any = None) -> bool:
             deleted.append(key)
             return True
 
@@ -797,7 +797,7 @@ async def test_a_raising_is_dead_does_not_pin_the_sweep_cursor(
                 keys = keys[:limit]
             return [docs[k] for k in keys]
 
-        async def delete_if(self, key: str, rev: int, gen: str) -> bool:
+        async def delete_if(self, key: str, rev: int, gen: str, *, term: Any = None) -> bool:
             deleted.append(key)
             return True
 
@@ -831,7 +831,7 @@ async def test_a_raising_delete_if_does_not_pin_the_sweep_cursor(
             rows = [doc for doc in docs if after_key is None or doc.key > after_key]
             return rows if limit is None else rows[:limit]
 
-        async def delete_if(self, key: str, rev: int, gen: str) -> bool:
+        async def delete_if(self, key: str, rev: int, gen: str, *, term: Any = None) -> bool:
             if key == "f:k1":
                 raise ValueError("delete failed")
             deleted.append(key)
@@ -866,7 +866,7 @@ async def test_a_slow_page_does_not_leave_the_sweep_at_the_same_cursor(
             now[0] += 1.0  # the fetch consumes the whole document budget
             return [cs.Versioned("f:k0", 1, "g0", "x", {"dead": True})]
 
-        async def delete_if(self, key: str, rev: int, gen: str) -> bool:
+        async def delete_if(self, key: str, rev: int, gen: str, *, term: Any = None) -> bool:
             deleted.append(key)
             return True
 
@@ -1350,7 +1350,7 @@ async def test_a_dead_document_the_budget_left_undeleted_is_examined_again(
             rows = [doc for doc in docs if after_key is None or doc.key > after_key]
             return rows if limit is None else rows[:limit]
 
-        async def delete_if(self, key: str, rev: int, gen: str) -> bool:
+        async def delete_if(self, key: str, rev: int, gen: str, *, term: Any = None) -> bool:
             deleted.append(key)
             return True
 
@@ -1419,3 +1419,227 @@ async def test_a_stuck_page_fetch_cannot_hold_the_sweep_open(
 
 async def _true() -> bool:
     return True
+
+
+# — the leader's sweep is fenced by the term its beat captured (review 4947581275):
+# a detached pass that outlives its term must not tombstone a key the new leader holds.
+
+
+async def test_a_sweep_that_outlived_its_term_leaves_the_new_leaders_key_live(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The handover: term 7's sweep reads a key, term 8 takes over without changing that
+    key, the dead predicate (paused after the read) then returns true — and the sweep's
+    delete, fenced by term 7 in the same statement, matches no row: the Postgres row
+    stays live."""
+    from server.core import election_fence
+    from server.core.pg_control_state import PgControlState
+
+    monkeypatch.setattr(cs, "_DEAD", {})
+    row = {"key": "f:k", "rev": 3, "gen": "g7", "by": "x", "body": {"dead": True}}
+    held: list[int | None] = [7]  # the election's current token: term 8 takes over mid-pass
+    predicate_reads = asyncio.Event()
+    predicate_resumes = asyncio.Event()
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+    deleted: list[str] = []
+
+    async def fetchrow(sql: str, *args: Any) -> Any:
+        sent.append((sql, args))
+        if sql.startswith("SELECT"):
+            return dict(row)
+        fenced = "loom.leases" in sql
+        unfenced, token = args[5], args[6]
+        if fenced and not unfenced and token != held[0]:
+            return None  # the fence matches no row: this term has ended
+        row["rev"] += 1
+        row["body"] = dict(cs.TOMBSTONE_BODY)
+        deleted.append(str(args[0]))
+        return {"rev": row["rev"]}
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        sent.append((sql, args))
+        return [dict(row)] if not cs.is_tombstone(row["body"]) else []
+
+    from server.core import pg_control_state
+
+    monkeypatch.setattr(pg_control_state.pg, "fetchrow", fetchrow)
+    monkeypatch.setattr(pg_control_state.pg, "fetch", fetch)
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: PgControlState())
+
+    async def is_dead(doc: cs.Versioned) -> bool:
+        if not predicate_reads.is_set():
+            predicate_reads.set()
+            await predicate_resumes.wait()  # paused after term 7 read the key
+        return True
+
+    cs.register_dead("f:", is_dead)
+    sweep = asyncio.create_task(cs.sweep_dead(term=election_fence.Term(7), budget_s=30.0))
+    await asyncio.wait_for(predicate_reads.wait(), timeout=1.0)
+    held[0] = 8  # term 8 takes over; the key is not touched
+    predicate_resumes.set()
+    assert await asyncio.wait_for(sweep, timeout=1.0) == 0
+    assert deleted == [], "a former leader's sweep tombstoned the new leader's key"
+    assert row["body"] == {"dead": True}, "the row must stay live"
+    assert any("loom.leases" in sql for sql, _ in sent), "the delete carried the term fence"
+
+    # the positive control: the same sweep in the term that still holds deletes the key.
+    predicate_reads.clear()  # the resume gate stays set: the predicate answers at once
+    cs.register_dead("f:", is_dead)
+    assert await cs.sweep_dead(term=election_fence.Term(8), budget_s=30.0) == 1
+    assert deleted == ["f:k"] and cs.is_tombstone(row["body"])
+
+
+async def test_a_features_delete_is_not_term_fenced(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A feature's `delete_if` (no captured term — a request handler has no election term)
+    sends the unfenced statement: fencing it by the current task's term would refuse every
+    delete a non-leader's change makes."""
+    from server.core import pg_control_state
+    from server.core.pg_control_state import PgControlState
+
+    calls: list[str] = []
+
+    async def fetchrow(sql: str, *args: Any) -> Any:
+        calls.append(sql)
+        return {"rev": 2}
+
+    monkeypatch.setattr(pg_control_state.pg, "fetchrow", fetchrow)
+    assert await PgControlState().delete_if("f:k", 1, "g1") is True
+    assert calls == [pg_control_state.TOMBSTONE_UPDATE]
+    assert "loom.leases" not in pg_control_state.TOMBSTONE_UPDATE
+    assert "loom.leases" in pg_control_state.TOMBSTONE_UPDATE_FENCED
+
+
+async def test_the_sweep_hands_its_term_to_every_delete(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The captured term travels through `sweep_dead` into each `delete_if` call."""
+    from server.core import election_fence
+
+    monkeypatch.setattr(cs, "_DEAD", {})
+    docs = [cs.Versioned("f:k", 1, "g1", "x", {"dead": True})]
+    terms: list[Any] = []
+
+    class _State:
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            return list(docs)
+
+        async def delete_if(self, key: str, rev: int, gen: str, *, term: Any = None) -> bool:
+            terms.append(term)
+            return True
+
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: _State())
+    cs.register_dead("f:", lambda doc: _true())
+    term = election_fence.Term(7)
+    assert await cs.sweep_dead(term=term) == 1
+    assert terms == [term]
+
+
+# — a cancellation-swallowing predicate or delete await cannot hold the sweep (4947581311):
+# both waits are bounded independently of cancellation, like the page fetch.
+
+
+@pytest.mark.parametrize("stall", ["predicate", "delete"])
+async def test_a_cancellation_swallowing_await_cannot_hold_the_sweep_open(
+    monkeypatch: pytest.MonkeyPatch, stall: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The reviewer's move: the cancellation-swallowing wait the stuck-page test shows for
+    the page fetch, placed into `is_dead`, then into `delete_if`. With `budget_s=0.05` the
+    pass must return within its own bound (the bound is `asyncio.wait`, not a cancel), the
+    next pass must reach the next key, and the abandoned await's late result is collected."""
+    monkeypatch.setattr(cs, "_DEAD", {})
+    docs = [cs.Versioned(f"f:{name}", 1, f"g{name}", "x", {"dead": True}) for name in ("a", "b")]
+    release = asyncio.Event()
+    give_up = False
+    deleted: list[str] = []
+
+    async def swallow() -> None:
+        """A driver/pool wait under a shield that swallows every cancel (as a wedged
+        await does): no cancel ever lands on the shielded wait."""
+        nonlocal give_up
+        inner = asyncio.ensure_future(release.wait())
+        while not give_up:
+            try:
+                await asyncio.shield(inner)
+            except asyncio.CancelledError:
+                pass  # the stuck await swallows the cancel
+        inner.cancel()
+
+    class _State:
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            rows = [doc for doc in docs if after_key is None or doc.key > after_key]
+            return rows if limit is None else rows[:limit]
+
+        async def delete_if(self, key: str, rev: int, gen: str, *, term: Any = None) -> bool:
+            if stall == "delete" and key == "f:a":
+                await swallow()
+                if give_up:
+                    return False
+            deleted.append(key)
+            return True
+
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: _State())
+
+    async def is_dead(doc: cs.Versioned) -> bool:
+        if stall == "predicate" and doc.key == "f:a":
+            await swallow()
+        return True
+
+    cs.register_dead("f:", is_dead)
+    try:
+        with caplog.at_level("WARNING"):
+            first = await asyncio.wait_for(cs.sweep_dead(max_docs=10, budget_s=0.05), timeout=1.0)
+        assert first == 0
+        assert deleted == []
+        assert any("not returned" in r.getMessage() for r in caplog.records), (
+            "the bound-out await was not logged as abandoned"
+        )
+        # the next pass is not held by the still-active stalled task: it reaches the next key
+        assert await asyncio.wait_for(cs.sweep_dead(max_docs=10, budget_s=1.0), timeout=1.0) == 1
+        assert "f:b" in deleted
+    finally:
+        give_up = True
+        release.set()
+        await asyncio.sleep(0.05)  # let the abandoned await land its late result
+
+
+async def test_a_bound_out_delete_lands_late_and_its_result_is_collected(
+    monkeypatch: pytest.MonkeyPatch, recwarn: pytest.WarningsRecorder
+) -> None:
+    """The abandoned delete keeps running after the pass moved on; when it lands late its
+    result is collected (no unretrieved-exception warning), and the cursor already moved
+    past its key so a later pass never re-examines a key whose delete is still in flight."""
+    monkeypatch.setattr(cs, "_DEAD", {})
+    docs = [cs.Versioned(f"f:k{i}", 1, f"g{i}", "x", {"dead": True}) for i in range(2)]
+    release = asyncio.Event()
+    deleted: list[str] = []
+
+    class _State:
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            rows = [doc for doc in docs if after_key is None or doc.key > after_key]
+            return rows if limit is None else rows[:limit]
+
+        async def delete_if(self, key: str, rev: int, gen: str, *, term: Any = None) -> bool:
+            if key == "f:k0":
+                await release.wait()  # a delete stuck in its driver await
+                deleted.append(key)
+                return True
+            deleted.append(key)
+            return True
+
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: _State())
+    cs.register_dead("f:", lambda doc: _true())
+    assert await asyncio.wait_for(cs.sweep_dead(max_docs=10, budget_s=0.05), timeout=1.0) == 0
+    assert deleted == []
+    # the cursor moved past the stalled key: the next pass starts after it
+    cursor_after = cs._sweep_cursor
+    assert cursor_after[1] == "f:k0"
+    release.set()
+    await asyncio.sleep(0.05)  # the abandoned delete lands its late result
+    assert deleted == ["f:k0"]
+    assert await asyncio.wait_for(cs.sweep_dead(max_docs=10, budget_s=1.0), timeout=1.0) == 1
+    assert "f:k1" in deleted
+    assert not any("never retrieved" in str(w.message) for w in recwarn)

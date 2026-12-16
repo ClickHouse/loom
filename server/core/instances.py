@@ -447,7 +447,7 @@ async def _prune(ch: Any, term: Term) -> None:
     if pg.enabled():
         # In a task of its own, as the reader sweep: a pool wait holds no beat.
         create_deferred_task(_sweep_cell_rows(term), name="cell-heartbeat-sweep")
-    _start_dead_sweep(ch)  # the same clock, its own task, bounded per pass
+    _start_dead_sweep(ch, term)  # the same clock, its own task, bounded per pass
 
 
 async def _sweep_cell_rows(term: Term) -> None:
@@ -458,23 +458,26 @@ async def _sweep_cell_rows(term: Term) -> None:
         log.warning("cell heartbeat sweep failed: %s", e)
 
 
-async def _sweep_dead_keys(ch: Any) -> None:
+async def _sweep_dead_keys(ch: Any, term: Term) -> None:
     with query_tag(QUERY_TAG):
         try:
-            await control_state.sweep_dead(ch)
+            # The beat's captured term travels into the sweep: its Postgres deletes are
+            # fenced by it in their own statement, so a sweep that outlives its term —
+            # this process lost the election while its detached pass ran — writes nothing.
+            await control_state.sweep_dead(ch, term=term)
         except Exception as e:  # noqa: BLE001 — a later sweep retries
             log.warning("control state sweep failed: %s", e)
 
 
-def _start_dead_sweep(ch: Any) -> None:
+def _start_dead_sweep(ch: Any, term: Term) -> None:
     """Bound the dead-key sweep off the heartbeat: its own task, no overlap, started on
-    the leader's ten-minute prune clock (`_prune`)."""
+    the leader's ten-minute prune clock (`_prune`), in the beat's captured `term`."""
     global _dead_sweep
     if not control_state.dead_prefixes():
         return
     if _dead_sweep is not None and not _dead_sweep.done():
         return
-    _dead_sweep = detached_task(_sweep_dead_keys(ch), name="loom-control-state-sweep")
+    _dead_sweep = detached_task(_sweep_dead_keys(ch, term), name="loom-control-state-sweep")
 
 
 async def tick(ch: Any, *, term: Term | None) -> None:

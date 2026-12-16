@@ -206,10 +206,13 @@ class ControlStore(Protocol):
         and been superseded."""
         ...
 
-    async def delete_if(self, key: str, rev: int, gen: str) -> bool:
+    async def delete_if(self, key: str, rev: int, gen: str, *, term: Any = None) -> bool:
         """Tombstone a live `key` at `rev + 1` (same `gen`) while it is at `rev` and `gen`;
         True when it is gone (tombstoned by this write or an earlier one). A tombstone is
-        never matched."""
+        never matched. `term` (an `election_fence.Term`) is the leader's term a sweep
+        captured: where the backend fences by term (Postgres), the delete matches nothing
+        once that term has ended, so a former leader cannot tombstone a key its successor
+        holds live."""
         ...
 
 
@@ -333,6 +336,8 @@ class KeeperControlState:
     async def _revive(
         self, key: str, tombstone: Versioned, by: str, gen: str, body: dict[str, Any]
     ) -> int | Literal[False]:
+        from server.core.ch import checked_attempts
+
         params = {
             "key": key,
             "rev": tombstone.rev,
@@ -345,7 +350,10 @@ class KeeperControlState:
         write_deadline.check("a control-state revive")
         written = tombstone.rev + 1
         try:
-            await self.ch.execute(REVIVE, params=params)
+            # The deadline gates every attempt the client may send internally (a 242
+            # retry included), not just the first.
+            with checked_attempts(lambda: write_deadline.check("a control-state revive")):
+                await self.ch.execute(REVIVE, params=params)
         except Exception as e:
             if not lost_race(e):
                 now = await self._read_raw(key)
@@ -362,6 +370,8 @@ class KeeperControlState:
         given the key as read. The read-back reads tombstones too: a delete that lands right
         after this write hides its nonce from `read`, and answering False there would let
         `mutate` create the key again and revive the deleted one."""
+        from server.core.ch import checked_attempts
+
         _reject_tombstone_body(body)
         by = _nonce()
         params = {
@@ -374,7 +384,10 @@ class KeeperControlState:
         }
         write_deadline.check("a control-state write")
         try:
-            await self.ch.execute(UPDATE, params=params)
+            # The deadline gates every attempt the client may send internally (a 242
+            # retry included), not just the first.
+            with checked_attempts(lambda: write_deadline.check("a control-state write")):
+                await self.ch.execute(UPDATE, params=params)
         except Exception as e:
             if not lost_race(e):
                 if _landed(await self._read_raw(key), rev, by, gen):
@@ -382,10 +395,14 @@ class KeeperControlState:
                 raise
         return _landed(await self._read_raw(key), rev, by, gen)
 
-    async def delete_if(self, key: str, rev: int, gen: str) -> bool:
+    async def delete_if(self, key: str, rev: int, gen: str, *, term: Any = None) -> bool:
         """Post a tombstone at `rev + 1` with the same `gen` while the key is at `rev` and
         `gen`, keeping the replaced value's `by` so the tombstone names the write it
-        superseded; True when it is gone (tombstoned by this write or an earlier one)."""
+        superseded; True when it is gone (tombstoned by this write or an earlier one).
+        `term` fences nothing here: the Keeper write is atomic with its znode-version test
+        in the same multi-op, and there is no Postgres row for a term to fence."""
+        from server.core.ch import checked_attempts
+
         params = {
             "key": key,
             "rev": rev,
@@ -395,7 +412,10 @@ class KeeperControlState:
         }
         write_deadline.check("a control-state delete")
         try:
-            await self.ch.execute(TOMBSTONE_UPDATE, params=params)
+            # The deadline gates every attempt the client may send internally (a 242
+            # retry included), not just the first.
+            with checked_attempts(lambda: write_deadline.check("a control-state delete")):
+                await self.ch.execute(TOMBSTONE_UPDATE, params=params)
         except Exception as e:
             if not lost_race(e):
                 if await self.read(key) is None:
@@ -506,11 +526,38 @@ def _drop_fetch_error(task: asyncio.Future[Any]) -> None:
         task.exception()
 
 
+def _collect_late(task: asyncio.Future[Any]) -> None:
+    """Consume an abandoned document await's result or failure once it lands late: the pass
+    that abandoned it has moved on, and an unread exception on a finished task is a
+    'future exception was never retrieved' warning at loop close."""
+    if not task.cancelled():
+        task.exception()
+
+
+async def _bounded[T](awaitable: Awaitable[T], left: float, what: str) -> T:
+    """Await `awaitable` with `left` seconds of its own bound, independent of cancellation:
+    `asyncio.wait`, not `wait_for`, so an await that swallows cancellation (a driver or
+    pool wait under a shield) still ends the pass at its budget instead of holding the
+    sweep open. A bound-out await is abandoned to finish on its own — never cancelled:
+    its caller cannot even promise a cancel lands, and a delete that lands late is the
+    wanted outcome (the cursor has already moved past its key, and re-examining the key
+    would only stack a second delete on the same in-flight one) — with its late result
+    collected, and `TimeoutError` ends this pass."""
+    task = asyncio.ensure_future(awaitable)
+    done, _ = await asyncio.wait({task}, timeout=left)
+    if not done:
+        task.add_done_callback(_collect_late)
+        log.warning("control state sweep %s not returned in %ss: the pass goes on", what, left)
+        raise TimeoutError(f"control state sweep {what} outlived its share of the page budget")
+    return task.result()
+
+
 async def sweep_dead(
     ch: Any = None,
     *,
     max_docs: int = SWEEP_DEAD_MAX_DOCS,
     budget_s: float = SWEEP_DEAD_BUDGET_S,
+    term: Any = None,
 ) -> int:
     """Delete the dead documents of every registered feature, at the revision and incarnation
     read (a key written meanwhile is left for the next sweep); the number deleted. The leader
@@ -523,13 +570,24 @@ async def sweep_dead(
     Each document's predicate and delete await are bounded by the page time remaining, so a
     stalled key cannot hold the pass open past its budget; the page fetch is bounded by
     `asyncio.wait`, not a cancel, so even a fetch that swallows cancellation returns the
-    pass at the budget (the fetch is left to finish on its own). The sweep keeps a cursor (prefix
+    pass at the budget (the fetch is left to finish on its own). The predicate and delete
+    awaits are bounded the same way — `_bounded`, independent of cancellation, with a bound-
+    out await abandoned to finish on its own and its late result collected — so a predicate
+    or delete that swallows cancellation cannot hold the pass, and the next pass, and the
+    sweep task behind it, open. The cursor moves past a document whose predicate or delete
+    bound out: the abandoned delete may still land, and re-examining a key whose delete is
+    still in flight would only stack another stalled delete on the same pass clock. The
+    sweep keeps a cursor (prefix
     index, last key examined) across calls: a page
     of live documents does not restart the next pass at the first key, and an exhausted
     prefix moves the sweep to the next registered prefix, wrapping around. A document whose
     predicate or delete raises is skipped and the cursor moves past it; a document `is_dead`
     confirmed dead that the page budget left undeleted keeps the cursor at the previous key,
-    so the next pass examines it again instead of paging past a known-dead key."""
+    so the next pass examines it again instead of paging past a known-dead key. `term` (the
+    leader's `election_fence.Term`, captured by the beat that started this sweep) is passed
+    to every `delete_if`: on the Postgres backend the tombstone UPDATE carries the term's
+    fence in its own WHERE, so a sweep whose term has ended — a former leader's detached
+    pass — matches no row and cannot tombstone a key the new leader holds live."""
     global _sweep_cursor, _sweep_registry
     if _DEAD is not _sweep_registry:
         _sweep_registry = _DEAD
@@ -593,7 +651,7 @@ async def sweep_dead(
             prev = last
             last = doc.key
             try:
-                if not await asyncio.wait_for(is_dead(doc), timeout=left):
+                if not await _bounded(is_dead(doc), left, f"is_dead({doc.key})"):
                     continue
                 left = deadline - time.monotonic()
                 if left <= 0:
@@ -602,7 +660,12 @@ async def sweep_dead(
                     # starts before it and examines it again.
                     _sweep_cursor = (i, prev)
                     return deleted
-                if await asyncio.wait_for(state.delete_if(doc.key, doc.rev, doc.gen), timeout=left):
+                gone = await _bounded(
+                    state.delete_if(doc.key, doc.rev, doc.gen, term=term),
+                    left,
+                    f"delete_if({doc.key})",
+                )
+                if gone:
                     deleted += 1
             except Exception:  # noqa: BLE001 — one bad document must not starve later keys
                 continue
