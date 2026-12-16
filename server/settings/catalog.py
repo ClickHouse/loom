@@ -950,9 +950,10 @@ class ClickHouseSettings(BaseModel):
     ch_read_your_writes: bool = True
     # Seconds a namespace counts as just written: on ClickHouse alone, searches of it read
     # with select_sequential_consistency and a hit this recent re-reads; in both storage
-    # modes, facts.traverse and identity decisions read that way. Under Postgres a search
-    # reads no window: its gap read decides, and it reads sequentially only when an
-    # unconfirmed marker stands or it waited for a namespace past the overlay's cap.
+    # modes, facts.traverse and identity decisions read that way, and under Postgres so do
+    # the conversation reads after a tombstone or save of its turns landed. Under Postgres a
+    # memory search reads no window: its gap read decides, and it reads sequentially only
+    # when an unconfirmed marker stands or it waited for a namespace past the overlay's cap.
     # 0 turns the window off; the empty-pool retry stays. See
     # docs/architecture/clickhouse.md#read-your-writes.
     ch_read_your_writes_window_s: float = 20.0
