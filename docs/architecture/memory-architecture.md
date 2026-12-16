@@ -218,11 +218,17 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     An event `observe_extract` distils (source trace `observe.extract:event:…`, the
     only transcript row that reaches a conflict check: an `observe.record` slice has no
     embedding) is a step record of a run, not a claim, and the events of one run read
-    alike: its own `conflict` or `refines` answers `clear` with no peers in the same
-    `memory_stage.undisputed`, so it marks neither itself nor a peer `conflicted`. The
-    test reads the source trace, not the tags, which writers choose. A decided write
-    still disputes an event peer: unlike an idea, an event is not left out of the peer
-    statements, since a claim close to a step record is rare.
+    alike. `memory_stage.disputes_nothing` (an undecided row or such an event) is the one
+    test: the event's own `conflict` or `refines` answers `clear` with no peers in
+    `memory_stage.undisputed`, so it marks neither itself nor a peer `conflicted` and its
+    `refines` retires no row; its revision probes no restatement (`restates._disputes`,
+    `set_retired_text`, `bulk_retired_texts`, `update` with `is_distilled_event`); and
+    it owes the resolver no judgement (`same_key_mark`). The test reads the source
+    trace, not the tags: only the distiller writes that trace, while an extracted fact
+    may carry an `observation` tag; a writer that sets the trace opts only its own row
+    out, as `decision:proposed` does. A decided write still disputes an event peer:
+    unlike an idea, an event is not left out of the peer statements, since a claim
+    close to a step record is rare.
 
     A capture's adoption of an idea its writer floated
     ([adoption](../features/memory/extraction.md#a-users-decision-adopts-a-stored-idea))

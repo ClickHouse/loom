@@ -128,8 +128,8 @@ def retired_text(retired: MemoryRow, new_value: str) -> str:
 
 def set_retired_text(w: _SetWrite) -> str:
     """`retired_text` for a memory.set over its key's live value; "" for a write that
-    probes nothing (a dry run, a proposal, a write judged alone, an undecided write, a new
-    key), so its embed request carries no extra text."""
+    probes nothing (a dry run, a proposal, a write judged alone, an undecided write or a
+    distilled event, a new key), so its embed request carries no extra text."""
     head = w.existing
     if (
         head is None
@@ -137,7 +137,7 @@ def set_retired_text(w: _SetWrite) -> str:
         or w.input.proposed
         or head.status not in SERVED_STATUSES
         or w.input.memory_type in JUDGED_ALONE_TYPES
-        or memory_stage.row_stage(w.memory_row) == "undecided"
+        or memory_stage.disputes_nothing(w.memory_row)
     ):
         return ""
     return retired_text(head, w.serialized_value)
@@ -192,14 +192,15 @@ def revision_probe(
 
 
 def _disputes(successor: Mapping[str, Any]) -> bool:
-    """Whether the row a replacement built disputes other rows: served, decided, and of a
-    type with vectors that is not judged alone, nor `high`. A row with no vector is never
-    compared with another, as memory.set's plain insert compares it with none."""
+    """Whether the row a replacement built disputes other rows: served, decided, no
+    distilled event (`memory_stage.disputes_nothing`), and of a type with vectors that is
+    not judged alone, nor `high`. A row with no vector is never compared with another, as
+    memory.set's plain insert compares it with none."""
     return (
         str(successor.get("status") or "active") in SERVED_STATUSES
         and successor["memory_type"] not in JUDGED_ALONE_TYPES
         and is_embedded(str(successor["memory_type"]), str(successor.get("sensitivity") or ""))
-        and memory_stage.row_stage(successor) != "undecided"
+        and not memory_stage.disputes_nothing(successor)
     )
 
 
@@ -521,7 +522,7 @@ def bulk_retired_texts(state: _BulkWriteState) -> list[tuple[str, str]]:
             or str(row["memory_id"]) != str(retired.memory_id)
             or retired.status not in SERVED_STATUSES
             or str(entry.memory_type) in JUDGED_ALONE_TYPES
-            or memory_stage.row_stage(row) == "undecided"
+            or memory_stage.disputes_nothing(row)
         ):
             continue
         if text := retired_text(retired, serialized):

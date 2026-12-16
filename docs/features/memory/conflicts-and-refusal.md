@@ -97,8 +97,12 @@ value-update pass retires it behind a later-dated row. A pinned row is decided.
 An event the observation worker distils from a run (source trace
 `observe.extract:event:…`) disputes nothing either. Events of one run read alike, and
 none is a claim another contradicts, so an event's own `conflict` or `refines` verdict
-answers `clear` with no peers. A merge, a duplicate and a pinned peer's refusal still
-apply. A row tagged `event` or `observation` by its writer is judged as any other.
+answers `clear` with no peers, and its `refines` retires no row. A revision of an event
+(a session distilled again) probes no restatement, and an event owes the conflict
+resolver no judgement. A merge, a duplicate and a pinned peer's refusal still apply. A
+row tagged `event` or `observation` by its writer is judged as any other; only the
+distiller writes the event source trace, and a writer that sets it opts only its own row
+out, as `decision:proposed` does.
 
 No verdict on the write calls an LLM. The [conflict resolver](#the-conflict-resolver)
 judges flagged and nearby pairs afterwards.

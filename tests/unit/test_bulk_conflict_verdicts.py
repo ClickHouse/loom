@@ -114,6 +114,7 @@ def test_a_distilled_event_in_a_bulk_marks_no_conflict() -> None:
     verdicts = {i: ConflictResult(verdict="conflict", peers=[peer]) for i in (0, 1)}
     plan = apply_bulk_verdicts(m, e, ix, r, verdicts, stale_rows=(), landed_rows=_landing(m))
     assert plan.conflicted == ["k0"] and plan.conflict_marks == [("id0", ["p1"])]
+    assert (r[1].conflict_verdict, r[1].peers) == ("clear", [])
 
 
 def test_embedding_rows_follow_their_entry_not_their_position() -> None:

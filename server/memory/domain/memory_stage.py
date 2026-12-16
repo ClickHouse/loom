@@ -106,6 +106,20 @@ def row_stage(row: Any) -> MemoryStage:
     )
 
 
+def is_distilled_event(source_trace: Any) -> bool:
+    """An event `observe_extract` distilled from a run: a step record, not a claim. Only
+    the distiller writes this trace; a writer that sets it opts its own row out of
+    disputes, as `decision:proposed` does."""
+    return str(source_trace or "").startswith(EVENT_SOURCE_TRACE)
+
+
+def disputes_nothing(row: Any) -> bool:
+    """Whether a row (as `row_stage` takes it) is left out of what its write disputes: an
+    undecided row, or a distilled event. Its conflict lands clear (`undisputed`), it
+    probes no restatement and owes the conflict resolver no judgement."""
+    return is_distilled_event(_field(row, "source_trace")) or row_stage(row) == "undecided"
+
+
 # The hedge after an undecided option, to the end of the value: a separator (a spaced dash
 # of any kind, an unspaced en or em dash or "--", an opening parenthesis, a comma or a
 # semicolon), then "floated", "suggested" or "proposed" by the assistant or the user. The
@@ -194,7 +208,7 @@ def undisputed[Checked: (ConflictResult, None)](
     that keeps the attested value; a new row has none."""
     if result is None:
         return result
-    if not source_trace.startswith(EVENT_SOURCE_TRACE) and (
+    if not is_distilled_event(source_trace) and (
         stage_of(memory_type, tags, person_attested=person_attested, pinned=pinned) != "undecided"
     ):
         return result

@@ -230,14 +230,15 @@ async def test_same_key_mark_skips_an_undecided_row(monkeypatch: pytest.MonkeyPa
     clear = ConflictResult(verdict="clear", peers=[])
     row = {"memory_key": "ci_cache", "memory_type": "preference", "pinned": 0}
 
-    async def mark(tags: list[str]) -> Any:
-        memory_row = {**row, "tags": tags}
+    async def mark(tags: list[str], trace: str = "") -> Any:
+        memory_row = {**row, "tags": tags, "source_trace": trace}
         return await cf.same_key_mark(
             clear, org="o", namespace="n", memory_row=memory_row, policy="auto_reinforce"
         )
 
     assert await mark(RULE_TAGS) == OWED_MARK
     assert await mark(IDEA_TAGS) is None
+    assert await mark(RULE_TAGS, "observe.extract:event:a>b") is None  # a distilled event
 
 
 async def test_undecided_rows_are_owed_nothing_inside_a_bulk(monkeypatch) -> None:
