@@ -6540,19 +6540,6 @@ full stop covers it.
      ships no statement that deletes those rows: they hold documents' declared links and
      their mark history. The mixed-version gate does not check this rule.
 
-337. **Brief saves commit under a claim per brief** (`session.brief_save`; no migration):
-     N reads the brief's head again under a claim on the brief, checks `if_revision`
-     against it, and rebases its revision onto a head another save wrote since its first
-     read, so two concurrent saves keep both sessions' decisions, dead ends and done
-     items. N answers 503 `OVERLOADED` (`retry_after_s` 2) when another save held the
-     claim past its 10 s wait, and 503 `BACKEND_UNAVAILABLE` with `outcome_unknown: true`
-     when its insert was sent and not confirmed. N answers 409 `BRIEF_REVISION_MISMATCH`
-     when the brief was deleted, or deleted and created again, during the save's model
-     calls, where an N-1 save writes over the deletion. An N-1 save takes no claim and can
-     still overwrite a concurrent save's history until every replica is N. Rollback:
-     nothing stored; the claim's key expires by its TTL. The mixed-version gate does not
-     check this rule.
-
 337. **Kind state on reads, and kind rows judged alone** (no migration): N serves
      `kind_state` on a requirement, hypothesis or experiment row, and on a decision while
      it is set aside, on `memory.get`, `memory.get_by_id`, `memory.list` (a
@@ -6569,6 +6556,19 @@ full stop covers it.
      `memory.consolidate` merge; the row stays retired after the rollout until a person
      restores it. N stores nothing N-1 does not read, and a rollback leaves nothing
      behind but such a retirement. The mixed-version gate does not check this rule.
+
+338. **Brief saves commit under a claim per brief** (`session.brief_save`; no migration):
+     N reads the brief's head again under a claim on the brief, checks `if_revision`
+     against it, and rebases its revision onto a head another save wrote since its first
+     read, so two concurrent saves keep both sessions' decisions, dead ends and done
+     items. N answers 503 `OVERLOADED` (`retry_after_s` 2) when another save held the
+     claim past its 10 s wait, and 503 `BACKEND_UNAVAILABLE` with `outcome_unknown: true`
+     when its insert was sent and not confirmed. N answers 409 `BRIEF_REVISION_MISMATCH`
+     when the brief was deleted, or deleted and created again, during the save's model
+     calls, where an N-1 save writes over the deletion. An N-1 save takes no claim and can
+     still overwrite a concurrent save's history until every replica is N. Rollback:
+     nothing stored; the claim's key expires by its TTL. The mixed-version gate does not
+     check this rule.
 
 ## What checks them
 
