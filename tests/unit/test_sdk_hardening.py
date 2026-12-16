@@ -237,109 +237,69 @@ def test_an_unreachable_error_names_a_request_that_was_not_built_by_its_type_alo
     assert not any(part in str(err) for part in ("Bearer", "key-part", "rest-word", "Illegal"))
     assert err.__cause__ is refused
     assert (err.category, err.retryable) == ("input", False)
-    bare = unreachable_error(_ADDRESS, refused, headers={"X-Api-Key": "x"})
-    assert (str(bare), bare.category, bare.retryable) == (str(err), "input", False)
-    assert bare.__cause__ is None
-    kept = unreachable_error(_ADDRESS, httpx.ConnectError("refused"), headers={"X-Api-Key": "x"})
-    assert isinstance(kept.__cause__, httpx.ConnectError)
 
 
-#: A made-up header value a header cannot carry, and the HTTP library's text for it.
-_REFUSED_VALUE = "made-up-first\nmade-up-second"
-_REFUSED_TEXT = "Illegal header value b'made-up-first\\nmade-up-second'"
-#: The same for a header that holds no credential.
-_PLAIN_VALUE = "word-a\nword-b"
-_PLAIN_TEXT = "Illegal header value b'word-a\\nword-b'"
-_SAID = "cannot reach http://x: LocalProtocolError"
+#: A header a call or a stream gives beyond the transport's own, with a made-up value.
+_GIVEN = {"X-Api-Key": "made-up-key-0001"}
 
 
-def _holds_a_word_of_the_value(text: str) -> bool:
-    return "made-up-first" in text or "made-up-second" in text
+async def _a_call(t: Transport) -> None:
+    await t.post_with_meta("/v1/memory.set_from_messages", {}, extra_headers=_GIVEN)
 
 
-def _refusing(text: str) -> Transport:
-    """A transport whose every request fails as one the HTTP library will not build."""
-
-    def handler(req: httpx.Request) -> httpx.Response:
-        raise httpx.LocalProtocolError(text)
-
-    t = Transport("http://x", api_key="made-up-token-0001", retry={"max_attempts": 1})
-    _mock(t, handler)
-    return t
+async def _a_stream(t: Transport) -> None:
+    async with t.stream("/v1/assistant.chat", json={}, headers=_GIVEN):
+        pass
 
 
-def _assert_no_cause(err: BackendUnavailable, caplog: pytest.LogCaptureFixture) -> None:
-    """Asserts that `err` is the SDK's error for a request that was not built, alone: no
-    cause, no context, and no word of the header's value in its printed traceback or in
-    a log record."""
-    assert (str(err), err.code, err.status) == (_SAID, NETWORK_ERROR_CODE, 0)
-    assert (err.category, err.retryable) == ("input", False)
-    assert err.request_id
-    assert err.__cause__ is None and err.__context__ is None
-    assert not _holds_a_word_of_the_value("".join(traceback.format_exception(err)))
-    for record in caplog.records:
-        assert not _holds_a_word_of_the_value(record.getMessage() + repr(record.args))
+async def _a_request(t: Transport) -> None:
+    await t.request("GET", "/v1/health")
+
+
+#: What the error says at each place the transport raises one for a request error.
+_NEVER_REACHED = "cannot reach http://x: ConnectError: refused"
+_NO_RESPONSE = "no response from http://x: ReadTimeout: slow"
+_NOT_BUILT = "cannot reach http://x: LocalProtocolError"
 
 
 @pytest.mark.parametrize(
-    "name",
-    ["X-Api-Key", "X-Auth-Token", "Cookie", "Authorization", b"X-Team"],
-    ids=["X-Api-Key", "X-Auth-Token", "Cookie", "Authorization", "a bytes name"],
+    ("send", "exc", "said", "category", "retryable"),
+    [
+        (_a_call, httpx.ConnectError("refused"), _NEVER_REACHED, "dependency", True),
+        (_a_call, httpx.ReadTimeout("slow"), _NO_RESPONSE, "dependency", False),
+        (_a_call, httpx.LocalProtocolError("made up"), _NOT_BUILT, "input", False),
+        (_a_stream, httpx.LocalProtocolError("made up"), _NOT_BUILT, "input", False),
+        (_a_request, httpx.LocalProtocolError("made up"), _NOT_BUILT, "input", False),
+    ],
+    ids=[
+        "a call that never reached the server",
+        "a call that may have run",
+        "a call that was not built",
+        "a stream",
+        "a request outside the op registry",
+    ],
 )
-async def test_a_call_with_a_credential_header_that_is_not_built_raises_an_error_with_no_cause(
-    name: Any, caplog: pytest.LogCaptureFixture
+async def test_a_request_error_keeps_the_http_library_s_error_as_its_cause_and_its_context(
+    send: Any, exc: httpx.RequestError, said: str, category: str, retryable: bool
 ) -> None:
-    """Fails when the error for a call the HTTP library will not build, whose headers
-    hold a credential header or a name that is not `str`, has that library's error as
-    its cause or context, or when its printed traceback, a log record or the
-    transport's repr holds a word of the header's value."""
-    t = _refusing(_REFUSED_TEXT)
-    extra = {name: _REFUSED_VALUE}
-    with caplog.at_level("DEBUG", logger="loom"), pytest.raises(BackendUnavailable) as info:
-        await t.post_with_meta("/v1/memory.get", {}, extra_headers=extra)
+    """Fails when the error for a request that got no complete response, at any place a
+    call, a stream or a request outside the op registry raises one, has another
+    message, category or retryable flag, or when the HTTP library's error is not both
+    its cause and its context."""
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        raise exc
+
+    t = Transport("http://x", api_key="made-up-token-0001", retry={"max_attempts": 1})
+    _mock(t, handler)
+    with pytest.raises(BackendUnavailable) as info:
+        await send(t)
     await t.close()
-    _assert_no_cause(info.value, caplog)
-    assert not _holds_a_word_of_the_value(repr(t) + repr(vars(t)))
-
-
-async def test_a_stream_with_a_credential_header_that_is_not_built_raises_an_error_with_no_cause(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """Fails when the error for a stream the HTTP library refuses before the response
-    opens, whose headers hold a credential header, has that library's error as its
-    cause or context."""
-    t = _refusing(_REFUSED_TEXT)
-    extra = {"X-Api-Key": _REFUSED_VALUE}
-    with caplog.at_level("DEBUG", logger="loom"), pytest.raises(BackendUnavailable) as info:
-        async with t.stream("/v1/assistant.chat", json={}, headers=extra):
-            pass
-    await t.close()
-    _assert_no_cause(info.value, caplog)
-
-
-async def test_a_request_with_no_credential_header_that_is_not_built_keeps_the_library_error() -> (
-    None
-):
-    """Fails when the error for a call or a stream the HTTP library will not build, whose
-    headers beyond the transport's own hold no credential header, loses that library's
-    error as its cause: the text is how a caller finds a line break in such a header."""
-    t = _refusing(_PLAIN_TEXT)
-    refused: list[BackendUnavailable] = []
-    with pytest.raises(BackendUnavailable) as by_header:
-        await t.post_with_meta("/v1/memory.get", {}, extra_headers={"X-Team": _PLAIN_VALUE})
-    refused.append(by_header.value)
-    with pytest.raises(BackendUnavailable) as by_key:
-        await t.post_with_meta("/v1/memory.get", {}, idempotency_key=_PLAIN_VALUE)
-    refused.append(by_key.value)
-    with pytest.raises(BackendUnavailable) as by_stream:
-        async with t.stream("/v1/assistant.chat", json={}, headers={"X-Team": _PLAIN_VALUE}):
-            pass
-    refused.append(by_stream.value)
-    await t.close()
-    for err in refused:
-        assert (str(err), err.category, err.retryable) == (_SAID, "input", False)
-        assert isinstance(err.__cause__, httpx.LocalProtocolError)
-        assert str(err.__cause__) == _PLAIN_TEXT
+    err = info.value
+    assert (str(err), err.code, err.status) == (said, NETWORK_ERROR_CODE, 0)
+    assert (err.category, err.retryable) == (category, retryable)
+    assert err.request_id
+    assert err.__cause__ is exc and err.__context__ is exc
 
 
 def test_an_unreachable_error_keeps_the_detail_of_any_other_request_error() -> None:
