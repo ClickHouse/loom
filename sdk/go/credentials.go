@@ -433,6 +433,8 @@ func validCredentialToken(token string) bool {
 }
 
 func credentialRequestCause(err error) error {
+	// The cause names the endpoint by scheme, host, port and path.
+	err = shownRequestError(err)
 	// Older net/http timeout errors do not match context.DeadlineExceeded.
 	var timeout net.Error
 	if errors.As(err, &timeout) && timeout.Timeout() {

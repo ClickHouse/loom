@@ -2,7 +2,9 @@ package loom
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -27,6 +29,9 @@ const CodeInvalidResponse = "INVALID_RESPONSE"
 
 // Error is a server refusal, an invalid response, or a network failure (Status 0).
 // Match on Code, never on Message: the code is the contract.
+// For a request that got no answer, Message and the *url.Error under the Error name
+// the request address by scheme, host, port and path, without user information,
+// query or fragment.
 type Error struct {
 	// Op is the operation called, like "memory.get".
 	Op     string
@@ -54,7 +59,48 @@ type Error struct {
 
 // Unwrap returns the transport or response-read error when available.
 // A suppressed transport replay can replace the original peer failure.
+// The *url.Error under a network failure names the request address by scheme, host,
+// port and path.
 func (e *Error) Unwrap() error { return e.cause }
+
+// serverURLPlaceholder stands in an error for an address that cannot be shown by
+// scheme, host, port and path.
+const serverURLPlaceholder = "<server-url>"
+
+// errBaseURL is returned by a call on a client whose address is no http(s) URL with a
+// host. It names the option and holds no part of the address.
+var errBaseURL = errors.New("loom: Config.BaseURL (or LOOM_BASE_URL) must be an http(s) URL with a host")
+
+// shownAddress returns raw as scheme, host, port and path: without user information,
+// query or fragment, and with the path escaped as given. It returns
+// serverURLPlaceholder for an address that does not parse, that has no host, or that
+// holds an "@" once its user information is cut, where what stands before the "@"
+// cannot be told from a path.
+func shownAddress(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return serverURLPlaceholder
+	}
+	u.User = nil
+	if strings.Contains(u.String(), "@") {
+		return serverURLPlaceholder
+	}
+	u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = "", false, "", ""
+	return u.String()
+}
+
+// shownRequestError returns a copy of a *url.Error whose URL is shown by shownAddress,
+// and any other error as given. The copy keeps Op and Err, so Unwrap, Timeout,
+// errors.Is and errors.As answer as on the original, which belongs to the HTTP client.
+func shownRequestError(err error) error {
+	failure, ok := err.(*url.Error)
+	if !ok {
+		return err
+	}
+	shown := *failure
+	shown.URL = shownAddress(failure.URL)
+	return &shown
+}
 
 func networkError(op, requestID string, cause error) *Error {
 	return &Error{Op: op, Code: "NETWORK", Message: cause.Error(),
