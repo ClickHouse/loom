@@ -26,16 +26,17 @@ _DOCUMENT = pg_memory.SEARCH_DOC | pg_memory.OLD_VECTORS
 async def admit(
     org: str, namespaces: Sequence[str], cap_s: float | None
 ) -> tuple[dict[str, Overlay], bool]:
-    """Each namespace's overlay, for those whose gap changes a search document, and
-    whether the rest of the pass reads sequentially. The gap read captures, as the
-    barrier's statement does, the newest unconfirmed marker of the namespaces on a
-    replicated ClickHouse, and each namespace whose gap is longer than
-    LOOM_PG_SEARCH_OVERLAY_ROWS, which is waited for as at the barrier instead of
-    overlaid. The wait and the markers go as the barrier's do (`pg_validation.settle`, no
-    longer than `cap_s` when set): a marker makes the read sequential, and on self-managed
-    replicas it is confirmed first. A parked revision that is its key's live head and gets
-    no document from the overlay is named in `degraded`, as the barrier names it. Under
-    ClickHouse alone nothing is read."""
+    """Each namespace's overlay, for those whose gap changes a search document, and whether
+    the rest of the pass reads sequentially. The gap read captures, as the barrier's
+    statement does, the newest unconfirmed marker of the namespaces on a replicated
+    ClickHouse. A namespace whose gap is longer than LOOM_PG_SEARCH_OVERLAY_ROWS is not
+    overlaid: while it holds an owed delivery it is waited for as at the barrier, and when
+    all of its deliveries are parked it is only probed for a parked live head. The wait and
+    the markers go as the barrier's do (`pg_validation.admit_seen`, no longer than `cap_s`
+    when set): a marker makes the read sequential, and on self-managed replicas it is
+    confirmed first. A parked revision that is its key's live head and gets no document from
+    the overlay is named in `degraded`, as the barrier names it. Under ClickHouse alone
+    nothing is read."""
     if not pg.enabled():
         return {}, False
     listing = await unconfirmed.listing()
@@ -43,7 +44,11 @@ async def admit(
         org, namespaces, settings.pg_search_overlay_rows, marked=listing is not None
     )
     seen = pg_memory.Barrier(gap.over, marked=gap.marked)
-    sequential = await pg_validation.settle(org, namespaces, seen, listing, cap_s, parked="heads")
+    sequential = await pg_validation.admit_seen(
+        org, namespaces, seen, listing, cap_s, parked="heads"
+    )
+    if gap.parked and await pg_memory.parked_in(org, gap.parked, pg_memory.SEARCHED, "heads"):
+        pg_validation.note_parked()
     overlays = {}
     for namespace, rows in gap.rows.items():
         overlay = overlay_of(rows)

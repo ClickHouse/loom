@@ -1247,13 +1247,17 @@ ClickHouse retrieves and ranks; Postgres says what is current
   same statement captures the newest unconfirmed marker of the namespaces it reads, as the
   barrier's does ([confirmed publication](#confirmed-publication)): a marker makes the
   search read ClickHouse sequentially, and on self-managed replicas the search first
-  confirms the markers up to it, as the barrier does (`pg_validation.settle`). A namespace
-  whose gap holds more than `LOOM_PG_SEARCH_OVERLAY_ROWS` revisions is not overlaid: the
-  search waits for it through the generation the statement read, as the barrier waits, a
-  re-entrant pass no longer than its parent's time left, then reads sequentially and
-  probes the namespace for a parked write, which it names. Under ClickHouse alone the
-  search sends no Postgres statement (`tests/unit/test_search_overlay.py`).
-- **Barrier.** The other reads of a namespace's rows, and a search past the gap's cap,
+  confirms the markers up to it, as the barrier does (`pg_validation.admit_seen`). A
+  namespace whose gap holds more than `LOOM_PG_SEARCH_OVERLAY_ROWS` deliveries, the parked
+  ones and those with nothing to send counted, is not overlaid. While one of them is owed
+  and not parked, which the statement reads past its bound, the search waits for the
+  namespace through the generation the statement read, as the barrier waits, a re-entrant
+  pass no longer than its parent's time left, then reads sequentially and probes the
+  namespace for a parked write, which it names. When all of them are parked, nothing is
+  waited for: the search probes the namespace for a parked live head, which it names, a
+  statement only such a namespace sends. Under ClickHouse alone the search sends no Postgres
+  statement (`tests/unit/test_search_overlay.py`).
+- **Barrier.** The other reads of a namespace's rows, `memory.search_trace` among them,
   capture, for each namespace they read, the namespace's current generation, and retrieve
   once every revision through it is published. Usually none is pending, since the lanes send
   a write about a pass after its commit ([publication](#publication)), and the barrier is
@@ -1261,12 +1265,12 @@ ClickHouse retrieves and ranks; Postgres says what is current
   holds only the deliveries still owed and not parked, so settled and parked rows are not
   read. It stops at a listed namespace's first delivery owing a searched target. Owed rows
   that owe only other targets are still read: the index leaves `targets` out, so clearing a
-  target stays a heap-only update. When a revision is pending, the search publishes its
+  target stays a heap-only update. When a revision is pending, the read publishes its
   namespace's due deliveries itself, claiming them through the same index, within
   `LOOM_PG_PROJECTION_WAIT_MS` for all its namespaces together, then answers 503
   `PROJECTION_BEHIND`. On a replicated ClickHouse the same statement, so the same snapshot,
   captures the newest unconfirmed marker of the namespaces it reads, all the org's when it
-  reads them all ([confirmed publication](#confirmed-publication)). The search reads
+  reads them all ([confirmed publication](#confirmed-publication)). The read goes to
   ClickHouse with sequential consistency when a delivery was owed or a marker stands, and
   every leg launched after the barrier inherits that. In the same statement a
   `memory.search_trace`, which explains a search, looks for a parked delivery in the
@@ -1567,17 +1571,17 @@ confirm is sent and no marker is written.
   (`unconfirmed.spec`), in the transaction of the `pg.transaction()` block it runs in, else
   in one of its own before it returns. A direct write none of whose rows carries those
   columns sends Postgres nothing.
-- **The barrier** ([search](#search)) captures, in its one statement, the newest marker of
-  the namespaces it reads: one backward probe of the primary key for each namespace, or of
-  `(org, id)` for a search of all its org's namespaces. On SharedMergeTree a marker makes
-  the read sequential, which sees every acknowledged insert. On self-managed replicas the
-  search confirms itself, up to 1,000 at a time, the markers up to that one, and those of a
-  revision through the generation it captured of a namespace it waited on, which its own
-  publication of what was owed may leave. Searches of one scope in a process share one
-  confirm at a time: one that finds a confirm running waits for its answer, then reads its
-  markers again. It deletes what every replica shows and waits for the rest within
-  `LOOM_PG_PROJECTION_WAIT_MS`, then answers 503 `PROJECTION_BEHIND`. Any other marker
-  written after the capture is not waited for.
+- **The barrier and a search's gap statement** ([search](#search)) each capture, in their
+  one statement, the newest marker of the namespaces they read: one backward probe of the
+  primary key for each namespace, or of `(org, id)` for a barrier over all its org's
+  namespaces. On SharedMergeTree a marker makes the read sequential, which sees every
+  acknowledged insert. On self-managed replicas the read confirms itself, up to 1,000 at a
+  time, the markers up to that one, and those of a revision through the generation it
+  captured of a namespace it waited on, which its own publication of what was owed may
+  leave. Reads of one scope in a process share one confirm at a time: one that finds a
+  confirm running waits for its answer, then reads its markers again. It deletes what every
+  replica shows and waits for the rest within `LOOM_PG_PROJECTION_WAIT_MS`, then answers 503
+  `PROJECTION_BEHIND`. Any other marker written after the capture is not waited for.
 - **A replica that does not answer** fails the confirm (`skip_unavailable_shards = 0`), and
   counts as one that shows none of the rows: back in service it serves reads while it
   fetches the parts it missed, so a confirm without it would let a search miss a row there.

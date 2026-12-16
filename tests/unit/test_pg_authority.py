@@ -4446,16 +4446,16 @@ async def test_a_search_caps_its_barrier_wait_on_a_reentrant_pass_only(
 
     seen: list[tuple[str, dict[str, int], float | None]] = []
 
-    async def _settle(org: str, _ns: Any, barrier: Any, _l: Any, cap_s: Any, **_: Any) -> bool:
+    async def _admit_seen(org: str, _ns: Any, barrier: Any, _l: Any, cap_s: Any, **_: Any) -> bool:
         seen.append((org, dict(barrier.behind), cap_s))
         return False
 
     async def _gap(*_: Any, **__: Any) -> pg_memory.Gap:
-        return pg_memory.Gap({}, {"n": 9}, 0)
+        return pg_memory.Gap({}, {"n": 9}, [], 0)
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "gap", _gap)
-    monkeypatch.setattr(pg_validation, "settle", _settle)
+    monkeypatch.setattr(pg_validation, "admit_seen", _admit_seen)
     run = SimpleNamespace(namespaces=["n"], sequential_scope=ExitStack())
     budget = SimpleNamespace(wall_left_s=lambda: 0.4)
     search = MemorySearchInput(org="o", namespace="n", query="q", memory_type="semantic")

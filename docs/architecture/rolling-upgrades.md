@@ -3177,7 +3177,7 @@ full stop covers it.
 164. **A search's read-your-writes under Postgres** (migration
      `071_drop_namespace_write_stamps.sql` drops `loom.namespace_write_stamps`, a table no
      release carried): under the Postgres authority a search of N decides read-your-writes
-     from its gap statement's one snapshot of the deliveries still owed, which it scores
+     from its gap statement's one snapshot of the deliveries not yet settled, which it scores
      from Postgres, and the unconfirmed markers. N sets and reads no KeeperMap write key,
      runs no fresh-hit re-read, keeps the empty-pool retry, and keeps no write stamp: the
      publication lanes judge a send with no outcome by the landings of their own process. A

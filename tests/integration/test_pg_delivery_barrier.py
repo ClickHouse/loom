@@ -792,6 +792,12 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
             await owe(ORG, "n1", 27, doc, leased)
             await owe(ORG, "n1", 40, doc, leased)  # past the generation
             await owe(ORG, "n2", 21, doc, parked)
+            # n4 parked twice, then owed; n5 parked only.
+            await owe(ORG, "n4", 21, doc, parked)
+            await owe(ORG, "n4", 22, row, parked)
+            await owe(ORG, "n4", 23, doc, leased)
+            await owe(ORG, "n5", 21, doc, parked)
+            await owe(ORG, "n5", 22, row, parked)
             await owe(OTHER, "n1", 28, doc, leased)
             # k21 and k22 are their own heads; k25's head is a newer revision of its key,
             # of another id (a delete and a bulk set since), sealed under that id's key;
@@ -853,6 +859,7 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
             # Past the cap: the read stops at its bound, in seq order.
             gap = await pg_memory.gap(ORG, ["n1", "n2"], 2)
             assert gap.over == {"n1": 39} and [g.seq for g in gap.rows["n2"]] == [21]
+            assert gap.parked == []
             _, _, rows = sent[-1]
             assert [(r["namespace"], r["seq"]) for r in rows] == [
                 ("n1", 21),
@@ -868,6 +875,10 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
                 plan = await conn.fetchval(f"EXPLAIN (FORMAT JSON) {execute}")
                 scans = _delivery_scans(plan[0]["Plan"])
                 assert _reads_the_gap_through_its_indexes(scans), (mode, scans)
+            # A namespace past the cap is waited for only while it holds an owed delivery,
+            # which the read sees past its bound: n4's is its third, n5 has none.
+            spread = await pg_memory.gap(ORG, ["n4", "n5"], 1)
+            assert (spread.over, spread.parked, spread.rows) == ({"n4": 39}, ["n5"], {})
             # The check catches a parked leg read another way.
             await conn.execute("DEALLOCATE gap")
             await conn.execute("DROP INDEX loom.memory_deliveries_parked")

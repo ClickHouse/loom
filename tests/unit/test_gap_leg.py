@@ -141,9 +141,9 @@ async def test_an_overlaid_document_scores_as_its_stored_row(
     overlay = gap_leg.overlay(documents, {("a", "u", "-", "k1"): 10, ("a", "u", "-", "k2"): 11})
     overlaid = await vector_search(_query(overlay, mode, key_axis), ch=empty)
 
+    # ClickHouse holds nothing in `empty`, so every hit there was scored from the overlay.
     assert published and _scored(overlaid) == _scored(published)
-    assert empty.gap_reads == 1 and all(h.overlaid for h in overlaid)
-    assert not any(h.overlaid for h in published)
+    assert empty.gap_reads == 1
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
@@ -160,8 +160,8 @@ async def test_the_overlay_replaces_the_rows_of_its_keys(tmp_path: Path) -> None
         {("a", "u", "-", "k1"): 20, ("a", "u", "-", "k2"): 20, ("a", "u", "-", "k3"): 5},
     )
     hits = await vector_search(_query(overlay, "semantic", False), ch=_Legs(stored))
-    served = sorted((h.memory_key, h.version, h.overlaid) for h in hits)
-    assert served == [("k1", 20, True), ("k2", 30, False)]
+    # Each version is held by one side only: k1's 20 by the overlay, k2's 30 by ClickHouse.
+    assert sorted((h.memory_key, h.version) for h in hits) == [("k1", 20), ("k2", 30)]
 
 
 async def test_without_an_overlay_no_gap_statement_is_sent() -> None:
@@ -199,10 +199,10 @@ def test_the_merge_keeps_the_legs_order_and_limit(mode: str) -> None:
     # "near" was published at 2 after the overlay's revision 1 of it was read
     gap = [_row("old", 5, 0.2, 0.7), _row("new", 6, 0.4, 0.4), _row("near", 1, 0.05, 0.95)]
     merged = gap_leg.overlaid(overlay, fact, gap, mode=q.search_mode, limit=3)
-    assert [(r["memory_key"], r.get("overlaid", False)) for r in merged] == [
-        ("old", True),
-        ("near", False),
-        ("new", True),
+    assert [(r["memory_key"], r["version"]) for r in merged] == [
+        ("old", 5),
+        ("near", 2),
+        ("new", 6),
     ]
 
 

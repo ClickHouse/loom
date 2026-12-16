@@ -280,7 +280,6 @@ def _fact_rows_to_hits(
             speaker=speaker_from_tags(r.get("tags")),
             about_other="about:other" in [str(t) for t in (r.get("tags") or [])],
             tags=[str(t) for t in (r.get("tags") or []) if t],
-            overlaid=bool(r.get("overlaid")),
             score_components={
                 "semantic": max(0.0, 1.0 - float(r["distance"])),
                 "rank_score": float(r["rank_score"]),

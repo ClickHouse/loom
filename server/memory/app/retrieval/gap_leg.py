@@ -177,16 +177,12 @@ def overlaid(
     """The fact leg's rows with the overlay's, the newer of the two for a key: a row of a
     key the overlay replaces through its version is dropped, as its publication will
     replace or retire it, and a gap row of a key ClickHouse already holds newer (a later
-    revision published first) is dropped. The gap rows are marked `overlaid`. In the leg's
-    order (`mode`'s), at most `limit`."""
+    revision published first) is dropped. In the leg's order (`mode`'s), at most
+    `limit`."""
     replaced = overlay.replaced
     rows = [r for r in fact_rows if int(r["version"]) > replaced.get(key_in_namespace(r), -1)]
     stored = {key_in_namespace(r): int(r["version"]) for r in rows}
-    rows += [
-        {**r, "overlaid": True}
-        for r in gap_rows
-        if int(r["version"]) > stored.get(key_in_namespace(r), -1)
-    ]
+    rows += [r for r in gap_rows if int(r["version"]) > stored.get(key_in_namespace(r), -1)]
     if mode in VECTOR_MODES:
         rows.sort(key=lambda r: float(r["value_distance"]))
     else:

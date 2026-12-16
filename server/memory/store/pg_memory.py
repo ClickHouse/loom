@@ -765,10 +765,10 @@ async def parked_heads(
 
 @dataclass(frozen=True)
 class Barrier:
-    """What a search's barrier saw: each namespace holding a revision that still owes
-    ClickHouse a target, with its current generation, whether one holds a parked
-    delivery, and the newest unconfirmed marker one holds (`server.core.unconfirmed`), 0
-    for none."""
+    """What a barrier saw, or a search's gap read (`gap`): each namespace holding a revision
+    that still owes ClickHouse a target, with its current generation, whether one holds a
+    parked delivery, and the newest unconfirmed marker one holds
+    (`server.core.unconfirmed`), 0 for none."""
 
     behind: dict[str, int]
     parked: bool = False
@@ -2223,11 +2223,14 @@ class GapRow:
 @dataclass(frozen=True)
 class Gap:
     """What a search's gap read saw (`gap`): each namespace's gap rows, oldest first; each
-    namespace whose gap is longer than the cap, with its current generation; and the
-    newest unconfirmed marker the namespaces hold (`server.core.unconfirmed`), 0 for none."""
+    namespace whose gap is longer than the cap and holds an owed delivery, with its current
+    generation, which a search waits for as at the barrier; each one longer than the cap
+    whose deliveries are all parked, which nothing waits for; and the newest unconfirmed
+    marker the namespaces hold (`server.core.unconfirmed`), 0 for none."""
 
     rows: dict[str, list[GapRow]]
     over: dict[str, int]
+    parked: list[str]
     marked: int
 
 
@@ -2253,11 +2256,12 @@ _HEAD_OBJECT = (
 # and the parked ones (memory_deliveries_parked) merged by seq, as `due`, each with the
 # journal row a lane would send for it and its staged vectors, read as a claim reads them
 # (`_SENT`, `_STAGED`), and its key's head (one probe of the primary key), whole and with
-# its own content key only when it is another revision. A namespace with none still gives
-# one row, so the marker read (`{marked}`) always returns.
+# its own content key only when it is another revision. `owing`, the barrier's test of the
+# namespace: whether the owed leg found a row, read before the merge's bound cuts it. A
+# namespace with none still gives one row, so the marker read (`{marked}`) always returns.
 _SEARCH_GAP = f"""
-SELECT n.namespace, g.generation, due.seq, due.targets, due.parked, s.sent AS row,
-    s.content_key, h.seq AS head_seq,
+SELECT n.namespace, g.generation, due.seq, due.targets, due.parked, due.owing,
+    s.sent AS row, s.content_key, h.seq AS head_seq,
     CASE WHEN h.seq <> due.seq THEN h.head END AS head,
     CASE WHEN h.seq <> due.seq THEN h.content_key END AS head_content_key,
     st.agent AS staged_agent, st.user_id AS staged_user_id, st.session_id AS staged_session_id,
@@ -2266,7 +2270,8 @@ SELECT n.namespace, g.generation, due.seq, due.targets, due.parked, s.sent AS ro
 FROM unnest($2::text[]) AS n(namespace)
 LEFT JOIN loom.scope_generations g ON g.org = $1 AND g.scope = n.namespace
 LEFT JOIN LATERAL (
-    SELECT $1::text AS org, n.namespace, u.seq, u.committed_at, u.targets, u.parked
+    SELECT $1::text AS org, n.namespace, u.seq, u.committed_at, u.targets, u.parked,
+        bool_or(NOT u.parked) OVER () AS owing
     FROM (({_gap_leg(_OWED_DELIVERY)}) UNION ALL ({_gap_leg(_PARKED_DELIVERY)})) u
     ORDER BY u.seq LIMIT $4
 ) due ON true
@@ -2295,12 +2300,14 @@ async def gap(org: str, namespaces: Sequence[str], cap: int, *, marked: bool = F
     committed so far that still owes ClickHouse its memory row or search document, parked
     ones included, with what a lane would send for it and its key's head; one that points
     at no journal row (`PAYLOAD_CLEARED`) has nothing to send and is left out. A namespace
-    with more than `cap` such revisions is in `over` instead. With `marked` (a replicated
-    ClickHouse), also the id of the newest unconfirmed marker the namespaces hold, which
-    bounds the markers a wait confirms, as the barrier's does."""
+    with more than `cap` deliveries owing those targets, the left-out ones counted, is in
+    `over` instead while one of them is owed and not parked (the barrier's test), and in
+    `parked` when all of them are parked. With `marked` (a replicated ClickHouse), also the
+    id of the newest unconfirmed marker the namespaces hold, which bounds the markers a
+    wait confirms, as the barrier's does."""
     held = [n for n in namespaces if not pg.unstorable(n)]
     if pg.unstorable(org) or not held:
-        return Gap({}, {}, 0)  # Postgres holds no such scope, so none of it is owed
+        return Gap({}, {}, [], 0)  # Postgres holds no such scope, so none of it is owed
     sql = _SEARCH_GAP.format(marked=_NEWEST_MARKER if marked else "NULL::bigint")
     records = await pg.fetch(sql, org, held, SEARCHED, cap + 1)
     seen: dict[str, list[Mapping[str, Any]]] = {}
@@ -2309,12 +2316,15 @@ async def gap(org: str, namespaces: Sequence[str], cap: int, *, marked: bool = F
             seen.setdefault(r["namespace"], []).append(r)
     rows: dict[str, list[GapRow]] = {}
     over: dict[str, int] = {}
-    for namespace, owed in seen.items():
-        if len(owed) > cap:
-            over[namespace] = int(owed[0]["generation"])
+    parked: list[str] = []
+    for namespace, unsettled in seen.items():
+        if len(unsettled) <= cap:
+            rows[namespace] = [g for r in unsettled if (g := _gap_row(r)) is not None]
+        elif unsettled[0]["owing"]:
+            over[namespace] = int(unsettled[0]["generation"])
         else:
-            rows[namespace] = [g for r in owed if (g := _gap_row(r)) is not None]
-    return Gap(rows, over, max((int(r["marked"] or 0) for r in records), default=0))
+            parked.append(namespace)
+    return Gap(rows, over, parked, max((int(r["marked"] or 0) for r in records), default=0))
 
 
 def _gap_row(r: Mapping[str, Any]) -> GapRow | None:

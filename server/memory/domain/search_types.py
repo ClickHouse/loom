@@ -354,8 +354,6 @@ class SearchHit:
     # row's hit or a row lifting its excerpt: what the Postgres authority checks it by.
     # Not on the wire.
     chunk: ChunkRef | None = None
-    # Scored from the overlay (`Overlay`), not read from ClickHouse. Not on the wire.
-    overlaid: bool = False
 
 
 def row_identity(row: Mapping[str, Any]) -> RowIdentity | None:

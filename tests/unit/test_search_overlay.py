@@ -22,7 +22,7 @@ from server.memory.domain.head_row import TYPED_HEAD_FIELDS
 from server.memory.domain.search_types import SearchQuery
 from server.memory.store import pg_memory
 from server.memory.store.rows import MemoryRow, build_memory_version_row
-from server.observability import degradations
+from server.observability import degradations, pg_pipeline
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, FieldBoundCH
 from tests.unit.test_gap_leg import _document, _Legs, _query, _vector
@@ -187,7 +187,8 @@ class _PG:
 
 
 def _record(namespace: str, seq: int | None, row: dict[str, Any] | None, **over: Any) -> Any:
-    """One row of the gap statement as Postgres returns it."""
+    """One row of the gap statement as Postgres returns it; its namespace holds an owed
+    delivery unless `owing` says otherwise."""
     staged = _staged(5)
     record = {
         "namespace": namespace,
@@ -195,6 +196,7 @@ def _record(namespace: str, seq: int | None, row: dict[str, Any] | None, **over:
         "seq": seq,
         "targets": SET if seq is not None else None,
         "parked": False if seq is not None else None,
+        "owing": True if seq is not None else None,
         "row": None if row is None else _head(row),
         "content_key": None,
         "head_seq": seq,
@@ -289,8 +291,9 @@ async def test_an_erased_revision_is_not_overlaid(postgres: _PG) -> None:
 async def test_a_namespace_past_the_cap_is_waited_for_instead(
     postgres: _PG, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Through the generation the gap read saw, as the barrier waits, then probed for a
-    write parked meanwhile; the namespaces within the cap are overlaid."""
+    """One holding an owed delivery, among parked ones too: through the generation the gap
+    read saw, as the barrier waits, then probed for a write parked meanwhile; the
+    namespaces within the cap are overlaid."""
     waited: list[tuple[str, int]] = []
 
     async def _wait(org: str, namespace: str, through: int, **_: Any) -> None:
@@ -298,13 +301,36 @@ async def test_a_namespace_past_the_cap_is_waited_for_instead(
 
     monkeypatch.setattr(pg_validation, "wait_searchable", _wait)
     postgres.records = [
-        *(_record("m", seq, _row(f"k{seq}", seq), generation=5) for seq in (1, 2, 3)),
+        _record("m", 1, _row("k1", 1), generation=5, parked=True),
+        *(_record("m", seq, _row(f"k{seq}", seq), generation=5) for seq in (2, 3)),
         _record("n", 4, _row("k", 10)),
     ]
     overlays, sequential = await overlay.admit("o", ["n", "m"], 0.5)
     assert waited == [("m", 5)] and sequential is True and list(overlays) == ["n"]
     _, (probe, args) = postgres.calls
     assert probe.startswith("SELECT EXISTS") and args == ("o", pg_memory.SEARCHED, ["m"])
+
+
+@pytest.mark.parametrize("head", [False, True])
+async def test_a_namespace_past_the_cap_with_only_parked_deliveries_is_not_waited_for(
+    postgres: _PG, monkeypatch: pytest.MonkeyPatch, head: bool
+) -> None:
+    """Nothing there is owed, so nothing is waited for or recorded and the pass reads plain,
+    on self-managed replicas too: the namespace is only probed for a parked live head, which
+    the answer names."""
+    monkeypatch.setattr(unconfirmed, "_listing", unconfirmed.Listing("c", False, {}))
+    waits: list[str] = []
+    monkeypatch.setattr(pg_pipeline, "record_search_wait", lambda outcome, _: waits.append(outcome))
+    postgres.records = [
+        _record("m", seq, _row(f"k{seq}", seq), parked=True, owing=False) for seq in (1, 2, 3)
+    ]
+    postgres.value = head
+    degradations.begin()
+    assert await overlay.admit("o", ["m"], None) == ({}, False)
+    assert waits == []
+    _, (probe, args) = postgres.calls
+    assert probe.startswith("SELECT EXISTS") and args == ("o", pg_memory.SEARCHED, ["m"])
+    assert degradations.current() == (["memory.search: writes_parked"] if head else [])
 
 
 def _head(row: dict[str, Any]) -> dict[str, Any]:
@@ -402,7 +428,7 @@ async def test_a_search_scores_an_owed_row_without_waiting(postgres: _PG, tmp_pa
         overlay=overlays["n"],
     )
     (hit,) = await vector_search(q, ch=_Legs(FieldBoundCH(tmp_path, *EMBEDDINGS)))
-    assert (hit.memory_key, hit.version, hit.overlaid) == ("k", 10, True)
+    assert (hit.memory_key, hit.version) == ("k", 10)
     assert hit.distance == pytest.approx(0.0, abs=1e-3)
 
 
@@ -416,5 +442,6 @@ async def test_a_document_its_writer_inserted_stays_served_while_its_revision_is
     stored = FieldBoundCH(tmp_path, *EMBEDDINGS)
     await stored.insert("loom.memory_embeddings", [_document("k1", _vector(5), 20)])
     overlaid = overlay.overlay_of([_gap_row(1, SET, _row("k1", 20))])
+    assert overlaid.documents == ()  # so the hit is ClickHouse's
     hits = await vector_search(_query(overlaid, "semantic", False), ch=_Legs(stored))
-    assert [(h.memory_key, h.version, h.overlaid) for h in hits] == [("k1", 20, False)]
+    assert [(h.memory_key, h.version) for h in hits] == [("k1", 20)]
