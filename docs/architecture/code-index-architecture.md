@@ -656,10 +656,11 @@ forced checkout and `git clean -ffdxq`, each a job of its own. Because that clea
 everything git does not track, the worker takes only a checkout it created, one its
 marker in `.git` names, or one at a path Loom derives for the entry, and refuses any other
 tree before touching it. What a pass writes outside the checkout lives in the entry's
-directory under `LOOM_CODE_SCIP_JVM_CACHE`, marked as the tier's: the delta and the
-build's `HOME` in `work/`, removed after the pass, and the Maven repository and `~/.m2`
-in `m2/` and `m2-user/`, kept for the next pass and each mounted into the job on its own,
-so the job never writes the marker beside them. The caches belong to one entry and are
+directory under `LOOM_CODE_SCIP_JVM_CACHE`, marked as the tier's: the delta, the build's
+`HOME` and each root build's own directory in `work/`, removed after the pass, and `m2/`,
+the Maven repository, and `m2-user/`, the Maven wrapper's distributions
+(`MAVEN_USER_HOME`), kept for the next pass and each mounted into the job on its own, so
+the job never writes the marker beside them. The caches belong to one entry and are
 never shared: a build runs the repository's own code with write access to its caches, and
 Maven does not check again what it finds there, so a shared cache would let one
 repository plant an artifact another's build runs. A full run empties the directory; the

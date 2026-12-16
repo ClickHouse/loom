@@ -596,13 +596,13 @@ async def _publish_mirror_bytes(cfgs: list[Any]) -> None:
 # ---- the sweep ----------------------------------------------------------------
 
 
-async def _active_entries(sweep: str) -> tuple[list[Any], list[dict[str, Any]]] | None:
+async def _active_entries(label: str) -> tuple[list[Any], list[dict[str, Any]]] | None:
     """The operator's entries and the active registry rows this host keeps; None when
     they are not known for sure (the registry unreadable, the operator's JSON broken),
-    so `sweep` removes nothing. An access row's entry uses its own clone, so it is left
-    out. An entry another Loom instance indexes is not among `local_repos`: what is left
-    from the time this deployment indexed it is swept. A workers pod in Postgres mode
-    leaves out the entries it has not kept for the shards' grace, and the rows whose
+    so the caller removes nothing. An access row's entry uses its own clone, so it is
+    left out. An entry another Loom instance indexes is not among `local_repos`: what is
+    left from the time this deployment indexed it is swept. A workers pod in Postgres
+    mode leaves out the entries it has not kept for the shards' grace, and the rows whose
     mirror they are: another pod owns them now."""
     cfgs = repos.local_repos()
     if repos.config_error_count():
@@ -614,7 +614,7 @@ async def _active_entries(sweep: str) -> tuple[list[Any], list[dict[str, Any]]] 
             if r.get("active") and r.get("row_kind") != "access"
         ]
     except Exception as e:  # noqa: BLE001 — unknown registry: sweep nothing
-        logger.info("%s skipped: registry unreadable (%s)", sweep, e)
+        logger.info("%s skipped: registry unreadable (%s)", label, e)
         return None
     gone = {shards.mirror_key(c) for c in await shards.long_unkept(cfgs)}
     cfgs = [c for c in cfgs if shards.mirror_key(c) not in gone]

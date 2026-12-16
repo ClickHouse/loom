@@ -464,7 +464,11 @@ both on the claim. The C++ tier writes its index under `/app/var/scip-work`, and
 transfer its bundle under `/app/var/transfer-work`, both on the claim. The JVM tier keeps
 each entry's dependency caches under `/app/var/jvmcache`, typically 0.5 to 5 GB per JVM
 entry, and its checkout keeps the last build's output, roughly the size of the
-repository's build tree, until the next pass. Under the Postgres memory authority
+repository's build tree, until the next pass. During a pass the JVM tier writes its
+temporary build files (scip-java's target root with the SemanticDB files, the index and
+each JVM's `java.io.tmpdir`) in the entry's `work/` under `/app/var/jvmcache`, on the claim
+and not under `tmpSizeLimit`, so leave room for them beside the caches; the tier removes
+`work/` after the pass. Under the Postgres memory authority
 each pod's claim holds the caches and tier checkouts of its own shard's entries only, so
 size it for its share. To keep the JVM caches on a volume of their own, mount it with
 `extraVolumes` and `extraVolumeMounts` and point `LOOM_CODE_SCIP_JVM_CACHE` at it in `env`.

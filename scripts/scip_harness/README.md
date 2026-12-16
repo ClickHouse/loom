@@ -435,8 +435,9 @@ batches, waits out the status poll and exits nonzero with nothing applied.
 
 The `code_scip_jvm_delta` worker, on by default, runs the JVM harness in job
 mode (below). An upload yields to it: when the worker of the install whose
-settings the harness reads owns the entry (switched on, on Linux, and the entry
-names `jvm`), the harness prints
+settings the harness reads runs the entry (switched on, on Linux, and the worker
+owns the entry: it names `jvm`, or names no producer and has a `pom.xml` at the
+root), the harness prints
 `>> <namespace>: the code_scip_jvm_delta worker owns the jvm tier — skipping` as
 its last line and exits 0 before it fetches or builds anything, and
 `loom code entry-lock --tier jvm` records nothing for that run, so the worker's

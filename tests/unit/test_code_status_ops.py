@@ -447,7 +447,7 @@ async def test_jvm_status_during_a_rebuild(monkeypatch: pytest.MonkeyPatch) -> N
     note = tier_health.unavailable(
         None,
         "jvm",
-        "sources left out of the build: g (gradle: not built by this Loom version)",
+        "g (gradle: not built by this Loom version)",
         datetime(2026, 9, 8, 9, tzinfo=UTC),
         kind="jvm_not_built",
     )

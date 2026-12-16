@@ -134,9 +134,7 @@ async def test_other_tiers_entry_survives(roots: SimpleNamespace) -> None:
 
 
 @pytest.mark.asyncio
-async def test_removes_an_entry_after_a_job_deleted_its_marker(
-    roots: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_removes_an_entry_after_a_job_deleted_its_marker(roots: SimpleNamespace) -> None:
     """A JVM job deletes the marker; the pass writes it again after the job (_after_pass),
     so once the entry is unconfigured the sweep still knows it as the tier's."""
     from server.code.workers import scip_jvm_delta
