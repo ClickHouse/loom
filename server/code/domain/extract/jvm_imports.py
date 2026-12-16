@@ -1,7 +1,7 @@
-"""Where a Java or Kotlin import names a repository file: the source root a file sits
-under, the JVM source roots beside it and, from a test source set, the main ones, and the
-files an imported class may be in; and the files a type name a Java file does not declare
-can come from (F1, `TypeOrigins`).
+"""Where a Java, Kotlin or Scala import names a repository file: the source root a file
+sits under, the JVM source roots beside it and, from a test source set, the main ones, and
+the files an imported class may be in; and the files a type name a Java or Scala file does
+not declare can come from (F1, `TypeOrigins`).
 
 A Gradle, Maven or sbt source set keeps each language in its own directory
 (`src/main/java`, `src/main/kotlin`, `src/main/scala`), and a test set (`src/test/...`)
@@ -15,17 +15,27 @@ the files its single-type import resolved to; for a name no import binds and no 
 import gives, a file named after it in the file's own package or in a package or class the
 file imports on demand. Java resolves a simple name to its own package ahead of every
 on-demand import, and a public top-level type lives in a file of its name, so a library's
-on-demand import never makes a repository class of another package the answer. A file whose
-tree has a syntax error allows no file: each rule proves that no import says otherwise,
-and error recovery can leave an import's tokens outside every `import_declaration`.
+on-demand import never makes a repository class of another package the answer. Scala ranks
+a wildcard import above the file's own package, so a Scala file with a wildcard not known
+to open a repository package allows no file for a name it neither declares nor imports. A
+name declared both in a wildcard's package and in a package in force, in two packages in
+force, or in two packages it imports with wildcards, binds to neither: imports and
+packaging blocks count for the whole file, so the index does not tell which one is in force
+at a site. Nor does a name that a file other than a Python or TypeScript one also declares
+outside the file's roots, in a directory named like one of those packages (another sbt
+subproject's copy of the package). A file whose tree has a syntax error allows no file: each
+rule proves that no import says otherwise, and error recovery can leave an import's tokens
+outside every `import_declaration`.
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+import re
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 
 from server.code.domain.extract.lane_units import ancestor_candidates, dotted_scope
+from server.code.domain.extract.name_scope import LANGUAGE_EXTENSIONS
 
 # The packages of the JVM platforms and their standard libraries: an import of one names
 # no repository file
@@ -44,13 +54,23 @@ PLATFORM_PREFIXES: tuple[str, ...] = (
 ANY_ROOT = "?"
 # The source directories of a Gradle, Maven or sbt source set
 LANG_DIRS: tuple[str, ...] = ("java", "kotlin", "scala")
+# sbt's directory of the sources of one Scala version (`scala-2.13`, `scala-3`), read as a
+# `scala` directory
+_VERSIONED_SCALA_DIR = re.compile(r"scala-\d[\w.]*")
 # The files an import tries, its own language's first
 EXTENSIONS: dict[str, tuple[str, ...]] = {
     "java": (".java", ".kt", ".scala"),
     "kotlin": (".kt", ".java", ".scala"),
+    "scala": (".scala", ".java", ".kt"),
 }
 # The source set every other one (`test`, `testFixtures`, `integrationTest`) compiles against
 _MAIN = "main"
+# The origin of a Scala candidate in a directory outside every origin dotted like one of
+# their packages (another sbt subproject's copy of the package)
+_ELSEWHERE = -1
+# The extensions of the files in such a directory that declare no type a Scala site names:
+# Python's and the TypeScript family's, which the name gate also places by path
+_PY_TS_EXTENSIONS = (*LANGUAGE_EXTENSIONS["python"], *LANGUAGE_EXTENSIONS["typescript"])
 # The public top-level types of package java.lang in Java SE 21, which every Java file
 # imports. Generated, not hand-picked: `jimage list` over the java.base module of a JDK 21
 # for the `java/lang/<Name>.class` entries, then the types `javap -public` prints as public.
@@ -79,8 +99,43 @@ JAVA_LANG_TYPES: frozenset[str] = frozenset(
     "UnsupportedOperationException VerifyError VirtualMachineError Void "
     "WrongThreadException".split()
 )
+# The types every Scala file sees without an import, besides `java.lang`'s. Generated, not
+# hand-picked: the class files at the top of package `scala` in scala-library 2.13.16 and
+# scala3-library_3 3.3.9 without a `$` in their name, the `type` aliases of
+# `scala/package.scala` and `scala/Predef.scala`, and the types the compiler defines with no
+# class file (`Any`, `AnyKind`, `AnyRef`, `Matchable`, `Nothing`, `Null`, `Singleton`).
+# Lower-case annotation classes (`deprecated`, `inline`) are left out: no type site is
+# lower-case.
+SCALA_DEFAULT_TYPES: frozenset[str] = frozenset(
+    "AbstractMethodError Any AnyKind AnyRef AnyVal AnyValCompanion App Array "
+    "ArrayIndexOutOfBoundsException BigDecimal BigInt Boolean BufferedIterator Byte CanEqual "
+    "CanThrow Char Class ClassCastException Cloneable Console Conversion DelayedInit Double "
+    "DummyImplicit Dynamic Either EmptyTuple Enumeration Equals Equiv Error Exception Float "
+    "Fractional Function Function0 Function1 Function10 Function11 Function12 Function13 "
+    "Function14 Function15 Function16 Function17 Function18 Function19 Function2 Function20 "
+    "Function21 Function22 Function3 Function4 Function5 Function6 Function7 Function8 "
+    "Function9 IArray IllegalArgumentException IndexOutOfBoundsException IndexedSeq Int "
+    "Integral InterruptedException Iterable IterableOnce Iterator LazyList Left List Long "
+    "LowPriorityImplicits LowPriorityImplicits2 Manifest Map MatchError Matchable "
+    "NoSuchElementException NonEmptyTuple None NotImplementedError Nothing Null "
+    "NullPointerException NumberFormatException Numeric OptManifest Option Ordered Ordering "
+    "PartialFunction PartialOrdering PartiallyOrdered PolyFunction Predef Product Product1 "
+    "Product10 Product11 Product12 Product13 Product14 Product15 Product16 Product17 "
+    "Product18 Product19 Product2 Product20 Product21 Product22 Product3 Product4 Product5 "
+    "Product6 Product7 Product8 Product9 Proxy Range Right RuntimeException "
+    "ScalaReflectionException Selectable Seq SerialVersionUID Serializable Set Short "
+    "Singleton Some Specializable Stream String StringBuilder StringContext "
+    "StringIndexOutOfBoundsException Symbol Throwable Traversable TraversableOnce Tuple "
+    "Tuple1 Tuple10 Tuple11 Tuple12 Tuple13 Tuple14 Tuple15 Tuple16 Tuple17 Tuple18 Tuple19 "
+    "Tuple2 Tuple20 Tuple21 Tuple22 Tuple3 Tuple4 Tuple5 Tuple6 Tuple7 Tuple8 Tuple9 "
+    "UninitializedError UninitializedFieldError UniquenessCache Unit "
+    "UnsupportedOperationException ValueOf Vector".split()
+)
 # The types a file of each language imports without naming them
-IMPLICIT_TYPES: dict[str, frozenset[str]] = {"java": JAVA_LANG_TYPES}
+IMPLICIT_TYPES: dict[str, frozenset[str]] = {
+    "java": JAVA_LANG_TYPES,
+    "scala": JAVA_LANG_TYPES | SCALA_DEFAULT_TYPES,
+}
 
 
 def is_platform(dotted: str) -> bool:
@@ -107,10 +162,11 @@ def source_root(path: str, package: str) -> tuple[str, str]:
 def roots(root: str) -> list[str]:
     """The source roots an import from under `root` is tried in, in order: `root` itself
     ('' is the repository root); for a root that is a JVM language directory, the other
-    two beside it; and for one of a source set other than `main` (`src/test/java`), the
-    three main roots (`src/main/java`, `src/main/kotlin`, `src/main/scala`)."""
+    two beside it, and the `scala` one beside sbt's versioned `scala-2.13`; and for one of a
+    source set other than `main` (`src/test/java`), the three main roots (`src/main/java`,
+    `src/main/kotlin`, `src/main/scala`)."""
     parts = root.split("/")
-    if parts[-1] not in LANG_DIRS:
+    if parts[-1] not in LANG_DIRS and not _VERSIONED_SCALA_DIR.fullmatch(parts[-1]):
         return [root]
     heads = ["/".join(parts[:-1])]
     if len(parts) >= 3 and parts[-3] == "src" and parts[-2] != _MAIN:
@@ -176,6 +232,14 @@ def resolve_imports(from_path: str, specs: list[str], present: set[str], lang: s
     return list(out)
 
 
+def _spec_dirs(from_path: str, spec: str) -> list[str]:
+    """The directories a specifier of a package or class names: itself, or for a `?`
+    specifier the stem under each ancestor of the file and the root."""
+    if spec.startswith(ANY_ROOT):
+        return ancestor_candidates(from_path, spec[len(ANY_ROOT) :])
+    return [spec]
+
+
 @dataclass(frozen=True)
 class JvmImport:
     """One import as F1 reads it: the simple name it binds ('' for an on-demand import),
@@ -191,16 +255,21 @@ class TypeOrigins:
     """F1 for one file: of the repository candidates of a type name the file does not
     declare, those declared in a file the name can come from; none when the file's tree
     has a syntax error, where an import can be invisible. Every test is a set lookup over
-    the file's own imports and package and the live path set."""
+    the file's own imports and packages, the live path set and, for Scala, the candidates
+    of the file's type names (`type_table`)."""
 
     __slots__ = (
         "_allowed",
         "_by_name",
+        "_elsewhere",
+        "_foreign",
         "_from",
         "_has_error",
         "_includes",
         "_lang",
+        "_object_scopes",
         "_opened",
+        "_origins",
         "_package",
         "_present",
     )
@@ -215,6 +284,7 @@ class TypeOrigins:
         present: Collection[str],
         *,
         has_error: bool,
+        type_table: Mapping[str, list[tuple[str, str, str]]] | None = None,
     ) -> None:
         self._from = from_path
         self._lang = lang
@@ -231,6 +301,121 @@ class TypeOrigins:
         self._package = packages[0] if packages else ""
         self._opened = [self._package, *(i.dotted for i in imports if not i.name and i.specs)]
         self._allowed: dict[str, frozenset[str]] = {}
+        self._origins: tuple[frozenset[str], ...] = ()
+        self._object_scopes: dict[str, int] = {}
+        self._elsewhere: tuple[str, ...] = ()
+        self._foreign = False
+        if lang == "scala":
+            self._scala_origins(packages, [i for i in imports if not i.name], type_table or {})
+
+    def _package_dirs(self, dotted: str) -> list[str]:
+        """The directories that hold the files of the package or class `dotted` under the
+        file's roots ('' for the root itself): a `?` specifier under each ancestor."""
+        if not dotted:
+            return roots(source_root(self._from, self._package)[0])
+        return [
+            d
+            for spec in import_specs(self._from, self._package, dotted)
+            for d in _spec_dirs(self._from, spec)
+        ]
+
+    def _scala_origins(
+        self,
+        packages: Sequence[str],
+        wildcards: list[JvmImport],
+        type_table: Mapping[str, list[tuple[str, str, str]]],
+    ) -> None:
+        """Scala's rule: a wildcard is a repository package when a candidate of one of the
+        file's type names lies directly in its directory, or (once Scala imports resolve) a
+        file of its name resolved; with any other wildcard the file is `foreign`, since a
+        wildcard shadows its own package, and so it is when no package in force is known.
+        Otherwise a name comes from a file directly in a directory of one origin: a
+        wildcard (with the object files it opens), or a package in force."""
+        if not packages:
+            self._foreign = True
+            return
+        stems = {w: [spec.removesuffix("/*") for spec in w.specs] for w in wildcards}
+        opened = {
+            w: [d for st in sts for d in _spec_dirs(self._from, st)] for w, sts in stems.items()
+        }
+        scopes = [c[1].partition("::")[0] for cands in type_table.values() for c in cands]
+        for w, dirs in opened.items():
+            resolved = any(
+                c in self._includes for st in stems[w] for c in candidates(self._from, st, "scala")
+            )
+            if not resolved and not any(self._directly_in(sc, dirs) for sc in scopes):
+                self._foreign = True
+                return
+        self._origins = (
+            *(frozenset(ds) for ds in opened.values()),
+            *(frozenset(self._package_dirs(p)) for p in packages),
+        )
+        # the object files the wildcards open, each by the first wildcard's origin
+        for i, sts in enumerate(stems.values()):
+            for st in sts:
+                for c in candidates(self._from, st, "scala"):
+                    if c in self._present:
+                        self._object_scopes.setdefault(dotted_scope(c), i)
+        # the packages a directory outside every origin may hold a copy of, `.`-led
+        self._elsewhere = tuple(
+            f".{p}" for p in dict.fromkeys([*(w.dotted for w in wildcards), *packages]) if p
+        )
+
+    def _origin(self, scope: str) -> int | None:
+        """The index in `_origins` of the first wildcard that opens the object file of scope
+        `scope`, else of the first origin that holds a present file of that scope; None for
+        none."""
+        if (i := self._object_scopes.get(scope)) is not None:
+            return i
+        return next((i for i, ds in enumerate(self._origins) if self._directly_in(scope, ds)), None)
+
+    def _scala_candidates(self, cands: list[tuple[str, str, str]]) -> list[tuple[str, str, str]]:
+        """Rule 4: the candidates in a file of one origin; none when two origins hold one.
+        Scala ranks a wildcard above the file's own package, and an inner wildcard or
+        package above an outer one, but imports and packaging blocks are read file-wide:
+        outside a definition that holds a wildcard, or outside a block, another origin's
+        type is in force. A candidate outside every origin whose directory is dotted like a
+        wildcard's package or a package in force, as another sbt subproject's copy of it
+        is, counts as an origin of its own: its type may be the one in force, unless its file
+        is a Python or TypeScript one (`_copy`)."""
+        out: list[tuple[str, str, str]] = []
+        origins: set[int] = set()
+        for c in cands:
+            scope = c[1].partition("::")[0]
+            origin = self._origin(scope)
+            if origin is not None:
+                origins.add(origin)
+                out.append(c)
+            elif self._copy(scope):
+                origins.add(_ELSEWHERE)
+        return out if len(origins) == 1 else []
+
+    def _directly_in(self, scope: str, dirs: Collection[str]) -> bool:
+        """Whether the file scope `scope` is that of a present file directly in one of
+        `dirs`. A directory's scope is its path dotted as written, `scala-2.13` included."""
+        for d in dirs:
+            prefix = f"{d.replace('/', '.')}." if d else "root."
+            stem = scope[len(prefix) :] if scope.startswith(prefix) else ""
+            if stem and "." not in stem and self._jvm_file(f"{d}/{stem}" if d else stem):
+                return True
+        return False
+
+    def _jvm_file(self, base: str) -> bool:
+        """Whether `base` with a Java, Kotlin or Scala extension is a present file."""
+        return any(f"{base}{ext}" in self._present for ext in EXTENSIONS["scala"])
+
+    def _copy(self, scope: str) -> bool:
+        """Whether a candidate of file scope `scope` outside every origin may be in another
+        sbt subproject's copy of a wildcard's package or a package in force: its directory
+        is dotted like one of them, and its scope, each `.` read as `/`, does not name a
+        present Python or TypeScript-family file alone. A directory whose name holds a dot
+        (`scala-2.13`) makes the scope name no file, so its candidate counts as a copy."""
+        if not f".{scope.rpartition('.')[0]}".endswith(self._elsewhere):
+            return False
+        base = scope.replace(".", "/")
+        return self._jvm_file(base) or not any(
+            f"{base}{ext}" in self._present for ext in _PY_TS_EXTENSIONS
+        )
 
     def _files(self, name: str) -> list[str]:
         """The files `name` can come from: those its single-type imports resolved to; for a
@@ -262,6 +447,10 @@ class TypeOrigins:
     ) -> list[tuple[str, str, str]]:
         """Of `cands` (symbol id, qualified name, kind), those whose file scope (the text
         before the first `::`) is the scope of a file `name` can come from."""
+        if self._lang == "scala" and name not in self._by_name:
+            if self._has_error or name in IMPLICIT_TYPES["scala"] or self._foreign:
+                return []
+            return self._scala_candidates(cands)
         allowed = self._allowed.get(name)
         if allowed is None:
             allowed = self._allowed[name] = frozenset(dotted_scope(p) for p in self._files(name))
@@ -275,6 +464,7 @@ __all__ = [
     "JAVA_LANG_TYPES",
     "LANG_DIRS",
     "PLATFORM_PREFIXES",
+    "SCALA_DEFAULT_TYPES",
     "JvmImport",
     "TypeOrigins",
     "candidates",

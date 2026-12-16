@@ -54,6 +54,8 @@ import {
 } from "../lib/attention.mjs";
 import { writeRecording } from "../lib/recording.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
+import { teamRulesLine } from "../lib/file-context.mjs";
+import { ASKED_DECISIONS_LINE } from "../lib/asked-decisions.mjs";
 import { SWITCHES_LINE } from "../lib/session-switches.mjs";
 import { readJsonFile, sessionStatePath, tmpStatePath } from "../lib/tmp-state.mjs";
 import { IDLE_MS, eventId } from "../lib/code-events.mjs";
@@ -1175,6 +1177,24 @@ test("a stalled mirror is said on a connection that carries the checkout, with t
       `^${SCOPE_OWN} Its mirror was last fetched at 2026-09-24T13:17:00Z, so commits since then are not in the index[^\n]*\n$`,
     ),
   );
+});
+
+test("a session whose connection carries a branch of the checkout is told the trunk, where team rules and decisions go", async (t) => {
+  const { home, dir } = checkout(t);
+  const branch = { ...REPOS.repos[0], namespace: "code-x-feat", primary_namespace: "code-x" };
+  const loom = await fakeLoom({ repos: { repos: [branch] } });
+  t.after(loom.close);
+  const started = async (mode) => {
+    const endpoint = pluginEndpoint(loom.url, mode);
+    noteHeaderScope(receiptKey(endpoint), { indexed: true, org: "o", namespace: "code-x-feat" }, { tmp: home });
+    return startSession(loom.url, dir, home, {
+      env: { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: endpoint, LOOM_NAMESPACE: "me" },
+      source: "startup",
+    });
+  };
+  assert.equal(await started("both"), `${teamRulesLine("code-x")}\n\n${SWITCHES_LINE}\n`);
+  // Without the memory plane nothing is written there.
+  assert.equal(await started("code"), "");
 });
 
 /** The headers the plugin's MCP headers helper gives the entry at `endpoint`,
@@ -3143,6 +3163,35 @@ test("with the run ledger off nothing is captured, so no start tells of the capt
   assert.equal(await told({ LOOM_RUN_LEDGER: "off" }), false);
 });
 
+test("the agent is told an answered AskUserQuestion is recorded from the start that lets the capture send", async (t) => {
+  const starts = async (state, { client, extra = {}, n = 1, answers = {} } = {}) => {
+    const loom = await fakeLoom({ answers: { "namespace.get": () => state, ...answers } });
+    t.after(loom.close);
+    const { home, dir } = checkout(t);
+    const env = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url), ...extra };
+    const outs = [];
+    for (let i = 0; i < n; i++) outs.push(await startSession(loom.url, dir, home, client ? { client } : { env }));
+    return outs;
+  };
+  const SHARED_ON = { ...SHARED_OFF, conversation_logging_enabled: true };
+  const [on] = await starts(SHARED_ON);
+  assert.ok(on.includes(ASKED_DECISIONS_LINE), on);
+  // The capture or the run ledger off, or Codex, which asks no question in the session: nothing records it.
+  for (const extra of [{ LOOM_CAPTURE_ASKED_DECISIONS: "off" }, { LOOM_RUN_LEDGER: "off" }]) {
+    assert.ok(!(await starts(SHARED_ON, { extra }))[0].includes(ASKED_DECISIONS_LINE), JSON.stringify(extra));
+  }
+  assert.ok(!(await starts(SHARED_ON, { client: "codex" }))[0].includes(ASKED_DECISIONS_LINE));
+  // Recording off: the capture waits for its notice, here after the presence notice, and the line comes with it.
+  const health = () => ({ status: "ok", run_presence_scope: "maintainers" });
+  const off = await starts(SHARED_OFF, { n: 3, answers: { health } });
+  assert.match(JSON.parse(off[0]).systemMessage, PRESENCE_NOTICE);
+  assert.match(JSON.parse(off[1]).systemMessage, CAPTURE_NOTICE);
+  assert.deepEqual(
+    off.map((out) => out.includes(ASKED_DECISIONS_LINE)),
+    [false, true, true],
+  );
+});
+
 test("Codex relays the questions' notice with the dashboard alone, is not told of the capture, and its run line says where to ask", async (t) => {
   const loom = await fakeLoom({
     answers: { "task.counts": () => QUESTION_COUNTS, "namespace.get": () => SHARED_OFF },
@@ -3156,13 +3205,13 @@ test("Codex relays the questions' notice with the dashboard alone, is not told o
   );
   assert.match(
     text,
-    /# Loom: this session's run id is cx-s1; pass it as run_id to run\.complete, run\.progress and run\.intent\. Pass it to question\.ask only in a headless run; when your person is in this conversation, ask them here\./,
+    /# Loom: this session's run id is cx-s1; pass it as run_id to run\.complete, run\.progress, run\.intent and decision\.record\. Pass it to question\.ask only in a headless run; when your person is in this conversation, ask them here\./,
   );
   assert.doesNotMatch(await startSession(loom.url, dir, home, { client: "codex" }), /Loom records the answers/);
   // An unattended run asks with question.ask.
   const other = checkout(t);
   const ci = await startSession(loom.url, other.dir, other.home, { client: "codex", env: { CI: "true" } });
-  assert.match(ci, /run\.intent\. This run is unattended: ask with question\.ask, passing it\./);
+  assert.match(ci, /run\.intent and decision\.record\. This run is unattended: ask with question\.ask, passing it\./);
 });
 
 test("no question notice from a server that marks no row for the person, nor with the inbox line off", async (t) => {

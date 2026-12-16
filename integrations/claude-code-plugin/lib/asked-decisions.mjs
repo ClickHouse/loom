@@ -11,7 +11,9 @@
 // off the record. While the namespace's Record conversations switch last read
 // off, or was never read, it waits until a session start told the person once
 // in this scope (`askedDecisionsNotice`): the capture is sent by a detached
-// copy that prints nothing, so it cannot tell them itself.
+// copy that prints nothing, so it cannot tell them itself. Where it may send,
+// the session start tells the agent so (`askedDecisionsLine`), which would
+// otherwise record the same choice again.
 
 import { noticeShown } from "./attention.mjs";
 import { envSwitch, planeEnabled, redactHead } from "./loom-client.mjs";
@@ -49,13 +51,18 @@ export function captureAllowed({ serverUrl, scope, tmp, durable }) {
   return noticeShown(CAPTURE_NOTICE_KEY, 1, where);
 }
 
+/** Whether this session's after-tool reports can carry the capture: only
+ *  where the host asks questions in the session (Claude Code), with the
+ *  capture, the memory plane and the run ledger on (the capture rides the
+ *  ledger's after-tool report). */
+const captureRuns = ({ client, memory, ledger, env }) =>
+  client === "claude-code" && memory && ledger && captureAskedOn(env);
+
 /** The session start's once notice that answers given in the session become
- *  decisions every reader of the namespace sees, or null: only where the host
- *  asks questions in the session (Claude Code), with the capture, the memory
- *  plane and the run ledger on (the capture rides the ledger's after-tool
- *  report), and while the namespace's recording switch reads off (`recording`,
- *  null when unknown). `plugin`: the session's MCP entry is the plugin's own,
- *  whose option turns it off; elsewhere the variable does. */
+ *  decisions every reader of the namespace sees, or null: where the capture
+ *  runs (`captureRuns`) and while the namespace's recording switch reads off
+ *  (`recording`, null when unknown). `plugin`: the session's MCP entry is the
+ *  plugin's own, whose option turns it off; elsewhere the variable does. */
 export function askedDecisionsNotice({
   recording,
   namespace,
@@ -65,8 +72,7 @@ export function askedDecisionsNotice({
   plugin = false,
   env = process.env,
 }) {
-  if (client !== "claude-code" || !memory || !ledger || recording !== false || !namespace || !captureAskedOn(env))
-    return null;
+  if (!captureRuns({ client, memory, ledger, env }) || recording !== false || !namespace) return null;
   const off = plugin ? "the plugin option capture_asked_decisions" : "LOOM_CAPTURE_ASKED_DECISIONS=off";
   return {
     priority: 4,
@@ -77,6 +83,17 @@ export function askedDecisionsNotice({
       `Loom records the answers you give to an agent's questions in your sessions as team decisions every ` +
       `reader of ${namespace} sees, also while conversation recording is off. Turn this off with ${off}.`,
   };
+}
+
+export const ASKED_DECISIONS_LINE =
+  "# Loom: an answer picked in AskUserQuestion is recorded as a decision; do not record it again.";
+
+/** The session start's line that keeps the agent from recording an answered
+ *  AskUserQuestion a second time, or "": where the capture runs and is
+ *  allowed in this scope (`captureAllowed`, given `where`), asked once the
+ *  start marked its notice shown. */
+export function askedDecisionsLine({ client, memory, ledger, env = process.env, ...where }) {
+  return captureRuns({ client, memory, ledger, env }) && captureAllowed(where) ? ASKED_DECISIONS_LINE : "";
 }
 
 const text = (value) => (typeof value === "string" ? value.trim() : "");
