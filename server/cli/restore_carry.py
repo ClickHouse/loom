@@ -146,8 +146,6 @@ _UNHASHED_PAGE = 500  # not a setting: the values one read of a stopped store ho
 # A tombstone's identity, less its org, and the page's cursor: the identity and the key.
 _UNHASHED_IDENTITY = ("namespace", "agent", "user_id", "session_id")
 _UNHASHED_KEY = (*_UNHASHED_IDENTITY, "memory_key")
-# A redacted version's key, less its org and namespace, its typed records are read under.
-_RECORD_KEY = ("agent", "user_id", "session_id", "memory_key")
 # A redaction's scrub of a version, which records no refusal: the named version before
 # the copies on its key a redaction scrubs with it. An expiry's anonymized row is no
 # redaction: its marker's hash under the reason's prefix, which a caller's `memory.redact`
@@ -629,7 +627,7 @@ async def _entries(
         )
         # The entries whose store's head may serve the version's value, with the key their
         # records are read under once the stream ended (`_head_records`).
-        serving: list[tuple[dict[str, Any], tuple[str, ...]]] = []
+        serving: list[tuple[dict[str, Any], tuple[str, str, str, str]]] = []
         async for r in stream_rows(ch, sql, params):
             at, head_sha, head_served = (
                 r.pop("redacted_at"),
@@ -638,7 +636,7 @@ async def _entries(
             )
             beside = {"head_quotes": r.pop("head_quotes"), "head_terms": r.pop("head_terms")}
             ended, ended_at = r.pop("ended"), r.pop("ended_at")
-            key = tuple(str(r.pop(c)) for c in _RECORD_KEY)
+            key = _record_key(r)
             entry = (
                 {"kind": "redaction", "at": _when(at), "org": org, **r}
                 | _head_keeps(r["sha"], head_sha, head_served, beside)
@@ -650,7 +648,7 @@ async def _entries(
                 yield entry
         heads = _KEPT_HEADS.format(served=SERVED_VALUE, quotes=QUOTES_DIGEST, terms=TERMS_DIGEST)
         async for r in stream_rows(ch, heads, {"org": org, "reason": KEPT_REASON}):
-            key = tuple(str(r.pop(c)) for c in _RECORD_KEY)
+            key = _record_key(r)
             serving.append((_kept_head_entry(org, r), key))
         for entry, key in serving:
             yield entry | {"head_records": await _head_records(ch, org, entry["namespace"], key)}
@@ -685,7 +683,20 @@ def _delete_entry(org: str, r: dict[str, Any]) -> dict[str, Any]:
     return {"kind": "memory_delete", "at": _when(at), "org": org, **r}
 
 
-async def _head_records(ch: Any, org: str, namespace: str, key: tuple[str, ...]) -> list[str]:
+def _record_key(r: dict[str, Any]) -> tuple[str, str, str, str]:
+    """A redacted version's key, less its org and namespace, taken off its row: the key its
+    typed records are read under (`_head_records`)."""
+    return (
+        str(r.pop("agent")),
+        str(r.pop("user_id")),
+        str(r.pop("session_id")),
+        str(r.pop("memory_key")),
+    )
+
+
+async def _head_records(
+    ch: Any, org: str, namespace: str, key: tuple[str, str, str, str]
+) -> list[str]:
     """The ids of the typed records of every kind the store holds of a key, a decision's,
     a requirement's, a hypothesis's or an experiment's (`kind_records`): a redaction of a
     version deleted the version's and kept the live head's, which a pin copies forward,
