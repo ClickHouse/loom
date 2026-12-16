@@ -19,7 +19,6 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from loom.errors import LoomError, from_response
-from loom.transport import check_header_value
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -153,10 +152,7 @@ class AssistantClient:
 
     def _headers(self, namespace: str | None) -> dict[str, str]:
         ns = namespace or self._agent.namespace
-        if not ns:
-            return {}
-        check_header_value(ROUTE, ns, "namespace")
-        return {"X-Loom-Namespace": ns}
+        return {"X-Loom-Namespace": ns} if ns else {}
 
     async def stream(
         self,

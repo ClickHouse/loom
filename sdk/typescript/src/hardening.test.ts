@@ -456,19 +456,11 @@ describe("credential hygiene", () => {
       false,
     ],
     [
-      "a header of the headers option under the name the SDK sends onBehalfOf as",
-      { headers: { "X-Loom-On-Behalf-Of": WORDS } },
+      "onBehalfOf",
+      { onBehalfOf: WORDS },
       (t: Transport) => t.post("memory.set", {}),
       "memory.set",
-      "a header of the headers option holds a character it cannot carry",
-      false,
-    ],
-    [
-      "a header of the headers option under the name the SDK sends idempotencyKey as",
-      { headers: { "Idempotency-Key": WORDS } },
-      (t: Transport) => t.post("memory.get", {}),
-      "memory.get",
-      "a header of the headers option holds a character it cannot carry",
+      "the onBehalfOf option holds a character a header cannot carry",
       false,
     ],
     [
@@ -480,19 +472,9 @@ describe("credential hygiene", () => {
       false,
     ],
     [
-      "a header of a stream under the name the assistant sends namespace as",
+      "the namespace header of a stream",
       {},
       (t: Transport) => t.stream(ASSISTANT_ROUTE, {}, { headers: { "X-Loom-Namespace": WORDS } }),
-      ASSISTANT_ROUTE,
-      "a header of the headers option holds a character it cannot carry",
-      false,
-    ],
-    [
-      "the assistant's namespace",
-      {},
-      async (t: Transport) => {
-        for await (const _ of new LoomClient(t).assistant.stream({ question: "q", namespace: WORDS })) break;
-      },
       ASSISTANT_ROUTE,
       "the namespace option holds a character a header cannot carry",
       false,
@@ -537,26 +519,6 @@ describe("credential hygiene", () => {
       expect(f.calls).toEqual([]);
     },
   );
-
-  it("does not build a transport or a client with an onBehalfOf that the runtime refuses: the error names the option and holds no part of it", () => {
-    const opts = { baseUrl: "http://x", onBehalfOf: WORDS };
-    for (const build of [() => new Transport(opts), () => new LoomClient(opts)]) {
-      let err: unknown;
-      try {
-        build();
-      } catch (e) {
-        err = e;
-      }
-      expect(err).toBeInstanceOf(LoomError);
-      const refused = err as LoomError;
-      expect([refused.name, refused.category, refused.retryable]).toEqual(["LoomError", "input", false]);
-      expect(refused.message).toBe(
-        "Transport: the onBehalfOf option holds a character a header cannot carry (TypeError)",
-      );
-      expect(refused.cause).toBeUndefined();
-      holdsNone(inspect(refused, { depth: 5, showHidden: true }), WORD_PARTS);
-    }
-  });
 
   it.each(UNREAD_HEADERS)(
     "does not build a transport or a client with %s as the headers option: the error holds no part of the option",

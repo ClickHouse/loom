@@ -300,6 +300,11 @@ def unreachable_error(
     return err
 
 
+# The headers the SDK builds from an argument, by the name it writes them under: the
+# refusal of one names that argument.
+_ARGUMENT_HEADERS = {"Idempotency-Key": "idempotency_key", "X-Loom-Namespace": "namespace"}
+
+
 def _is_header_value(value: object) -> bool:
     """Whether `value` is a header value a request can carry: printable ASCII text with no
     space at either end, the empty text included. A `bytes` value is read one character a
@@ -320,8 +325,7 @@ def _not_sent(where: str, fault: str) -> LoomError:
 def check_header_value(where: str, value: object, argument: str) -> None:
     """Raise unless `value`, which the request to `where` carries as a header, is one a
     request can carry. The refusal names `argument`, what the caller passed the value
-    as, and holds no part of the value. Whatever builds a header from an argument asks
-    this for that argument, so a refusal names an argument only when it was passed."""
+    as, and holds no part of the value."""
     if not _is_header_value(value):
         raise _not_sent(
             where, f"{argument} must be printable ASCII text with no space at either end"
@@ -331,14 +335,16 @@ def check_header_value(where: str, value: object, argument: str) -> None:
 def check_headers(where: str, headers: Mapping[Any, Any], source: str) -> None:
     """Raise for the first of `headers` that the request to `where` cannot carry: a name
     that is not an HTTP token, or a value that is not printable ASCII text with no space
-    at either end. `source` is what the caller passed them as. The refusal names it,
-    whatever the header's name, and holds no header name and no value: a name a caller
-    wrote is caller text as much as a value is. Asked before the HTTP library is handed
-    a header, so the answer is the same on every HTTP version."""
+    at either end. `source` is what the caller passed them as. The refusal names it, or
+    the argument a header of the SDK's own is built from, and holds no header name and
+    no value: a name a caller wrote is caller text as much as a value is. Asked before
+    the HTTP library is handed a header, so the answer is the same on every HTTP
+    version."""
     for name, value in headers.items():
         if not is_header_name(name):
             raise _not_sent(where, f"a header name of {source} is not an HTTP token")
-        check_header_value(where, value, f"a header value of {source}")
+        argument = _ARGUMENT_HEADERS.get(name, f"a header value of {source}")
+        check_header_value(where, value, argument)
 
 
 # The request header that declares session protection; the server reads exactly `v1`.
@@ -815,7 +821,6 @@ class Transport:
         if idempotency_key is None and _replayed(op_path):
             idempotency_key = str(uuid.uuid4())
         if idempotency_key is not None:
-            check_header_value(op_path, idempotency_key, "idempotency_key")
             headers["Idempotency-Key"] = idempotency_key
         check_headers(op_path, headers, "extra_headers")
         headers["X-Request-Id"] = _request_id_to_send(op_path, request_id)

@@ -163,36 +163,27 @@ function runLabel(runId: string | undefined): string | undefined {
   return id && id !== "-" && HEADER_TEXT.test(id) ? id : undefined;
 }
 
-/**
- * Refuse `value`, which the SDK sends as the header `name` it builds from the `option`
- * option, when the runtime's own `Headers` cannot carry it. Whatever builds such a header
- * asks this for its option, so a refusal names an option only when it was passed. `op` is
- * the request the option was passed for; without one the transport is being built. The
- * error has no cause and holds no part of the value.
- */
-export function checkOptionHeader(name: string, value: string, option: string, op?: string): void {
-  try {
-    new Headers([[name, value]]);
-  } catch (e) {
-    const kind = e instanceof Error ? e.name : "Error";
-    const said = `the ${option} option holds a character a header cannot carry (${kind})`;
-    const err =
-      op === undefined ? new LoomError(`Transport: ${said}`) : new LoomError(`${op}: not sent: ${said}`, { op });
-    throw classed(err, "input", false);
-  }
-}
+/** The option behind each header the SDK builds from one. */
+const HEADER_OPTION: ReadonlyMap<string, string> = new Map([
+  ["X-Loom-On-Behalf-Of", "onBehalfOf"],
+  ["Idempotency-Key", "idempotencyKey"],
+  ["X-Loom-Namespace", "namespace"],
+]);
 
 /**
- * What a refusal says of the first of `headers` the runtime refuses alone: it is one of
- * the `headers` option, whatever its name, since a header the SDK builds from another
- * option passed `checkOptionHeader`. Never a header name a caller wrote, and never a value.
+ * What a refusal says of the first of `headers` the runtime refuses alone: the option to
+ * fix for a header the SDK builds from one, else the `headers` option. Never a header
+ * name a caller wrote, and never a value.
  */
 function refusedHeader(headers: Record<string, string>): string {
   for (const entry of Object.entries(headers)) {
     try {
       new Headers([entry]);
     } catch {
-      return "a header of the headers option holds a character it cannot carry";
+      const option = HEADER_OPTION.get(entry[0]);
+      return option
+        ? `the ${option} option holds a character a header cannot carry`
+        : "a header of the headers option holds a character it cannot carry";
     }
   }
   return "a header of this request holds a character it cannot carry";
@@ -355,11 +346,7 @@ export class Transport {
     for (const name of Object.keys(this.#headers))
       if (name.toLowerCase() === "authorization") delete this.#headers[name];
     this.consumer = opts.consumer ?? "";
-    if (opts.onBehalfOf) {
-      // Refused when built, as `apiKey` is, so no request is built on it.
-      checkOptionHeader("X-Loom-On-Behalf-Of", opts.onBehalfOf, "onBehalfOf");
-      this.#headers["X-Loom-On-Behalf-Of"] = opts.onBehalfOf;
-    }
+    if (opts.onBehalfOf) this.#headers["X-Loom-On-Behalf-Of"] = opts.onBehalfOf;
     if (opts.declareSessionProtection) {
       // The declaration promises what only a handle enforces.
       if (!opts.sessionProtection)
@@ -574,10 +561,7 @@ export class Transport {
     const idem = isGet
       ? undefined
       : (opts.idempotencyKey ?? (spec?.idempotent && !spec.readOnly ? randomId() : undefined));
-    if (idem) {
-      if (opts.idempotencyKey !== undefined) checkOptionHeader("Idempotency-Key", idem, "idempotencyKey", op);
-      headers["Idempotency-Key"] = idem;
-    }
+    if (idem) headers["Idempotency-Key"] = idem;
     // Bytes go as they are; any other body is the op's JSON.
     const raw = body instanceof Uint8Array;
     if (raw) headers["Content-Type"] = "application/octet-stream";
