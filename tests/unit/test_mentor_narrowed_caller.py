@@ -1,8 +1,8 @@
 """A call narrowed to one user or session is told only the mentor hints its own arguments
 and result fire. A profile counts the calls every user made under the agent, and its
-hints quote a repository name and counts from them, so a profile reaches only a call
-that reads the whole namespace: as a response's hint, as the `mentor` section of
-`context.pack` and as the mentor line of the MCP handshake.
+hints quote counts from them, so a profile reaches only a call that reads the whole
+namespace: as a response's hint, as the `mentor` section of `context.pack` and as the
+mentor line of the MCP handshake.
 
 Narrowed is the request's read scope: a token pinned with `read_user_id`, a token whose
 `read_scope` claim is `own_user` or `own_session`, a request that narrows itself with
@@ -89,10 +89,10 @@ _VALUES = {
     "count": _Told("writes_never_read", "43 writes", {"memory.set": 43}, 3, {}),
     "repository": _Told(
         "code_index_unused",
-        "b/vault",
+        "1 indexed repo and 0 code.* calls",
         {"memory.set": 43},
         1,
-        {"repos": 1, "repo_names": ["b/vault"]},
+        {"repos": 1},
     ),
 }
 
@@ -311,8 +311,8 @@ def test_a_narrowed_call_is_told_no_profile_hint_and_marks_none_said(
     transport: str, caller: str, value: str
 ) -> None:
     """Whatever the hint quotes (the writes of one key, the writes under one prefix,
-    another count, a repository name), the call is told nothing, its ledger row names
-    no hint code and the hint stays unsaid for the agent."""
+    another count, the number of indexed repositories), the call is told nothing, its
+    ledger row names no hint code and the hint stays unsaid for the agent."""
     _cache(_profile(_VALUES[value]))
     with _caller(caller):
         told = _told(transport, "memory.list", _HERE, {"items": []})

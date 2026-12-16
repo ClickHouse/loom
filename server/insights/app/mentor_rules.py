@@ -552,15 +552,14 @@ def _rules_planes(c: _Ctx) -> None:
         and _prefix_count(c.usage, "code") == 0
         and (c.searches >= CODE_UNUSED_MIN_SEARCHES or c.sets >= CODE_UNUSED_MIN_SETS)
     ):
-        shown = list(c.facts.get("repo_names") or [])
-        names = _quoted_list(shown, total=repos)
+        # A count and no name: code.repos lists to each caller the repositories it can read.
         c.add(
             "code_index_unused",
             "warning",
-            f"{repos} indexed {'repo' if repos == 1 else 'repos'} ({names}) and 0 code.* calls: "
-            "code.search for a concept, code.symbol for a definition, code.callers for "
-            "callers, code.grep for a literal.",
-            ("code.search", "code.symbol", "code.callers", "code.grep"),
+            f"{repos} indexed {'repo' if repos == 1 else 'repos'} and 0 code.* calls: "
+            "code.repos lists the ones you can read; code.search for a concept, code.symbol "
+            "for a definition, code.callers for callers, code.grep for a literal.",
+            ("code.search", "code.symbol", "code.callers", "code.grep", "code.repos"),
             repos=repos,
         )
     tracker_sources = c.facts.get("tracker_sources")

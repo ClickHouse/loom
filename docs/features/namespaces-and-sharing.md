@@ -1931,7 +1931,7 @@ its handler admitted the caller on: an op that skips the gate's namespace check,
 `code.repos`, carries none.
 A session's hints are counted per namespace and user, so a session that works in two namespaces, or for two users of
 one, can be told a code once in each and the cap applies in each.
-A hint from the agent's profile can quote a repository name and counts from the calls every user made under the agent,
+A hint from the agent's profile quotes counts from the calls every user made under the agent,
 so it reaches only a call that reads the whole namespace. A call narrowed to one user or
 session ([read scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace)) is told only the hints
 fired by its own arguments and result, and its session's earlier calls for the same user, and gets no `mentor` section
@@ -1948,6 +1948,11 @@ use it. The mentor has a rule for a plane with `mentored: true`. The others (`sk
 `conversations`, `profile`, `namespace` and `erasure`) are listed and counted, never reported as
 unused. `skills` counts the `skill.*` calls; `tasks` counts the `task.*` and `inbox.*` calls, among
 them the `task.counts` a coding-agent plugin sends at session start under the session's agent.
+`code index` is available when the org has an indexed repository that is the namespace's own,
+readable to the whole org, or granted to a subject the agent called under; its hint gives their
+number and names none, since `code.repos` lists to each caller the repositories it can read.
+`tracker` is available only in the org the tracker sources belong to (`LOOM_TRACKER_ORG`), and
+only there does a hint name a tracker source.
 
 A response's hint never waits for a read. A call that finds no profile cached starts the
 profile read in the background, and a later call carries the profile's hints. Each server
