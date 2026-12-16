@@ -660,13 +660,15 @@ own. The other keys of `loom._migration_lock` stay in the KeeperMap: the boot mi
 replica configured for either authority contends for (`leases.keeper_holding`), a knowledge
 mirror latch proof's own key (`server/knowledge/store/mirror_latch.py`), and the cell
 probe's nonce key `cell-probe` ([how a table moves](#how-a-table-moves)); so does the
-workers supervisor's under ClickHouse-only. The election's row holds one holder at a time
-for the histories the Postgres primary keeps: under synchronous durability with an HA
-manager that keeps the synchronous set, but not across a failover that loses an acknowledged
-take, nor under `loom reconcile --restored postgres --allow-live` ([background
-workers](failure-and-recovery.md#background-workers)). The KeeperMap `task_leases` and
-`agent_run_claims` become columns and keys of the rows they guard ([merges and
-deletions](#merges-and-deletions)). Requirements:
+workers supervisor's under ClickHouse-only. The election's row holds one holder at a time,
+and a token of its own per term, for the histories the Postgres primary keeps: under
+synchronous durability with an HA manager that keeps the synchronous set. A failover that
+loses an acknowledged take loses the token it drew too, so the next take can draw the same
+token and the fenced writes of both terms land; `loom reconcile --restored postgres
+--allow-live` lets two holders overlap, the old one's fenced writes matching nothing
+([background workers](failure-and-recovery.md#background-workers)). The KeeperMap
+`task_leases` and `agent_run_claims` become columns and keys of the rows they guard ([merges
+and deletions](#merges-and-deletions)). Requirements:
 
 - a take is one upsert on the database clock that writes nothing while the row is live;
   otherwise it draws its token from a sequence (so no holder reuses one and a later holder's
@@ -674,8 +676,15 @@ deletions](#merges-and-deletions)). Requirements:
   nonce, which keeps the token, and one that finds no such row is a lost lease;
 - a release deletes only `WHERE name AND nonce`, which a take whose answer was lost knows
   too; a sweep deletes rows an hour past their expiry;
-- a lease bounds its holder by time, as today; work that must be fenced against a later
-  holder runs as a job and names the job's token;
+- a lease bounds its holder by time; work that must be fenced against a later holder runs as
+  a job and names the job's token, or is a leader-only Postgres write `LEADER_WRITES`
+  (`server/workers/registry.py`) names, which carries the workers election's token under a
+  key-share lock on the election's row that a take waits for
+  (`server/core/election_fence.py`): a take sets the row's key column, so it waits until
+  every fenced transaction of the term it replaces has ended, and a fenced write that
+  reaches the row after a take matches nothing. The wait moves a takeover past T by at most
+  the longest such transaction: a fenced statement runs on the pool, cut at
+  `pg_statement_timeout_ms`, and a fenced transaction's gaps at twice that;
 - a claim that guards rows ClickHouse holds is a `leases` row; once its table moves, a
   claim that guards one row's change becomes a row lock, a claim that guards a set
   (the admins of a namespace, a collection tree) locks a named parent row, and a claim
