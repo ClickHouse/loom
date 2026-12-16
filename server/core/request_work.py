@@ -14,6 +14,9 @@ client, the Postgres pool, code spans, the ask service, the provider clients and
 guard write into it. `event_args` flattens it onto the ledger row. It also carries one
 authorization outcome the row's `status_class` reads: `answered_unverified`, set by
 `server.auth.fail_closed` when the request hid a row because a read the check needed failed.
+While a history policy mode judges calls, the bag holds the call the transport's gate
+judged, its arguments included, only until the call ends (`drop_policy_call`), and its
+repr leaves that call out.
 Like the cost accumulator, nothing is recorded when no bag is bound (the publication flush,
 a test) — a long-lived task never accumulates across requests. A worker pass binds a fresh
 bag of its own (`server.workers.supervisor`). Accounting helpers are best effort. A new
@@ -104,9 +107,11 @@ class RequestWork:
     # of the row the call acts on (`note_row_namespace`); None again once the call
     # answers that the row is not there (`drop_row_namespace`).
     row_namespace: tuple[str, str] | None = None
-    # The call as the history policy gate judged it (`keep_policy_call`), for the handler
-    # that finds the namespace of the row the call acts on and asks the gate there.
-    policy_call: object | None = None
+    # The call the transport's gate judged, with the labels its ledger row is filed under
+    # (`keep_policy_call`), for the handler that finds the namespace of the row the call
+    # acts on and asks the gate there. It holds the call's arguments: kept out of the
+    # repr, and None again once the call ends (`drop_policy_call`).
+    policy_call: object | None = field(default=None, repr=False)
     # The call was answered from a stored idempotent result: no handler ran, so the usage
     # meter does not bill it again (`server.observability.usage_meter`).
     replayed: bool = False
@@ -328,15 +333,25 @@ def row_namespace() -> tuple[str, str] | None:
 
 
 def keep_policy_call(call: object) -> None:
-    """Keep the call as the history policy gate judged it, for this request."""
+    """Keep the call the transport's gate judged, with the labels its ledger row is filed
+    under, until the call ends (`drop_policy_call`)."""
     bag = _current.get()
     if bag is not None:
         bag.policy_call = call
 
 
+def drop_policy_call() -> None:
+    """Drop what `keep_policy_call` kept. Each transport calls it where a call ends,
+    served, refused or failed: the bag is shared with the tasks the request deferred, and
+    none of them holds the call's arguments past the call."""
+    bag = _current.get()
+    if bag is not None:
+        bag.policy_call = None
+
+
 def policy_call() -> object | None:
     """What `keep_policy_call` kept for this request, also when diagnostics hide the bag;
-    None when the gate kept no call, or outside a request."""
+    None when the gate kept no call, once the call ended, or outside a request."""
     bag = _current.get()
     return bag.policy_call if bag is not None else None
 
@@ -574,6 +589,7 @@ __all__ = [
     "admitted_scope",
     "begin",
     "current",
+    "drop_policy_call",
     "drop_row_namespace",
     "keep_policy_call",
     "mark_stage",

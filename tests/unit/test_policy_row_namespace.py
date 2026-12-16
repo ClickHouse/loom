@@ -19,10 +19,12 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 
 import server.auth.bearer as bearer_mod
 import server.memory.store as memory_repo
+import server.transport.mcp_call as mcp_call
 from server.auth import authz
 from server.auth.context import set_current_auth
 from server.core import request_work
@@ -48,7 +50,7 @@ from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import gates
 from server.transport.mcp_op import is_hidden
-from tests.unit.nesting_transports import Transports, wire
+from tests.unit.nesting_transports import Transports, tool, wire
 from tests.unit.test_ledger_row_handler_namespace import (
     _MID,
     _THEN,
@@ -564,6 +566,34 @@ def test_protected_history_refuses_a_read_by_id(
     assert rules.decided() == [(op, "n", "deny", True)]
 
 
+def test_a_review_of_a_row_that_is_no_decision_is_judged_before_it_names_the_rows_type(
+    served: _Served, rules: _Rules, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `decision.review` of a row that is not a decision, in a namespace with
+    a rule that denies the call, is answered with anything the row holds, leaves no
+    decision row in the row's namespace or reaches the lease; or when, with no rule
+    there, the rules of the row's namespace are not asked or the answer is another than
+    the 422 that names the row's memory type."""
+    op, body = _by_id(served, monkeypatch, "decision.review")
+    served.held = _held_row(memory_type="semantic")
+    refused = served.send("http", op, body)
+    _is_refusal(refused, op, "http")
+    assert "semantic" not in json.dumps(refused.body)
+    assert served.reached == []
+    assert rules.decided() == [(op, "n", "deny", True)]
+    _refused_row(served, op, "http")
+    rules.stored.clear()
+    rules.read.clear()
+    history_policy.invalidate()
+    answer = served.send("http", op, body)
+    assert (answer.status, answer.body["code"]) == (422, "VALIDATION_FAILED")
+    assert answer.body["message"] == "decision.review takes a decision; this memory is a semantic."
+    assert answer.body["reason"] == "not_a_decision"
+    assert ("o", "n") in rules.read
+    assert served.reached == []
+    assert rules.decided() == [(op, "n", "deny", True)]
+
+
 def test_a_namespace_is_asked_once_for_a_call(
     served: _Served, rules: _Rules, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -658,6 +688,100 @@ def test_with_the_mode_off_a_call_by_id_reads_no_rule_and_keeps_no_call(
     assert not served.send(transport, op, body).refused
     assert (served.reached, served.kept) == (["write"], [False])
     assert (rules.read, rules.decisions) == ([], [])
+
+
+@dataclasses.dataclass
+class _Kept:
+    """Each call the transport's gate kept: the request's bag, and what the bag and the
+    kept call each print while the call runs."""
+
+    bags: list[request_work.RequestWork] = dataclasses.field(default_factory=list)
+    printed: list[tuple[str, str]] = dataclasses.field(default_factory=list)
+
+
+def _kept_calls(monkeypatch: pytest.MonkeyPatch) -> _Kept:
+    kept = _Kept()
+    keep = policy_gate.keep_call
+
+    def _keep(*args: Any, **kwargs: Any) -> None:
+        keep(*args, **kwargs)
+        bag = request_work.current()
+        assert bag is not None and isinstance(bag.policy_call, policy_gate._HeldCall)
+        kept.bags.append(bag)
+        kept.printed.append((repr(bag), repr(bag.policy_call)))
+
+    monkeypatch.setattr(policy_gate, "keep_call", _keep)
+    return kept
+
+
+def _fails(*_a: Any, **_k: Any) -> None:
+    raise RuntimeError("the write does not answer")
+
+
+_ENDINGS = ["served", "refused in the handler", "refused at the gate", "replayed", "failed"]
+
+
+@pytest.mark.parametrize("transport", _TRANSPORTS)
+@pytest.mark.parametrize("ending", _ENDINGS)
+def test_the_kept_call_ends_with_the_call(
+    served: _Served, rules: _Rules, monkeypatch: pytest.MonkeyPatch, transport: str, ending: str
+) -> None:
+    """Fails when the request's bag still holds the call the gate kept once the call is
+    answered: served by its handler, refused by a rule in its handler or at the
+    transport's gate, answered from a stored result, or failed in its handler. Fails
+    also when the bag or the kept call prints an argument the call sent."""
+    kept = _kept_calls(monkeypatch)
+    op, body = _by_id(served, monkeypatch, "memory.update_by_id")
+    if ending == "refused at the gate":
+        op, body = _NAMED["memory.update_by_id"]
+    if ending in ("served", "replayed"):
+        rules.stored[("o", "n")] = [_rule(_NEVER)]
+    if ending == "failed":
+        rules.stored.clear()
+        monkeypatch.setattr(memory_update, "_update_live_row", _fails)
+    key = f"key-{transport}" if ending == "replayed" else ""
+
+    def refused() -> bool:
+        if (ending, transport) == ("failed", "mcp"):  # a JSON-RPC error carries no result
+            params = {"name": tool(OPERATIONS_BY_NAME[op]), "arguments": body}
+            return "error" in asyncio.run(mcp_call._call_tool(1, params, auth=served.wired.auth))
+        return served.send(transport, op, body, key).refused
+
+    sent = 2 if key else 1
+    assert [refused() for _ in range(sent)] == [ending not in ("served", "replayed")] * sent
+    assert served.reached == ([] if ending.startswith(("refused", "failed")) else ["write"])
+    assert [bag.policy_call for bag in kept.bags] == [None] * sent
+    for bag_printed, call_printed in kept.printed:
+        assert "policy_call" not in bag_printed and _TEXT not in bag_printed
+        assert _TEXT not in call_printed and _MID not in call_printed
+
+
+def test_each_entry_of_an_mcp_batch_ends_its_own_kept_call(
+    served: _Served, rules: _Rules, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an entry of an MCP batch leaves the call the gate kept for it on its
+    bag once the entry is answered, or when two entries share one bag."""
+    kept = _kept_calls(monkeypatch)
+    rules.stored[("o", "n")] = [_rule(_NEVER)]
+    op, body = _by_id(served, monkeypatch, "memory.update_by_id")
+    params = {"name": tool(OPERATIONS_BY_NAME[op]), "arguments": body}
+    batch = [{"jsonrpc": "2.0", "id": n, "method": "tools/call", "params": params} for n in (1, 2)]
+
+    async def _post() -> httpx.Response:
+        transport = httpx.ASGITransport(app=served.wired.app)
+        async with httpx.AsyncClient(transport=transport) as client:
+            return await client.post(
+                "http://test/mcp",
+                content=json.dumps(batch),
+                headers={"Content-Type": "application/json"},
+            )
+
+    answered = asyncio.run(_post()).json()
+    assert [entry["result"]["isError"] for entry in answered] == [False, False]
+    assert served.reached == ["write", "write"]
+    first, second = kept.bags
+    assert first is not second
+    assert (first.policy_call, second.policy_call) == (None, None)
 
 
 def _asked(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:

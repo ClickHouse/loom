@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from server.core import request_work
@@ -265,11 +265,12 @@ async def gate(
 
 @dataclass(slots=True)
 class _HeldCall:
-    """A call as the transport's gate judged it, kept for the request."""
+    """The call the transport's gate judged, with the labels its ledger row is filed
+    under, kept until the call ends."""
 
     op: Operation
     labels: dict[str, str]  # the agent, user and session its ledger row is filed under
-    raw_args: dict[str, Any] | None
+    raw_args: dict[str, Any] | None = field(repr=False)  # what the caller sent
     request_id: str
     asked: set[tuple[str, str]]  # the (org, namespace) pairs asked for this call
 

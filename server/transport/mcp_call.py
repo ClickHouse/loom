@@ -494,6 +494,7 @@ async def _call_tool(
         stamped_run,
     )
     with ExitStack() as slots:
+        slots.callback(request_work.drop_policy_call)  # the call ends with this block
         refused = _hold_tenant_slot(call, slots) or await _admission_refusal(call)
         if refused is not None:
             # RATE_LIMITED (org slot or namespace tier), AUTH_INSUFFICIENT (read scope) or
