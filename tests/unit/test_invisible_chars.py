@@ -55,6 +55,13 @@ def test_a_json_literal_writes_a_value_json_lacks_through_its_default() -> None:
     assert literal == '{"at": "2030-03-01 00:00:00+00:00", "by": "Jürgen", "tag": "a\\u202eb"}'
 
 
+def test_a_compact_json_literal_keeps_the_same_escapes() -> None:
+    """Fails when the compact separators a ready-to-run call is written with drop the
+    escapes or write non-ASCII text as escapes."""
+    literal = json_literal({"ranges": ["src/über.py:3-11", "a\u202eb"]}, separators=(",", ":"))
+    assert literal == '{"ranges":["src/über.py:3-11","a\\u202eb"]}'
+
+
 def test_the_fixture_holds_every_range_the_rule_takes() -> None:
     """Fails when a code point the rule escapes is outside the fixture's ranges, or one
     inside is not escaped: the ports outside the server test against the fixture."""
