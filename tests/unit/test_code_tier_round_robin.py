@@ -651,6 +651,7 @@ _WRITES: dict[str, Any] = {
     "rewrite_state": lambda repo: repo.rewrite_state("o", "code-a", "k", "v"),
     "delete_state_keys": lambda repo: repo.delete_state_keys("o", "code-a", ["k"]),
     "clear_state_if": lambda repo: repo.clear_state_if("o", "code-a", "k", "v"),
+    "set_state_if": lambda repo: repo.set_state_if("o", "code-a", "k", "v", "w"),
 }
 
 
@@ -674,6 +675,42 @@ async def test_every_code_store_write_checks_the_fenced_lease_first(write: str) 
     assert once > 0 and sent() == once
     await _WRITES[write](repo)  # outside the block nothing is checked
     assert sent() == 2 * once
+
+
+@pytest.mark.asyncio
+async def test_set_state_if_is_one_conditional_insert_whose_filter_pins_the_value() -> None:
+    """The watermark's conditional write is one INSERT whose WHERE subquery compares the
+    row's current value: the check and the write are the same statement, never a read
+    then a write. The only read is the read-back that reports whether the row landed,
+    and it runs after the insert."""
+
+    class _CH:
+        def __init__(self) -> None:
+            self.executed: list[tuple[str, Any]] = []
+            self.reads = 0
+
+        async def query_one(self, sql: str, params: Any = None, **_: Any) -> Any:
+            self.reads += 1
+            joined = " ".join(sql.split())
+            self.executed.append((joined, params))
+            return {"v": 5} if "greatest(" in joined else None  # the version floor; no row
+
+        async def query_all(self, *_: Any, **__: Any) -> Any:
+            self.reads += 1
+            raise AssertionError("set_state_if must not read before the write")
+
+        async def execute(self, sql: str, params: Any = None, **_: Any) -> None:
+            self.executed.append((" ".join(sql.split()), params))
+
+    ch = _CH()
+    repo = CodeRepoBase(ch)
+    assert await repo.set_state_if("o", "code-a", "git_head", "", "h", "seeded") is False
+    sql, params = ch.executed[1]  # [0] is next_version's version read
+    assert sql.startswith("INSERT INTO loom.code_index_state")
+    assert "WHERE (SELECT state_value FROM loom.code_index_state FINAL" in sql
+    assert "= {expect:String}" in sql
+    assert params["expect"] == "" and params["value"] == "h"
+    assert ch.executed[2][0].startswith("SELECT max(version) AS v"), "the read-back lands after"
 
 
 @pytest.mark.asyncio

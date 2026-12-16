@@ -885,9 +885,18 @@ async def finish_first_index(
     if hold_ownership is not None:
         # The watermark is the publication's destructive write: a pass that resumed here
         # after another pass finished a build during the stamps or the stage write would
-        # otherwise write its head over that build's watermark.
+        # otherwise write its head over that build's watermark. The head is read first,
+        # the ownership rechecked, and the write is a compare-and-set on the head the
+        # read observed: a newer head published after the read fails the recheck or the
+        # write's own filter, never a write over it. A missing row reads as the empty
+        # value: a rewind's cleared watermark is what this write expects.
+        observed = await repo.get_state(org, ns, "git_head")
         await hold_ownership()
-    await repo.set_state(org, ns, "git_head", head, detail="seeded" if seeded else "bootstrap")
+        await repo.set_state_if(
+            org, ns, "git_head", observed, head, detail="seeded" if seeded else "bootstrap"
+        )
+    else:
+        await repo.set_state(org, ns, "git_head", head, detail="seeded" if seeded else "bootstrap")
     await repo.set_state(org, ns, CURSOR_KEY, "")
     logger.info(
         "bootstrap: %s/%s initial index complete at %s (%d files) → %s",

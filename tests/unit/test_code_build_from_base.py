@@ -85,6 +85,16 @@ class _Repo:
         if str(row.get("value") or "") == expect:
             self.state[ns].pop(key, None)
 
+    async def set_state_if(
+        self, org: str, ns: str, key: str, expect: str, value: str, detail: str = ""
+    ) -> bool:
+        """The conditional write: the row moves only while it still reads `expect`."""
+        row = self.state.get(ns, {}).get(key) or {}
+        if str(row.get("value") or "") != expect:
+            return False
+        await self.set_state(org, ns, key, value, detail)
+        return True
+
     async def seed_error_payloads(self, org: str, ns: str, mark: int) -> list[str]:
         return []
 
@@ -728,6 +738,67 @@ async def test_a_give_up_whose_clear_lands_after_a_new_head_keeps_the_new_head()
         await seed._give_up(repo, _cfg(), "a full build is under way")
     assert await repo.get_state(_ORG, "code-feat", "git_head") == head2, "the new head stands"
     assert repo.discarded == [], "the old discard takes no rows of the new build"
+
+
+async def test_a_finish_head_write_lands_only_over_the_head_it_read() -> None:
+    """QA D4: the finish's watermark write was an unconditional write after its last
+    ownership recheck. Pause inside the write, let a newer build rewind the document,
+    settle and publish its head, and the delayed write must not land over it: the
+    publication's write is a conditional write on the head the publication read under
+    ownership. The completion CAS then stops the stale finish and the undo leaves the
+    newer head standing."""
+    from server.code.app.index import bootstrap
+
+    h1, h2 = "c" * 40, "d" * 40
+    _hold(seed.FINISH, base="code-main", chunk_id_seed="code-main", head=h1)
+
+    class _Publishing(_StateRepo):  # the rewind cleared the watermark
+        async def chunk_embed_coverage(self, org: str, ns: str) -> tuple[int, int]:
+            return (4, 4)
+
+    repo = _Publishing({"code-feat": {}})
+    state = {"second": False}
+
+    async def second_pass() -> None:
+        if state["second"]:
+            return
+        state["second"] = True
+        # a newer build rewinds the document, settles and publishes its head
+        await seed_state.advance(_ORG, "code-feat", seed.HEAL, expect=(seed.FINISH,), head=h2)
+        await seed_state.settle(_ORG, "code-feat", full="a full build is under way")
+        await repo.set_state(_ORG, "code-feat", "git_head", h2, detail="bootstrap")
+
+    import inspect
+
+    if "set_state_if" in inspect.getsource(bootstrap.finish_first_index):
+        # the CAS shape: the pause lands before the conditional write applies
+        original = repo.set_state_if
+
+        async def pausing_write(
+            org: str, ns: str, key: str, expect: str, value: str, detail: str = ""
+        ) -> bool:
+            if key == "git_head":
+                await second_pass()  # the newer head lands while this write is in flight
+            return await original(org, ns, key, expect, value, detail)
+
+        repo.set_state_if = pausing_write  # type: ignore[method-assign]
+    else:  # the unconditional write: the pause lands before it applies
+        original = repo.set_state
+
+        async def pausing_set_state(
+            org: str, ns: str, key: str, value: str, detail: str = ""
+        ) -> None:
+            if key == "git_head":
+                await second_pass()
+            await original(org, ns, key, value, detail)
+
+        repo.set_state = pausing_set_state  # type: ignore[method-assign]
+    with pytest.raises(seed_state.SeedMoved, match="ended before it could complete"):
+        await seed._finish(repo, _cfg(), h1, "code-main")
+    assert await repo.get_state(_ORG, "code-feat", "git_head") == h2, (
+        "the delayed finish writes no head over the newer build's publication"
+    )
+    assert _doc()["phase"] == seed_state.DONE, "the newer build's document stands"
 
 
 async def test_a_finish_undo_keeps_a_head_published_after_its_read(

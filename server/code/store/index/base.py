@@ -455,6 +455,48 @@ class CodeRepoBase:
                     params={"org": org, "ns": ns, "keys": part},
                 )
 
+    async def set_state_if(
+        self, org: str, ns: str, key: str, expect: str, value: str, detail: str = ""
+    ) -> bool:
+        """Write the `key` row only while it still reads `expect`, at a version past its
+        newest row; True when the row landed. The filter is the INSERT's own WHERE — the
+        read of the current value and the insert are one statement, so a value written
+        after the caller's read is never overwritten, and the publication's watermark
+        write is a compare-and-set like the clears, not a read followed by a write. A
+        missing row reads as the empty value: writing over a cleared watermark expects
+        the empty string. The read-back only reports whether the row landed; the CAS
+        itself never reads."""
+        version = await next_version(
+            self._ch, "loom.code_index_state", {"org": org, "namespace": ns, "state_key": key}
+        )
+        key_where = (
+            "org = {org:String} AND namespace = {ns:String} AND state_key = {key:String}"
+        )
+        with _fenced():
+            await self._ch.execute(
+                f"INSERT INTO loom.code_index_state "
+                f"(org, namespace, state_key, state_value, detail, updated_at, version) "
+                f"SELECT {{org:String}}, {{ns:String}}, {{key:String}}, {{value:String}}, "
+                f"{{detail:String}}, now64(9), {{v:UInt64}} "
+                f"WHERE (SELECT state_value FROM loom.code_index_state FINAL WHERE {key_where} "
+                f"LIMIT 1) = {{expect:String}}",
+                params={
+                    "org": org,
+                    "ns": ns,
+                    "key": key,
+                    "value": value,
+                    "detail": detail,
+                    "v": version,
+                    "expect": expect,
+                },
+            )
+            row = await self._ch.query_one(
+                f"SELECT max(version) AS v FROM loom.code_index_state FINAL WHERE {key_where} "
+                f"AND state_value = {{value:String}}",
+                params={"org": org, "ns": ns, "key": key, "value": value},
+            )
+        return row is not None and int(row["v"]) >= version
+
     async def clear_state_if(self, org: str, ns: str, key: str, expect: str) -> None:
         """Delete the `key` row while it still reads `expect`: the conditional clear a
         delayed pass uses to return a watermark it read. A value written after that read
