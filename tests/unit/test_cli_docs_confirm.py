@@ -822,6 +822,24 @@ def test_commit_asks_for_and_names_the_checkouts_repository_without_its_origins_
     assert not holds_user_info(server, out, err)
 
 
+def test_commit_asks_for_and_names_a_typed_repo_without_the_user_info_of_its_url(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the `repo` that `confirm --commit` with `--repo <url>` sends to
+    `knowledge.list` or `code.repos`, or the note it prints for a repository the server
+    does not know, holds the user info of the URL."""
+    server = wired(NoRepository())
+    named = "https://github.com/acme/widgets.git"
+    args = ["--commit", COMMIT, "--moved", "--note", "x"]
+    typed = "https://ci:made-up@github.com/acme/widgets.git"
+    code, out, err = docs(capsys, "confirm", *args, "--repo", typed)
+    assert [b["repo"] for b in server.sent("knowledge.list")] == [named]
+    assert [b["repo"] for b in server.sent("code.repos")] == [named]
+    note = f"{named}: not checked: unknown to this server, or you cannot read it"
+    assert (code, out, err) == (2, note + "\n", "")
+    assert not holds_user_info(server, out, err)
+
+
 def test_outputs_are_catalogue_keys(
     wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -13,6 +13,7 @@ import pytest
 from loom import cli_docs
 
 from tests.unit.docs_cli import (
+    NoRepository,
     ScriptedServer,
     Wire,
     checkout,
@@ -87,6 +88,62 @@ def test_with_repo_the_target_is_a_path_of_its_trunk(
     docs(capsys, "confirm", *args, "--note", "x")
     (body,) = server.sent("knowledge.update_metadata")
     assert (body["namespace"], body["source_uri"]) == ("widgets", "repo-doc:r1:docs/auth.md")
+
+
+TYPED = "https://ci:made-up@github.com/acme/widgets.git"
+NAMED = "https://github.com/acme/widgets.git"
+
+
+@pytest.mark.parametrize(
+    "url", [TYPED, "https://ci@corp.example:made-up@github.com/acme/widgets.git"]
+)
+def test_a_typed_url_names_the_repository_of_the_same_url_without_its_user_info(
+    wired: Wire, capsys: pytest.CaptureFixture[str], url: str
+) -> None:
+    """Fails when the `repo` sent to `code.repos` holds the user info of the URL `--repo`
+    was given, or when a URL with user info, one whose user name holds an `@` among them,
+    does not name the repository the server lists for the URL without it."""
+    server = wired(
+        ScriptedServer(
+            code_repos=[{"repos": [_trunk()]}],
+            knowledge_get=[_found()],
+            knowledge_update_metadata=[{"outcome": "updated", "confirm_results": []}],
+        )
+    )
+    args = ["docs/auth.md", "--repo", url, "--document", "--seen", "a1b2c3d", "--note", "x"]
+    docs(capsys, "confirm", *args)
+    assert [b["repo"] for b in server.sent("code.repos")] == [NAMED]
+    (body,) = server.sent("knowledge.update_metadata")
+    assert (body["namespace"], body["source_uri"]) == ("widgets", "repo-doc:r1:docs/auth.md")
+    assert not holds_user_info(server)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ("enable",),
+        ("check",),
+        ("confirm", "docs/auth.md", "--document", "--seen", "a1b2c3d", "--note", "x"),
+        ("protect", "docs/auth.md"),
+    ],
+    ids=lambda command: command[0],
+)
+def test_an_unknown_typed_repo_is_asked_for_and_named_without_the_user_info_of_its_url(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    command: tuple[str, ...],
+) -> None:
+    """Fails when the `repo` a command sends to `code.repos` for `--repo <url>`, or the
+    line it prints for a repository the server does not know, holds the user info of the
+    URL."""
+    terminal(monkeypatch)
+    server = wired(NoRepository())
+    code, out, err = docs(capsys, *command, "--repo", TYPED)
+    assert [b["repo"] for b in server.sent("code.repos")] == [NAMED]
+    unknown = f"loom docs {command[0]}: {NAMED}: unknown to this server, or you cannot read it\n"
+    assert (code, err) == (2, unknown)
+    assert not holds_user_info(server, out, err)
 
 
 def test_a_file_of_the_checkout_is_its_repositorys_document(

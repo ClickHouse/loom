@@ -75,11 +75,19 @@ def toplevel(cwd: str | None = None) -> str | None:
     return os.fsdecode(done[1].rstrip(b"\n")) or None
 
 
+def without_user_info(reference: str) -> str:
+    """A git remote as git prints it, or a repository reference a person typed, stripped,
+    without the user info of a URL with a scheme, which can be a credential; nothing else
+    of the value changes. An option that takes a repository reference declares this as
+    its `type`, so what a command sends, prints and compares is the value read here."""
+    return USER_INFO.sub(r"\1", reference.strip())
+
+
 def origin_repo(cwd: str | None = None) -> str:
     """The URL of the checkout's `origin` remote, which the server matches to a configured
-    repository, without the user info of a URL with a scheme, which can be a credential;
-    '' outside a checkout or without that remote."""
-    return USER_INFO.sub(r"\1", git(["config", "--get", "remote.origin.url"], cwd) or "")
+    repository, as `without_user_info` reads it; '' outside a checkout or without that
+    remote."""
+    return without_user_info(git(["config", "--get", "remote.origin.url"], cwd) or "")
 
 
 def trunk_ref(root: str | None = None) -> str:
@@ -147,8 +155,10 @@ def commits_ahead(root: str | None, commit: str, ref: str) -> int | None:
 def canonical_remote(url: str) -> str:
     """`host/owner/name` of a remote URL or a host/owner/name reference, lowercased, with
     the scheme, user info (credentials included), port and `.git` dropped, as the server
-    derives a repository's id from its remote; '' for a reference that states no host."""
-    u = re.sub(r"^[a-z+]+://", "", url.strip(), flags=re.I)
+    derives a repository's id from its remote; '' for a reference that states no host.
+    The user info is cut first, as `without_user_info` cuts it, so no part of it is read
+    as a host, an owner or a name."""
+    u = re.sub(r"^[a-z+]+://", "", without_user_info(url), flags=re.I)
     u = re.sub(r"^[^@/]+@", "", u)
     u = re.sub(r":(\d+)?/", "/", u, count=1).replace(":", "/", 1)
     u = re.sub(r"\.git$", "", u.rstrip("/"), flags=re.I).rstrip("/").lower()
@@ -230,9 +240,10 @@ def reads_checkout(checkout: Checkout, repo: str, namespace: str | None) -> bool
 
 def repo_reference(repo: str) -> str:
     """The repository a command's `--repo` names, as the command sends it: the
-    `host/owner/name` of a remote URL or a host/owner/name reference, else the value
-    itself (an owner/name or a code namespace); '' for none. ValueError for a URL that
-    names no repository, which is never sent: its user info can be a credential."""
+    `host/owner/name` of a remote URL or a host/owner/name reference, read without the
+    user info of a URL, else the value itself (an owner/name or a code namespace); '' for
+    none. ValueError for a URL that names no repository, which is never sent: its user
+    info can be a credential."""
     if full := canonical_remote(repo):
         return full
     if "://" in repo or "@" in repo:
@@ -249,9 +260,11 @@ def no_repository(checkout: Checkout | None) -> str:
 
 
 def owner_name(url: str) -> str:
-    """`owner/name`, lowercased, of a remote URL or a repository name; '' for one that names
-    no owner and name."""
-    parts = [p for p in re.split(r"[:/]", url.strip().rstrip("/").removesuffix(".git")) if p]
+    """`owner/name`, lowercased, of a remote URL or a repository name, read without the
+    user info of a URL, so a URL whose path has one part is named by its host and name;
+    '' for one that names no owner and name."""
+    named = without_user_info(url).rstrip("/").removesuffix(".git")
+    parts = [p for p in re.split(r"[:/]", named) if p]
     return f"{parts[-2]}/{parts[-1]}".lower() if len(parts) >= 2 else ""
 
 

@@ -30326,7 +30326,7 @@
            "const": null,
            "choices": null,
            "nargs": null,
-           "type": null,
+           "type": "loom._checkout:without_user_info",
            "required": false,
            "help": "the repository the folder is from",
            "metavar": "R"
@@ -47977,7 +47977,7 @@
            "const": null,
            "choices": null,
            "nargs": null,
-           "type": null,
+           "type": "loom._checkout:without_user_info",
            "required": false,
            "help": "the repository: its code namespace, owner/name, host/owner/name, remote URL or id (default: the repository of this checkout's origin)",
            "metavar": null
@@ -48218,7 +48218,7 @@
            "const": null,
            "choices": null,
            "nargs": null,
-           "type": null,
+           "type": "loom._checkout:without_user_info",
            "required": false,
            "help": "the repository: its code namespace, owner/name, host/owner/name, remote URL or id (--commit: default the repository of this checkout's origin)",
            "metavar": null
@@ -48571,7 +48571,7 @@
            "const": null,
            "choices": null,
            "nargs": null,
-           "type": null,
+           "type": "loom._checkout:without_user_info",
            "required": false,
            "help": "the repository: its code namespace, owner/name, host/owner/name, remote URL or id (default: the repository of this checkout's origin)",
            "metavar": null
@@ -48758,7 +48758,7 @@
            "const": null,
            "choices": null,
            "nargs": null,
-           "type": null,
+           "type": "loom._checkout:without_user_info",
            "required": false,
            "help": "the repository: its code namespace, owner/name, host/owner/name, remote URL or id (checkout modes: default its origin)",
            "metavar": null
@@ -48943,7 +48943,7 @@
            "const": null,
            "choices": null,
            "nargs": null,
-           "type": null,
+           "type": "loom._checkout:without_user_info",
            "required": true,
            "help": "the repository: its code namespace, owner/name, host/owner/name, remote URL or id",
            "metavar": null
@@ -49964,7 +49964,7 @@
            "const": null,
            "choices": null,
            "nargs": null,
-           "type": null,
+           "type": "loom._checkout:without_user_info",
            "required": false,
            "help": "the repository: its code namespace, owner/name, host/owner/name, remote URL or id",
            "metavar": null
@@ -50134,7 +50134,7 @@
            "const": null,
            "choices": null,
            "nargs": null,
-           "type": null,
+           "type": "loom._checkout:without_user_info",
            "required": false,
            "help": "the repository: its code namespace, owner/name, host/owner/name, remote URL or id",
            "metavar": null
@@ -57029,7 +57029,7 @@
        "const": null,
        "choices": null,
        "nargs": null,
-       "type": null,
+       "type": "loom._checkout:without_user_info",
        "required": false,
        "help": "only the runs in this repository: owner/name, host/owner/name, a remote URL or a code namespace (with --pr, default: the checkout's origin)",
        "metavar": "R"
@@ -59564,7 +59564,7 @@
        "const": null,
        "choices": null,
        "nargs": null,
-       "type": null,
+       "type": "loom._checkout:without_user_info",
        "required": false,
        "help": "the repository: owner/name, host/owner/name, a remote URL or a code namespace (default: the checkout's origin)",
        "metavar": null
@@ -59802,7 +59802,7 @@
        "const": null,
        "choices": null,
        "nargs": null,
-       "type": null,
+       "type": "loom._checkout:without_user_info",
        "required": false,
        "help": "the repository: owner/name, host/owner/name, a remote URL or a code namespace (default: the checkout's origin)",
        "metavar": null

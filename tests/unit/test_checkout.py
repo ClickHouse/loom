@@ -1,15 +1,18 @@
 """The checkout facts `loom why` reads: the origin in the form the server derives a
 repository's id from (never a credential), the path from the checkout's root, the commit
-the lines are read at, and whether the file differs from it; the origin's URL as the
-`loom docs` commands read it, without its user info; and the repository a `--repo` names,
-never sent with a credential."""
+the lines are read at, and whether the file differs from it; the one rule that reads the
+origin's URL and a repository reference a person types without the user info of a URL;
+the repository a `--repo` names, never sent with a credential; and the options of the
+`loom` commands that take a repository reference, each read by that rule."""
 
 from __future__ import annotations
 
+import argparse
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from loom import _checkout
+from loom import _checkout, cli
 
 from server.code.app.repos import repo_slug
 from server.code.domain.index.remote import repo_tag
@@ -50,6 +53,103 @@ def test_a_repo_reference_is_sent_without_a_credential() -> None:
     for bad in ("https://sam:tok@github.com/acme", "sam@github.com"):
         with pytest.raises(ValueError, match="--repo names no repository"):
             _checkout.repo_reference(bad)
+
+
+# A repository reference as a person types it and as it is read.
+TYPED = [
+    ("https://ci:made-up@github.com/acme/widgets.git", "https://github.com/acme/widgets.git"),
+    ("https://made-up@git.example/api.git", "https://git.example/api.git"),
+    (
+        "https://ci@corp.example:made-up@git.example/acme/api.git",
+        "https://git.example/acme/api.git",
+    ),
+    ("ssh://git@git.example:2222/acme/api.git", "ssh://git.example:2222/acme/api.git"),
+    ("helper::https://ci:made-up@git.example/acme/api", "helper::https://git.example/acme/api"),
+    ("  https://ci:made-up@git.example/acme/api.git ", "https://git.example/acme/api.git"),
+    ("acme/widgets", "acme/widgets"),
+    (" widgets\n", "widgets"),
+    ("repo:0123456789", "repo:0123456789"),
+    ("github.com/acme/widgets", "github.com/acme/widgets"),
+    ("git@github.com:acme/widgets.git", "git@github.com:acme/widgets.git"),
+    ("https://git.example/acme/api@v2.git?x=a@b", "https://git.example/acme/api@v2.git?x=a@b"),
+    ("/srv/git/team@corp/api.git", "/srv/git/team@corp/api.git"),
+    ("helper::address@thing", "helper::address@thing"),
+    ("", ""),
+]
+
+
+@pytest.mark.parametrize(("typed", "read"), TYPED)
+def test_a_typed_reference_is_read_without_the_user_info_of_a_url(typed: str, read: str) -> None:
+    """Fails when a reference read holds the user info of a URL with a scheme (its
+    authority up to the last `@`, after any remote-helper prefixes too) or the white space
+    around it, or when anything else of the value changes: a name, an id, a
+    host/owner/name, the SSH login name of `user@host:path`, an `@` after the authority, a
+    local path and a helper address that is no URL are read as typed."""
+    assert _checkout.without_user_info(typed) == read
+
+
+def test_the_host_owner_and_name_of_a_url_are_those_of_the_url_without_its_user_info() -> None:
+    """Fails when the host/owner/name of a URL whose user name holds an `@` is not the
+    repository's, when the reference `loom why`, `loom catch-up` and `loom runs` send for a
+    URL behind a remote-helper prefix, or with a scheme that holds a `-`, differs from the
+    one they send for the same URL without user info, or when the owner/name of a URL
+    whose path has one part holds a part of its user info."""
+    at_in_user = "https://ci@corp.example:made-up@git.example/acme/api.git"
+    assert _checkout.canonical_remote(at_in_user) == "git.example/acme/api"
+    assert _checkout.repo_reference(at_in_user) == "git.example/acme/api"
+    for url in (
+        "helper::https://ci:made-up@git.example/acme/api",
+        "x-proto://ci:made-up@git.example/acme/api",
+    ):
+        sent = _checkout.repo_reference(url)
+        assert sent == _checkout.repo_reference(url.replace("ci:made-up@", ""))
+        assert "ci:" not in sent and "made-up" not in sent
+    assert _checkout.owner_name("https://ci:made-up@git.example/api.git") == "git.example/api"
+
+
+def test_a_typed_url_with_a_path_of_one_part_is_named_by_its_host_and_name() -> None:
+    """Fails when the owner/name the server reduces a typed URL whose path has one part
+    to, once read, is not its host and its name, the name the server lists such a
+    repository by."""
+    assert repo_slug(_checkout.without_user_info("https://made-up@git.example/api.git")) == (
+        "git.example/api"
+    )
+
+
+def _repository_options(
+    parser: argparse.ArgumentParser, command: tuple[str, ...] = ()
+) -> Iterator[tuple[str, argparse.Action]]:
+    """(command, option) for each option of `parser` and of its subcommands that is
+    `--repo` or ends in `-repo`."""
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            for name, sub in action.choices.items():
+                yield from _repository_options(sub, (*command, name))
+        elif any(s == "--repo" or s.endswith("-repo") for s in action.option_strings):
+            yield " ".join(command), action
+
+
+def test_every_option_that_takes_a_repository_reference_reads_it_by_the_one_rule() -> None:
+    """Fails when an option of a `loom` command named `--repo`, or whose name ends in
+    `-repo`, is declared without `type=_checkout.without_user_info`, or when the commands
+    that take one are not the ones listed here: a new one is declared the same way and
+    added. An option that names a repository under another spelling is not seen here."""
+    options = list(_repository_options(cli.build_parser()))
+    assert {command for command, _ in options} == {
+        "catch-up",
+        "docs check",
+        "docs confirm",
+        "docs covering",
+        "docs enable",
+        "docs protect",
+        "docs stale",
+        "docs unprotect",
+        "runs",
+        "skill save",
+        "why",
+    }
+    read = _checkout.without_user_info
+    assert [command for command, option in options if option.type is not read] == []
 
 
 def _origin(tmp_path: Path, url: str) -> Path:

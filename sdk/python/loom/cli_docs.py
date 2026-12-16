@@ -548,7 +548,7 @@ def _add_enable_parser(actions: Any, common: argparse.ArgumentParser) -> None:
         "turn a repository's Markdown files into documents (a person, at a terminal)",
         description=ENABLE_DESCRIPTION,
     )
-    p.add_argument("--repo", required=True, help=REPO_HELP)
+    p.add_argument("--repo", required=True, type=_checkout.without_user_info, help=REPO_HELP)
     p.add_argument(
         "--paths",
         nargs="+",

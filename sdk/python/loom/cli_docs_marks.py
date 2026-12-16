@@ -186,7 +186,9 @@ def add_stale_parser(actions: Any, common: argparse.ArgumentParser) -> None:
         description=__doc__,
     )
     p.add_argument(
-        "--repo", help=f"{REPO_HELP} (default: the repository of this checkout's origin)"
+        "--repo",
+        type=_checkout.without_user_info,
+        help=f"{REPO_HELP} (default: the repository of this checkout's origin)",
     )
     p.add_argument("--mine", action="store_true", help="only documents you are responsible for")
     p.add_argument(
@@ -222,7 +224,9 @@ def add_confirm_parser(actions: Any, common: argparse.ArgumentParser) -> None:
         "repository",
     )
     p.add_argument(
-        "--repo", help=f"{REPO_HELP} (--commit: default the repository of this checkout's origin)"
+        "--repo",
+        type=_checkout.without_user_info,
+        help=f"{REPO_HELP} (--commit: default the repository of this checkout's origin)",
     )
     where = p.add_mutually_exclusive_group()
     where.add_argument(
