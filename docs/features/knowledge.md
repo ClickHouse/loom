@@ -2403,7 +2403,8 @@ source's name and the hash, and the deletion waits the pending hour. With nothin
 it is on at once. While it is on, Loom asks Zoom about the transcripts of the last 30 days
 every day and about every stored transcript every week, and the governance pass removes
 those Zoom deleted, with no further confirm. Turning it off is in force at once and stops
-the removals not yet made.
+the removals not yet made, except for held transcripts the confirmed check found: those
+are deleted when their hold is released.
 
 ```bash
 loom sources retention --namespace legal --name board-calls --check-store

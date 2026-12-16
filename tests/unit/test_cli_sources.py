@@ -1346,6 +1346,32 @@ def test_a_follow_store_dry_run_prints_the_apply_command_with_the_switch(
     }
 
 
+def test_a_follow_store_confirm_that_opens_a_change_names_what_it_deletes(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    change = {
+        "id": "pc_32",
+        "cause": "store_check",
+        "by_type": {"meeting_transcript": 1},
+        "deletes_at": "2026-12-13T15:05:00Z",
+    }
+    wired(
+        ScriptedServer(
+            knowledge_source_set_retention=[_answer(changed=True, pending_change=change)],
+            knowledge_source_inspect=[_inspect()],
+        )
+    )
+    code, out, _ = _run(
+        capsys, "retention", "--follow-store", "--confirm", NAME, "--preview-sha256", HASH
+    )
+    assert code == 0 and "Retention change" not in out
+    assert out.splitlines()[0] == (
+        "Change pc_32 turns on deleting transcripts Zoom deleted: "
+        "1 meeting transcript will be deleted at 2026-12-13 15:05 UTC."
+    )
+    assert "--cancel-pending pc_32" in out
+
+
 def test_a_follow_store_dry_run_with_no_check_prints_the_command_that_starts_one(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:

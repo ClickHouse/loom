@@ -611,8 +611,14 @@ def answer_lines(
         done = "" if answer.get("changed") else " already; nothing was changed"
         lines.append(f"{_line(name)} {state}{done}.")
     elif isinstance(change, Mapping) and answer.get("changed"):
+        change_id = _line(change.get("id"))
+        lead = (
+            f"Change {change_id} turns on deleting transcripts Zoom deleted"
+            if change.get("cause") == "store_check"
+            else f"Retention change {change_id}"
+        )
         lines.append(
-            f"Retention change {_line(change.get('id'))}: {typed_counts(change.get('by_type'))} "
+            f"{lead}: {typed_counts(change.get('by_type'))} "
             f"will be deleted at {_when(change.get('deletes_at'))}."
         )
         lines += _stop_line(namespace, name, args, change)

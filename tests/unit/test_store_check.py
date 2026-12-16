@@ -645,6 +645,32 @@ def test_a_server_error_on_the_listing_waits_a_minute_and_is_not_left_work(
     assert world.state(src).state == "done" and world.missing("sc_1") == ["zoom://board/1"]
 
 
+@pytest.mark.parametrize("where", ["token", "listing", "recording"])
+def test_a_credential_made_to_wait_sends_nothing_for_its_other_sources(
+    world: World, where: str
+) -> None:
+    a = world.source("a", n=1)
+    b = world.source("b", n=2)
+    world.transcript(a, "zoom://a/1", answer="present")
+    world.transcripts(b, 3)
+    world.running(a, "sc_a")
+    world.running(b, "sc_b")
+    limited = recording.RateLimited("slow", status=429)
+    if where == "token":
+        world.token_error = limited
+    elif where == "listing":
+        world.instances[MEETING] = recording.VendorError("down", status=502)
+    else:
+        world.answers["u1a"] = limited
+    tally = world.lane(a, b, seconds=40.0)
+    # a's own requests only: the token, the listing, the recording, up to the limited one
+    assert len(world.requests) == {"token": 1, "listing": 2, "recording": 3}[where]
+    assert not tally.behind
+    for src in (a, b):
+        state = world.state(src)
+        assert state.state == "running" and state.next_attempt_at == NOW + app.STORE_WAIT
+
+
 # ---- lanes and the pass --------------------------------------------------------------
 
 

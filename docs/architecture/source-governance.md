@@ -401,13 +401,15 @@ source again every 10 seconds; from a done check, **Review and turn on…** send
 run and then the same typed confirm as a retention change. Another kind shows that
 documents deleted at the store are always removed. Each recording source's row shows the
 check to admins: running, done (with **Review and turn on…**), failed or stale (with
-**Check again**), and nothing once the source follows the store. The row of a served source with no retention and no pending deletion says
-what keeps its documents ("No retention: kept while Drive has them"), as `loom sources
-show` does, and Source details summarise the
-retention, the pending deletions and what removals did to the decisions mined from the
-source. The add form's **Delete automatically** sends `retention` with a shared
-credential; an answer whose `ignored_args` names it says that the server can't apply
-retention yet. Retiring a source without its documents says that its retention ends and
+**Check again**), and nothing once the source follows the store. The row of a served
+source with no retention and no pending deletion says what keeps its documents ("No
+retention: kept while Drive has them"), as `loom sources show` does, and Source details
+summarise the retention, the pending deletions and what removals did to the decisions
+mined from the source. The add form's **Delete automatically** sends `retention` with a
+shared credential; an answer whose `ignored_args` names it says that the server can't
+apply retention yet. The Zoom add form's **Delete transcripts Zoom has deleted** sends
+`retention.follow_store`, and the form reads the source back to say when the server did
+not apply it. Retiring a source without its documents says that its retention ends and
 that its pending deletions are cancelled.
 
 ## Follow-the-store
@@ -445,8 +447,11 @@ to its credential." Only a missing verdict writes a candidate record
 (`document_removals`, cause `store_deleted`); the check itself never deletes.
 
 Whether Zoom answers 404 for a recording in its trash has not been confirmed on a live
-account. If it answers with the files instead, a trashed recording reads present until
-Zoom deletes it for good (up to 30 days later), and Loom's copy goes then.
+account. If it does, the check counts a trashed recording as missing and Loom removes its
+copy while the owner could still restore the recording for up to 30 days: moving a
+recording to the trash is how its owner deletes it, and Zoom deletes it for good with no
+further step. If it answers with the files instead, a trashed recording reads present
+until Zoom deletes it for good, and Loom's copy goes then.
 
 ### The store check and its states
 
@@ -492,9 +497,10 @@ Cancelling a pending `store_check` change cancels by its `pc_` id, which names n
 candidate: the check stays done with its candidates, and **Review and turn on…** previews
 the same documents until the check goes stale or is replaced. `follow_store: false` is in
 force at once; it cancels the source's follow candidates and those of the check that
-turned it on, after the lease. Beside a pending retention change it answers
-`change_pending`, since that change's `next` carries `follow_store: true` and would turn
-it back on when it applies.
+turned it on, after the lease. A held transcript that check found stays deferred and is
+removed when its hold is released ([released holds](#released-holds)). Beside a pending
+retention change it answers `change_pending`, since that change's `next` carries
+`follow_store: true` and would turn it back on when it applies.
 
 ### The worker
 
@@ -513,11 +519,13 @@ stored transcript every week, each resuming from its cursor, and writes `store_d
 candidates under the change id `follow_store:<source id>`.
 
 A source the store made wait has no slice and is not counted as work left, so it does not
-keep the worker on its 15 s cadence: a 429, or a server error on the token exchange or an
-instance listing, waits 60 s; a follow source whose credential Zoom refused, or which
-sees none of its meetings, waits an hour (a check fails instead). The first pass after
-the wait takes it up. A slice that changed nothing writes no state row, and a slice that
-raised is noted as the pass's failure, which takes the supervisor's retry wait.
+keep the worker on its 15 s cadence. A 429, or a server error on the token exchange or an
+instance listing, makes the credential wait 60 s: the slice ends, and the later sources of
+its lane take the same wait without asking Zoom. A follow source whose credential Zoom
+refused, or which sees none of its meetings, waits an hour (a check fails instead). The
+first pass after the wait takes it up. A slice that changed nothing writes no state row,
+and a slice that raised is noted as the pass's failure, which takes the supervisor's retry
+wait.
 
 The worker never deletes and never takes a source's turn lease: the governance pass
 removes the candidates (step 3 of [the pass](#the-governance-pass)), decided on each
@@ -581,18 +589,18 @@ turn and governance visit of its sources has ended.
 
 ## Every action on every surface
 
-| Action                                        | Op                                                        | MCP | Python SDK                                    | TypeScript SDK                                   | CLI                                                                 | Dashboard                                                                  |
-| --------------------------------------------- | --------------------------------------------------------- | --- | --------------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| Read retention, pending changes, counts       | `knowledge.source.list`, `knowledge.source.inspect`       | yes | `agent.client.knowledge.source_inspect`       | `loom.call("knowledge.source.inspect", …)`       | `loom sources show`; `loom knowledge source list`, `inspect`        | the source's row; Source details' **Privacy and retention**                |
-| Preview, confirm, cancel                      | `knowledge.source.set_retention`                          | no  | `agent.client.knowledge.source_set_retention` | `loom.call("knowledge.source.set_retention", …)` | `loom sources retention`                                            | **Privacy and retention…**; the row's **Cancel**                           |
-| Add, preview, remove an exclusion rule        | `knowledge.source.set_rules`                              | no  | `agent.client.knowledge.source_set_rules`     | `loom.call("knowledge.source.set_rules", …)`     | `loom sources rules`; `loom knowledge source add --rule-json`       | **Privacy and retention…** → Exclusion rules; Source details' **Excluded** |
-| Delete one document or its series for good    | `knowledge.source.set_rules` (`document`, `meeting`)      | no  | `agent.client.knowledge.source_set_rules`     | `loom.call("knowledge.source.set_rules", …)`     | `loom sources rules add --document`, `--meeting`                    | the Library's **Exclude from its source…**                                 |
-| Set retention when adding                     | `knowledge.source.add` `retention`                        | yes | `agent.client.knowledge.source_add`           | `loom.call("knowledge.source.add", …)`           | `loom knowledge source add --retention-days`, `--retention-scope`   | the add form's **Delete automatically**                                    |
-| Turn recording links on or off                | `knowledge.source.add`, `update` `recording_links`        | yes | `agent.client.knowledge.source_update`        | `loom.call("knowledge.source.update", …)`        | `loom sources links`; `loom knowledge source add --recording-links` | the Zoom add form's **Recording links** switch; **Privacy and retention…** |
-| Check Zoom, follow Zoom's deletions           | `set_retention` `start_store_check`, `follow_store`       | no  | `agent.client.knowledge.source_set_retention` | `loom.call("knowledge.source.set_retention", …)` | `loom sources retention --check-store`, `--follow-store`            | **Privacy and retention…**; the row's **Review and turn on…**              |
-| Warn of documents a hold keeps past retention | `knowledge.legal_hold.place`, `get`, `list` (`conflicts`) | yes | `agent.client.knowledge.legal_hold_place`     | `loom.call("knowledge.legal_hold.place", …)`     | `loom holds`                                                        | the hold dialog and the hold page                                          |
-| Recently deleted past retention               | `knowledge.list` `deleted_only` (`past_retention`)        | yes | `agent.client.knowledge.list`                 | `loom.call("knowledge.list", …)`                 | `loom docs deleted`                                                 | Recently deleted (Restore unavailable)                                     |
-| Check whether a document was deleted          | `audit.list` `document` or `document_day`                 | yes | `agent.audit.list(document=…)`                | `loom.call("audit.list", …)`                     | `loom audit document`                                               | Audit log, **Check a document**                                            |
+| Action                                        | Op                                                        | MCP | Python SDK                                    | TypeScript SDK                                   | CLI                                                                                 | Dashboard                                                                                                   |
+| --------------------------------------------- | --------------------------------------------------------- | --- | --------------------------------------------- | ------------------------------------------------ | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Read retention, pending changes, counts       | `knowledge.source.list`, `knowledge.source.inspect`       | yes | `agent.client.knowledge.source_inspect`       | `loom.call("knowledge.source.inspect", …)`       | `loom sources show`; `loom knowledge source list`, `inspect`                        | the source's row; Source details' **Privacy and retention**                                                 |
+| Preview, confirm, cancel                      | `knowledge.source.set_retention`                          | no  | `agent.client.knowledge.source_set_retention` | `loom.call("knowledge.source.set_retention", …)` | `loom sources retention`                                                            | **Privacy and retention…**; the row's **Cancel**                                                            |
+| Add, preview, remove an exclusion rule        | `knowledge.source.set_rules`                              | no  | `agent.client.knowledge.source_set_rules`     | `loom.call("knowledge.source.set_rules", …)`     | `loom sources rules`; `loom knowledge source add --rule-json`                       | **Privacy and retention…** → Exclusion rules; Source details' **Excluded**                                  |
+| Delete one document or its series for good    | `knowledge.source.set_rules` (`document`, `meeting`)      | no  | `agent.client.knowledge.source_set_rules`     | `loom.call("knowledge.source.set_rules", …)`     | `loom sources rules add --document`, `--meeting`                                    | the Library's **Exclude from its source…**                                                                  |
+| Set retention when adding                     | `knowledge.source.add` `retention`                        | yes | `agent.client.knowledge.source_add`           | `loom.call("knowledge.source.add", …)`           | `loom knowledge source add --retention-days`, `--retention-scope`, `--follow-store` | the add form's **Delete automatically**; the Zoom add form's **Delete transcripts Zoom has deleted** switch |
+| Turn recording links on or off                | `knowledge.source.add`, `update` `recording_links`        | yes | `agent.client.knowledge.source_update`        | `loom.call("knowledge.source.update", …)`        | `loom sources links`; `loom knowledge source add --recording-links`                 | the Zoom add form's **Recording links** switch; **Privacy and retention…**                                  |
+| Check Zoom, follow Zoom's deletions           | `set_retention` `start_store_check`, `follow_store`       | no  | `agent.client.knowledge.source_set_retention` | `loom.call("knowledge.source.set_retention", …)` | `loom sources retention --check-store`, `--follow-store`                            | **Privacy and retention…**; the row's **Review and turn on…**                                               |
+| Warn of documents a hold keeps past retention | `knowledge.legal_hold.place`, `get`, `list` (`conflicts`) | yes | `agent.client.knowledge.legal_hold_place`     | `loom.call("knowledge.legal_hold.place", …)`     | `loom holds`                                                                        | the hold dialog and the hold page                                                                           |
+| Recently deleted past retention               | `knowledge.list` `deleted_only` (`past_retention`)        | yes | `agent.client.knowledge.list`                 | `loom.call("knowledge.list", …)`                 | `loom docs deleted`                                                                 | Recently deleted (Restore unavailable)                                                                      |
+| Check whether a document was deleted          | `audit.list` `document` or `document_day`                 | yes | `agent.audit.list(document=…)`                | `loom.call("audit.list", …)`                     | `loom audit document`                                                               | Audit log, **Check a document**                                                                             |
 
 `set_retention` and `set_rules` are not served on MCP: they delete documents for good, and
 only a person decides that, at a surface that shows the counts and asks for the source's

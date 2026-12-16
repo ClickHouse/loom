@@ -125,10 +125,12 @@ class Pacer:
 
 @dataclass(slots=True)
 class Lane:
-    """The sources of one credential: one pacer, one store session."""
+    """The sources of one credential: one pacer, one store session, and the wait the store
+    set the credential, which every later slice of the lane takes without asking."""
 
     pacer: Pacer = field(default_factory=Pacer)
     token: str = ""
+    waits_until: datetime | None = None
 
 
 def pace_key(src: KnowledgeSource) -> str:
@@ -219,7 +221,8 @@ async def run_lane(
     the lane to the follow sources while one of them has a sweep due; the follow sources
     share the rest. Each source only while `org_registry.takes_work` says its org may
     be served. A source the store made wait has no slice and is not left work: the
-    first pass after its wait takes it up."""
+    first pass after its wait takes it up. Once a slice makes the credential wait, the
+    lane's later slices write the same wait without asking the store."""
     lane = Lane()
     tally = Tally()
     now = utc_now()
@@ -331,7 +334,8 @@ def view(state: CheckState, now: datetime) -> StoreCheck:
 
 class _Stop(Exception):
     """The slice ends: its time is out, the store limited the rate, failed to answer the
-    token or a listing, or refused the credential or every meeting (`why`)."""
+    token or a listing, or refused the credential or every meeting, or the lane's
+    credential waits already (`why`)."""
 
     def __init__(self, why: str) -> None:
         super().__init__(why)
@@ -339,6 +343,7 @@ class _Stop(Exception):
 
 
 TIME, RATE, REFUSED, NOTHING, UNKNOWN = "time", "rate", "refused", "nothing", "unknown"
+WAIT = "wait"
 
 
 @dataclass(slots=True)
@@ -432,6 +437,8 @@ class _Run:
     series: _Series | None = None
 
     async def open(self) -> None:
+        if self.lane.waits_until is not None:
+            raise _Stop(WAIT)
         self.token = await _token(self.src, self.lane, self.until)
         self.series = await _series(self.src, self.lane, self.token, self.until)
 
@@ -483,8 +490,9 @@ class _Run:
     def stopped(self, why: str) -> None:
         """The state after a slice the store or the clock ended."""
         now = utc_now()
-        if why in (RATE, UNKNOWN):
-            self.state = replace(self.state, next_attempt_at=now + STORE_WAIT)
+        if why in (RATE, UNKNOWN, WAIT):
+            self.lane.waits_until = self.lane.waits_until or now + STORE_WAIT
+            self.state = replace(self.state, next_attempt_at=self.lane.waits_until)
         elif why in (REFUSED, NOTHING) and self.mode == "follow":
             self.state = replace(self.state, next_attempt_at=now + FOLLOW_WAIT)
         elif why in (REFUSED, NOTHING):
