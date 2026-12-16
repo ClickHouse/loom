@@ -1423,6 +1423,7 @@ NOT_PICKS: dict[str, str] = {
     "server.knowledge.store.pg_documents.sweep_settled": "deletes settled deliveries",
     "server.knowledge.store.pg_jobs._EXPIRE": "deletes expired jobs",
     "server.knowledge.store.pg_jobs._TAKE": "takes by key a job `pg_jobs.due` read",
+    "server.knowledge.store.pg_uploads._EXPIRE": "deletes expired uploads",
     "server.memory.store.pg_memory.clear_payloads": "drops payloads ClickHouse holds",
     "server.memory.store.pg_memory.sweep_erasure_evidence": "deletes old evidence",
     "server.memory.store.pg_memory.sweep_settled": "deletes settled deliveries",
@@ -1457,6 +1458,7 @@ LEADER_WRITES: dict[str, tuple[str, ...]] = {
     "server.knowledge.store.pg_documents.sweep_erasure_evidence": _KNOWLEDGE_RETENTION,
     "server.knowledge.store.pg_documents.sweep_settled": _KNOWLEDGE_RETENTION,
     "server.knowledge.store.pg_jobs.expire": _KNOWLEDGE_RETENTION,
+    "server.knowledge.store.pg_uploads.expire": _KNOWLEDGE_RETENTION,
     # In the instance_transfers worker's pass (`_clear_leftovers`).
     "server.identity.store.pg_transfers.sweep": ("server.cli.instance_jobs",),
     "server.core.jobs.sweep_expired": ("server.identity.store.pg_transfers",),
