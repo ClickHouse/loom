@@ -5,14 +5,14 @@ read again under their claims: the sources a write sends, the documents its fiel
 its frontmatter replace, the end of a deleted document's edges. A document's rests_on
 edges are left as they are, except that a delete ends them, an identity move and a
 `knowledge.move` (`carry_on_move`) carry them, and a revision whose frontmatter no longer
-has a `decisions` key ends them and closes its decision mark's parts. The caller's one
-`write_plans` inserts them with the wave's anchors and code marks. `write_effects`
-composes the effects on other documents (the pages built from a source that changed, a
-document a new replaces edge names, the replaces of a document no longer live, an edge
-whose reverse row is missing) and writes them in claim waves of their own; what it
-cannot take now goes to the reconcile as focus items. This module never inserts: every
-row lands through `mark_writes.write_wave`, so two effects on one document compose into
-one version.
+has a `decisions` key, or a new document over a deleted one, ends them and closes its
+decision mark's parts. The caller's one `write_plans` inserts them with the wave's
+anchors and code marks. `write_effects` composes the effects on other documents (the
+pages built from a source that changed, a document a new replaces edge names, the
+replaces of a document no longer live, an edge whose reverse row is missing) and writes
+them in claim waves of their own; what it cannot take now goes to the reconcile as focus
+items. This module never inserts: every row lands through `mark_writes.write_wave`, so
+two effects on one document compose into one version.
 """
 
 from __future__ import annotations
@@ -110,12 +110,26 @@ class LinkItem:
         """A restore: the edges its delete left inert are observed again."""
         return self._over_deleted and self.inert_edges == "revive"
 
+    @property
+    def _new_over_deleted(self) -> bool:
+        """A write over a deleted document that neither restores it nor lands a move on
+        it: a new document, which names only the sources it sends and the decisions its
+        text names."""
+        return self._over_deleted and self.inert_edges == "end"
+
+    @property
+    def drops_rests_on(self) -> bool:
+        """Its live rests_on edges end and its decision mark's parts close: its revision
+        dropped the `decisions` key, or it is a new document over a deleted one whose
+        delete left them live (that delete's effects did not land)."""
+        return self.drops_decisions or self._new_over_deleted
+
     def sent(self) -> list[SentSource] | None:
         """The sources the write names; None: its edges stay as they are. A write over a
         deleted document that sent none names none, so the edges the delete left end."""
         if self.links is not None and self.links.derived_from is not None:
             return [s.sent() for s in self.links.derived_from]
-        return [] if self._over_deleted and self.inert_edges == "end" else None
+        return [] if self._new_over_deleted else None
 
     @property
     def identity_moved(self) -> bool:
@@ -466,10 +480,11 @@ def _item_diff(
     frontmatter: list[rules.ResolvedFacts] | None,
 ) -> LinkDiff:
     """What one held write does to its own edges, and the identity its live edges take. A
-    delete, or a revision whose frontmatter dropped its `decisions` key, ends its rests_on
-    edges; any other write leaves them to the build that links them."""
+    delete, a revision whose frontmatter dropped its `decisions` key, or a new document
+    over a deleted one ends its rests_on edges; any other write leaves them to the build
+    that links them."""
     diff = _derived_diff(wave, item, heads) + _replaces_diff(wave, item, frontmatter)
-    if item.row is None or item.drops_decisions:
+    if item.row is None or item.drops_rests_on:
         diff += rules.end_all(wave.live(item.key, "rests_on"))
     if item.identity_moved:
         written = {w.prior.edge_id for w in diff.writes if w.prior is not None}
@@ -540,7 +555,7 @@ async def plan_links(
             diff = replace(diff, raise_parts=())
         close = _rebuild_close(item, wave.at)
         wave.compose(item.key, diff, actor=item.actor, close=close)
-        if item.drops_decisions and (d := wave.decision_marks.get(item.key)) is not None:
+        if item.drops_rests_on and (d := wave.decision_marks.get(item.key)) is not None:
             dropped = {p["key"] for p in marks.open_parts(d)}
             wave.close_decisions(item.key, {"decision_dropped": dropped}, close)
         for edge_id, target in diff.newly_replaced():

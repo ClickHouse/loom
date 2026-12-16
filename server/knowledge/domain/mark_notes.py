@@ -113,6 +113,10 @@ TEMPLATES: dict[str, str] = {
         " (may be stale: the code this section describes changed since it was written; "
         "treat it as unverified, or ask someone who can read the repository)"
     ),
+    "hit.decision_unreadable": (
+        " (may be stale: a decision this document rests on changed; treat it as "
+        "unverified, or ask someone who can read its decisions)"
+    ),
     "hit.changed_body": (
         "the body of {a1} changed in {c}[, now {n_at}; update the names in this section]"
         "[; {a2}][; +{n} more]; the section may still hold; {fix}"
@@ -1243,8 +1247,9 @@ def _clauses(
     mode: WriteMode,
     draft_clears: bool,
 ) -> list[str]:
-    """The bracketed clauses of a note: a repository not checked, a change the caller
-    cannot read (whose parts are then left out), and what changed."""
+    """The bracketed clauses of a note: a repository not checked, a code change the
+    caller cannot read (whose parts are then left out), what changed, and a decision
+    change the caller cannot read."""
     out: list[str] = []
     unchecked = [c for c in checks if c.state != "checked"]
     if unchecked:
@@ -1257,6 +1262,8 @@ def _clauses(
     lead = _lead(parts, fix_clause(owner, mode, draft_clears=draft_clears))
     if lead:
         out.append(f" ({lead})")
+    if any(m.cause == "decision" and not m.change_readable for m in marks):
+        out.append(TEMPLATES["hit.decision_unreadable"])
     return out
 
 

@@ -512,6 +512,7 @@ _CATALOGUE = frozenset(
         "hit.changed",
         "hit.changed_body",
         "hit.changed_part",
+        "hit.decision_unreadable",
         "hit.label",
         "hit.missing",
         "hit.moved",
@@ -791,10 +792,18 @@ def _decision_mark() -> Any:
 
 
 def test_a_decision_mark_is_never_worded_as_code() -> None:
-    """Fails when a document resting on a changed decision is told its code changed, or
-    is sent to a repository's reader to check it."""
+    """Fails when a document resting on a changed decision is told its code changed, is
+    sent to a repository's reader to check it, or gets no note on its hit and its mark,
+    which this build serves to no one as readable."""
     m = _decision_mark()
-    assert _note(m) == ""
+    unreadable = (
+        "may be stale: a decision this document rests on changed; treat it as unverified, "
+        "or ask someone who can read its decisions"
+    )
+    assert _note(m) == f" ({unreadable})"
+    assert _note(mark(), m, checks=[check()]).endswith(f"and commit) ({unreadable})")
+    mode = mark_notes.write_mode(REPO)
+    assert mark_notes.mark_note(m, None, owner=REPO, mode=mode, draft_clears=False) == unreadable
     assert mark_notes.trust_class(m) == "possibly_stale"
     assert mark_notes.cannot_check_note(m) == (
         "Only someone who can read the decisions this document names can check this; "

@@ -417,18 +417,19 @@ def decision_part(namespace: str, key: str, version_now: int) -> dict[str, Any]:
 def test_confirm_line_for_a_decision_mark_runs_as_printed(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when the printed line is not the PRD's, or when run as printed it does not
-    send the part's decision at the version listed."""
+    """Fails when the printed line is not a command as the code and source lines are (a
+    prefix or a note placeholder of its own), or when run as printed it does not send the
+    part's decision at the version listed."""
     rows = [doc("specs/upload.md", decision_mark(decision_part("code-shop", DECISION, 4)))]
     wired(ScriptedServer(knowledge_list=[page(*rows)]))
     assert cli.main(["docs", "stale", "--namespace", "team-arch", "--cause", "decision"]) == 0
     out = capsys.readouterr().out
-    (printed,) = [ln.strip() for ln in out.splitlines() if ln.strip().startswith("confirm: ")]
+    (printed,) = [ln.strip() for ln in out.splitlines() if "loom docs confirm" in ln]
     assert printed == (
-        "confirm: loom docs confirm knowledge:team/specs/upload.md --document --seen-decision "
-        f"code-shop/{DECISION}@4 --note '…'"
+        "loom docs confirm knowledge:team/specs/upload.md --document --seen-decision "
+        f"code-shop/{DECISION}@4 --note {NOTE}"
     )
-    words = _shell_words(printed.removeprefix("confirm: "))
+    words = _shell_words(printed)
     server = wired(
         ScriptedServer(
             knowledge_get=[{"found": True, "revision": 2, "text_owner": {"kind": "loom"}}],

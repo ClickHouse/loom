@@ -10,11 +10,12 @@ live, or that a live document replaces; more than the inline limit written in th
 an effect on a page the route holds taken again (ClaimNested), also across its effect
 waves; a wave that inserts a table twice or outside its claims; a moved page whose edges
 keep the old identity, are read from a replica behind, or sit beside the edges its new
-address held; a moved document that leaves its rests_on edges behind; a new document over a deleted page that takes the page's edges; a new
-revision whose pages are not observed (a reindex over a title edit); a part named by an
-address its reader cannot read, or a failed naming read that fails a stored write; a link
-plan that reads the open marks its wave read; a new replaces link that leaves a mark of
-its target open, or closes one without naming the link; a deleted document whose replaces
+address held; a moved document that leaves its rests_on edges behind; a new document over
+a deleted page that takes the page's edges, its rests_on edges included; a new revision
+whose pages are not observed (a reindex over a title edit); a part named by an address
+its reader cannot read, or a failed naming read that fails a stored write; a link plan
+that reads the open marks its wave read; a new replaces link that leaves a mark of its
+target open, or closes one without naming the link; a deleted document whose replaces
 links stay live; a frontmatter link an older build's edit dropped that no later write
 ends; a bulk write that claims again a replaced document it holds (in the replacer's wave
 or an earlier one), or leaves its marks open; a write of a document a live document
@@ -1081,6 +1082,29 @@ async def test_a_revision_without_a_decisions_key_ends_rests_on_edges_and_closes
     assert t.after.closed_at is not None
     assert [p["how"] for p in t.after.parts] == ["decision_dropped"]
     assert [r.mark_id for r in wave.outcomes[PAGE].marks_cleared] == ["m-decision"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("inert", "ends"), [("end", True), ("revive", False), ("ended", False)])
+async def test_a_new_document_over_a_deleted_one_ends_the_rests_on_edges_left_live(
+    store: _Store, inert: link_effects.InertEdges, ends: bool
+) -> None:
+    """Fails when a new document over a deleted one, whose delete's effects did not land,
+    keeps that document's rests_on edges (it would rest on decisions its text never
+    named, under its identity) or leaves its decision mark's parts open. A restore
+    revives the edges the delete ended, and a move ended them when it carried its own."""
+    store.edges = [_rests_on_edge()]
+    store.marks[PAGE] = [_decision_mark()]
+    item = replace(_item(None, prior=_doc(superseded_at=AT)), inert_edges=inert)
+    wave = LinkWave(ORG, AT)
+    await link_effects.plan_links(wave, [item], store.marks)
+    plan = wave.to_plan()
+    assert [(r["edge_id"], r["tombstoned_at"]) for r in plan.links] == (
+        [("d1", AT)] if ends else []
+    )
+    assert [p["how"] for t in plan.marks.transitions for p in t.after.parts] == (
+        ["decision_dropped"] if ends else []
+    )
 
 
 def test_decision_closes_apply_by_precedence() -> None:

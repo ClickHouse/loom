@@ -112,7 +112,7 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.stale_by": "by {author}",
     "cli.stale_confirm": '{cmd} --note "<why it still holds>"',
     "cli.stale_confirm_source": '{cmd} --note "<why it still holds>"',
-    "cli.stale_confirm_decision": "confirm: {cmd} --note '…'",
+    "cli.stale_confirm_decision": '{cmd} --note "<why it still holds>"',
     # A decision mark lists under the namespace of the document resting on the decision.
     "cli.stale_decision_hint": (
         "No decision marks on {repo}'s documents; for documents in another namespace: loom "

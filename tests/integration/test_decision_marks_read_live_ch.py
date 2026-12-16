@@ -288,12 +288,14 @@ def test_reader_build_serves_decision_rows_while_nothing_writes_them(
     # the reader's scope is not read here: the change is named to no one
     assert mark["change_readable"] is False and mark["parts"][0].get("change_kind", "") == ""
     assert mark["cannot_check_note"] == TEMPLATES["cannot_check.decision"]
+    unreadable = TEMPLATES["hit.decision_unreadable"]
+    assert f" ({mark['note']})" == unreadable
     (row,) = loom.post("knowledge.list", {"stale": True, "cause": "decision"})["rows"]
     assert [m["cause"] for m in row["marks"]] == ["decision"]
     (doc,) = loom.post("knowledge.inspect", {"source_uri": S})["listed"]
     assert [m["cause"] for m in doc["stale_history"]] == ["decision"]
     hits = loom.post("knowledge.search", {"query": "failed charge retried an hour apart"})
-    assert S in {h["source_uri"] for h in hits["results"]}
+    assert {h["stale_note"] for h in hits["results"] if h["source_uri"] == S} == {unreadable}
 
 
 def _later_build(loom: _Loom, ch: Any) -> None:

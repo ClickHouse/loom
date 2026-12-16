@@ -369,7 +369,8 @@ def drops_decisions(fm: Frontmatter, rec: ParseRow | None) -> bool:
     the previous record `rec` named, in any form: a later build's pairs, or this build's
     property or skipped entry. Only such a record can sit beside live rests_on edges,
     which the build that links them would never re-plan for a record naming none. A
-    deleted document's record names none: its delete ended the edges and closed the mark."""
+    deleted document's record names none: its delete ended the edges and closed the mark,
+    and a new document over it ends any its delete left (`LinkItem.drops_rests_on`)."""
     if rec is None or rec["tombstoned_at"] is not None:
         return False
     if grammar.names_decisions(fm.properties, fm.skipped):
