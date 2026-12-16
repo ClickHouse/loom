@@ -1865,12 +1865,11 @@ def _verified_before_point(
 ) -> datetime | None:
     """When the copy holds what the runs of session erasure `e` deleted and no step of it
     need run there, the latest time a census of it found the session empty; else None. The
-    census
-    saw its deletes land, so no write bound applies, only the clocks' skew: its time is the
-    server's, the point the backup's, read to the second as `trusted_row` reads it. Each
-    step checkpoints before the census, so while the copy's ledger can hold the saga's
-    rows, one that holds no checkpoint from before the point naming every step is from
-    before the census, or the point is later than the backup's start: every step runs.
+    census saw its deletes land, so no write bound applies, only the clocks' skew: its time
+    is the server's, the point the backup's, read to the second as `trusted_row` reads it.
+    Each step checkpoints before the census, so while the copy's ledger can hold the
+    saga's rows, one that holds no checkpoint from before the point naming every step is
+    from before the census, or the point is later than the backup's start: every step runs.
     Past the ledger's window the point alone decides."""
     from server.erasure.app.saga_steps import SESSION_STEPS
     from server.erasure.domain.ledger_sql import SESSION_ROW_DAYS

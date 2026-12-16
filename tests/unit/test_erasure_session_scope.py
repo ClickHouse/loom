@@ -625,9 +625,10 @@ async def test_recovery_from_the_apply_s_checkpoint_writes_its_receipt_and_runs_
     receipt and the completed row, with the checkpoint's census time, so the turns stay,
     and under the Postgres authority, as after `loom authority migrate` of such a copy,
     the Postgres ledger row recorded and completed. A run listed with the checkpoint
-    before that completed row runs none either. A run from another checkpoint runs its
-    steps: the backup's own, one whose census found rows, one naming fewer steps, another
-    saga's of the session, and the apply's own run."""
+    before that completed row runs none either, and so does one that listed the backup's
+    checkpoint before the apply wrote its own. A run from another checkpoint, the saga's
+    latest row, runs its steps: the backup's own, one whose census found rows, one naming
+    fewer steps, another saga's of the session, and the apply's own run."""
     from server.core import pg
     from server.erasure.store import pg_ledger
 
@@ -707,15 +708,17 @@ async def test_recovery_from_the_apply_s_checkpoint_writes_its_receipt_and_runs_
     assert ran == [] and events == ["erasure.completed"] and len(rows) == 1
     assert result.completed == 0 and not result.errors and noted == ["erasure.carried"]
     failing.clear()
-    # The next pass, then one listed with the checkpoint before that pass's completed row.
-    for n in (1, 2):
+    # The next pass, which listed the backup's own checkpoint before the apply wrote its
+    # own, then one listed with the apply's before that pass's completed row.
+    backup = _ledger_row(erasure_id, asked, steps_completed=STEP_NAMES)
+    for n, listed in ((1, backup), (2, applied)):
         events.clear()
-        await recovery._resume_one(row=applied, cfg=recovery.RecoveryConfig(), result=result)
+        await recovery._resume_one(row=listed, cfg=recovery.RecoveryConfig(), result=result)
         assert ran == [] and events == ["erasure.completed"] and result.completed == n
         assert receipts[-1]["verified_at"] == "2026-01-02T03:04:05+00:00"
         assert receipts[-1]["steps"] == []
         done = rows[-1]
-        assert len(rows) == 1 + n and done["status"] == "completed"
+        assert len(rows) == 1 + n and done["status"] == "completed" and done["actor"] == applier
         assert done["verified_at"] == verified and done["residue_count"] == 0
         assert done["steps_completed"] == sorted([*STEP_NAMES, "verify.residue"])
         assert done["current_step"] == 99
@@ -755,8 +758,8 @@ async def test_recovery_from_the_apply_s_checkpoint_writes_its_receipt_and_runs_
 async def test_the_carried_census_is_the_saga_s_latest_row_the_apply_wrote(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`carried_census` reads the census time on the saga's latest ledger row when an
-    apply wrote it, in progress or completed, with one: none when a run's row follows it,
+    """`carried_census` reads the census time and actor on the saga's latest ledger row
+    when an apply wrote it, in progress or completed, with one: none when a run's row follows it,
     for an apply's run of the saga, whose checkpoints carry no census time, for one that is
     not an apply's, a failed one, or a saga with no row."""
     ch = KeptCH(tmp_path, ddl("erasure_requests"))
@@ -787,10 +790,10 @@ async def test_the_carried_census_is_the_saga_s_latest_row_the_apply_wrote(
     await write("e", "failed", verified)
     await write("f", "in_progress", verified, actor="human:admin")
 
-    async def census(name: str) -> datetime | None:
+    async def census(name: str) -> tuple[datetime, str] | None:
         return await erasure_ledger.carried_census(ORG, ids[name], ch=ch)
 
-    assert [await census(n) for n in "ac"] == [verified] * 2
+    assert [await census(n) for n in "ac"] == [(verified, applier)] * 2
     assert [await census(n) for n in "bdefg"] == [None] * 5
 
 

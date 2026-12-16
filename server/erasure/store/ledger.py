@@ -457,14 +457,14 @@ _HEAD_ROW = (
 
 async def carried_census(
     org: str, erasure_id: str, *, ch: _CHClient | None = None
-) -> datetime | None:
-    """The census time on the saga's latest ledger row when `loom restore-carry apply`
-    wrote it for a session saga it completes with no step run: its `in_progress`
-    checkpoint (`saga.complete_session_carried`), with a `verified_at` no run of a saga
-    writes before its terminal row, or the completed row a run from that checkpoint wrote,
-    which a run listed with the checkpoint before it reads. Either is under
-    `APPLY_ACTOR_PREFIX`. None otherwise. Read with sequential consistency: the apply may
-    have written it through another replica."""
+) -> tuple[datetime, str] | None:
+    """The census time and the actor on the saga's latest ledger row, under
+    `APPLY_ACTOR_PREFIX`: the `in_progress` checkpoint `loom restore-carry apply` writes
+    for a session saga it completes with no step run (`saga.complete_session_carried`),
+    with a `verified_at` no run of a saga writes before its terminal row, or any completed
+    row of an apply, which a run listed before it reads. None otherwise, a failed row too.
+    Read with sequential consistency: the apply may have written it through another
+    replica."""
     ch = ch or _default_client()
     with sequential_reads():
         row = await ch.query_one(_HEAD_ROW, params={"org": org, "id": erasure_id})
@@ -475,7 +475,7 @@ async def carried_census(
         or not row["verified_at"]
     ):
         return None
-    return datetime.fromisoformat(str(row["verified_at"]))
+    return datetime.fromisoformat(str(row["verified_at"])), str(row["actor"])
 
 
 _LEDGER_ROW = (

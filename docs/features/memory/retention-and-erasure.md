@@ -494,8 +494,9 @@ runs again, so a session erasure its saga completed has it. It names the time th
 census found the session empty, which `loom restore-carry` carries. A run again deletes the turns
 written to the session since the last run, and writes another of each, except from the
 checkpoint naming every step that `loom restore-carry apply` writes in a restored copy
-with the census time it carries: a run from it, while it is the saga's latest ledger row,
-writes the receipt and the completed row only and keeps the turns. A build from migration
+with the census time it carries: a run from it, while it is the saga's latest ledger row or
+once a run from it completed, writes the receipt and the completed row only and keeps the
+turns. A build from migration
 `205_session_erasure.sql` to 253 wrote both after the ledger's rows and passed a failed
 write: [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
 holds session erasures from the last time such a build ran, or an older build ran after

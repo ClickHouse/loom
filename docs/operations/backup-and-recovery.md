@@ -818,8 +818,9 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   again. When the receipt or the completed row is not written, the apply fails the entry:
   run it again before starting the deployment. The apply writes a checkpoint of every step
   that carries the census time before the receipt, so a run of the saga from that
-  checkpoint while it is the saga's latest row, as the recovery worker's once the
-  deployment starts, writes the receipt and the completed row and runs no step; while the
+  checkpoint while it is the saga's latest row, or once a run from it completed, as the
+  recovery worker's once the deployment starts, writes the receipt and the completed row
+  and runs no step; while the
   receipt cannot be written, the worker writes nothing, notes the failure on its pass and
   tries again on its next, for the 6 days it reads a session saga's rows. A saga still
   without a receipt then leaves the ledger, and a later export refuses on its start. A
