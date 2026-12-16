@@ -918,6 +918,90 @@ def test_a_middle_double_star_reaches_a_literal_filename(tmp_path: Path) -> None
     assert discover_umbrella_projects(tmp_path) == []
 
 
+def test_an_exclude_of_test_files_keeps_the_member_that_holds_sources(
+    tmp_path: Path,
+) -> None:
+    """`exclude: ["**/*.test.ts"]` removes the test file from the root's
+    program, not the member that also holds a source file: TypeScript
+    excludes files, and a member survives while one file under it is still
+    included."""
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"include": ["packages/**/*"], "exclude": ["**/*.test.ts"]}),
+    )
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(tmp_path, "packages/app/src/a.ts", "export const a = 1;\n")
+    _write(tmp_path, "packages/app/src/a.test.ts", "test('a', () => {});\n")
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["packages/app", "."]
+
+
+def test_a_js_exclude_keeps_a_member_that_holds_typescript_sources(
+    tmp_path: Path,
+) -> None:
+    """A mixed JS/TS tree is normal: `exclude: ["**/*.js"]` drops the `.js`
+    files from the root's program, and the member that also holds `.ts`
+    sources is still a member."""
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"include": ["**/*"], "exclude": ["**/*.js"]}),
+    )
+    _write(tmp_path, "app/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(tmp_path, "app/src/a.ts", "export const a = 1;\n")
+    _write(tmp_path, "app/src/helper.js", "export const a = 1;\n")
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["app", "."]
+
+
+def test_a_default_include_with_a_spec_exclude_keeps_the_member(
+    tmp_path: Path,
+) -> None:
+    """TypeScript's default `include: ["**/*"]` with a `**/*.spec.ts`
+    exclude: the spec file leaves the program, the member stays."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"exclude": ["**/*.spec.ts"]}))
+    _write(tmp_path, "app/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(tmp_path, "app/src/a.ts", "export const a = 1;\n")
+    _write(tmp_path, "app/src/a.spec.ts", "test('a', () => {});\n")
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["app", "."]
+
+
+def test_an_exclude_of_every_member_file_drops_the_member(tmp_path: Path) -> None:
+    """The other side: when every file include reaches in a member is
+    excluded, no file of the root's program is left there and the member
+    drops out — the exclusion is per file, not ignored."""
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps(
+            {
+                "include": ["packages/**/*"],
+                "exclude": ["packages/app/**/*", "generated/**/*"],
+            }
+        ),
+    )
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(tmp_path, "packages/app/src/a.ts", "export const a = 1;\n")
+    _write(tmp_path, "packages/lib/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(tmp_path, "packages/lib/src/b.ts", "export const b = 1;\n")
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["packages/lib", "."]
+
+
+def test_a_trailing_slash_glob_names_a_whole_subtree(tmp_path: Path) -> None:
+    """`packages/*/` and `packages/**/` name subtrees, as the matcher's own
+    rule says for an entry ending in `/`: a literal trailing slash would
+    match no tracked path."""
+    for entry in ("packages/*/", "packages/**/"):
+        _write(tmp_path, "tsconfig.json", json.dumps({"include": [entry]}))
+        _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["index.ts"]}))
+        _write(tmp_path, "packages/app/index.ts", "export const a = 1;\n")
+        _commit(tmp_path)
+        assert discover_umbrella_projects(tmp_path) == ["packages/app", "."], entry
+
+
 def test_glob_matching_stays_within_one_directory() -> None:
     """The TypeScript glob semantics the matchers must keep: `*` and `?`
     stop at a `/`, `**/` spans zero or more directories, a bare directory
@@ -932,6 +1016,9 @@ def test_glob_matching_stays_within_one_directory() -> None:
     assert _glob_to_regex("src/**/*.ts").match("src/index.ts")
     assert _glob_to_regex("src/**/*.ts").match("src/deep/index.ts")
     assert _glob_to_regex("./src/*.ts").match("src/index.ts")
+    assert _glob_to_regex("packages/*/").match("packages/app/index.ts")
+    assert _glob_to_regex("packages/**/").match("packages/app/index.ts")
+    assert _glob_to_regex("packages/*/").match("packages/app/deep/index.ts")
 
 
 def test_a_literal_file_include_reaches_a_member_outside_a_repository(

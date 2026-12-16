@@ -313,6 +313,8 @@ def _glob_to_regex(pattern: str) -> re.Pattern[str]:
     if not star and "?" not in pattern:
         tail = "(?:.*)?$" if pattern.endswith("/") else "(?:/.*)?$"
         return re.compile(re.escape(pattern) + tail)
+    if pattern.endswith("/"):
+        pattern += "**/*"
     out: list[str] = []
     i, n = 0, len(pattern)
     while i < n:
@@ -349,11 +351,28 @@ def _reaches(matchers: list[re.Pattern[str]], rel: str, files: list[str]) -> boo
     itself, or it matches a tracked file under it. TypeScript reaches a
     directory through the files it holds, so `include: ["src/index.ts"]`
     or `include: ["src/index*.ts"]` reaches the member `src` only through a
-    file that is actually there, and `exclude: ["**/*.js"]` drops a member
-    only when a `.js` file is actually there — on a tree of TypeScript
-    sources it matches no file and excludes no member."""
+    file that is actually there."""
     return any(
         matcher.match(rel) or any(matcher.match(name) for name in files) for matcher in matchers
+    )
+
+
+def _excludes(
+    excluded: list[re.Pattern[str]], reached: list[re.Pattern[str]], rel: str, files: list[str]
+) -> bool:
+    """Whether `exclude` drops the member directory `rel`. TypeScript
+    excludes files, not directories: an entry that names the directory
+    itself drops it whole, but an entry that names a file (`**/*.test.ts`)
+    only removes that file from the root's program — the member survives
+    while any file it reaches through is still included. A member whose
+    every included file is excluded holds no file of the program and
+    drops out."""
+    if any(matcher.match(rel) for matcher in excluded):
+        return True
+    return not any(
+        any(matcher.match(name) for matcher in reached)
+        and not any(matcher.match(name) for matcher in excluded)
+        for name in files
     )
 
 
@@ -472,7 +491,7 @@ def _discover(
         under = files.get(directory, []) if files is not None else _tree_files(checkout, directory)
         if (
             rel.startswith("..")
-            or _reaches(excluded, rel, under)
+            or _excludes(excluded, reached, rel, under)
             or not _reaches(reached, rel, under)
         ):
             continue
