@@ -329,6 +329,142 @@ async def test_a_finish_stopped_before_its_later_writes_keeps_the_last_slice_cur
     assert "git_head" not in repo.state.get("code-feat", {})
 
 
+async def test_a_rewind_during_the_finish_clears_its_watermark(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The poller records FINISH for H1, writes the watermark, and a concurrent refresh
+    rewinds the document to HEAL for H2 and clears the watermark. The completion must not
+    accept that HEAL: it would publish a partial H2 index at H1. The finish stops, and the
+    head it wrote is cleared — readers keep waiting on the newer build."""
+    from server.code.app.index import bootstrap, seed_state
+
+    h1, h2 = "c" * 40, "d" * 40
+    _hold(seed.FINISH, base="code-main", chunk_id_seed="code-main", head=h1)
+    repo = _StateRepo({"code-feat": {}})
+
+    async def rewinding_finish(repo_: Any, org: str, ns: str, head: str, *_a: Any, **_k: Any):
+        # the watermark of this finish lands, then the rewind takes the document
+        await repo_.set_state(org, ns, "git_head", h1, detail="seeded")
+        await seed_state.advance(org, ns, seed.HEAL, expect=(seed.FINISH,), head=h2)
+        await repo_.set_state(org, ns, "git_head", "")
+        return "indexing"
+
+    monkeypatch.setattr(bootstrap, "finish_first_index", rewinding_finish)
+    with pytest.raises(seed_state.SeedMoved, match="ended before it could complete"):
+        await seed._finish(repo, _cfg(), h1, "code-main")
+    assert _doc()["phase"] == seed.HEAL, "the rewind keeps the document: readers wait"
+    assert repo.state["code-feat"]["git_head"]["value"] == "", "the finish undid its own head"
+
+
+async def test_a_give_up_resumed_after_a_second_pass_finished_a_build_stops() -> None:
+    """A second pass can resume GIVING_UP, discard, settle and finish a full build while
+    the first pass is paused after reserving the discard. Resuming the first pass must
+    not clear the new head or tombstone the completed build: the reservation recheck
+    stops it before the watermark and the discard."""
+    head2 = "e" * 40
+    _hold(seed.HEAL, base="code-main")
+    repo = _Repo()
+    state = {"second": False}
+
+    async def second_pass() -> None:
+        # the second pass resumes the reservation: discard, settle, finish a full build
+        await seed._give_up(_Repo(), _cfg(), "the base is no longer an index here")
+        await repo.set_state(_ORG, "code-feat", "git_head", head2, detail="bootstrap")
+
+    async def blank(org: str, ns: str, key: str, value: str, detail: str = "") -> None:
+        await _Repo.set_state(repo, org, ns, key, value, detail)
+        if key == "backfill_cursor:index" and not state["second"]:
+            state["second"] = True
+            await second_pass()
+
+    repo.set_state = blank  # type: ignore[method-assign]
+    with pytest.raises(seed_state.SeedMoved, match="ended the give-up"):
+        await seed._give_up(repo, _cfg(), "a full build is under way")
+    assert repo.discarded == [], "the first pass discards nothing a second pass ended"
+    assert repo.state["code-feat"]["git_head"]["value"] == head2, "the new head stands"
+    assert _doc()["phase"] == "done" and _doc().get("full") == "the base is no longer an index here"
+
+
+async def test_a_resumed_step_binds_the_seed_another_process_chose(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A process reads CHOOSE when loading entries, waits while another copies the base
+    and stops in HEAL, then resumes on the HEAL document. Only the chooser remembered the
+    seed locally; the step must bind `chunk_id_seed` from the current document before
+    healing, so unchanged chunks keep their identifiers across processes."""
+    from server.code.app.index import id_seed
+
+    head = "c" * 40
+    _hold(seed.HEAL, base="code-main", chunk_id_seed="code-main", head=head, copy_mark=100)
+    id_seed.reset()  # this process never saw the chooser's remember
+
+    async def stop(*_a: Any, **_k: Any) -> int:
+        raise RuntimeError("the heal stops here")
+
+    async def allowed(*_a: Any, **_k: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(seed, "_heal_phase", stop)
+    monkeypatch.setattr(seed, "_barred", allowed)
+    with pytest.raises(RuntimeError, match="stops here"):
+        await seed.build_step(_cfg(), _Repo(), head, result=None)
+    assert id_seed.seed_for(_ORG, "code-feat") == "code-main"
+    id_seed.reset()
+
+
+async def test_a_degraded_heal_error_keeps_the_payload_it_wrote(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A nonempty error can mean only parsing or edge extraction degraded: the Ruby
+    parser fallback writes usable line chunks, and edge extraction can fail after chunks
+    and symbols were written. Such a file keeps its payload, as a full build leaves it;
+    only a file that wrote no payload loses the copy's chunks."""
+    import importlib
+
+    reconcile = importlib.import_module("server.code.app.index.reconcile")
+    ingest = importlib.import_module("server.code.app.index.ingest")
+    embedder = importlib.import_module("server.embedding.embedder")
+
+    retired: list[tuple[str, bool]] = []
+
+    async def owe(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def heal(repo_: Any, cfg: Any, head: str, paths: list[str], **_kw: Any) -> Any:
+        stats = [
+            type("S", (), {"path": "src/a.rb", "error": "edges: boom", "chunks_new": 3})(),
+            type("S", (), {"path": "src/b.rb", "error": "chunk: boom", "chunks_new": 0})(),
+        ]
+        return reconcile.HealResult(attempted=len(paths), file_stats=stats)
+
+    async def tombstone_file(
+        repo_: Any, org: str, ns: str, *, path: str, keep_row: bool = False, **_kw: Any
+    ) -> None:
+        retired.append((path, keep_row))
+
+    async def resolved(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(reconcile, "owe_dependents", owe)
+    monkeypatch.setattr(reconcile, "heal", heal)
+    monkeypatch.setattr(reconcile, "resolve_owed_dependents", resolved)
+    monkeypatch.setattr(ingest, "tombstone_file", tombstone_file)
+    monkeypatch.setattr(embedder, "get_embedder", lambda: type("E", (), {"model_name": "m"})())
+
+    _hold(seed.HEAL, base="code-main", copy_mark=100)
+    tried, _refused = await seed._heal_batch(
+        _HealRepo(["src/a.rb", "src/b.rb"]),
+        _cfg(),
+        "c" * 40,
+        (["src/a.rb", "src/b.rb"], {}, []),
+        {},
+        None,
+        None,
+    )
+    assert tried == ["src/a.rb", "src/b.rb"]
+    assert retired == [("src/b.rb", True)], "only the file that wrote no payload is retired"
+
+
 @pytest.mark.seeding_read
 async def test_a_seeded_rewind_clears_the_watermark_and_readers_wait(
     monkeypatch: pytest.MonkeyPatch, seed_control: Any

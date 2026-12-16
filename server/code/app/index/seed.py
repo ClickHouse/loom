@@ -211,6 +211,12 @@ async def _build_step(
     if phase in ("", seed_state.DONE):
         return None
     observed_epoch = str(detail.get("epoch") or "")
+    # A process that read the document at `choose` and resumes at `heal` (another
+    # process chose, copied and stopped) never saw the chooser's `remember`: bind the
+    # seed from the current document before any step can ingest, so unchanged chunks
+    # keep the identifiers the copy gave them across processes.
+    if bound := str(detail.get("chunk_id_seed") or ""):
+        id_seed.remember(org, ns, bound)
     if _value(await repo.all_state(org, ns), SLICE_KEY):
         # A build that cannot read this row (or one that gave up) took the entry.
         await _give_up(
@@ -288,6 +294,27 @@ async def _access_refusal(cfg: Any, base_ns: str) -> str:
 _RESERVABLE = (CHOOSE, COPY, HEAL, EDGES, DEPENDENTS, FINISH, GIVING_UP)
 
 
+async def _still_reserved(cfg: Any, epoch: str) -> None:
+    """`_give_up`'s ownership recheck: the document must still be the `giving_up`
+    reservation this call wrote — the same incarnation, still in the phase this call
+    reserved (its own `_drop_carried` notes the document on a resume, so the revision
+    moves legitimately; a second pass that resumed the reservation ends it, and no
+    later phase is `giving_up` for the same incarnation). A second pass may have
+    discarded, settled and finished a full build while this call was paused at a
+    write; resuming this one would then clear that build's head and tombstone its
+    rows (the entry lease fences another process once its lease moves; this fences
+    the sequence while one process re-enters the entry)."""
+    now = await seed_state.read(cfg.org, cfg.namespace)
+    if (
+        now is None
+        or str(now.body.get("phase") or "") != GIVING_UP
+        or str(now.body.get("epoch") or "") != epoch
+    ):
+        raise seed_state.SeedMoved(
+            f"{cfg.namespace}: another pass ended the give-up while this one was paused"
+        )
+
+
 async def _give_up(
     repo: Any,
     cfg: Any,
@@ -350,6 +377,20 @@ async def _give_up(
             # what is there.
             logger.info("seed: %s: give-up stopped: %s", cfg.label, e)
             raise
+        # Target ownership is held across the reservation, the discard and the
+        # settlement: a second pass that resumed this `giving_up` may have discarded
+        # and settled (even finished a full build) while this call was paused after
+        # reserving. Re-checking the reserved generation before the destructive part
+        # stops a resumed first pass from clearing the new head and tombstoning a
+        # completed build; a lease lost since the reservation fences the writes below.
+        from server.code.app.index import entry_lock
+
+        entry_lock.check_held()
+        try:
+            await _still_reserved(cfg, observed_epoch)
+        except seed_state.SeedMoved as e:
+            logger.info("seed: %s: give-up stopped: %s", cfg.label, e)
+            raise
         # The build left the choice, so what it copied is live under the branch and the
         # full build's manifest must not carry it. That holds when a slice cursor is
         # already written too: it is either a writer that took the entry after the copy or
@@ -359,6 +400,14 @@ async def _give_up(
         # would not index again.
         if discard:
             await repo.set_state(cfg.org, cfg.namespace, SLICE_KEY, "")
+            # The cursor blank was the first await past the reservation recheck: a
+            # second pass that resumed this reservation may have finished a full
+            # build during it, and its new head must not be cleared with the copy.
+            try:
+                await _still_reserved(cfg, observed_epoch)
+            except seed_state.SeedMoved as e:
+                logger.info("seed: %s: give-up stopped: %s", cfg.label, e)
+                raise
             await _clear_watermark(repo, cfg.org, cfg.namespace)
             await repo.seed_discard(cfg.org, cfg.namespace)
     await _drop_carried(repo, cfg)
@@ -863,20 +912,37 @@ async def _heal_batch(
         repo, cfg, head, missing, limit=left, embedder=embedder, stop_after=stop_after
     )
     took = healed.attempted + (backfilled.attempted if backfilled else 0)
-    failed = [
-        s.path
-        for s in [*healed.file_stats, *((backfilled.file_stats) if backfilled else [])]
-        if getattr(s, "error", "")
-    ]
-    if failed:
+    degraded, empty = [], []
+    for s in [*healed.file_stats, *((backfilled.file_stats) if backfilled else [])]:
+        if not getattr(s, "error", ""):
+            continue
+        # A nonempty error can mean only parsing or edge extraction degraded: the Ruby
+        # parser fallback writes usable line chunks, and edge extraction can fail after
+        # chunks and symbols were written. Such a file keeps its payload, as a full
+        # build leaves it; only a file that wrote no payload would publish the base's
+        # chunks under the branch's head.
+        wrote = sum(
+            int(getattr(s, k, 0) or 0)
+            for k in ("chunks_new", "chunks_kept", "chunks_moved", "symbols_new", "symbols_moved")
+        )
+        (degraded if wrote else empty).append(s.path)
+    if degraded:
+        # The payload is the branch's own; the error row stands as a full build leaves
+        # it, and the reconcile reads the file as current.
+        logger.info(
+            "seed: %s: %d file(s) kept a degraded payload (parser or edge fallback)",
+            cfg.label,
+            len(degraded),
+        )
+    if empty:
         # The ingest wrote the target's blob, the target's commit and the error over a row
         # whose chunks failed: the reconcile reads that file as current, so the base's
         # chunks and symbols for it would publish under the branch's head and no tombstone
         # would ever fire. The copy's payload goes, the error row stands — what a full
         # build leaves for a file it cannot index — and the callers named in the symbols
         # that went re-resolve.
-        await reconcile.owe_dependents(repo, cfg, owed, failed)
-        await _retire_payload(repo, cfg, failed, keep_row=True)
+        await reconcile.owe_dependents(repo, cfg, owed, empty)
+        await _retire_payload(repo, cfg, empty, keep_row=True)
     retire = gone[: max(0, budget - took)]
     await reconcile.owe_dependents(repo, cfg, owed, retire)
     await _retire_payload(repo, cfg, retire)
@@ -1072,7 +1138,38 @@ async def _finish(repo: Any, cfg: Any, head: str, base_ns: str) -> dict[str, Any
     # The head is written next by `finish_first_index(..., seeded=True)`, which records
     # `git_head` with detail `seeded`; `id_seed.refresh` completes the `finish` document
     # when that head matches the one it recorded.
-    await seed_state.advance(cfg.org, cfg.namespace, FINISH, expect=(DEPENDENTS, FINISH), head=head)
+    epoch = str((await seed_state.body(cfg.org, cfg.namespace)).get("epoch") or "")
+    rev = await seed_state.advance(
+        cfg.org, cfg.namespace, FINISH, expect=(DEPENDENTS, FINISH), head=head
+    )
+    # The reservation of this publication: the exact FINISH revision and head. A
+    # rewind that advances the document to `heal` for a newer head moves the
+    # generation, and no publication may land over a build that is healing again.
+    doc = await seed_state.read(cfg.org, cfg.namespace)
+    reserved = seed_state.generation(doc) if doc is not None else ("", -1)
+    if (
+        doc is None
+        or str(doc.body.get("phase") or "") != FINISH
+        or str(doc.body.get("head") or "") != head
+        or reserved != (epoch, rev)
+    ):
+        raise seed_state.SeedMoved(f"{cfg.namespace}: the finish was rewound before it published")
     stage = await finish_first_index(repo, cfg.org, cfg.namespace, head, files, seeded=True)
-    await seed_state.complete(cfg.org, cfg.namespace, built_from=base_ns)
+    try:
+        await seed_state.complete(
+            cfg.org, cfg.namespace, expect_generation=reserved, built_from=base_ns
+        )
+    except seed_state.SeedMoved:
+        doc = await seed_state.read(cfg.org, cfg.namespace)
+        if doc is not None and str(doc.body.get("phase") or "") == seed_state.DONE:
+            # A refresh completed this very finish at this head (the seed's own
+            # publication, completed by the reader's refresh): the watermark stands.
+            return {"done": files, "total": files, "stage": stage}
+        # A rewind moved the document while the watermark was being written: this
+        # finish wrote its head over the rewind's cleared watermark, and readers would
+        # see the partial newer build at this head. Undo only what this finish wrote —
+        # a newer finish's head is not ours to clear.
+        if await repo.get_state(cfg.org, cfg.namespace, "git_head") == head:
+            await _clear_watermark(repo, cfg.org, cfg.namespace)
+        raise
     return {"done": files, "total": files, "stage": stage}
