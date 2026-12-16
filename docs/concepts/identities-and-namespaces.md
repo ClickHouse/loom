@@ -264,8 +264,8 @@ Then the list is narrowed:
   their memories reach only a call that addresses them, which their admin makes to review
   them before bringing them back. A call that names no namespace never lands in one.
 - **The cap.** Besides the addressed namespace, at most
-  `LOOM_MEMORY_SEARCH_FANOUT_MAX_NAMESPACES` (default 32) are read, and for knowledge
-  search `LOOM_KNOWLEDGE_SEARCH_MAX_NAMESPACES` (default 10,000), in the caller's list
+  `LOOM_MEMORY_SEARCH_FANOUT_MAX_NAMESPACES` (default 32; for knowledge search
+  `LOOM_KNOWLEDGE_SEARCH_MAX_NAMESPACES`, default 10,000) are read, in the caller's list
   order: a scoped token's order, or a delegated token's named list; otherwise by name. A
   scoped token keeps its first ones; for anyone else the cut drops public namespaces
   before private ones. Memory, knowledge and conversation search name the rest in

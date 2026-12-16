@@ -429,12 +429,12 @@ def test_namespaces_skipped_names_the_cap_a_knowledge_search_stops_at(
     from server.knowledge.app import knowledge_search
     from server.settings import settings
 
-    caps: list[int | None] = []
+    passed: list[tuple[int | None, str | None]] = []
 
     async def split(
         org: str, namespace: str, scope: str | None, *, cap: int | None, kinds: str | None
     ) -> tuple[list[str], list[str]]:
-        caps.append(cap)
+        passed.append((cap, kinds))
         return [namespace], []
 
     monkeypatch.setattr(settings, "knowledge_search_max_namespaces", 40)
@@ -442,7 +442,9 @@ def test_namespaces_skipped_names_the_cap_a_knowledge_search_stops_at(
     asyncio.run(
         knowledge_search.resolve_search(KnowledgeSearchInput(org=ORG, namespace="col-0", query="q"))
     )
-    assert caps == [40], "an all_mine search stops at knowledge_search_max_namespaces"
+    assert passed == [(40, settings.knowledge_search_fanout_kinds)], (
+        "an all_mine search sweeps the knowledge kinds up to knowledge_search_max_namespaces"
+    )
     # The reference page renders this comment as the field's description.
     described = _class_comments(KnowledgeSearchOutput)["namespaces_skipped"]
     assert "`knowledge_search_max_namespaces`" in described
