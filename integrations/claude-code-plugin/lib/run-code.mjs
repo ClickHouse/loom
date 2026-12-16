@@ -159,10 +159,11 @@ export function prCallOf(event, payload) {
 // Claude Code's PowerShell tool is its shell on Windows without Git Bash: git's and gh's
 // words, and a `cd` to a literal path, read there as in Bash.
 const SHELLS = new Set(["Bash", "PowerShell"]);
-// A program that moves the shell's directory, in any case as PowerShell reads it.
-// placedParts follows only a `cd` to a literal path: `Set-Location`, its aliases and
-// Bash's `pushd` and `popd` end its reading.
-const DIR_MOVE = /^(?:cd|chdir|sl|set-location|pushd|push-location|popd|pop-location)$/i;
+// A program that moves the shell's directory, matched in any letter case, as PowerShell
+// matches command names. placedParts follows only a `cd` to a literal path: the others,
+// `Set-Location` with its aliases and its `cd..`, `cd\`, `cd~` and drive (`D:`) functions,
+// and `pushd` and `popd`, end its reading.
+const DIR_MOVE = /^(?:cd|cd\.\.|cd\\|cd~|chdir|sl|set-location|[a-z]:|pushd|push-location|popd|pop-location)$/i;
 
 /** Whether `payload` is a shell call that did not fail (callFailed,
  *  MISSING_STATUS_PASSES). */

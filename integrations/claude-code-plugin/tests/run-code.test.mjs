@@ -120,7 +120,7 @@ test("a commit, a push and a pull request are read from the command, and only fr
     }),
     only({ commit: true, push: true, pr: true }),
   );
-  // Nor after a PowerShell move it does not follow, which may be to another checkout.
+  // Not after a PowerShell move it does not follow: it may be to another checkout.
   assert.equal(
     codeSignalOf("PostToolUse", { ...bash("sl ../wt2; git commit -m x", { cwd }), tool_name: "PowerShell" }),
     null,
