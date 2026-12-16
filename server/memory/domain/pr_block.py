@@ -40,7 +40,7 @@ MAX_ALTERNATIVES: Final = 5  # not a setting: the block's format shows at most f
 ZWSP: Final = "\u200b"
 
 Stage = Literal["decided", "proposed"]
-BrokenReason = Literal["one_marker", "two_blocks", "end_first", "bad_start"]
+BrokenReason = Literal["one_marker", "two_blocks", "end_first", "bad_start", "bad_end"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -232,11 +232,13 @@ def find_block(body: str) -> Found | Broken | None:
     if e.start() < s.start():
         return Broken("end_first")
     m = START_RE.match(s.group(0))
+    if m is None:
+        return Broken("bad_start")
     close = _close(lf, e)
     # Loom writes no `<!--` inside the end comment: one there is another comment's opener,
     # reached because the end comment lost its own close, and a splice would delete it.
-    if m is None or close is None or "<!--" in lf[e.start() + _OPEN_CHARS : close.start()]:
-        return Broken("bad_start")
+    if close is None or "<!--" in lf[e.start() + _OPEN_CHARS : close.start()]:
+        return Broken("bad_end")
     return Found(
         start=_offset(body, s.start()),
         end=_offset(body, close.end()),

@@ -176,7 +176,7 @@ _END = "<!-- loom:decisions-end\nLoom-Run: cc-1\n-->"
             f"<!-- loom:decisions-start v0 keys= sha256={'0' * 12} -->\n{_END}\n",
             pb.Broken("bad_start"),
         ),
-        (f"{_start()}\n<!-- loom:decisions-end\nLoom-Run: cc-1\n", pb.Broken("bad_start")),
+        (f"{_start()}\n<!-- loom:decisions-end\nLoom-Run: cc-1\n", pb.Broken("bad_end")),
         (f"a\r\n{_start()}\r\nx\r\n{_END.replace(chr(10), chr(13) + chr(10))}\r\n", pb.Found),
         (f" {_start()}\nx\n {_END}\n", None),
     ],
@@ -371,7 +371,7 @@ def test_an_end_comment_that_runs_into_another_comment_is_broken(other: str) -> 
     end = f"<!-- loom:decisions-end\nLoom-Run: cc-1\n\nMy notes\n{other}"
     body = f"a\n{_start()}\nx\n{end}\nsummary\n<!-- /TOOL_SUMMARY -->\n"
     found = pb.find_block(body)
-    assert found == pb.Broken("bad_start")
+    assert found == pb.Broken("bad_end")
     rendered = pb.render([RETRY], (), more=0, private=0, run_ids=["cc-1"])
     assert pb.splice(body, rendered, found) == pb.Spliced(body, False, "block_markers_broken")
     assert pb.strip_block(body) == "a\n\nsummary\n<!-- /TOOL_SUMMARY -->\n"
