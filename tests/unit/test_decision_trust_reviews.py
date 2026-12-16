@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from server.core.hashing import sha256_value
 from server.memory.api.models_crud import MemoryGetByIdOutput, MemoryGetOutput
 from server.memory.api.models_trust import ReviewEntry
 from server.memory.app import decision_trust
@@ -24,7 +25,7 @@ from server.operations.base import Role
 from tests.unit.test_decision_trust import _HEAD_COLUMNS, ORG
 from tests.unit.test_decision_trust import reads as reads  # the fixture
 
-SHA = _HEAD_COLUMNS["content_sha256"]
+SHA = sha256_value("decision")
 BEFORE = "b" * 64
 AT = datetime(2026, 3, 2, 12, tzinfo=UTC)
 
@@ -41,6 +42,9 @@ def _decision(**over: Any) -> dict[str, Any]:
         "memory_type": "decision",
         "source_resource_id": None,
         **_HEAD_COLUMNS,
+        "value": '"decision"',
+        "version": 1,
+        "content_sha256": SHA,
     }
     row.update(over)
     return row
@@ -125,7 +129,9 @@ async def test_confirmation_after_value_edit_agrees_for_mapping_and_memory_row(
     assert confirmations[0] == confirmations[1]
 
 
-@pytest.mark.parametrize("value_fields", [{}, {"value": '{"cut":', "value_truncated": True}])
+@pytest.mark.parametrize(
+    "value_fields", [{"value": None}, {"value": '{"cut":', "value_truncated": True}]
+)
 def test_review_hash_does_not_hash_a_missing_or_truncated_value(value_fields):
     row = _decision(**value_fields)
     assert decision_trust.row_facts(row).current_sha256 == SHA
@@ -210,6 +216,33 @@ async def test_a_row_without_head_columns_whose_head_went_unread_is_not_folded(r
 
 
 # ------------------------------------------------------------------ a correction's texts
+
+
+@pytest.mark.parametrize(
+    "value_fields", [{"value": None}, {"value": '{"decision":', "value_truncated": True}]
+)
+@pytest.mark.parametrize("token_result", ["current", "moved", "unread"])
+@pytest.mark.asyncio
+async def test_preview_confirmation_uses_the_selected_token_without_a_stored_hash_fallback(
+    reads, monkeypatch, value_fields, token_result
+):
+    row = _decision(**value_fields)
+    reads.records[row["memory_id"]] = [_record(row["memory_id"], "confirm")]
+    asked = []
+
+    async def tokens(org, rows):
+        asked.append((org, rows))
+        if token_result == "unread":
+            raise RuntimeError("tokens unavailable")
+        key = ("team", "claude", "-", "-", "beta-date", 1 if token_result == "current" else 2)
+        return {key: SHA}
+
+    monkeypatch.setattr(decision_trust, "selected_hashes", tokens)
+    with degradations.scoped() as noted:
+        t = await _one(row)
+    assert t.confirmation.state == ("confirmed" if token_result == "current" else "unconfirmed")
+    assert len(asked) == 1 and asked[0][1][0]["version"] == 1
+    assert bool(noted) is (token_result == "unread")
 
 
 def _version(value: str, *, hidden: bool = False, sensitivity: str = "normal") -> Any:

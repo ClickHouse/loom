@@ -21,6 +21,7 @@ from typing import Any
 import pytest
 
 import server.memory.app.handlers as mem_handlers
+from server.core.hashing import sha256_value
 from server.memory.api.models_crud import MemoryDeleteInput, MemorySetInput
 from server.memory.app import conflicts as cf
 from server.memory.app import restore as _restore_mod
@@ -920,6 +921,8 @@ async def _after_write(
         input=_input(_NOTE_5KB), version=1, retyped_from="", existing=None, expires_at=None
     )
     w.memory_row = {"status": "duplicate" if duplicate_of else "active"}
+    w.serialized_value = json.dumps(w.input.value)
+    w.approval_hashes = {w.serialized_value: sha256_value(w.input.value)}
     w.embedder = embedder or _BatchEmbedder()
     await set_commit._set_after_write(
         w, ch, None, SimpleNamespace(verdict="clear"), duplicate_of, []

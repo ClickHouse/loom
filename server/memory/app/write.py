@@ -845,6 +845,9 @@ async def _set_decided(
     refusals a direct write meets."""
     input, head = w.input, w.head
     await _set_prepare_value(w)
+    from server.memory.store.content_tokens import write_hashes
+
+    w.approval_hashes = await write_hashes([input.value], ch=ch)
     if input.proposed and not review:
         await _refuse_proposal_over_fact(input)
     await _set_check_if_match(w)

@@ -138,6 +138,9 @@ class _StoreCH(StubCH):
                     "memory_key": r["memory_key"],
                     "memory_id": r["memory_id"],
                     "head_tags": r["tags"],
+                    "memory_type": r["memory_type"],
+                    "head_value": r["value"],
+                    "head_value_json": r["value_json"],
                 }
                 for r in heads
                 if r["content_sha256"] in params["shas"]
@@ -470,6 +473,7 @@ async def test_the_same_text_under_another_key_is_held_and_never_reinforced(harn
             _row(
                 memory_key="user_dog_name",
                 memory_id="mid-keeper",
+                value=value,
                 content_sha256=sha256_value(value),
             )
         ]
@@ -642,7 +646,10 @@ async def test_a_concurrent_import_landing_after_the_read_is_unchanged(
         heads = await read(*args, **kwargs)
         ch.rows.append(
             _row(
-                memory_key=import_key(value), session_id=session, content_sha256=sha256_value(value)
+                memory_key=import_key(value),
+                session_id=session,
+                value=value,
+                content_sha256=sha256_value(value),
             )
         )
         return heads
@@ -931,7 +938,11 @@ async def test_a_dry_run_answers_every_outcome_the_real_run_does(harness) -> Non
                 content_sha256="1" * 64,
                 lock_mode="read_only",
             ),
-            _row(memory_key="wiki_location", content_sha256=sha256_value(texts["elsewhere"])),
+            _row(
+                memory_key="wiki_location",
+                value=texts["elsewhere"],
+                content_sha256=sha256_value(texts["elsewhere"]),
+            ),
             _row(memory_key=import_key(texts["held"]), content_sha256=sha256_value(texts["held"])),
             deleted,
             _tombstone(deleted),

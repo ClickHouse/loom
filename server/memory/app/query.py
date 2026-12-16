@@ -407,7 +407,9 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
     if not count_only:
         # The preview is built from the raw text, which can be just an import's
         # summary. A token must name the same value as get and verify.
-        need_token = not pg.enabled() and (keep is None or "content_sha256" in keep)
+        need_token = not pg.enabled() and (
+            keep is None or bool(keep & {"content_sha256", "verification"})
+        )
         # +1 to detect truncation.
         rows = await memory_repo.list_by_namespace(
             identity,
@@ -473,7 +475,9 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
                 verification=_trust.verification_state(
                     r.verified_by,
                     r.verified_sha256,
-                    _trust.row_content_sha256(r),
+                    _trust.row_content_sha256(r)
+                    if pg.enabled() or r.value_truncated
+                    else _trust.row_content_hash(r),
                 ),
                 evidence_count=r.evidence_count,
                 recall_count=r.recall_count,

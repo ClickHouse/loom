@@ -128,6 +128,9 @@ def _wire(monkeypatch: pytest.MonkeyPatch, ch: _CH, existing: Any) -> None:
             "memory_key": row.memory_key,
             "status": row.status,
             "invalid_at": row.invalid_at,
+            "value": "x",
+            "value_json": "{}",
+            "content_sha256": sha256_value("x"),
         }
         base.update(overrides)
         return base

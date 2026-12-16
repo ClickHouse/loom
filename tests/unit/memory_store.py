@@ -227,6 +227,10 @@ class StoreClient:
         return None
 
     async def query_all(self, sql: str, params: Any = None, **__: Any) -> list[dict[str, Any]]:
+        if "arrayJoin" in sql and "raw_json" in sql:
+            from tests.unit.memory_rows import content_cast_rows
+
+            return content_cast_rows(sql, params)
         self.queries.append(sql)
         if "FROM loom.memory FINAL" in sql and "keys" in (params or {}):
             keys = {tuple(k) for k in params["keys"]}

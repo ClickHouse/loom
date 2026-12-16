@@ -60,9 +60,7 @@ def row_output(
 ) -> MemoryGetOutput:
     """`extra` carries what only memory.get computes (code links, `resolved_from`, recall
     breakdown, conflict verdict)."""
-    verification = _trust.verification_state(
-        row.verified_by, row.verified_sha256, _trust.row_content_sha256(row)
-    )
+    verification = _trust.verification_state(row.verified_by, row.verified_sha256, sha)
     attested = verification == "human"
     tags = list(row.tags)
     # Read by its tags alone, so a pinned idea gets them too: its edit or a later unpin

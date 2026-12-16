@@ -361,7 +361,7 @@ def _shared_vector_row(
         # counts only while it binds the promoted content's hash.
         "source_class": src.source_class,
         "verified": int(
-            verification_state(src.verified_by, src.verified_sha256, sha256_value(src.value))
+            verification_state(src.verified_by, src.verified_sha256, row_content_hash(src))
             in ("human", "process")
         ),
     }

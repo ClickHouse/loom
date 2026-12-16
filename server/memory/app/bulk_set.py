@@ -100,10 +100,10 @@ from server.memory.domain.conflicts import (
 )
 from server.memory.domain.memory_types import is_embedded, judged_alone
 from server.memory.domain.temporal_sql import LIVE_STATUSES
-from server.memory.domain.trust import projection_content_sha256
 from server.memory.domain.webhook_events import EventType
 from server.memory.store import conflicts as conflicts_store
 from server.memory.store import identity_key, pg_memory, pg_publish, review_gate
+from server.memory.store.content_tokens import approval_rows, write_hashes
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import (
     Admission,
@@ -199,6 +199,7 @@ async def _bulk_suite_holds(ch: Any, input: MemoryBulkSetInput, state: _BulkWrit
     hash is the one the commit computes. A read that fails ends the call with 503.
     memory.append_batch is all or nothing and makes no such read: its commit refuses
     the whole call."""
+    state.approval_hashes = await write_hashes([e.value for e in input.entries], ch=ch)
     # A covered batch stores proposals, which the commit's suite check does not hold.
     if state.strict_append or state.review:
         return
@@ -220,12 +221,20 @@ async def _bulk_suite_holds(ch: Any, input: MemoryBulkSetInput, state: _BulkWrit
     # Every entry carries its value, so the hash of a `high` entry is served.
     state.checks_held = {
         (h.memory_key, h.content_sha256): suite_holds.held_entry(h, value_carried=True)
-        for h in await suite_holds.held_now(rows, state.existing_rows, ch=ch)
+        for h in await suite_holds.held_now(
+            await approval_rows(rows, ch=ch, hashes=state.approval_hashes),
+            state.existing_rows,
+            ch=ch,
+        )
     }
 
 
 async def _bulk_identity_dupes(
-    ch: Any, input: MemoryBulkSetInput, statuses: Sequence[str] = LIVE_STATUSES
+    ch: Any,
+    input: MemoryBulkSetInput,
+    statuses: Sequence[str] = LIVE_STATUSES,
+    *,
+    legacy_hashes: Mapping[str, str] | None = None,
 ) -> IdentityDupes:
     """Phase 2: (content hash, scope key) -> (keeper key, keeper memory_id) of the keys
     under this identity (any session, any key) whose current version has one of
@@ -253,9 +262,14 @@ async def _bulk_identity_dupes(
         try:
             complete_shas = {_content_sha256(entry.value) for entry in input.entries}
             # An older writer may have stored a projection token for complete content.
-            _shas = sorted(
-                complete_shas | {projection_content_sha256(entry.value) for entry in input.entries}
+            legacy = (
+                legacy_hashes
+                if legacy_hashes is not None
+                else await write_hashes(
+                    [entry.value for entry in input.entries], ch=ch, legacy=True
+                )
             )
+            _shas = sorted(complete_shas | set(legacy.values()))
             params: dict[str, Any] = {
                 "org": input.org,
                 "ns": input.namespace,
@@ -850,7 +864,11 @@ async def _insert_batch(
     import server.memory.store as memory_repo
 
     await memory_repo.insert_memory_versions(
-        state.memory_rows, ch=ch, on_send=on_send, on_inserted=on_inserted
+        state.memory_rows,
+        ch=ch,
+        on_send=on_send,
+        on_inserted=on_inserted,
+        approval_hashes=state.approval_hashes,
     )
     await memory_repo.insert_embedding_rows(state.embedding_rows, ch=ch)
 
@@ -1769,7 +1787,18 @@ async def _bulk_phases(
     # decide by key and hash ambiguous. No version is written, so the waiting row keeps
     # its `updated_at`.
     keepers = (*LIVE_STATUSES, "proposed") if state.capture else LIVE_STATUSES
-    identity_dupes = {} if strict_append else await _bulk_identity_dupes(ch, input, keepers)
+    from server.memory.domain.trust import content_hash_mode
+
+    identity_dupes = (
+        {}
+        if strict_append
+        else await _bulk_identity_dupes(
+            ch,
+            input,
+            keepers,
+            legacy_hashes=state.approval_hashes if content_hash_mode() == "projection" else None,
+        )
+    )
 
     _bulk_clock.mark("existing_lookup")
     await _bulk_build_rows(input, state, identity_dupes)

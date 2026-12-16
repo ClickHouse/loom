@@ -125,6 +125,8 @@ def served_hash(row: Any) -> str:
     write recorded is the set the read of that content finds."""
     if row is None:
         return ""
+    if isinstance(row, Mapping) and "approval_sha256" in row:
+        return str(row["approval_sha256"])
     if content_hash_mode() == "complete":
         return row_content_hash(row)
     if str(row_field(row, "value") or "") == str(row_field(row, "value_json") or ""):

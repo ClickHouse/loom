@@ -84,7 +84,6 @@ from server.memory.domain.provenance import CURATED_DOC_UNNAMED
 from server.memory.domain.record_kinds import KINDS
 from server.memory.domain.redaction_lineage import REDACTED_VALUE, records_of_versions
 from server.memory.domain.sensitivity import listed_text, value_reads_high
-from server.memory.domain.suite_gate import served_hash
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store.history import HistoryTarget, HistoryVersion
@@ -454,11 +453,10 @@ def _served_sha256(r: HistoryVersion) -> str:
         except (json.JSONDecodeError, ValueError, TypeError):
             text = r.value or ""
         return served_content_sha256(text)
-    if r.projected_value is not None:
-        from server.memory.domain.trust import row_content_hash
+    from server.memory.domain.trust import _served_object, row_content_hash
 
-        return row_content_hash({"value": r.value, "projected_value": r.projected_value})
-    return served_hash({"value": r.value, "value_json": r.value_json})
+    value = json.dumps(_served_object({"value": r.value, "value_json": r.value_json}))
+    return row_content_hash({"value": value, "projected_value": r.projected_value})
 
 
 def history_row(r: HistoryVersion, guard: HistoryGuard) -> _MemoryHistoryRow:

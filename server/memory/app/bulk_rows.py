@@ -45,7 +45,7 @@ from server.memory.domain.memory_types import is_embedded, judged_alone
 from server.memory.domain.procedural_contract import retype_for as _procedural_retype
 from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.sensitive_retention import sensitive_retention
-from server.memory.domain.trust import canonical_content_sha256, same_content_as_stored
+from server.memory.domain.trust import same_content_as_stored
 from server.memory.store.pg_memory import policy_part
 from server.memory.store.rows import MemoryRow, next_version, version_over
 
@@ -165,6 +165,7 @@ class _BulkWriteState:
     # per-entry loop skip rewrite+re-embed+re-project of a byte-identical
     # re-ingest. The store's view only: the batch's own rows are in `steps`.
     existing_sha: dict[str, str] = field(default_factory=dict)
+    approval_hashes: dict[str, str] = field(default_factory=dict)
     # Pin + creation-time of each live key, read in the SAME batched lookup.
     # `pinned` gates the per-entry skip; `created_at` is carried forward so an
     # overwrite (RMT FINAL winner) doesn't reset creation to insert time.
@@ -479,7 +480,7 @@ def _bulk_skip_gate(
     if restated:
         # The stored hash again over a row its key does not serve is new served text.
         return _refuse_checks_required(
-            state, entry.memory_key, canonical_content_sha256(entry.value)
+            state, entry.memory_key, state.approval_hashes[json.dumps(entry.value)]
         )
     if _bulk_locked(state, entry.memory_key, "value"):
         _refuse_locked(state, entry.memory_key)
@@ -496,7 +497,9 @@ def _bulk_skip_gate(
             )
         )
         return True
-    return _refuse_checks_required(state, entry.memory_key, canonical_content_sha256(entry.value))
+    return _refuse_checks_required(
+        state, entry.memory_key, state.approval_hashes[json.dumps(entry.value)]
+    )
 
 
 def _restates_stored_row(state: _BulkWriteState, entry: Any) -> bool:

@@ -21,7 +21,7 @@ import asyncio
 import json
 import time
 from collections.abc import Awaitable, Coroutine, Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Final, NamedTuple, TypeGuard
 
 from pydantic import BaseModel
@@ -69,7 +69,7 @@ from server.memory.domain.review_state import (
     own_standing,
 )
 from server.memory.store import MemoryRow, decision_reviews, decision_sources
-from server.memory.store.reads import guidance_heads
+from server.memory.store.reads import guidance_heads, selected_hashes
 from server.observability import degradations
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.operations.base import Role
@@ -591,6 +591,44 @@ async def skipped[T](value: T) -> T:
     return value
 
 
+async def _review_facts(
+    org: str, decisions: Sequence[Row], heads: Mapping[Any, Any], timeout_s: float | None
+) -> tuple[dict[str, RowFacts], bool]:
+    """Fold the selected version; a preview or absent value requires its live token."""
+    found: dict[str, RowFacts] = {}
+    selected: list[dict[str, Any]] = []
+    unfolded = False
+    for r in decisions:
+        merged: Row = r
+        if _lacks_facts(r):
+            head = heads.get((org, *_key(r)))
+            if not head or (
+                _field(r, "version") is not None and _field(r, "version") != head.get("version")
+            ):
+                unfolded = True
+                continue
+            merged = {**r, **head}
+        missing_value = _field(merged, "value") is None or bool(_field(merged, "value_truncated"))
+        mid = str(_field(r, "memory_id"))
+        found[mid] = row_facts(merged, current_sha256="" if missing_value else None)
+        if missing_value and _field(merged, "version") is not None:
+            selected.append(
+                {n: _field(merged, n) for n in (*_IDENTITY, "version")} | {"memory_id": mid}
+            )
+    if selected:
+        try:
+            hashes = await _bounded(selected_hashes(org, selected), timeout_s)
+        except Exception as e:  # noqa: BLE001 — unread tokens cannot confirm a decision
+            degradations.partial("decision_trust", "heads_unread", e)
+            hashes = {}
+        for r in selected:
+            mid = r["memory_id"]
+            found[mid] = replace(
+                found[mid], current_sha256=hashes.get((*_key(r), int(r["version"])), "")
+            )
+    return found, unfolded
+
+
 async def _review_round(
     org: str,
     decisions: Sequence[Row],
@@ -633,17 +671,7 @@ async def _review_round(
     else:
         writable, administered, complete = writable
         roles_read = roles_read and complete
-    found: dict[str, RowFacts] = {}
-    unfolded = False
-    for r in decisions:
-        merged: Row = r
-        if _lacks_facts(r):
-            head = heads.get((org, *_key(r)))
-            if not head:
-                unfolded = True
-                continue
-            merged = {**r, **head}
-        found[str(_field(r, "memory_id"))] = row_facts(merged)
+    found, unfolded = await _review_facts(org, decisions, heads, timeout_s)
     if unfolded and records is not None:
         # A row whose head was not read keeps the unconfirmed default, never a confirmation
         # folded from the columns it lacks, and the read says its records went unread.

@@ -142,7 +142,7 @@ async def test_list_and_bulk_get_return_approval_tokens(monkeypatch, served, mod
         value=json.dumps(value),
         content_sha256=full,
         verified_by="human:alice",
-        verified_sha256=full,
+        verified_sha256=canonical_content_sha256(value),
     )
 
     async def rows(*args, **kwargs):

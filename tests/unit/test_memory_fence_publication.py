@@ -57,15 +57,24 @@ async def test_contended_value_write_publishes_no_embedding(
     with pytest.raises(FenceUnavailableError):
         if operation == "set":
             await set_commit._insert_row_and_vector(
-                SimpleNamespace(memory_row=memory, embedder=SimpleNamespace(dim=4)), ch, embedding
+                SimpleNamespace(
+                    memory_row=memory, embedder=SimpleNamespace(dim=4), approval_hashes={}
+                ),
+                ch,
+                embedding,
             )
         elif operation == "set_high":
             await set_commit._land_plain_row(
-                SimpleNamespace(memory_row=memory, inserted=False), ch, high=True
+                SimpleNamespace(memory_row=memory, inserted=False, approval_hashes={}),
+                ch,
+                high=True,
             )
         elif operation == "bulk_high":
             await bulk_set._land_batch(
-                ch, SimpleNamespace(memory_rows=[memory], embedding_rows=[]), None, {}
+                ch,
+                SimpleNamespace(memory_rows=[memory], embedding_rows=[], approval_hashes={}),
+                None,
+                {},
             )
         elif operation in ("update", "update_retire", "update_high"):
             await update._land_inserted(
@@ -79,7 +88,10 @@ async def test_contended_value_write_publishes_no_embedding(
             )
         else:
             await bulk_set._insert_batch(
-                SimpleNamespace(memory_rows=[memory], embedding_rows=[embedding]), ch
+                SimpleNamespace(
+                    memory_rows=[memory], embedding_rows=[embedding], approval_hashes={}
+                ),
+                ch,
             )
     assert inserted == {}, "a refused write must never be searchable"
     retire.assert_not_awaited()
@@ -190,11 +202,14 @@ async def test_high_write_cancelled_during_holder_release_still_fences_search(
     ch = CH()
     call = (
         set_commit._land_plain_row(
-            SimpleNamespace(memory_row=memory, existing=source), ch, high=True
+            SimpleNamespace(memory_row=memory, existing=source, approval_hashes={}), ch, high=True
         )
         if operation == "set"
         else bulk_set._land_batch(
-            ch, SimpleNamespace(memory_rows=[memory], embedding_rows=[]), None, {}
+            ch,
+            SimpleNamespace(memory_rows=[memory], embedding_rows=[], approval_hashes={}),
+            None,
+            {},
         )
     )
     task = asyncio.create_task(call)
@@ -234,11 +249,16 @@ async def test_cancelled_high_send_fences_and_preserves_the_cancellation(monkeyp
     with pytest.raises(asyncio.CancelledError) as caught:
         if operation == "set":
             await set_commit._land_plain_row(
-                SimpleNamespace(memory_row=memory, inserted=False), ch, high=True
+                SimpleNamespace(memory_row=memory, inserted=False, approval_hashes={}),
+                ch,
+                high=True,
             )
         else:
             await bulk_set._land_batch(
-                ch, SimpleNamespace(memory_rows=[memory], embedding_rows=[]), None, {}
+                ch,
+                SimpleNamespace(memory_rows=[memory], embedding_rows=[], approval_hashes={}),
+                None,
+                {},
             )
     assert caught.value is original
     fence.assert_awaited_once_with([(identity_key(memory), memory["version"])], ch=ch)
@@ -549,7 +569,10 @@ async def test_bulk_embedding_failure_still_announces_acknowledged_memory(monkey
     monkeypatch.setattr(bulk_set, "_bulk_announce", announced)
     with pytest.raises(failure) as caught:
         await bulk_set._land_batch(
-            CH(), SimpleNamespace(memory_rows=[memory], embedding_rows=[]), None, {}
+            CH(),
+            SimpleNamespace(memory_rows=[memory], embedding_rows=[], approval_hashes={}),
+            None,
+            {},
         )
     assert caught.value is original
     assert inserted == [memory]
@@ -591,7 +614,9 @@ async def test_bulk_followup_finishes_under_repeated_cancellation(monkeypatch, c
         bulk_set._land_batch(
             CH(),
             SimpleNamespace(
-                memory_rows=[store.build_memory_version_row(_row())], embedding_rows=[]
+                memory_rows=[store.build_memory_version_row(_row())],
+                embedding_rows=[],
+                approval_hashes={},
             ),
             None,
             {},

@@ -26,8 +26,10 @@ from server.memory.app import restore as _restore_mod
 from server.memory.app import stack as _stack_mod
 from server.memory.app import update as update_mod
 from server.memory.domain.conflicts import ConflictPeer, ConflictResult
+from server.memory.domain.trust import canonical_content_sha256
 from server.memory.store import MemoryRow, key_write_lock
 from server.memory.store import conflict_candidates as conflict_candidates
+from tests.unit.memory_rows import content_cast_rows
 
 _NOW = datetime.now(UTC).replace(tzinfo=None)
 _ID_A = "22222222-2222-2222-2222-222222222222"
@@ -73,6 +75,8 @@ class _StubCH:
         self.inserts.append((table, rows))
 
     async def query_all(self, sql: str, params: Any = None, **kwargs: Any) -> list[dict[str, Any]]:
+        if "arrayJoin" in sql:
+            return content_cast_rows(sql, params)
         if "FROM loom.memory_refusals" in sql:
             return []
         if (
@@ -309,7 +313,7 @@ async def test_a_verified_idea_revised_in_its_tags_alone_still_disputes(wired, m
     from server.settings import settings
 
     monkeypatch.setattr(settings, "memory_conflict_resolver_enabled", True)
-    sha = update_mod.canonical_content_sha256("Deploys happen on Tuesday")
+    sha = canonical_content_sha256("Deploys happen on Tuesday")
     verified = _row(
         memory_type="preference",
         status="active",

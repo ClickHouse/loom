@@ -2512,12 +2512,17 @@ def _served(r: dict[str, Any], head: dict[str, Any] | None) -> bool:
 
 
 async def _authority_heads(
-    org: str, namespace: str, rows: list[dict[str, Any]]
+    org: str, namespace: str, rows: list[dict[str, Any]], *, max_value_bytes: int | None = None
 ) -> dict[RowKey, dict[str, Any]] | None:
     """The Postgres authority's head of each row's key; None on the ClickHouse authority."""
     if not pg.enabled():
         return None
-    heads = await pg_memory.heads_by_keys([(org, namespace, *_row_key(r)) for r in rows])
+    keys = [(org, namespace, *_row_key(r)) for r in rows]
+    heads = (
+        await pg_memory.heads_by_keys(keys, max_value_bytes=max_value_bytes)
+        if max_value_bytes is not None
+        else await pg_memory.heads_by_keys(keys)
+    )
     return {k[2:]: h for k, h in heads.items()}
 
 
@@ -2557,9 +2562,47 @@ async def _served_hashes(
           AND (agent, user_id, session_id, memory_key)
               IN {{keys:Array(Tuple(String, String, String, String))}}
           AND value_len <= {{max:UInt32}}
+          AND length(toString(value_json)) <= {{max:UInt32}}
         LIMIT {{cap:UInt32}}
         """,
         params={"org": org, "ns": namespace, "keys": keys, "cap": len(keys), "max": max_bytes},
     )
     # Point reads and search hash the same version with the same value projection.
     return {_revision_key(r): _trust.row_content_hash(r) for r in rows}
+
+
+async def selected_hashes(
+    org: str, rows: Sequence[dict[str, Any]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str, str, str, str, int], str]:
+    """Tokens for selected versions whose value was omitted or previewed. Read at most
+    one MiB per row and keep the selected identity and version: a moved head, an
+    oversized value or a failed read cannot establish a confirmation."""
+    result: dict[tuple[str, str, str, str, str, int], str] = {}
+    for namespace, group in groupby(
+        sorted(rows, key=itemgetter("namespace")), itemgetter("namespace")
+    ):
+        revisions = list(group)
+        heads = await _authority_heads(org, namespace, revisions, max_value_bytes=1024 * 1024)
+        if heads is not None:
+            revisions = [
+                r for r in revisions if _matches_selected_version(r, heads.get(_row_key(r)))
+            ]
+        hashes = await _served_hashes(
+            org, namespace, revisions, 1024 * 1024, ch or _default_client(), heads
+        )
+        for r in revisions:
+            key = _revision_key(r)
+            result[(namespace, *key)] = hashes.get(key, "")
+    return result
+
+
+def _matches_selected_version(r: dict[str, Any], head: dict[str, Any] | None) -> bool:
+    """An authority head can supply a token only for the selected live revision."""
+    return (
+        head is not None
+        and int(head["version"]) == int(r["version"])
+        and head.get("redacted_at") is None
+        and head.get("tombstoned_at") is None
+        and len(str(head.get("value", "")).encode()) <= 1024 * 1024
+        and len(str(head.get("value_json", "")).encode()) <= 1024 * 1024
+    )

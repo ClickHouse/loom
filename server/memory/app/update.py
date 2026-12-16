@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import json
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
@@ -64,12 +64,12 @@ from server.memory.domain.resolved_head import stale_hash_refusal
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.trust import (
     attests,
-    canonical_content_sha256,
     row_content_hash,
     row_content_sha256,
     same_content_as_stored,
 )
 from server.memory.store import key_write_lock, pg_memory
+from server.memory.store.content_tokens import write_hashes
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import AdmissionContendedError, ContendedBeforeCommitError
@@ -992,6 +992,7 @@ async def _land_revision(
     high: bool,
     record: Callable[[], Awaitable[None]],
     op: str,
+    approval_hashes: Mapping[str, str] | None = None,
 ) -> pg_lease.PublicationPending | None:
     """Write the revision over `existing`, the head it was built from, record it
     (`record`: its audit row and announcement) and fence a 'high' one. A head another
@@ -1011,6 +1012,7 @@ async def _land_revision(
         retire_vectors=not searchable,
         high=high,
         record=record,
+        approval_hashes=approval_hashes,
     )
     return None
 
@@ -1024,6 +1026,7 @@ async def _land_inserted(
     retire_vectors: bool,
     high: bool,
     record: Callable[[], Awaitable[None]],
+    approval_hashes: Mapping[str, str] | None = None,
 ) -> None:
     """On ClickHouse: recorded once the version row is in, the first failure raised."""
     sent = False
@@ -1051,6 +1054,7 @@ async def _land_inserted(
                 retire_vectors=retire_vectors,
                 on_send=on_send,
                 on_inserted=on_inserted,
+                approval_hashes=approval_hashes,
             )
             for d in done:
                 if isinstance(d, BaseException):
@@ -1102,6 +1106,7 @@ async def _insert_revision(
     retire_vectors: bool,
     on_send: Callable[[], None],
     on_inserted: Callable[[], None],
+    approval_hashes: Mapping[str, str] | None = None,
 ) -> list[Any]:
     """On ClickHouse: the version row, its search document and, for a row no longer
     searchable (`retire_vectors`), its vectors retired at its version: each one's
@@ -1118,6 +1123,7 @@ async def _insert_revision(
             expected_heads={identity_key(memory_row): existing},
             on_send=on_send,
             on_inserted=on_inserted,
+            approval_hashes=approval_hashes,
         )
     except AdmissionContendedError as e:
         # The head check runs inside the key's fence, before the insert is sent.
@@ -1270,9 +1276,8 @@ async def _write_revision(
         input, existing
     )
     enforce_char_limit(input.char_limit, serialized_value)
+    approval_hashes = await write_hashes([new_value], ch=ch)
 
-    # Blacklist enforcement ("Refuse") — parity with memory.set, else an
-    # edit could smuggle a blacklisted value past the write-time gate.
     policy = await refuse_blacklisted(input.org, existing.namespace, serialized_value)
 
     # The new value meets the namespace the way a memory.set value does — same semantic
@@ -1384,6 +1389,7 @@ async def _write_revision(
         ch,
         searchable=searchable,
         high=sensitivity == "high",
+        approval_hashes=approval_hashes,
         record=functools.partial(
             _record_revision,
             memory_row,
@@ -1439,7 +1445,7 @@ async def _write_revision(
     return MemoryUpdateByIdOutput(
         updated=True,
         new_version=new_version,
-        content_sha256=canonical_content_sha256(new_value),
+        content_sha256=approval_hashes[serialized_value],
         conflict_verdict=conflict_result.verdict if conflict_result is not None else "",
         conflict_peers=len(conflict_result.peers) if conflict_result is not None else 0,
         duplicate_of=duplicate_of_id,

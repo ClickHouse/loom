@@ -1898,11 +1898,11 @@ def _by_id_output(row: Any, *, sha: str, omit_value: bool, **extra: Any) -> Memo
         source_class=getattr(row, "source_class", "") or "",
         **_lock.lock_state(row),
         verified_at=getattr(row, "verified_at", None),
-        # From the stored hash, also when the answer omits it.
+        # The precondition token still binds verification when sensitivity hides it.
         verification=_trust.verification_state(
             getattr(row, "verified_by", ""),
             getattr(row, "verified_sha256", ""),
-            _trust.row_content_sha256(row),
+            sha,
         ),
         kind_state=kind_state(row.memory_type, row.tags),
         **extra,

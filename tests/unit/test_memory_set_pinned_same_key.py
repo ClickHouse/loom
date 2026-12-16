@@ -137,7 +137,11 @@ class _CH:
     async def query_one(self, *_: Any, **__: Any) -> dict[str, Any] | None:
         return None
 
-    async def query_all(self, *_: Any, **__: Any) -> list[dict[str, Any]]:
+    async def query_all(self, sql: str, params: Any = None, **__: Any) -> list[dict[str, Any]]:
+        if "arrayJoin" in sql and "raw_json" in sql:
+            from tests.unit.memory_rows import content_cast_rows
+
+            return content_cast_rows(sql, params)
         return []
 
     async def execute(self, *_: Any, **__: Any) -> None:

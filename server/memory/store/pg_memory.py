@@ -801,6 +801,13 @@ _VALUE_WITHIN = (
     f"coalesce((c.row->>'{VALUE_LEN}')::int, greatest(length(coalesce(c.row->>'value','')), "
     "length(coalesce(c.row->>'value_json','{}')))) <= $7"
 )
+# Sealed heads keep character lengths; four bytes per character bounds UTF-8
+# without decrypting an oversized head. Plain heads use their exact byte lengths.
+_VALUE_BYTES_WITHIN = (
+    f"coalesce(4 * (c.row->>'{VALUE_LEN}')::bigint, "
+    "greatest(octet_length(coalesce(c.row->>'value','')), "
+    "octet_length(coalesce(c.row->>'value_json','{}')))) <= $7"
+)
 
 _HEADS_OWING = f"""
 SELECT {_COUNTED_ROW}, coalesce(d.targets, 0) AS owed {_EXACT_KEYS} {_COUNTERS}
@@ -2728,6 +2735,7 @@ async def heads_by_keys(
     include_tombstoned: bool = False,
     durable: bool = False,
     max_value_chars: int | None = None,
+    max_value_bytes: int | None = None,
 ) -> dict[IdentityKey, dict[str, Any]]:
     """The heads, expired ones included, of exact keys (a deleted one too with
     `include_tombstoned`); a key with none is absent. `durable`: read for ClickHouse
@@ -2739,7 +2747,10 @@ async def heads_by_keys(
     if not include_tombstoned:
         where.append("c.row->>'tombstoned_at' IS NULL")
     args: list[Any] = _key_arrays(keys)
-    if max_value_chars is not None:
+    if max_value_bytes is not None:
+        where.append(_VALUE_BYTES_WITHIN)
+        args.append(max_value_bytes)
+    elif max_value_chars is not None:
         where.append(_VALUE_WITHIN)
         args.append(max_value_chars)
     sql = _HEADS_BY_KEYS + (" WHERE " + " AND ".join(where) if where else "")

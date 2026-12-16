@@ -27,6 +27,7 @@ from server.memory.app import verify as mv
 from server.memory.domain import trust
 from server.memory.store import MEMORY_PERSISTED_COLS, MemoryRow
 from server.operations.base import Role
+from tests.unit.memory_rows import content_cast_rows
 from tests.unit.single_user import NOT_LOCAL, NOT_THE_USER, from_peer, serve
 
 _NOW = datetime(2026, 9, 11, 12, 0, 0)
@@ -129,6 +130,8 @@ def _wire(monkeypatch: pytest.MonkeyPatch, row: MemoryRow | None) -> _CH:
     ch = _CH()
 
     async def head_versions(*args: Any, **kw: Any) -> list[dict[str, Any]]:
+        if "arrayJoin" in args[0]:
+            return content_cast_rows(args[0], kw["params"])
         # The head read is the one PREWHERE read that is not the refusal policy read.
         if "PREWHERE" not in args[0] or "loom.memory_refusals" in args[0]:
             return []

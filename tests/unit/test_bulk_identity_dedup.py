@@ -22,7 +22,7 @@ from server.memory.app.extract import handler as mem_extract
 from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from server.observability import degradations
 from tests.unit import clickhouse_local
-from tests.unit.memory_rows import projection_row
+from tests.unit.memory_rows import content_cast_rows, projection_row
 
 VALUE = "User's task branch is master."
 
@@ -37,6 +37,8 @@ class _StubCH:
     async def query_all(
         self, sql: str, params: dict[str, Any] | None = None
     ) -> list[dict[str, Any]]:
+        if "arrayJoin" in sql:
+            return content_cast_rows(sql, params or {})
         if "content_sha256 IN" in sql:
             self.lookups.append((sql, params or {}))
             if self.fail_lookup:
@@ -134,7 +136,7 @@ async def test_old_projection_hash_requires_complete_content_equality(
     class _OldKeeperCH(_StubCH):
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
             if "content_sha256 IN" not in sql:
-                return []
+                return await super().query_all(sql, params)
             self.lookups.append((sql, params))
             if projected_sha not in params["shas"]:
                 return []
@@ -405,7 +407,7 @@ async def test_imported_native_object_reinforces_only_matching_content(
     class _ImportedKeeperCH(_StubCH):
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
             if "content_sha256 IN" not in sql:
-                return []
+                return await super().query_all(sql, params)
             self.lookups.append((sql, params))
             return [
                 {

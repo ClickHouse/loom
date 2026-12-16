@@ -147,7 +147,7 @@ async def test_full_read_and_verify_across_an_omitted_edit(
         await agent.memory.update_by_id(mid, replacement, if_match_sha256=digest)
         current = await read()
         assert current["value"] == replacement
-        assert current["verification"] == "stale"
+        assert current["verification"] == ("process" if projection_mode else "stale")
         assert current["content_sha256"] == (
             digest if projection_mode else sha256_value(replacement)
         )

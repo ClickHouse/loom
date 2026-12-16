@@ -3,6 +3,7 @@ fold from ConflictResults onto the rows about to be inserted is pure."""
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace as NS
 from typing import Any
 
@@ -39,7 +40,15 @@ def _stored(**keys: tuple[str, Any]):
     state = _BulkWriteState()
     state.existing_ids = {k: mid for k, (mid, _value) in keys.items()}
     state.existing_sha = {k: _sha(value) for k, (_mid, value) in keys.items()}
+    _approval(state, *(value for _mid, value in keys.values()))
     return state
+
+
+def _approval(state, *values: Any) -> None:
+    """The tokens the production batch precomputes before entering its skip gate."""
+    from server.memory.domain.trust import canonical_content_sha256
+
+    state.approval_hashes.update({json.dumps(v): canonical_content_sha256(v) for v in values})
 
 
 def _entry(state, key: str, memory_id: str, value: Any, **labels: Any) -> None:
@@ -47,8 +56,10 @@ def _entry(state, key: str, memory_id: str, value: Any, **labels: Any) -> None:
     gate and builds a row."""
     from server.memory.api.models_bulk import _BulkSetResult
     from server.memory.app.bulk_rows import _bulk_skip_gate, _keep_row
+    from server.memory.domain.trust import canonical_content_sha256
 
     entry = NS(memory_key=key, value=value, **labels)
+    state.approval_hashes[json.dumps(value)] = canonical_content_sha256(value)
     sha = _sha(value)
     assert not _bulk_skip_gate(entry, sha, state, None)
     result = _BulkSetResult(memory_key=key, version=1, memory_id=memory_id)
@@ -284,6 +295,7 @@ def _batch(stored_value: Any, *entries: tuple[Any, bool]):
 
     state = _BulkWriteState()
     state.existing_ids, state.existing_sha = {"k": "e1"}, {"k": _sha(stored_value)}
+    _approval(state, *(value for value, _pinned in entries))
     for value, pinned in entries:
         entry = NS(memory_key="k", value=value, pinned=pinned)
         sha = _sha(value)
@@ -311,6 +323,7 @@ def test_a_pinning_write_replaces_a_pinned_value() -> None:
 
     state = _stored(k=("K1", "v0"))
     state.existing_pinned = {"k": True}
+    _approval(state, "v1")
     assert not _bulk_skip_gate(NS(memory_key="k", pinned=True, value="v1"), _sha("v1"), state, None)
     assert state.skipped_pinned == []
     state = _batch("v0", ("v1", True), ("v2", True))
@@ -458,6 +471,7 @@ def test_projection_collision_is_written_instead_of_skipped() -> None:
 
     state = _stored(k=("K1", {"keep": 1}))
     value = {"keep": 1, "note": None, "nested": {}}
+    _approval(state, value)
     assert not _bulk_skip_gate(NS(memory_key="k", value=value), _sha(value), state, None)
     assert state.skipped_unchanged == 0
 

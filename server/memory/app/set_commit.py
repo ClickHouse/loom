@@ -48,7 +48,7 @@ from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain.conflicts import conflict_date
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.memory_types import judged_alone
-from server.memory.domain.trust import canonical_content_sha256, row_content_hash
+from server.memory.domain.trust import row_content_hash
 from server.memory.domain.webhook_events import EventType
 from server.memory.store import pg_batch, pg_publish
 from server.memory.store.inserts import insert_memory_versions
@@ -262,6 +262,7 @@ class _SetWrite:
     expires_at: datetime | None
     serialized_value: str = ""
     new_sha: str = ""
+    approval_hashes: dict[str, str] = field(default_factory=dict)
     reinforcement_count: int = 1
     last_reinforced_at: datetime | None = None
     mentioned_at: datetime | None = None
@@ -597,7 +598,11 @@ async def _land_plain_clickhouse(w: _SetWrite, ch: Any, *, high: bool) -> int:
         try:
             with traced("ch.insert.memory", table="loom.memory"):
                 await insert_memory_versions(
-                    [memory_row], ch=ch, on_send=mark_sent, on_inserted=mark_inserted
+                    [memory_row],
+                    ch=ch,
+                    on_send=mark_sent,
+                    on_inserted=mark_inserted,
+                    approval_hashes=w.approval_hashes,
                 )
         finally:
             if w.inserted:
@@ -631,7 +636,7 @@ async def _set_plain_insert(w: _SetWrite, ch: Any) -> MemorySetOutput:
             version=0,
             pinned=input.pinned,
             memory_id=memory_id,
-            content_sha256=canonical_content_sha256(input.value),
+            content_sha256=w.approval_hashes[w.serialized_value],
             namespace=input.namespace,
             memory_key=input.memory_key,
             degraded=_degradations.current(),
@@ -654,7 +659,7 @@ async def _set_plain_insert(w: _SetWrite, ch: Any) -> MemorySetOutput:
         version=version,
         pinned=input.pinned,
         memory_id=memory_id,
-        content_sha256=canonical_content_sha256(input.value),
+        content_sha256=w.approval_hashes[w.serialized_value],
         namespace=input.namespace,
         memory_key=input.memory_key,
         degraded=_degradations.current(),
@@ -796,7 +801,7 @@ async def _set_conflict_verdict(
                 version=0,
                 pinned=input.pinned,
                 memory_id=memory_id,
-                content_sha256=canonical_content_sha256(input.value),
+                content_sha256=w.approval_hashes[w.serialized_value],
                 namespace=input.namespace,
                 memory_key=input.memory_key,
                 degraded=_degradations.current(),
@@ -1018,7 +1023,7 @@ def _set_dry_run_answer(
         version=0,
         pinned=input.pinned,
         memory_id=memory_id,
-        content_sha256=canonical_content_sha256(input.value),
+        content_sha256=w.approval_hashes[w.serialized_value],
         duplicate_of=peer_id_in_read_scope(conflict_result, duplicate_of_id),
         namespace=input.namespace,
         memory_key=input.memory_key,
@@ -1059,7 +1064,12 @@ async def _insert_row_and_vector(w: _SetWrite, ch: Any, embedding_row: dict[str,
 
     async def _insert_memory() -> None:
         with traced("ch.insert.memory", table="loom.memory"):
-            await insert_memory_versions([memory_row], ch=ch, on_inserted=mark_inserted)
+            await insert_memory_versions(
+                [memory_row],
+                ch=ch,
+                on_inserted=mark_inserted,
+                approval_hashes=w.approval_hashes,
+            )
 
     async def _insert_embedding() -> None:
         with traced(
@@ -1236,7 +1246,7 @@ async def _set_after_write(
         version=version,
         pinned=input.pinned,
         memory_id=memory_id,
-        content_sha256=canonical_content_sha256(input.value),
+        content_sha256=w.approval_hashes[w.serialized_value],
         duplicate_of=peer_id_in_read_scope(conflict_result, duplicate_of_id),
         namespace=input.namespace,
         memory_key=input.memory_key,
