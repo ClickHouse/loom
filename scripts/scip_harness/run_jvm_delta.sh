@@ -654,10 +654,10 @@ pkg_token() {
 # directory outside the root's project/ (the meta-build, whose documents are named from
 # there) converts into the pass index under the root's directory, since sbt's source
 # root is the root. Its symbols take the SCIP package of the project directory that
-# wrote it, `sbt/<root>/<project>`, as a Maven module's take its coordinate, so two
-# projects that define one name keep a symbol each. The package depends on directories
-# alone, so a symbol keeps its name from pass to pass. A failure is recorded, never
-# fatal here.
+# wrote it, `sbt/` and the project's directory joined to the root's, as a Maven module's
+# take its coordinate, so two projects that define one name keep a symbol each. The
+# package depends on directories alone, so a symbol keeps its name from pass to pass. A
+# failure is recorded, never fatal here.
 build_root_sbt() {
   local dir=$1 n=$2 shown=$3 log="$WORK/build-$2.log" rc=0 rw semdir project
   local -a semdirs projects mine

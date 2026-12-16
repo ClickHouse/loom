@@ -3177,16 +3177,17 @@ full stop covers it.
 164. **A search's read-your-writes under Postgres** (migration
      `071_drop_namespace_write_stamps.sql` drops `loom.namespace_write_stamps`, a table no
      release carried): under the Postgres authority a search of N decides read-your-writes
-     from its barrier's one statement over the deliveries still owed and the unconfirmed
-     markers. N sets and reads no KeeperMap write key, runs no fresh-hit re-read, keeps the
-     empty-pool retry, and keeps no write stamp: the publication lanes judge a send with no
-     outcome by the landings of their own process. A build before N left no marker for a
-     write it cleared or wrote directly, and covered it with the key; N is the first release
-     after 1.4, whose upgrade is a full stop, so no such process serves beside it. A
-     ClickHouse-only deployment keeps the key, its table (`loom.namespace_write_keys`), the
-     fresh-hit re-read and the empty-pool retry: they are a search's only read-your-writes
-     check across replicas. A rollback is the full stop's restore.
-     `tests/unit/test_direct_write_markers.py` checks when N writes a marker,
+     from its gap read of the deliveries not yet settled, which it scores from Postgres, and
+     the unconfirmed markers. N sets and reads no KeeperMap write key, runs no fresh-hit
+     re-read, keeps the empty-pool retry, and keeps no write stamp: the publication lanes
+     judge a send with no outcome by the landings of their own process. A build before N
+     left no marker for a write it cleared or wrote directly, and covered it with the key; N
+     is the first release after 1.4, whose upgrade is a full stop, so no such process serves
+     beside it. A ClickHouse-only deployment keeps the key, its table
+     (`loom.namespace_write_keys`), the fresh-hit re-read and the empty-pool retry: they are
+     a search's only read-your-writes check across replicas. A rollback is the full stop's
+     restore. `tests/unit/test_direct_write_markers.py` checks when N writes a marker,
+     `tests/unit/test_search_overlay.py` what a search's gap read reads,
      `tests/unit/test_search_barrier.py` what a barrier reads, and
      `tests/unit/test_search_read_your_writes.py` that a search under Postgres reads no key;
      the mixed-version gate does not check this rule.
@@ -7471,7 +7472,17 @@ full stop covers it.
      `tests/unit/test_erasure_authz_matrix.py` checks both gates; the mixed-version gate
      does not check this rule.
 
-387. **A namespace's release and the bots registered on it** (no migration): N's
+387. **A narrowed pack has no namespace health section, and a narrowed call is told no
+     hint that points at an operation the read scope list refuses** (no migration, no
+     stored form): on N a `context.pack` for a request narrowed to one user or session
+     has no `namespace_health` section, and a call narrowed to one user or session is
+     told no per-call mentor hint that points at an operation the read scope list
+     refuses to a token narrowed to one user or session. A process answers by its own
+     build, so this holds for every such pack and call once every process runs N.
+     `tests/unit/test_namespace_health.py` and `tests/unit/test_mentor_narrowed_caller.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+388. **A namespace's release and the bots registered on it** (no migration): N's
      release of a namespace removes it from every bot registered on it, a disabled one
      included, and leaves each bot's state and `updated_by` as they were. A release is
      run by the build that runs it, the replica `POST /v1/admin/claim_release` reaches
