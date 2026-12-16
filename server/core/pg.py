@@ -382,12 +382,13 @@ def unstorable(val: Any) -> bool:
 
 
 def refuse_unstorable(values: Mapping[str, Any]) -> None:
-    """ValidationError (422) naming the first field of `values` that holds text Postgres
-    cannot store, before any statement."""
+    """ValidationError (422) naming, in its message and `field`, the first field of
+    `values` that holds text Postgres cannot store, before any statement."""
     for name, val in values.items():
         if unstorable(val):
             raise ValidationError(
-                f"{name} holds a NUL character or a lone surrogate, which Postgres cannot store"
+                f"{name} holds a NUL character or a lone surrogate, which Postgres cannot store",
+                field=name,
             )
 
 

@@ -27,7 +27,6 @@ from datetime import datetime, timedelta
 from typing import Any, NamedTuple
 
 from server.core import jobs, pg
-from server.core.errors import ValidationError
 from server.knowledge.domain.conversations import (
     THREAD_PUBLISH_KIND,
     shows_titler_work,
@@ -103,17 +102,6 @@ def _head(row: Any) -> Head:
     return Head(**{field: row[field] for field in Head._fields})
 
 
-def refuse_unstorable(**columns: object) -> None:
-    """ValidationError (422) naming the first of `columns` that holds text Postgres cannot
-    store."""
-    for name, value in columns.items():
-        if pg.unstorable(value):
-            raise ValidationError(
-                f"{name} holds a NUL character or a lone surrogate, which Postgres cannot store",
-                field=name,
-            )
-
-
 def _users(user_id: str) -> dict[str, dict[str, Any]]:
     """A job's `users`, which a user's erasure finds it by: none for '-'."""
     return {} if user_id == "-" else {user_id: {}}
@@ -146,15 +134,17 @@ async def create(
 ) -> Head:
     """conversation.create: the thread's head, every field of a stored one replaced, in one
     transaction with its publication when the head is projected."""
-    refuse_unstorable(
-        org=org,
-        namespace=namespace,
-        thread_id=thread_id,
-        agent=agent,
-        title=title,
-        metadata=metadata,
-        run_id=run_id,
-        user_id=user_id,
+    pg.refuse_unstorable(
+        {
+            "org": org,
+            "namespace": namespace,
+            "thread_id": thread_id,
+            "agent": agent,
+            "title": title,
+            "metadata": metadata,
+            "run_id": run_id,
+            "user_id": user_id,
+        }
     )
     shown = shows_titler_work(title, metadata)
     async with pg.transaction() as conn:
@@ -185,7 +175,7 @@ async def update(
     if pg.unstorable((org, namespace, thread_id, agent)):
         return None  # no head holds what Postgres cannot store
     sent = {"title": title, "metadata": metadata, "run_id": run_id}
-    refuse_unstorable(**{name: value for name, value in sent.items() if value is not None})
+    pg.refuse_unstorable({name: value for name, value in sent.items() if value is not None})
     shown = shows_titler_work(title or "", metadata)
     async with pg.transaction() as conn:
         row = await conn.fetchrow(
@@ -213,8 +203,14 @@ async def set_title(
     the metadata it read with the refusal mark set or kept, in `conn`'s transaction. None
     when the head changed or went since: the next pass considers it again. The caller
     enqueues the head's publication (`publish`) once the write is kept."""
-    refuse_unstorable(
-        org=org, namespace=namespace, thread_id=thread_id, title=title, metadata=metadata
+    pg.refuse_unstorable(
+        {
+            "org": org,
+            "namespace": namespace,
+            "thread_id": thread_id,
+            "title": title,
+            "metadata": metadata,
+        }
     )
     row = await conn.fetchrow(_SET_TITLE, org, namespace, thread_id, seen, title, metadata)
     return None if row is None else _head(row)
@@ -235,14 +231,16 @@ async def add_titled(
     """The titler's head of a thread that had none, in `conn`'s transaction; None when a
     head was written since the titler read none, which the next pass considers. The
     caller enqueues the head's publication (`publish`) once the write is kept."""
-    refuse_unstorable(
-        org=org,
-        namespace=namespace,
-        thread_id=thread_id,
-        agent=agent,
-        user_id=user_id,
-        title=title,
-        metadata=metadata,
+    pg.refuse_unstorable(
+        {
+            "org": org,
+            "namespace": namespace,
+            "thread_id": thread_id,
+            "agent": agent,
+            "user_id": user_id,
+            "title": title,
+            "metadata": metadata,
+        }
     )
     row = await conn.fetchrow(
         _ADD_TITLED, org, namespace, thread_id, agent, title, metadata, user_id, created_at
