@@ -419,6 +419,16 @@ flusher holds it for the post's bound plus one status request (the order check b
 plus the takeover margin, and releases it once the post's outcome is known. A Stop or
 PreCompact that finds it held sends nothing; its turns join the next window.
 
+A hand-off awaits nothing from the moment it takes the lease until it spawns the flusher,
+which then holds it, or releases it when no flusher starts. The action's deadline can
+therefore cut only the 2-second wait, before the lease is taken, so a hook that gives up
+at its deadline leaves no lease behind. A process that dies while it holds the lease (a
+hook the host kills in that span, or a flusher) leaves it until its `until`: about 145
+seconds for a save (the 120-second bound, one 15-second status request and the 10-second
+margin). Until then a Stop or PreCompact sends nothing and a save answers nothing to
+save, aged from the lease's start. The first hand-off after that takes the stale lease
+over and sends the turns still after the cursor.
+
 ### The order check
 
 A save must not overtake a window of the same session that still waits for extraction:

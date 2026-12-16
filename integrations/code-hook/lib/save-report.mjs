@@ -175,8 +175,8 @@ function reviewSeveralLine(n, k) {
 
 const NONE_LINE = "Loom: nothing new to keep from your save.";
 const PENDING_LINE = "Loom: your save is still being processed; the result comes with a later prompt.";
-const UNCONFIRMED_LINE =
-  'Loom could not confirm what your save kept. Search for it, or type loom: save "<sentence>" to keep the key point as written.';
+// It offers no `save` with text: the switch refuses one (parseSwitch).
+const UNCONFIRMED_LINE = "Loom could not confirm what your save kept. Search for it.";
 export const failedLine = (reason) =>
   `Loom: the save failed (${reason}). Loom tries those turns again at this session's next capture; type loom: save to retry now.`;
 // A 401 or 403 fails again, so no retry is promised.

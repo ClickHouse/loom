@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { leasePath, releaseLease, takeLease } from "../lib/cursor-lease.mjs";
+import { leasePath, readLease, releaseLease, takeLease } from "../lib/cursor-lease.mjs";
 import { reportFor, runFlushJob } from "../lib/flush-job.mjs";
 import { REPORT_REQUEST_MS, noticesPath, readNotices, reportExitMs } from "../lib/save-report.mjs";
 import { offView } from "../lib/session-switches.mjs";
@@ -263,6 +263,22 @@ test("a hand-off waits leaseWaitMs for a held lease and answers busy past it", a
   // check (a report request), the post's bound and slack.
   assert.ok(lease.at >= releasedAt, "taken after the release");
   assert.equal(lease.until, lease.at + REPORT_REQUEST_MS + 1000 + 10_000);
+});
+
+test("a save awaits nothing while it holds the lease, so no timer sees it held without a flusher", async () => {
+  const s = session();
+  say(s, 2);
+  const holder = takeLease("memory", s.sid, { trigger: "Stop", holdMs: 25_000 });
+  setTimeout(() => releaseLease(holder.path, holder.lease.id), 150);
+  // The spawn fails, so the save releases the lease: a timer that sees it saw it held across a wait.
+  let seen = false;
+  const watch = setInterval(() => {
+    seen ||= readLease(memoryLease(s.sid))?.trigger === "save";
+  }, 1);
+  const view = offView(s.payload);
+  const r = await memoryHandOff("save", s.payload, { view, dispatch: flusher(false).dispatch, leaseWaitMs: 2000 });
+  clearInterval(watch);
+  assert.deepEqual([r.status, seen, fs.existsSync(memoryLease(s.sid))], ["failed", false, false]);
 });
 
 test("the lease lasts the request bound plus slack", async () => {
