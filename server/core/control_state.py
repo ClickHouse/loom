@@ -537,10 +537,18 @@ async def sweep_dead(
         remaining = max_docs - seen
         if remaining <= 0:
             break
-        docs = await state.read_prefix(prefix, limit=remaining, after_key=page_after)
-        # The page fetch has its own budget: the document clock starts when the page
-        # arrives, so a slow fetch cannot eat the page's document budget and leave the same
-        # cursor.
+        try:
+            # The page fetch has its own budget: the document clock starts when the page
+            # arrives, so a slow fetch cannot eat the page's document budget, and a fetch
+            # stuck in its driver await cannot hold the pass (or a shutdown draining it)
+            # open — the cancellation lands on the wait_for, and the cursor stays where it
+            # was for the next pass to ask for the same page.
+            docs = await asyncio.wait_for(
+                state.read_prefix(prefix, limit=remaining, after_key=page_after),
+                timeout=budget_s,
+            )
+        except TimeoutError:
+            return deleted
         deadline = time.monotonic() + budget_s
         last = page_after
         for doc in docs:

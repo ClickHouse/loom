@@ -1325,3 +1325,31 @@ async def test_a_dead_document_the_budget_left_undeleted_is_examined_again(
     slow[0] = False
     assert await cs.sweep_dead(max_docs=10, budget_s=1.0) == 2
     assert deleted == ["f:k0", "f:k1"]
+
+
+async def test_a_stuck_page_fetch_cannot_hold_the_sweep_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The page fetch has its own time budget: a read_prefix stuck in its driver await
+    cannot hold the pass open (or a shutdown draining it) past the page budget — the pass
+    returns with the cursor where it was and the next pass asks for the page again."""
+    monkeypatch.setattr(cs, "_DEAD", {})
+
+    class _StuckPage:
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            await asyncio.sleep(30)  # a fetch the cancellation or the clock cannot reach
+            raise AssertionError("unreachable")
+
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: _StuckPage())
+    cs.register_dead("f:", lambda doc: _true())
+
+    started = cs.time.monotonic()
+    assert await asyncio.wait_for(cs.sweep_dead(budget_s=0.05), timeout=2.0) == 0
+    assert cs.time.monotonic() - started < 2.0, "the pass outlived the page budget"
+    assert cs._sweep_cursor == (0, None), "a page that never arrived leaves the cursor alone"
+
+
+async def _true() -> bool:
+    return True
