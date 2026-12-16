@@ -1887,7 +1887,7 @@ def _handshake(base: str, token: str) -> httpx.Response:
 def test_the_mcp_handshake_hands_a_pinned_token_its_own_users_profile_section(
     control_plane_url: str, seed: _Seed, tokens: dict[str, str]
 ) -> None:
-    """The `initialize` instructions end with the profile sections the token reads: U's
+    """The `initialize` instructions hold the profile sections the token reads: U's
     for a token pinned to U, and nothing in that answer carries V's nonce."""
     # Control: a namespace-wide token's handshake reaches the namespace's sections, so an
     # empty answer cannot pass by accident.

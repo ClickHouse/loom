@@ -138,7 +138,7 @@ session primer (`initialize` instructions, `server/discover`, the `loom` prompt,
 toolset lists it, else the op name marked "(via loom_op)", and leaves out an op
 `loom_op` does not route there.
 
-The profile sections that end the session primer are read under the token's
+The profile sections of the session primer are read under the token's
 [read scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace),
 as `profile.render` reads them for that token, on each of those five surfaces. A
 token that reads the whole namespace gets every section of its default namespace.

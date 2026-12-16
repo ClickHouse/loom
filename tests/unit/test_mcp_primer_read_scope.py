@@ -24,16 +24,22 @@ import pytest
 import server.core.ch as core_ch
 import server.transport.mcp as mcp
 import server.transport.mcp_call as mcp_call
-from server.auth.context import current_auth, current_auth_var
+from server.auth.context import current_auth
 from server.auth.jwt import AuthInfo
 from server.identity.domain.read_scope import ReadFilters, request_read_filters
 from server.transport import mcp_primer
 from tests.unit._mcp_request import handle_request
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, run
+from tests.unit.principals import acting_as, principal
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
 DEFAULTS = {"org": "o", "namespace": "ns", "agent": "bot"}
+
+
+async def _defaults(auth: Any, client_name: str | None = None, **_: Any) -> dict[str, Any]:
+    return dict(DEFAULTS)
+
 
 # Two users of one namespace, and a section written for the namespace under no user.
 A_STYLE = "user-a prefers short answers"
@@ -54,14 +60,7 @@ SECTIONS = [
 
 
 def _token(name: str, **claims: str) -> AuthInfo:
-    return AuthInfo(
-        subject=f"sa:{name}",
-        org="o",
-        namespaces=("ns",),
-        roles=(),
-        is_service_account=True,
-        **claims,
-    )
+    return principal(org="o", namespaces=("ns",), subject=f"sa:{name}", **claims)
 
 
 PINNED = _token("pinned", read_user_id="user-a")
@@ -134,13 +133,10 @@ def filed(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     rows: list[str] = []
 
-    async def defaults(auth: Any, client_name: str | None = None, **_: Any) -> dict[str, Any]:
-        return dict(DEFAULTS)
-
     async def standard(org: str, namespace: str) -> bool:
         return False
 
-    monkeypatch.setattr(mcp_primer, "_caller_defaults", defaults)
+    monkeypatch.setattr(mcp_primer, "_caller_defaults", _defaults)
     monkeypatch.setattr(mcp_primer, "_emit_mcp_event", lambda **kw: rows.append(kw["op_name"]))
     monkeypatch.setattr(classification, "is_restricted", standard)
     monkeypatch.setattr(mentor, "warm_profile", lambda *_a: None)
@@ -253,15 +249,11 @@ async def test_the_principal_bound_before_the_render_is_bound_again_after_it(
 ) -> None:
     """The render runs as the token it was handed, and the request context then holds
     the principal it held before."""
-    other = _token("other")
-    before = current_auth_var.set(other)
-    try:
+    with acting_as(_token("other")) as other:
         await mcp_primer._profile_section(PINNED, DEFAULTS)
         ((params, bound),) = recording.sent
         assert params["uid"] == "user-a" and bound is PINNED
         assert current_auth() is other
-    finally:
-        current_auth_var.reset(before)
 
 
 # ---- through the endpoint ----
@@ -303,9 +295,6 @@ def endpoint(
     async def noop(*_a: Any, **_k: Any) -> None:
         return None
 
-    async def defaults(auth: Any, client_name: str | None = None, **_: Any) -> dict[str, Any]:
-        return dict(DEFAULTS)
-
     async def verify(token: str) -> AuthInfo:
         return BEARERS[token]
 
@@ -315,8 +304,8 @@ def endpoint(
     monkeypatch.setattr(core_ch, "get_client", lambda: sections)
     monkeypatch.setattr(member_writes, "authorize_op", noop)
     monkeypatch.setattr(mcp, "_screen_tool_call", noop)
-    monkeypatch.setattr(mcp, "_caller_defaults", defaults)
-    monkeypatch.setattr(mcp_call, "_caller_defaults", defaults)
+    monkeypatch.setattr(mcp, "_caller_defaults", _defaults)
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
     monkeypatch.setattr(mcp_runs, "ensure", noop)
     monkeypatch.setattr("server.identity.app.restricted_access.note_restricted_access", noop)
     monkeypatch.setattr("server.identity.app.namespace_autoregister.maybe_autoregister", noop)
