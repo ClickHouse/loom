@@ -1869,3 +1869,32 @@ def test_a_proposal_names_no_contradiction_and_counts_no_graded_run_outside_the_
     # Control: a namespace-wide read names both contradictions and counts both runs.
     assert listed(ns_tok) == ([u_fact, v_fact], 1, 1)
     assert listed(_mint(seed.org, ns, read_scope="own_user", read_user_id=U)) == ([u_fact], 1, 0)
+
+
+def _handshake(base: str, token: str) -> httpx.Response:
+    """The answer to an MCP `initialize` sent with `token`."""
+    request = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {"protocolVersion": "2025-11-25", "capabilities": {}},
+    }
+    headers = {"Authorization": f"Bearer {token}"}
+    with httpx.Client(base_url=base, timeout=60.0) as c:
+        return past_rate_limit_sync(lambda: c.post("/mcp", json=request, headers=headers))
+
+
+def test_the_mcp_handshake_hands_a_pinned_token_its_own_users_profile_section(
+    control_plane_url: str, seed: _Seed, tokens: dict[str, str]
+) -> None:
+    """The `initialize` instructions end with the profile sections the token reads: U's
+    for a token pinned to U, and nothing in that answer carries V's nonce."""
+    # Control: a namespace-wide token's handshake reaches the namespace's sections, so an
+    # empty answer cannot pass by accident.
+    whole = _handshake(control_plane_url, tokens["namespace"])
+    assert whole.status_code == 200, whole.text
+    assert f"likes {seed.nonce_v}" in whole.json()["result"]["instructions"]
+    pinned = _handshake(control_plane_url, tokens["pinned_u"])
+    assert pinned.status_code == 200, pinned.text
+    assert f"likes {seed.nonce_u}" in pinned.json()["result"]["instructions"]
+    assert seed.nonce_v not in pinned.text
