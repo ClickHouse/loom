@@ -1283,7 +1283,7 @@ jobs:
           echo "policy-enforcing control plane never became healthy"
           tail -100 server-policy.log
           exit 1
-      - name: pytest usage meter (history policy enforced)
+      - name: pytest usage meter and history policy by id (history policy enforced)
         if: matrix.part == 'isolation' && !cancelled() && steps.policy_on.outcome == 'success'
         env:
           LOOM_BASE_URL: http://localhost:7779
