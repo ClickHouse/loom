@@ -1676,11 +1676,17 @@ def _tombstoned_events(ch_client: Any, org: str, ns: str) -> int:
 
 
 async def _deferred_delete(
-    call: Any, monkeypatch: pytest.MonkeyPatch, org: str, ns: str, user_id: str = "-"
+    call: Any,
+    pg_conn: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    org: str,
+    ns: str,
+    user_id: str = "-",
 ) -> None:
     """A delete_version of the head whose check's wait for ClickHouse runs out: it answers
     503, its tombstone committed with the check's job. The server writes the head, with
-    its vectors."""
+    its vectors, and the delete waits until the lanes published it: a lane that finds the
+    head moved on sends no search document for it."""
     from server.core.errors import BackendUnavailableError
     from server.memory.api.models_crud import MemoryDeleteVersionInput
     from server.memory.app import handlers
@@ -1691,6 +1697,7 @@ async def _deferred_delete(
         "memory.set", _set(ns, "k", "the deploy window is friday", user_id=user_id)
     )
     assert written.status_code == 200, written.text
+    await _published(pg_conn, org, ns)
     wait, ran_out = handlers._history_in_clickhouse, asyncio.Event()
 
     async def runs_out_once(*args: Any, **kw: Any) -> None:
@@ -1723,7 +1730,7 @@ async def test_a_deferred_delete_leaves_one_job_the_worker_finishes(
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     _announced_to(monkeypatch, org, ns)
-    await _deferred_delete(call, monkeypatch, org, ns)
+    await _deferred_delete(call, pg_conn, monkeypatch, org, ns)
 
     def live_vectors() -> int:
         return int(
@@ -1816,7 +1823,7 @@ async def test_a_check_run_an_erasure_fenced_leaves_no_job_and_no_event(
 
     ns, user = f"pg-{uuid.uuid4().hex[:8]}", f"u-{uuid.uuid4().hex[:6]}"
     _announced_to(monkeypatch, org, ns)
-    await _deferred_delete(call, monkeypatch, org, ns, user_id=user)
+    await _deferred_delete(call, pg_conn, monkeypatch, org, ns, user_id=user)
     ((job,),) = [await _open_check_jobs(pg_conn, org)]
     announce, at_announce, resume = webhooks.announce, asyncio.Event(), asyncio.Event()
 
