@@ -44,9 +44,11 @@ accounts, MCP client setup, the default namespace, the sharing summary) and
 [use Loom without the dashboard](../guides/without-the-dashboard.md). A blank `LOOM_API_KEY` counts as unset. The key never appears in a
 `repr` or a log line: a credential header (`Authorization`,
 `Proxy-Authorization`, `X-Api-Key`, `Cookie`, `Set-Cookie`) is logged as `…`
-followed, when the secret is longer than eight characters, by its last four; the
-secret is the whole value, or for `Authorization` and `Proxy-Authorization` what
-follows the scheme word, which is kept (`Bearer …1234`). A server address in the
+followed by the last four characters of the last word of its value, and by none
+when that word is eight characters or fewer; `Authorization` and
+`Proxy-Authorization` keep their scheme word when it is `Bearer`, `Basic` or
+`Token` in any letter case (`Bearer …1234`), a `Basic` credential shows no
+character, and a value of one word is all secret. A server address in the
 `repr` of a client or of its transport,
 an error message, the lines `loom.login()` prints and the `server` of
 `loom.whoami()` is written without any `user:password@`, query or fragment.

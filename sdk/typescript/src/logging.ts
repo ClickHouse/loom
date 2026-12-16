@@ -65,8 +65,8 @@ export function withLevel(sink: Logger, level: LogLevel): Logger {
 export const NOOP_LOGGER: Logger = { debug: drop, info: drop, warn: drop, error: drop };
 
 /**
- * Credential headers: at most the last four characters of the value survive, and for the
- * two authorization headers their scheme.
+ * Credential headers: at most the last four characters of the last word of the value
+ * survive, and for the two authorization headers a scheme word of `SCHEMES`.
  */
 const CREDENTIAL_HEADERS: ReadonlySet<string> = new Set([
   "authorization",
@@ -79,18 +79,24 @@ const CREDENTIAL_HEADERS: ReadonlySet<string> = new Set([
 /** The credential headers whose value starts with a scheme word. A key or a cookie has none. */
 const SCHEME_HEADERS: ReadonlySet<string> = new Set(["authorization", "proxy-authorization"]);
 
+/** The scheme words a line keeps, in lower case. Any other first word is part of the secret. */
+const SCHEMES: ReadonlySet<string> = new Set(["bearer", "basic", "token"]);
+
 /** A secret as a log line or `toJSON` may show it: `…` and, past 8 characters, its last four. */
 export function redactSecret(secret: string): string {
   return secret.length > 8 ? `…${secret.slice(-4)}` : "…";
 }
 
 export function redactHeaderValue(name: string, value: string): string {
-  const lower = name.toLowerCase();
+  const lower = name.trim().toLowerCase();
   if (!CREDENTIAL_HEADERS.has(lower)) return value;
-  const trimmed = value.trim();
-  // The scheme ends at the first run of white space; what follows is the secret, whatever it holds.
-  const m = SCHEME_HEADERS.has(lower) ? /^(\S+)\s+([\s\S]+)$/.exec(trimmed) : null;
-  return m ? `${m[1]} ${redactSecret(m[2])}` : redactSecret(trimmed);
+  // The eight characters are counted on the last word, so a short one shows no character.
+  const words = value.trim().split(/\s+/);
+  const secret = redactSecret(words[words.length - 1]);
+  const scheme = words[0].toLowerCase();
+  if (words.length < 2 || !SCHEME_HEADERS.has(lower) || !SCHEMES.has(scheme)) return secret;
+  // A Basic credential decodes to a user name and a password: no character of it is shown.
+  return scheme === "basic" ? `${words[0]} …` : `${words[0]} ${secret}`;
 }
 
 /** A copy of `headers` safe for a log line. The one redaction point. */
