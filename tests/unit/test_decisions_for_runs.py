@@ -57,7 +57,8 @@ def heads(monkeypatch: pytest.MonkeyPatch) -> list[list[tuple[str, ...]]]:
         reads.append(keys)
         return {}
 
-    monkeypatch.setattr("server.memory.app.decision.memory_rows_by_identity_keys", _heads)
+    # `writer_heads` reads them for `decisions_for_runs`.
+    monkeypatch.setattr("server.memory.app.kind_records.memory_rows_by_identity_keys", _heads)
     return reads
 
 

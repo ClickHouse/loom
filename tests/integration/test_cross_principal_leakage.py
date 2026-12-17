@@ -2474,6 +2474,63 @@ def test_a_kind_is_recorded_only_by_a_writer_of_its_whole_namespace(
     assert listed.json()["entries"] == []
 
 
+def test_a_set_aside_reaches_only_team_rows_and_the_callers_own(
+    control_plane_url, mint_test_token
+) -> None:
+    """memory.set_aside of user u-a's hypothesis: a token pinned to user u-b gets the
+    404 a key no one wrote gets, a writer of the whole namespace declaring user u-c the
+    403 `not_permitted` (it can read the row), and a viewer the role gate's 403 before
+    the handler. None of them changes the row; u-a's own pinned token then sets it
+    aside, so the refusals are not vacuous."""
+    org, tag = unique_org("leak-set-aside"), uuid.uuid4().hex[:6]
+    ns = f"aside-{tag}"
+    ident = {"org": org, "namespace": ns, "agent": "a"}
+    key, unknown = f"hyp:canary-{tag}", f"hyp:never-{tag}"
+    admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="alice")
+    row = {**ident, "user_id": "u-a", "memory_key": key, "memory_type": "hypothesis"}
+    written = _post(control_plane_url, admin, "memory.set", {**row, "value": "a claim"})
+    assert written.status_code == 200, written.text
+
+    def pinned(user: str) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=[ns],
+            roles=["writer"],
+            subject=user,
+            is_service_account=False,
+            read_scope="own_user",
+            read_user_id=user,
+        )
+
+    def aside(token: str, user: str, memory_key: str = key) -> httpx.Response:
+        body = {**ident, "user_id": user, "memory_key": memory_key, "reason": "priority"}
+        return _post(control_plane_url, token, "memory.set_aside", body)
+
+    other = aside(pinned("u-b"), "u-b")
+    absent = aside(pinned("u-b"), "u-b", unknown)
+    assert (other.status_code, absent.status_code) == (404, 404), other.text
+    assert other.json()["detail"]["code"] == "NOT_FOUND", other.text
+    assert other.text.replace(key, "<key>") == absent.text.replace(unknown, "<key>")
+
+    wide = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject="dave")
+    refused = aside(wide, "u-c")
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["detail"]["reason"] == "not_permitted", refused.text
+
+    viewer = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="carol")
+    gated = aside(viewer, "u-a")
+    assert gated.status_code == 403 and "not_permitted" not in gated.text, gated.text
+
+    got = _post(
+        control_plane_url, admin, "memory.get", {**ident, "user_id": "u-a", "memory_key": key}
+    )
+    assert got.status_code == 200 and "kind_state" in got.json(), got.text
+    assert got.json()["kind_state"]["set_aside"] is None, got.text
+    own = aside(pinned("u-a"), "u-a")
+    assert own.status_code == 200, own.text
+    assert [r["changed"] for r in own.json()["rows"]] == [True], own.text
+
+
 def _missing(r: httpx.Response, memory_id: str) -> tuple[int, str]:
     """A refusal's status and body with the id it names and its request id blanked: what
     two answers for two ids must share when neither confirms the id exists."""

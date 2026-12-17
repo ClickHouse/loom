@@ -7745,7 +7745,64 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_read_scope_admission.py` check N's side; the mixed-version gate does
      not check this rule.
 
-399. **A refusal of the gates names the scope a request sent as one quoted name** (no
+399. **Setting a kind row aside** (`memory.set_aside`; no migration): the op waits for
+     `fleet_at(ch, KINDS_MIGRATION)`, as every writer of a kind's state tags does (rule
+     346): while a live replica predates the migration it answers 503 `OVERLOADED` with
+     `retry_after_s` 30 and writes nothing. N-1 answers the op as unknown, keeps the
+     `set-aside:`, `set-aside-on:` and `set-aside-note:` tags through its writes (rule
+     346), and serves a set-aside row with no label. Each version the op writes, the
+     destination of a move of a set-aside decision, and a decision version
+     `namespace.rollback` reinstates with another set-aside state than its head's store
+     their `source_trace` behind the `memory.set_aside:` prefix, which N cuts from every
+     answer, trace filter and carried trace and refuses from a caller. N-1 does neither:
+     it serves such a head's trace with the prefix until N writes the row again, and a
+     version N-1 writes over it keeps the prefix; its exact `source_trace` filter of
+     `memory.list` and `memory.apply` misses that head, and a caller can store a trace
+     with the prefix through N-1, which N then serves without it. A `memory.move` or
+     `namespace.rollback` N-1 serves adds no prefix: the row it writes carries one only
+     where the version it copies already does. N-1 reads no class behind the prefix, so a
+     move it serves of an extracted or observed row whose trace carries one stores the
+     destination `asserted`. N's `memory.redact` drops the `set-aside-note:` tag from
+     every version it rewrites and keeps the other tags; a version holding the live
+     head's text keeps its note, as it keeps its text. A redaction N-1 serves leaves the
+     note on the versions it rewrites: the same redaction run again on N drops it from
+     the version it names, and a later copy N-1 already scrubbed keeps it until the row
+     is erased. **Rollback**: the tags stay, and N-1 serves them as plain tags; a stored
+     trace keeps its prefix, served as above, and so does each version N-1 writes over
+     it. Erasure covers the rows and versions (the memory step), and the op writes no
+     edge and no record. The mixed-version gate does not check this rule.
+
+400. **Decision marks are written by N's decision-link pass, and erasures settle them**
+     (no migration): the `doc_decision_links` worker writes `decision` marks only while
+     `decision_gate.links_open` reads `fleet_at(ch, DECISION_LINKS_MIGRATION)` true;
+     before, its pass returns at once. Every build at or above rule 336 reads those
+     marks. Its cursor is a JSON shape of its own in its worker's status row, which no
+     other worker reads. N's erasure and decision-purge focus items carry `settle: true`
+     beside `docs`; a build below N serves such an item as a plain documents item and
+     deletes it, so a part it leaves open closes at the document's next write (a part
+     whose key the text no longer links, an `erased:<i>` key included, closes, rule 361),
+     and the namespace step that wrote the item, run by N, has already scrubbed the
+     erased namespace's addresses. An erasure step run by a replica at or above rule 336
+     and below N deletes the `rests_on` link rows but neither scrubs the mark rows nor
+     writes a `settle` item: the resting pages' open-marks rows and `decision` episodes
+     keep the erased namespace's addresses, and an open part stays open until the
+     document's next write closes it, a close that writes the address into versions newer
+     than the census. `loom erasure-re-verify` on N counts and `--resume` repairs that
+     residue for a namespace saga by one rule: a `decision` mark row of another namespace
+     is residue when its newest version (`FINAL`) names an address in the erased
+     namespaces whose decision holds no row (`key_states` `exists` False), whenever that
+     version was written (`resting_documents.erased_residue`). The count adds those rows
+     to the living documents count; `--resume` deletes up to the census as before, then
+     rewrites exactly those addresses to `erased:<i>` in the pages' mark rows, newest
+     version with no time cut (`steps_living_documents.scrub_decision_addresses`), and
+     queues the pages as `settle` items. So an address carried past the census is counted
+     and scrubbed, and a reference to a decision recorded since in a namespace of the same
+     name (a re-added repository's trunk) is not. A user saga such a replica ran leaves
+     its pages unsettled: their parts close at the next write, and an address whose
+     decision holds no row stays in their mark rows. **Rollback** as rule 336. The
+     mixed-version gate does not check this rule.
+
+401. **A refusal of the gates names the scope a request sent as one quoted name** (no
      migration, no stored form): N's role gate, collection gate, member claim, history
      policy and code or tracker index refusals name the org and namespace the request
      sent as `'<org>/<namespace>'`, between single quotes with each quote mark,

@@ -1622,7 +1622,7 @@ _LEFT = (
 )
 # Waits for rows a pass holds before the step fails and the saga runs it again: a pass that
 # takes them again after each wait is one whose sends ClickHouse does not answer.
-_OUTBOX_WAITS = 3
+_OUTBOX_WAITS = 3  # not a setting: the saga's next run of the step is the next try
 
 
 async def delete_pg_task_outbox_by_namespace(org: str, namespace: str | Sequence[str]) -> int:

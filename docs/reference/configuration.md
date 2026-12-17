@@ -677,6 +677,7 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_DOC_ANCHORS_RECONCILE_CONCURRENCY` | `int` | `8` |  | Documents the reconcile pass re-parses at once (index reads overlap; parsing shares one core with the follow pass). |
 | `LOOM_CODE_DOC_ANCHORS_RECONCILE_BATCH` | `int` | `2000` |  | Documents one reconcile page reads (re-parsing only those whose parse is behind). |
 | `LOOM_CODE_DOC_ANCHORS_RECONCILE_CYCLE_SECONDS` | `int` | `21600` |  | Seconds an org's reconcile rests after a full cycle that re-parsed nothing; a crash-repair probe still runs every 10 minutes while it rests. |
+| `LOOM_CODE_DOC_DECISION_LINKS_INTERVAL_SECONDS` | `int` | `20` |  | Seconds between decision-link passes, which mark documents resting on a decision that changed (enabled with code_doc_anchors_enabled). |
 
 ### Dependents, closure repair and call guards
 

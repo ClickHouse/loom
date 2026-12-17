@@ -2265,6 +2265,10 @@ settings:
   # crash-repair probe still runs every 10 minutes while it rests. [restart]
   # code_doc_anchors_reconcile_cycle_seconds: 21600
 
+  # Seconds between decision-link passes, which mark documents resting on a decision
+  # that changed (enabled with code_doc_anchors_enabled). [restart]
+  # code_doc_decision_links_interval_seconds: 20
+
   # --- dependents, closure repair and call guards ---
 
   # After a commit, re-extract edges only on untouched files whose call sites or edges
