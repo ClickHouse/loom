@@ -2,10 +2,11 @@
 `server/auth/pg_claims.py`): every read and change goes to Postgres and none to ClickHouse
 or Keeper, a change answers from its own statement, a cancelled swap is undone and an
 advance kept, a command refuses while the upgrade's step that copies the KeeperMap has not
-passed, and a failing Postgres is Busy. Device starts are bounded by `claims.DEVICE_STARTS`, reported as
-`oauth_signin_state_full` with the Postgres text and never as `auth_attempts_full`. Under
-ClickHouse-only the statements are main's. The statements themselves run on a real
-Postgres in tests/integration/test_oauth_signin_state_pg.py; here `pg_claims` is faked."""
+passed, and a failing Postgres is Busy. Device starts are bounded by `claims.DEVICE_STARTS`,
+reported as `oauth_signin_state_full` with the Postgres text and never as
+`auth_attempts_full`. Under ClickHouse-only the statements are main's. The statements
+themselves run on a real Postgres in tests/integration/test_oauth_signin_state_pg.py; here
+`pg_claims` is faked."""
 
 from __future__ import annotations
 
@@ -457,6 +458,8 @@ async def test_each_page_is_dropped_from_keeper_once_its_insert_returned(
 async def test_a_failed_insert_drops_nothing_and_closes_the_stream(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The stream holds more than a page, so only the copy's close on the failed insert can
+    log "closed", and k1 is never read."""
     log: list[Any] = []
 
     async def copy_rows(page: list[dict[str, Any]]) -> int:
@@ -465,8 +468,9 @@ async def test_a_failed_insert_drops_nothing_and_closes_the_stream(
     async def forget(ch: Any, page: list[dict[str, Any]]) -> None:
         raise AssertionError("a key dropped that Postgres may not hold")
 
-    rows = [{"claim_key": "k0", "value": "v", "expires_at": 0}]
+    rows = [{"claim_key": f"k{i}", "value": "v", "expires_at": 0} for i in range(2)]
     monkeypatch.setattr(claims, "_keeper_keys", _keeper(rows, log))
+    monkeypatch.setattr(claims, "_COPY_PAGE", 1)
     monkeypatch.setattr(pg_claims, "copy_rows", copy_rows)
     monkeypatch.setattr(claims, "_forget", forget)
     with pytest.raises(ConnectionError):

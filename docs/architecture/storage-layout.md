@@ -1996,14 +1996,14 @@ table is read and written in Postgres alone; ClickHouse-only keeps its table and
 The step that copies `oauth_signin_state` (`copy_step` in `server/auth/claims.py`) carries
 the KeeperMap's keys in one page call. Every read of a KeeperMap lists the whole table in
 Keeper, so the step reads the keys by one streamed statement cut into pages, inserts each
-page's unexpired keys, and once that insert has committed drops every key the page read
-from Keeper, expired or not: a step cut short reads only the keys not yet moved, and no key
-stays in Keeper, which has no TTL and no sweep under the Postgres authority. The step's lock
-keeps the stream read back to back, since ClickHouse closes a response left unread for
-`http_send_timeout`. No erasure reaches a key, and a command that reaches sign-in state
+page's unexpired keys, and once that insert has committed drops every key the page read from
+Keeper, expired or not: a step cut short reads only the keys not yet moved, and no key stays
+in Keeper, which has no TTL and no sweep under the Postgres authority. Only a page's insert
+and drop run between two reads of the stream, since ClickHouse closes a response left unread
+for `http_send_timeout`. No erasure reaches a key, and a command that reaches sign-in state
 refuses until the step has passed (`require_passed` in `server/core/mode_steps.py`). From
-then on the table is read and written in Postgres alone; ClickHouse-only keeps its
-KeeperMap and paths.
+then on the table is read and written in Postgres alone; ClickHouse-only keeps its KeeperMap
+and paths.
 
 ### Restores
 
