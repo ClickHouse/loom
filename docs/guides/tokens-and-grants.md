@@ -598,6 +598,10 @@ be admitted at once on an open namespace) and decides as below:
 | `approval` | pending        | pending                 |
 | `closed`   | refused        | refused                 |
 
+From a terminal, `loom namespace join <ns>` asks for `viewer` (granted at once on an open
+namespace), and `--role writer` or `--role admin` asks for more; it prints the role you
+hold and a request that waits, with the admins who can approve it.
+
 A restricted namespace (by its directory row or, for a repository, its config) admits
 nobody at once: unless its rule is `closed`, a join for more than a caller holds there
 waits for an admin, as on `approval`, and to a caller with no grant or request there it

@@ -4529,6 +4529,11 @@ fn knowledge_restore() {
         "knowledge.restore:reason"
     );
     assert_eq!(
+        encoded["moved_to"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.restore:moved_to"
+    );
+    assert_eq!(
         encoded["purge_cause"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.restore:purge_cause"
@@ -9642,6 +9647,39 @@ fn memory_set_aside() {
         encoded["notes_settled"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.set_aside:notes_settled"
+    );
+}
+#[test]
+fn memory_chain() {
+    let value: clickhouse_loom::MemoryChainInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"memory_key\":\"sample\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::MemoryChainOutput =
+        serde_json::from_str("{\"seed\":\"sample\",\"nodes\":[],\"edges\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["seed_decision"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.chain:seed_decision"
+    );
+    assert_eq!(
+        encoded["suggested"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.chain:suggested"
+    );
+    assert_eq!(
+        encoded["not_shown"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.chain:not_shown"
+    );
+    assert_eq!(
+        encoded["cut"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "memory.chain:cut"
     );
 }
 #[test]

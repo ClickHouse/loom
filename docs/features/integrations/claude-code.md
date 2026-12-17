@@ -599,7 +599,7 @@ An agent follows its project's instruction file. It rarely calls a tool because 
 listing, a skill's description or a server's startup instructions suggest it. In a
 repository whose `CLAUDE.md` says nothing about Loom, the code index is connected and the
 agent rarely searches it.
-Setup writes the missing lines where prompts get no code pointers, and none
+Setup prints the lines to add where prompts get no code pointers, and none
 [where they do](#where-prompts-get-pointers). In a session in the repository, run:
 
 ```text
@@ -607,36 +607,55 @@ Setup writes the missing lines where prompts get no code pointers, and none
 ```
 
 The skill runs only when you invoke it. It runs the plugin's `bin/loom-setup.mjs`, which
-writes one block between two markers into the repository's `CLAUDE.md` (at the root, or
-under `.claude/` where the repository keeps it there) and creates the file when there is
-none. Where `CLAUDE.md` imports `AGENTS.md` with a line `@AGENTS.md`, the block goes into
-`AGENTS.md`, so a repository that Codex also works in keeps one copy. A block that one of
-those files already holds stays in that file. A block setup adds goes above a block
-[`loom instructions sync`](agent-instructions.md#one-source-for-every-client) generated (one
-that opens with a `<!-- loom-sync: generated from` line), so the copy stays below it; a
-block already below one is updated where it is. Nothing outside the markers changes, apart
-from the two `CLAUDE.md` cases below, the block takes the file's line endings, and no
-server is called. The block applies from the next session. Commit the file: teammates get
-the block from the repository.
+changes no file: it prints one block between two markers and the file it belongs in, the
+repository's `CLAUDE.md` (at the root, or under `.claude/` where the repository keeps it
+there), for you to paste. To have setup make the change itself, run it with `--write`:
 
-Claude Code reads a repository's `AGENTS.md` (at the root, or under `.claude/`) only where
-it finds no `CLAUDE.md` that holds text; text inside HTML comments does not count. The
-rule was checked on Claude Code 2.1.333; in a session, `/context` lists the instruction
-files it loaded. In a repository that has `AGENTS.md` and no `CLAUDE.md`, or one without
-text, setup therefore writes the block into `AGENTS.md` and creates no `CLAUDE.md`: a
-`CLAUDE.md` holding only the block would replace the repository's own instructions in
-every session. Where prompts get no pointers and a `CLAUDE.md` holds only the block beside
-an `AGENTS.md` with text of its own, the session-start line and `/clickhouse-loom:loom-status` say
-that `AGENTS.md` is not read, and the next `/clickhouse-loom:loom-setup` deletes that `CLAUDE.md` and
-puts the block in `AGENTS.md`. A `CLAUDE.md` with a line of your own stays, and so does the
-rule that it replaces `AGENTS.md`: import `AGENTS.md` from it to have both read.
+```text
+/clickhouse-loom:loom-setup --write
+```
+
+With `--write` it writes the block into that file and creates the file when there is
+none. Setup deletes no file, with or without `--write`. Where `CLAUDE.md` imports
+`AGENTS.md` with a line `@AGENTS.md`, the block goes into `AGENTS.md`, so a repository
+that Codex also works in keeps one copy. A block that one of those files already holds
+stays in that file. A block setup adds goes above a block
+[`loom instructions sync`](agent-instructions.md#one-source-for-every-client) generated
+(one that opens with a `<!-- loom-sync: generated from` line), so the copy stays below
+it; a block already below one is updated where it is. Nothing outside the markers
+changes, apart from the two `CLAUDE.md` cases below, the block takes the file's line
+endings, and no server is called. Without `--write`, setup prints the same change in
+those cases: what to take out, what to add and where. The block applies from the next
+session. Commit the file: teammates get the block from the repository.
+
+Claude Code reads a repository's `AGENTS.md` (at the root, or under `.claude/`) only
+where it finds no `CLAUDE.md` that holds text; text inside HTML comments does not count.
+The rule was checked on Claude Code 2.1.333; in a session, `/context` lists the
+instruction files it loaded. In a repository that has `AGENTS.md` and no `CLAUDE.md`, or
+one without text, setup therefore puts the block in `AGENTS.md` and creates no
+`CLAUDE.md`: a `CLAUDE.md` holding only the block would replace the repository's own
+instructions in every session. Where prompts get no pointers and a `CLAUDE.md` holds only
+the block beside an `AGENTS.md` with text of its own, the session-start line and
+`/clickhouse-loom:loom-status` say that `AGENTS.md` is not read, and
+`/clickhouse-loom:loom-setup` says to take the block out of that `CLAUDE.md` and put it
+in `AGENTS.md`. With `--write` it makes that change and leaves the `CLAUDE.md` empty, for
+you to delete. A `CLAUDE.md` reached through a symbolic link (the file or its `.claude`
+folder), one an `AGENTS.md` links to, or one with a hard link, is a layout of your own:
+setup does not clear it, since emptying it would empty the file it shares, and the
+session-start line, the status and setup name the file it shares, say that `AGENTS.md` is
+not read and say to move the block and change the link. Setup still updates the block in
+such a file, and takes it out where prompts get pointers or with `--remove`. A change
+setup makes through a link lands in the file the link names, and its line names that
+file; the line for a file with a hard link says its other name changes too. A `CLAUDE.md`
+with a line of your own stays, and so does the rule that it replaces `AGENTS.md`: import
+`AGENTS.md` from it to have both read.
 
 Claude Code has that rule from 2.1.277, and from 2.1.281 on every model provider and with
 telemetry off, as the default of its **Project instructions** setting in `/config`. An
 older client reads `AGENTS.md` only through a `CLAUDE.md` that imports it, and so does one
 whose setting reads `CLAUDE.md` alone (`claude-md` on Claude Code 2.1.333). Setup and
 `/clickhouse-loom:loom-status` read the repository's files, not the client's version or that setting:
-on such a client they still write the block into `AGENTS.md` and report it as held. There,
+on such a client they still put the block in `AGENTS.md` and report it as held. There,
 add a `CLAUDE.md` at the root holding the line `@AGENTS.md` and commit it: every client
 then reads both files, and the block stays in `AGENTS.md`. Where the setting drops project
 instructions (`managed-only`), Claude Code loads no instruction file of the repository, so
@@ -669,20 +688,21 @@ folder, whether or not you approved imports from outside the checkout. From the 
 `CLAUDE.local.md` it follows an import of a path inside the checkout through a symbolic
 link there or under another letter case (all checked on Claude Code 2.1.335 on macOS only).
 Setup counts no other import through a symbolic link. Where prompts get no pointers and no
-file of yours imports `AGENTS.md`, setup adds the line `@AGENTS.md` to the `CLAUDE.md` at
-the root: it creates the file where there is none, and a `CLAUDE.md` that held only the
-block becomes that one line. Your sessions then read the repository's `AGENTS.md`, which
-they did not before. Every machine reads the two files, with or without a file of its own
-above the checkout, so commit them together.
+file of yours imports `AGENTS.md`, setup prints the line `@AGENTS.md` for the `CLAUDE.md` at
+the root, and with `--write` adds it: it creates the file where there is none, and a root
+`CLAUDE.md` that held only the block becomes that one line (a `.claude/CLAUDE.md` that
+did stays, empty). Your sessions then read the repository's `AGENTS.md`, which they did
+not before. Every machine reads the two files, with or without a file of its own above
+the checkout, so commit them together.
 
-Where a teammate's setup wrote the block into `AGENTS.md`, your machine has such a file and
-prompts get no pointers, the session-start line and `/clickhouse-loom:loom-status` say that the block
-is not read and name the file that keeps it unread, and `/clickhouse-loom:loom-setup` adds the line.
-`--remove` takes the block out and leaves the import line. A block in an `AGENTS.md` that
-a later `CLAUDE.md` with text
-does not import is the one Codex reads: setup under Claude Code writes its own into that
-`CLAUDE.md`, and `--remove` there leaves the `AGENTS.md` one to the Codex plugin's
-`$loom-setup --remove`.
+Where a teammate's setup wrote the block into `AGENTS.md`, your machine has such a file
+and prompts get no pointers, the session-start line and `/clickhouse-loom:loom-status`
+say that the block is not read and name the file that keeps it unread, and
+`/clickhouse-loom:loom-setup` prints the line. `--remove --write` takes the block out and
+leaves the import line. A block in an `AGENTS.md` that a later `CLAUDE.md` with text does
+not import is the one Codex reads: setup under Claude Code puts its own in that
+`CLAUDE.md`, and `--remove --write` there leaves the `AGENTS.md` one to the Codex
+plugin's `$loom-setup --remove --write`.
 
 Where prompts get no code pointers ([`prompt_pack`](#what-a-prompt-gets) off, or at its
 default a checkout whose own repository no lookup has found in an index), and where the
@@ -720,8 +740,8 @@ callers and the tests linked to it.
 The block is the same for the `code` and `both` [modes](#modes) and names code tools
 only. Memory needs no line: the hooks put the session primer and the first prompt's
 recall into the session, and a line asking for `loom_context_pack` would fetch the same
-context again. Besides a checkout whose prompts get pointers, setup writes nothing, and
-says why, in three cases:
+context again. Besides a checkout whose prompts get pointers, setup has no block to add,
+and says why, in three cases:
 
 - **`memory` mode**, which leaves the code index out: its MCP entry lists no code tool.
 - **A checkout that a session looked up and found in no index**, where the search has
@@ -731,26 +751,35 @@ says why, in three cases:
 
 What a run of setup does and leaves alone:
 
-- **Idempotent.** A second run changes nothing. After a plugin update changes the
-  wording the same command replaces the block in place; after the `prompt_pack` option
-  changes, or the repository's index becomes ready, it writes the block or removes it.
-- **Removable.** `/clickhouse-loom:loom-setup --remove` takes the block out and deletes a file it
-  leaves empty, which its line then names as deleted.
+- **Prints by default.** Without `--write` setup changes no file. Where prompts get the
+  index's pointers it first prints a line naming `prompt_pack`. Then it prints a `loom:`
+  line for each change (the block to add, replace or remove and the file, a line to add),
+  one that says it changed no file and any repository-documents line, then the block.
+- **Idempotent.** A second run with `--write` changes nothing. After a plugin update
+  changes the wording the same command replaces the block in place; after the
+  `prompt_pack` option changes, or the repository's index becomes ready, it writes the
+  block or removes it.
+- **Removable.** `/clickhouse-loom:loom-setup --remove` prints how to take the block out, and with
+  `--write` takes it out. A file the removal leaves with nothing else stays, empty: setup
+  deletes no file. While an emptied `CLAUDE.md` stays in a repository with no `AGENTS.md`,
+  `/clickhouse-loom:loom-promote` writes its rules there.
 - **A file it cannot change safely stops it.** Setup names the file, exits with an
-  error and leaves the file as it is in four cases: a start marker with no end marker
+  error and changes no file in four cases: a start marker with no end marker
   after it, or the reverse (a `<!-- loom:start` that is not a whole marker line counts,
   also in your own text); more than one block; bytes that are not UTF-8; a file that
   cannot be read. Delete the stray marker line or the extra block, or save the file as
   UTF-8, and run setup again.
 - **Reported when missing, outdated or not needed.** SessionStart says so in one line, once a day for each
-  checkout, and `/clickhouse-loom:loom-status` shows an `instructions` warning; both name the
-  command. Neither appears in memory mode or in a checkout a lookup found in no index,
-  nor where prompts get pointers and the file holds no block. The SessionStart line
-  appears only when that session's own lookup found the checkout in an index: not in a
-  checkout with no git remote, with `LOOM_CODE_MAP=false`, or when the lookup did not
-  answer. `LOOM_SETUP_LINE=off` drops the SessionStart line, for a repository that
-  declines the block and for a harness that runs each session in a fresh directory. No
-  hook writes to the repository.
+  checkout, and `/clickhouse-loom:loom-status` shows an `instructions` warning; both name
+  the command, except, where prompts get no pointers, for a `CLAUDE.md` a link shares,
+  where they say to move the block yourself. Neither appears in memory mode or in a
+  checkout a lookup found in no index, nor where prompts get pointers and the file holds
+  no block. The SessionStart line appears only when that session's own lookup found the
+  checkout in an index: not in a checkout with no git remote, with `LOOM_CODE_MAP=false`,
+  or when the lookup did not answer. `LOOM_SETUP_LINE=off` drops the SessionStart line,
+  for a repository that declines the block and for a harness that runs each session in a
+  fresh directory. No hook writes to the repository, and the command the line names
+  prints the change without making it.
 - **Repository documents off.** When the session's lookup found that the repository's
   own Markdown files are not Loom documents, setup prints one more line: `loom:` and the
   server's notice, which says what turning them on does and who can, with the
@@ -758,9 +787,9 @@ What a run of setup does and leaves alone:
   command for an admin of the repository. The skill relays the line as it is; the person
   runs the command in their own terminal, and the plugin never runs it or calls
   `code.repo.set_documents`. `--remove` prints no notice.
-- **Scripted setup.** Run `node <plugin root>/bin/loom-setup.mjs` from the repository.
-  Setup uses the Claude MCP endpoint's mode or the mode saved by the last session.
-  Without either, it uses `LOOM_MODE`.
+- **Scripted setup.** Run `node <plugin root>/bin/loom-setup.mjs --write` from the
+  repository. Setup uses the Claude MCP endpoint's mode or the mode saved by the last
+  session. Without either, it uses `LOOM_MODE`.
 
 The block leaves the agent its own tools: it reads working-copy changes locally, and
 checks what Loom returns against the files. An instruction guides the agent's choice; it does not prove a lookup
@@ -768,22 +797,21 @@ occurred.
 
 ### Where prompts get pointers
 
-Where prompts get the code index's pointers ([`prompt_pack`](#what-a-prompt-gets): at
-its default in a checkout whose own repository is indexed, or `on`) setup writes no
-block, and removes the one it finds as `--remove` does. Where that deletes a `CLAUDE.md`
-that held only the block, Claude Code reads the `AGENTS.md` beside it, so a block in
-that file goes in the same run. A line that imports `AGENTS.md` stays, also where the
-removal deleted that file: it may be your own. Neither setting covers an index that is
-still being built or that stopped on an error: searches of it are incomplete, so a
-prompt there may get no pointers. The `pointers` line of `/clickhouse-loom:loom-status` warns of
-such an index, and setup writes the block there until a lookup finds the index ready.
-The prompt hook has searched the
-index with the prompt before the agent reads it and put what it found beside the prompt
-([what the hooks do](#what-the-hooks-do), `loom-prompt-pack.mjs`). The pointer block of
-a search answer says on its first line that its paths and line ranges are candidates to
-check and that a search is for a task none of them fits. A block in the instruction file
-would say that again on every request of every session, and a file setup created for it
-would bring the client's framing of an instruction file with it.
+Where prompts get the code index's pointers ([`prompt_pack`](#what-a-prompt-gets): at its
+default in a checkout whose own repository is indexed, or `on`) setup adds no block, and
+shows the one it finds to remove, as `--remove` does; `--write` removes it. Where that
+leaves a `CLAUDE.md` without text, Claude Code reads the `AGENTS.md` beside it, so a
+block in that file goes in the same run. A line that imports `AGENTS.md` stays: it may be
+your own. Neither setting covers an index that is still being built or that stopped on an
+error: searches of it are incomplete, so a prompt there may get no pointers. The
+`pointers` line of `/clickhouse-loom:loom-status` warns of such an index, and setup
+prints the block there until a lookup finds the index ready. The prompt hook has searched
+the index with the prompt before the agent reads it and put what it found beside the
+prompt ([what the hooks do](#what-the-hooks-do), `loom-prompt-pack.mjs`). The pointer
+block of a search answer says on its first line that its paths and line ranges are
+candidates to check and that a search is for a task none of them fits. A block in the
+instruction file would say that again on every request of every session, and a file setup
+created for it would bring the client's framing of an instruction file with it.
 
 Not every prompt there gets that line. The answer to a named definition, callers or
 impact question opens with a line of its own, which names neither the check nor the
@@ -803,17 +831,18 @@ adds to a prompt names `loom_code_edit_context`. The tool listing names both and
 
 Setup reads the `prompt_pack` option of the last session that started with the plugin,
 since Claude Code gives a skill's shell no install option. Codex and a hand-wired client
-have no option: there setup reads `LOOM_PROMPT_PACK`. Under `on` it writes no block.
-Under `auto`, the default, it writes none where the hooks' last repository lookup found
+have no option: there setup reads `LOOM_PROMPT_PACK`. Under `on` it adds no block.
+Under `auto`, the default, it adds none where the hooks' last repository lookup found
 the checkout's own repository in an index of the Loom they talk to, which is where its
 prompts get pointers, and the block anywhere else; it makes no lookup of its own. Under
-`off` it writes the block, and under either other setting where that lookup found an
-index that is not ready. Under `on` a block the file holds otherwise counts as one to remove:
-the SessionStart line and `/clickhouse-loom:loom-status` say so, and `/clickhouse-loom:loom-setup` takes it
-out. Under `auto` both leave a current block alone: the block is in a file of the
-repository that a clone of it and a clone of a fork of it share, and the fork's prompts
-get no pointers. They still name a block from an older plugin or with edits, and a
-`CLAUDE.md` that holds only the block beside an `AGENTS.md` with text of its own. Commit
+`off` it adds the block, and under either other setting where that lookup found an index
+that is not ready. Under `on` a block the file holds otherwise counts as one to remove:
+the SessionStart line and `/clickhouse-loom:loom-status` say so, and
+`/clickhouse-loom:loom-setup` shows how to take it out, and takes it out with `--write`.
+Under `auto` both leave a current block alone: the block is in a file of the repository
+that a clone of it and a clone of a fork of it share, and the fork's prompts get no
+pointers. They still name a block from an older plugin or with edits, and a `CLAUDE.md`
+that holds only the block beside an `AGENTS.md` with text of its own. Commit
 the file as the checkouts most of the team works in need it. Setup's line names what it
 read: the `prompt_pack` setting and, under `auto`, that Loom indexes the checkout's own
 repository. Under `on` the choice between writing the block and removing it depends on
@@ -839,9 +868,9 @@ and does not execute it. Zero explicit calls alone does not establish that Loom 
 Check the setup in this order:
 
 1. Where prompts get no code pointers, check that the repository's `CLAUDE.md`, or its
-   `AGENTS.md` where it has no `CLAUDE.md`
-   or one that imports `AGENTS.md`, holds [the instruction block](#the-instruction-block);
-   `/clickhouse-loom:loom-setup` writes it. Without it the agent rarely calls a Loom code tool. With
+   `AGENTS.md` where no `CLAUDE.md` holds text or one imports `AGENTS.md`, holds [the
+   instruction block](#the-instruction-block); `/clickhouse-loom:loom-setup` prints it,
+   and writes it with `--write`. Without it the agent rarely calls a Loom code tool. With
    it the agent calls `loom_code_search` when its own search misses the code or the task
    names no file or symbol.
    Where prompts get the index's pointers there is no block, and the agent
@@ -1147,7 +1176,7 @@ The plugin's startup instructions name no tool to call first, and its `loom-code
 skill can load automatically. The agent follows the repository's own instruction file
 more reliably than either: where prompts get no code pointers,
 [the instruction block](#the-instruction-block) is the project's policy on when to
-search the index, and `/clickhouse-loom:loom-setup` writes it.
+search the index, and `/clickhouse-loom:loom-setup` prints it, or writes it with `--write`.
 
 A saved fact and an established code reference are separate outcomes. Check the
 returned metadata before claiming a link or change tracking; a file path in prose
@@ -3381,18 +3410,18 @@ counts per repository ([agent use and session timelines](../code-index/agent-use
 
 ## Skills
 
-| Skill                      | Loads when                                                                 | Does                                                                                                                                                                                                                                                                                      |
-| -------------------------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom-code`                | about to grep or open files in an indexed repository                       | which `code.*` op replaces the reflex and how to read its answer; the op for why a line exists, the evidence for a pull request under review, what changed in an area since the person last caught up, and a cited draft of a module's document (`code.draft_doc`, `loom docs from-code`) |
-| `loom-memory`              | a fact is stated, decided or corrected; the end of a substantial task      | what is durable memory and what is scratchpad, how to write a fact a later session can trust, a choice between options as a `decision.record` under the session's run, the decisions a spec, plan or runbook rests on in `decisions`, the end-of-task review                              |
-| `loom-mentor`              | which operation serves documents or records; a hint; "what can Loom do"    | the situation → plane → op map and what each hint code means                                                                                                                                                                                                                              |
-| `loom-optimize`            | "optimize my namespace", "memory search is bad", a namespace-health line   | `namespace.audit`, a plan the owner approves, `memory.move` with redirects ([guide](../../guides/optimize-namespace.md))                                                                                                                                                                  |
-| `loom-session`             | "save this session", "resume", "where was I on this branch"                | lists the saved briefs, restores the one the user picks (the brief with the client's compaction summary, or with `--transcript` every recorded turn as well), or saves one; it never loads a brief unasked                                                                                |
-| `loom-setup`               | only when you run `/clickhouse-loom:loom-setup`; the model cannot load it  | writes, updates or removes [the instruction block](#the-instruction-block) in `CLAUDE.md`, or in the `AGENTS.md` that Claude Code reads (`bin/loom-setup.mjs`); where prompts get the index's pointers it writes none and removes the one it finds                                        |
-| `loom-status`              | a tool says unauthenticated, the primer is missing, "is Loom working?"     | checks the Node runtime (installs it only on your yes), runs the client check, names the one fix                                                                                                                                                                                          |
-| `loom-switch`              | only when you run `/clickhouse-loom:loom-switch`; the model cannot load it | relays the answer of the [switch](#off-the-record) the prompt hook applied, then answers the prompt that followed it                                                                                                                                                                      |
-| `loom-runs`                | only when you run `/clickhouse-loom:loom-runs`; the model cannot load it   | lists your active runs and the questions waiting for you in this session's namespace, and counts those in the other namespaces you read without naming them (`bin/loom-runs.mjs`); never answers one                                                                                      |
-| `improve-loom-for-my-repo` | the end of a session in which the code tools missed                        | turns the session's misses into reproducible findings for maintainers                                                                                                                                                                                                                     |
+| Skill                      | Loads when                                                                 | Does                                                                                                                                                                                                                                                                                           |
+| -------------------------- | -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom-code`                | about to grep or open files in an indexed repository                       | which `code.*` op replaces the reflex and how to read its answer; the op for why a line exists, the evidence for a pull request under review, what changed in an area since the person last caught up, and a cited draft of a module's document (`code.draft_doc`, `loom docs from-code`)      |
+| `loom-memory`              | a fact is stated, decided or corrected; the end of a substantial task      | what is durable memory and what is scratchpad, how to write a fact a later session can trust, a choice between options as a `decision.record` under the session's run, the decisions a spec, plan or runbook rests on in `decisions`, the end-of-task review                                   |
+| `loom-mentor`              | which operation serves documents or records; a hint; "what can Loom do"    | the situation → plane → op map and what each hint code means                                                                                                                                                                                                                                   |
+| `loom-optimize`            | "optimize my namespace", "memory search is bad", a namespace-health line   | `namespace.audit`, a plan the owner approves, `memory.move` with redirects ([guide](../../guides/optimize-namespace.md))                                                                                                                                                                       |
+| `loom-session`             | "save this session", "resume", "where was I on this branch"                | lists the saved briefs, restores the one the user picks (the brief with the client's compaction summary, or with `--transcript` every recorded turn as well), or saves one; it never loads a brief unasked                                                                                     |
+| `loom-setup`               | only when you run `/clickhouse-loom:loom-setup`; the model cannot load it  | prints [the instruction block](#the-instruction-block) to add, update or remove in `CLAUDE.md`, or in the `AGENTS.md` that Claude Code reads (`bin/loom-setup.mjs`), and makes the change only with `--write`; where prompts get the index's pointers it adds none and shows the one to remove |
+| `loom-status`              | a tool says unauthenticated, the primer is missing, "is Loom working?"     | checks the Node runtime (installs it only on your yes), runs the client check, names the one fix                                                                                                                                                                                               |
+| `loom-switch`              | only when you run `/clickhouse-loom:loom-switch`; the model cannot load it | relays the answer of the [switch](#off-the-record) the prompt hook applied, then answers the prompt that followed it                                                                                                                                                                           |
+| `loom-runs`                | only when you run `/clickhouse-loom:loom-runs`; the model cannot load it   | lists your active runs and the questions waiting for you in this session's namespace, and counts those in the other namespaces you read without naming them (`bin/loom-runs.mjs`); never answers one                                                                                           |
+| `improve-loom-for-my-repo` | the end of a session in which the code tools missed                        | turns the session's misses into reproducible findings for maintainers                                                                                                                                                                                                                          |
 
 `loom-session` runs `bin/loom-brief.mjs` (`list`, `get [N | KEY] [--transcript]`,
 `save`); nothing in it runs on its own.
