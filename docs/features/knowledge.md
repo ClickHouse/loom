@@ -5456,6 +5456,22 @@ them; an erasure that finds a row naming an object elsewhere fails rather than l
 bytes. The bucket needs its own backup, and a versioned bucket keeps erased originals until
 a lifecycle rule expires their noncurrent versions ([backup and recovery](../operations/backup-and-recovery.md)).
 
+Under the Postgres authority the catalog row is a Postgres row (`loom.document_catalog`),
+and so is each upload record (`loom.document_uploaders`); the first boot copies both from
+ClickHouse once. `loom.document_blobs` then holds only the bytes of the originals kept in
+ClickHouse, and the copied rows, which no request reads. A write stores the bytes, then
+writes the catalog row. A move's switch changes the catalog row only while it still holds
+the version the walk read, so a write of the same bytes after that read keeps its row,
+and the move then deletes its object. The switch writes ClickHouse nothing: the sweep
+frees the bytes row once no catalog row holds the original's bytes there and it is older
+than `LOOM_DOCUMENT_BLOB_MIN_AGE_SECONDS`, walking `loom.document_blobs` a page at a time
+from where its last pass stopped and sparing a namespace with an active legal hold. The
+sweep's walk of a namespace reads catalog rows a page at a time, less the originals
+ClickHouse still names, at most 25 pages a pass, and the next pass goes on from where it
+stopped; so does its walk across namespaces, when a pass ends at its deadline. After a
+Postgres restore, `loom reconcile` relinks the catalog rows whose bytes the sweep freed to
+their moved objects ([backup and recovery](../operations/backup-and-recovery.md)).
+
 ## Getting files in: the ingest CLI
 
 For a one-off push of a local file, an `s3://` object or an `https://` page,
