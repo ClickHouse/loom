@@ -40,13 +40,14 @@ async def holds_account(org: str, subject: str, *, ch: _CHClient | None = None) 
     """Whether `subject` owns an active namespace of `org`: an account a sign-in signs in
     as (`login._identity_from_rows`)."""
     ch = ch or _default_client()
-    row = await ch.query_one(
-        """
-        SELECT count() AS accounts FROM loom.namespaces FINAL
-        WHERE org = {org:String} AND owner_email = {sub:String} AND active = 1
-        """,
-        params={"org": org, "sub": subject},
-    )
+    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        row = await ch.query_one(
+            """
+            SELECT count() AS accounts FROM loom.namespaces FINAL
+            WHERE org = {org:String} AND owner_email = {sub:String} AND active = 1
+            """,
+            params={"org": org, "sub": subject},
+        )
     return bool(row and int(row.get("accounts") or 0))
 
 

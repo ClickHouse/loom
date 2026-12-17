@@ -153,6 +153,7 @@ SITES = {
     "server/identity/store/namespaces.py::active_kind": "orgs: 503",
     "server/identity/store/namespaces.py::classifications": "orgs: 503",
     "server/identity/store/namespaces.py::fetch_row": "orgs: 503",
+    "server/identity/store/namespaces.py::holds_account": "orgs: 503",
     "server/identity/store/namespaces.py::holds_login_email": "orgs: 503",
     "server/identity/store/namespaces.py::is_active": "orgs: 503",
     "server/identity/store/namespaces.py::labels": "orgs: 503",
