@@ -58,6 +58,7 @@ from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import AuthInsufficientError, PreconditionFailedError
 from server.core.hashing import served_content_sha256
+from server.core.listed_names import quoted_name
 from server.identity.app.policy_gate import gate_row
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemoryVerifyInput, MemoryVerifyOutput
@@ -193,7 +194,7 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
                 detail={
                     "code": "FORBIDDEN",
                     "message": unwielded_note(
-                        f"no access to namespace {input.namespace!r}",
+                        f"no access to namespace {quoted_name(input.namespace)}",
                         await wielding_admits_read(
                             current_auth(), Role.WRITER, input.org, input.namespace
                         ),
