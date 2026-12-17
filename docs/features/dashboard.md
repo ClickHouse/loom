@@ -1075,7 +1075,10 @@ never as its wire name: `set_aside` reads "was set aside on 15 Dec". Inside a gr
 memories are split by the text of the upstream they last stood behind, and each step has
 **Compare** (the text they stood behind, beside the text now or what replaced it, for a
 revision, a supersession or a retirement), **Open upstream**, and, with two memories or
-more, its actions for all of them. Each memory's row has the settles its entry offers,
+more, its actions for all of them. The tab prints its days in UTC, and a time beside a day
+("3 Dec 15:30 UTC") wherever two texts of one day would otherwise read the same. A
+revision's **Compare** labels its two versions **Before** and **After**, each with its
+writer and its written time in UTC. Each memory's row has the settles its entry offers,
 **Edit** and **Open**:
 
 - **Still holds after this change** re-affirms the edge (the entry's `keep_call`).
@@ -2684,13 +2687,28 @@ meeting's UTC day instead and answers one sentence per transcript of that day
 
 **Conflicts**, **Skills** and **Document drafts** show how many wait, from the latest
 counts the rail's Review queue badge adds up, and no number at 0 or before any count is
-read. **Proposals** shows none: for a writer, and in your own namespace, it opens on the
-proposals that wait for your review, fewer than the badge counts.
+read. Conflicts are counted as a person decides them: two memories that are flagged
+against each other are one conflict, not two. **Proposals** shows none: for a writer,
+and in your own namespace, it opens on the proposals that wait for your review, fewer
+than the badge counts.
 
 The Review queue's tabs, in tab-bar order:
 
 - **Conflicts**: pairs of memories that disagree, each with a suggested decision on
-  request, except a sensitive one.
+  request, except a sensitive one. A conflict is two memories that say nearly the same
+  thing with different values; their keys can differ (`deploy.region` and
+  `deploy.primary_region`). The queue lists one line per conflict, named by the keys of
+  both memories, and "Conflict 2 of 3" above the open one counts conflicts the same way. A
+  memory that no listed memory names back is a conflict of its own, and one flagged
+  against by two memories is a conflict with each. A decision is about memory A and
+  settles every conflict A is in: when A is in more than one, the queue names the others
+  it has loaded above the two sides, and their lines go with it. **Swap A and B** makes
+  the other memory of the line side A, so either can be kept. Each side shows when the
+  memory was first written. Above the queue, a card counts the memories in conflict, not
+  the conflicts, by where they stand (waiting for the resolver, judged by the resolver and
+  still open, or flagged by similarity alone) and by where they came from; it is left out
+  while all its counts are zero. **Show resolver suggestions** lists the pairs the
+  resolver judged an update, or says it has no suggestion for these conflicts.
 - **Meetings and chat**: for every role, the meeting and Slack decisions no person
   confirmed yet, and under **Marked wrong** the decisions marked wrong
   ([decisions that wait for review](tasks-and-decisions.md#decisions-that-wait-for-review)).
@@ -2768,8 +2786,11 @@ retirement records, so an older one leaves the tab hidden. The three checks run 
 loads a namespace, and the
 Exceptions check runs again after an allow decision (**Allow both**, or **Both still
 hold** on a restatement); the tabs are not tracked live, so a tab whose last item goes
-stays until the next check. The later paragraphs of this section describe the Skills,
-Reports, Corrections, Proposals, Learnings and Curator tabs.
+stays until the next check. An address that names one of the three tabs
+(`/admin/review_queue?tab=auto`) opens it once its check has answered, even when the
+check found nothing or failed: the tab then says why it is empty, or its own read says
+what failed. Picking another tab hides it again. The later paragraphs of this section
+describe the Skills, Reports, Corrections, Proposals, Learnings and Curator tabs.
 
 The rail lists **Review queue** in Context, after Memories, on a namespace that holds
 memories, for every role: a viewer reads conflicts and proposals there, a writer records
@@ -2779,9 +2800,11 @@ picks the tab as described below. A code or tracker namespace has no entry.
 
 The entry shows a count to a role the dashboard knows on the namespace. That count is the
 review items waiting: open conflicts plus pending proposals, both from the one
-`conflicts.list` count the badge reads (`count_only` answers `total` and `proposals`), plus
-the skill drafts that wait in the namespace, from a `skill.list` count (`open_draft_only`
-with `count_only`, which answers `total` and no row), plus the agents' document drafts
+`conflicts.list` count the badge reads (`count_only` answers `open_conflicts`, the open conflicts
+counted as the Conflicts tab counts them, beside `total`, the conflicted memories, and
+`proposals`; from a replica a release behind, which answers no `open_conflicts`, the entry counts
+`total`), plus the skill drafts that wait in the namespace, from a `skill.list` count
+(`open_draft_only` with `count_only`, which answers `total` and no row), plus the agents' document drafts
 that wait, from a `namespace.worklist` count (`kinds: ["document_draft"]` with
 `count_only`, which answers the kind's `total` and lists nothing). Each draft count is
 read only for a role that decides on such a draft, so a viewer counts conflicts and
@@ -2804,9 +2827,9 @@ skill draft does, it opens on Skills. The address carries the open tab (`?tab=pr
 picked while the count is read, stays over what the count says.
 
 Every client reads the same two counts: `conflicts.list` with `count_only` (`total`, the
-open conflicts, and `proposals`, the pending proposals) and `memory.proposals` with
-`count_only` (`total`, the pending proposals). Each counts inside the caller's
-[read scope](../concepts/identities-and-namespaces.md), so a token limited to one user or
+conflicted memories, `open_conflicts`, the open conflicts, and `proposals`, the pending proposals)
+and `memory.proposals` with `count_only` (`total`, the pending proposals). Each counts
+inside the caller's [read scope](../concepts/identities-and-namespaces.md), so a token limited to one user or
 one session counts that user's or session's rows only. A `conflicts.list` count comes from
 the answering replica's cache and is at most `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S` old (60
 seconds by default) unless the call passes `fresh: true`. HTTP, the SDKs and `loom call`

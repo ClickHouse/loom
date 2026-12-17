@@ -6809,6 +6809,8 @@ pub struct MemoryDeleteOutput {
     pub version: u64,
     #[serde(default = "default_memory_delete_output_found")]
     pub found: bool,
+    #[serde(default = "default_memory_delete_output_next")]
+    pub next: String,
     #[serde(default = "default_memory_delete_output_dependents_tombstoned")]
     pub dependents_tombstoned: Integer,
     #[serde(default = "default_memory_delete_output_dependents_downgraded")]
@@ -7385,6 +7387,12 @@ pub struct MemoryGetOutput {
         deserialize_with = "present_value"
     )]
     pub found: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub next: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -26118,6 +26126,8 @@ pub struct ConflictsListOutput {
     pub next_before_version: Option<Integer>,
     #[serde(default = "default_conflicts_list_output_total")]
     pub total: Option<Integer>,
+    #[serde(default = "default_conflicts_list_output_open_conflicts")]
+    pub open_conflicts: Option<Integer>,
     #[serde(default = "default_conflicts_list_output_proposals")]
     pub proposals: Option<Integer>,
     #[serde(default = "default_conflicts_list_output_backlog")]
@@ -26372,6 +26382,8 @@ pub struct ConflictsResolveOutput {
     pub resolved_at: Option<String>,
     #[serde(default = "default_conflicts_resolve_output_total")]
     pub total: Option<Integer>,
+    #[serde(default = "default_conflicts_resolve_output_open_conflicts")]
+    pub open_conflicts: Option<Integer>,
     #[serde(default = "default_conflicts_resolve_output_ignored_args")]
     pub ignored_args: Vec<String>,
 }
@@ -58251,6 +58263,12 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub next: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub coverage: Option<Option<Coverage>>,
@@ -77661,6 +77679,8 @@ pub enum MineEntryVisibility {
 pub struct MineEntry {
     pub namespace: String,
     pub role: String,
+    #[serde(default = "default_mine_entry_token_role")]
+    pub token_role: Option<String>,
     #[serde(default = "default_mine_entry_status")]
     pub status: String,
     #[serde(default = "default_mine_entry_pending_role")]
@@ -101343,6 +101363,9 @@ fn default_knowledge_search_output_glossary() -> Option<GlossaryResult> {
 fn default_memory_delete_output_found() -> bool {
     serde_json::from_str("true").expect("schema default")
 }
+fn default_memory_delete_output_next() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_delete_output_dependents_tombstoned() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -105161,6 +105184,9 @@ fn default_conflicts_list_output_next_before_version() -> Option<Integer> {
 fn default_conflicts_list_output_total() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_conflicts_list_output_open_conflicts() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_conflicts_list_output_proposals() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -105207,6 +105233,9 @@ fn default_conflicts_resolve_output_resolved_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_conflicts_resolve_output_total() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_conflicts_resolve_output_open_conflicts() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_conflicts_resolve_output_ignored_args() -> Vec<String> {
@@ -113530,6 +113559,9 @@ fn default_namespace_list_output_next_cursor() -> Option<String> {
 }
 fn default_namespace_list_output_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_mine_entry_token_role() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_mine_entry_status() -> String {
     serde_json::from_str("\"active\"").expect("schema default")

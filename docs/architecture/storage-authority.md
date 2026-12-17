@@ -467,8 +467,11 @@ long ago, oldest first (`pg_journal.drop_past`):
    no delivery left. One under way when the drop starts holds those locks, so each copy is
    read after it commits and holds the scrubbed row, or nothing after an erasure. One that
    starts during the drop's copies waits for the locks, then finds the copies and the moved
-   delivery and scrubs or deletes them. A partition a delivery points at after that, or that
-   alone holds a marked revision, is kept.
+   delivery and scrubs or deletes them. An org's deletion locks the rows of each journal
+   batch it walks, in key order, before it deletes them (`org_scope.delete_pg_batch`): a
+   copy under way commits first and is deleted with the batch or after it, and a later one
+   finds the rows gone, so no copy lands behind the walk. A partition a delivery points at
+   after the copies, or that alone holds a marked revision, is kept.
 2. It raises each namespace's floor (`loom.memory_journal_floor`) to the partition's
    highest seq and newest commit time (`through_committed_at`), and its `through_at` to the
    later of the partition's hour end and the horizon's start, where the late carry stopped,
