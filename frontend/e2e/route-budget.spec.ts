@@ -14,9 +14,9 @@ const LONG_TASK_BUDGET_MS = 1500;
 // Every route makes 12 reads besides its own: the shell's health, whoami and namespace
 // list, the header's grants and task counts, and the sidebar's badges (the review count,
 // the skill and the document drafts that wait, the budget, the new agents, the upstream
-// dot and the Runs badge). The most a route reads is 16 times, four of them its own: a
-// Library with documents, Guardrails and Usage read that many. The budget is that ceiling,
-// so one more read on any of those routes fails here.
+// dot and the Runs badge). The most a route reads is 16 times, four of them its own:
+// Guardrails and Usage read that many. The budget is that ceiling, so one more read on
+// either fails here.
 const CALL_BUDGET = 16;
 // The Review queue reads 18 times: its tabs' rows, counts and probes on load (the conflict
 // rows and their count, the restate flags, Learnings, Exceptions, Auto-resolved, Upstream

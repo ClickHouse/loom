@@ -33,6 +33,9 @@ describe("frontmatterFields", () => {
       tags: ["a", "b"],
     });
     expect(frontmatterFields("---\ntags: a, b,\n---\n").tags).toEqual(["a", "b"]);
+    expect(frontmatterFields('---\ntags: "onboarding, people"\n---\n').tags).toEqual(["onboarding", "people"]);
+    // A list at column 0, as a YAML dump writes it, ends at the next key.
+    expect(frontmatterFields("---\ntags:\n- a\n- b\ntitle: T\n---\n")).toEqual({ title: "T", tags: ["a", "b"] });
   });
 
   it("finds nothing without a closed frontmatter, or keys indented under another", () => {

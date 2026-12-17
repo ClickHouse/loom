@@ -205,6 +205,15 @@ describe("Library preview", () => {
     expect(api.fetchKnowledgePreview).not.toHaveBeenCalled();
   });
 
+  it("says a text it could not read, where the text would be", async () => {
+    api.getKnowledge.mockRejectedValue(new Error("unavailable"));
+    render(<Documents />);
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Preview Text only" }));
+    await settle();
+    expect(screen.getByRole("dialog")).toHaveTextContent("The text could not be read; open the document again.");
+  });
+
   it("frames nothing for a type that only downloads", async () => {
     const d = await open({ kind: "download", url: null, contentType: "text/html", size: 4 });
     expect(d.querySelector("iframe")).toBeNull();

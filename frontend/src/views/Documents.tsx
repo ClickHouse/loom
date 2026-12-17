@@ -2423,9 +2423,8 @@ export function Documents() {
     </Suspense>
   );
   // The kinds of file the empty Library offers to take, read only while it offers them.
-  const kinds = fileKinds(
-    useKnowledgeFormatsRead(identity, emptyLibrary && !repository && !knownReadOnly && !noneToRead).formats,
-  );
+  const emptyFormats = useKnowledgeFormatsRead(identity, emptyLibrary && !repository && !knownReadOnly && !noneToRead);
+  const kinds = fileKinds(emptyFormats.formats);
   const emptyDropAllowed = !!shown && !across && writeReason === null && kinds !== "";
   const emptyAdd = (
     <Unavailable reason={writeReason}>
@@ -3455,6 +3454,9 @@ export function Documents() {
             <div className="text-xs text-text-muted px-1 pb-4">
               Document not found — it may have been deleted in another tab.
             </div>
+          )}
+          {showText && !previewLoading && previewEntry && !previewDoc && !pastPanel && (
+            <div className="text-xs text-text-muted px-1 pb-4">The text could not be read; open the document again.</div>
           )}
           {previewEntry && previewDoc?.found && !pastPanel && (
             // Keyed by the document: another one opened starts with an empty form.

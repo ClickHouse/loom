@@ -486,7 +486,7 @@ export function AddDocumentDialog({
   const onContent = (text: string) => {
     setContent(text);
     if (replaceMode) return;
-    const read = frontmatterFields(text);
+    const read = frontmatterFields(text.slice(0, FRONTMATTER_HEAD_BYTES));
     const filled = { title: read.title, tags: read.tags.join(", ") };
     if (title === fromFrontmatter.current.title) setTitle(filled.title);
     if (tagsInput === fromFrontmatter.current.tags) setTagsInput(filled.tags);
@@ -953,7 +953,11 @@ export function AddDocumentDialog({
             <TextField
               id="add-doc-title"
               disabled={busy !== null}
-              label="Title (optional — overrides filename in the Library list)"
+              label={
+                mode === "paste"
+                  ? "Title (shown in the Library list)"
+                  : "Title (optional — overrides filename in the Library list)"
+              }
               value={title}
               onChange={setTitle}
               placeholder="Onboarding guide"

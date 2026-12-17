@@ -12,7 +12,7 @@ const DECISIONS_KEY = /^decisions\s*:/;
 // nothing after it but `\r`.
 const DELIMITER = /^---\r*$/;
 const SCALAR_KEY = (key: string) => new RegExp(`^${key}\\s*:\\s*(.*?)\\s*$`);
-const LIST_ITEM = /^\s+-\s+(.*?)\s*$/;
+const LIST_ITEM = /^\s*-\s+(.*?)\s*$/;
 
 /** A file the extractor reads as Markdown, as `server/core/document_formats.py` names
  *  it: `.md`, `.markdown` or `.mdx`, or the type `text/markdown`. */
@@ -58,7 +58,8 @@ export function frontmatterFields(text: string): { title: string; tags: string[]
   const tagsValue = value("tags");
   let tags: string[] = [];
   if (tagsValue) {
-    tags = tagsValue
+    // Unquoted first: a quoted `"a, b"` is one scalar of two tags.
+    tags = unquoted(tagsValue)
       .replace(/^\[(.*)\]$/, "$1")
       .split(",")
       .map(unquoted);
