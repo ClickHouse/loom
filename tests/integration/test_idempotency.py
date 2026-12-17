@@ -282,12 +282,13 @@ async def test_a_stored_answer_by_id_is_served_while_its_caller_holds_the_grant(
 ) -> None:
     """Fails when `memory.update_by_id` sent again with one key is answered from the
     stored answer after the caller's grant on the namespace that holds the row is
-    revoked, or is not answered from it once the grant is back; or when the stored row
-    does not record that namespace. Without the grant the repeat runs its handler, which
-    answers `updated: false` as for an id no namespace holds, with no replay marker, and
-    leaves the stored answer as it is."""
+    revoked, or is not answered from it once the grant is back; or when the stored
+    ClickHouse row does not record that namespace. Without the grant the repeat runs its
+    handler, which answers `updated: false` as for an id no namespace holds, with no
+    replay marker, and leaves the stored answer as it is."""
     from loom import Agent
 
+    from server.settings import settings
     from tests.integration._resources import unique_org
 
     org = unique_org("idem-by-id")
@@ -323,12 +324,15 @@ async def test_a_stored_answer_by_id_is_served_while_its_caller_holds_the_grant(
         first = await _update()
         assert first.status_code == 200, first.text
         assert first.json()["updated"] is True and "X-Idempotent-Replay" not in first.headers
-        stored = ch_client.query(
-            "SELECT row_namespace FROM loom.idempotency FINAL "
-            "WHERE org = {org:String} AND operation = 'memory.update_by_id'",
-            parameters={"org": org},
-        ).result_rows
-        assert stored == [(ns,)]
+        # Under the Postgres authority the answer is kept in Postgres, where
+        # test_pg_authority.py reads the record.
+        if settings.storage_authority != "postgres":
+            stored = ch_client.query(
+                "SELECT row_namespace FROM loom.idempotency FINAL "
+                "WHERE org = {org:String} AND operation = 'memory.update_by_id'",
+                parameters={"org": org},
+            ).result_rows
+            assert stored == [(ns,)]
         replay = await eventually(
             lambda: _answered(True, True), description="the stored answer to be served"
         )
