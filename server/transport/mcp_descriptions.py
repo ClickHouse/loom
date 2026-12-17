@@ -2629,8 +2629,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "are an org or platform admin; for the org's admins."
     ),
     "calibration.get": (
-        "The search and write thresholds this namespace runs under, and whether its own "
-        "calibration, the deployment's or the settings set them."
+        "The search and write thresholds calibration gives this namespace, and whether its "
+        "own, the deployment's or the settings set them. A conflict or duplicate threshold "
+        "the namespace pins, a memory type's `dedup_threshold` and a search's "
+        "`min_similarity`, or the namespace's default for it, outrank them."
     ),
     "facts.related": (
         "The entities that share a relation with `entity` in the namespace's fact graph, "

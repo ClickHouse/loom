@@ -183,7 +183,7 @@ Fields for every `calibration` op: [operations/calibration.md](operations/calibr
 
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
-| [`calibration.get`](operations/calibration.md#calibrationget) | The search and write thresholds this namespace runs under, and whether its own calibration, the deployment's or the settings set them. | viewer | read | no |  |
+| [`calibration.get`](operations/calibration.md#calibrationget) | The search and write thresholds calibration gives this namespace, and whether its own, the deployment's or the settings set them. | viewer | read | no |  |
 
 ### code
 
