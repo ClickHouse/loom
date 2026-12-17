@@ -445,8 +445,8 @@ class _SlotMemories:
     """The memories slot 1 prints, in the pack's namespace, by id and by key: they leave
     the pack's own sections, so each prints once. Empty for no slot."""
 
-    ids: frozenset[str] = frozenset()
-    keys: frozenset[str] = frozenset()
+    ids: frozenset[str]
+    keys: frozenset[str]
 
     def holds(self, memory_id: str, memory_key: str) -> bool:
         """Whether a section's row is a memory the slot prints. A row is told by its

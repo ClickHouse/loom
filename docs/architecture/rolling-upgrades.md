@@ -7551,13 +7551,14 @@ full stop covers it.
      lists, and a hit's code-link state is read from memory heads inside the read scope**
      (no migration, no stored form): on N a session-start `context.pack` leaves out of
      `memory_stack`, `memories` and `decisions` the memory `out_of_date` lists, by its
-     id, and prints another memory stored under the same key in its section. On N the
-     code-link state of a hit (`code_state`) in `memory.search`, `memory.ask` and
-     `context.pack` is read from memory heads inside the request's read scope; that read
-     changes no field of an answer. A process answers by its own build, so this holds for
-     every pack once every process runs N. `tests/unit/test_context_pack_out_of_date.py`
-     and `tests/unit/test_read_scope_admission.py` check N's side; the mixed-version gate
-     does not check this rule.
+     id, and prints another memory stored under the same key in its section; a search hit
+     whose stored row was not read leaves by its key. On N the code-link state of a hit
+     (`code_state`) in `memory.search`, `memory.ask` and `context.pack` is read from
+     memory heads inside the request's read scope; that read changes no field of an
+     answer. A process answers by its own build, so this holds for every pack once every
+     process runs N. `tests/unit/test_context_pack_out_of_date.py` and
+     `tests/unit/test_read_scope_admission.py` check N's side; the mixed-version gate does
+     not check this rule.
 
 ## What checks them
 
