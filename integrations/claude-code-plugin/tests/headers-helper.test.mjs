@@ -728,6 +728,27 @@ test("a saved token that is not printable ASCII → no bearer, nobody signed up,
   }
 });
 
+test("each reader judges the first token of the sources it is given: beside a token the hooks refuse, a helper given only the saved one sends it", () => {
+  const box = sandbox();
+  fs.mkdirSync(path.join(box.home, ".loom"));
+  fs.writeFileSync(path.join(box.home, ".loom", "config.json"), JSON.stringify({ token: "saved.tok" }));
+  const env = { PATH: process.env.PATH, HOME: box.home, TMPDIR: box.tmp };
+  // A hook is given LOOM_API_KEY: its lookup refuses it, and the saved token does not stand in.
+  const lookup = execFileSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import { tokenLookup } from ${JSON.stringify(new URL("../lib/loom-client.mjs", import.meta.url).href)};
+       console.log(JSON.stringify(tokenLookup()));`,
+    ],
+    { encoding: "utf8", cwd: box.cwd, env: hostEnv({ ...env, LOOM_API_KEY: "sk-made\tup-key" }), stdio: "pipe" },
+  );
+  assert.deepEqual(JSON.parse(lookup), { token: "", kind: "env", refusal: refusalLine("LOOM_API_KEY") });
+  // Claude Code gives its plugin's helper neither the variable nor the option: it reads the saved token.
+  assert.deepEqual(run({}, box).parsed, { Authorization: "Bearer saved.tok" });
+});
+
 test("the token the hook saves or a sign-up hands back is carried only when it is printable ASCII", async () => {
   const write = process.stderr.write;
   const written = [];

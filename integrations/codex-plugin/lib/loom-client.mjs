@@ -33,7 +33,7 @@ import { fileURLToPath } from "node:url";
 // than that, and a shorter grace would kill a fire-and-forget post before it
 // left a slow link.
 import { DEFAULT_BOUND_MS, boundMs, rttCachePath } from "./hook-bounds.mjs";
-import { withoutUserInfo } from "./code-shunt.mjs";
+import { INVISIBLE_CLASS, withoutTrailingSlashes, withoutUserInfo } from "./code-shunt.mjs";
 import { hookClient } from "./hook-client.mjs";
 import { readStdinText } from "./hook-stdin.mjs";
 import { claudeEndpoint, claudeEndpointOrNull, EndpointError, parseEndpoint } from "./mcp-endpoint.mjs";
@@ -390,17 +390,25 @@ export function tokenSourceName(kind) {
   return { env: "LOOM_API_KEY", agent: "the workload-token exchange", option: "the plugin's install option" }[kind];
 }
 
+// What a line shows escaped in the path of a source: the control characters,
+// the two line separators and the characters that render as nothing.
+const NOT_SHOWN = new RegExp(`[\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029${INVISIBLE_CLASS}]`, "gu");
+
+/** `c` as its escape: `\uXXXX`, or `\u{…}` past U+FFFF. */
+function escaped(c) {
+  const hex = c.codePointAt(0).toString(16);
+  return hex.length > 4 ? `\\u{${hex}}` : `\\u${hex.padStart(4, "0")}`;
+}
+
 /** The line that refuses `token`, which the lookup `kind` found, as a header
  *  value: it names the source and holds no part of the token. "" for a token
  *  whose every character is U+0020 to U+007E, and for no token. Nothing is
  *  stripped here: a lookup answers a token without the white space at its
- *  ends. A control character in the path of a source is written escaped. */
+ *  ends. A character in the path of a source that is a control or renders as
+ *  nothing is written escaped. */
 export function tokenRefusal(token, kind) {
   if (/^[\x20-\x7e]*$/.test(String(token || ""))) return "";
-  const source = String(tokenSourceName(kind)).replace(
-    /[\x00-\x1f\x7f-\x9f\u2028\u2029]/g,
-    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
-  );
+  const source = String(tokenSourceName(kind)).replace(NOT_SHOWN, escaped);
   return `Loom: the token from ${source} must be printable ASCII: it holds a line break or another character outside printable ASCII`;
 }
 
@@ -695,11 +703,8 @@ export function repoIdentity(remoteUrl) {
   u = u.replace(/^[^@/]+@/, ""); // git@ / user@
   u = u.replace(/:(\d+)?\//, "/"); // host:port/ → host/ ; host:owner → host/owner
   u = u.replace(/:/, "/");
-  u = u
-    .replace(/\/+$/, "")
-    .replace(/\.git$/i, "")
-    .replace(/\/+$/, "")
-    .toLowerCase();
+  u = withoutTrailingSlashes(u).replace(/\.git$/i, "");
+  u = withoutTrailingSlashes(u).toLowerCase();
   const parts = u.split("/").filter(Boolean);
   if (parts.length < 3) return null;
   const canonical = parts.slice(0, 3).join("/");
@@ -1422,8 +1427,9 @@ function quoted(value, replacement) {
 
 /** `text` with private keys, cloud/GitHub/GitLab/Slack/OpenAI/Anthropic
  *  tokens, secret assignments, bearer and basic credentials, URL passwords,
- *  JWTs and the resolved token itself replaced. */
-export function redactSecrets(text, token = resolveToken()) {
+ *  JWTs and the token itself replaced: by default the one the sources hold
+ *  (`foundToken`), whether or not a header can carry it. */
+export function redactSecrets(text, token = foundToken().token) {
   let s = String(text ?? "");
   if (token && token.length >= 8) s = s.split(token).join("[redacted]");
   s = s
@@ -1442,7 +1448,7 @@ export const REDACT_MARGIN = 16 * 1024;
 
 /** `redactSecrets` over the head of `text` its caller keeps (`max` chars, plus
  *  a margin): a multi-megabyte tool output is not scanned only to be cut. */
-export function redactHead(text, max, token = resolveToken()) {
+export function redactHead(text, max, token = foundToken().token) {
   const s = String(text ?? "");
   let cut = max + REDACT_MARGIN;
   // A secret split by the cut is not matched and stays, unredacted, at the
@@ -1461,7 +1467,7 @@ export function redactHead(text, max, token = resolveToken()) {
 /** `redactSecrets` over the end of `text` its caller keeps (`max` chars, plus
  *  a margin), as `redactHead` does for the start. A secret split by the cut
  *  is not matched and stays at the very start, so the margin is dropped. */
-export function redactTail(text, max, token = resolveToken()) {
+export function redactTail(text, max, token = foundToken().token) {
   const s = String(text ?? "");
   const cut = max + REDACT_MARGIN;
   return s.length <= cut ? redactSecrets(s, token) : redactSecrets(s.slice(-cut), token).slice(REDACT_MARGIN);

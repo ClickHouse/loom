@@ -36,6 +36,7 @@ import {
   readConfigFile,
   redactSecrets,
   resolveServerUrl,
+  tokenRefusal,
   useHooksBase,
   writeConfigMerged,
 } from "./loom-client.mjs";
@@ -351,8 +352,9 @@ export function helperToken(configToken, fileToken = readTokenFile(loomTokenPath
 /** The primer line when Claude Code's MCP header helper will not send the
  *  token the session was given. With that token in LOOM_API_KEY, or in the
  *  file LOOM_API_KEY_FILE names, and not saved (`plan.helperFinds`), the
- *  helper sends another saved token or none, and the fix is to save that
- *  token. Otherwise, when the config's token was saved for another server
+ *  helper sends another saved token, no bearer for a saved one that is not
+ *  printable ASCII, or none, and the fix is to save that token. Otherwise,
+ *  when the config's token was saved for another server
  *  than the MCP entry calls, which refuses it: no notice when this hook has
  *  just written the config's token itself, or when the config names no
  *  server. That remedy depends on whether anything named the entry's server:
@@ -362,7 +364,11 @@ export function installTokenNotice(plan, env = process.env) {
   if (plan.helperFinds) {
     const config = loomConfigPath(env);
     const name = String(env.LOOM_API_KEY || "").trim() ? "LOOM_API_KEY" : "LOOM_API_KEY_FILE";
-    const found = plan.helperFinds === "another" ? "send another token saved there" : "find no token there";
+    const found = {
+      another: "send another token saved there",
+      refused: "send no bearer: the token saved there is not printable ASCII",
+      no: "find no token there",
+    }[plan.helperFinds];
     return redactSecrets(
       `Loom: the hooks use ${name}, which Claude Code does not pass to the loom MCP tools. The tools ` +
         `read ${config}, then ${loomTokenPath({})}, and ${found}. Tell the user once: save the ` +
@@ -411,13 +417,14 @@ export function applyPluginOptions(env = process.env, paths = {}, { envHidden = 
   plan.configHasToken = Boolean(String(existing.token || "").trim());
   // For the notice, the token the helper is not given: LOOM_API_KEY, else the
   // named file's unless the option outranks it for the hooks. "another" token
-  // is what the helper sends in its place, or "no" token.
+  // is what the helper sends in its place, a "refused" one is saved there and
+  // no header carries it, or "no" token.
   const key = String(env.LOOM_API_KEY || "").trim();
   const option = String(env.CLAUDE_PLUGIN_OPTION_TOKEN || "").trim();
   const hidden = envHidden ? key || (option ? "" : keyFileToken) : "";
   const sends = helperToken(existing.token, fileToken);
   let finds = "";
-  if (hidden && sends !== hidden) finds = sends ? "another" : "no";
+  if (hidden && sends !== hidden) finds = !sends ? "no" : tokenRefusal(sends, "config") ? "refused" : "another";
   if (!plan.write) return { ...plan, helperFinds: finds };
   try {
     // The token goes in beside the server named for it, over a url another

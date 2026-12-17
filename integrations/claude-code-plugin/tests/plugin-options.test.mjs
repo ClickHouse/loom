@@ -6,6 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { resolveServerUrl, useHooksBase } from "../lib/loom-client.mjs";
+import { INVISIBLE_RANGES } from "../lib/invisible-ranges.mjs";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -596,6 +597,8 @@ test("a token is carried only when every character is printable ASCII, for every
   }
   // No token is refused nothing.
   assert.equal(tokenRefusal("", ""), "");
+  // An agent's exchanged token is named by its exchange.
+  assert.equal(tokenRefusal("sk-made\tup-key", "agent"), refusalLine("the workload-token exchange"));
 });
 
 test("the first source that holds a token decides: one with a tab inside is refused by its source, and no later one stands in", async () => {
@@ -661,18 +664,70 @@ test("the refusal line is written to standard error once a process, and never in
   });
 });
 
+test("beside a saved token that is not printable ASCII the notice says the Loom tools send no bearer", () => {
+  const dir = tmp();
+  const paths = { configPath: path.join(dir, "config.json"), tokenPath: path.join(dir, "token") };
+  const saved = JSON.stringify({ token: "sk-made\tup-key" });
+  fs.writeFileSync(paths.configPath, saved);
+  const env = { LOOM_API_KEY: "env.tok", LOOM_CONFIG_FILE: paths.configPath };
+  const plan = applyPluginOptions(env, paths, { envHidden: true });
+  assert.equal(plan.reason, "config has a token");
+  assert.equal(plan.helperFinds, "refused");
+  const notice = installTokenNotice(plan, env);
+  assert.ok(notice.includes("and send no bearer: the token saved there is not printable ASCII."), notice);
+  assert.ok(notice.includes(`save the LOOM_API_KEY token as \`token\` in ${paths.configPath} and restart`), notice);
+  assert.doesNotMatch(notice, /sk-made|up-key|env\.tok/);
+  // A saved token is never replaced.
+  assert.equal(fs.readFileSync(paths.configPath, "utf8"), saved);
+  // The same in the token file, which the helper reads after the config.
+  fs.rmSync(paths.configPath);
+  fs.writeFileSync(paths.tokenPath, "sk-made\u00e9up-key\n");
+  assert.equal(applyPluginOptions(env, paths, { envHidden: true }).helperFinds, "refused");
+});
+
+test("a token that is not printable ASCII is still replaced in what a hook keeps or sends", async () => {
+  const odd = "sk-made\tup-key-0001";
+  const said = `the key ${odd} was read`;
+  await withLookup(tmp(), { LOOM_API_KEY: odd }, (m, written) => {
+    // No argument names the token: each redactor finds the one the sources hold.
+    assert.equal(m.redactSecrets(said), "the key [redacted] was read");
+    assert.equal(m.redactHead(said, 200), "the key [redacted] was read");
+    assert.equal(m.redactTail(said, 200), "the key [redacted] was read");
+    // The redactors judge nothing, so they write no line.
+    assert.deepEqual(written, []);
+    assert.equal(m.resolveToken(), "");
+  });
+});
+
 // A Windows file name holds no control character, so no token file has such a path there.
-test("a control character in the path of a refused token's file is written escaped", {
+test("a character in the path of a refused token's file that is not printable is written escaped", {
   skip: process.platform === "win32",
 }, async () => {
+  // Every character the line escapes: the controls, the two line separators
+  // and the characters that render as nothing (the generated ranges).
+  const escaped = new RegExp(
+    `[\\x00-\\x09\\x0b-\\x1f\\x7f-\\x9f\\u2028\\u2029${INVISIBLE_RANGES.map(
+      ([first, last]) => `\\u{${first.toString(16)}}-\\u{${last.toString(16)}}`,
+    ).join("")}]`,
+    "u",
+  );
   const dir = tmp();
-  const named = path.join(dir, "to\u001bken");
-  fs.writeFileSync(named, "sk-madeéup-key\n");
-  await withLookup(dir, { LOOM_API_KEY_FILE: named }, (m, written) => {
-    const { refusal } = m.tokenLookup();
-    assert.equal(refusal, refusalLine(path.join(dir, "to\\u001bken")));
-    assert.doesNotMatch(refusal + written.join(""), /[\x00-\x09\x0b-\x1f\x7f]/);
-  });
+  for (const [character, shown] of [
+    ["\u001b", "\\u001b"],
+    ["\u009b", "\\u009b"],
+    ["\u2028", "\\u2028"],
+    ["\u200b", "\\u200b"],
+    ["\u202e", "\\u202e"],
+    ["\u{e0001}", "\\u{e0001}"],
+  ]) {
+    const named = path.join(dir, `to${character}ken`);
+    fs.writeFileSync(named, "sk-madeéup-key\n");
+    await withLookup(dir, { LOOM_API_KEY_FILE: named }, (m, written) => {
+      const { refusal } = m.tokenLookup();
+      assert.equal(refusal, refusalLine(path.join(dir, `to${shown}ken`)), shown);
+      assert.doesNotMatch(refusal + written.join(""), escaped, shown);
+    });
+  }
 });
 
 test("the integration page's option table names every declared option and no other", () => {

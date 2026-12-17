@@ -24,6 +24,7 @@ import {
   resolveServerUrl,
   tokenId,
   tokenLookup,
+  tokenRefusal,
   tokenSourceName,
   unknownRecallValue,
 } from "../lib/loom-client.mjs";
@@ -85,8 +86,9 @@ export async function clientStatus({
   scope,
   tokenKind = "",
   // The line that refuses the token the lookup found (`tokenLookup().refusal`),
-  // "" for none: the `token` check fails with it, and nothing is said of a
-  // source or asked of the server with a token no header carries.
+  // "" for none: the `token` check fails with it and nothing is asked of the
+  // server with a token no header carries. The `source` line is then printed
+  // only for what the header helper does with a token saved beside it.
   tokenRefused = "",
   // Where the MCP header helper is not given LOOM_API_KEY (`helperEnvHidden`):
   // the token it sends (`helperToken`) and the `url` saved beside a config
@@ -177,14 +179,20 @@ export async function clientStatus({
   } else {
     add("token", "PASS", `${claims.sub || "unknown subject"} @ ${claims.org || "unknown org"}`);
   }
-  if (tokenKind && !tokenRefused) {
-    // The MCP header helper sends the saved token to this server, whatever
-    // the lookup here resolved: another token than this check's, none, or a
-    // config token saved for another server.
+  if (tokenKind && (!tokenRefused || mcpToken)) {
+    // The MCP header helper judges the saved token and sends it to this
+    // server, whatever the lookup here resolved or refused: another token
+    // than this check's, none, one it refuses too, or a config token saved
+    // for another server.
     const saved = String(configUrl || "").trim();
     let warn = "";
     if (mcpToken !== undefined && mcpToken !== token) {
-      warn = `; the loom MCP tools read ${loomConfigPath()}, then ${loomTokenPath({})}, and ${mcpToken ? "send another token" : "find no token"}`;
+      const does = !mcpToken
+        ? "find no token"
+        : tokenRefusal(mcpToken, "config")
+          ? "send no bearer: the token saved there is not printable ASCII"
+          : "send another token";
+      warn = `; the loom MCP tools read ${loomConfigPath()}, then ${loomTokenPath({})}, and ${does}`;
     } else if (saved && !sameServer(saved, serverUrl)) {
       const label = savedServerLabel(saved) || "an invalid server URL";
       warn = `${tokenKind === "config" ? ", which" : `; ${loomConfigPath()}`} names ${label}; this check uses ${serverUrl}`;

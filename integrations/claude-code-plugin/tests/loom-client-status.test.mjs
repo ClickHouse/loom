@@ -336,6 +336,84 @@ test("as a process the script refuses a token of JWT shape that holds a tab, and
   assert.equal(out.includes("up-key") || out.includes(odd.split(".")[1]), false);
 });
 
+test("beside a refused token the source line says what the Loom tools send with the saved one", async () => {
+  const { loomConfigPath, loomTokenPath } = await import("../lib/loom-client.mjs");
+  const run = (mcpToken) =>
+    clientStatus({
+      serverUrl,
+      token: "",
+      tokenKind: "env",
+      tokenRefused: REFUSED_ENV,
+      mcpToken,
+      scope,
+      now,
+      fetchImpl: responses().fetchImpl,
+    });
+  const reads = `token from LOOM_API_KEY; the loom MCP tools read ${loomConfigPath()}, then ${loomTokenPath({})}, and `;
+  // A saved token the helper carries: the tools send it, whatever the hooks' token is.
+  const other = await run("saved.tok");
+  assert.deepEqual(
+    other.checks.map((c) => [c.name, c.grade, c.detail]),
+    [
+      ["server", "PASS", `${serverUrl} answers; build abc123`],
+      ["token", "FAIL", REFUSED_ENV],
+      ["source", "WARN", `${reads}send another token`],
+      ["auth", "WARN", "skipped until server and token pass"],
+      ["flush", "PASS", "no stale capture jobs"],
+    ],
+  );
+  assert.equal(JSON.stringify(other).includes("saved.tok"), false);
+  // A saved token the helper refuses too: the tools send no bearer.
+  const none = await run("sk-made\tup-key");
+  assert.deepEqual(
+    none.checks.find((c) => c.name === "source"),
+    { name: "source", grade: "WARN", detail: `${reads}send no bearer: the token saved there is not printable ASCII` },
+  );
+  assert.doesNotMatch(JSON.stringify(none), /sk-made|up-key/);
+  // Nothing saved: the token line stands alone.
+  assert.equal(
+    (await run("")).checks.some((c) => c.name === "source"),
+    false,
+  );
+});
+
+test("the source line says the Loom tools send no bearer when the saved token is not printable ASCII", async () => {
+  const { loomConfigPath, loomTokenPath } = await import("../lib/loom-client.mjs");
+  const result = await clientStatus({
+    serverUrl,
+    token: token(),
+    tokenKind: "env",
+    mcpToken: "sk-made\u00e9up-key",
+    scope,
+    now,
+    fetchImpl: responses().fetchImpl,
+  });
+  assert.deepEqual(result.checks[2], {
+    name: "source",
+    grade: "WARN",
+    detail:
+      `token from LOOM_API_KEY; the loom MCP tools read ${loomConfigPath()}, then ${loomTokenPath({})}, ` +
+      "and send no bearer: the token saved there is not printable ASCII",
+  });
+  assert.doesNotMatch(JSON.stringify(result), /sk-made|up-key/);
+});
+
+test("as a process, for Claude Code's plugin, the script says the Loom tools send the saved token beside a refused LOOM_API_KEY", async () => {
+  const live = token(Math.floor(Date.now() / 1000) + 3600);
+  const odd = `${live}\tup-key`;
+  const plugin = { CLAUDE_PLUGIN_ROOT: "/plugin" };
+  const out = await statusProcess("claude-code-plugin", { token: live }, { LOOM_API_KEY: odd }, plugin);
+  const checks = JSON.parse(out).checks;
+  assert.deepEqual(
+    checks.filter((c) => c.name === "token"),
+    [{ name: "token", grade: "FAIL", detail: REFUSED_ENV }],
+  );
+  const source = checks.find((c) => c.name === "source");
+  assert.equal(source?.grade, "WARN");
+  assert.ok(source.detail.endsWith("and send another token"), source.detail);
+  assert.equal(out.includes("up-key") || out.includes(live), false);
+});
+
 test("status names a prompt-recall value that names no mode, from the variable or the option a session saved", async () => {
   const run = (unknownRecall) =>
     clientStatus({ serverUrl, token: token(), scope, now, fetchImpl: responses().fetchImpl, unknownRecall });

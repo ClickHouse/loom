@@ -112,14 +112,33 @@ const USER = /[^/?#]*@/y;
 // the authority starts a host in brackets, read whole with the `:` it holds;
 // anywhere else it is a character of the run.
 const NO_PORT = /(?:\[[^\]/?#@]*\]|(?!\[)[^/?#@:]*):(?![0-9]*(?:[/?#]|$))[^@]*@/y;
-// The characters that render as nothing, removed wherever they stand.
-const INVISIBLE = new RegExp(
-  `[${INVISIBLE_RANGES.map(([a, b]) => `\\u{${a.toString(16)}}-\\u{${b.toString(16)}}`).join("")}]`,
-  "gu",
-);
+// The characters that render as nothing, as the body of a character class
+// for a pattern with the `u` flag.
+const classRange = ([a, b]) => `\\u{${a.toString(16)}}-\\u{${b.toString(16)}}`;
+export const INVISIBLE_CLASS = INVISIBLE_RANGES.map(classRange).join("");
+// They are removed wherever they stand.
+const INVISIBLE = new RegExp(`[${INVISIBLE_CLASS}]`, "gu");
 // The white space the server strips at the ends: `\s` without U+FEFF, which is
 // removed above, and with the five separators `\s` lacks.
-const ENDS = /^[\s\x1c-\x1f\x85]+|[\s\x1c-\x1f\x85]+$/g;
+const SPACE = "[\\s\\x1c-\\x1f\\x85]";
+const LEADING_SPACE = new RegExp(`^${SPACE}+`);
+const A_SPACE = new RegExp(SPACE);
+const A_SLASH = /\//;
+
+/** `value` without the run of characters `one` matches at its end. An index
+ *  walks back from the end: a pattern anchored at the end is tried again from
+ *  each character of a run that does not end the value, which costs the
+ *  square of that run. */
+function withoutTrailing(value, one) {
+  let end = value.length;
+  while (end > 0 && one.test(value[end - 1])) end--;
+  return value.slice(0, end);
+}
+
+/** `value` without the slashes at its end. */
+export function withoutTrailingSlashes(value) {
+  return withoutTrailing(value, A_SLASH);
+}
 
 /** The end of `pattern` matched at `at` in `value`, -1 when it does not match there. */
 function endAt(pattern, value, at) {
@@ -139,9 +158,12 @@ function endAt(pattern, value, at) {
  *  plugin's reductions (`repoSlug`, `repoIdentity` in lib/loom-client.mjs, the
  *  candidates of lib/repo-scope.mjs) reduce the value read here. */
 export function withoutUserInfo(remoteUrl) {
-  const value = String(remoteUrl || "")
-    .replace(INVISIBLE, "")
-    .replace(ENDS, "");
+  const value = withoutTrailing(
+    String(remoteUrl || "")
+      .replace(INVISIBLE, "")
+      .replace(LEADING_SPACE, ""),
+    A_SPACE,
+  );
   const scheme = endAt(SCHEME, value, 0);
   if (scheme < 0) return value;
   // Each cut starts where the last one ended: the value is never rebuilt.
@@ -158,9 +180,7 @@ export function withoutUserInfo(remoteUrl) {
 /** owner/name from any git remote URL shape, read without its user info,
  *  lower-cased, without a trailing `/` or `.git`; "" if unparseable. */
 export function repoSlug(remoteUrl) {
-  const u = withoutUserInfo(remoteUrl)
-    .replace(/\/+$/, "")
-    .replace(/\.git$/, "");
+  const u = withoutTrailingSlashes(withoutUserInfo(remoteUrl)).replace(/\.git$/, "");
   const m = u.match(/[:/]([^/:]+)\/([^/]+)$/);
   return m ? `${m[1]}/${m[2]}`.toLowerCase() : "";
 }

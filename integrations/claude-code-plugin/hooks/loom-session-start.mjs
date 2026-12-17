@@ -115,6 +115,7 @@ import {
   ownsMcpEntry,
   primerBundleBudget,
   recallFollows,
+  refusedStartOutput,
   scopedEndedAnswered,
   scopedEndedSince,
   sessionStartOutput,
@@ -221,6 +222,8 @@ async function main() {
   // MCP header helper of Claude Code's plugin; write it once to
   // ~/.loom/config.json, where the helper (and the CLI, the SDK) read it.
   // Before the token check below, so this very session's hooks use it too.
+  // A token the check refuses is saved as well: the helper then finds a
+  // token, refuses it too and signs nobody up beside it.
   // Where `helperEnvHidden` is false (a hand-wired client, Codex, an agent)
   // the two variables are not saved and no notice is printed.
   const envHidden = helperEnvHidden();
@@ -266,9 +269,10 @@ async function main() {
   let token = found.token;
   let firstSessionNotice = "";
   if (found.refusal) {
-    // A token a header cannot carry is still a token: the session is told
-    // which source holds it, nobody is signed up beside it, nothing is sent.
-    process.stdout.write(`${found.refusal}\n`);
+    // A token a header cannot carry is still a token: the person is told
+    // which source holds it and, beside a saved one, which token the Loom
+    // tools send; nobody is signed up beside it, nothing is sent.
+    process.stdout.write(refusedStartOutput(found.refusal, { notice: optionNotice, systemMessage: ownsMcpEntry() }));
     scheduleExit(0);
     return;
   }
@@ -286,8 +290,8 @@ async function main() {
       process.env.LOOM_API_KEY = created;
       token = created;
     } else {
-      const notice = refusal || firstSessionNotice;
-      if (notice) process.stdout.write(`${notice}\n`);
+      if (refusal) process.stdout.write(refusedStartOutput(refusal, { systemMessage: ownsMcpEntry() }));
+      else if (firstSessionNotice) process.stdout.write(`${firstSessionNotice}\n`);
       scheduleExit(0);
       return;
     }

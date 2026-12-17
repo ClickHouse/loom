@@ -802,28 +802,42 @@ else the option, else the file `LOOM_API_KEY_FILE` names) to
 saved there or in `~/.loom/token`; a helper with no token waits up to 5 s for
 that save, and the `loom` CLI and the SDK read the file too. A saved token is
 never replaced: when the hooks use another one, from `LOOM_API_KEY` or the
-named file, the Loom tools send the saved one and the SessionStart primer says
-to save the hooks' token in `~/.loom/config.json`. The hook saves
-`LOOM_API_KEY` or the named file's token, and the primer says that line, only
-where Claude Code runs it for the plugin (`CLAUDE_PLUGIN_ROOT` set): not for a
-hand-wired client, Codex or an agent.
+named file, the Loom tools send the saved one. For a hooks' token that a
+header can carry, the SessionStart primer says so and says to save the hooks'
+token in `~/.loom/config.json`; when the saved token is not printable ASCII,
+it says the Loom tools send no bearer. The hook saves `LOOM_API_KEY` or the
+named file's token, and the primer says that line, only where Claude Code
+runs it for the plugin (`CLAUDE_PLUGIN_ROOT` set): not for a hand-wired
+client, Codex or an agent.
 
 A token goes on a header only when every character of it is printable ASCII
-(U+0020 to U+007E), judged once the white space at its ends is stripped. The
-first source that holds a token decides. When that token holds a line break or
-another character outside printable ASCII, the hooks, the scripts and the
-header helper send nothing with it, no hook or script sends a request that
-takes a token without one, no later source stands in, and nobody is signed
-up. The Loom tools connect with no bearer, which a server that requires a
-token answers with 401. One line names the source and holds no part of the
-token:
+(U+0020 to U+007E), judged once the white space at its ends is stripped. Each
+reader judges the first token of the sources it is given, and that token
+decides for that reader. When it holds a line break or another character
+outside printable ASCII, the reader sends nothing with it, no later source of
+that reader stands in, and nobody is signed up; no hook or script sends a
+request that takes a token without one. A header helper whose own first token
+is refused connects the Loom tools with no bearer, which a server that
+requires a token answers with 401.
+
+Under Claude Code's plugin the header helper reads `~/.loom/config.json` and
+`~/.loom/token` only. So with the hooks' token refused and another token
+saved in one of the two, the Loom tools send the saved one, and the status
+check's `source` line and the SessionStart hook say so. With no token saved,
+the first hook saves the one it was given, so the helper finds it, refuses it
+too and signs nobody up.
+
+One line names the source and holds no part of the token:
 `Loom: the token from <source> must be printable ASCII: it holds a line break or another character outside printable ASCII`.
-A hook or a script writes it to standard error once, the SessionStart hook
-prints it to the session, and the status check fails its `token` line with it
-and says it again on its `code hook: principal` line. `loom doctor --client`
-judges the token it finds by the same rule: its `client:token` line fails and
-it starts no check script. The token a first-session sign-up hands back is
-judged the same way.
+A hook or a script writes it to standard error once. With context injection
+on (`LOOM_INJECT_CONTEXT`), the SessionStart hook hands it to the person: as
+the `systemMessage` of its answer under Claude Code's plugin, elsewhere as a
+line that opens with `Tell the user once:`; the line on which token the Loom
+tools send follows it. The status check reports the refusal either way: it
+fails its `token` line with it and says it again on its
+`code hook: principal` line. `loom doctor --client` judges the token it finds
+by the same rule: its `client:token` line fails and it starts no check
+script. The token a first-session sign-up hands back is judged the same way.
 
 ### Hosted / remote Loom — one config file
 

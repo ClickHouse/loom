@@ -786,7 +786,8 @@ test("a session whose token is not printable ASCII is told its source, signs nob
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "loom-start-refused-"));
   const { code, out, ops } = await sessionProcess(loom, home, { LOOM_API_KEY: "sk-madeéup-key" });
   assert.equal(code, 0);
-  assert.equal(out, `${refusalLine("LOOM_API_KEY")}\n`);
+  // No host here shows the person a hook's notice: the agent is asked to say the line.
+  assert.equal(out, `Tell the user once: ${refusalLine("LOOM_API_KEY")}\n`);
   assert.deepEqual(ops, ["after"]);
   assert.equal(fs.existsSync(path.join(home, ".loom", "config.json")), false);
 });
@@ -800,7 +801,7 @@ test("a token a sign-up hands back that is not printable ASCII is put on no requ
   const { code, out, ops } = await sessionProcess(loom, home, {});
   assert.equal(code, 0);
   // The sign-up saved it to the config file, which the line names.
-  assert.equal(out, `${refusalLine(path.join(home, ".loom", "config.json"))}\n`);
+  assert.equal(out, `Tell the user once: ${refusalLine(path.join(home, ".loom", "config.json"))}\n`);
   assert.deepEqual(ops, ["auth/agent-signup", "after"]);
   assert.doesNotMatch(out, /sk-made|up-key/);
 });

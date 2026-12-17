@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { repoSlug } from "../lib/code-shunt.mjs";
 import { repoHeader, repoIdentity, resolveRelDir, resolveRemote, resolveScope } from "../lib/loom-client.mjs";
-import { checkoutRemotes } from "../lib/repo-scope.mjs";
+import { checkoutRemotes, remoteAt } from "../lib/repo-scope.mjs";
 import { beginBody } from "../lib/run-hook.mjs";
 import { intentBody } from "../lib/run-intent.mjs";
 import { presenceNotice } from "../lib/run-presence.mjs";
@@ -175,11 +175,39 @@ test("no reduction of a remote holds a part of the user info the rule cuts", () 
     // The same value as the origin of a checkout: git stores and prints it as typed.
     const remotes = checkoutRemotes(tmpRepo(typed), {});
     candidates += remotes.length;
+    // A candidate's host and path are those of the value read.
+    for (const candidate of remotes) assert.equal(candidate.at, remoteAt(read), shown);
     const reduced = JSON.stringify([repoIdentity(typed), repoSlug(typed), remotes]);
     assert.doesNotMatch(reduced, /made|ci[:@[%]/, shown);
   }
   // git prints most of the rows as one word, which is what a candidate is read from.
   assert.ok(candidates >= 25, String(candidates));
+});
+
+test("a URL the rule reads down to a host alone names no repository: the checkout carries the project tag alone", () => {
+  const saved = { ...process.env };
+  process.env.LOOM_API_KEY = "";
+  delete process.env.LOOM_PROJECT_SCOPE;
+  delete process.env.LOOM_REPO_REMOTE;
+  try {
+    // A port that is no number with an `@` after it, and several user infos in a row.
+    for (const url of [
+      "https://git.example:made-up/acme/api@v2.git",
+      "ssh://git@git.example:acme/api@v2.git",
+      "https://a:b@c:d@e:f/g@h",
+    ]) {
+      assert.equal(repoIdentity(url), null, url);
+      assert.equal(repoSlug(url), "", url);
+      const root = tmpRepo(url);
+      assert.deepEqual(checkoutRemotes(root, {}), [], url);
+      const scope = resolveScope(root);
+      assert.equal(scope.repo, null, url);
+      assert.deepEqual(scope.tags, [`project:${scope.project}`], url);
+    }
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+  }
 });
 
 test("a checkout whose remote holds user info is tagged, sent and shown by the remote without it", () => {

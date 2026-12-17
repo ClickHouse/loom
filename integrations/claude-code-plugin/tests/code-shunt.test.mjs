@@ -1,7 +1,7 @@
 import "./temp-home.mjs";
 import { noIds } from "./recalled-block.mjs";
 import { test } from "node:test";
-import { pathUnder } from "../lib/loom-client.mjs";
+import { pathUnder, repoIdentity } from "../lib/loom-client.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { INVISIBLE_RANGES } from "../lib/invisible-ranges.mjs";
@@ -103,20 +103,45 @@ test("the generated ranges are the characters that render as nothing", () => {
   }
 });
 
+/** The best time of up to three runs of `read`, in milliseconds, so one pause
+ *  of the host fails nothing. */
+function bestOfThree(read) {
+  let best = Infinity;
+  for (let run = 0; run < 3 && best >= 500; run++) {
+    const start = performance.now();
+    read();
+    best = Math.min(best, performance.now() - start);
+  }
+  return best;
+}
+
 test("a repository address is read in one pass", () => {
   // The units of the Python case (tests/unit/test_checkout.py): a reader that
   // reads the value again after each cut costs its length once for each cut.
-  for (const unit of ["a:x/@", "[a]:x/@", "a[b]:x/@", "a:x@", "a::"]) {
+  // The last unit is a run of white space inside the value: a strip of the
+  // ends that tries the run again from each of its characters costs its square.
+  for (const unit of ["a:x/@", "[a]:x/@", "a[b]:x/@", "a:x@", "a::", " "]) {
     const value = "https://" + unit.repeat(200_000 / unit.length) + "h/o/n";
-    // The best of three reads, so one pause of the host fails nothing.
-    let best = Infinity;
-    for (let run = 0; run < 3 && best >= 500; run++) {
-      const start = performance.now();
-      assert.equal(withoutUserInfo(value), unit.includes("@") ? "https://h/o/n" : value, unit);
-      best = Math.min(best, performance.now() - start);
-    }
-    assert.ok(best < 500, `${unit}: the value is read again after each cut`);
+    const best = bestOfThree(() =>
+      assert.equal(withoutUserInfo(value), unit.includes("@") ? "https://h/o/n" : value, JSON.stringify(unit)),
+    );
+    assert.ok(best < 500, `${JSON.stringify(unit)}: the value is read more than once`);
   }
+});
+
+test("a reduction of a repository address reads a run of slashes inside it once", () => {
+  const value = "https://h/o/n" + "/".repeat(200_000) + "x";
+  const reductions = [
+    ["repoSlug", () => assert.equal(repoSlug(value), "")],
+    ["repoIdentity", () => assert.equal(repoIdentity(value).canonical, "h/o/n")],
+  ];
+  for (const [name, reduce] of reductions) {
+    assert.ok(bestOfThree(reduce) < 500, `${name}: the run is read again from each of its slashes`);
+  }
+  // The slashes at the end of a value are still no part of what it names.
+  const ended = "https://git.example/acme/api.git" + "/".repeat(200_000);
+  assert.equal(repoSlug(ended), "acme/api");
+  assert.equal(repoIdentity(ended).canonical, "git.example/acme/api");
 });
 
 test("repoSlug names a remote by its host and name when its path has one part, with or without user info", () => {
