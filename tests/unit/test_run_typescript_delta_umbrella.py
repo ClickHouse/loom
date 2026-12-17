@@ -2063,6 +2063,32 @@ def test_a_member_the_umbrella_drops_has_its_files_retired(tmp_path: Path) -> No
     assert delta["deleted_files"] == ["packages/lib/src/b.ts"]
 
 
+def test_a_rebuild_that_skips_the_last_member_still_speaks_for_the_tier(tmp_path: Path) -> None:
+    """The root's only reference names `app/build.json`, and the window deletes that
+    config and keeps `app/src/a.ts`. The rebuild takes every member and skips the one it
+    finds missing, so its index holds no document and no file goes to the delta. The pass
+    still saw the whole tier: the delta is marked full, and the worker retires a.ts, which
+    no build at the head compiles, from the live paths the delta does not emit."""
+    repo, base = _layout(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"files": [], "references": [{"path": "app/build.json"}]}),
+            "app/build.json": json.dumps({"include": ["src"]}),
+            "app/src/a.ts": "export const a = 1;\n",
+        },
+    )
+    (repo / "app/build.json").unlink()
+    head = _commit(repo, "delete the last member's config")
+    proc = _compiled_status(tmp_path, repo, base, head)
+    assert proc.returncode == 0, proc.stderr
+    assert "project app/build.json is not in the tree — skipped" in proc.stderr
+    delta = json.loads((tmp_path / "delta.json").read_text())
+    assert delta["files"] == []
+    assert delta["deleted_files"] == []
+    assert delta["skipped_files"] == []
+    assert delta.get("features") == ["full"]
+
+
 @pytest.mark.parametrize("extends", [True, False], ids=["extended", "read-by-none"])
 def test_an_alias_moved_in_the_root_jsconfig_reindexes_the_members_that_read_it(
     tmp_path: Path, extends: bool

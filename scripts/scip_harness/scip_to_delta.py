@@ -1579,10 +1579,13 @@ def _prepare(
     exclude_generated: bool,
     path_prefix: str,
     skips: _Skips,
+    producer: str = "",
 ) -> _Run:
     """The index-wide passes before the emit: the source root, the scheme's
     context (Go package scopes, TypeScript workspace map and definition
-    kinds), the constructor overloads, the implementation ancestors."""
+    kinds), the constructor overloads, the implementation ancestors. An index
+    with no global symbol to name its scheme, one that holds no document, is
+    TypeScript when `producer` names that tier."""
     if source_root is None:
         src = _SourceLines(_project_root(data, scip_pb2))
     else:
@@ -1590,7 +1593,7 @@ def _prepare(
     global _TS, _GO, _JVM, _JVM_DEFS
     _TS = None
     scheme, manager = _index_head(data, scip_pb2, skips)
-    is_ts = scheme == TS_SCHEME
+    is_ts = scheme == TS_SCHEME or (not scheme and _typescript_producer(producer))
     is_jvm = scheme in JVM_SCHEMES and manager == JVM_MANAGER
     # JVM definitions resolve through a map built index-wide: the qualified
     # name is scoped by the defining document, so a cross-file reference
@@ -1965,7 +1968,8 @@ class DeltaStream:
     files a project the indexer skipped may own (a config that did not load, which
     scip-typescript reports without failing): one the index holds no document for is
     skipped as one of `failed` is, but no reference into it is read as one into a
-    definition the index lost."""
+    definition the index lost. `producer`, the name the delta is uploaded under, gives the
+    tier of an index with no global symbol (`_prepare`)."""
 
     def __init__(
         self,
@@ -1985,6 +1989,7 @@ class DeltaStream:
         indexed_at: int = 0,
         rebuilt: list[str] | None = None,
         failed_unless_indexed: list[str] | None = None,
+        producer: str = "",
     ) -> None:
         scip_pb2 = _ensure_scip_pb2()
         data = _read_index(index_path)
@@ -2013,7 +2018,7 @@ class DeltaStream:
                 self._skips.add(path, unloaded, -1, lost=False)
         self._changed = changed
         self._run = _prepare(
-            data, scip_pb2, source_root, exclude_generated, path_prefix, self._skips
+            data, scip_pb2, source_root, exclude_generated, path_prefix, self._skips, producer
         )
         self._deleted = sorted(set(deleted))
         self._prefix = path_prefix.strip("/")
@@ -2032,7 +2037,9 @@ class DeltaStream:
         # worker retires gone documents on such a delta; a window,
         # or a rebuild of fewer than every member, bounds its claim to itself.
         # The flag, not `changed is None`: a member-only rebuild also converts
-        # with no --changed-files and must not speak for the other members.
+        # with no --changed-files and must not speak for the other members. A
+        # rebuild that skipped every member, its index holding no document, is
+        # TypeScript by its producer (`_prepare`) and speaks for the tier too.
         self._full_ts = full and self._run.is_ts
         self._delta_version = delta_version
         self.head = {"commit": commit, "base": base}
@@ -2305,6 +2312,14 @@ def delta_version_for(producer: str) -> int:
     return JVM_DELTA_VERSION if _JVM_PRODUCER_RE.match(producer.lower()) else 1
 
 
+def _typescript_producer(producer: str) -> bool:
+    """Whether an upload under `producer` applies as the TypeScript tier, read as the
+    server's `watermark_key_for` reads it: a name holding `typescript` and not `python`,
+    which it tries first."""
+    low = producer.lower()
+    return "typescript" in low and "python" not in low
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--index", required=True, help="path to index.scip")
@@ -2318,7 +2333,8 @@ def main() -> int:
         "--producer",
         default="scip_harness",
         help="the producer the upload names; a JVM one (`scip-jvm`, `scip-java`, `jvm`) "
-        "makes the delta version 3",
+        "makes the delta version 3, and a TypeScript one (`scip-typescript`) makes an index "
+        "with no global symbol, one that holds no document, a TypeScript index",
     )
     ap.add_argument("--org", default="", help="override loom org (multi-repo)")
     ap.add_argument("--namespace", default="", help="override loom namespace (multi-repo)")
@@ -2435,6 +2451,7 @@ def main() -> int:
         indexed_at=args.indexed_at,
         rebuilt=rebuilt,
         failed_unless_indexed=_path_list(args.failed_unless_indexed),
+        producer=args.producer,
     )
 
     if args.dry_run:
