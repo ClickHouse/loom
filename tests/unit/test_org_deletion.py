@@ -127,7 +127,7 @@ def test_a_batch_reads_one_org_in_key_order_past_its_cursor() -> None:
         if batch.keys:
             picked = org_scope._next_keys(batch, ["x"] * len(batch.keys))
             subquery = batch.table == "loom.memory_journal"
-            assert (picked.count("SELECT") == 2) == subquery, batch.table
+            assert ("> (SELECT $3::text::" in picked) == subquery, batch.table
     fences = next(b for b in org_scope.PG_ORG_BATCHES if not b.keys)
     assert "DELETE FROM loom.idempotency_fences WHERE org = $1" in org_scope._batch_sql(
         fences, None
