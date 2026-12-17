@@ -730,26 +730,29 @@ async def _walk_journal(org: str, limit: int) -> None:
             return
 
 
-async def test_an_org_deletion_behind_a_late_carry_deletes_the_copy(conn: Any) -> None:
+@pytest.mark.parametrize("limit", [1, 2])
+async def test_an_org_deletion_behind_a_late_carry_deletes_the_copy(conn: Any, limit: int) -> None:
     """An org deletion's journal batch waits for the row delivered late that a late carry
-    holds, then deletes the row and its copy: no copy lands behind the walk, so its count
-    finds no journal row and the org needs no second round."""
+    holds, then deletes the row and its copy, which sorts between the row and the next seq:
+    a batch of two deletes the copy with the row, a batch of one in the next batch. No copy
+    lands behind the walk, so its count finds no journal row and the org needs no second
+    round."""
     import asyncpg
 
     assert (await pg_journal_partitions.run_pass())["added"] == 49
     name, at = await _past(conn, 3)
     await _late_secret(conn, at)
+    await _row(conn, "now()", seq=5)
     carry = await asyncpg.connect(settings.pg_dsn)
     try:
         await _carry_late(carry, name)
-        walking = asyncio.create_task(_walk_journal("o", 10))
+        walking = asyncio.create_task(_walk_journal("o", limit))
         await _waits(conn, walking, "%loom.memory_journal%")
         await carry.execute("COMMIT")
         await walking
     finally:
         await carry.close()
     assert "pg:loom.memory_journal" not in await org_scope.pg_counts("o")
-    assert await conn.fetchval("SELECT count(*) FROM loom.memory_journal") == 0
 
 
 async def test_a_version_the_journal_lacks_is_dropped_only_below_the_floors_revisions(

@@ -33,7 +33,6 @@ from server.erasure.store.mutations import (
     run_lightweight_delete,
     run_mutation,
 )
-from server.memory.domain.pg_followers import lock_late_sql
 from server.settings import settings
 
 # The org-keyed ClickHouse tables whose rows the deletion keeps, and why.
@@ -535,12 +534,12 @@ async def delete_pg_batch(
     args: list[Any] = [org, limit, *(after or [])]
     if batch.table == "loom.memory_journal":
         # A partition drop copies a late-stamped row of any org forward under a share lock
-        # on it (`pg_journal._lock_late`). The batch locks its stamped rows first, as an
-        # erasure page does: a copy under way commits before the delete reads, so it is in
-        # this batch or past it, and a later one waits for this commit and copies nothing.
-        keys = ", ".join(f"r.{k}" for k, _ in batch.keys)
-        rows = f"r.org = $1 AND ({keys}) IN ({_next_keys(batch, after)})"
-        await conn.execute(lock_late_sql(rows), *args)
+        # on it, in key order (`pg_journal._lock_late`). The batch locks its own rows first,
+        # in that order: a copy under way commits before the delete reads, so it is in this
+        # batch or past it, and a later one waits for this commit and copies nothing. No
+        # marker lock is needed: the deliveries and unconfirmed batches ran before this one,
+        # so the drop's other copies find nothing of the org.
+        await conn.execute(f"{_next_keys(batch, after)} FOR UPDATE", *args)
     if batch.table == "loom.memory_deliveries":
         args.append(pg.insert_bound_s())
     row = await conn.fetchrow(_batch_sql(batch, after), *args)
