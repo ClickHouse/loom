@@ -1631,10 +1631,7 @@ async def test_a_startup_hint_too_long_for_the_section_leaves_the_lines_after_it
     served, monkeypatch
 ) -> None:
     monkeypatch.setattr(code_links.code, "code_namespaces", list)
-    served.heads += [
-        _row("hint:aa", value="note " * 1000, memory_type="semantic"),
-        _row("m", memory_type="semantic"),
-    ]
+    served.heads += [_row("hint:aa", value="note " * 1000), _row("m")]
     lines = await _startup_lines(monkeypatch, served, recent=["hint:aa", "m"])
     assert len(lines) == 1 and "memory:agent-a/m " in lines[0]
 
