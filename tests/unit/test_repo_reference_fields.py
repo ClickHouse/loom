@@ -39,17 +39,21 @@ PLAIN = "https://ci:made-up@git.example/acme/api.git"
 READ = "https://git.example/acme/api.git"
 # What the type answers for a value that is not read as a URL and may hold user info.
 REFUSAL = (
-    "a repository reference that may hold user info is a URL that starts with its scheme, "
-    "or login@host:path"
+    "a repository reference that may hold user info is written as a URL that starts with its "
+    "scheme, such as ssh://login@host/path"
 )
-# Values the type refuses: none starts with a URL scheme, each holds an `@`, and each
-# holds `://`, or a `:` followed by an `@` with no `/`, `\` or `:` between them.
+# Values the type refuses: none starts with a URL scheme, each holds an `@`, and after
+# any remote-helper prefix each holds `://`, or a `:` followed by an `@` with no `/`, `\`
+# or `:` between them.
 REFUSED = [
     '"https://ci:made-up@git.example/acme/api"',
     "'https://ci:made-up@git.example/acme/api'",
     "<https://ci:made-up@git.example/acme/api>",
     "git clone https://ci:made-up@git.example/acme/api",
     "url=https://ci:made-up@git.example/acme/api",
+    # A user and no password: no `:` stands before the `@`, so `://` alone refuses these.
+    '"https://made-up@git.example/acme/api"',
+    "git clone https://made-up@git.example/acme/api",
     "https:/ci:made-up@git.example/acme/api",
     "//ci:made-up@git.example/acme/api",
     "https:\\\\ci:made-up@git.example/acme/api",
@@ -66,8 +70,14 @@ KEPT = [
     "git@git.example:acme/api.git",
     "git@git.example:2222/acme/api.git",
     "first.last@corp.example@git.example:acme/api.git",
+    # A `/` stands between the `:` and the `@`: the `@` is in a later part of the path.
+    "git@git.example:acme/api@v2",
+    "git.example:2222/acme/api@v2",
+    "C:/Users/ci@work/repo",
     "ext::ssh git@git.example %S /acme/api.git",
     "helper::git@git.example:acme/api.git",
+    # Two remote-helper prefixes: the value after both is searched.
+    "a::b::git@git.example:acme/api.git",
     "/srv/git/team@corp/api.git",
     "C:\\Users\\ci@work\\repo",
     "acme/api",
@@ -239,9 +249,10 @@ def test_every_typed_field_refuses_a_value_that_is_not_a_url_and_may_hold_user_i
 
 @pytest.mark.parametrize("name", sorted(TYPED_FIELDS))
 def test_every_typed_field_keeps_a_value_the_rule_reads(name: str) -> None:
-    """Fails when a typed field refuses a `login@host:path`, a remote-helper address, a
-    local path with an `@`, a value without an `@` or a URL that starts with its scheme,
-    or reads one otherwise than the rule does."""
+    """Fails when a typed field refuses a `login@host:path`, a path after a `:` whose
+    `@` stands after a `/`, an address after one remote-helper prefix or two, a local
+    path with an `@`, a value without an `@` or a URL that starts with its scheme, or
+    reads one otherwise than the rule does."""
     annotation = FIELDS[name]
     assert [_validate(annotation, value) for value in KEPT] == [
         without_user_info(value) for value in KEPT

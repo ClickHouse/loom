@@ -220,8 +220,8 @@ def test_extract_reads_a_repo_url_without_its_user_info_and_quotes_it_so(
     [
         (
             "ci:made-up@git.example/acme/api",
-            "a repository reference that may hold user info is a URL that starts with its "
-            "scheme, or login@host:path",
+            "a repository reference that may hold user info is written as a URL that starts "
+            "with its scheme, such as ssh://login@host/path",
         ),
         (
             "https://ci:" + "made-up" * 150 + "@git.example/acme/api",
@@ -231,17 +231,12 @@ def test_extract_reads_a_repo_url_without_its_user_info_and_quotes_it_so(
     ids=["not-a-url-with-user-info", "over-the-cap"],
 )
 def test_extract_refuses_a_repo_that_may_hold_user_info(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    typed: str,
-    refusal: str,
+    capsys: pytest.CaptureFixture[str], typed: str, refusal: str
 ) -> None:
     """Fails when `loom decisions extract --repo` takes a value the wire type of a
     repository reference refuses (one that is not read as a URL and may hold user info,
-    or one over the cap), when it connects to anything before it refuses, or when what
-    it prints holds a part of the value."""
-    connected: list[Any] = []
-    monkeypatch.setattr(cli, "run_connected", lambda run, **_: connected.append(run))
+    or one over the cap), or when what it prints holds a part of the value. The option's
+    type refuses when the arguments are parsed, before any command function runs."""
     parser = argparse.ArgumentParser(prog="loom")
     cli.register_decisions_cli(parser.add_subparsers(dest="cmd"))
     scope = ["--org", "made-up-org", "--namespace", "docs", "--source-uri", "handbook/a.md"]
@@ -251,7 +246,7 @@ def test_extract_refuses_a_repo_that_may_hold_user_info(
     printed = capsys.readouterr()
     assert printed.err.endswith(f"error: argument --repo: {refusal}\n")
     assert "made-up@" not in printed.err and "git.example" not in printed.err
-    assert printed.out == "" and connected == []
+    assert printed.out == ""
 
 
 def test_extract_pr_parses_dry_run_by_default() -> None:

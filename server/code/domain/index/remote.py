@@ -16,9 +16,11 @@ from server.core.invisible_chars import strip_invisible
 _REPO_ID = re.compile(r"[0-9a-f]{10}")
 _SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _SCP_RE = re.compile(r"^(?P<user>[A-Za-z0-9_.-]+)@(?P<host>[A-Za-z0-9.-]+):(?P<path>[^\s]+)$")
-# A URL's scheme, after any remote-helper prefixes (`<helper>::`). `user@host:path` has
-# no scheme and holds an SSH login name alone.
-_SCHEME = re.compile(r"(?:[a-z0-9+.-]+::)*[a-z][a-z0-9+.-]*://", re.IGNORECASE)
+# The remote-helper prefixes (`<helper>::`) a value starts with: any number, none too.
+_HELPER_PREFIX = r"(?:[a-z0-9+.-]+::)*"
+# A URL's scheme, after any remote-helper prefixes. `user@host:path` has no scheme and
+# holds an SSH login name alone.
+_SCHEME = re.compile(_HELPER_PREFIX + r"[a-z][a-z0-9+.-]*://", re.IGNORECASE)
 # The user info of the authority that follows: all of it up to its last `@`.
 _USER = re.compile(r"[^/?#]*@")
 # A host and a `:` followed by anything but a port (a run of digits, an empty one too,
@@ -273,15 +275,18 @@ def without_user_info(remote: str) -> str:
     return value[: scheme.end()] + value[at:]
 
 
-# Remote-helper prefixes (`<helper>::`), as `_SCHEME` skips them.
-_HELPERS = re.compile(r"(?:[a-z0-9+.-]+::)*", re.IGNORECASE)
+# The prefixes `_SCHEME` skips, alone: the pattern matches at the start of every value,
+# the empty text where the value starts with none.
+_HELPERS = re.compile(_HELPER_PREFIX, re.IGNORECASE)
 # A `:` and an `@` after it with no `/`, `\` or `:` between them: `user:password@`.
 # `login@host:path` has its `:` after its `@`. The `:` in the class ends a search at the
 # next `:`, so the value is searched in one pass.
 _PASSWORD = re.compile(r":[^/\\@:]*@")
+# It names the form the type always takes: a `login@host:path` whose path starts with a
+# part that holds an `@` is refused.
 _NOT_A_URL = (
-    "a repository reference that may hold user info is a URL that starts with its scheme, "
-    "or login@host:path"
+    "a repository reference that may hold user info is written as a URL that starts with its "
+    "scheme, such as ssh://login@host/path"
 )
 
 
@@ -293,7 +298,9 @@ def _may_hold_user_info(read: str) -> bool:
     starts with its scheme, so it cannot cut one out of such a value."""
     if "@" not in read or _SCHEME.match(read):
         return False
-    rest = _HELPERS.sub("", read, count=1)
+    prefix = _HELPERS.match(read)
+    assert prefix is not None  # the pattern matches the empty text
+    rest = read[prefix.end() :]
     return "://" in rest or _PASSWORD.search(rest) is not None
 
 
