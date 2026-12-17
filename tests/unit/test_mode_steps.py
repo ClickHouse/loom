@@ -398,14 +398,22 @@ def test_the_lifespan_runs_the_steps_before_it_serves_or_starts_workers() -> Non
 # --- the CLI ------------------------------------------------------------------------------
 
 
-def _steps_open(monkeypatch: pytest.MonkeyPatch, pending: list[str]) -> None:
+def _steps_open(
+    monkeypatch: pytest.MonkeyPatch, pending: list[str], *, threads_copied: bool = True
+) -> None:
+    from server.knowledge.store import pg_threads
+
     async def open_steps(steps: list[str]) -> list[str]:
-        assert steps == [STEP]
-        return pending
+        assert steps == list(boot.MODE_STEPS)
+        return list(pending)
+
+    async def copy_ended() -> bool:
+        return threads_copied
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(boot, "MODE_STEPS", {STEP: lambda _ch, _left_out: _Source([]).step()})
     monkeypatch.setattr(mode_steps, "open_steps", open_steps)
+    monkeypatch.setattr(pg_threads, "copy_ended", copy_ended)
 
 
 @pytest.mark.asyncio
@@ -415,6 +423,22 @@ async def test_a_cli_saga_waits_for_every_step(monkeypatch: pytest.MonkeyPatch) 
         await _ch.check_mode_steps()
     _steps_open(monkeypatch, [])
     await _ch.check_mode_steps()
+
+
+@pytest.mark.asyncio
+async def test_a_cli_saga_waits_for_the_thread_copy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`loom migrate` or a boot ends the copy of the conversation threads; a saga before
+    then would only stop at its `pg_threads.delete` step."""
+    from server.knowledge.app import threads_boot
+
+    _steps_open(monkeypatch, [], threads_copied=False)
+    with pytest.raises(_ch.ModeStepsOpen, match=threads_boot.STEP) as refused:
+        await _ch.check_mode_steps()
+    # Past a boot's bound only `loom migrate` copies them.
+    assert "`loom migrate`" in str(refused.value)
+    monkeypatch.setattr(boot, "MODE_STEPS", {})
+    with pytest.raises(_ch.ModeStepsOpen, match=threads_boot.STEP):
+        await _ch.check_mode_steps()
 
 
 @pytest.mark.asyncio
@@ -447,7 +471,7 @@ async def test_a_step_record_read_with_no_answer_refuses_within_the_bound(
 async def test_the_clickhouse_authority_reads_no_step_record(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _steps_open(monkeypatch, [STEP])
+    _steps_open(monkeypatch, [STEP], threads_copied=False)
     monkeypatch.setattr(pg, "enabled", lambda: False)
     await _ch.check_mode_steps()
 

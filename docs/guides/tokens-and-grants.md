@@ -234,9 +234,26 @@ covers it, and `ns_write`, on a token that has one, holds it.
 A scoped token called without `org` and `namespace` in the body answers
 400 `IDENTITY_INCOMPLETE`: its authority is per namespace. The exceptions are ops that read
 no namespace (`namespace.browse`, `grants.pending_for_me`, `code.repos`, …), ops
-addressed by a row id, and the listings that scope themselves to the token's namespaces
-(`audit.list`, `erasure.list`): those pass on the token's best namespace role, inside the
-token's own org only. A scoped token's `namespaces` order is the search order across tiers.
+addressed by a row id, the listings that scope themselves to the token's namespaces
+(`audit.list`, `erasure.list`), and the ops whose handler checks each namespace they name:
+those pass on the token's best namespace role, inside the token's own org only. Each of
+the last acts only on a namespace the token's role map reaches, at the role it needs
+there, and refuses any other with 403 `AUTH_INSUFFICIENT`:
+
+- `memory.copy_to`: viewer on the source, writer on the target.
+- `memory.cross_promote`: admin on both.
+- `namespace.register`: admin on a registered namespace, writer to complete one a first
+  write registered, and writer on a new name, which the map must name.
+  `namespace.restore` likewise: admin on a registered target, writer on a new one. A
+  delegated token's creator must also hold the role, so a delegated scoped token
+  registers no new name and restores into no new target.
+- `collection.create`: writer on the new collection's name, and on the parent it names.
+- `namespace.join`, `namespace.leave`, `namespace.cancel_request` and
+  `namespace.mark_seen`: a namespace the map names. A join writes a grant for the token's
+  subject and does not widen the token.
+
+[Operations whose handler checks the namespaces](../architecture/security.md#operations-whose-handler-checks-the-namespaces)
+has the checks. A scoped token's `namespaces` order is the search order across tiers.
 
 A token can read a shared namespace and write only its own:
 
@@ -430,7 +447,10 @@ token, once, with the setup of every supported MCP client (`clients`) and where 
   (anything else, such as a repository, a collection or a namespace it only reads, is
   a 422 naming it), else the first such namespace in the list's order, else nowhere by
   default: a call names where it saves (with no write role it only reads). So a token
-  can search a shared namespace first and save to another. Switching namespace on the
+  can search a shared namespace first and save to another; the coding-agent plugins'
+  hooks save their captures there too, unless `LOOM_NAMESPACE` or `~/.loom/config.json`
+  names another namespace or `LOOM_PROJECT_SCOPE=namespace` saves each project in a
+  namespace of its name. Switching namespace on the
   dashboard never moves it. If the token may no longer write there, a call lands in the
   first memory namespace of its list it may write (never a collection), then, to read,
   in the recorded one or the first namespace of its list it may read, a collection only
@@ -686,7 +706,8 @@ classification cannot be read, access is denied.
   `memory.redact`, `decision.review`, `blacklist.remove` of a namespace's pattern, and
   `erasure.status` of the erasure of a namespace or of a session. `memory.copy_to`,
   `memory.cross_promote` and `code.draft_doc` write one for the namespace they write
-  to. Of the ops whose
+  to, and `blacklist.sweep` with a namespace's pattern one for the pattern's namespace
+  where the call names another. Of the ops whose
   namespace only their handler checks, `memory.verify` by key, `audit.list`,
   `extraction_policy.get` by an admin of the namespace and `namespace.register` of a
   namespace that is registered write one for the namespace they name, and `code.why`,
@@ -701,8 +722,13 @@ classification cannot be read, access is denied.
   `extraction_policy.get`, `namespace.register`, `code.why`, `code.catch_up`,
   `code.draft_targets` and `code.draft_doc` that such a rule refuses write the row, as a
   call by a row's id does, and one its handler does
-  not admit is judged by no rule and writes none. A call answered from a stored
-  idempotent result runs no handler and writes none from a handler's check.
+  not admit is judged by no rule and writes none. A call by a row's id answered from a
+  stored idempotent result writes the row for the namespace that result records, once
+  the caller holds the op's role there; one the namespace does not admit runs its
+  handler, as a call sent with no key does. `memory.verify` by key answered from a
+  stored result writes the row as a call by a row's id does. A stored result of any
+  other op, `blacklist.sweep` with a pattern of another namespace included, runs no
+  handler and writes none from a handler's check.
   Code search traces keep only the query digest.
 - A restricted namespace cannot be made public; its directory row changes only for a caller
   who passes the four checks at `admin`.
@@ -763,7 +789,8 @@ Enforcement is off unless `LOOM_POLICY_MODE` turns it on. `policy.set`, `policy.
 A policy rule restricts what a caller may do based on its own recent history in
 `loom.agent_events`, evaluated at call time after the role check. Rules are per
 `(org, namespace)` and can only take permission away. They judge a call addressed by a
-row's id, a copy into the namespace, `code.draft_doc` into the namespace, and `code.why`,
+row's id, a copy into the namespace, `blacklist.sweep` with a pattern of the namespace,
+`code.draft_doc` into the namespace, and `code.why`,
 `code.catch_up` and `code.draft_targets` of a repository whose trunk the namespace is, as
 they judge a call that names the namespace: once the handler has found the row and
 admitted the caller on its namespace
@@ -777,8 +804,11 @@ admitted the caller on its namespace
 
 Leaves are `formerly`, `count_within`, `not_since` and `breadth_within` (how many distinct
 memory keys the verified subject was shown in the window, as a `value` or a `fraction` of
-the namespace), combined with `all`, `any` and `not`. Each leaf reads only the caller's own
-events, keyed by `agent` (default), `session` or `user`; windows are `<n>s|m|h|d`, capped by
+the namespace), combined with `all`, `any` and `not`. A `formerly`, `count_within` or
+`not_since` leaf reads only the caller's own events, keyed by `agent` (default), `session`
+or `user`: the events recorded under the agent (and user or session) the call sends, or
+the user a token is pinned to, for every op, so send the same `agent` on the calls a rule
+relates. Windows are `<n>s|m|h|d`, capped by
 `LOOM_POLICY_MAX_WINDOW_SECONDS` (default one day).
 
 | `LOOM_POLICY_MODE` | Effect                                                                                     |
@@ -971,8 +1001,10 @@ platform admin does the same from anywhere with `POST /v1/admin/revoke_subject`
 ([Deprovisioning without SCIM](../operations/sso.md#deprovisioning-without-scim)), and reads
 the revocations with `GET /v1/admin/revocations`, narrowed to one subject with
 `?subject=<subject>`. The route leaves out a row that names an org that refuses the caller
-(an org admin removal there, or a revocation of one of its end users); `loom revoke-token
---list` on the host lists every row.
+(an org admin removal there, or a revocation of one of its end users) and a row of a bot
+registered in such an org, or of one of the bot's agents, whether the row's key or its
+revoker names the bot; a revoked service account's row (`sa:<name>-<6 hex>`) names no org
+and is listed. `loom revoke-token --list` on the host lists every row.
 
 Every process that verifies tokens keeps its own copy of the set, loaded at start-up and
 refreshed every `LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS` (default 30 s), so a revocation

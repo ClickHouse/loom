@@ -3943,6 +3943,16 @@ fn memory_link() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.link:kept_old_edge"
     );
+    assert_eq!(
+        encoded["status_set"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.link:status_set"
+    );
+    assert_eq!(
+        encoded["status_deferred"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "memory.link:status_deferred"
+    );
 }
 #[test]
 fn memory_assign_category() {
@@ -9533,6 +9543,70 @@ fn requirement_record() {
         encoded["next"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "requirement.record:next"
+    );
+}
+#[test]
+fn experiment_record() {
+    let value: clickhouse_loom::ExperimentRecordInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"agent\":\"sample\",\"name\":\"sample\",\"tried\":\"sample\",\"status\":\"planned\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::ExperimentRecordOutput = serde_json::from_str("{\"memory_key\":\"sample\",\"memory_id\":\"sample\",\"record_id\":\"sample\",\"kind_state\":{\"kind\":\"requirement\"}}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["superseded_prior"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "experiment.record:superseded_prior"
+    );
+    assert_eq!(
+        encoded["edges_written"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "experiment.record:edges_written"
+    );
+    assert_eq!(
+        encoded["depends_on_linked"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "experiment.record:depends_on_linked"
+    );
+    assert_eq!(
+        encoded["depends_on_unknown"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "experiment.record:depends_on_unknown"
+    );
+    assert_eq!(
+        encoded["upstream_not_live"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "experiment.record:upstream_not_live"
+    );
+    assert_eq!(
+        encoded["watches_upstream"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "experiment.record:watches_upstream"
+    );
+    assert_eq!(
+        encoded["notes_settled"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "experiment.record:notes_settled"
+    );
+    assert_eq!(
+        encoded["status_set"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "experiment.record:status_set"
+    );
+    assert_eq!(
+        encoded["ignored_args"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "experiment.record:ignored_args"
+    );
+    assert_eq!(
+        encoded["next"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "experiment.record:next"
+    );
+    assert_eq!(
+        encoded["tests_missing"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "experiment.record:tests_missing"
     );
 }
 #[test]

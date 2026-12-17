@@ -156,7 +156,7 @@ def _ops_the_gate_reads_the_replay_cache_for(monkeypatch: pytest.MonkeyPatch) ->
         read: set[str] = set()
         for op in registry.ALL_OPERATIONS:
             before = len(reads)
-            await gates.idempotency_check(op, None, target, "k", _Input())
+            await gates.idempotency_check(op, None, target, "k", _Input(), transport="http")
             if len(reads) > before:
                 read.add(op.name)
         return read

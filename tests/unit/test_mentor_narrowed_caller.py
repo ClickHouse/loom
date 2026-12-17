@@ -44,6 +44,7 @@ from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import http, mcp_op, mcp_outcome, mcp_primer, mcp_tools
+from tests.unit.mentor_seed import seed_profile
 from tests.unit.principals import acting_as, principal
 
 _HERE = {"org": "o", "namespace": "ns", "agent": "a"}
@@ -131,13 +132,28 @@ def _profile(
     )
 
 
-def _cache(profile: mentor_rules.MentorProfile) -> None:
-    m._cache_put((profile.org, profile.namespace, profile.agent), 10**12, profile)
+def _cache(
+    profile: mentor_rules.MentorProfile, *, unbound: mentor_rules.MentorProfile | None = None
+) -> None:
+    """Cache `profile` under the claims of each token this module acts as, narrowed ones
+    included, so the call's read scope alone decides what it is told: one entry a token,
+    each built from one read of the agent, which holds the one set of said codes. The
+    caller with no principal is told `unbound` where the case gives one."""
+    agent = (profile.org, profile.namespace, profile.agent)
+    tokens = (
+        _token(),
+        _token(read_user_id="user-a"),
+        _token(read_scope="own_user"),
+        _token(read_scope="own_session"),
+        *_GATE_TOKENS.values(),
+    )
+    read = seed_profile(agent, 10**12, profile, callers=tokens)
+    m._cache_put(agent, 10**12, unbound or profile, auth=None, read=read)
 
 
 def _said(org: str = "o", namespace: str = "ns", agent: str = "a") -> set[str]:
     """The profile hint codes marked said for the agent whose profile is cached."""
-    kept = m._kept(org, namespace, agent)
+    kept = m._kept(org, namespace, agent, None)
     assert kept is not None
     return kept.shown
 
@@ -284,9 +300,15 @@ def _sent(
     return json.dumps(out)
 
 
+# What the caller with no principal is told of the served agent: another hint than the
+# tokens', so a served call shows whose entry it read.
+_UNBOUND = _VALUES["count"]
+
+
 def _cache_the_served_agents_profile() -> tuple[str, str, str]:
     served = (contract.ORG, contract.NAMESPACE, "probe")
-    _cache(_profile(_KEY, org=served[0], namespace=served[1], agent=served[2]))
+    where = {"org": served[0], "namespace": served[1], "agent": served[2]}
+    _cache(_profile(_KEY, **where), unbound=_profile(_UNBOUND, **where))
     return served
 
 
@@ -297,7 +319,8 @@ def test_a_served_call_narrowed_to_one_user_or_session_is_sent_no_hint_of_the_ag
 ) -> None:
     served = _cache_the_served_agents_profile()
     sent = _sent(_served, transport, *_NARROWED_AT_THE_GATE[case])
-    assert _KEY.quoted not in sent and _KEY.code not in sent, sent
+    for told in (_KEY, _UNBOUND):
+        assert told.quoted not in sent and told.code not in sent, sent
     assert _said(*served) == set()
 
 
@@ -311,6 +334,8 @@ def test_a_served_call_that_reads_the_whole_namespace_is_sent_the_profiles_hint(
     served = _cache_the_served_agents_profile()
     sent = _sent(_served, transport, *_WHOLE_AT_THE_GATE[case])
     assert _KEY.quoted in sent and _KEY.code in sent, sent
+    # The entry read is the token's, not the one kept for a caller with no principal.
+    assert _UNBOUND.quoted not in sent and _UNBOUND.code not in sent, sent
     assert _said(*served) == {_KEY.code}
 
 
@@ -458,7 +483,8 @@ def test_a_narrowed_callers_fifth_set_of_its_own_key_is_told_set_churn(transport
     assert sets[4] is not None and sets[4][0] == "set_churn", sets
     assert "'mine' was set 5 times" in sets[4][1]
     state = m._sessions.get(("o", "ns", "user-a", "s1"))
-    assert state is not None and state["set_keys"] == {"mine": 5} and len(m._sessions) == 1
+    assert state is not None and len(m._sessions) == 1
+    assert state["set_counts"] == {mentor_rules._set_key_digest("mine"): 5}
 
 
 # --- a narrowed call is told no hint that points at an operation refused to it -------
@@ -676,7 +702,7 @@ def test_a_code_the_table_of_followed_operations_does_not_name_is_not_told_to_a_
 def warmed(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
     """The identities a profile read was started for."""
     started: list[tuple[str, ...]] = []
-    monkeypatch.setattr(m, "warm_profile", lambda *identity: started.append(identity))
+    monkeypatch.setattr(m, "warm_profile", lambda *identity, **_k: started.append(identity))
     return started
 
 

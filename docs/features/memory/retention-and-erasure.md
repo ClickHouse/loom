@@ -646,18 +646,27 @@ flowchart TD
   is kept first as a row with no identity (`agent`, `user_id` and `session_id` `'-'`,
   `actor` empty), so that job stays cancelled.
 - **Org-wide caches.** `loom.idempotency` (replayed responses) and `loom.embedding_cache`
-  (query vectors, never their text) carry the org but no namespace or end user, so an
-  erasure at either scope deletes all of the org's rows in both tables. The cost is cache
-  misses. The census counts `loom.idempotency` org-wide but not `loom.embedding_cache`,
+  (query vectors, never their text) carry the org but no end user, and a namespace only
+  on the stored answer of a call addressed by a row's id, which records the namespace
+  that held the row. An erasure at either scope deletes all of the org's rows in both
+  tables. The cost is cache misses. The census counts `loom.idempotency` org-wide but not `loom.embedding_cache`,
   which any search in the org refills; each replica's process cache of vectors expires
   within `LOOM_EMBEDDING_CACHE_TTL_S`.
 - **Mentor profiles.** Each server process keeps an agent's
   [mentor](../namespaces-and-sharing.md#the-mentor) profile for `LOOM_MENTOR_TTL_SECONDS`.
+  Beside it the process keeps, under the claims of each token that asked and the host its
+  request came in on, the profile as that token is told it (its repository count and its
+  `code.*` call counts), for the same time at most.
   A profile holds counts, hint codes and names from the server's configuration, never a
   memory key or a value, so no step clears it, and its counts stay until it is read again.
   `mentor.brief` names a key or a key prefix only from the request ledger, read at each
   brief; a user erasure scrubs the user's rows there to `<erased>`, and the mentor names no
   scrubbed key and does not count scrubbed keys as one key.
+  Each process also keeps a session's hint state, filed under the org, namespace, user id
+  and session id of its calls and used for six hours from the first of them: the hint
+  codes told, how many, and how often each of at most 256 keys was set, counted under a
+  digest of the key that only that process can compute. It holds no memory key and no
+  value, so no step clears it, and it leaves with its process at the latest.
 - **Usage labels.** `loom.memory_usage_events` holds counts by memory id and, on an
   agent's label, the run id and the principal that posted it, as long as its
   [retention](#the-usage-ledger) keeps them. A namespace erasure deletes the namespace's

@@ -1467,7 +1467,8 @@ in.
   field ignores it.
   Default `first`: one bounded `context.pack`
   (memories, decisions, procedures, the prompt as the query) on the first
-  qualifying prompt of a session; `LOOM_PROMPT_RECALL=on` (or the install
+  qualifying prompt of a session, with `namespace_scope: "taken_up"`, so the
+  memories' search also reads the namespaces the user took up; `LOOM_PROMPT_RECALL=on` (or the install
   option `prompt_recall`) for every prompt, `off` for none, and
   `LOOM_PROMPT_CONTEXT=off` (the option `prompt_context`) for none whatever
   the mode (**What a prompt gets**, above).
@@ -1491,8 +1492,16 @@ in.
   under their own tag (`episodic.conversations`): the section's header line,
   then whole turn lines in the pack's order while the text stays within the
   cap, none the session has seen (its refs join the seen list). With no room
-  for one turn line the header is left out too. The three-plane cap counts
-  the memory planes only.
+  for one turn line the header is left out too. The rows of the taken-up
+  namespaces (`taken_up_memories`, one line each naming its namespace and
+  writer, at most 300 tokens beside the pack's budget) are taken whenever the
+  section has text, whatever the home memories' confidence: the server prints
+  no row of a namespace whose own search abstains, and the pack carries no
+  confidence for them, so `LOOM_PROMPT_RECALL_MIN_CONF` does not apply. They
+  follow the home namespace's memory planes under their own tag
+  (`recall.taken_up_memories`), in the room those leave inside the same cap,
+  and before the past-session turns; their citations join the seen list. The
+  three-plane cap counts the home namespace's memory planes only.
   The repository's test cost row, command conventions row and command cost
   row are memories
   of the namespace the pack reads and match every prompt about the
@@ -1511,8 +1520,8 @@ in.
   a session with the test report off name no key. A server that does not
   know the field serves the request as before and names the field in
   `ignored_args`.
-  Injects only unseen records, only when memory is not abstaining and
-  retrieval_confidence ≥ `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), within
+  Injects only unseen records, the home namespace's only when memory is not
+  abstaining and retrieval_confidence ≥ `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), within
   `LOOM_PROMPT_RECALL_MAX_CHARS` (1600). A memories section that cites no
   memory, which holds the line for each name of the prompt a person marked
   not an entity, gates no plane; its lines open the records, in the room
@@ -1522,9 +1531,9 @@ in.
   memories that answer alone are under none, and memories that show the
   reader's own write (a line with its text and no `by=`) open with
   `A memory shown with no by= is your own write.` Records are added whole, in the
-  pack's order, while the text stays within the cap: one that does not fit
-  is left out, and a record the pack cut after a whole one is left out with
-  it. A record is cut only when it is the one record there is to give: a
+  pack's order with the taken-up rows last, while the text stays within the
+  cap: one that does not fit is left out, and a record the pack cut after a
+  whole one is left out with it. A record is cut only when it is the one record there is to give: a
   block's only record that the pack cut (one decision or one procedure
   longer than its section's budget), or the first record when none fits the
   cap. It ends at its last whole sentence, procedure step or line (at a
@@ -3637,7 +3646,7 @@ Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 | Setting                                                                                                                                       | Read by                                                             | Meaning                                                                                                                                              |
 | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `LOOM_API_KEY`, `LOOM_BASE_URL`                                                                                                               | every hook                                                          | the credential and the server                                                                                                                        |
-| `LOOM_ORG`, `LOOM_NAMESPACE`, `LOOM_AGENT`                                                                                                    | every hook                                                          | identity; default from the token's claims (`coding` namespace)                                                                                       |
+| `LOOM_ORG`, `LOOM_NAMESPACE`, `LOOM_AGENT`                                                                                                    | every hook                                                          | identity; default from the token's claims (namespace: `saves_to`, else the first other than `*`, else `coding`)                                      |
 | `LOOM_PROJECT_NAME`, `LOOM_PROJECT_SCOPE` (tag)                                                                                               | every hook                                                          | project name override (file memory is asked by repository); `namespace` makes it the namespace                                                       |
 | `LOOM_REPO_REMOTE`                                                                                                                            | every hook                                                          | the remote the `repo:<id>` tag hashes; file memory is then asked by that id alone                                                                    |
 | `LOOM_MODE` (both)                                                                                                                            | every hook, headers helper                                          | Hook mode for Codex and hand-wired clients. The Claude Code plugin uses its `server_url` query.                                                      |

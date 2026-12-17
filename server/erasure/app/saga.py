@@ -76,6 +76,7 @@ from server.erasure.store.rows import CheckpointRow, RequestRow, VerifyColumns, 
 from server.knowledge.app.mcp_worker_credentials import CleanupProgressed
 from server.knowledge.domain.legal_holds import HoldsUnreadable, unreadable_message
 from server.memory.app import webhooks
+from server.memory.app.kind_status import WaitsForErasure
 from server.memory.app.provenance import writer_actor
 from server.observability import audit
 
@@ -108,9 +109,13 @@ def _gives_back_attempt(e: BaseException) -> bool:
     (`FenceUnavailableError(kind='left_to_expire')`): the fence frees by its TTL, and
     while the erasure's ledger row is open every intake send of its scope refuses at its
     policy read, so no new one appears. Nor does a step that could not read the legal
-    holds of its scope (`HoldsUnreadableError`): an outage never abandons a deletion."""
+    holds of its scope (`HoldsUnreadableError`): an outage never abandons a deletion. Nor
+    does a user saga's hypothesis status step that waits for another unfinished erasure
+    (`kind_status.WaitsForErasure`): no erasure's steps wait for it, so that one ends."""
     cause = getattr(e, "cause", None)
     if isinstance(cause, StepClaimBusy) and cause.by_erasure:
+        return True
+    if isinstance(cause, WaitsForErasure):
         return True
     if isinstance(e, HoldsUnreadableError) or isinstance(cause, HoldsUnreadableError):
         return True

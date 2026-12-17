@@ -268,6 +268,7 @@ ROUTES: tuple[Route, ...] = (
         (
             "decision.outcome",
             "decision.record",
+            "experiment.record",
             "hypothesis.record",
             "memory.import_curated",
             "memory.pin",
@@ -368,6 +369,7 @@ ROUTES: tuple[Route, ...] = (
             "memory.redact",
             "memory.reindex",
             "memory.reject",
+            "memory.set_aside",
             "memory.sweep_expired",
             "memory.touch",
             "memory.unlock",
@@ -379,8 +381,8 @@ ROUTES: tuple[Route, ...] = (
             "stewardship.review",
         ),
         "removes content or rewrites a row with the content its key serves (a delete, a "
-        "demotion, a lock, a usage label, an attestation, an expiry, a rejection, a "
-        "redaction): allowed",
+        "demotion, a lock, a set-aside, a usage label, an attestation, an expiry, a "
+        "rejection, a redaction): allowed",
     ),
     Route(
         ADDS_NOTHING,

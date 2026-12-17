@@ -169,6 +169,11 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         "loom.knowledge_schema_checks",
         tuple((c, "text") for c in ("namespace", "target_kind", "target_key", "agent")),
     ),
+    Batch("loom.document_catalog", (("namespace", "text"), ("sha256", "text"))),
+    Batch(
+        "loom.document_uploaders",
+        tuple((c, "text") for c in ("user_id", "namespace", "sha256", "location")),
+    ),
     Batch(
         "loom.knowledge_datasets",
         (

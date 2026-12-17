@@ -2398,6 +2398,41 @@ async def test_a_writer_reads_its_publication_less_often_the_longer_it_waits(
     assert pauses == pytest.approx([0.0, *[poll] * 8, 2 * poll, 0.1, 0.1])
 
 
+@pytest.mark.parametrize(("returned_at", "first_pause"), [(0.08, 0.025), (0.02, 0.055)])
+async def test_a_writers_first_read_comes_a_poll_after_its_deliveries_come_due(
+    monkeypatch: pytest.MonkeyPatch, returned_at: float, first_pause: float
+) -> None:
+    """A delivery is due `DUE_AFTER_S` after its commit's transaction began, a time the
+    commit names (`Committed.due`), and a lane that claims it then still has to send it.
+    The first read comes `POLL_S` after the later of that time and the commit's return,
+    not `DUE_AFTER_S` after the return."""
+    from server.memory.store import pg_publish
+    from server.settings import settings
+    from tests.unit.clock_fake import ManualClock
+
+    clock = ManualClock(t=returned_at)  # its transaction began at 0
+    paused_before_read: list[list[float]] = []
+
+    async def owing(seqs: Any, owed: int) -> bool:
+        paused_before_read.append(list(clock.sleeps))
+        return False
+
+    monkeypatch.setattr(settings, "pg_delivery_enabled", True)
+    monkeypatch.setattr(pg_memory, "owing", owing)
+    monkeypatch.setattr(pg_publish, "asyncio", SimpleNamespace(sleep=clock.async_sleep))
+    monkeypatch.setattr(pg_publish, "time", SimpleNamespace(monotonic=clock.monotonic))
+    committed = pg_memory.Committed(
+        rows=[],
+        audits=[],
+        seqs=[("o", "n", 1)],
+        targets=[3],
+        deadline=60.0,
+        due=pg_memory.DUE_AFTER_S,
+    )
+    await pg_publish.publish(committed)
+    assert paused_before_read == [pytest.approx([first_pause])]
+
+
 async def test_a_delivery_withheld_by_admission_counts_no_success_or_failure(monkeypatch) -> None:
     from server.memory.app import pg_delivery
 
@@ -2518,7 +2553,7 @@ async def test_a_call_without_a_key_never_commits_under_the_previous_calls_key()
 
     idempotency._bound.set(("o", "the previous call's key", 1))
     op = SimpleNamespace(idempotent=True, read_only=False, replays=True)  # all but the key
-    replay = await gates.idempotency_check(op, None, None, "", object())
+    replay = await gates.idempotency_check(op, None, None, "", object(), transport="mcp")
     assert replay.scope is None
     assert idempotency.bound_key() is None
 
@@ -4465,7 +4500,7 @@ async def test_a_search_caps_its_barrier_wait_on_a_reentrant_pass_only(
         return False
 
     async def _gap(*_: Any, **__: Any) -> pg_memory.Gap:
-        return pg_memory.Gap({}, {"n": 9}, [], 0)
+        return pg_memory.Gap({}, {"n": 9}, [])
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "gap", _gap)
@@ -6886,7 +6921,7 @@ async def test_a_copys_follow_up_left_by_an_ended_lease_answers_none_copied(
     copy = {"org": "o", "namespace": "n", "agent": "a", "user_id": "-", "session_id": "-"}
     answer = await lifecycle.insert_versions_over_heads(
         [{**copy, "memory_key": "k", "version": 2}],
-        [SimpleNamespace(version=1)],
+        [_memory_head(version=1)],
         ch=None,
         then=_then,
     )
@@ -6930,7 +6965,7 @@ async def test_a_copys_follow_up_runs_under_its_lease_and_cannot_undo_the_commit
     copy = {"org": "o", "namespace": "n", "agent": "a", "user_id": "-", "session_id": "-"}
     insert = lifecycle.insert_versions_over_heads(
         [{**copy, "memory_key": "k", "version": 2}],
-        [SimpleNamespace(version=1)],
+        [_memory_head(version=1)],
         ch=None,
         then=_then,
     )
@@ -6965,7 +7000,7 @@ async def test_a_copy_whose_publication_is_pending_is_done(
     monkeypatch.setattr(pg_publish, "publish", _publish)
     row = {"org": "o", "namespace": "n", "agent": "a", "user_id": "-", "session_id": "-"}
     copy = {**row, "memory_key": "k", "version": 2}
-    head = SimpleNamespace(version=1)
+    head = _memory_head(version=1)
     assert await lifecycle.insert_versions_over_heads([copy], [head], ch=None) == 0
     assert committed == [copy]
 
@@ -7041,6 +7076,10 @@ async def test_a_cleared_page_is_announced_before_its_vectors_retire(
         "session_id": "-",
         "memory_key": "k",
         "memory_id": "m1",
+        "memory_type": "semantic",
+        "tags": [],
+        "status": "active",
+        "tombstoned_at": None,
         "version": 1,
     }
     announced: list[Any] = []
@@ -7091,6 +7130,10 @@ async def test_a_cleared_page_whose_head_moved_is_read_again(
             "session_id": "-",
             "memory_key": "k",
             "memory_id": "m1",
+            "memory_type": "semantic",
+            "tags": [],
+            "status": "active",
+            "tombstoned_at": None,
             "version": version,
         }
 

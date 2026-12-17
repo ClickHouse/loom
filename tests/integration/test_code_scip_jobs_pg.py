@@ -4,8 +4,9 @@ memory: an upload is a `code_scip` job that falls due with its last part, a hash
 part, the upload's lease reported to an erasure in every state, the byte cap, the status,
 the apply's claim and the watermark its producer names, its lease per write phase, its
 longer lease on a running job when a store does not answer, its hand-back at the pass's
-end and its attempts cap, the retry, the retention sweep, fenced by the workers term, and
-the org deletion (server/code/store/index/pg_scip_jobs.py, server/code/app/ingest.py,
+end and its attempts cap, the retry, the retention sweep, fenced by the workers term, the
+org deletion, and a batch the first boot carried: its later parts, and the size its apply
+reads before any part (server/code/store/index/pg_scip_jobs.py, server/code/app/ingest.py,
 server/code/workers/scip_apply.py, server/code/workers/pg_retention_sweep.py)."""
 
 from __future__ import annotations
@@ -74,6 +75,7 @@ class _ClickHouse:
         self.arrived: asyncio.Queue[int] = asyncio.Queue()  # each held write's seq
         self.between: Callable[[int], Awaitable[None]] | None = None  # after each phase
         self.decoded_in: list[bool] = []  # whether each decode ran off the main thread
+        self.sized: list[dict[int, str]] = []  # the parts each size read named
 
     async def insert_scip_part(
         self, org: str, ns: str, batch_id: str, seq: int, payload: str, payload_hash: str
@@ -96,6 +98,17 @@ class _ClickHouse:
             for p in self.parts
             if p["ns"] == ns and p["batch_id"] == batch_id and p["hash"] in hashes
         ]
+
+    async def scip_parts_bytes(
+        self, org: str, ns: str, batch_id: str, parts: dict[int, str]
+    ) -> int:
+        self.sized.append(dict(parts))
+        stored = {
+            (p["seq"], p["hash"]): len(p["payload"].encode())
+            for p in self.parts
+            if p["ns"] == ns and p["batch_id"] == batch_id
+        }
+        return sum(n for (seq, digest), n in stored.items() if parts.get(seq) == digest)
 
     async def set_state(
         self, org: str, ns: str, key: str, value: str, detail: str = "", at: Any = None
@@ -240,6 +253,26 @@ async def _supervised_pass(
         return await _apply_pass(), ctx
     finally:
         pass_context.clear()
+
+
+async def _carry(ch: _ClickHouse, batch: str, parts: dict[int, str], total: int = 2) -> None:
+    """A batch a ClickHouse-only build staged with these parts, carried by the boot."""
+    for seq, payload in parts.items():
+        ch.parts.append(
+            {"ns": NS, "batch_id": batch, "seq": seq, "payload": payload, "hash": _sha(payload)}
+        )
+    carried = pg_scip_jobs.Carried(
+        org=ORG,
+        namespace=NS,
+        state="ready",
+        batch=pg_scip_jobs.Batch(batch, SHA, "", total, ""),
+        error="",
+        created_at=datetime.now(UTC),
+        parts={seq: _sha(payload) for seq, payload in parts.items()},
+    )
+    async with pg.transaction() as conn:
+        assert await pg_scip_jobs.carry(conn, [carried]) == 1
+        assert await pg_scip_jobs.carry(conn, [carried]) == 0  # a page done again
 
 
 def _lease_left(fenced: jobs.Fenced) -> list[float]:
@@ -745,6 +778,42 @@ async def test_a_run_cut_off_leaves_the_job_to_its_lease_and_the_next_claim_coun
     assert (await _status(batch)).status == "failed"
     with pytest.raises(jobs.JobLost):
         await jobs.complete(run)
+
+
+async def test_a_carried_batch_takes_its_later_parts_and_its_apply_sizes_the_unsized(
+    ch: _ClickHouse,
+) -> None:
+    batch, parts = _batch(), _parts(2)
+    await _carry(ch, batch, {0: parts[0]})
+    assert await _due(batch) == "infinity"
+    last = await _upload(batch, 1)
+    assert (last.parts_received, last.complete) == (2, True)
+    payload = (await _job(batch))["payload"]
+    assert (payload["received"], payload["bytes"]) == (2, len(parts[1]))
+    assert await _hashes(batch) == {0: (_sha(parts[0]), None), 1: (_sha(parts[1]), len(parts[1]))}
+    result = await _apply_pass()
+    assert result.batches_applied == 1
+    assert ch.sized == [{0: _sha(parts[0])}]  # only the part carried without a size
+    assert (await _status(batch)).status == "applied"
+
+
+async def test_a_carried_batch_past_the_cap_fails_naming_it_before_reading_a_part(
+    ch: _ClickHouse, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    batch, parts = _batch(), _parts(2)
+    await _carry(ch, batch, dict(enumerate(parts)))
+    cap = len(DELTA) - 1
+    monkeypatch.setattr(settings, "code_scip_max_batch_bytes", cap)
+    result = await _apply_pass()
+    assert result.batches_failed == 1 and ch.reads == 0 and ch.decoded_in == []
+    status = await _status(batch)
+    assert status.status == "failed"
+    assert status.error == (
+        f"VALIDATION_FAILED: the batch's parts are {len(DELTA)} bytes, past {cap} "
+        "(code_scip_max_batch_bytes); an operator can raise LOOM_CODE_SCIP_MAX_BATCH_BYTES, "
+        "with about 20 times it in the apply worker's memory, then run `loom code scip-retry` "
+        "on the batch"
+    )
 
 
 async def test_the_retention_sweep_deletes_old_jobs_bounded_by_rows(ch: _ClickHouse) -> None:

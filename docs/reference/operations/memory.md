@@ -1545,7 +1545,7 @@ Plan the rules from Loom for one instruction file of a repository.
 
 Record which memories a repository's instruction files carry at one default-branch commit, and the lines a reviewer declined or kept.
 
-`POST /v1/memory.instructions_sync` · MCP `loom_memory_instructions_sync` · role `viewer` · idempotent · audited · not listed under the MCP `all` toolset
+`POST /v1/memory.instructions_sync` · MCP `loom_memory_instructions_sync` · role `viewer` · idempotent, no replay · audited · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1662,6 +1662,8 @@ Author an explicit edge between two memories (or two entities).
 | `upstream_unknown` | `bool` | No memory has ever been written at to_key: check it for a typo. |
 | `repointed_to` | `str \| None` | The key a reaffirm with successor_key moved the edge to. |
 | `kept_old_edge` | `KeptOldEdge \| None` | A re-point kept the edge to to_key, re-affirmed; null otherwise. |
+| `status_set` | `list[StatusSet]` | The hypothesis rows whose status this link changed, each with the status it wrote; left out when none changed. |
+| `status_deferred` | `bool` | True when the evidence edge was written but not every replica keeps hypothesis status yet; the next evidence write sets it. |
 
 ## `memory.list`
 
@@ -2184,7 +2186,7 @@ Write one typed record (schema name + fields, optional validity window); a newer
 | `agent` | `str` | `''` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
-| `fields` | `dict[str, RecordFieldInput]` | required | Field name → value and state; names outside the schema or missing required ones are 400, and a hypothesis record's stated_status, stated_at and stated_by 422: hypothesis.record sets them, and the record keeps its writer's. |
+| `fields` | `dict[str, RecordFieldInput]` | required | Field name → value and state; names outside the schema or missing required ones are 400, and a field the server sets 422: a hypothesis record's stated_status, stated_at and stated_by, which a write keeps, or an experiment's assessment_id. |
 | `valid_at` | `datetime \| None` | `None` | When the fact became true in the world; closes the superseded record's `valid_to`. |
 | `valid_to` | `datetime \| None` | `None` | When the fact stops being true; None = open-ended. |
 

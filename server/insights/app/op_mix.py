@@ -111,6 +111,7 @@ _ANNOTATE = {
     "memory.outcome_run",
     "memory.lock",
     "memory.unlock",
+    "memory.set_aside",
     # Records which memories a repository's instruction files carry; writes no memory row
     "memory.instructions_sync",
     # Pins a correction the user gave in two sessions, writing its row when none states it
