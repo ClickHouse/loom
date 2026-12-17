@@ -41,7 +41,10 @@ full stop covers it.
 That release also moves tables from ClickHouse to Postgres under the Postgres authority
 without dual writes or a flip: its Postgres migrations create them, and a one-time step of
 the new build's first boot copies each one's live ClickHouse rows before the process serves
-or leads workers (rule 335, [how a table moves](storage-layout.md#how-a-table-moves)).
+or leads workers (rule 335, [how a table moves](storage-layout.md#how-a-table-moves)). The
+KeeperMap `oauth_signin_state` is read by one streamed statement cut into pages, since every
+read of it lists the whole table in Keeper, and each page's keys are dropped from Keeper
+once Postgres holds them, so a step cut short reads only the keys not yet moved.
 ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 ## The rules
@@ -6562,18 +6565,19 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      a process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names seven steps: `queue_carried:delete_version_checks`,
+     the start runs them first. N names eight steps: `queue_carried:delete_version_checks`,
      which carries the owed delete_version checks into Postgres jobs (rule 323),
      `run_claims_copied`, which copies the run id claims (rule 343),
      `queue_carried:knowledge_uploads`, which copies the knowledge uploads (rule 356),
      `learnings_copied`, which copies the learnings queue (rule 370),
      `heads_copied:knowledge_schema_checks`, the schema checks' copy (rule 380),
      `state_copied:chunk_vector_state`, which copies the document vector index state (rule
-     383), and `table_copied:auth_attempts`, which copies the attempt counts each kind still
-     counts into Postgres `auth_attempts`. A step may be added only by a release whose
-     upgrade is a full stop: a process of the build before it would run sagas while the step
-     copies. N is the first release after 1.4, whose upgrade is a full stop, so no N-1
-     process runs beside N's first boot.
+     383), `table_copied:auth_attempts`, which copies the attempt counts each kind still
+     counts into Postgres `auth_attempts`, and `table_copied:oauth_signin_state`, which
+     copies the KeeperMap's unexpired sign-in keys into Postgres and drops every key from
+     Keeper. A step may be added only by a release whose upgrade is a full stop: a process
+     of the build before it would run sagas while the step copies. N is the first release
+     after 1.4, whose upgrade is a full stop, so no N-1 process runs beside N's first boot.
      Under the ClickHouse authority N runs no step and reads no record. A rollback is the
      full stop's restore; N-1 ignores the table. `tests/unit/test_mode_steps.py` and
      `tests/integration/test_mode_steps_pg.py` check the steps and the gate; the
@@ -7770,6 +7774,30 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `remove`. `tests/unit/test_knowledge_reports.py` and
      `tests/unit/test_removal_requests.py` check the gate and the N-1 refusal; the
      mixed-version gate does not check this rule.
+
+395. **History rules and the ledger row of an op whose namespace only its handler
+     checks** (no migration, no stored form, no statement): N asks the history rules of
+     a namespace the role gate does not check in the op's handler, once the handler has
+     admitted the caller on it, and not at the transports' gate: for `memory.verify` by
+     key, `audit.list`, `extraction_policy.get` by an admin of the namespace and
+     `namespace.register` of a registered namespace the namespace the call names, for
+     `code.why`, `code.catch_up` and `code.draft_targets` the code namespace the call
+     reads, and for `code.draft_doc` the namespace it writes to. N asks no rule for an
+     op of this kind whose handler admits the caller on no single namespace
+     ([history policies](../features/tasks-and-decisions.md#history-policies) lists
+     them). N files the ledger row of a call to such an op under no namespace until its
+     handler has admitted the caller on one, a call refused before the gate admitted it
+     included, and files the row of `code.draft_doc` in the namespace it writes to once
+     its handler has admitted the caller as a writer there. N's row that no check placed
+     in a namespace keeps none of its answer's names. N leaves the
+     `namespace.restricted_access` row of a restricted namespace for `code.draft_doc`,
+     for an admin's `namespace.register` of it and for a call a rule refuses in its
+     handler, and its row of a namespace admin's `extraction_policy.get` carries the
+     transport that served the call. A call is judged and filed by the
+     build of the replica it reaches, so this holds for every call once every replica
+     runs N. The ledger rows, decision rows and audit rows are ordinary ones: a rollback
+     needs no step. `tests/unit/test_unchecked_namespace_admission.py` checks N's side,
+     and the mixed-version gate does not check this rule.
 
 ## What checks them
 
