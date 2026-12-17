@@ -493,9 +493,10 @@ class CodeRepoBase:
         string. With `expect_version` (from `get_state_row`) the filter also pins the
         row's version: a row rewritten with the same value since the read no longer
         matches, so a same-value write by a resumed pass cannot clear what another pass
-        legitimately wrote. The read-back only reports whether the row landed (its own
-        version, its own detail: a lagging same-value row of another detail is not read
-        as ours); the write's own filter never reads."""
+        legitimately wrote. The read-back only reports whether this write's row landed
+        (its own version, its own value, its own detail: a lagging same-value row — of
+        another detail, or of this one written by the pass this filter refused — is not
+        read as ours); the write's own filter never reads."""
         version = await next_version(
             self._ch, "loom.code_index_state", {"org": org, "namespace": ns, "state_key": key}
         )
@@ -527,8 +528,16 @@ class CodeRepoBase:
             )
             row = await self._ch.query_one(
                 f"SELECT max(version) AS v FROM loom.code_index_state FINAL WHERE {key_where} "
-                f"AND state_value = {{value:String}} AND detail = {{detail:String}}",
-                params={"org": org, "ns": ns, "key": key, "value": value, "detail": detail},
+                f"AND state_value = {{value:String}} AND detail = {{detail:String}} "
+                f"AND version = {{v:UInt64}}",
+                params={
+                    "org": org,
+                    "ns": ns,
+                    "key": key,
+                    "value": value,
+                    "detail": detail,
+                    "v": version,
+                },
             )
         return row is not None and int(row["v"]) >= version
 

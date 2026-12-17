@@ -715,6 +715,43 @@ async def test_set_state_if_is_one_conditional_insert_whose_filter_pins_the_valu
 
 
 @pytest.mark.asyncio
+async def test_the_read_back_of_a_refused_pinned_write_reads_no_another_lagging_row() -> None:
+    """The read-back reports THIS write's row: it matches the version this write computed
+    for itself. A lagging same-value, same-detail row that lands after the version filter
+    refused this insert (the pass whose row the filter refused, republishing the same
+    value) is a higher version than ours — matching value and detail alone would read it
+    as ours and report a landed write that never landed."""
+
+    class _CH:
+        def __init__(self) -> None:
+            self.read_back: tuple[str, Any] | None = None
+
+        async def query_one(self, sql: str, params: Any = None, **_: Any) -> Any:
+            joined = " ".join(sql.split())
+            if "greatest(" in joined:
+                return {"v": 1}  # next_version's floor
+            self.read_back = (joined, params)
+            # the store's data: our insert was refused by the version filter, so no
+            # row exists at our version; a same-value, same-detail row of another
+            # pass sits at a higher version
+            if "version = {v:UInt64}" in joined:
+                return None
+            return {"v": 1 << 62}
+
+        async def execute(self, sql: str, params: Any = None, **_: Any) -> None:
+            return None
+
+    ch = _CH()
+    repo = CodeRepoBase(ch)  # type: ignore[arg-type]
+    landed = await repo.set_state_if(
+        "o", "code-a", "git_head", "h", "h", detail="seeded", expect_version=3
+    )
+    assert landed is False, "the filter refused the insert; the lagging row is not ours"
+    joined, params = ch.read_back
+    assert "version = {v:UInt64}" in joined and params["v"] == 1
+
+
+@pytest.mark.asyncio
 async def test_a_version_pinned_conditional_write_pins_the_row_version_too() -> None:
     """QA D6: with `expect_version` the filter also pins the row's version — a row
     rewritten with the SAME value since the caller's read no longer matches, so a
