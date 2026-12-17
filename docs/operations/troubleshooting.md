@@ -10,7 +10,7 @@ Three commands answer most questions before you read any log:
 
 ```bash
 curl -s http://localhost:7777/v1/health | jq '{status, ch_ok, ch_error, schema, problems}'
-docker exec loom-server loom doctor              # the same problems, plus pre-boot checks
+docker exec loom-server loom doctor              # the problems it can see from the host, plus pre-boot checks
 curl -s -XPOST http://localhost:7777/v1/ops.health -H "Authorization: Bearer $ADMIN_TOKEN" \
   -H 'Content-Type: application/json' -d '{"org":"<org>"}' | jq   # ClickHouse parts, workers, stubs (ORG_ADMIN)
 ```

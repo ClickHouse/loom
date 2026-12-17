@@ -37,6 +37,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.listed_names import quoted_name, quoted_scope
 from server.core.naming import (
     RESERVED_REFUSED,
     SSO_NAMESPACE_PREFIX,
@@ -135,15 +136,19 @@ async def _is_admin(auth: AuthInfo | None, org: str, namespace: str, caller: str
 async def scoped_token_reaches(org: str, namespace: str, required_role: Role) -> bool:
     """Whether a token with a role map (`ns_roles`) holds `required_role` on (org, namespace)
     by the gate's own check (`row_in_scope`: its map entry, its write claim and its
-    subject's grant cap). True for any other caller, whom the path's own check decides. A
-    scoped token is its own ceiling: it registers a new name, restores into a new target
-    or completes a first write's registration only where its map reaches."""
+    subject's grant cap), and whether a token without one writes there by its write claim
+    (`ns_write`). True for any other caller, whom the path's own check decides. A scoped
+    token is its own ceiling: it registers a new name, restores into a new target or
+    completes a first write's registration only where its map or its write claim reaches,
+    as `collection.create` does."""
     from server.auth.authz import row_in_scope
     from server.auth.context import current_auth
 
     auth = current_auth()
-    if auth is None or not auth.has_ns_roles():
+    if auth is None:
         return True
+    if not auth.has_ns_roles():
+        return not auth.write_namespaces or auth.can_write(org, namespace)
     return await row_in_scope(org, namespace, required_role)
 
 
@@ -563,11 +568,11 @@ async def require_admin_of_existing(
         ):
             # Where wielding a held platform_admin would pass, the gate says so.
             noted = isinstance(refused, UnwieldedRefusal)
-            refusal = f"{caller!r} cannot update {org}/{namespace}"
+            refusal = f"{quoted_name(caller)} cannot update {quoted_scope(org, namespace)}"
             raise AuthInsufficientError(unwielded_note(refusal, noted, auth)) from refused
         if visibility == "public":
             raise AuthInsufficientError(
-                f"{org}/{namespace} is restricted and cannot be made public"
+                f"{quoted_scope(org, namespace)} is restricted and cannot be made public"
             )
     # A first write's row names its writer owner (none on a name in use), who may complete
     # the form while nobody else holds a live grant there (the form sets who may join);
@@ -764,13 +769,14 @@ def _reactivated(existing: dict[str, Any] | None, row: dict[str, Any]) -> dict[s
 
 
 async def refuse_taken_name(org: str, namespace: str, caller: str, ch: Any) -> None:
-    """Refuse a first registration of, or a restore into, a name single sign-on reserves,
-    one in use, or one a token with a role map does not write, with the in-use answer:
-    the refusal does not tell whether the name is in use."""
+    """Refuse a first registration of, or a restore into, a name a scoped token does not
+    write, one single sign-on reserves, or one in use. The scoped token's refusal comes
+    first and gives the in-use answer, so it does not tell whether the name is in use, a
+    reserved name included."""
+    if not await scoped_token_reaches(org, namespace, Role.WRITER):
+        raise await registration.not_admin_error(org, namespace, caller)
     refuse_sso_name(namespace)
-    if not await scoped_token_reaches(
-        org, namespace, Role.WRITER
-    ) or await registration.refused_as_in_use(org, namespace, ch=ch):
+    if await registration.refused_as_in_use(org, namespace, ch=ch):
         raise await registration.not_admin_error(org, namespace, caller)
 
 

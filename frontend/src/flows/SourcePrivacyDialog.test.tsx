@@ -791,7 +791,7 @@ describe("SourcePrivacyDialog: exclusion rules", () => {
     const { user } = open();
     const rules = await section();
     expect(rules).toHaveTextContent(
-      "No exclusion rule on this source. A rule keeps meetings or threads out before Loom reads them. A document deleted for good with Exclude from its source… in the Library is listed here too.",
+      "No exclusion rule on this source. A rule keeps meetings or threads out before Loom reads them. A document deleted for good with Exclude from its source… in Documents is listed here too.",
     );
     await user.click(within(rules).getByRole("button", { name: "Add a rule" }));
     expect(
@@ -806,7 +806,7 @@ describe("SourcePrivacyDialog: exclusion rules", () => {
     ]);
     await user.click(within(rules).getByRole("radio", { name: "Never read this series…" }));
     expect(within(rules).getByRole("textbox", { name: "Meeting ID" })).toHaveAccessibleDescription(
-      "The 9 to 12 digit meeting ID from the Zoom invite. From a transcript in the Library, Exclude from its source… offers its series with the ID filled in.",
+      "The 9 to 12 digit meeting ID from the Zoom invite. From a transcript in Documents, Exclude from its source… offers its series with the ID filled in.",
     );
   });
 

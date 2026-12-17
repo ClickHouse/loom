@@ -512,7 +512,7 @@ the same two fields and the sentence when the realized outcome or `success` chan
 when you can read its namespace.
 
 In the dashboard, a decision's memory drawer reads `memory.backlinks` when it opens and lists the documents resting on
-it under **Documents resting on this (n)**, each opening in the Library, with `and n more` past the 20 it lists and a
+it under **Documents resting on this (n)**, each opening on the Documents page, with `and n more` past the 20 it lists and a
 `+` on the count at 1,000. **Copy key** copies `<namespace>/decision:<hex>`, the form a document's `decisions:`
 frontmatter takes for a decision in any namespace ([naming the decisions](living-documents.md#naming-the-decisions)).
 
@@ -1823,9 +1823,18 @@ agent, user and session the call is recorded under in the trace: the ones the ca
 or not the op takes the field, `-` for one it did not send, and the user a token is pinned to. The decision row carries
 the same three. A `breadth_within` leaf keyed by agent, user or session counts the exposure rows, which carry the agent,
 user and session of the read's own input (`*` for a search that names no agent): it is bound to those of the judged
-call's input, and for a call judged in its handler to the ones the call is recorded under. `policy.check` binds its
-leaves over the event trace to the `agent`, `user_id` and `session_id` it is sent, an empty one as it is, and to `-` for
-one it is not sent; it binds a `breadth_within` leaf to the same three, with `-` for an empty one.
+call's input, and for a call judged in its handler to the ones the call is recorded under. A call that reads a
+per-reader mirror of a connected source is marked in the trace and files no exposure row
+([the mirror](../architecture/document-sources.md#the-mirror)), so such a leaf is unknown while the namespace's trace
+holds a marked call in its window, among its `operation` where it names any, under either label of the judged call: the
+one its exposure rows carry or the one it is recorded under. A rule that enforces then refuses the call, a read
+included, with 403 `POLICY_FORBIDDEN`, the message `<op> denied: protected history unavailable`,
+`errors: ["protected history unavailable"]` and no determining rule, and `policy.decisions` holds a `deny` row with
+those `errors` under the agent, user and session the call is recorded under; under `shadow` the call is served and its
+`allow` row carries the same `errors`. `policy.check` binds its leaves over the event trace to the `agent`, `user_id`
+and `session_id` it is sent, an empty one as it is, and to `-` for one it is not sent; it binds a `breadth_within` leaf
+to the same three, with `-` for an empty one, and such a leaf reads the marked calls recorded under the label it is
+sent and, for an empty one, under `-` too.
 
 No namespace's rules judge a call to an op whose namespace the role gate does not check and whose handler admits the
 caller on no single namespace: `admin.users`, `extraction_policy.set` and `extraction_policy.clear`, `code.repos`,
@@ -1880,6 +1889,13 @@ process recounts a namespace's live rows), in [configuration: auth](../reference
   and one that sends none are two histories.
 - A sweep is recorded under the namespace it names, so a leaf of the pattern's namespace that names `blacklist.sweep`
   reads only the sweeps that named that namespace.
+- A `breadth_within` leaf keyed by agent, user or session reads the marked calls recorded under the two labels of the
+  judged call, so a marked call recorded under a third does not make it unknown: one that sent no agent is recorded
+  under `-`, and a call that sends the agent `*` reads `*` for both labels. Over MCP the caller's default `agent` fills
+  only an operation whose input declares `agent`, so a marked call of an operation that declares none is recorded
+  under `-` unless the call sends one, and a leaf keyed by agent reads it only for a judged call that is recorded under
+  `-` or whose exposure rows carry `-`. A leaf keyed by `actor` reads the marked calls of the token's subject, whatever
+  labels they carry.
 - `$args.<field>` reads the call's own arguments. A call addressed by a row's id carries `memory_id` and no
   `memory_key`, so a rule for such an op references `$args.memory_id`. A leaf that references a field the call does
   not carry is unresolved and does not hold: a `require` rule over it denies the call and a `forbid` rule does not.

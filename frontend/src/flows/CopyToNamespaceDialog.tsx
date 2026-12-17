@@ -82,9 +82,9 @@ export function CopyToNamespaceDialog({ open, onOpenChange, source, memoryKey }:
           <p className="text-sm text-text-muted leading-relaxed">
             Copies <span className="font-mono text-text">{memoryKey}</span> from{" "}
             <span className="font-mono text-text">{source.namespace}</span> into another namespace, where it is live at
-            once, with no review. It becomes searchable there once it is indexed, and keeps a link back to its source;
-            the original stays where it is. For a review by an administrator of that namespace first, use Propose to
-            namespace… instead.
+            once, with no review. It is searchable there as soon as the copy is made, and keeps a link back to its
+            source; the original stays where it is. For a review by an administrator of that namespace first, use
+            Propose to namespace… instead.
           </p>
           <Select
             id="copy-target-namespace"

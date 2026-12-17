@@ -1509,7 +1509,7 @@ class KnowledgeListInput(BaseModel):
     # every field. `namespace` and `source_uri` always ride, and so do the
     # `source_link`, `source_modified_at`, `anchor_warnings` and `properties` a document
     # has and its living-document fields (`text_owner`, `marks`, `tracks_code_in`,
-    # `steward`, `responsible`) unless null or an empty list. The Library page names the
+    # `steward`, `responsible`) unless null or an empty list. The Documents page names the
     # eleven fields its rows render and drops the 24 kB of content_preview.
     fields: list[str] | None = Field(default=None, fail_fast=True)
     # Only documents with an open draft (writers of their namespace only); `drafts` then
@@ -1545,7 +1545,7 @@ class KnowledgeListInput(BaseModel):
     # Default off.
     mine: bool = False
     # Only documents holding text their original hid (white text, hidden runs, invisible PDF
-    # text): the Library's Holds hidden text. Not with `delimiter`. Default off.
+    # text): the Documents page's Holds hidden text. Not with `delimiter`. Default off.
     holds_hidden_text: bool = False
     # Only DOCX, HTML and PDF documents whose latest extraction did not check for hidden
     # text (loom docs recheck-hidden reads it). Not with `delimiter`. Default off.

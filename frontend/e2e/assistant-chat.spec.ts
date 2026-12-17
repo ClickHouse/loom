@@ -323,7 +323,7 @@ for (const width of [360, 400]) {
         ask: true,
         newShown: false,
         small: [],
-        items: ["Memories", "Library", "Runs", "More"].map((text) => ({ text, big: true })),
+        items: ["Memories", "Documents", "Runs", "More"].map((text) => ({ text, big: true })),
       });
     });
 
@@ -416,7 +416,7 @@ test("at 390 px, Ask about this in the document preview opens the sheet, which B
     r.fulfill({ status: 200, json: { ready: true, checks: { assistant: { ok: true, required: false } } } }),
   );
   const uri = "docs/runbooks/handbook-000.md";
-  await page.goto(`/library?doc=${encodeURIComponent(uri)}`, { waitUntil: "domcontentloaded" });
+  await page.goto(`/documents?doc=${encodeURIComponent(uri)}`, { waitUntil: "domcontentloaded" });
   const preview = page.getByRole("dialog", { name: "Runbook 0: lane 0 recovery" });
   const ask = preview.getByRole("button", { name: "Ask AI about this document" });
   await expect(ask).toHaveText("Ask about this");
@@ -426,7 +426,7 @@ test("at 390 px, Ask about this in the document preview opens the sheet, which B
   await expect(field).toBeFocused();
   await expect(panel(page)).toHaveAttribute("data-mode", "sheet");
   await expect(panel(page).getByTestId("assistant-page-chip")).toHaveText(
-    "Includes: Library · document Runbook 0: lane 0 recovery",
+    "Includes: Documents · document Runbook 0: lane 0 recovery",
   );
   expect(await page.evaluate(() => (history.state as { loomSheet?: boolean } | null)?.loomSheet)).toBe(true);
   expect(await violations(page)).toEqual([]);
@@ -434,5 +434,5 @@ test("at 390 px, Ask about this in the document preview opens the sheet, which B
   expect(overflow).toBeLessThanOrEqual(0);
   await page.goBack();
   await expect(panel(page)).toBeHidden();
-  await expect(page.locator("main h1").first()).toHaveText("Library");
+  await expect(page.locator("main h1").first()).toHaveText("Documents");
 });

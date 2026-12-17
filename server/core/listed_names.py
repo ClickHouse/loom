@@ -5,8 +5,9 @@ valid UTF-8 or is past the bound on listed names is written `NAME_NOT_SHOWN`, ne
 (`shown_name`, `quoted_name`). In a sentence the name stands between single quotes, with
 each quote mark, backslash, control character, separator and character that renders as
 nothing written as an escape. A refusal names the org and namespace a request sent as one
-such name (`quoted_scope`). The transports bound the argument names an answer lists with
-the same rule (`names_fit`).
+such name (`quoted_scope`), and lists several names together or not at all
+(`quoted_names`). The transports bound the argument names an answer lists with the same
+rule (`names_fit`).
 """
 
 from __future__ import annotations
@@ -98,6 +99,21 @@ def quoted_name(name: Any) -> str:
     quoted = f"'{_escaped(shown)}'"
     fits = len(quoted.encode()) <= _LISTED_NAME_BYTES - _NAME_SEPARATOR_BYTES
     return quoted if fits else NAME_NOT_SHOWN
+
+
+def quoted_names(names: Iterable[Any]) -> str | None:
+    """`names` as an answer's sentence lists them together: each as `quoted_name` writes
+    it, with `, ` between them. None when one of them is written `NAME_NOT_SHOWN`, when
+    they cannot be listed together (`names_fit`) or when the list as written is past the
+    bound `quoted_name` holds one name to: names are listed together or not at all, and
+    an answer that cannot list them counts them."""
+    named = list(names)
+    quoted = [quoted_name(name) for name in named]
+    if NAME_NOT_SHOWN in quoted or not names_fit(named):
+        return None
+    listed = ", ".join(quoted)
+    fits = len(listed.encode()) <= _LISTED_NAME_BYTES - _NAME_SEPARATOR_BYTES
+    return listed if fits else None
 
 
 def quoted_scope(org: str, namespace: str | None) -> str:

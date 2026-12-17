@@ -242,6 +242,6 @@ describe("eventLabel", () => {
   it("names the document rows in words", () => {
     expect(eventLabel("knowledge.document.removed")).toBe("Deleted for good");
     expect(eventLabel("knowledge.document.purged")).toBe("Purged");
-    expect(eventLabel("knowledge.restore")).toBe("Library restore");
+    expect(eventLabel("knowledge.restore")).toBe("Document restore");
   });
 });

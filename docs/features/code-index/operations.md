@@ -799,7 +799,7 @@ is the repository's trunk code namespace unless `namespace` (`--namespace`) name
 another; on the trunk, writing needs maintainer. An SDK `Agent` sends its own namespace on
 every call, so a call through one sends `namespace: ""` to write to the trunk. Every write
 is a draft, the first version included, whatever the namespace's review policy: no search
-returns it until a person publishes it from the Library or with `loom docs publish`. The
+returns it until a person publishes it from the Documents page or with `loom docs publish`. The
 drafts caps of [agent drafts](../living-documents.md#agent-drafts) apply, counted on the
 caller. With an `X-Loom-Code-Scope` MCP connection, a call that names no `repo` drafts
 from the scope's repository.

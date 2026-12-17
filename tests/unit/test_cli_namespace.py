@@ -1162,8 +1162,12 @@ def test_a_join_that_waits_is_printed_as_a_request_not_a_role(
     assert (code, out) == (0, "You already hold viewer on support.\n")
     # An open namespace grants viewer at once while an earlier request for writer waits:
     # granted by this call (`joined` true) or held before it (`joined` false).
-    asked = {"status": "active", "requested_role": "writer", "pending_admins": ["alice@x.io"]}
-    still = "Your request for writer waits for an admin's approval: alice@x.io."
+    asked = {
+        "status": "active",
+        "requested_role": "writer",
+        "pending_admins": ["alice@example.com"],
+    }
+    still = "Your request for writer waits for an admin's approval: alice@example.com."
     for joined, role in (
         (True, "Joined support as viewer."),
         (False, "You already hold viewer on support."),

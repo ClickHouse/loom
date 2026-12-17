@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from server.core.errors import AuthInsufficientError
+from server.core.listed_names import quoted_name, quoted_scope
 from server.core.repo_base import _CHClient
 from server.identity.store import grants as grants_repo
 from server.identity.store import namespaces as namespaces_repo
@@ -107,7 +108,8 @@ async def not_admin_error(org: str, namespace: str, caller: str) -> AuthInsuffic
     from server.auth.authz import Role, scope_refusal
 
     return await scope_refusal(
-        f"{caller!r} is not an admin of {org}/{namespace}; cannot update an existing namespace",
+        f"{quoted_name(caller)} is not an admin of {quoted_scope(org, namespace)}; "
+        "cannot update an existing namespace",
         Role.ADMIN,
         org,
         namespace,
