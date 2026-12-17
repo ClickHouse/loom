@@ -141,7 +141,8 @@ async def owe_edge_pass(repo: Any, org: str, ns: str) -> None:
 @dataclass(frozen=True)
 class EdgeSlice:
     """What one slice did: `done` of the paths resolved so far, `resolved` files by this
-    slice, `errors` of them left as the index phase wrote them."""
+    slice, `errors` of them left as the index phase wrote them: failed twice, or failed
+    once with no budget left to try again."""
 
     done: int
     resolved: int = 0
@@ -240,6 +241,8 @@ async def edges_slice(
 
     org, ns = cfg.org, cfg.namespace
     at = _position(await repo.get_state(org, ns, EDGES_OWED_KEY))
+    # Another process may have built the rows this one cached, the rebinding's too.
+    forget_index_reads()
     files = _Resolver(
         cfg,
         repo,
@@ -256,7 +259,6 @@ async def edges_slice(
             # as they are, and their subclasses are found from this version.
             at = replace(at, since=version_now())
             await repo.set_state(org, ns, EDGES_OWED_KEY, str(at))
-        forget_index_reads()
         at = replace(at, done=at.done + await files.run(paths[at.done : at.done + limit]))
         await repo.set_state(org, ns, EDGES_OWED_KEY, str(at))
     finished = at.done >= len(paths) and await _rebind_slice(files, at, paths, limit)

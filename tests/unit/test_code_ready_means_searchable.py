@@ -226,7 +226,13 @@ def test_the_edge_pass_runs_in_slices_before_the_watermark(
     assert repo.state[edge_pass.EDGES_OWED_KEY] == "first-index"
     # The last file is indexed; the pass's remaining file goes to the edge pass.
     progress = asyncio.run(step())
-    assert progress == {"done": 3, "total": 3, "stage": "indexing", "edges_resolved": 1}
+    assert progress == {
+        "done": 3,
+        "total": 3,
+        "stage": "indexing",
+        "edges_done": 1,
+        "edges_resolved": 1,
+    }
     assert _passes(calls) == (paths, ["a.cpp"])
     detail = {"done": 3, "total": 3, "edges_done": 1, "errors": 0}
     assert repo.stages[-1] == ("indexing", detail)
@@ -354,6 +360,30 @@ def test_the_budget_stops_the_files_below_rewritten_classes(
     assert repo.state[edge_pass.EDGES_OWED_KEY] == owed and "git_head" not in repo.state
 
 
+def test_a_failed_file_the_budget_leaves_no_time_to_retry_is_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app.index import ingest as ing
+
+    _wire(monkeypatch, ["a.cpp", "b.cpp"], _Real())
+    clock = [0.0]
+    tried: list[str] = []
+
+    async def ingest_file(_repo: Any, _o: str, _n: str, *, path: str, **_kw: Any) -> Any:
+        tried.append(path)
+        clock[0] = 10.0  # the budget runs out inside the first round
+        if path == "a.cpp":
+            raise RuntimeError("read timed out")
+
+    monkeypatch.setattr(ing, "ingest_file", ingest_file)
+    monkeypatch.setattr(edge_pass.time, "monotonic", lambda: clock[0])
+    repo = _Repo()
+    repo.state[bs.CURSOR_KEY] = "2"
+    progress = asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40, stop_after=5.0))
+    assert sorted(tried) == ["a.cpp", "b.cpp"]  # no time left to try a.cpp again
+    assert progress["edge_errors"] == 1 and progress["edges_done"] == 2
+
+
 @pytest.mark.parametrize(("failures", "errors"), [(1, 0), (2, 1)])
 def test_a_file_that_fails_in_the_edge_pass_is_tried_again_then_reported(
     monkeypatch: pytest.MonkeyPatch, failures: int, errors: int
@@ -419,13 +449,16 @@ def test_a_first_index_stays_at_its_commit_while_the_branch_contains_it(
 
     monkeypatch.setattr(gitrepo, "is_ancestor", is_ancestor)
     repo = _Repo()
+    repo.state[bs.CURSOR_KEY] = "3"  # an N-1 slice, at no pinned commit
     assert asyncio.run(bs.first_index_head(_cfg(), repo, "a" * 40)) == "a" * 40
+    assert repo.state[bs.CURSOR_KEY] == "3"
     owed = "first-index:7:5:0:0:"
-    repo.state[edge_pass.EDGES_OWED_KEY] = owed
+    repo.state |= {edge_pass.EDGES_OWED_KEY: owed, bs.CURSOR_KEY: "9"}
     head = asyncio.run(bs.first_index_head(_cfg(), repo, "b" * 40))
     assert head == repo.state[bs.HEAD_KEY] == ("a" if contained else "b") * 40
-    # Another tree: the position counted files of the one that is gone.
+    # Another tree: the cursor and the position counted files of the one that is gone.
     assert repo.state[edge_pass.EDGES_OWED_KEY] == (owed if contained else "first-index")
+    assert repo.state[bs.CURSOR_KEY] == ("9" if contained else "")
 
 
 def test_a_slice_stores_stubs_while_the_breaker_is_open(monkeypatch: pytest.MonkeyPatch) -> None:

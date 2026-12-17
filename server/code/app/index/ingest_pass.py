@@ -435,11 +435,12 @@ async def _bootstrap_leg(plan: RepoPass, result: CodeIngestResult, budget: PassB
     result.bootstrap_files += max(0, done - before)
     if failed := progress.get("edge_errors"):
         result.errors.append(
-            f"{plan.cfg.label}: edge pass: {failed} files failed twice and keep the edges "
-            "they were indexed with"
+            f"{plan.cfg.label}: edge pass: {failed} files failed and keep the edges they "
+            "were indexed with"
         )
     if progress.get("partial"):
-        result.cut(f"{plan.cfg.namespace}:bootstrap@{done}/{progress.get('total')}", cfg=plan.cfg)
+        at = f"edges{progress['edges_done']}" if "edges_done" in progress else done
+        result.cut(f"{plan.cfg.namespace}:bootstrap@{at}/{total}", cfg=plan.cfg)
     result.note = f"bootstrap {progress['stage']}: {progress['done']}/{progress['total']}"
 
 

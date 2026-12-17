@@ -22,7 +22,7 @@ from server.cli._ch import connect_code_plane
 from server.cli._client import typed_command
 from server.cli.code_maintenance import _compact_after_bulk
 from server.cli.code_run import _identity, _local_entry, _note, _repo_cfg, code_command
-from server.code.app.index.edge_pass import EDGES_OWED_KEY, owed_reason
+from server.code.app.index.edge_pass import EDGES_OWED_KEY, FIRST_INDEX, owed_reason
 from server.code.store.index.repair_evidence import capture_repair
 from server.core.background import gather_or_cancel
 from server.llm import customer
@@ -533,7 +533,9 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     if getattr(args, "contract_facets", False) and not held:
         await _retire_orphan_contracts(run, counters)
     if owed and not held:
-        if recorded:
+        if recorded == FIRST_INDEX:
+            print("edge second pass owed by the ingest worker's first index of this namespace")
+        elif recorded:
             print(f"edge second pass owed by an earlier run of this backfill ({recorded})")
         elif owed == "first-backfill":
             print("first full backfill of this namespace: edge second pass implied")

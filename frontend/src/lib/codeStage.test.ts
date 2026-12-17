@@ -39,6 +39,10 @@ describe("stageLabel", () => {
     const detail = { done: 52000, total: 52000, edges_done: 1200, errors: 0 };
     const p = stageLabel(row({ stage: "indexing", stage_detail: JSON.stringify(detail) }));
     expect(p?.label).toBe("linking 1,200 of 52,000");
+    expect(p?.title).toContain("lexical-only");
+    const rebinding = { ...detail, edges_done: 52000 };
+    const q = stageLabel(row({ stage: "indexing", stage_detail: JSON.stringify(rebinding) }));
+    expect(q?.label).toBe("linking inherited calls");
   });
 
   it("indexing without a rate has no ETA", () => {

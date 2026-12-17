@@ -601,7 +601,9 @@ async def first_index_head(cfg: Any, repo: Any, tip: str) -> str:
     """The commit a first index is built at: the tip of its first pass, kept while the
     branch contains it. The cursor and the edge pass count files of one tree, and a tree
     that grew with the branch could restart the edge pass for ever. After a force-push
-    dropped the commit, `tip` takes its place and the edge pass starts over."""
+    dropped the commit, `tip` takes its place and the index starts over: the files the
+    cursor passed are those of another tree. A first pin keeps the cursor, which only
+    a build without the pin (N-1, or `loom code backfill`) can have moved."""
     from server.code.app.index import gitrepo
 
     org, ns = cfg.org, cfg.namespace
@@ -609,6 +611,8 @@ async def first_index_head(cfg: Any, repo: Any, tip: str) -> str:
     if pinned and await gitrepo.is_ancestor(cfg.git_dir, pinned, tip):
         return pinned
     await owe_edge_pass(repo, org, ns)
+    if pinned:
+        await repo.set_state(org, ns, CURSOR_KEY, "")
     await repo.set_state(org, ns, HEAD_KEY, tip)
     return tip
 
@@ -776,6 +780,7 @@ async def _edges_then_finish(
         "done": total,
         "total": total,
         "stage": stage,
+        "edges_done": edges.done,
         "edges_resolved": edges.resolved,
         **({"edge_errors": edges.errors} if edges.errors else {}),
         **({"partial": True} if edges.partial else {}),

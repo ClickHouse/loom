@@ -57,10 +57,14 @@ export function stageLabel(r: CodeRepoSummary): StageLabel | null {
       total = Number(detail.total ?? 0);
     if (typeof detail.edges_done === "number")
       return {
-        label: `linking ${fmtInt(detail.edges_done)} of ${fmtInt(total)}`,
+        // past the last file, the files below rewritten Python classes are resolved again
+        label:
+          detail.edges_done < total
+            ? `linking ${fmtInt(detail.edges_done)} of ${fmtInt(total)}`
+            : "linking inherited calls",
         tone: "warn",
         title:
-          "Every file is indexed; calls and imports between files are being resolved again. Search works meanwhile.",
+          "Every file is indexed; calls and imports between files are being resolved again. Search works on the index, lexical-only until embeddings finish.",
       };
     const eta = typeof detail.eta === "string" && detail.eta ? ` · ${detail.eta}` : "";
     const rate = detail.files_per_s ? ` at ${detail.files_per_s} files/s` : "";

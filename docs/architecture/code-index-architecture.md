@@ -512,7 +512,7 @@ one run and the ingest worker in slices, whose position is in `code_index_state`
 (`backfill_edges_owed:index`). Every slice of the worker's first index, of the files and of
 their edges, reads one commit (`backfill_head:index`), which becomes the watermark; the
 commit walk then takes what the branch gained meanwhile. A commit a force-push dropped is
-replaced by the new tip, and the edge pass starts over.
+replaced by the new tip, and the first index starts over from its first file.
 
 ### Contract facets
 
