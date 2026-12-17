@@ -146,6 +146,10 @@ _CONTENT_STOP = frozenset(
 _PARENTHETICAL_RE = re.compile(r"(?<!\s)\s*\([^()]*\)")
 
 
+# The old value an update names in an aside: "(updated from X)", "(was Google)".
+_HISTORY_ASIDE_RE = re.compile(r"\s*\((?:updated from|was)\b[^()]*\)", re.I)
+
+
 def strip_parentheticals(text: str) -> str:
     """ "Basketball was created in the country of Soviet Union (updated from
     United States of America)" → the statement without its aside. The
@@ -209,7 +213,8 @@ def same_content_words(a: str, b: str) -> bool:
     its words hold all of the other's ("supports X" / "does not support X"); a
     negation on one side only counts wherever it stands, so a restatement that adds
     a negated clause goes to the conflict check too."""
-    if negates(a) != negates(b):  # an aside counts: "resumable (not in Safari)"
+    # an aside counts ("resumable (not in Safari)"), not the old value an update names
+    if negates(_HISTORY_ASIDE_RE.sub("", a)) != negates(_HISTORY_ASIDE_RE.sub("", b)):
         return False
     a, b = strip_parentheticals(a), strip_parentheticals(b)
     if values_differ(a, b) or negates(a) != negates(b):  # and so do the main clauses

@@ -77,6 +77,9 @@ def test_counts_name_the_kinds_lost_and_never_the_values() -> None:
         "The bot wont merge it.",
         "The bot cant merge it.",
         "The bot mustnt merge it.",
+        "The bot can't just merge it.",
+        "The bot shouldn't just merge it.",
+        "The bot merges it for no-one.",
     ],
 )
 def test_a_merge_that_drops_any_negation_is_refused(negated: str) -> None:

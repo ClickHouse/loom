@@ -361,6 +361,9 @@ _NEGATED = [
         "The ingest worker supports resumable uploads (updated from does not support them)",
     ),
     ("Uploads are resumable (not in Safari)", "Uploads are not resumable"),
+    # "just" after a ban is no "not just", and "no-one" is "nobody"
+    ("Agents push to main", "Agents can't just push to main"),
+    ("The alert log is read", "The alert log is read by no-one"),
 ]
 
 
@@ -380,6 +383,17 @@ def test_a_restatement_that_adds_a_negated_clause_is_not_the_same_content() -> N
         "PR 1 has a bug in the hash join",
         "PR 1 has a bug in the hash join; it does not affect the merge join",
     )
+
+
+@pytest.mark.parametrize(
+    "aside", ["(updated from none)", "(updated from does not support them)", "(was not)"]
+)
+def test_the_old_value_an_update_names_is_no_negation(aside: str) -> None:
+    from server.memory.domain.conflicts import same_content_words
+
+    plain = "The ingest worker supports resumable uploads"
+    assert same_content_words(plain, f"{plain} {aside}")
+    assert same_content_words(f"{plain} {aside}", plain)
 
 
 def test_a_negation_on_both_sides_is_judged_by_its_words() -> None:

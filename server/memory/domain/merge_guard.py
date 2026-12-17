@@ -52,22 +52,26 @@ _COMMON_STARTERS = frozenset(
     "she he they it we you i this that these those her his their its our your my "
     "there here then now yes no not later earlier last first next also however".split()
 )
-# "not only" and "not just" affirm, as do "doesn't just" and the like; "no-op" and
-# "--no-verify" are names. A contraction counts with either apostrophe or none.
+# "not only" and "not just" affirm, as do "doesn't just" and the other do/be/have
+# contractions; after a ban ("can't just", "shouldn't just") "just" stays a negation.
+# "no-op" and "--no-verify" are names, "no-one" is "nobody". A contraction counts with
+# either apostrophe or none.
+_AUX_NT = r"(?:do|does|did|is|was|are|were|has|have|had)n['\u2019]?t"
 _NEGATION_RE = re.compile(
-    r"\b(?:not|never|no longer|no(?!-)|none|nobody|nothing|nowhere|neither|nor|cannot|"
-    r"without|stopped|quit|\w+n['\u2019]t|(?:do|does|did|is|was|are|were|has|have|had|"
-    r"would|should|could|ca|wo|ai|must|need|sha)nt)\b(?!\s+(?:only|just)\b)",
+    rf"\b(?:(?:not|{_AUX_NT})\b(?!\s+(?:only|just)\b)|(?:never|no longer|no-one|no(?!-)|"
+    rf"none|nobody|nothing|nowhere|neither|nor|cannot|without|stopped|quit|"
+    rf"(?!{_AUX_NT}\b)\w+n['\u2019]t|(?:would|should|could|ca|wo|ai|must|need|sha)nt)\b)",
     re.I,
 )
 
 
 def negates(text: str) -> bool:
-    """Whether `text` states a negation: "not", "never", "no", "no longer", "none",
-    "nobody", "nothing", "nowhere", "neither", "nor", "cannot", "without", "stopped",
-    "quit" or a "n't" contraction, with either apostrophe or none ("doesnt", "wont"),
-    unless "only" or "just" follows. A word test: negation by meaning ("fails to") is
-    not read, and "no doubt" and Python's `None` are."""
+    """Whether `text` states a negation: "not", "never", "no", "no longer", "no-one",
+    "none", "nobody", "nothing", "nowhere", "neither", "nor", "cannot", "without",
+    "stopped", "quit" or a "n't" contraction, with either apostrophe or none ("doesnt",
+    "wont"); "not" and "doesn't", "isn't", "hasn't" and the like followed by "only" or
+    "just" affirm. A word test: negation by meaning ("fails to") is not read, and "no
+    doubt" and Python's `None` are."""
     return _NEGATION_RE.search(text) is not None
 
 
