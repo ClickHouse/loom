@@ -384,6 +384,17 @@ async def test_registry_deactivation_filters_the_live_row_before_replacing_activ
 
 
 @pytest.mark.asyncio
+async def test_the_retired_registry_version_holds_no_fetch_token() -> None:
+    """No build reads a removed repository's token back, so its retired version keeps
+    none: a copy would outlive the namespace and be sealed again at every rotation."""
+    ch = _CH()
+    assert await retire.deactivate_registry_row(ch, ORG, "code-widgets") is True
+    (stmt,) = [s for s in ch.executed if s.startswith("INSERT INTO loom.code_repos")]
+    outer = stmt.partition("FROM (")[0]
+    assert "'' AS github_token_enc" in outer
+
+
+@pytest.mark.asyncio
 async def test_the_scan_leaves_out_views_and_tables_a_refresh_replaces() -> None:
     """A mutation on a `TO` view is forwarded to its target, and one on a table a
     refreshable view replaces whole never finishes: both are left to the statement."""

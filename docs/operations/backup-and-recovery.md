@@ -320,8 +320,9 @@ checkpoints are chained separately ([audit](../features/observability/audit.md))
 These operations undo a bad write, a misbehaving agent or a wrong import without a
 ClickHouse restore. Each is scoped to one namespace. `namespace.snapshot`,
 `namespace.restore` and `namespace.rollback` are not on the MCP `all` listing; call them
-by name or over HTTP, or use the [dashboard](../features/dashboard.md)'s Health →
-Repairs tab, where a namespace admin downloads a snapshot, restores one and rolls back.
+by name or over HTTP, or use **Repairs** on the [dashboard](../features/dashboard.md)'s
+Health page (`/admin/health?tab=repairs`), where a namespace admin downloads a snapshot,
+restores one and rolls back.
 
 | Operation            | Role                                                   | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | -------------------- | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -973,7 +974,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   or after the export: the apply refuses every point unless
   `--past-erasure-window` is passed. A deleted org's are
   left out: its deletion erased the sessions, and an org a restore brings back is deleted
-  again (the table above). A build from migration `205_session_erasure.sql` to 263 wrote
+  again (the table above). A build from migration `205_session_erasure.sql` to 264 wrote
   both audit rows after the ledger's and passed a failed write, so a session it erased may
   have neither once the ledger drops the saga: the file holds session erasures from the
   last beat of such a build's process in `loom.instances`, which keeps it for good, plus

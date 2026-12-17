@@ -210,9 +210,10 @@ def test_a_bot_moved_to_another_org_after_its_disable_was_admitted_is_left(world
     asyncio.run(account_admin.create_bot(_bot(["triage=writer"]), by="ops", replace=False))
     admitted: list[str] = []
 
-    async def admit(org: str) -> None:
+    async def admit(org: str) -> bool:
         admitted.append(org)
         world["bots"]["triage"] = {**world["bots"]["triage"], "org": "beta"}
+        return True
 
     with pytest.raises(GrantBusyError, match="moved to another org") as busy:
         asyncio.run(account_admin.disable_bot("triage", by="ops", admit=admit))
@@ -232,9 +233,10 @@ def test_a_bot_moved_after_its_create_was_admitted_is_left(world) -> None:
     )
     admitted: list[str] = []
 
-    async def admit(org: str) -> None:
+    async def admit(org: str) -> bool:
         admitted.append(org)
         world["bots"]["triage"] = {**world["bots"]["triage"], "org": "gamma"}
+        return True
 
     async def create() -> None:
         orgs = await account_admin.admit_bot_move("triage", "acme", admit)
@@ -283,8 +285,8 @@ def test_a_create_that_moves_a_bot_is_audited_in_both_orgs(
     async def waiting(cutoff: Any) -> None:
         order.append("wait")
 
-    async def admit(org: str) -> None:
-        return None
+    async def admit(org: str) -> bool:
+        return True
 
     async def create() -> None:
         orgs = await account_admin.admit_bot_move("triage", "acme", admit)
@@ -596,8 +598,8 @@ def test_a_replace_cancelled_again_and_again_once_saved_cuts_off_and_audits(
     releasing = _bot_claim_released_slowly(monkeypatch) if cancelled_in == "release" else None
     rows: list[tuple[str, str]] = []
 
-    async def admit(org: str) -> None:
-        return None
+    async def admit(org: str) -> bool:
+        return True
 
     async def create() -> None:
         orgs = await account_admin.admit_bot_move("triage", "acme", admit)
@@ -741,9 +743,10 @@ def test_a_trust_changed_after_it_was_read_provisions_no_agent(
     def save_the_change() -> None:
         world["bots"]["fleet"] = {**world["bots"]["fleet"], **change}
 
-    async def admit(org: str) -> None:
+    async def admit(org: str) -> bool:
         if when == "admit":
             save_the_change()
+        return True
 
     claim = agents.account_change
 
@@ -771,8 +774,9 @@ def test_a_malformed_agent_name_is_refused_before_the_trust_is_read(world, monke
     world["bots"]["fleet"] = _agent_trust()
     admitted: list[str] = []
 
-    async def admit(org: str) -> None:
+    async def admit(org: str) -> bool:
         admitted.append(org)
+        return True
 
     async def get(name: str, **kw: Any) -> Any:
         raise AssertionError("the trust was read")

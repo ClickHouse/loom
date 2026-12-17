@@ -708,7 +708,10 @@ nonempty directories without their own working tree are refused without replacin
 their contents. Use a separate empty path for the compiler checkout, or point
 `scip_checkout_dir` at an existing standalone checkout root.
 A worker whose project prerequisites are absent records a skip in `workers.status`; the Tree-sitter tier
-remains available. TypeScript projects have their dependencies installed
+remains available. The text a pass records there (a skip, a failed installer and its
+exit, a timeout) is served to a caller that every org admits, and with auth off
+([worker status](./monitoring.md#worker-status) says where it is for any other caller).
+TypeScript projects have their dependencies installed
 automatically in their checkout.
 
 Compiler reconciliation batches file paths and symbol keys by both item count and
