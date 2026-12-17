@@ -110,7 +110,16 @@ class _Namespace(CodeRepo):
         if not self.pages:
             return []
         self.pages -= 1
-        return [{"org": "acme", "namespace": "code-a", "content": "def f(): pass"}]
+        # A stub row as the queue reads it: its (path, chunk_id) key, a new one each page.
+        return [
+            {
+                "org": "acme",
+                "namespace": "code-a",
+                "path": "f.py",
+                "chunk_id": f"c{self.pages}",
+                "content": "def f(): pass",
+            }
+        ]
 
     @staticmethod
     def tombstone_of(table: str, live_row: dict[str, Any]) -> dict[str, Any]:

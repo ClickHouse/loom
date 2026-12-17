@@ -1494,6 +1494,8 @@ NOT_PICKS: dict[str, str] = {
     "server.core.jobs._SWEEP_FINISHED": "deletes jobs finished before their retention",
     "server.core.jobs._TAKE": "takes by id what `jobs.claim`, `claim_keys` or `claim_ids` picked",
     "server.core.jobs._spread": "the statement of `jobs.claim_spread`, a listed pick read",
+    "server.core.pg_mirrors._CLAIM": "sends security mirror rows; a refused org's rows, left "
+    "owed, would keep a stale row that admits what its head took away",
     "server.core.scan_slots.CLAIM_SQL": "takes a scan slot for a search, no queued work",
     "server.erasure.store.pg_ledger.sweep": "deletes ledger rows by age",
     "server.knowledge.store.pg_documents.sweep_erasure_evidence": "deletes old evidence",
@@ -1643,4 +1645,8 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
     "server.tasks.store.pg_task_outbox.claim": "(b) a SKIP LOCKED claim and its lease",
     "server.tasks.store.pg_task_outbox.delete_sent": "(b) matches the lease `claim` set",
     "server.tasks.store.pg_task_outbox.count_refusal": "(b) matches the lease `claim` set",
+    "server.core.pg_mirrors._CLAIM": (
+        "no leader write: the mirror sender of whichever serving process holds its table's "
+        "lease claims, under a SKIP LOCKED claim and its token"
+    ),
 }
