@@ -204,7 +204,6 @@ import argparse
 import asyncio
 import json
 import math
-import os
 import sys
 from collections.abc import Sequence
 from typing import Any, NamedTuple, Protocol
@@ -388,19 +387,13 @@ def _take_tokens(
 
 
 def _server(args: argparse.Namespace) -> str | None:
-    """--server, else LOOM_BASE_URL, else the server `loom login` signed in
-    to. None with --profile: that profile's session names its own server. None for a
-    command that takes no --server: it calls none."""
+    """--server, else `credentials.call_server()`. None with --profile: that profile's session
+    names its own server. None for a command that takes no --server: it calls none."""
     if not hasattr(args, "server"):
         return None
     if args.profile:
         return str(args.server) if args.server else None
-    return (
-        args.server
-        or os.environ.get("LOOM_BASE_URL")
-        or credentials.signed_in_server()
-        or credentials.DEFAULT_SERVER
-    ).rstrip("/")
+    return str(args.server or credentials.call_server()).rstrip("/")
 
 
 async def _call(args: argparse.Namespace) -> tuple[Any, str]:
@@ -772,7 +765,7 @@ def build_parser(prog: str = "loom") -> argparse.ArgumentParser:
     for name, help_text in (
         ("login", "sign in on any browser with a one-time code"),
         ("logout", "end the session on the server and forget it here"),
-        ("whoami", "show who the stored session signs you in as"),
+        ("whoami", "show who the server verifies you as, with the credential a call sends"),
     ):
         p = sub.add_parser(
             name, help=help_text, formatter_class=argparse.RawDescriptionHelpFormatter

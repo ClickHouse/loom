@@ -71,7 +71,7 @@ async def _platform_admin(request: Request) -> AuthInfo | None:
 
 
 def _health_provider_fields(
-    ch_ok: bool,
+    ch_ok: bool | None,
     otel_metrics_unindexed: tuple[str, ...] | None = None,
     *,
     ch_error: str | None = None,
@@ -168,7 +168,8 @@ def _health_provider_fields(
         ),
     )
     return {
-        "status": derive_status(ch_ok, problems),
+        # The gauge passes None (it does not ping) and reads only `problems`.
+        "status": derive_status(ch_ok is not False, problems),
         "embedding_model": settings.embedding_model,
         "embedding_dim_configured": settings.embedding_dim,
         "embedding_dim_probed": probed_dim,
@@ -189,11 +190,11 @@ def _health_provider_fields(
 def health_problems() -> list[dict[str, object]]:
     """This process's `/v1/health` problems without a ClickHouse round trip,
     for the `loom.health.problems` gauge."""
-    return cast("list[dict[str, object]]", _health_provider_fields(ch_ok=True)["problems"])
+    return cast("list[dict[str, object]]", _health_provider_fields(ch_ok=None)["problems"])
 
 
 async def _ping_clickhouse() -> tuple[bool, str | None]:
-    """(answered, error): `SELECT 1`, the only liveness-load-bearing check."""
+    """(answered, error): `SELECT 1`, the check that sets the status code."""
     from server.core.ch import get_client
 
     try:
@@ -416,12 +417,13 @@ async def health(
 ) -> dict[str, object]:
     """Multi-tier health.
 
-    Default response (lightweight; safe for high-frequency liveness
-    probes): pings CH (SELECT 1) and reports overall status. The JSON
-    body always carries the detail; the status code says whether the
-    data plane can serve: 200 when ClickHouse answers, **503 when it
-    does not**, so a probe that reads only the code (Docker's healthcheck,
-    a load balancer, an uptime monitor) sees the outage.
+    The status and alerting answer: pings CH (SELECT 1) and reports overall
+    status. The JSON body always carries the detail; the status code says
+    whether this process's ClickHouse ping answered: 200 when it answers, **503
+    when it does not**, so a monitor that reads only the code (an uptime check,
+    a blackbox probe) sees the outage. A full pool fails the ping too, so it is
+    no liveness probe: liveness is `/v1/health/live` and readiness
+    `/v1/health/ready`, which the image's healthcheck reads.
 
     `?include=workers,langfuse,events,embedding_cache,llm_cache,otel,mirrors,postgres,capacity`
     opts in to per-subsystem checks, each reported independently: only `clickhouse` makes
@@ -478,7 +480,7 @@ async def health(
     }
     if pg.enabled():
         out["pg_ok"] = await _pg_ok()
-        # The detail is opt-in: the default answer stays one ping for a liveness probe.
+        # The detail is opt-in: the default answer stays one ping for a monitor that polls it.
         if out["pg_ok"] and "postgres" in requested:
             out["postgres"] = await _postgres_block()
     out["deployment_config"] = _deployment_config_block()

@@ -2199,6 +2199,13 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "including optional verified sign-in email metadata; swept past its expiry, no "
         "memory content."
     ),
+    "loom.service_accounts": (
+        "service-account tokens: who made each, the namespaces and roles it names and the "
+        "subjects above it; no memory content."
+    ),
+    "loom.machine_identities": (
+        "registered bots and workload trusts with their public keys; no memory content."
+    ),
     "loom.signing_keys": (
         "token signing keys sealed with the root secret, and the root secret's own record; "
         "no tenant data."
@@ -2217,10 +2224,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "the cell's org directory sync worker writes it. Move class: fenced."
     ),
     "loom.org_admins": (
-        "auth plane: the account subjects a redeemed owner claim made org admins of an org, "
-        "and when each was granted or revoked; no memory content. A revoked row is kept, as "
-        "a revoked grant is, and no erasure deletes a row: org.update remove_org_admin "
-        "revokes one. Move class: fenced."
+        "auth plane: the account subjects that are org admins of an org (by a redeemed owner "
+        "claim, org.admin.add or org.update add_org_admin), and when each was granted or "
+        "revoked; no memory content. A revoked row is kept, as a revoked grant is, and no "
+        "erasure deletes a row: org.admin.remove or org.update remove_org_admin revokes one. "
+        "Move class: fenced."
     ),
     "loom.org_oidc_connections": (
         "auth plane: an org's own OIDC sign-in connections (issuer, client id, the sealed "

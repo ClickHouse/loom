@@ -56,15 +56,18 @@ def home_namespace(accessible: list[str], subject: str, fallback: str = "") -> s
 async def search_home(auth: Any, org: str, fanout: list[str], default: str) -> str:
     """Where an unaddressed `all_mine` search is addressed among its fan-out: the caller's
     own namespace, else `default` (the one filled in), else the first (`home_namespace`).
-    A platform admin's fan-out also lists names the role alone opens, so for such a token
-    a pick other than `default` stands only where the gate lets them read it without
-    platform reach, as for the default; else the search stays on `default`."""
-    from server.auth.authz import CachedGate
+    A platform admin's fan-out, or an org admin's in its own org (`authz.org_reach`), also
+    lists names the role alone opens, so for such a token a pick other than `default`
+    stands only where the gate lets them read it without that reach, as for the default;
+    else the search stays on `default`."""
+    from server.auth.authz import CachedGate, org_reach
 
     pick = home_namespace(fanout, str(getattr(auth, "subject", "") or ""), default)
-    if pick == default or auth is None or not auth.has_role(Role.PLATFORM_ADMIN):
+    if pick == default or auth is None:
         return pick
-    reads = await CachedGate(auth, org).admits_without_platform_reach(pick, Role.VIEWER)
+    if not (auth.has_role(Role.PLATFORM_ADMIN) or org_reach(auth, org)):
+        return pick
+    reads = await CachedGate(auth, org).admits_without_reach(pick, Role.VIEWER)
     return pick if reads else default
 
 
@@ -294,7 +297,7 @@ async def _gate_view(auth: Any, org: str, home: str) -> tuple[Admits, list[str]]
     gate = CachedGate(auth, org, provisioned=await _provisioned(auth, org))
     if not auth.creator:
         fallback = [gate.provisioned or derive_personal_slug(auth.subject)]
-        return gate.admits_without_platform_reach, fallback
+        return gate.admits_without_reach, fallback
     writable, readable = await delegated_reach(auth, org, gate)
 
     async def _reached(ns: str, role: Role) -> bool:
