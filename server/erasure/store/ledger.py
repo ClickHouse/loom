@@ -12,8 +12,13 @@ from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc
 from server.core.naming import reserved_name_sql
 from server.core.repo_base import _CHClient, _default_client
-from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX, REPLAY_PENDING_REASON
+from server.erasure.domain.failure_reason import (
+    ABANDONED_REASON_PREFIX,
+    REPLAY_PENDING_REASON,
+    SPEAKER_HANDED_OFF,
+)
 from server.erasure.domain.ledger_sql import (
+    FENCE_SCOPE_VALUE,
     LIVE_LEDGER_DAYS,
     LIVE_SESSION_ROWS,
     UNFINISHED_REACHING,
@@ -60,17 +65,22 @@ async def list_stuck_in_progress(
     mid-saga) OR `failed` (a step fail-closed on the last attempt) — past the
     heartbeat threshold and within the attempts budget. Every saga step is
     idempotent, so a `failed` saga re-runs only its incomplete steps next pass;
-    one that exhausts the budget is filtered out here by `attempts < max_attempts`."""
+    one that exhausts the budget is filtered out here by `attempts < max_attempts`. A
+    speaker saga whose run handed off before its budget ran out is returned at once, at
+    any age: its claim and heartbeat keep a live run's row fresh."""
     ch = ch or _default_client()
     rows = await ch.query_all(
         """
         SELECT id, org, scope_type, scope_value, requester, actor, urgency, purge, mirror_marked,
+               reference, detail,
                attempts, steps_completed, requested_at, failure_reason, residue
         FROM loom.erasure_requests FINAL
         WHERE status IN ('in_progress', 'failed') AND """
         + LIVE_LEDGER
         + """
-          AND last_checkpoint_at < now() - INTERVAL {st:UInt32} SECOND
+          AND (last_checkpoint_at < now() - INTERVAL {st:UInt32} SECOND
+               OR (status = 'in_progress' AND scope_type = 'speaker'
+                   AND failure_reason = {handed_off:String}))
           AND attempts < {ma:UInt16}
           AND failure_reason != {pending:String}
         ORDER BY requested_at
@@ -81,6 +91,7 @@ async def list_stuck_in_progress(
             "ma": int(max_attempts),
             "bs": int(batch_size),
             "pending": REPLAY_PENDING_REASON,
+            "handed_off": SPEAKER_HANDED_OFF,
         },
     )
     return cast("list[ResumeRow]", rows)
@@ -102,6 +113,7 @@ async def list_unabandoned_exhausted(
     rows = await ch.query_all(
         """
         SELECT id, org, scope_type, scope_value, requester, actor, urgency, purge, mirror_marked,
+               reference, detail,
                attempts, steps_completed, requested_at, failure_reason,
                residue_count, residue, verified_at, census
         FROM loom.erasure_requests FINAL
@@ -144,6 +156,7 @@ async def list_failed_requests(
     rows = await ch.query_all(
         f"""
         SELECT id, org, scope_type, scope_value, requester, actor, urgency, purge, mirror_marked,
+               reference, detail,
                attempts, steps_completed, requested_at, failure_reason,
                residue_count, residue, verified_at, census
         FROM loom.erasure_requests FINAL
@@ -174,6 +187,7 @@ async def list_completed_requests(
     rows = await ch.query_all(
         f"""
         SELECT id, org, scope_type, scope_value, requester, actor, urgency, purge, mirror_marked,
+               reference, detail,
                attempts, steps_completed, requested_at, failure_reason,
                residue_count, residue, verified_at, census
         FROM loom.erasure_requests FINAL
@@ -199,7 +213,7 @@ async def fetch_request_status(
         SELECT id, org, scope_type, scope_value, requester, status,
                current_step, failure_reason, requested_at, completed_at,
                residue_count, verified_at, residue, census, purge, mirror_marked,
-               storage_clear_at
+               storage_clear_at, reference, detail
         FROM loom.erasure_requests FINAL
         WHERE id = {id:UUID} AND """
         + LIVE_LEDGER
@@ -277,18 +291,27 @@ async def list_requests(
             GROUP BY erasure_id
         )
         SELECT e.id AS id, e.scope_type AS scope_type,
-               e.scope_value AS scope_value, e.requester AS requester,
+               e.fence_value AS scope_value, e.requester AS requester,
                e.status AS status, e.requested_at AS requested_at,
                e.completed_at AS completed_at,
                e.failure_reason AS failure_reason,
                length(e.steps_completed) AS steps_completed_count,
                coalesce(r.n, 0) AS reversals_count,
                e.residue_count AS residue_count, e.verified_at AS verified_at,
-               e.mirror_marked AS mirror_marked
+               e.mirror_marked AS mirror_marked, e.reference AS reference,
+               JSONExtract(e.detail, 'counts', 'Map(String, UInt64)') AS speaker_counts,
+               e.speaker_namespaces AS speaker_namespaces, e.n_emails AS n_emails,
+               e.n_slack AS n_slack, e.n_names AS n_names
         FROM (
-            SELECT id, scope_type, scope_value, requester, status,
+            -- A speaker scope is read as its fence form and identifier counts: a page
+            -- never carries a selection map.
+            SELECT id, scope_type, {FENCE_SCOPE_VALUE} AS fence_value, requester, status,
                    requested_at, completed_at, failure_reason, steps_completed,
-                   residue_count, verified_at, mirror_marked
+                   residue_count, verified_at, mirror_marked, reference, detail,
+                   JSONExtract(scope_value, 'namespaces', 'Array(String)') AS speaker_namespaces,
+                   JSONLength(scope_value, 'identifiers', 'emails') AS n_emails,
+                   JSONLength(scope_value, 'identifiers', 'slack_user_ids') AS n_slack,
+                   JSONLength(scope_value, 'identifiers', 'speaker_names') AS n_names
             FROM loom.erasure_requests FINAL
             WHERE {where}
             ORDER BY requested_at DESC, id DESC
@@ -321,7 +344,8 @@ async def unfinished_since(
     with sequential_reads():
         return await ch.query_all(
             f"""
-            SELECT toString(id) AS erasure_id, scope_type, scope_value, toString(status) AS state
+            SELECT toString(id) AS erasure_id, scope_type, {FENCE_SCOPE_VALUE} AS scope_value,
+                   toString(status) AS state
             FROM loom.erasure_requests FINAL
             WHERE org = {{org:String}} AND {UNFINISHED_SINCE} AND scope_type != 'session'
             {limit_clause}
@@ -349,7 +373,7 @@ async def unfinished_reaching(
     with sequential_reads():
         return await ch.query_all(
             f"""
-            SELECT scope_type, scope_value
+            SELECT scope_type, {FENCE_SCOPE_VALUE} AS scope_value
             FROM loom.erasure_requests FINAL
             WHERE {UNFINISHED_REACHING}
             """,
@@ -432,7 +456,7 @@ async def open_session_sagas(
 
 _LEDGER_ROW = (
     "SELECT id, org, scope_type, scope_value, requester, urgency, purge, mirror_marked, "
-    "requested_at, "
+    "requested_at, reference, detail, "
     "completed_at, steps_completed, attempts FROM loom.erasure_requests FINAL "
 )
 
@@ -592,7 +616,8 @@ async def trusted_row(
         "argMax(steps_completed, version) AS steps_completed, "
         # Not aliased `scope_type`: LIVE_LEDGER's WHERE reads the column of that name.
         "argMax(residue, version) AS residue, any(scope_type) AS saga_scope, "
-        "max(mirror_marked) AS mirror_marked "
+        "max(mirror_marked) AS mirror_marked, "
+        "argMax(reference, version) AS reference, argMax(detail, version) AS detail "
         "FROM loom.erasure_requests WHERE id = {id:UUID} AND org = {org:String} "
         "AND (last_checkpoint_at < {before:DateTime} OR actor = {actor:String}) AND "
         + LIVE_LEDGER
@@ -617,6 +642,8 @@ async def trusted_row(
         "completed_at": row["completed_at"],
         "done": done,
         "mirror_marked": bool(row.get("mirror_marked")),
+        "reference": str(row.get("reference") or ""),
+        "detail": str(row.get("detail") or ""),
     }
 
 

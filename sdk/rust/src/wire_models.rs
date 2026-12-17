@@ -33016,6 +33016,14 @@ pub struct ErasureListRow {
     pub waiting_on_holds: Option<Vec<WaitingOnHold>>,
     #[serde(default = "default_erasure_list_row_holds_partial")]
     pub holds_partial: Option<bool>,
+    #[serde(default = "default_erasure_list_row_reference")]
+    pub reference: String,
+    #[serde(default = "default_erasure_list_row_documents_rewritten")]
+    pub documents_rewritten: Option<Integer>,
+    #[serde(default = "default_erasure_list_row_turns_removed")]
+    pub turns_removed: Option<Integer>,
+    #[serde(default = "default_erasure_list_row_decisions_purged")]
+    pub decisions_purged: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -33066,6 +33074,12 @@ pub struct ErasureListInput {
         deserialize_with = "present_nullable"
     )]
     pub cursor: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub person_email: Option<String>,
 }
 impl Default for ErasureListInput {
     fn default() -> Self {
@@ -33079,6 +33093,7 @@ impl ErasureListInput {
             limit: None,
             status: None,
             cursor: None,
+            person_email: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -33103,6 +33118,10 @@ impl ErasureListInput {
     }
     pub fn cursor_null(mut self) -> Self {
         self.cursor = Some(None);
+        self
+    }
+    pub fn person_email(mut self, person_email: impl Into<String>) -> Self {
+        self.person_email = Some(person_email.into());
         self
     }
     pub async fn send(
@@ -33172,6 +33191,8 @@ pub enum ErasureRequestInputScopeType {
     NamespaceList,
     #[serde(rename = "session")]
     Session,
+    #[serde(rename = "speaker")]
+    Speaker,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -33213,6 +33234,18 @@ pub struct ErasureRequestInput {
         deserialize_with = "present_value"
     )]
     pub external: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub preview_sha256: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub reference: Option<String>,
 }
 impl ErasureRequestInput {
     pub fn new(
@@ -33228,6 +33261,8 @@ impl ErasureRequestInput {
             urgency: None,
             purge: None,
             external: None,
+            preview_sha256: None,
+            reference: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -33244,6 +33279,14 @@ impl ErasureRequestInput {
     }
     pub fn external(mut self, external: bool) -> Self {
         self.external = Some(external);
+        self
+    }
+    pub fn preview_sha256(mut self, preview_sha256: impl Into<String>) -> Self {
+        self.preview_sha256 = Some(preview_sha256.into());
+        self
+    }
+    pub fn reference(mut self, reference: impl Into<String>) -> Self {
+        self.reference = Some(reference.into());
         self
     }
     pub async fn send(
@@ -33623,6 +33666,26 @@ pub struct ErasureStatusOutput {
     pub waiting_on_holds: Option<Vec<WaitingOnHold>>,
     #[serde(default = "default_erasure_status_output_holds_partial")]
     pub holds_partial: Option<bool>,
+    #[serde(default = "default_erasure_status_output_reference")]
+    pub reference: String,
+    #[serde(default = "default_erasure_status_output_documents_rewritten")]
+    pub documents_rewritten: Option<Integer>,
+    #[serde(default = "default_erasure_status_output_turns_removed")]
+    pub turns_removed: Option<Integer>,
+    #[serde(default = "default_erasure_status_output_titles_rewritten")]
+    pub titles_rewritten: Option<Integer>,
+    #[serde(default = "default_erasure_status_output_titles_kept")]
+    pub titles_kept: Option<Integer>,
+    #[serde(default = "default_erasure_status_output_decisions_purged")]
+    pub decisions_purged: Option<Integer>,
+    #[serde(default = "default_erasure_status_output_decisions_outside_scope")]
+    pub decisions_outside_scope: Option<Integer>,
+    #[serde(default = "default_erasure_status_output_found_after_preview")]
+    pub found_after_preview: Option<Integer>,
+    #[serde(default = "default_erasure_status_output_name_only_not_erased")]
+    pub name_only_not_erased: Option<Integer>,
+    #[serde(default = "default_erasure_status_output_deleted_documents_purged")]
+    pub deleted_documents_purged: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -43344,6 +43407,8 @@ pub enum KnowledgeMoveResultReason {
     Busy,
     #[serde(rename = "erased")]
     Erased,
+    #[serde(rename = "suppressed")]
+    Suppressed,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -43354,6 +43419,8 @@ pub struct KnowledgeMoveResult {
     pub moved: bool,
     #[serde(default = "default_knowledge_move_result_reason")]
     pub reason: KnowledgeMoveResultReason,
+    #[serde(default = "default_knowledge_move_result_suppression_entry")]
+    pub suppression_entry: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -105279,6 +105346,18 @@ fn default_erasure_list_row_waiting_on_holds() -> Option<Vec<WaitingOnHold>> {
 fn default_erasure_list_row_holds_partial() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_erasure_list_row_reference() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_erasure_list_row_documents_rewritten() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_list_row_turns_removed() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_list_row_decisions_purged() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_erasure_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -105418,6 +105497,36 @@ fn default_erasure_status_output_waiting_on_holds() -> Option<Vec<WaitingOnHold>
     serde_json::from_str("null").expect("schema default")
 }
 fn default_erasure_status_output_holds_partial() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_reference() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_erasure_status_output_documents_rewritten() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_turns_removed() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_titles_rewritten() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_titles_kept() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_decisions_purged() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_decisions_outside_scope() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_found_after_preview() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_name_only_not_erased() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_deleted_documents_purged() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_extraction_policy_output_namespace() -> String {
@@ -106992,6 +107101,9 @@ fn default_knowledge_move_result_moved() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_move_result_reason() -> KnowledgeMoveResultReason {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_move_result_suppression_entry() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_move_output_results() -> Vec<KnowledgeMoveResult> {

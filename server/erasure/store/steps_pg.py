@@ -1710,6 +1710,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "deletion evidence: the namespace and id of each erased memory, when, and when "
         "its publishers are quiet; no content; swept after LOOM_PG_ERASURE_EVIDENCE_HOURS."
     ),
+    "loom.speaker_erasure_items": (
+        "a speaker erasure's write-ahead lists (addresses, decision keys), which a restore's "
+        "replay reads; deleted with its loom.erasure_ledger row."
+    ),
     "loom.erasure_ledger": (
         "the erasures requested of the deployment (the scope each matched, no content), "
         "which a restore runs again; swept after LOOM_ERASURE_LEDGER_DAYS once completed, "

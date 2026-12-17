@@ -3177,16 +3177,17 @@ full stop covers it.
 164. **A search's read-your-writes under Postgres** (migration
      `071_drop_namespace_write_stamps.sql` drops `loom.namespace_write_stamps`, a table no
      release carried): under the Postgres authority a search of N decides read-your-writes
-     from its barrier's one statement over the deliveries still owed and the unconfirmed
-     markers. N sets and reads no KeeperMap write key, runs no fresh-hit re-read, keeps the
-     empty-pool retry, and keeps no write stamp: the publication lanes judge a send with no
-     outcome by the landings of their own process. A build before N left no marker for a
-     write it cleared or wrote directly, and covered it with the key; N is the first release
-     after 1.4, whose upgrade is a full stop, so no such process serves beside it. A
-     ClickHouse-only deployment keeps the key, its table (`loom.namespace_write_keys`), the
-     fresh-hit re-read and the empty-pool retry: they are a search's only read-your-writes
-     check across replicas. A rollback is the full stop's restore.
-     `tests/unit/test_direct_write_markers.py` checks when N writes a marker,
+     from its gap read of the deliveries not yet settled, which it scores from Postgres, and
+     the unconfirmed markers. N sets and reads no KeeperMap write key, runs no fresh-hit
+     re-read, keeps the empty-pool retry, and keeps no write stamp: the publication lanes
+     judge a send with no outcome by the landings of their own process. A build before N
+     left no marker for a write it cleared or wrote directly, and covered it with the key; N
+     is the first release after 1.4, whose upgrade is a full stop, so no such process serves
+     beside it. A ClickHouse-only deployment keeps the key, its table
+     (`loom.namespace_write_keys`), the fresh-hit re-read and the empty-pool retry: they are
+     a search's only read-your-writes check across replicas. A rollback is the full stop's
+     restore. `tests/unit/test_direct_write_markers.py` checks when N writes a marker,
+     `tests/unit/test_search_overlay.py` what a search's gap read reads,
      `tests/unit/test_search_barrier.py` what a barrier reads, and
      `tests/unit/test_search_read_your_writes.py` that a search under Postgres reads no key;
      the mixed-version gate does not check this rule.
@@ -6097,11 +6098,11 @@ full stop covers it.
      the window is uploaded again by its next run; `loom code scip-retry <batch_id>`
      applies the failed batch once N runs the workers, as long as no later JVM batch has
      applied. N-1 neither reads nor writes `scip_commit_jvm` or `scip_stale:jvm:` marks.
-     Its `scip_stale_paths` reads the JVM tier's `.java` and `.scala` compiler rows
-     against `scip_commit`: in a namespace with both a C++ tier and a JVM tier, a Java or
-     Scala file the fast tier rewrote reads as current once the C++ watermark passes
-     its file row, so N-1 serves that file's older JVM edges as current; in a
-     JVM-only namespace `scip_commit` is unset and those rows read as stale. N appends
+     Its `scip_stale_paths` reads the JVM tier's `.java`, `.kt` and `.scala` compiler
+     rows against `scip_commit`: in a namespace with both a C++ tier and a JVM tier, a
+     Java, Kotlin or Scala file the fast tier rewrote reads as current once the C++
+     watermark passes its file row, so N-1 serves that file's older JVM edges as current;
+     in a JVM-only namespace `scip_commit` is unset and those rows read as stale. N appends
      `scip_commit_jvm` to the counts fingerprint only once it is set, so the builds agree
      on the shared `coverage` row of every namespace without a JVM tier; in one with a
      JVM tier each build computes and publishes that row again after the other
@@ -6367,18 +6368,34 @@ full stop covers it.
      worker, which is on by default, so an operator stops host runs of the upload harness
      before the upgrade. N's harness yields where N's worker runs the entry, and N's
      `loom code entry-lock --tier` records nothing for a yielding run; N-1's records it
-     as ok. N's worker keeps the entry's dependency caches in `code_scip_jvm_cache` and
-     its note's inputs in `scip_commit_jvm_note`, which N-1 neither reads, writes nor
-     clears: a note N-1 left without a key gets one full pass from N, and a key of N's
-     that N-1 leaves in place, after a pass of it that left nothing out, costs at most
-     one full pass more. Builds from this release on rebuild every root of an entry only
-     for a key written under lower root rules, or without a build tool they find,
-     whatever record stands, so a roll between two such builds that moves an entry (its
-     shard between pods, or the workers lease) rebuilds it only when the older build
-     wrote the key and the newer one builds more. N's mirror round sweeps the compiler
-     tiers' cache roots and removes only directories whose marker names the root's tier;
-     N-1 sweeps none, so a removed repository's caches stay on a host that runs N-1 until
-     N runs there. N's Go worker marks its module cache entries `tier=go`, adopting one
+     as ok. N's worker keeps the entry's dependency caches in `code_scip_jvm_cache` and,
+     after each pass that succeeds, that pass's inputs in `scip_commit_jvm_note`: the
+     root rules, the build tools, the commit it moved `scip_commit_jvm` to and whether it
+     left sources out (`left_out`). N-1 neither reads, writes nor clears the key. N gives
+     an entry whose `scip_commit_jvm` is set one full pass, whatever its roots, when the
+     key is missing, empty or unreadable, names another commit than `scip_commit_jvm`,
+     or says nothing was left out while a note stands, and that pass writes the key.
+     The writer that moved the watermark may have skipped sources, so N clears it dated
+     `1970-01-01 00:00:01`, and N reads every Java, Kotlin and Scala file as stale until
+     the full pass moves it. This covers a Kotlin-only Gradle root under a build that
+     builds no Gradle: the root owns no source that build reads, so it writes no note,
+     while it moves `scip_commit_jvm` past Kotlin edits it does not read. It covers
+     every writer that keeps no key the same way: an N-1 upload, and a worker build
+     before this one, which writes the key empty, writes it without the commit or
+     leaves it alone. Each upload that applies and each pass of such a worker build that
+     succeeds costs N one more full pass of the entry, repeated at every pass while the
+     entry's build fails; a pass that finds the tier current, fails or skips costs
+     nothing. Builds from this release on rebuild every root of an entry whose key
+     says its pass left sources out only for a key written under lower root rules, or
+     without a build tool they find, whatever record stands, so a roll between two such
+     builds that moves an entry (its shard between pods, or the workers lease) rebuilds
+     it only when the older build wrote the key and the newer one builds more. A worker
+     build before this one reads N's key as a note's key under rules no lower than its
+     own, so it rebuilds nothing for it unless it finds a build tool N did not. N's mirror
+     round sweeps the compiler tiers' cache roots and removes only directories whose
+     marker names the root's tier; N-1 sweeps none, so a removed repository's caches
+     stay on a host that runs N-1 until N runs there. N's Go worker marks its module
+     cache entries `tier=go`, adopting one
      an earlier build left unmarked, and N-1's Go worker uses a marked entry as before.
      N's Go worker skips each entry under a module cache root that is not a directory of
      its own (the JVM cache root's rule, `tier_caches.unsafe_root`), where N-1's ran it.
@@ -7412,7 +7429,125 @@ full stop covers it.
      `tests/integration/test_jobs_kinds_pg.py` checks the statements and the plans; the
      mixed-version gate does not check this rule.
 
-385. **The compiler tiers a head's tree calls for** (`tree_producers` in
+385. **The platform-admin listings and diagnostics keep to what the caller may read** (no
+     migration): N's `/v1/admin/bots.list` lists the bots of the orgs that admit the
+     caller, its `revocations` leaves out the rows that name an org that refuses the
+     caller, and its `workers.status` lists the repositories of the orgs that admit the
+     caller. N's `events.tail`, `budget.violations`, `consumers` and `fleet.cost` grouped
+     by namespace or agent leave out the rows of the restricted namespaces the caller may
+     not read, and its `audit.summary` naming one counts none of them. When a decision
+     cannot be read in one org, or the restricted set of an org a diagnostic reads, N
+     answers 503, and `workers.status` answers without its repositories. A call is
+     answered by the build of the replica it reaches, so each of these holds for every
+     call once every replica runs N. Nothing is stored, so a rollback needs no step.
+     `tests/unit/test_admin_listings_keep_to_admitted_orgs.py` and
+     `tests/unit/test_admin_diagnostics_restricted_namespaces.py` check N's side, and the
+     mixed-version gate does not check this rule.
+
+386. **Speaker erasure** (migration 261: `loom.speaker_suppressions`,
+     `loom.speaker_erasure_items`, the `reference` and `detail` columns of
+     `loom.erasure_requests` and the `decision_keys` column of `loom.erasure_hold_waits`;
+     Postgres migration 073, `loom.speaker_erasure_items`): rule 3.
+     N-1's `ScopeType` refuses `speaker`, and its recovery checkpoints a row without
+     `reference` and `detail`. N-1 never writes a speaker wait row (it has no speaker
+     runner), so only its rows of other scopes, whose `decision_keys` stay empty, take
+     the column's default. N writes a speaker scope only once every live replica runs
+     migration 261 (`machines.fleet_at(SPEAKER_ERASURE_MIGRATION)`); until then
+     `erasure.request` with `scope_type: "speaker"` answers 503 `OVERLOADED` with
+     `retry_after_s` 30, and so does a request of any scope with a non-empty `reference`.
+     The SDKs, the CLI and the dashboard show the server's words. After a rollback below
+     N, N-1 reads an unfinished speaker row as an unknown scope that may reach every
+     namespace: intake in the whole org waits until its recovery worker abandons the
+     saga. N-1 applies no suppression entry, so a sync turn, an upload, a turn backfill
+     or a move it runs stores the erased person's turns again, and its release of a hold
+     runs no speaker runner, so those wait rows stay `waiting` until N runs again. Repeat
+     the erasure once N serves. `knowledge.move`'s `suppressed` reason and
+     `suppression_entry`, and the speaker counts of `erasure.status` and `erasure.list`,
+     are N's. N-1 does not read `erasure.list`'s `person_email`: it names the field in
+     `ignored_args` and answers every erasure the caller may see. The SDKs raise
+     `NotAppliedError` on that answer (`APPLIED_FIELDS`), and `loom erasure list --email`
+     and the dashboard's Find by email show "Not every Loom replica can find erasures by
+     email yet; retry in a minute." and no rows, never another person's erasures as this
+     person's. The tables stay after a rollback, and N-1 never reads them.
+     `tests/unit/test_erasure_authz_matrix.py` checks both gates; the mixed-version gate
+     does not check this rule.
+
+387. **A narrowed pack has no namespace health section, and a narrowed call is told no
+     hint that points at an operation the read scope list refuses** (no migration, no
+     stored form): on N a `context.pack` for a request narrowed to one user or session
+     has no `namespace_health` section, and a call narrowed to one user or session is
+     told no per-call mentor hint that points at an operation the read scope list
+     refuses to a token narrowed to one user or session. A process answers by its own
+     build, so this holds for every such pack and call once every process runs N.
+     `tests/unit/test_namespace_health.py` and `tests/unit/test_mentor_narrowed_caller.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+388. **A repository reference is read without the user info of its URL** (no migration):
+     N reads the `repo`, `repos`, `repo_name`, `document_repo` and `source.repo` an op
+     takes, and `--repo` of `loom decisions extract`, without the user info of a URL
+     with a scheme and without characters that render as nothing (`without_user_info`),
+     and stores, matches, answers and quotes the value read, in the example of a refused
+     MCP call too (rule 365). A replica of N-1 keeps the value as sent, so until every
+     replica runs N a caller that needs the rule sends a reference without user info, as
+     the `loom` commands do. A request whose reference the rule changes, retried under
+     one idempotency key on the other build, is refused `IDEMPOTENT_CONFLICT` (409 over
+     HTTP) and writes nothing, because the key's hash is of the validated input; a
+     caller that sends a reference without user info is not affected. N answers a
+     skill's `origin.source.repo`, a session brief's `repo` and `repos` and an
+     instruction ref's `repo_name` by the rule whichever build stored the row. The
+     stored row keeps what was sent until a brief's next save, or a sync that writes the
+     ref's row (its state, content, path, decline or loader changed), stores the value
+     read, and `session.brief_list`'s `repo` filter matches what the row stores, so a
+     brief whose revision N-1 stored with user info is listed without the filter until a
+     save stores the value read. The id N derives from a remote is the id of the remote
+     read by the rule (`remote_parts`). A configured entry whose stored remote holds a
+     login with an `@` in it has that id on N, the id a checkout of that remote sends,
+     and N-1 derives another id for it. N-1 also derives another id for an entry whose
+     stored remote holds a character that renders as nothing, and for one whose remote
+     is set in the configuration (`LOOM_CODE_GIT_REMOTE`, or `git_remote` of a
+     `LOOM_CODE_REPOS_JSON` entry), which is taken as written, and holds a password with
+     an `@`, a `:` that no port follows and a raw `/` before the next `@`, an empty user
+     info, or user info after a remote-helper prefix or a scheme with a digit, `.` or
+     `-`. `code.repo.add` refuses each of those four but the empty user info, which it
+     stores without the `@`; the one user info it stores is the login of an SSH URL.
+     With the `@` of the login written `%40` both builds derive one id; an entry
+     rewritten so on N-1 takes that id at the rewrite, and its rows keyed by the earlier
+     id behave as below. The documents the documents leg wrote follow the id (rule 379):
+     the head row records the id they were brought under, so the next pass of N compares
+     again whatever the head, writes the selected files under the new id and then
+     retires the documents under the earlier one. A pass its budget cut leaves the head
+     row naming no id, so the next pass repeats the comparison, and until a pass ends a
+     file can have a document under both ids or under the earlier one alone. While N-1
+     and N serve side by side, each pass writes the files under the id its replica
+     derives; a pass of N retires the copies under the other id and a pass of N-1
+     retires none, so a file can be served twice, or written again at each pass, until
+     every replica runs N. The other rows keyed by the earlier id stay as stored: a
+     `Loom-Run:` trailer marker is written under the new id when the PR history worker
+     ingests the pull request again, a pending run link is not resolved, a run keeps the
+     `repo_id` its begin stored and is found by that id, a namespace's `document_repo`
+     names the repository again once an administrator sets it, a source on the entry's
+     trunk brings its documents to the new `repo:<id>` tag over its next turns, and a
+     document `code.draft_doc` wrote outside the trunk keeps its address while a draft
+     on N is written at the address the remote read by the rule gives. A memory an MCP
+     `memory.set` tagged with the entry's earlier `repo:<id>` keeps that tag and is not
+     linked to the entry's trunk until the tag is written again. A decision
+     `loom decisions extract` tagged with it keeps the tag, and no run of the extractor
+     writes it again: `loom decisions extract` with `--repo` over a document whose
+     decisions carry the earlier tag is refused before any model call until they are
+     deleted, and a decision a person deleted is not written again while the document
+     states it in the same words. A PR read-back row queued under the earlier id keeps
+     it: the read-back worker selects a trunk's queued rows by namespace, so N reads the
+     row as any other, and the decisions read from it carry the earlier tag. A later
+     description of a PR whose decisions were read under the earlier id is queued under
+     the new id and is not read: each read is refused over those decisions, and 7 days
+     after it was queued the row is skipped `retries_over`, so the trunk keeps the
+     decisions of the earlier description. A rollback changes no stored row, and N-1
+     derives the earlier id for such an entry again. `tests/unit/test_checkout.py`,
+     `tests/unit/test_repo_reference_fields.py`, `tests/unit/test_arg_feedback.py` and
+     `tests/unit/test_decision_extract.py` check N's side; the mixed-version gate does
+     not check this rule.
+
+389. **The compiler tiers a head's tree calls for** (`tree_producers` in
      `code_index_state`; no migration): each of N's writers of `git_head` publishes the
      row before it moves the head to a commit, from that commit's tree in the mirror,
      with a digest of the entry's prefixes and denylist settings, and keeps the entry of
@@ -7440,9 +7575,9 @@ full stop covers it.
      `tests/unit/test_code_coverage_watch.py` checks the ordering N-1 writes in and that a
      delivery N-1 made stands; the mixed-version gate does not check this rule.
 
-386. **A branch keeps the compiler tiers its entry excludes**
+390. **A branch keeps the compiler tiers its entry excludes**
      (`loom.code_repos.scip_excluded_producers`, migration
-     `261_code_repo_excluded_producers.sql`): N's `code.repo.add_branch` writes the source
+     `262_code_repo_excluded_producers.sql`): N's `code.repo.add_branch` writes the source
      entry's `scip_excluded_producers` into the branch's row, and N reads it back into the
      branch's entry. N-1 never reads the column: its workers run the tiers a branch names,
      as before. A branch N-1 adds gets `[]`, so N runs every tier that branch's tree calls

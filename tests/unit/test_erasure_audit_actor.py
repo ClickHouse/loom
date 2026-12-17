@@ -111,6 +111,8 @@ def _resume_args(stored: str) -> dict[str, Any]:
             actor=row["actor"],
             requested_at=row["requested_at"],
             attempts=2,
+            reference="",
+            detail="",
         ),
         "erasure_id": "e1",
         "requested_at": row["requested_at"],

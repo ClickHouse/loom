@@ -123,7 +123,9 @@ block too. `explain=true` keeps everything these rules withhold.
    `recipe` `verbatim` keeps every turn). At most one transcript chunk stays as evidence. The comparison uses
    similarity, not rank, because rank includes recency and reinforcement boosts. A fact the search ranks down because
    its code changed (moved, or left in place with nothing below it to pass) never leads, even from the top, where
-   another home fact within 0.03 of it may lead instead; it withholds nothing, transcript chunks included.
+   another home fact within 0.03 of it may lead instead; it withholds nothing, transcript chunks included. A
+   session's hint note (`hint:<session>`) holds several claims: it never leads, and it is not dropped as a quoted
+   recall or as Loom's output.
 3. **Tracker verdict first.** When the tracker leg returns a duplicate-check verdict, that verdict leads and Loom's own output quoted back in
    memory is dropped.
 
@@ -489,6 +491,9 @@ working memory, profile, pins or a guide change.
   entry of `memory_stack`, a `knowledge` passage and a `conversations` line name none. `code_state=`, `rev=` and the day are
   printed for a link that is not `fresh` ([memories linked to code](../concepts/memory.md#memories-linked-to-code)).
   The key is on the line once, in the citation; a key the label escapes also follows the text as `(#<key>)`.
+- A session's hint note (`hint:<session>`) is a line of the `memories` section like a fact; of the hints the vector
+  search finds, at most one is kept ([fact quality on the read side](./memory/extraction.md#fact-quality-on-the-read-side)).
+  A hint line that does not fit is left out and the list goes on.
 - A definition of the `memories` section whose dispute object lists other definitions
   ([reading the memory section](#reading-the-memory-section)) is followed by each of them as a line of its own,
   `- [memory:<namespace>/<other key> by=<writer>] <lead> <text>`, directly after the definition's line and never under
@@ -523,8 +528,10 @@ working memory, profile, pins or a guide change.
 - `mentor` and `namespace_health` render only when they have something to say
   (`LOOM_MENTOR_TTL_SECONDS=0` / `LOOM_NAMESPACE_HEALTH_TTL_SECONDS=0` turn them off), and
   `namespace_guide` only when the namespace has a
-  [guide](./namespaces-and-sharing.md#a-namespaces-guide). `mentor` is never rendered for a request narrowed to
-  one user or session ([the mentor](./namespaces-and-sharing.md#the-mentor)). `other_namespaces` renders only when
+  [guide](./namespaces-and-sharing.md#a-namespaces-guide). Neither `mentor` nor `namespace_health` is rendered for
+  a request narrowed to one user or session: the mentor's profile counts every user's calls under the agent
+  ([the mentor](./namespaces-and-sharing.md#the-mentor)), and the health checks count every user's rows and calls
+  in the namespace. `other_namespaces` renders only when
   one of the first nine other memory namespaces the caller has taken up has a guide or a pinned row, and never for
   a token narrowed to one user or session.
 
@@ -621,9 +628,9 @@ The SDK's `Session.offload` / `Session.fetch` wrap the pair for one session.
   the up-front read-your-writes check (a namespace marked as just written is read with sequential consistency). It runs
   no re-read of its own, and the home search re-reads only the home namespaces, so a decision written through another
   replica can be missed until replication catches up. Decisions are written rarely; an extra pass on every scoped
-  search would cost more than it saves. Under the Postgres authority the decision search waits at the barrier for the
-  repository namespace's owed deliveries and reads sequentially after one or while an unconfirmed marker of it stands,
-  so its legs find a decision whose writer answered ([storage authority](../architecture/storage-authority.md#search)).
+  search would cost more than it saves. Under the Postgres authority the decision search scores the repository
+  namespace's owed deliveries from Postgres and reads sequentially while an unconfirmed marker of it stands, so its legs
+  find a decision whose writer answered ([storage authority](../architecture/storage-authority.md#search)).
 - **One call per question.** Repeating the same question repeats the ranking; call again only with `page`.
 - **Paging handles expire** (`abstain_code="page_expired"`); search again.
 - **Offloaded blobs expire.** A pointer in an old transcript can outlive its blob (`found: false`).

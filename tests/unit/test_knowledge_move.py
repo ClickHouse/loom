@@ -1,10 +1,11 @@
 """knowledge.move's answers that need no store: where the caller cannot write, the same
-place, a synced document, a held source, an earlier move's copy, an erasure, and one
-source failing among others."""
+place, a synced document, a held source, an earlier move's copy, an erasure, a speaker
+erasure at the target, and one source failing among others."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -1488,3 +1489,118 @@ async def test_a_pending_copy_still_gets_its_map(
     await _run()
     assert written == [("dst", URI, 1, "Weekly")]
     assert "taken back" not in real_copy["events"]
+
+
+# ---- the target's speaker suppression ----
+
+
+def _meeting_doc(turns: list[tuple[str, str]]) -> tuple[DocumentRow, Any]:
+    """A meeting in `src` and its turn map."""
+    from tests.unit import speaker_world as sw
+
+    d = sw.meeting(URI, turns)
+    metadata = json.dumps({"ingested_format": "transcript", "item_type": "meeting_transcript"})
+    return _doc("src", content=d.text, title=d.row.title, metadata=metadata), d.turn_map
+
+
+class _Kept:
+    """The target's one entry keeping Ana out, its holds, and the wait rows written."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, turn_map: Any) -> None:
+        from server.erasure.app import hold_waits, speaker_entries
+        from tests.unit import speaker_world as sw
+
+        self.entry = sw.entry_of(sw.stored(sw.request(), org=ORG), "dst", org=ORG)
+        self.entries: Any = (self.entry,)
+        self.holds: dict[str, tuple[int, ...]] = {}
+        self.waits: list[tuple[str, Any, dict[str, Any]]] = []
+        self.entry_reads: list[str] = []
+
+        async def active_entries(org: str, ns: str) -> Any:
+            self.entry_reads.append(ns)
+            if isinstance(self.entries, Exception):
+                raise self.entries
+            return self.entries
+
+        async def held_set(org: str, ns: str) -> Any:
+            from server.knowledge.domain.legal_holds import HeldSet
+
+            return HeldSet({}, self.holds)
+
+        async def held_documents(org: str, ns: str, uris: list[str], **_: Any) -> Any:
+            return {u: self.holds[u] for u in uris if u in self.holds}
+
+        async def moved_map(doc: DocumentRow, dst: str, earlier: Any) -> Any:
+            return turn_map
+
+        async def record_waits(
+            org: str, ns: str, erasure_id: Any, kind: str, holds: Any, **kw: Any
+        ) -> int:
+            self.waits.append((ns, holds, kw))
+            return 1
+
+        monkeypatch.setattr(speaker_entries, "active_entries", active_entries)
+        monkeypatch.setattr(move.legal_holds, "held_set", held_set)
+        monkeypatch.setattr(move.legal_holds, "held_documents", held_documents)
+        monkeypatch.setattr(move, "_moved_map", moved_map)
+        monkeypatch.setattr(hold_waits, "record_waits", record_waits)
+
+
+async def test_a_meeting_whose_text_the_target_keeps_a_person_out_of_is_refused(
+    store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy cannot re-chunk, so the move would store the person's words where a
+    speaker erasure keeps them out: it is refused, naming the entry."""
+    from tests.unit import speaker_world as sw
+
+    doc, tm = _meeting_doc([("Ana Ruiz", sw.SHIP), ("Ben Ode", sw.DEMO)])
+    store["src"][URI] = doc
+    kept = _Kept(monkeypatch, tm)
+    out = await _run()
+    assert _answers(out) == [(URI, False, "suppressed")]
+    assert out.results[0].suppression_entry == kept.entry.entry_id
+    assert store["copied"] == [] and store["deleted"] == []
+    assert kept.entry_reads == ["dst"]
+
+
+async def test_a_meeting_held_at_the_target_moves_whole_and_its_turns_wait(
+    store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.unit import speaker_world as sw
+
+    doc, tm = _meeting_doc([("Ana Ruiz", sw.SHIP), ("Ben Ode", sw.DEMO)])
+    store["src"][URI] = doc
+    kept = _Kept(monkeypatch, tm)
+    kept.holds = {URI: (3,)}
+    assert _answers(await _run()) == [(URI, True, "")]
+    assert store["copied_maps"] == [tm]
+    [(namespace, holds, wait)] = kept.waits
+    assert (namespace, holds) == ("dst", {URI: (3,)})
+    assert wait["suppression_entry"] == kept.entry.entry_id
+    assert wait["turns"] == {URI: 1}
+
+
+async def test_a_silent_attendee_moves_with_the_map_the_target_keeps(
+    store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.unit import speaker_world as sw
+
+    doc, tm = _meeting_doc([("Ben Ode", sw.DEMO)])
+    store["src"][URI] = doc
+    _Kept(monkeypatch, tm)
+    assert _answers(await _run()) == [(URI, True, "")]
+    [copied] = store["copied_maps"]
+    assert [p.name for p in copied.participants] == ["Ben Ode"]
+
+
+async def test_unreadable_entries_at_the_target_answer_busy(
+    store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.unit import speaker_world as sw
+
+    doc, tm = _meeting_doc([("Ana Ruiz", sw.SHIP)])
+    store["src"][URI] = doc
+    kept = _Kept(monkeypatch, tm)
+    kept.entries = RuntimeError("store down")
+    assert _answers(await _run()) == [(URI, False, "busy")]
+    assert store["copied"] == [] and store["deleted"] == []
