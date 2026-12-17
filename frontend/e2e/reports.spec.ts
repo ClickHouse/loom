@@ -75,7 +75,7 @@ test("an opened report lists its correction, and the link opens it from the keyb
   const dialog = page.getByRole("dialog", { name: "Problem report", exact: true });
   await expect(dialog.getByRole("heading", { name: "Corrections", exact: true })).toBeVisible();
   // The correction is named by where it stands: the dialog is about its report.
-  const link = dialog.getByRole("link", { name: "Open", exact: true });
+  const link = dialog.getByRole("link", { name: "Correction · Open", exact: true });
   await expect(link).toBeVisible();
   // The one read of the section names the report and its 20 rows.
   expect(asked).toHaveLength(1);

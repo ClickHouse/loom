@@ -14,6 +14,7 @@ import { ListTime } from "../../components/ui/ListTime";
 import { ListToolbar } from "../../components/ui/ListToolbar";
 import {
   CLOSED,
+  correctionChip,
   CORRECTIONS_ABSENT,
   INTERRUPTED,
   planWords,
@@ -23,7 +24,6 @@ import {
   usd,
 } from "../../lib/corrections";
 import { errorLine } from "../../lib/errorWords";
-import { listTime } from "../../lib/format";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { focusViewHeading } from "../../lib/place";
@@ -68,12 +68,12 @@ const ASK: Record<Filter, CorrectionAsk> = {
 const NONE = <span className="text-text-muted">—</span>;
 
 /** A correction as its row names it: the report it was opened on, and its attempt after the
- *  first; one opened on no report, by when it was opened. */
+ *  first; one opened on no report, by the head of its id. */
 function correctionName(row: CorrectionRow, reportName: (id: string) => string): string {
   const [first, ...more] = row.report_ids ?? [];
   const on =
     first === undefined
-      ? `Opened ${listTime(row.opened_at)}`
+      ? correctionChip(row.correction_id)
       : more.length > 0
         ? `${reportName(first)} and ${more.length} more`
         : reportName(first);

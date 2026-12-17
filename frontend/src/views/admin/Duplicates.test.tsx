@@ -5,6 +5,8 @@ import * as api from "../../api";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { toast } from "../../components/Toast";
 import { useStore } from "../../lib/state";
+import { errorLine } from "../../lib/errorWords";
+import { ApiError } from "../../lib/errors";
 import { SENSITIVE_READ_BY_KEY } from "../../lib/format";
 import { unlabeledControls } from "../../test/axe";
 import { DuplicatesPanel, keptAndCopies } from "./Duplicates";
@@ -70,6 +72,8 @@ vi.mock("../../api/upstream", async (importOriginal) => ({
 }));
 
 const scope = { org: "acme", namespace: "team" };
+/** What a compared memory shows when the read does not place it in this namespace. */
+const UNREADABLE = "Its text cannot be read here.";
 /** Signed in as a writer on team, who reads what rests on a memory. */
 const signInAsWriter = () =>
   useStore.setState({
@@ -109,10 +113,11 @@ describe("DuplicatesPanel", () => {
   });
 
   // Fails if a pair shows only its keys, reads the texts before a person asks for them, or
-  // reads them by anything but each row's id with a high row's value left out.
+  // reads them by anything but each row's id with a high row's value left out. The key is
+  // the disclosure: the row keeps one inline action beside its menu.
   it("shows the text of both memories of a pair when the comparison opens", async () => {
     const { container } = render(<DuplicatesPanel />);
-    const compare = await screen.findByRole("button", { name: "Compare texts: user_city" });
+    const compare = await screen.findByRole("button", { name: "user_city" });
     expect(compare).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByText("Lives in Berlin")).toBeNull();
     expect(api.getMemoryById).not.toHaveBeenCalled();
@@ -129,13 +134,22 @@ describe("DuplicatesPanel", () => {
       ["acme", "d1", true],
     ]);
     expect(unlabeledControls(container)).toEqual([]);
+    const row = compare.closest("li") as HTMLElement;
+    expect(
+      within(row)
+        .getAllByRole("button")
+        .map((b) => b.getAttribute("aria-label") ?? b.textContent),
+    ).toEqual(["user_city", "Keep both: user_city", "Actions for user_city"]);
 
     await userEvent.click(compare);
+    expect(compare).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByText("Lives in Berlin")).toBeNull();
   });
 
-  // Fails if a sensitive row's text is shown, or a row deleted since reads as an empty text.
-  it("keeps a sensitive row's text hidden and says when a row is gone", async () => {
+  // Fails if a sensitive row's text is shown, if an id that reads nothing is said to be
+  // deleted (the read also answers nothing for an id two namespaces hold), or if a row of
+  // another namespace is shown as this pair's.
+  it("keeps a sensitive row's text hidden and shows no text the read does not place here", async () => {
     vi.mocked(api.getMemoryById)
       .mockResolvedValueOnce({
         found: true,
@@ -159,21 +173,77 @@ describe("DuplicatesPanel", () => {
         created_at: null,
       });
     render(<DuplicatesPanel />);
-    await userEvent.click(await screen.findByRole("button", { name: "Compare texts: user_city" }));
+    const compare = await screen.findByRole("button", { name: "user_city" });
+    await userEvent.click(compare);
     expect(await screen.findByText(SENSITIVE_READ_BY_KEY)).toBeVisible();
-    expect(await screen.findByText("This memory is no longer there.")).toBeVisible();
+    expect(await screen.findByText(UNREADABLE)).toBeVisible();
+
+    const elsewhere = (memoryId: string) => ({
+      found: true,
+      memory_id: memoryId,
+      namespace: "other-team",
+      memory_key: "home_city",
+      value: "Lives in Paris",
+      version: 1,
+      pinned: false,
+      created_at: null,
+    });
+    vi.mocked(api.getMemoryById).mockResolvedValueOnce(elsewhere("c1")).mockResolvedValueOnce(elsewhere("d1"));
+    await userEvent.click(compare);
+    await userEvent.click(compare);
+    await waitFor(() => expect(screen.getAllByText(UNREADABLE)).toHaveLength(2));
+    expect(screen.queryByText("Lives in Paris")).toBeNull();
   });
 
+  // Fails if a pending read shows no loading state, a failed read hides why or offers no
+  // Retry, or Retry does not read again.
+  it("says a text is being read, and why a read failed, with a Retry that reads again", async () => {
+    const away = new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE", message: "the store is away" });
+    let fail: () => void = () => {};
+    // The canonical's first read waits, then fails; the duplicate's and the retry answer.
+    vi.mocked(api.getMemoryById).mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          fail = () => reject(away);
+        }),
+    );
+    render(<DuplicatesPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "user_city" }));
+    expect(await screen.findByText("Reading home_city")).toBeVisible();
+    expect(await screen.findByText("The user lives in Berlin, Germany")).toBeVisible();
+    await act(async () => fail());
+    const failure = await screen.findByText(/^Couldn't read its text: /);
+    expect(failure).toHaveTextContent(`Couldn't read its text: ${errorLine(away, { read: true })}`);
+    expect(screen.queryByText("Reading home_city")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Retry reading home_city" }));
+    expect(await screen.findByText("Lives in Berlin")).toBeVisible();
+    expect(screen.queryByText(/^Couldn't read its text: /)).toBeNull();
+    expect(vi.mocked(api.getMemoryById).mock.calls.map(([, id]) => id)).toEqual(["c1", "d1", "c1"]);
+  });
+
+  // Fails if either delete of a pair sends anything before a confirmation, or the confirm's
+  // title or message changes: the message promises a restore from Recently deleted.
   it("deletes a memory of the pair only after a confirmation that names it", async () => {
     vi.mocked(confirmAction).mockResolvedValueOnce(false);
     render(<DuplicatesPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "Actions for user_city" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "Keep this one, delete home_city" }));
-    expect(confirmAction).toHaveBeenCalledWith(expect.objectContaining({ title: "Delete home_city?" }));
+    const restorable = "It can be restored for 14 days from Memories → Recently deleted.";
+    expect(confirmAction).toHaveBeenCalledWith({
+      title: "Delete home_city?",
+      message: restorable,
+      confirmLabel: "Delete",
+      danger: true,
+    });
     expect(api.resolveMemoryDuplicate).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: "Actions for user_city" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "Keep home_city, delete this one" }));
-    expect(confirmAction).toHaveBeenLastCalledWith(expect.objectContaining({ title: "Delete user_city?" }));
+    expect(confirmAction).toHaveBeenLastCalledWith({
+      title: "Delete user_city?",
+      message: restorable,
+      confirmLabel: "Delete",
+      danger: true,
+    });
     await waitFor(() =>
       expect(api.resolveMemoryDuplicate).toHaveBeenCalledWith(scope, expect.anything(), "d1", "keep_canonical"),
     );

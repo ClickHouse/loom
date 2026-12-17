@@ -477,11 +477,14 @@ describe("one problem report", () => {
     const related = await within(dialog).findByRole("button", { name: "Outdated: returns-label" });
     expect(within(dialog).queryByRole("button", { name: "rep-2" })).toBeNull();
     // The names are one read of the report queue: every state and kind.
-    expect(vi.mocked(listReports).mock.calls.map(([, opts]) => opts)).toContainEqual(
+    const namesReads = () => vi.mocked(listReports).mock.calls.filter(([, opts]) => opts.states.length === 0);
+    expect(namesReads().map(([, opts]) => opts)).toEqual([
       expect.objectContaining({ states: [], kinds: [], limit: 200 }),
-    );
+    ]);
     await userEvent.click(related);
     expect(await screen.findByText("The same, on another page.")).toBeVisible();
+    // rep-2 has no related report: it reads no names.
+    expect(namesReads()).toHaveLength(1);
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
     expect(query("report")).toBe("rep-2");
     expect(window.history.length).toBe(entries);

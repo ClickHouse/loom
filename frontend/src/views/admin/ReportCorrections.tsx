@@ -73,6 +73,15 @@ export function useReportCorrections(
 
 const MUTED = "m-0 text-sm text-text-muted";
 
+/** Each correction's link as the report's list names it: where it stands, with its attempt
+ *  after the first, and the head of its id where two links would read the same. */
+function correctionLinkNames(rows: CorrectionRow[]): string[] {
+  const names = rows.map((r) => `Correction · ${outcomeWords(r)}${r.attempt > 1 ? `, attempt ${r.attempt}` : ""}`);
+  return names.map((name, i) =>
+    names.indexOf(name) === names.lastIndexOf(name) ? name : `${name} · ${rows[i].correction_id.slice(0, 12)}`,
+  );
+}
+
 export interface ReportCorrectionsProps {
   namespace: string;
   reportId: string;
@@ -82,16 +91,17 @@ export interface ReportCorrectionsProps {
 
 /**
  * The Corrections section of an opened report: one line a correction, in the order served,
- * where it stands as the link to it on the Corrections tab, its attempt after the first and
- * when it last changed. Every line is about the report the dialog shows. A list the server cut says so beside the link to that tab filtered to the
- * report. A failed read says so with Retry and never reads as none; a caller below the
- * list's role reads the role it takes.
+ * the link to it on the Corrections tab named by where it stands (`correctionLinkNames`), and
+ * when it last changed. Every line is about the report the dialog shows. A list the server
+ * cut says so beside the link to that tab filtered to the report. A failed read says so with
+ * Retry and never reads as none; a caller below the list's role reads the role it takes.
  */
 export function ReportCorrections({ namespace, reportId, read, onRetry }: ReportCorrectionsProps) {
   const heading = useId();
   // A caller who may update reports administers the namespace and is listed its
   // corrections; anyone else is listed only their own.
   const administers = useOpReason("knowledge.reports.update", namespace) === null;
+  const names = read.at === "read" ? correctionLinkNames(read.rows) : [];
   return (
     <section className="space-y-1">
       <SectionHeading label={CORRECTIONS_HEADING} level={3} id={heading} focusable />
@@ -121,7 +131,7 @@ export function ReportCorrections({ namespace, reportId, read, onRetry }: Report
       ) : (
         <>
           <ul className="m-0 list-none space-y-1 p-0 text-sm">
-            {read.rows.map((row) => (
+            {read.rows.map((row, i) => (
               <li key={row.correction_id} className="flex flex-wrap items-baseline gap-x-2">
                 <PageLink
                   mono={false}
@@ -129,9 +139,8 @@ export function ReportCorrections({ namespace, reportId, read, onRetry }: Report
                   query={{ tab: "corrections", correction: row.correction_id }}
                   namespace={namespace}
                 >
-                  {outcomeWords(row)}
+                  {names[i]}
                 </PageLink>
-                {row.attempt > 1 && <span>attempt {row.attempt}</span>}
                 <ListTime time={row.updated_at} />
               </li>
             ))}

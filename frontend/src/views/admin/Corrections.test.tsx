@@ -243,15 +243,16 @@ describe("The Review queue's Corrections tab", () => {
     render(<CorrectionsPanel />);
     expect(await screen.findByRole("button", { name: "Incorrect: fact-a" })).toBeVisible();
     const names = [...document.querySelectorAll("[data-row-open]")].map((el) => el.textContent);
-    expect(names.slice(0, 4)).toEqual([
+    expect(names).toEqual([
       "Incorrect: fact-a",
       "Incorrect: fact-b and 1 more",
       "Incorrect: fact-c, attempt 2",
       // A report the queue's answer does not list: the head of its id.
       "Report rep-unlisted",
+      // A correction opened on no report: the head of its own id.
+      "Correction cor-eeeeeeee",
     ]);
-    expect(names[4]).toMatch(/^Opened /);
-    expect(screen.queryByText(/cor-/)).toBeNull();
+    expect(screen.queryByText(/cor-[0-9a-d]/)).toBeNull();
     // One read of the report queue names every row: every state and kind, the most it lists.
     const asked = fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/v1/knowledge.reports.list"));
     expect(asked).toHaveLength(1);

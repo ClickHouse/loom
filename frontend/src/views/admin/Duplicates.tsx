@@ -1,8 +1,8 @@
 import { useId, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
+import { Icon } from "@clickhouse/click-ui/Icon";
 import {
   collapseMemoryDuplicates,
-  getMemoryById,
   listDocumentDuplicates,
   listMemoryDuplicates,
   repairOrphanDuplicates,
@@ -14,13 +14,14 @@ import {
   type DocumentDuplicateCluster,
   type MemoryDuplicateCluster,
   type MemoryDuplicateDecision,
-  type MemoryById,
 } from "../../api";
+import { errorLine } from "../../lib/errorWords";
 import { formatValue, SENSITIVE_READ_BY_KEY, truncate } from "../../lib/format";
 import { useIdentity } from "../../lib/state";
 import { deleteAdds, restingNow } from "../../lib/upstream";
 import { useRestingOn } from "../../lib/useRestingOn";
 import { useAbortableEffect } from "../../lib/hooks";
+import { useMemoryById } from "../../lib/useMemoryById";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { toast, toastError } from "../../components/Toast";
 import { ListState } from "../../components/ui/ListState";
@@ -198,8 +199,8 @@ function MemoryCluster({
   );
 }
 
-/** One duplicate of a pair: its key and agent, its text beside the canonical's once a person
- *  opens the comparison, and the decisions on the pair. */
+/** One duplicate of a pair: its key, which opens its text beside the canonical's, its agent,
+ *  and the decisions on the pair. */
 function DuplicateRow({
   scope,
   cluster,
@@ -218,18 +219,17 @@ function DuplicateRow({
   return (
     <li>
       <div className="flex items-center gap-2">
-        <span className="font-mono text-xs min-w-0 flex-1 truncate">{d.memory_key}</span>
-        <span className="text-xs text-text-muted">{d.agent}</span>
-        <Button
-          type="empty"
-          htmlType="button"
+        <button
+          type="button"
           aria-expanded={comparing}
           aria-controls={comparing ? texts : undefined}
-          aria-label={`Compare texts: ${d.memory_key}`}
           onClick={() => setComparing(!comparing)}
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-1 text-left font-mono text-xs text-text underline-offset-2 hover:underline pointer-coarse:min-h-11"
         >
-          Compare
-        </Button>
+          <Icon name={comparing ? "chevron-down" : "chevron-right"} size="xs" aria-hidden="true" className="shrink-0" />
+          <span className="min-w-0 truncate">{d.memory_key}</span>
+        </button>
+        <span className="text-xs text-text-muted">{d.agent}</span>
         <Button
           type="secondary"
           htmlType="button"
@@ -259,13 +259,8 @@ function DuplicateRow({
       </div>
       {comparing && (
         <div id={texts} className="mt-2 grid gap-2 sm:grid-cols-2">
-          <MemoryText
-            org={scope.org}
-            memoryId={cluster.canonical_id}
-            memKey={cluster.canonical_key}
-            label="Canonical"
-          />
-          <MemoryText org={scope.org} memoryId={d.memory_id} memKey={d.memory_key} label="Duplicate" />
+          <MemoryText scope={scope} memoryId={cluster.canonical_id} memKey={cluster.canonical_key} label="Canonical" />
+          <MemoryText scope={scope} memoryId={d.memory_id} memKey={d.memory_key} label="Duplicate" />
         </div>
       )}
     </li>
@@ -276,38 +271,36 @@ function DuplicateRow({
 const COMPARED_CHARS = 600;
 
 /** One memory of a pair as a person compares it, read by id when the comparison opens: the
- *  list answers keys only. A high row's text is not read here, as on a conflict's card. */
+ *  list answers keys only. A high row shows as read by key, as on a conflict's card. An id
+ *  that reads nothing, or a row of another namespace, is not this pair's to show: the read
+ *  answers nothing too when more than one namespace the caller reads holds the id. */
 function MemoryText({
-  org,
+  scope,
   memoryId,
   memKey,
   label,
 }: {
-  org: string;
+  scope: Scope;
   memoryId: string;
   memKey: string;
   label: string;
 }) {
-  const [read, setRead] = useState<{ row: MemoryById | null } | "failed" | null>(null);
-  useAbortableEffect(
-    (signal, live) => {
-      getMemoryById(org, memoryId, { signal, omit_high_value: true })
-        .then((r) => live() && setRead({ row: r.found ? r : null }))
-        .catch(() => live() && setRead("failed"));
-    },
-    [org, memoryId],
-  );
-  const row = read !== null && read !== "failed" ? read.row : null;
+  const { row, error, retry } = useMemoryById(scope.org, memoryId);
   return (
     <Panel tone="surface-2" padding="sm">
       <div className="text-xs text-text-muted">{label}</div>
       <div className="mb-1 truncate font-mono text-xs">{memKey}</div>
-      {read === null ? (
+      {error ? (
+        <p className="m-0 flex flex-wrap items-center gap-2 text-sm">
+          <span>Couldn't read its text: {errorLine(error, { read: true })}</span>
+          <Button type="secondary" htmlType="button" aria-label={`Retry reading ${memKey}`} onClick={retry}>
+            Retry
+          </Button>
+        </p>
+      ) : row === undefined ? (
         <Loading label={`Reading ${memKey}`} layout="inline" />
-      ) : read === "failed" ? (
-        <p className="m-0 text-sm text-text-muted">The text could not be read.</p>
-      ) : row === null ? (
-        <p className="m-0 text-sm text-text-muted">This memory is no longer there.</p>
+      ) : row === null || row.namespace !== scope.namespace ? (
+        <p className="m-0 text-sm text-text-muted">Its text cannot be read here.</p>
       ) : row.sensitivity === "high" ? (
         <p className="m-0 text-sm text-text-muted">{SENSITIVE_READ_BY_KEY}</p>
       ) : (
