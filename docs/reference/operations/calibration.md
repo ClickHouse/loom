@@ -10,7 +10,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 ## `calibration.get`
 
-The search score thresholds this namespace runs under, and whether they come from its own calibration, the deployment's or the defaults.
+The search and write thresholds this namespace runs under, and whether its own calibration, the deployment's or the settings set them.
 
 `POST /v1/calibration.get` · MCP `loom_calibration_get` · role `viewer` · read · not listed under the MCP `all` toolset
 
