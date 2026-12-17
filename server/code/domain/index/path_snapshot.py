@@ -40,6 +40,7 @@ from server.code.domain.extract.extractor_stamp import (
     stage_stamps,
 )
 from server.code.domain.index.remote import repo_key
+from server.core.input_bounds import ClosedModel
 from server.settings import settings
 
 # A build reads the version it writes and refuses any other: a format change is another
@@ -86,14 +87,12 @@ Disposition = Literal["unresolved", "ambiguous"]
 # ---------------------------------------------------------------------------
 
 
-class PathsHeader(BaseModel):
+class PathsHeader(ClosedModel):
     """What one shipment of an index is: its commit, the build and settings behind it.
 
     It rides part 0 of the upload and is stored with the batch. It never names an org,
     and the namespace it carries in `shape` is compared with the entry's, never used to
     address a row."""
-
-    model_config = ConfigDict(extra="forbid")
 
     # The format the body is written in; a deployment applies only its own version.
     format_version: int = Field(ge=0)
@@ -112,12 +111,12 @@ class PathsHeader(BaseModel):
     # The indexer's extractor stamp.
     extractor_stamp: str = Field(max_length=64)
     # The indexer's stamp per ingest stage (chunk, symbol, edge, guard).
-    stage_stamps: dict[str, str] = Field(max_length=16)
+    stage_stamps: dict[str, str] = Field(max_length=16, fail_fast=True)
     # The indexer's stamp per language family.
-    language_stamps: dict[str, str] = Field(max_length=16)
+    language_stamps: dict[str, str] = Field(max_length=16, fail_fast=True)
     # The entry's scope and the row-shaping settings on the indexer, each value as
     # canonical JSON of at most 4096 characters; it must equal the deployment's own.
-    shape: dict[str, str] = Field(max_length=64)
+    shape: dict[str, str] = Field(max_length=64, fail_fast=True)
     # The branch tip the indexer last fetched, 40 hex characters; '' when unknown.
     remote_head: str = ""
     # First-parent commits between `commit_sha` and `remote_head`; -1 when unknown.
