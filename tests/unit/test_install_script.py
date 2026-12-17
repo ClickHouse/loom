@@ -472,7 +472,16 @@ def test_the_install_says_adoption_telemetry_is_on_and_keeps_the_opt_out(install
     assert TELEMETRY_NOTICE not in run().stdout
     # A false value set in .env by hand, in any form the server reads as false, is off too.
     env_file = target / ".env"
-    for value in ("0", "No", "OFF", '"false"', "'off'", "false  # kept off"):
+    for value in (
+        "0",
+        "No",
+        "OFF",
+        '"false"',
+        "'off'",
+        "false  # kept off",
+        '"false" # kept off',
+        "'no'# off",
+    ):
         text = re.sub(r"(?m)^LOOM_ADOPTION_TELEMETRY_ENABLED=.*$", "", env_file.read_text())
         env_file.write_text(f"{text}LOOM_ADOPTION_TELEMETRY_ENABLED={value}\n")
         assert TELEMETRY_NOTICE not in run().stdout, value

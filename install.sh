@@ -251,14 +251,16 @@ main() {
   }
 
   # get_env KEY: KEY's value in .env, empty when the file or the key is missing;
-  # one pair of quotes around it, or an unquoted value's trailing comment, is
-  # dropped, as Compose reads it.
+  # one pair of quotes around it, and a comment after them, or an unquoted
+  # value's trailing comment, is dropped, as Compose reads it.
   get_env() {
     [ -f "$INSTALL_DIR/.env" ] || return 0
     awk -F= -v key="$1" '
       $1 == key { value = substr($0, length(key) + 2) }
       END {
-        if (value ~ /^".*"$/ || value ~ /^\047.*\047$/) value = substr(value, 2, length(value) - 2)
+        if (value ~ /^"[^"]*"[ \t]*#/ || value ~ /^\047[^\047]*\047[ \t]*#/) {
+          quote = substr(value, 1, 1); value = substr(value, 2); value = substr(value, 1, index(value, quote) - 1)
+        } else if (value ~ /^".*"$/ || value ~ /^\047.*\047$/) value = substr(value, 2, length(value) - 2)
         else { sub(/[ \t]+#.*$/, "", value); sub(/[ \t]+$/, "", value) }
         print value
       }
