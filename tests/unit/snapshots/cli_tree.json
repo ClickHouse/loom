@@ -63206,6 +63206,7 @@
         "working",
         "unknown",
         "closed",
+        "ended",
         "waiting_on_person",
         "completed",
         "failed",
@@ -63214,7 +63215,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "only the runs in this state, repeatable: waiting, stuck, working, unknown, closed (the runs closed in the last hour), or a state as the server names it",
+       "help": "only the runs in this state, repeatable: waiting, stuck, working, unknown, closed (the runs closed in the last hour), ended (those that completed), or a state as the server names it",
        "metavar": "S"
       },
       {
