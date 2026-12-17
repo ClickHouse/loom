@@ -343,7 +343,7 @@ async def test_a_rule_cannot_read_its_own_namespace_a_collection_or_an_index(
 async def test_a_source_the_caller_cannot_read_is_refused(rules: Any) -> None:
     unreadable = await refused(rules, AuthInsufficientError, ALICE, from_namespace="bobs-notes")
     missing = await refused(rules, AuthInsufficientError, ALICE, from_namespace="no-such-place")
-    assert str(unreadable) == "'alice' cannot read acme/bobs-notes; cannot copy from it"
+    assert str(unreadable) == "'alice' cannot read 'acme/bobs-notes'; cannot copy from it"
     assert str(missing) == str(unreadable).replace("bobs-notes", "no-such-place")
     assert (unreadable.code, unreadable.status_code) == (missing.code, missing.status_code)
 
@@ -664,9 +664,9 @@ CONSENT = {"enabled": True, "schedule_hours": 24, "schedule_revision": 1}
             True,
             AuthInsufficientError,
             403,
-            "a scheduled run reads with its owner's grants: alice needs a viewer grant on "
-            "acme/alice-notes and a writer grant on acme/team; access from a token's claims "
-            "or a role is not enough",
+            "a scheduled run reads with the grants of its owner: 'alice' needs a viewer grant "
+            "on 'acme/alice-notes' and a writer grant on 'acme/team'; access from the claims of "
+            "a token or a role is not enough",
         ),
         (
             "owner_revoked",

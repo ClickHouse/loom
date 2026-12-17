@@ -273,6 +273,10 @@ export function Health() {
   const home: HealthTab = seesWorkers || seesOrg ? "working" : "good";
   // The address is read once, as the page opens; a tab picked after it drops the section.
   const [at, setAt] = useState(() => asked(urlParam("tab")));
+  // Another page's tab leaves the address once, as the page opens.
+  useEffect(() => {
+    if (urlParam("tab") !== null && asked(urlParam("tab")).tab === null) setViewParam("tab", null);
+  }, []);
   const open = at.tab ?? home;
   const selectTab = (tab: HealthTab) => {
     setAt({ tab, section: null });

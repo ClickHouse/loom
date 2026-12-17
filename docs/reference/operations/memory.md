@@ -487,6 +487,30 @@ Insert many memory entries in one batched CH insert.
 | `identity_duplicates` | `dict[str, str]` | Entries not written because a live row in the same identity already carries the same content: entry key -> the keeper's key. |
 | `stage_ms` | `dict[str, float]` | Wall time per phase of the write (existing_lookup, prepare, embed, verdicts, insert, value_updates, projections, total) — Diagnostic; readers tolerate unknown keys. |
 
+## `memory.chain`
+
+The rows a memory rests on and the evidence about it, or the rows resting on it.
+
+`POST /v1/memory.chain` · MCP `loom_memory_chain` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `memory_key` | `str` | required | The key of the row to start from. |
+| `direction` | `Literal['why', 'impact', 'both']` | `'why'` | why: what it rests on and the evidence for and against it; impact: what rests on it; both walks each; default why. |
+| `depth` | `int` | `3` | How many edges to follow from the seed, 1 to 4; default 3. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `seed` | `str` | The key sent. |
+| `seed_decision` | `DecisionRow \| None` | The seed's decision record, when the seed is a decision; else null. |
+| `nodes` | `list[ChainNode]` | Every node shown, the seed first, then by hop and key. |
+| `edges` | `list[ChainEdge]` | The edges whose two ends are both shown, newest first. |
+| `suggested` | `list[ChainSuggestion]` | Pending suggestions about the shown nodes; never part of the path or its depth. |
+| `not_shown` | `int` | Keys reached that you cannot read, or that hold no live row; counted, never named. |
+| `cut` | `bool` | True when the walk stopped at 200 nodes a direction, or a hop held more edges than one read takes. |
+
 ## `memory.changes`
 
 List the keys of a namespace that changed between two record times, how each changed and who wrote the change.
@@ -702,7 +726,7 @@ Self-service copy of a memory into another namespace.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `copied` | `bool` | False = source row not found / tombstoned |
+| `copied` | `bool` | always true: a source not found or deleted is refused with 404 |
 | `target_memory_id` | `str` | new UUID in the target namespace |
 | `target_namespace` | `str` | The namespace the copy was written into, echoed. |
 | `target_key` | `str` | The copy's memory_key: `target_key`, else the source row's key. |
@@ -725,7 +749,7 @@ Cross-namespace promotion with provenance.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `promoted` | `bool` | False = source row not found / tombstoned |
+| `promoted` | `bool` | always true: a source not found or deleted is refused with 404 |
 | `target_memory_id` | `str` | new UUID in the target namespace |
 | `target_namespace` | `str` | The namespace the copy was written into, echoed. |
 | `target_key` | `str` | The copy's memory_key: `target_key`, else the source row's key. |
@@ -1369,7 +1393,7 @@ Knowledge-base health for (org, namespace): how much of what is stored is ever r
 | `top_recalled` | `list[MemoryHealthTopRow]` | The live rows with the most recall credits (then use count), at most `top_k`. |
 | `staleness` | `MemoryHealthStaleness` | Age buckets, validity-end, expiry and pin counts, and days since reinforced. |
 | `footprint` | `MemoryHealthFootprint` | Summed value length of the live rows and its chars/4 token estimate. |
-| `conflicted` | `int \| None` | Live conflicted rows in the caller's read scope, restatements of a replaced value included: the count the session primer's conflicts line and the Review queue badge read, cached per read scope for `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`. |
+| `conflicted` | `int \| None` | Live conflicted rows in the caller's read scope, restatements of a replaced value included: the count the session primer's conflicts line reads, and `total` beside the Review queue badge's `open_conflicts`, cached per read scope for… |
 | `store_writes` | `MemoryHealthStoreWrites \| None` | Where the coding agents saved, over the sessions closed in the last `silent_after_days` days (from 00:00 UTC): null with no counted session, with `events_only`, or when the totals could not be read. |
 | `user_corrections` | `UserCorrectionRate \| None` | The weekly user-correction rate over `correction_weeks`. |
 | `identity` | `MemoryHealthIdentity \| None` | The one-time identity pass in this namespace. |
@@ -2344,7 +2368,7 @@ Reverse automatic retirement when no deletion or erasure refusal blocks the valu
 
 ## `memory.search`
 
-Semantic search over the agent's own memory.
+Search the namespace's memories.
 
 `POST /v1/memory.search` · MCP `loom_memory_search` on the `assistant` toolset only · role `viewer` · read
 
@@ -2357,7 +2381,7 @@ Semantic search over the agent's own memory.
 | `query` | `str` | required | The natural-language question or keywords to search for; it is embedded for the semantic legs and tokenized for the lexical ones. |
 | `memory_type` | `Literal['semantic', 'procedural', 'preference', 'reflection', 'decision', 'requirement', 'hypothesis', 'experiment'] \| None` | `None` | None = every searchable type except the hidden-by-default ones (reflection). "reflection" = only process lessons (what worked / failed in past runs), which never surface in an unfiltered search. |
 | `tags` | `list[str]` | *(computed)* | OR-filter on tags (set semantics). |
-| `scope` | `Literal['private', 'shared']` | `'private'` | Which rows to read: "private" = per-agent rows (narrowed to `agent` when it names one), "shared" = rows promoted to the namespace's shared scope. |
+| `scope` | `Literal['private', 'shared']` | `'private'` | Which rows to read: "private" = the namespace's rows as their writers stored them, every writer's unless `agent` names one (the rows' stored scope, not a read limit); "shared" = rows promoted to the namespace's shared scope. |
 | `namespace_scope` | `Literal['this', 'all_mine', 'taken_up'] \| None` | `None` | "this" reads input.namespace only; "all_mine" also the caller's own namespaces, see docs/concepts/identities-and-namespaces.md#reading-several-namespaces. "taken_up" reads input.namespace as "this" does and answers up to three hits of the… |
 | `search_mode` | `Literal['semantic', 'lexical', 'hybrid', 'bm25_hybrid', 'related', 'graph', 'rrf', 'temporal']` | `'rrf'` | Recall fusion mode. |
 | `recipe` | `Literal['', 'fast', 'balanced', 'quality', 'verbatim', 'code', 'temporal', 'graph']` | `''` | Named presets over the lower-level knobs. |
@@ -2498,7 +2522,7 @@ Same shape as memory.search; returns the vector leg's per-candidate scoring brea
 | `query` | `str` | required | The natural-language question or keywords to search for; it is embedded for the semantic legs and tokenized for the lexical ones. |
 | `memory_type` | `Literal['semantic', 'procedural', 'preference', 'reflection', 'decision', 'requirement', 'hypothesis', 'experiment'] \| None` | `None` | None = every searchable type except the hidden-by-default ones (reflection). "reflection" = only process lessons (what worked / failed in past runs), which never surface in an unfiltered search. |
 | `tags` | `list[str]` | *(computed)* | OR-filter on tags (set semantics). |
-| `scope` | `Literal['private', 'shared']` | `'private'` | Which rows to read: "private" = per-agent rows (narrowed to `agent` when it names one), "shared" = rows promoted to the namespace's shared scope. |
+| `scope` | `Literal['private', 'shared']` | `'private'` | Which rows to read: "private" = the namespace's rows as their writers stored them, every writer's unless `agent` names one (the rows' stored scope, not a read limit); "shared" = rows promoted to the namespace's shared scope. |
 | `namespace_scope` | `Literal['this', 'all_mine'] \| None` | `None` | "this" reads input.namespace only; "all_mine" also the caller's own namespaces, see docs/concepts/identities-and-namespaces.md#reading-several-namespaces. |
 | `search_mode` | `Literal['semantic', 'lexical', 'hybrid', 'bm25_hybrid', 'related', 'graph', 'rrf', 'temporal']` | `'rrf'` | Recall fusion mode. |
 | `recipe` | `Literal['', 'fast', 'balanced', 'quality', 'verbatim', 'code', 'temporal', 'graph']` | `''` | Named presets over the lower-level knobs. |

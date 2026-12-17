@@ -653,8 +653,8 @@ result no reach.
 - The client lists `loom_*` tools after a restart. A `401` in the client means the
   bearer is missing or invalid: the server answers with `WWW-Authenticate: Bearer`, so
   most clients report "needs authentication".
-- After the first tool call the client appears on the admin drawer's **Agents** page
-  (`agents.connected`), named after its `clientInfo.name`.
+- After the first tool call the client appears on the **Clients** tab of the admin
+  drawer's **Usage** page (`agents.connected`), named after its `clientInfo.name`.
 - `loom_activate` returns the session primer, the quickest end-to-end check that the
   token resolves to the namespace you expect.
 - `loom install --dry-run` shows exactly what would be written, for comparing with a

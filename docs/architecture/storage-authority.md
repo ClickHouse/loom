@@ -240,6 +240,8 @@ that moves it.
 | `loom.auth_attempt_slots`               | `kind`                                                     | the new keys each attempt kind admitted over its last 16 slots, which bound the rows keys with no attempt in the window write                                                                                                                                                                                                                                                                                        |
 | `loom.oauth_signin_state`               | `claim_key`                                                | sign-in state spent or moved once (codes, device grants, each session's current refresh token), each key with its expiry, copied from the ClickHouse KeeperMap at the upgrade's boot; deleted once expired ([retention sweeps](#retention-sweeps))                                                                                                                                                                   |
 | `loom.signing_keys`                     | `kid`                                                      | the token signing keys, each sealed under the root secret, and the root secret's own record (kid `default`), on the Postgres clock; copied from ClickHouse at the upgrade's boot, which then deletes the rows it copied there ([security](security.md))                                                                                                                                                              |
+| `loom.service_accounts`                 | `(org, name)`                                              | service-account tokens: who made each, the namespaces and roles it names, the subjects above it (`lineage`) and whether it reads through its creator's grants, updated in place; copied from ClickHouse at the upgrade's boot, revoked and expired rows too ([security](security.md))                                                                                                                                |
+| `loom.machine_identities`               | `(org, name)`                                              | bots and workload trusts with their public keys or trusted issuer, a name held in one org at a time; copied from ClickHouse at the upgrade's boot                                                                                                                                                                                                                                                                    |
 
 A head is the row `loom.memory FINAL` would serve: a commit replaces it only when its
 version is not older, as `ReplacingMergeTree(version)` decides. Holding the row
@@ -467,8 +469,11 @@ long ago, oldest first (`pg_journal.drop_past`):
    no delivery left. One under way when the drop starts holds those locks, so each copy is
    read after it commits and holds the scrubbed row, or nothing after an erasure. One that
    starts during the drop's copies waits for the locks, then finds the copies and the moved
-   delivery and scrubs or deletes them. A partition a delivery points at after that, or that
-   alone holds a marked revision, is kept.
+   delivery and scrubs or deletes them. An org's deletion locks the rows of each journal
+   batch it walks, in key order, before it deletes them (`org_scope.delete_pg_batch`): a
+   copy under way commits first and is deleted with the batch or after it, and a later one
+   finds the rows gone, so no copy lands behind the walk. A partition a delivery points at
+   after the copies, or that alone holds a marked revision, is kept.
 2. It raises each namespace's floor (`loom.memory_journal_floor`) to the partition's
    highest seq and newest commit time (`through_committed_at`), and its `through_at` to the
    later of the partition's hour end and the horizon's start, where the late carry stopped,

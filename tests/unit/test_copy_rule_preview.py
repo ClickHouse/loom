@@ -430,7 +430,7 @@ async def test_a_caller_who_cannot_read_the_source_is_refused_before_any_read(
     with pytest.raises(AuthInsufficientError) as refused:
         await run(OUTSIDER)
     assert str(refused.value) == (
-        "the caller cannot read acme/alice-notes, the source of copy rule 'runbooks'"
+        "the caller cannot read 'acme/alice-notes', the source of copy rule 'runbooks'"
     )
     assert preview.asked == [(SOURCE, Role.VIEWER)]
     assert (preview.published, preview.restricted) == ([], [])

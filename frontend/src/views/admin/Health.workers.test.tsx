@@ -1021,13 +1021,14 @@ describe("Health tabs", () => {
     expect(screen.queryByRole("button", { name: "Apply expiries now" })).toBeNull();
   });
 
-  it("the tab picked rides the address, the opening one as none; a value naming neither tab nor section opens on it", () => {
+  it("the tab picked rides the address, the opening one as none; a value naming neither tab nor section opens on it and leaves the address", () => {
     as(["PLATFORM_ADMIN"]);
     // Another page's tab rides a navigation here.
     window.history.replaceState(null, "", "/admin/health?tab=explore");
     const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
     render(<Health />);
     expect(tab("Is it working")).toHaveAttribute("aria-selected", "true");
+    expect(new URLSearchParams(window.location.search).get("tab")).toBeNull();
     fireEvent.mouseDown(tab("Is it good"));
     expect(new URLSearchParams(window.location.search).get("tab")).toBe("good");
     fireEvent.mouseDown(tab("Is it working"));

@@ -492,13 +492,24 @@ def _probe_error(check: str, e: Exception) -> str:
 
 async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
     """Run the deployment's self-checks (schema contracts, embedding stubs, ClickHouse parts,
-    op mix, procedure plane, workers) and report each as ok, warn or fail."""
+    op mix, procedure plane, workers) and report each as ok, warn or fail. With a
+    `namespace`, its counts are that namespace's: read only where the gate admits the
+    caller there, so a restricted namespace or a repository needs its own grant."""
     import asyncio
 
+    from server.auth.authz import check_authorized
+    from server.auth.context import current_auth
     from server.core.ch import get_client
+    from server.core.errors import AuthInsufficientError
     from server.memory.app.snapshot_rows import persisted_columns
+    from server.operations.base import Role
     from server.workers.status import get_registry, shown_worker_row
 
+    if input.namespace:
+        try:
+            await check_authorized(current_auth(), Role.VIEWER, input.org, input.namespace)
+        except PermissionError as e:
+            raise AuthInsufficientError(str(e)) from e
     ch = get_client()
     checks: list[OpsHealthCheck] = []
 

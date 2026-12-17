@@ -73,6 +73,10 @@ const MODE_META: Record<PolicyMode, { state: BadgeState; blurb: string }> = {
 
 const MODES: readonly PolicyMode[] = ["off", "shadow", "enforce"];
 
+/** The page's whole body while the deployment checks no rule. */
+const POLICIES_OFF =
+  "Policies are off on this deployment: rules are stored but never checked. To turn them on, an operator sets LOOM_POLICY_MODE to shadow, which records what a rule would block without blocking it, or to enforce, which blocks it.";
+
 /** Badge style and blurb for a server-reported mode; an unknown mode reads as off. */
 function modeMeta(mode: string) {
   return MODE_META[oneOf(MODES, mode) ?? "off"];
@@ -291,108 +295,123 @@ export function Policies() {
       </PageHeader>
       <p className="text-sm text-text-muted mb-5 max-w-[80ch]">
         Rules over an agent's own recent history: forbid or require an action based on what the same caller did in the
-        last minutes or hours. {meta && <span className="text-text">{meta.blurb}</span>} An operator of this deployment
-        sets the mode; it cannot be changed here.
+        last minutes or hours.{" "}
+        {mode !== "off" && (
+          <>
+            {meta && <span className="text-text">{meta.blurb}</span>} An operator of this deployment sets the mode; it
+            cannot be changed here.
+          </>
+        )}
       </p>
 
-      <div className="space-y-4">
-        <Card
-          title="Rules"
-          action={
-            <Unavailable reason={setReason}>
-              <Button type="primary" htmlType="button" iconLeft="plus" onClick={() => setAddOpen(true)}>
-                Add rule
-              </Button>
-            </Unavailable>
-          }
-        >
-          {/* Mounted before the read answers, so the count is announced when it lands. */}
-          <p className="mb-2 text-xs text-text-muted tabular" aria-live="polite">
-            {rules !== null && !error ? `${rules.length} ${rules.length === 1 ? "rule" : "rules"}` : ""}
-          </p>
-          {rules === null && !error && (
-            <LoadingSkeleton label="Loading rules">
-              <Skeleton className="h-24 w-full" />
-            </LoadingSkeleton>
-          )}
-          {!!error && <ListState kind="error" things="rules" error={error} onRetry={() => setReads((n) => n + 1)} />}
-          {rules !== null && !error && rules.length === 0 && (
-            <EmptyState
-              icon="secure"
-              title="No rules"
-              description="Add a rule to forbid or require an action based on the caller's recent history. Rules take effect once an operator sets the policy mode to shadow or enforce."
-            />
-          )}
-          {rules !== null && !error && rules.length > 0 && (
-            <div aria-busy={refreshing || undefined}>
-              <Table
-                size="sm"
-                headers={[
-                  { label: "Policy" },
-                  { label: "Effect", width: "96px" },
-                  { label: "Actions" },
-                  { label: "Condition" },
-                  { label: "Enabled", width: "80px" },
-                  { label: "Description" },
-                  { label: <span className="sr-only">Delete</span>, width: "56px" },
-                ]}
-                rows={rules.map((r) => ({
-                  id: r.policy_id,
-                  items: [
-                    {
-                      label: (
-                        <div className="font-mono text-xs">
-                          <div>{r.policy_id}</div>
-                          {r.updated_at && (
-                            <div className="text-xs font-sans text-text-muted">
-                              updated <ListTime time={r.updated_at} quiet />
-                            </div>
-                          )}
-                        </div>
-                      ),
-                    },
-                    {
-                      label: (
-                        <Badge
-                          text={sentenceCase(r.effect)}
-                          state={r.effect === "forbid" ? "danger" : "neutral"}
-                          size="sm"
-                        />
-                      ),
-                    },
-                    { label: <span className="font-mono text-xs">{r.actions.join(", ")}</span>, overflowMode: "wrap" },
-                    {
-                      label: <Condition condition={r.condition} />,
-                      overflowMode: "wrap",
-                    },
-                    { label: <Bool v={r.enabled} /> },
-                    {
-                      label: r.description ? <span className="text-text-muted">{r.description}</span> : DASH,
-                      overflowMode: "wrap",
-                    },
-                    {
-                      label: (
-                        <GatedIconButton
-                          icon="trash"
-                          type="danger"
-                          size="sm"
-                          label={`Delete ${r.policy_id}`}
-                          reason={deleteReason}
-                          onClick={() => remove(r)}
-                        />
-                      ),
-                    },
-                  ],
-                }))}
+      {/* The drawer lists the page only while rules are checked; an address still opens it. */}
+      {mode === "off" ? (
+        <p role="note" className="m-0 text-sm text-text max-w-[80ch]">
+          {POLICIES_OFF}
+        </p>
+      ) : (
+        <div className="space-y-4">
+          <Card
+            title="Rules"
+            action={
+              <Unavailable reason={setReason}>
+                <Button type="primary" htmlType="button" iconLeft="plus" onClick={() => setAddOpen(true)}>
+                  Add rule
+                </Button>
+              </Unavailable>
+            }
+          >
+            {/* Mounted before the read answers, so the count is announced when it lands. */}
+            <p className="mb-2 text-xs text-text-muted tabular" aria-live="polite">
+              {rules !== null && !error ? `${rules.length} ${rules.length === 1 ? "rule" : "rules"}` : ""}
+            </p>
+            {rules === null && !error && (
+              <LoadingSkeleton label="Loading rules">
+                <Skeleton className="h-24 w-full" />
+              </LoadingSkeleton>
+            )}
+            {!!error && <ListState kind="error" things="rules" error={error} onRetry={() => setReads((n) => n + 1)} />}
+            {rules !== null && !error && rules.length === 0 && (
+              <EmptyState
+                icon="secure"
+                title="No rules"
+                description="Add a rule to forbid or require an action based on the caller's recent history."
               />
-            </div>
-          )}
-        </Card>
+            )}
+            {rules !== null && !error && rules.length > 0 && (
+              <div aria-busy={refreshing || undefined}>
+                <Table
+                  size="sm"
+                  headers={[
+                    { label: "Policy" },
+                    { label: "Effect", width: "96px" },
+                    { label: "Actions" },
+                    { label: "Condition" },
+                    { label: "Enabled", width: "80px" },
+                    { label: "Description" },
+                    { label: <span className="sr-only">Delete</span>, width: "56px" },
+                  ]}
+                  rows={rules.map((r) => ({
+                    id: r.policy_id,
+                    items: [
+                      {
+                        label: (
+                          <div className="font-mono text-xs">
+                            <div>{r.policy_id}</div>
+                            {r.updated_at && (
+                              <div className="text-xs font-sans text-text-muted">
+                                updated <ListTime time={r.updated_at} quiet />
+                              </div>
+                            )}
+                          </div>
+                        ),
+                      },
+                      {
+                        label: (
+                          <Badge
+                            text={sentenceCase(r.effect)}
+                            state={r.effect === "forbid" ? "danger" : "neutral"}
+                            size="sm"
+                          />
+                        ),
+                      },
+                      {
+                        label: <span className="font-mono text-xs">{r.actions.join(", ")}</span>,
+                        overflowMode: "wrap",
+                      },
+                      {
+                        label: <Condition condition={r.condition} />,
+                        overflowMode: "wrap",
+                      },
+                      { label: <Bool v={r.enabled} /> },
+                      {
+                        label: r.description ? <span className="text-text-muted">{r.description}</span> : DASH,
+                        overflowMode: "wrap",
+                      },
+                      {
+                        label: (
+                          <GatedIconButton
+                            icon="trash"
+                            type="danger"
+                            size="sm"
+                            label={`Delete ${r.policy_id}`}
+                            reason={deleteReason}
+                            onClick={() => remove(r)}
+                          />
+                        ),
+                      },
+                    ],
+                  }))}
+                />
+              </div>
+            )}
+          </Card>
 
-        <DryRunPanel onRan={() => setDecisionsVersion((v) => v + 1)} />
+          <DryRunPanel onRan={() => setDecisionsVersion((v) => v + 1)} />
 
-        <DecisionsPanel version={decisionsVersion} />
-      </div>
+          <DecisionsPanel version={decisionsVersion} />
+        </div>
+      )}
 
       <AddRuleDialog
         open={addOpen}
@@ -823,10 +842,7 @@ function DecisionsPanel({ version }: { version: number }) {
         />
       }
     >
-      <div className="text-xs text-text-muted mb-3">
-        The ledger of evaluated calls in shadow and enforce mode, newest first. Nothing is written while the mode is
-        off.
-      </div>
+      <div className="text-xs text-text-muted mb-3">The ledger of evaluated calls, newest first.</div>
       {rows === null && !error && (
         <LoadingSkeleton label="Loading decisions">
           <div className="space-y-3">

@@ -22,7 +22,7 @@ from server.settings import settings
 if TYPE_CHECKING:
     from server.core.cell_probe import Listener
     from server.core.leases import Lease
-    from server.core.mode_steps import Step
+    from server.core.mode_steps import Split, Step
     from server.erasure.domain.scopes import Unfinished
 
 # What a process that skipped the boot step is serving without — the pending migration files
@@ -537,6 +537,18 @@ def _code_scip_batches(ch: Any, unfinished: Unfinished) -> Step:
     return scip_boot.mode_step(ch, unfinished)
 
 
+def _copy_service_accounts(ch: Any, unfinished: Unfinished) -> Step:
+    from server.auth import service_accounts
+
+    return service_accounts.copy_step(ch)
+
+
+def _copy_machine_identities(ch: Any, unfinished: Unfinished) -> Step:
+    from server.auth import machines
+
+    return machines.copy_step(ch)
+
+
 def _document_catalog(ch: Any, unfinished: Unfinished) -> Step:
     from server.knowledge.app import blobs_boot
 
@@ -555,17 +567,33 @@ def _memory_projection_failures(ch: Any, unfinished: Unfinished) -> Step:
     return projection_repair_boot.mode_step(ch, unfinished)
 
 
+def _tasks_copied(ch: Any, unfinished: Unfinished) -> Split:
+    from server.tasks.app import tasks_boot
+
+    return tasks_boot.mode_step(ch, unfinished)
+
+
+def _memory_webhook_outbox(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import webhook_boot
+
+    return webhook_boot.mode_step(ch, unfinished)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order a boot runs
 # them: each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
-# client and the scopes it leaves out, importing its plane's module itself. The CLI refuses
-# to run a saga until each has passed (`server.cli._ch.check_mode_steps`). A step named
+# client and the scopes it leaves out, or its `mode_steps.Split` for a step every booting
+# process runs in chunks, importing its plane's module itself. The CLI refuses to run a saga
+# until each has passed (`server.cli._ch.check_mode_steps`). A step named
 # `table_copied:<table>` copies the ClickHouse table <table>, which no server statement but
 # org deletion's reads or writes once the step passed (the Postgres-mode integration runs
 # check it, tests/integration/_moved_tables.py).
-MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
+MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "queue_carried:delete_version_checks": _carry_delete_version_checks,
     # The run-id claims Keeper holds, then the KeeperMap emptied.
     "run_claims_copied": _run_claims_copied,
+    # The live tasks, then the lease KeeperMap emptied and the task stamps moved past
+    # ClickHouse's.
+    "tasks_copied": _tasks_copied,
     "queue_carried:knowledge_uploads": _carry_knowledge_uploads,
     # The learnings queue, whose ClickHouse rows stay.
     "learnings_copied": _learnings_copied,
@@ -583,11 +611,16 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
     "heads_copied:working_memory": _working_memory,
     # The compiler-tier batches still to apply or to retry become `code_scip` jobs.
     "queue_carried:code_scip_batches": _code_scip_batches,
+    # The tokens and bots, revoked and disabled ones too.
+    "table_copied:service_accounts": _copy_service_accounts,
+    "table_copied:machine_identities": _copy_machine_identities,
     "heads_copied:document_catalog": _document_catalog,
     "heads_copied:document_uploaders": _document_uploaders,
     # The active and abandoned projection failures, then the ClickHouse rows deleted but for
     # the unfinished erasures'.
     "queue_carried:memory_projection_failures": _memory_projection_failures,
+    # The undelivered events of the last 3 days, then both ClickHouse tables emptied.
+    "queue_carried:memory_webhook_outbox": _memory_webhook_outbox,
 }
 
 
@@ -614,13 +647,16 @@ async def carry_moved_queues(ch: Any) -> list[str]:
         from server.erasure.store import pg_ledger
 
         left_out = unfinished(await pg_ledger.uncompleted_scopes())
-    steps: dict[str, Step] = {}
+    steps: dict[str, Step | Split] = {}
     try:
         for name in pending:
             steps[name] = MODE_STEPS[name](ch, left_out)
         for name, step in steps.items():
             with query_tag(f"boot.{name}"):
-                await mode_steps.run_once(name, step)
+                if isinstance(step, mode_steps.Split):
+                    await mode_steps.run_split(name, step)
+                else:
+                    await mode_steps.run_once(name, step)
     except Exception as e:
         # Neither a driver's error nor a step's refusal names the step: the note does, in a
         # boot's traceback and in `loom migrate`'s error.
