@@ -470,17 +470,35 @@ def _tree_files(root: Path, directory: str) -> list[str]:
         return []
 
 
-def _declares_files(data: dict[str, Any]) -> bool:
-    """Whether the config names files of its own, so its project indexes
-    something. TypeScript's default is `include: ["**/*"]`, which a `files:
-    []` root overrides to nothing."""
+def _declares_files(data: dict[str, Any], config: Path | None = None) -> bool:
+    """Whether the config (or its whole `extends` chain) names files of its
+    own, so its project indexes something. TypeScript's default is
+    `include: ["**/*"]`, which a `files: []` root overrides to nothing."""
+    if config is not None:
+        files = _effective_files(config)
+        include = _effective_include(config)
+        if files is None and include is None:
+            return True  # the chain names neither: TypeScript's `**/*` default
+        return not _declares_no_files({"files": files, "include": include})
     return not _declares_no_files(data)
 
 
-def _member_dirs(data: dict[str, Any]) -> list[re.Pattern[str]]:
+def _member_dirs(data: dict[str, Any], config: Path | None = None) -> list[re.Pattern[str]]:
     """The `include` patterns that reach a member: TypeScript's default of
-    `**/*` applies only when the config names neither `files` nor `include`,
-    so a `files: []` root reaches no directory and keeps only its references."""
+    `**/*` applies only when neither the config nor its `extends` chain
+    names `files` or `include`, so a `files: []` root reaches no directory
+    and keeps only its references, and a root that only `extends` a base
+    naming `include` runs with the inherited list, not the default."""
+    if config is not None:
+        files = _effective_files(config)
+        include = _effective_include(config)
+        if files is None and include is None:
+            return [re.compile(_WILDCARD)]  # the chain names neither
+        if isinstance(data.get("files"), list) or isinstance(data.get("include"), list):
+            # the config names either list itself: `extends` inherits it
+            # and TypeScript replaces BOTH of the chain's lists with it
+            return _matchers(data, "include")
+        return _matchers({"include": include or []}, "include")
     if "files" not in data and "include" not in data:
         return [re.compile(_WILDCARD)]  # TypeScript's default `**/*` include
     return _matchers(data, "include")
@@ -569,7 +587,7 @@ def _discover(
             continue
         for member in _reference_members(checkout, root, rel, tracked, seen, expanded):
             add(member)
-    reached = _member_dirs(data)
+    reached = _member_dirs(data, root)
     # TypeScript's program omits the chain's exclusions, not just the
     # root's own: a member the inherited `exclude` removes must not be
     # selected and run separately. `${configDir}` in an inherited entry
@@ -600,7 +618,7 @@ def _discover(
         add(directory)
     for directory in _workspace_package_dirs(checkout):
         add(directory)
-    if out and root.parent == checkout and _declares_files(data):
+    if out and root.parent == checkout and _declares_files(data, root):
         # The root's own files are one more member, named by the checkout root
         # and scoped `.`: the merge keeps from it only the files no member owns.
         if "." not in out:
@@ -722,6 +740,12 @@ def _walk_references(checkout: Path, root: str, seen: set[str]) -> Iterator[tupl
         yield from _walk_references(checkout, reference, seen)
     if data is None or not _declares_no_files(data):
         yield root, bool(references)
+
+
+def _extends_specs(data: dict[str, Any]) -> list[str]:
+    """The `extends` entries of a config, in order, as strings only."""
+    extends = data.get("extends") or []
+    return [extends] if isinstance(extends, str) else [e for e in extends if isinstance(e, str)]
 
 
 def _extended_config(config: Path, spec: str) -> Path | None:
@@ -885,7 +909,7 @@ def _write_without_references(config: Path) -> Path:
     return _write_generated(config, NO_REFERENCES_PREFIX, {"extends": f"./{config.name}"})
 
 
-def _relocate_exclude(entry: str, base_dir: Path, config_dir: Path) -> str:
+def _relocate_entry(entry: str, base_dir: Path, config_dir: Path) -> str:
     """An inherited `exclude` entry against the directory of the config that
     runs it. A plain entry is relative to the file declaring it, so it is
     rewritten against that directory; a `${configDir}` entry is the
@@ -900,53 +924,51 @@ def _relocate_exclude(entry: str, base_dir: Path, config_dir: Path) -> str:
     )
 
 
-def _effective_exclude(
+def _effective_list(
     config: Path,
-    stack: set[Path] | None = None,
-    memo: dict[Path, list[str] | None] | None = None,
+    key: str,
+    stack: set[Path] | None,
+    memo: dict[tuple[Path, str], list[str] | None] | None,
 ) -> list[str] | None:
-    """The `exclude` a run over `config` gets, as entries relative to
-    `config`'s own directory: TypeScript overwrites `exclude` through
-    `extends` rather than merging it, so the LAST base of an `extends`
-    list that names one wins — an empty one included — and only a chain
-    that names none anywhere gets TypeScript's own default (`None` marks
-    a chain that names none while the walk descends; the default applies
-    at the top, after every base was consulted). A base declares its
+    """The `key` list a run over `config` gets, as entries relative to
+    `config`'s own directory: TypeScript overwrites `exclude`, `include`
+    and `files` through `extends` rather than merging them, so the LAST
+    base of an `extends` list that names one wins — an empty one
+    included — while a chain that names none anywhere returns `None`
+    (its caller applies the field's own default). A base declares its
     paths against its own directory, so an inherited entry is rewritten
     against `config`'s directory here — the generated root member sits
     beside the root, not beside the base that named the entry. A base
     reached by two branches is a diamond, not a cycle: `stack` holds
     only the configs still being expanded (the cycle guard), while
     `memo` keeps each resolved answer so a shared base still counts in
-    last position. A generated config that sets `exclude` replaces the
-    default too, so it must carry it when the chain names none of its
-    own."""
-    top = stack is None
+    last position."""
     stack = set() if stack is None else stack
     memo = {} if memo is None else memo
+    memo_key = (config, key)
     if config in stack:
         # still being expanded: a cycle, not a diamond — the chain falls
         # through to the next base, as a base that names none does.
         return None
-    if config in memo:
+    if memo_key in memo:
         # already resolved on another branch: a shared base is a diamond,
         # not a cycle — its answer still counts where it sits last.
-        return memo[config]
+        return memo[memo_key]
     stack.add(config)
     try:
         data = load_tsconfig(config)
     except (OSError, ValueError):
-        # A base that cannot be read names no exclude: the chain falls
+        # A base that cannot be read names no list: the chain falls
         # through to the next base, and the default applies at the top,
         # relative to the config that runs — not to this unreadable base.
         answer: list[str] | None = None
     else:
-        # A present `exclude` — even an empty one — is the chain's answer:
-        # TypeScript overwrites `exclude` through `extends`, so a root that
-        # sets `exclude: []` clears what it would inherit.
-        exclude = data.get("exclude")
-        if isinstance(exclude, list):
-            answer = [e for e in exclude if isinstance(e, str)]
+        # A present list — even an empty one — is the chain's answer:
+        # TypeScript overwrites the field through `extends`, so a root
+        # that sets `exclude: []` clears what it would inherit.
+        listed = data.get(key)
+        if isinstance(listed, list):
+            answer = [e for e in listed if isinstance(e, str)]
         else:
             # The last base that names a list wins; a base that names none
             # — or cannot be read as naming one — must not stop the search.
@@ -956,14 +978,122 @@ def _effective_exclude(
                 base = _extended_config(config, spec) if isinstance(spec, str) else None
                 if base is None:
                     continue
-                entries = _effective_exclude(base, stack, memo)
+                entries = _effective_list(base, key, stack, memo)
                 if entries is None:
                     continue
-                inherited = [_relocate_exclude(e, base.parent, config.parent) for e in entries]
-            answer = inherited if inherited is not None or not top else list(DEFAULT_EXCLUDE)
+                inherited = [_relocate_entry(e, base.parent, config.parent) for e in entries]
+            answer = inherited
     stack.discard(config)
-    memo[config] = answer
+    memo[memo_key] = answer
     return answer
+
+
+def _effective_exclude(
+    config: Path,
+    stack: set[Path] | None = None,
+    memo: dict[tuple[Path, str], list[str] | None] | None = None,
+) -> list[str] | None:
+    """The `exclude` a run over `config` gets (see `_effective_list`). A
+    chain that names none gets TypeScript's own default at the top — a
+    generated config that sets `exclude` replaces the default too, so it
+    must carry it when the chain names none of its own, together with
+    the compiler's output directories (`_default_exclude`)."""
+    answer = _effective_list(config, "exclude", stack, memo)
+    if answer is None and stack is None:
+        answer = _default_exclude(config)
+    return answer
+
+
+def _effective_files(config: Path) -> list[str] | None:
+    """The `files` a run over `config` gets, entries relative to its own
+    directory; None when the whole chain names none (see `_effective_list`).
+    A config that names `files` or `include` replaces BOTH of the chain's
+    lists (tsc 5.9.3: a root `files: ["main.ts"]` over a base `include`
+    lists only `main.ts`), so the walk is consulted only when the config
+    names neither."""
+    return _effective_pair(config, "files")
+
+
+def _effective_include(config: Path) -> list[str] | None:
+    """The `include` a run over `config` gets (see `_effective_files`)."""
+    return _effective_pair(config, "include")
+
+
+def _effective_pair(config: Path, key: str) -> list[str] | None:
+    """One of the two program lists for `config`, honouring TypeScript's
+    replacement of `files` AND `include` together when the config itself
+    names either."""
+    try:
+        data = load_tsconfig(config)
+    except (OSError, ValueError):
+        data = {}
+    other = "include" if key == "files" else "files"
+    listed = data.get(key)
+    if isinstance(listed, list):
+        return [e for e in listed if isinstance(e, str)]
+    if isinstance(data.get(other), list):
+        return None  # the config names the other list: the chain's is replaced
+    return _effective_list(config, key, None, {})
+
+
+def _declared_output(
+    config: Path, key: str, memo: dict[Path, dict[str, str]], stack: frozenset[Path] = frozenset()
+) -> str | None:
+    """The `compilerOptions` output directory a run over `config` gets, as
+    entries relative to its own directory: the LAST base of an `extends`
+    list that names one wins, its path resolved against the file declaring
+    it (tsc 5.9.3 omits an inherited `outDir: "../pkg"` from the root).
+    A cycle or an unreadable base falls through, as for the lists; the
+    `${configDir}` template is the config's own directory."""
+    memo = {} if memo is None else memo
+    if config in stack:
+        return None  # a cycle: falls through, as a base that names none does
+    if config in memo:
+        return memo[config].get(key)
+    try:
+        data = load_tsconfig(config)
+    except (OSError, ValueError):
+        data = {}
+    specs = _extends_specs(data)
+    declared: dict[Path, str] = {}
+    for spec in specs:
+        base = _extended_config(config, spec)
+        if base is None:
+            continue
+        found = _declared_output(base, key, memo, stack | {config})
+        if found is not None:
+            declared[base] = found
+    options = data.get("compilerOptions")
+    value = options.get(key) if isinstance(options, dict) else None
+    if isinstance(value, str) and value:
+        declared[config] = value
+    if not declared:
+        return None
+    base, entry = list(declared.items())[-1]  # the LAST naming base wins
+    if entry.startswith(_CONFIG_DIR_EXACT):
+        out = posix_path(entry[len(_CONFIG_DIR_EXACT) :].lstrip("/"))
+    elif base == config:
+        out = posix_path(entry)
+    else:
+        out = posix_path(
+            os.path.normpath(os.path.relpath(os.path.join(str(base.parent), entry), config.parent))
+        )
+    memo.setdefault(config, {})[key] = out
+    return out
+
+
+def _default_exclude(config: Path) -> list[str]:
+    """TypeScript's default `exclude` for a run over `config`: the three
+    package directories plus the compiler's own output directories —
+    `outDir` and `declarationDir` — which the default omits as well
+    (tsc 5.9.3 leaves `pkg/a.ts` out of the program of a config naming
+    only `outDir: "pkg"`)."""
+    out = list(DEFAULT_EXCLUDE)
+    for key in ("outDir", "declarationDir"):
+        entry = _declared_output(config, key, {})
+        if entry and entry not in out:
+            out.append(entry)
+    return out
 
 
 def _write_root_member(config: Path, members: list[str]) -> Path:
@@ -977,17 +1107,31 @@ def _write_root_member(config: Path, members: list[str]) -> Path:
     exclude = _effective_exclude(config)
     if exclude is None:
         # The whole chain names no exclude: the generated exclude replaces
-        # TypeScript's default, so it must carry the default itself.
-        exclude = list(DEFAULT_EXCLUDE)
+        # TypeScript's default, so it must carry the default itself — the
+        # package directories and the compiler's output directories.
+        exclude = _default_exclude(config)
+    spec: dict[str, Any] = {"extends": f"./{config.name}", "exclude": exclude}
+    try:
+        own = load_tsconfig(config)
+    except (OSError, ValueError):
+        own = {}
+    if not any(isinstance(own.get(key), list) for key in ("files", "include")):
+        # Only the chain names a list: `extends` inherits the root's own,
+        # so the generated config carries the inherited entries rewritten
+        # against the root — the run reads the same program. A root that
+        # names either list replaces both of the chain's, so it needs none.
+        for key in ("files", "include"):
+            entries = _effective_pair(config, key)
+            if entries is not None:
+                spec[key] = [_relocate_entry(e, config.parent, config.parent) for e in entries]
     for member in members:
         scope = project_scope(member)
         if scope not in (".", ""):
             entry = f"./{scope}"
             if entry not in exclude:
                 exclude.append(entry)
-    return _write_generated(
-        config, ROOT_MEMBER_PREFIX, {"extends": f"./{config.name}", "exclude": exclude}
-    )
+    spec["exclude"] = exclude
+    return _write_generated(config, ROOT_MEMBER_PREFIX, spec)
 
 
 def _write_generated(config: Path, prefix: str, spec: dict[str, Any]) -> Path:
