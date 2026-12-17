@@ -414,8 +414,9 @@ async def test_the_observation_draws_one_slot_and_no_orgs_bucket(
     observed: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the observation shares a bucket with calls that name a namespace or an
-    org: it draws one slot of its own, which holds the `insights.query` class's twenty,
-    and no org's bucket."""
+    org, or draws the bucket of any org: it draws one slot of its own, which names no
+    caller and no org and holds the `insights.query` class's twenty, and no org's
+    bucket."""
     from server.memory.app import capacity
 
     monkeypatch.setattr(settings, "web_workers", 1)
@@ -429,6 +430,10 @@ async def test_the_observation_draws_one_slot_and_no_orgs_bucket(
     answers = [(await capacity.observe())["write_requests"] for _ in range(21)]
     assert [answer["status"] for answer in answers] == ["known"] * 20 + ["unknown"]
     assert answers[20]["reason"] == "observation refused"
+    # The only org bucket is the one the named calls above filled, and the only slot is
+    # the observation's: no org it is charged in, its kind, no org claim, no subject.
+    assert set(limiter._org_buckets) == {("*", "insights.query")}
+    assert list(limiter._slot_buckets) == [("", "capacity", "", "", "insights.query")]
 
 
 @pytest.mark.asyncio

@@ -8595,11 +8595,12 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      bucket with it. A namespace limit stored with `admin/ratelimit.set` applies on N
      to calls that name that namespace and sizes no slot; the org's limit bounds the
      slots of the org. Each process, or each host whose web workers share one table,
-     holds its own buckets, so a call is charged by the build of the replica it
-     reaches, and this holds for every call once every replica runs N. The table's
+     holds its own buckets, so a call is charged by the build of the process that
+     answers it, and this holds for every call once every replica runs N. The table's
      layout and version are unchanged and no key of an existing tier changes, so
-     processes of both builds on one host keep opening one table. Nothing is stored:
-     no fleet gate, and a rollback needs no step.
+     processes of both builds on one host keep opening one table; where both builds
+     open one table, each build counts such a draw in a bucket of its own, within the
+     org's bucket. Nothing is stored: no fleet gate, and a rollback needs no step.
      `tests/unit/test_ratelimit_per_org_namespace.py`,
      `tests/unit/test_mcp_session_runs.py`,
      `tests/unit/test_mcp_session_state_by_caller.py`,

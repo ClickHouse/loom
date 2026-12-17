@@ -247,6 +247,21 @@ def test_a_namespace_limit_sizes_no_slot_and_the_orgs_limit_bounds_it(
     assert _admitted(lim, slot, "run.complete", "acme", 48) == 47  # 50, less the three drawn
 
 
+def test_a_slot_drawn_with_an_actor_has_no_actor_bucket(
+    lim: Limiter, settings_override: Callable[..., None]
+) -> None:
+    """Fails when a slot's draw draws an actor bucket: with an actor share of half, a
+    slot drawn with an actor holds its class's twenty."""
+    settings_override(ratelimit_actor_fraction=0.5)
+    slot = Slot("source-worker-poll", "acme", "sa:x")
+    assert DEFAULT_LIMITS["source.worker.poll"].capacity == 20
+    drawn = [
+        lim.check(slot, "knowledge.source.worker.claim", org="acme", actor="sa:x", org_tier=False)
+        for _ in range(21)
+    ]
+    assert sum(r.allowed for r in drawn) == 20
+
+
 def test_reset_and_reset_all_empty_the_slot_tier(lim: Limiter) -> None:
     slot = Slot("mcp-session-end", "acme", "alice")
     for reset in (lim.reset, lim.reset_all):
@@ -263,43 +278,110 @@ def _named(call: ast.Call, name: str) -> bool:
     )
 
 
+def _namespace_arguments_in(source: str) -> list[tuple[int, ast.expr]]:
+    """(line, expression) of the namespace argument of every limiter draw in `source`:
+    the first argument of `get_limiter().check(...)` and the second of
+    `admit_route(...)`, by position or as `namespace=`."""
+    found: list[tuple[int, ast.expr]] = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Call):
+            continue
+        if _named(node, "admit_route"):
+            at = 1
+        elif (
+            _named(node, "check")
+            and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Call)
+            and _named(node.func.value, "get_limiter")
+        ):
+            at = 0
+        else:
+            continue
+        named = [kw.value for kw in node.keywords if kw.arg == "namespace"]
+        found.append((node.lineno, node.args[at] if len(node.args) > at else named[0]))
+    return found
+
+
 def _namespace_arguments() -> list[tuple[str, int, ast.expr]]:
     """(file, line, expression) of the namespace argument of every limiter draw under
-    `server/`: the first argument of `get_limiter().check(...)` and the second of
-    `admit_route(...)`, by position or as `namespace=`."""
+    `server/`."""
     found: list[tuple[str, int, ast.expr]] = []
     for path in sorted((REPO_ROOT / "server").rglob("*.py")):
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if not isinstance(node, ast.Call):
-                continue
-            if _named(node, "admit_route"):
-                at = 1
-            elif (
-                _named(node, "check")
-                and isinstance(node.func, ast.Attribute)
-                and isinstance(node.func.value, ast.Call)
-                and _named(node.func.value, "get_limiter")
-            ):
-                at = 0
-            else:
-                continue
-            named = [kw.value for kw in node.keywords if kw.arg == "namespace"]
-            argument = node.args[at] if len(node.args) > at else named[0]
-            found.append((path.relative_to(REPO_ROOT).as_posix(), node.lineno, argument))
+        file = path.relative_to(REPO_ROOT).as_posix()
+        for line, argument in _namespace_arguments_in(path.read_text(encoding="utf-8")):
+            found.append((file, line, argument))
     return found
+
+
+def _is_text(node: ast.expr) -> bool:
+    return isinstance(node, ast.JoinedStr) or (
+        isinstance(node, ast.Constant) and isinstance(node.value, str)
+    )
+
+
+def _writes_a_text(argument: ast.expr) -> bool:
+    """Whether a namespace argument holds a text written at the call site: a string
+    literal or an f-string, as the whole argument or as an operand of its `or` or `and`,
+    its conditional expression or its binary operation. One level: an operand that is
+    itself such an expression is not opened."""
+    operands: list[ast.expr]
+    if isinstance(argument, ast.BoolOp):
+        operands = argument.values
+    elif isinstance(argument, ast.IfExp):
+        operands = [argument.body, argument.orelse]
+    elif isinstance(argument, ast.BinOp):
+        operands = [argument.left, argument.right]
+    else:
+        operands = [argument]
+    return any(_is_text(operand) for operand in operands)
+
+
+@pytest.mark.parametrize(
+    ("argument", "text"),
+    [
+        # A text at the call site, in each form the guard flags.
+        ('"kind"', True),
+        ('f"kind:{subject}"', True),
+        ('home or "kind"', True),
+        ('f"kind:{subject}" if subject else home', True),
+        ('"kind:" + subject', True),
+        # What the draws under `server/` pass.
+        ("namespace", False),
+        ("target.named_namespace", False),
+        ('row["owner_namespace"]', False),
+        ('Slot("kind")', False),
+        ('caller_slot("kind", auth)', False),
+        ("home or _poll_slot()", False),
+    ],
+)
+def test_the_guard_flags_a_text_in_each_form_and_passes_what_the_draws_pass(
+    argument: str, text: bool
+) -> None:
+    """The guard's matcher on made-up sources: it finds the namespace argument of each
+    spelling of a draw, by position and as `namespace=`, and flags it when it holds a
+    text."""
+    sources = (
+        f"admit_route('an.op', {argument}, org=org, actor=None, label='x')\n",
+        f"admit_route('an.op', namespace={argument}, org=org)\n",
+        f"ratelimit.get_limiter().check({argument}, 'an.op', org=org)\n",
+        f"get_limiter().check(namespace={argument}, op_name='an.op')\n",
+    )
+    for source in sources:
+        [(line, found)] = _namespace_arguments_in(source)
+        assert line == 1 and _writes_a_text(found) is text, source
 
 
 def test_no_draw_under_server_passes_a_text_as_its_namespace() -> None:
     """Fails when a draw builds its first bucket from a text written at the call site: a
-    string literal or an f-string where the namespace goes. A draw that names no
-    namespace passes a `Slot`. It covers the argument as written at the call: a text a
-    helper returns is not seen here, and the case of each such draw holds it."""
+    string literal or an f-string where the namespace goes, as the whole argument or as
+    an operand of its `or` or `and`, its conditional expression or its binary operation
+    (one level: an operand that is itself such an expression is not opened). A draw that
+    names no namespace passes a `Slot`. The guard reads the argument as written at a
+    call of `admit_route(...)` or `get_limiter().check(...)`. It does not see a text
+    held in a local name, a text a helper returns, or a draw through a limiter held in a
+    variable: the case of each draw that names no namespace holds those."""
     arguments = _namespace_arguments()
-    assert len(arguments) >= 9  # the sentinel: the draws were found
-    texts = [
-        f"{file}:{line}"
-        for file, line, argument in arguments
-        if isinstance(argument, ast.JoinedStr)
-        or (isinstance(argument, ast.Constant) and isinstance(argument.value, str))
-    ]
+    # The sentinel: every draw was found. A draw added under `server/` changes the count.
+    assert len(arguments) == 11
+    texts = [f"{file}:{line}" for file, line, argument in arguments if _writes_a_text(argument)]
     assert texts == []

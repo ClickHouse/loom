@@ -298,8 +298,10 @@ class Slot:
     verified token's org claim and subject (both '' where the draw has no caller, or no
     token). A request cannot name one: the limiter picks the tier from the type and never
     from a text, so no namespace's name builds a slot's key and no slot spends a
-    namespace's bucket. A slot is sized at the namespace default of its draw's op class;
-    no stored limit and no setting sizes it, and it has no actor share."""
+    namespace's bucket. A slot is sized at the namespace default of its draw's op class:
+    no override sizes it and it has no setting of its own, and the replica share and a
+    carved-out class's fraction apply as to a namespace's bucket. It has no actor
+    share."""
 
     kind: str
     org_claim: str = ""

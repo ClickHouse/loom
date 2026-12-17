@@ -414,10 +414,12 @@ calling agent, op class) divides the org's limit among the trust domains active 
 last minute; it is drawn and given back with the org bucket
 ([many sources in one org](document-sources.md#many-sources-in-one-org)). A draw that
 names no namespace (a session end, a handshake, the poll of a worker subject that is no
-agent's, a refusal's lookup) draws a slot where the namespace's bucket would be: a tier
-of its own per (org, kind of call, the token's org and subject, op class), at the
-namespace limit of the class, which no call that names a namespace draws and no override
-sizes. A call must pass every bucket, and a refusal decrements none.
+agent's, a refusal's lookup, and the
+[capacity observation](cells.md#capacity-observations), whose one slot names no caller
+and no org and draws no org's bucket) draws a slot where the namespace's bucket would
+be: a tier of its own per (org, kind of call, the token's org and subject, op class), at
+the namespace limit of the class, which no call that names a namespace draws and no
+override sizes. A call must pass every bucket, and a refusal decrements none.
 
 A call draws its buckets in two charges:
 
