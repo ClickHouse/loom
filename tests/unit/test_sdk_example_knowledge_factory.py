@@ -599,7 +599,7 @@ async def test_a_base_url_the_client_does_not_take_is_a_named_input_miss(
     assert (code, result["status"]) == (3, "not_ready")
     [found] = stage(result, "preflight")["misses"]
     assert (found["kind"], found["what"]) == ("input", "--base-url")
-    assert found["detail"] == "not an http or https URL with a host"
+    assert found["detail"] == "not an http or https URL with a host and no user:password@"
     assert not server.calls and stage(result, "setup")["status"] == "not_run"
 
 
@@ -4443,19 +4443,26 @@ async def test_a_password_in_the_base_url_reaches_neither_the_file_nor_a_stream(
 ) -> None:
     held = "http://operator:a-password@example.invalid"
     names = ["--org", ORG, "--team-namespace", TEAM, "--reporter-namespace", OWN]
-    # The client sends the userinfo as its credentials, so the server verifies no token.
+    refused = "--base-url: not an http or https URL with a host and no user:password@"
+    # The client takes no address that holds a `user:password@`, so no call is sent.
     path = tmp_path / "result.json"
     assert await kf.main(["run", *arguments(path, base=held), *names]) == 3
-    assert read(path)["run"]["base_url"] == BASE
+    result = read(path)
+    assert result["run"]["base_url"] == BASE
+    [found] = stage(result, "preflight")["misses"]
+    assert f"{found['what']}: {found['detail']}" == refused
+    assert not server.calls
 
     # A run's deployment is the same one with or without the userinfo.
     passed = tmp_path / "passed.json"
     assert (await run(kf, passed))[0] == 0
-    assert await cleanup(kf, passed, base=held) == 1
+    sent = len(server.calls)
+    assert await cleanup(kf, passed, base=held) == 3
     assert await cleanup(kf, passed, base="http://operator:a-password@another.invalid") == 3
     printed = capsys.readouterr()
     assert f"--base-url: the run used {BASE}" in printed.err
-    assert "cleanup: a call was refused: 401 AUTH_INVALID" in printed.err
+    assert f"cleanup: refused: {refused}" in printed.err
+    assert len(server.calls) == sent
     for text in (path.read_text(), passed.read_text(), printed.out, printed.err):
         assert "a-password" not in text
 
@@ -4467,7 +4474,10 @@ async def test_a_password_in_the_base_url_reaches_neither_the_file_nor_a_stream(
         ({"base": "http://another.invalid"}, f"--base-url: the run used {BASE}"),
         ({"base": "http://[::1"}, f"--base-url: the run used {BASE}"),
         # It reads as the run's address, and the client does not take it.
-        ({"base": " " + BASE}, "--base-url: not an http or https URL with a host"),
+        (
+            {"base": " " + BASE},
+            "--base-url: not an http or https URL with a host and no user:password@",
+        ),
         ({"keys": owners(reviewer="")}, "--reviewer-api-key: not set"),
         ({"keys": owners(reporter="")}, "--reporter-api-key: not set"),
     ],

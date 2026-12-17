@@ -310,7 +310,8 @@ ledger row carries the wait as `out_provider_wait_ms`, absent when the request w
 provider. A gate's wait that depends on the caller or the namespace rather than on the op is
 added to its budget, so it does not count against the op: the MCP rate tier's retry sleep,
 the restricted-access audit row, the first-write namespace registration, the history
-policy's reads and, for a call that sends an idempotency key, the claim and the replay read.
+policy's reads and, for a call that sends an idempotency key, the claim, the replay read
+and the check of the namespace a stored answer of a call by a row's id records.
 A `budget.violated` row carries the request's end-to-end `elapsed_ms`, its Loom time
 `loom_ms`, the `budget_ms` its Loom time was judged by (its gates' waits added) and
 `overage_ratio`, `loom_ms / budget_ms`. In an MCP batch the first `tools/call` or
@@ -330,9 +331,9 @@ that is registered, `code.why`, `code.catch_up` and `code.draft_targets`, and
 `memory.copy_to`, `memory.cross_promote` and `code.draft_doc` on the namespace they write
 to); so is a code
 op of that kind that names none (`code.repos`, `code.repo.add`, the repository-group ops), a
-call of such an op answered from a stored result, and a call of such an op refused before
-the gate admitted it (its body fails validation, or the role gate refuses it), whatever
-namespace its body names. A namespace's counts and cost cap include only the rows recorded under it: the
+call of such an op answered from a stored result that records no namespace, and a call of
+such an op refused before the gate admitted it (its body fails validation, or the role gate
+refuses it), whatever namespace its body names. A namespace's counts and cost cap include only the rows recorded under it: the
 history policy and a namespace's cost cap read no row filed under namespace `-`. A call
 addressed by a row's id
 (`memory.get_by_id`, `memory.update_by_id`, `memory.verify` and `memory.apply_everywhere` by
@@ -348,10 +349,14 @@ history rules of the namespace a handler admitted the caller on judge `audit.lis
 repository, its trunk, or for `code.why` and `code.catch_up` the branch namespace of that
 repository the call names. A call the handler admitted on no
 namespace, one answered as for an id no namespace holds (a row outside the caller's read
-scope, past its retention or gone), one answered from a stored result, and the row of a call
-that ended with no answer (`REQUEST_INTERRUPTED`) are recorded where the gate admitted them:
-under `-` for an op whose input has no `namespace` field or that skips the gate's namespace
-check. Until a handler's check has placed it, the row of a call addressed by a row's id, or
+scope, past its retention or gone), one answered from a stored result that records no
+namespace, and the row of a call that ended with no answer (`REQUEST_INTERRUPTED`) are
+recorded where the gate admitted them: under `-` for an op whose input has no `namespace`
+field or that skips the gate's namespace check. A call by a row's id, and `memory.verify` by
+key, answered from a stored result is recorded under the namespace that result records, once
+the caller holds the op's role there, and its row keeps its `memory_key` and its arguments,
+as its first call's row does. Until a handler's check, or the check of the namespace a
+stored result records, has placed it, the row of a call addressed by a row's id, or
 to an op that names a namespace the gate does not check, keeps of the call's arguments only
 its measurements, counts, flags and modes, and of its answer's identifier entries the same
 kinds of key: it holds no `memory_key`, no id, key, path, hash or version its answer states,
@@ -796,7 +801,7 @@ A level is expected to be non-zero and to drain.
 | `loom.worker.consecutive_failures`                                                          | gauge     | current failure streak per worker; `LoomWorkerFailing` fires at 3                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `loom.worker.partial_failures`                                                              | gauge     | failures the last pass survived                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `loom.repair.walk_age_seconds`                                                              | gauge     | seconds since the current [repair walk](../../architecture/memory-architecture.md#repair-walks) over `loom.memory` began, per `worker`; grows past a walk's usual length when it stalls                                                                                                                                                                                                                                                                                                                                                           |
-| `loom.erasure.compaction_overdue_seconds`                                                   | gauge     | seconds past `LOOM_ERASURE_COMPACTION_INTERVAL_HOURS` since the start of the last [compaction pass](../memory/retention-and-erasure.md#the-compaction-pass) in which no table's mask failed, 0 while on time, from the lease holder; `LoomErasureCompactionBehind` fires past two hours                                                                                                                                                                                                                                                           |
+| `loom.erasure.compaction_overdue_seconds`                                                   | gauge     | seconds past `LOOM_ERASURE_COMPACTION_INTERVAL_HOURS` since the start of the last [compaction pass](../memory/retention-and-erasure.md#the-compaction-pass) in which no table's mask failed, or since the worker's first look until a pass has gone through its tables, 0 while on time, from the lease holder; `LoomErasureCompactionBehind` fires past two hours                                                                                                                                                                                |
 
 ### Postgres publication pipeline
 

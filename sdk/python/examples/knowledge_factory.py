@@ -191,8 +191,9 @@ MEMORY_WRITES = (
 # leaves no audit row of its own.
 PERSONAL_COVERS = "reports and memory rows"
 NAMESPACE_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,127}")
-# What is wrong with a base URL the SDK refuses, which it does when a client is built.
-ADDRESS = "not an http or https URL with a host"
+# What is wrong with a base URL the SDK refuses, which it does when a client is built:
+# a value that is no such URL, and one that holds a `user:password@`.
+ADDRESS = "not an http or https URL with a host and no user:password@"
 # The form of an option's name: the one word of a command line a usage error prints.
 OPTION_NAME = re.compile(r"--[a-z][a-z0-9-]*")
 # Every search: this namespace only, no reranker and no model call, the whole value of
@@ -1420,8 +1421,9 @@ class Factory:
         return out
 
     async def address_misses(self) -> list[dict[str, str]]:
-        """The SDK refuses a malformed address when a client is built, whatever its key:
-        one is built for the address alone, so the miss does not wait for the tokens."""
+        """The SDK refuses a malformed address, and one that holds a `user:password@`,
+        when a client is built, whatever its key: one is built for the address alone, so
+        the miss does not wait for the tokens."""
         if self.args.base_url:
             try:
                 await Agent(base_url=self.args.base_url, api_key="-", **OPTIONS).close()
