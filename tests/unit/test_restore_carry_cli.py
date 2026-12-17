@@ -1752,6 +1752,14 @@ def test_the_copy_s_head_loses_the_typed_records_the_store_s_redaction_deleted(
     skipped = "skipped: the copy's head, whose text the store's head still serves"
     assert f"{line}{skipped}\n" in capsys.readouterr().out
     assert len(purged) == (1 if dropped else 0) and len(copy.audits) == 1
+    # A restore of the cache tables alone brings a precedent back: it goes again.
+
+    async def one(*args: Any, **_: Any) -> int:
+        return 1
+
+    monkeypatch.setattr(memory_repo, "delete_ask_precedents_by_key", one)
+    assert _run(path, apply=True, ch=copy.ch) == 0
+    assert f"{line}issued, {kept}\n" in capsys.readouterr().out and len(copy.audits) == 2
 
 
 @pytest.mark.skipif(
@@ -4325,7 +4333,8 @@ def test_an_unhashed_tombstone_is_matched_to_a_refusal_of_its_own_identity(
     k9 was moved to a row deleted since, and k11 to an id live only in another namespace:
     both are read. A move is told by the version below its tombstone, which names no row:
     k12, a duplicate the writer deleted, and k13, a move's redirect a reject kept and the
-    writer deleted, keep the live canonical's id below too, are no move, and are read.
+    writer deleted, keep the live canonical's id below too, are no move, and are read; k14,
+    a rejected row that named another moved to a live row, is a move, and is not.
     Agent a's k8 was swept, which the delete read reads whatever its hash."""
     from server.memory.domain.redaction_lineage import REDACTED_VALUE
     from server.memory.store.sql import SERVED_VALUE
@@ -4362,6 +4371,7 @@ def test_an_unhashed_tombstone_is_matched_to_a_refusal_of_its_own_identity(
         version("a", "k11", marker, "", **scrubbed, duplicate_of=elsewhere),
         version("a", "k12", marker, "", **scrubbed, duplicate_of=moved_to, status="duplicate"),
         version("a", "k13", marker, "", **scrubbed, duplicate_of=moved_to, status="rejected"),
+        version("a", "k14", marker, "", **scrubbed, duplicate_of=moved_to, status="rejected"),
         version("a", "k7", marker, "", **scrubbed, duplicate_of="d", status="duplicate"),
         version("a", "k8", marker, "", **scrubbed, expire_reason="blacklist.sweep:pid-1"),
     ]
@@ -4373,6 +4383,7 @@ def test_an_unhashed_tombstone_is_matched_to_a_refusal_of_its_own_identity(
     rows += [below(k) for k in ("k6", "k9", "k10", "k11")]
     rows.append(below("k12", duplicate_of=moved_to, status="duplicate"))
     rows.append(below("k13", duplicate_of=moved_to, status="rejected"))
+    rows.append(below("k14", duplicate_of=deleted_to, status="rejected"))
     setup = [clickhouse_local.ddl(t) for t in ("memory_versions", "memory_refusals", "memory")]
     setup += [_insert("memory_versions", r) for r in rows]
     setup += [

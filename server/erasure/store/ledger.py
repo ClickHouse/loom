@@ -123,7 +123,7 @@ async def list_unabandoned_exhausted(
         SELECT id, org, scope_type, scope_value, requester, actor, urgency, purge, mirror_marked,
                reference, detail,
                attempts, steps_completed, requested_at, failure_reason,
-               residue_count, residue, verified_at, census, last_checkpoint_at
+               residue_count, residue, verified_at, census
         FROM loom.erasure_requests FINAL
         WHERE status IN ('in_progress', 'failed') AND """
         + LIVE_LEDGER
@@ -166,7 +166,7 @@ async def list_failed_requests(
         SELECT id, org, scope_type, scope_value, requester, actor, urgency, purge, mirror_marked,
                reference, detail,
                attempts, steps_completed, requested_at, failure_reason,
-               residue_count, residue, verified_at, census
+               residue_count, residue, verified_at, census, last_checkpoint_at
         FROM loom.erasure_requests FINAL
         WHERE {where}
         ORDER BY requested_at

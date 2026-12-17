@@ -100,12 +100,11 @@ _DELETES = (
 # restored from a snapshot entry without one) in a scope with a point refusal: the
 # delete's refusal holds the hash of the value, matched in `_unhashed`. A redaction of one
 # replaces the value the refusal's hash names, and keeps the empty hash: it is read as a
-# delete whatever its value, unless it is a move's own tombstone and the row it moved to
-# (`moved_to`) leads to a live head the store still serves (`_moved_heads`). A delete of a
-# duplicate, a redirect's included, keeps the row's `duplicate_of` and its `duplicate`
-# status, which `memory.move` refuses for a source: it is no move. An apply removes more
-# than the store did rather than serve what it removed. An apply's tombstone and a sweep's
-# are read by `_DELETES`.
+# delete whatever its value, unless it is a move's own tombstone (`_BELOW`) and the row it
+# moved to (`moved_to`) leads to a live head the store still serves (`_moved_heads`). A
+# delete of a duplicate, a redirect's included, whatever its status since, carries the
+# row's own `duplicate_of`: it is no move. An apply removes more than the store did rather
+# than serve what it removed. An apply's tombstone and a sweep's are read by `_DELETES`.
 _UNHASHED = (
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
     "'' AS swept, tombstoned_at, source_trace, {served} AS served, "
@@ -135,10 +134,13 @@ _BELOW = (
     "argMax(v.duplicate_of, v.version) AS below FROM (SELECT r.1 AS namespace, "
     "r.2 AS agent, r.3 AS user_id, r.4 AS session_id, r.5 AS memory_key, r.6 AS version "
     "FROM (SELECT arrayJoin({rows:Array(Tuple(String, String, String, String, String, "
-    "UInt64))}) AS r)) AS t INNER JOIN loom.memory_versions AS v "
-    "ON v.namespace = t.namespace AND v.agent = t.agent AND v.user_id = t.user_id "
-    "AND v.session_id = t.session_id AND v.memory_key = t.memory_key "
-    "WHERE v.org = {org:String} AND v.version < t.version "
+    "UInt64))}) AS r)) AS t INNER JOIN (SELECT namespace, agent, user_id, session_id, "
+    "memory_key, version, duplicate_of FROM loom.memory_versions WHERE org = {org:String} "
+    "AND (namespace, agent, user_id, session_id, memory_key) IN (SELECT r.1, r.2, r.3, r.4, "
+    "r.5 FROM (SELECT arrayJoin({rows:Array(Tuple(String, String, String, String, String, "
+    "UInt64))}) AS r))) AS v ON v.namespace = t.namespace AND v.agent = t.agent "
+    "AND v.user_id = t.user_id AND v.session_id = t.session_id "
+    "AND v.memory_key = t.memory_key WHERE v.version < t.version "
     "GROUP BY t.namespace, t.agent, t.user_id, t.session_id, t.memory_key, t.version"
 )
 # The rows of each namespace with each memory id a move named (`duplicate_of`): whether
@@ -514,12 +516,13 @@ def _add_restore_carry_parser(sub: Any) -> None:
         "export",
         help="Write the record of removals from the current store into a new owner-only "
         "file. It holds no memory value, but SHA-256 digests of deleted and redacted values, "
-        "of the value the head of a redacted version's key serves when the version's row "
-        "or the head has no hash, and of the evidence, rejection reason and terms that head "
-        "holds when it may serve the version's value, which give away a short or guessable "
-        "one to enumeration, and in clear the keys, the ids of the typed records the store "
-        "holds of such a key, user ids, "
-        "erasure scopes, blacklist patterns, grant subjects, the actors and requesters of "
+        "of the value the head of a redacted version's key, or the live head a move of that "
+        "key leads to, serves when the version's row or the head has no hash, and of the "
+        "evidence, rejection reason and terms that head holds when it may serve the "
+        "version's value, which give away a short or guessable one to enumeration, and in "
+        "clear the keys, the ids of the typed records the store holds of such a key, user "
+        "ids, erasure scopes and the references requests named, blacklist patterns, grant "
+        "subjects, the actors and requesters of "
         "the removals and the reasons given for redactions and patterns. Stop every server "
         "and worker first. Reads only.",
     )
@@ -2046,11 +2049,8 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
         if head is None:
             return "skipped: the copy does not hold the version"
         records = await _records_dropped(run, e, head)
-        if not (quotes or terms or records) and held["applied"]:
-            # An apply of the record deleted its caches before its row: none is written
-            # while every process is stopped.
-            return "skipped: the copy's head, whose text the store's head still serves"
-        return await _scrub_beside(run, e, head, quotes=quotes, terms=terms, records=records)
+        cleared = _Beside(quotes=quotes, terms=terms, records=records, applied=held["applied"])
+        return await _scrub_beside(run, e, head, cleared)
     if not run.apply:
         run.redactions.add(_call(e))
         return WOULD
@@ -2083,46 +2083,60 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     return ISSUED
 
 
-async def _scrub_beside(
-    run: _Apply,
-    e: dict[str, Any],
-    target: HistoryTarget,
-    *,
-    quotes: bool,
-    terms: bool,
-    records: list[str],
-) -> str:
+@dataclass(frozen=True)
+class _Beside:
+    """What `_scrub_beside` clears of a copy's head: its quotes, its terms, the typed
+    records of the version the store's redaction deleted, and whether an apply of the
+    record wrote the version's row since the export (`_versions`)."""
+
+    quotes: bool
+    terms: bool
+    records: list[str]
+    applied: bool
+
+    def any(self) -> bool:
+        return self.quotes or self.terms or bool(self.records)
+
+
+async def _scrub_beside(run: _Apply, e: dict[str, Any], target: HistoryTarget, b: _Beside) -> str:
     """The copy's head, a version the store redacted while its own head serves the same
     value: the value stays, and of what the redaction cleared beside it, its quotes
     (evidence and rejection reason) and its terms, which equal values need not share, the
     part the copy's head holds other than the store's head is cleared, and the typed
     `records` of the version it deleted are deleted. The cached answers and precedents of
     the key, which `memory.redact` deleted, are deleted with none of those left: a copy
-    holds those of its backup, and an apply to a fresh restore of it deletes them again, by
-    the next export's entry. The version's `memory.redact` row is written before the head's
-    rows, which a run again reads: a repeated row is harmless, a missing one is not, and a
-    later export carries the head by it (`_KEPT_HEADS`)."""
+    holds those of its backup. The version's `memory.redact` row is written before the
+    head's rows, which a run again reads: a repeated row is harmless, a missing one is not,
+    and a later export carries the head by it (`_KEPT_HEADS`). A run after an apply of the
+    record wrote that row, which left nothing to clear and found no cache to delete, issues
+    nothing: a restore of the cache tables alone brings back caches it deletes again."""
     import server.memory.store as memory_repo
     from server.core import namespace_write_marks
     from server.memory.app.curation import record_schemas
 
+    kept = "skipped: the copy's head, whose text the store's head still serves"
     if not run.apply:
-        return f"{WOULD}, {_VALUE_KEPT}"
+        return kept if b.applied and not b.any() else f"{WOULD}, {_VALUE_KEPT}"
     org, memory_id, version = str(e["org"]), str(e["memory_id"]), int(e["version"])
     key = _target_key(org, target)
-    await memory_repo.delete_llm_response_cache_by_key(org, target.memory_key, ch=run.ch)
-    await memory_repo.delete_code_answers_by_key(org, target.memory_key, ch=run.ch)
-    await memory_repo.delete_ask_precedents_by_key(org, target.memory_key, ch=run.ch)
+    deletes = (
+        memory_repo.delete_llm_response_cache_by_key,
+        memory_repo.delete_code_answers_by_key,
+        memory_repo.delete_ask_precedents_by_key,
+    )
+    removed = [await delete(org, target.memory_key, ch=run.ch) for delete in deletes]
+    if b.applied and not b.any() and not any(removed):
+        return kept
     await _redacted(e)
-    if records:
+    if b.records:
         schemas = record_schemas(target)
         await memory_repo.purge_kind_records(
-            org, target.namespace, target.memory_key, records, schemas, ch=run.ch
+            org, target.namespace, target.memory_key, b.records, schemas, ch=run.ch
         )
         await namespace_write_marks.bump(org, target.namespace, "record", ch=run.ch)
-    if quotes or terms:
+    if b.quotes or b.terms:
         await memory_repo.scrub_beside_value(
-            key, memory_id, version, quotes=quotes, terms=terms, ch=run.ch
+            key, memory_id, version, quotes=b.quotes, terms=b.terms, ch=run.ch
         )
     return f"{ISSUED}, {_VALUE_KEPT}"
 

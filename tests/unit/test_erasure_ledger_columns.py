@@ -50,6 +50,16 @@ async def test_every_resume_read_selects_reference_and_detail() -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_failed_sagas_read_selects_the_last_checkpoint() -> None:
+    """`loom erasure-re-verify --resume` waits a failed session saga out from it
+    (`hygiene._session_resume_from`)."""
+    ch = _Recorder()
+    await ledger.list_failed_requests(org="o", ch=ch)
+    (sql,) = ch.sql
+    assert "last_checkpoint_at" in sql.split("FROM", 1)[0], sql
+
+
+@pytest.mark.asyncio
 async def test_the_list_read_selects_the_reference() -> None:
     ch = _Recorder()
     await ledger.list_requests("o", status=None, limit=10, scope_where="", scope_params={}, ch=ch)

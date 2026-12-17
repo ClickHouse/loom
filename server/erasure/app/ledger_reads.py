@@ -21,9 +21,10 @@ from server.erasure.domain.scopes import may_cover
 from server.erasure.store import census, ledger, pg_ledger, steps_pg
 
 LEDGER_CLOCK_MARGIN_S = 60  # not a setting: a bound on clock skew, answered conservatively
-# How much later than an older build's start of a session saga, which names no run, a
-# receipt's census closes it (`restore_carry._SESSIONS_OPEN`): the bound and a second, so a
-# census at or past it is more than the bound later.
+# How much later than an older build's start of a session saga, which names no run, or a
+# run's failed row, a receipt's census closes that start (`restore_carry._SESSIONS_OPEN`),
+# and how long after a failed session saga's checkpoint `loom erasure-re-verify --resume`
+# waits: the bound and a second, so a census at or past it is more than the bound later.
 CENSUS_AFTER_START_S = LEDGER_CLOCK_MARGIN_S + 1
 _OPEN_SCOPE_ROWS = 100  # not a setting: bounds one read; a full page counts as erasing
 
