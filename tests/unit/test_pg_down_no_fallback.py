@@ -321,6 +321,8 @@ EXEMPT: dict[str, str] = {
         (
             "knowledge.citations.check",
             "knowledge.query",
+            "knowledge.source.set_retention",
+            "knowledge.source.set_rules",
             "knowledge.synthesize",
             "memory.assign_category",
             "memory.consolidate",
@@ -332,6 +334,7 @@ EXEMPT: dict[str, str] = {
             "memory.outcome_run",
             "memory.reindex",
             "memory.resolve_orphan_duplicates",
+            "memory.suggestions",
             "memory.sweep_expired",
         ),
         _NO_ROW_FOUND,

@@ -242,6 +242,8 @@ PIPELINE_ACTORS: Final = frozenset(
         "process:knowledge-vector-index",
         "process:knowledge-write",
         "process:loom",
+        # The decision_cascade worker's review leg (`decision_review.RECONCILE_ACTOR`).
+        "process:loom-review-reconcile",
         "process:memory-redact",
         "process:memory-refusals",
         "process:memory-vector-index",
