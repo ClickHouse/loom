@@ -1,8 +1,8 @@
 """The policy gate — runs after the role check, before the handler. A call whose handler
 finds the namespace of the row it acts on is asked there too, after the handler's check
-(`gate_row`). Every ask of one call is made with the same agent, user and session: the
-ones the call's ledger row is filed under, which a rule's leaves over the event trace
-read and the decision row carries.
+(`gate_row`). Every ask the transports' gate and a handler's `gate_row` make for one call
+is made with the agent, user and session its ledger row is filed under, an empty one as
+it is: the ones a rule's leaves over the event trace read and the decision row carries.
 
 Three modes (`LOOM_POLICY_MODE`):
 
@@ -146,11 +146,20 @@ def _record(
         log.warning("policy decision record skipped: %s", e)
 
 
+def _label(identity: dict[str, Any], field: str) -> str:
+    """The agent, user or session of `identity` as it is, an empty one included: the
+    label the call's ledger row is filed under. Only an absent one reads `-`."""
+    value = identity.get(field)
+    return _SENTINEL if value is None else str(value)
+
+
 def context_for(
     op: Operation,
     identity: dict[str, Any],
     raw_args: dict[str, Any] | None,
 ) -> policy_rules.CallContext:
+    """The context a rule's leaves and the decision row read for a call of `op`: the org
+    and namespace asked, and the agent, user and session of `identity` (`_label`)."""
     from server.auth.context import current_auth
     from server.observability.event_args import project_args
 
@@ -158,9 +167,9 @@ def context_for(
     return policy_rules.CallContext(
         org=str(identity.get("org", _SENTINEL)),
         namespace=str(identity.get("namespace", _SENTINEL)),
-        agent=str(identity.get("agent", _SENTINEL) or _SENTINEL),
-        user_id=str(identity.get("user_id", _SENTINEL) or _SENTINEL),
-        session_id=str(identity.get("session_id", _SENTINEL) or _SENTINEL),
+        agent=_label(identity, "agent"),
+        user_id=_label(identity, "user_id"),
+        session_id=_label(identity, "session_id"),
         operation=op.name,
         args=project_args(raw_args or {}),
         actor=str(getattr(auth, "subject", "") or "") if auth is not None else "",
@@ -271,7 +280,7 @@ async def gate(
 @dataclass(slots=True)
 class _HeldCall:
     """The call the transport's gate judged, with the labels its ledger row is filed
-    under, which every ask of this call is made with, kept until the call ends."""
+    under, which that gate and a handler's `gate_row` ask with, kept until the call ends."""
 
     op: Operation
     labels: dict[str, str]  # the agent, user and session its ledger row is filed under

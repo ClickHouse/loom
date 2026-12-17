@@ -47,6 +47,7 @@ from server.identity.domain.read_scope import honours_read_scope
 from server.identity.store import policy as policy_repo
 from server.insights.app import audit as audit_app
 from server.insights.app import mentor
+from server.knowledge.app import removal_requests
 from server.memory.api.models_crud import MemoryRedactOutput, MemoryUpdateByIdOutput
 from server.memory.api.models_decision import DecisionReviewOutput
 from server.memory.api.models_search import MemorySearchInput
@@ -453,7 +454,7 @@ _OPS = (
     {op for op, _body, _columns in _CALLS.values()}
     | {op for op, _body in _NAMED.values()}
     | {op for op, _body, _reached in _NAMES_IT.values()}
-    | {"blacklist.add", "blacklist.sweep", "memory.search"}
+    | {"blacklist.add", "blacklist.sweep", "memory.search", "knowledge.reports.request_removal"}
 )
 _COPIES = ("memory.copy_to", "memory.cross_promote")  # they name the namespace they write to
 _TRANSPORTS = ["http", "mcp"]
@@ -1014,9 +1015,14 @@ _PINNED = AuthInfo(
     read_scope="own_user",
     read_user_id="u1",
 )
-# Who sends a call and the labels it sends: the three, none, and none under a token
-# pinned to a user.
-_SENDERS: list[tuple[AuthInfo | None, dict[str, str]]] = [(None, _SENT), (None, {}), (_PINNED, {})]
+# Who sends a call and the labels it sends: the three, none, each of the three empty,
+# and none under a token pinned to a user.
+_SENDERS: list[tuple[AuthInfo | None, dict[str, str]]] = [
+    (None, _SENT),
+    (None, {}),
+    (None, dict.fromkeys(_LABELS, "")),
+    (_PINNED, {}),
+]
 
 
 @pytest.mark.parametrize("mode", ["shadow", "enforce", "off"])
@@ -1026,13 +1032,15 @@ def test_the_gate_asks_with_the_labels_the_calls_row_is_filed_under(
 ) -> None:
     """Fails when, under `shadow` or `enforce`, `gates.policy` asks the gate for a call of
     an op with another agent, user or session than the call's ledger row is filed under
-    (`ledger_identity`): the ones the call sent, whether or not the op's input declares
-    the field, `-` for one it did not send, and the user a token is pinned to. Fails also
-    when it keeps no call for the handler, keeps other labels than it asked with or
-    another pair than it asked, or hands the gate other labels for a `breadth_within`
-    leaf (`exposed_as`) than the validated input's three; or when it asks another
-    namespace than the one the role gate checked the caller's role on, and none where
-    that gate checked none. With `off` it asks nothing and keeps no call."""
+    (`ledger_identity`): the ones the call sent, an empty one included, whether or not the
+    op's input declares the field, `-` for one it did not send, and the user a token is
+    pinned to; or when the context the gate builds from them (`context_for`), which the
+    leaves and the decision row read, holds others. Fails also when it keeps no call for
+    the handler, keeps other labels than it asked with or another pair than it asked, or
+    hands the gate other labels for a `breadth_within` leaf (`exposed_as`) than the
+    validated input's three; or when it asks another namespace than the one the role gate
+    checked the caller's role on, and none where that gate checked none. With `off` it
+    asks nothing and keeps no call."""
     monkeypatch.setattr(settings, "policy_mode", mode)
     asked = _asked(monkeypatch)
     target = gates.Target(org="o", namespace=checked, named_namespace="n", register_namespace="n")
@@ -1059,6 +1067,8 @@ def test_the_gate_asks_with_the_labels_the_calls_row_is_filed_under(
         else:
             assert filed["user_id"] == "u1", op.name
         assert {k: identity[k] for k in _LABELS} == kept.labels == filed, (op.name, sent)
+        judged_as = policy_gate.context_for(op, identity, dict(sent))
+        assert {k: getattr(judged_as, k) for k in _LABELS} == filed, (op.name, sent)
         validated = tuple(str(getattr(payload, k, None) or "-") for k in _LABELS)
         assert identity["exposed_as"] == validated, (op.name, sent)
 
@@ -1183,6 +1193,30 @@ def test_a_cap_by_agent_counts_the_calls_recorded_under_that_agent(
     ]
 
 
+def test_an_update_over_mcp_that_names_no_agent_is_judged_with_the_empty_agent_of_its_row(
+    served: _Served, rules: _Rules, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the leaf of a rule read for `memory.update`, sent over MCP naming no
+    agent on a connection that has defaults, is bound to another agent than the one its
+    ledger row is filed under, which is the empty one; or when the decision row carries
+    another agent, user or session than that row."""
+
+    async def _defaults(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return {"org": "o", "namespace": "n", "agent": "client"}
+
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    op = "memory.update"
+    _is_refusal(served.send("mcp", op, {"memory_key": "k", "value": _TEXT}), op, "mcp")
+    assert served.reached == []
+    (pin,) = rules.pins()
+    (decision,) = rules.decisions
+    row = served.row()
+    assert (row.org, row.namespace, row.agent) == ("o", "n", "")
+    assert (pin["p_org"], pin["p_ns"], pin["p_agent"]) == (row.org, row.namespace, row.agent)
+    filed = (row.agent, row.user_id, row.session_id)
+    assert tuple(decision[k] for k in _LABELS) == filed
+
+
 @pytest.mark.parametrize("actions", [["blacklist.sweep"], ["blacklist.*"], ["*"]], ids=str)
 def test_a_sweep_is_refused_by_a_rule_of_the_patterns_namespace(
     served: _Served, rules: _Rules, actions: list[str]
@@ -1237,6 +1271,35 @@ def test_a_sweep_that_fails_in_the_namespace_it_names_keeps_the_message_of_its_e
     row = served.row()
     assert (row.org, row.namespace, row.success) == ("o", "n", False)
     assert (row.args["error_class"], row.args["error"]) == ("ValidationError", told)
+
+
+@pytest.mark.parametrize("transport", _TRANSPORTS)
+def test_a_removal_request_for_a_decision_of_another_namespace_keeps_no_message_on_its_row(
+    served: _Served, monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    """Fails when the ledger row of `knowledge.reports.request_removal` that names a
+    namespace and a decision held by another namespace the caller reads, answered as for
+    an unknown id once the handler's read by id has noted the decision's namespace, is
+    filed outside the namespace the call names, loses the error's code or class, or
+    holds its message: the handler's check noted another namespace than the row's."""
+
+    async def _person(_org: str) -> str:
+        return "alice"
+
+    async def _fleet_ready(_migration: int) -> None:
+        return None
+
+    monkeypatch.setattr(removal_requests.reports, "require_fleet", _fleet_ready)
+    monkeypatch.setattr(removal_requests.record_writes, "person", _person)
+    served.held = _held_row(**_DECISION)
+    op = "knowledge.reports.request_removal"
+    body = {"org": "o", "namespace": "mine", "target": {"memory_id": _MID}, "remove_what": "item"}
+    answer = served.send(transport, op, body)
+    assert answer.refused and answer.body["code"] == "RESOURCE_NOT_FOUND"
+    row = served.row()
+    assert (row.operation, row.org, row.namespace) == (op, "o", "mine")
+    assert (row.success, row.error_code) == (False, "RESOURCE_NOT_FOUND")
+    assert row.args["error_class"] == "NotFoundError" and "error" not in row.args
 
 
 def test_a_sweep_a_rule_denies_under_shadow_runs_and_its_decision_is_recorded(
@@ -1341,8 +1404,10 @@ def test_a_status_read_with_no_token_is_judged_by_the_rules_of_the_erasures_name
     with no token to a server that verifies none, serves anything of the erasure although
     a rule of its namespace denies the read, or leaves no decision row there. Its ledger
     row is filed in that namespace on a single-user server, whose own org is the
-    erasure's, and under no org and no namespace on any other server. Fails also when,
-    under a rule that does not deny, the read is not served or its decision not recorded."""
+    erasure's, and under no org and no namespace on any other server, where it keeps the
+    refusal's code and class without its message, which names the namespace and its
+    rule. Fails also when, under a rule that does not deny, the read is not served or its
+    decision not recorded."""
     _no_token(monkeypatch, provider)
     served.erased = erased
     op = "erasure.status"
@@ -1352,6 +1417,8 @@ def test_a_status_read_with_no_token_is_judged_by_the_rules_of_the_erasures_name
     row = served.row()
     assert (row.org, row.namespace) == (("o", "n") if provider == "" else ("-", "-"))
     assert (row.success, row.error_code) == (False, "POLICY_FORBIDDEN")
+    assert row.args["error_class"] == "PolicyForbiddenError"
+    assert ("error" in row.args) == (provider == "")  # kept on a row in the erasure's namespace
     rules.stored[("o", "n")] = [_rule(_NEVER)]
     rules.decisions.clear()
     history_policy.invalidate()
