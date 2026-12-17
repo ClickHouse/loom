@@ -219,15 +219,16 @@ export function repoTagLine(repo, { ownEntry = false } = {}) {
  * on top of its `token_budget`, and the hook adds its own lines) loses only
  * the section's size: the section never costs the session more of its pack
  * than it adds. A bundle that takes the text past PRIMER_TEXT_MAX characters
- * gives way to BUNDLE_PAST_TEXT_LINE, so the rest of the primer is shown
- * whole; a sentence no longer than that line, which stands in for a bundle,
- * stays.
+ * gives way to BUNDLE_PAST_TEXT_LINE; a sentence no longer than that line, which
+ * stands in for a bundle, stays. A primer still past PRIMER_TEXT_MAX loses whole
+ * trailing lines of the pack text, the same way, and PRIMER_CUT_LINE follows the
+ * block: the hook's own lines are kept whole.
  */
 export function renderPrimer(parts) {
   const text = primerText(parts);
-  return text.length > PRIMER_TEXT_MAX && parts.bundle?.length > BUNDLE_PAST_TEXT_LINE.length
-    ? primerText({ ...parts, bundle: BUNDLE_PAST_TEXT_LINE })
-    : text;
+  if (text.length <= PRIMER_TEXT_MAX) return text;
+  const swapped = parts.bundle?.length > BUNDLE_PAST_TEXT_LINE.length;
+  return primerText({ ...parts, ...(swapped && { bundle: BUNDLE_PAST_TEXT_LINE }), textMax: PRIMER_TEXT_MAX });
 }
 
 function primerText({
@@ -242,6 +243,7 @@ function primerText({
   ownEntry = false,
   attention = "",
   tokenBudget = Infinity,
+  textMax = Infinity,
 }) {
   const code = codeBlock.trim();
   const tag = repoTagLine(repo, { ownEntry });
@@ -253,9 +255,9 @@ function primerText({
     code.startsWith("# Loom code index") && !code.includes("\n")
       ? [code, tag].filter(Boolean).join(" ")
       : [code, tag && `# Loom memory primer: ${tag}`].filter(Boolean).join("\n\n");
-  const render = (primer, section = attention) => {
+  const render = (primer, section = attention, cut = "") => {
     const memory = primer ? `# Loom memory primer — project: ${project}\n\n${recalledDataBlock(primer)}` : "";
-    const parts = [...notices, checkout, bundle, memory, ...lines, recordingLine, section].filter(Boolean);
+    const parts = [...notices, checkout, bundle, memory, cut, ...lines, recordingLine, section].filter(Boolean);
     return parts.length ? `${parts.join("\n\n")}\n` : "";
   };
   const packLines = rendered.trim() ? rendered.trim().split("\n") : [];
@@ -264,6 +266,10 @@ function primerText({
   while (attention && packLines.length && tokensOf(text) > limit) {
     dropLastLine(packLines);
     text = render(packLines.join("\n"));
+  }
+  while (packLines.length && text.length > textMax) {
+    dropLastLine(packLines);
+    text = render(packLines.join("\n"), attention, PRIMER_CUT_LINE);
   }
   return text;
 }
@@ -549,8 +555,12 @@ export function groupsLine(status) {
 // Not a setting: Claude Code shows a hook's text whole up to 10,000 characters
 // and a longer one only as a saved file and its first 2,000 (bench/agent_arms.py
 // HOOK_PREVIEW_CHARS); Codex spills hook text over 2,500 tokens, about as long,
-// to a file. The primer holds its bundle only within it (renderPrimer).
+// to a file. renderPrimer holds the primer within it.
 export const PRIMER_TEXT_MAX = 10_000;
+
+/** The line after a memory primer cut to PRIMER_TEXT_MAX, under a prefix the server
+ *  knows as Loom's own words. */
+export const PRIMER_CUT_LINE = "# Loom memory primer: cut to fit session start; loom_search reaches the rest.";
 
 // Where the agent reads the files a primer bundle does not hold.
 const READ_THEM = 'loom_code_read with prefix="" reads them.';

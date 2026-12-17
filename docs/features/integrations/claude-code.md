@@ -1630,7 +1630,10 @@ gap lines, only the first due prints; the others are counted in `Also waiting:` 
 at a later start. It counts inside `LOOM_CONTEXT_TOKEN_BUDGET`: a primer that
 would go over loses whole lines from the end of the memory primer, and nothing else is
 cut. A primer already over the budget without the section, as when `context.pack`
-serves the other namespaces' section on top of it, loses only the section's size.
+serves the other namespaces' section on top of it, loses only the section's size. A
+primer still past 10,000 characters, which Claude Code shows whole and Codex keeps
+inline, loses whole lines from the end of the memory primer the same way, and one line
+after the memory primer says that `loom_search` reaches the rest.
 
 | Line                                                                                                                                  | When                                                                                                                                                       | How often                                                                                    |
 | ------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |

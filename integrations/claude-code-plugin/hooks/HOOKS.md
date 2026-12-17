@@ -699,7 +699,9 @@ in.
   fails or the count and the bundle together outlast one request bound); a
   bundle that would take the whole text past 10,000 characters, which Claude
   Code shows only as a saved file and its first 2,000, gives way to one
-  sentence naming `loom_code_read` with `prefix=""`;
+  sentence naming `loom_code_read` with `prefix=""`, and a primer still past
+  it loses whole trailing lines of its pack text, inside the recalled-data
+  block, and one line after the block says loom_search reaches the rest;
   the task inbox line, which leaves out the question inboxes
   (`LOOM_TASK_INBOX_LINE=off`, which also drops the question notice); the saved-briefs line (only with
   `LOOM_SESSION_BRIEF_PRIMER=on`); the collections line

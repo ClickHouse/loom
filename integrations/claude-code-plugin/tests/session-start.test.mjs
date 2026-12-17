@@ -29,6 +29,7 @@ import {
   ownsMcpEntry,
   PRIMER_BUNDLE_MAX,
   PRIMER_BUNDLE_MIN,
+  PRIMER_CUT_LINE,
   PRIMER_TEXT_MAX,
   primerBundleBudget,
   primerPackText,
@@ -2853,16 +2854,64 @@ test("the primer bundle is off unless a budget is set, held to what the primer c
   assert.equal(bundleBlock(null, new Set()), "");
 });
 
-test("a sentence in place of a bundle stays in a primer already past what Claude Code shows whole", () => {
+test("a sentence in place of a bundle stays in a primer cut to what Claude Code shows whole", () => {
   const rendered = "Deploys go out on Tuesdays.\n".repeat(400);
   for (const total of [120_000, 800]) {
     const bundle = unfitBundleLine({ total_tokens: total, budget: 2000, fits: false });
     assert.ok(bundle.length <= BUNDLE_PAST_TEXT_LINE.length);
     const out = renderPrimer({ project: "app", rendered, bundle });
-    assert.ok(out.length > PRIMER_TEXT_MAX, String(out.length));
+    assert.ok(out.length <= PRIMER_TEXT_MAX, String(out.length));
     assert.ok(out.startsWith(`${bundle}\n\n# Loom memory primer — project: app\n\n`), out.slice(0, 200));
     assert.equal(out.includes(BUNDLE_PAST_TEXT_LINE), false);
+    assert.ok(out.endsWith(`\n\n${PRIMER_CUT_LINE}\n`), out.slice(-200));
   }
+});
+
+/** A pack at its fullest: the home sections at the default 1,200-token budget, the
+ *  pins of the namespaces the user took up, three guides of 2,000 characters each and
+ *  the taken-up namespaces' rows. */
+function fullestPack() {
+  const rows = (name, chars) =>
+    Array.from({ length: chars / 160 }, (_, i) => `- [${name}:${i}] ${"word ".repeat(40)}`.slice(0, 160)).join("\n");
+  const guide = (ns) =>
+    [`- [guide:${ns}/3 by=alice] How ${ns} works`, ...Array(12).fill(`  ${"step ".repeat(40)}`.slice(0, 160))]
+      .join("\n")
+      .slice(0, 2000);
+  return [
+    `<memories>\n${rows("memory", 4800)}\n</memories>`,
+    `<other_namespaces>\n${rows("pin", 1600)}\n${["ops", "infra", "data"].map(guide).join("\n")}\n</other_namespaces>`,
+    `<taken_up_memories>\n${rows("taken", 1280)}\n</taken_up_memories>`,
+  ].join("\n\n");
+}
+
+test("a primer past what Claude Code shows whole loses whole trailing lines of its pack and says so", () => {
+  const rendered = fullestPack();
+  assert.ok(rendered.length > PRIMER_TEXT_MAX, String(rendered.length));
+  const out = renderPrimer({ project: "app", rendered });
+  assert.ok(out.length <= PRIMER_TEXT_MAX, String(out.length));
+  // The block closes with the tag that names its id, and the cut line follows it.
+  const id = out.match(/<loom-recalled-data id="([0-9a-f]{16})">/)[1];
+  assert.ok(out.endsWith(`\n</loom-recalled-data id="${id}">\n\n${PRIMER_CUT_LINE}\n`), out.slice(-300));
+  // Every line kept is a whole line of the pack, in its order.
+  const body = out
+    .slice(out.indexOf("\n", out.indexOf("<loom-recalled-data")) + 1)
+    .split("\n")
+    .slice(1);
+  const kept = body.slice(0, body.indexOf(`</loom-recalled-data id="${id}">`));
+  assert.ok(kept.length > 0 && rendered.startsWith(kept.join("\n")), kept.at(-1));
+  // The hook's own lines are kept whole.
+  const lines = ["Task inbox: 2 open.", "Recording is on."];
+  const withLines = renderPrimer({ project: "app", rendered, lines });
+  assert.ok(withLines.length <= PRIMER_TEXT_MAX, String(withLines.length));
+  assert.ok(withLines.endsWith(`${PRIMER_CUT_LINE}\n\n${lines.join("\n\n")}\n`), withLines.slice(-200));
+});
+
+test("a primer within what Claude Code shows whole is not cut", () => {
+  const rendered = fullestPack().slice(0, 6000);
+  const out = renderPrimer({ project: "app", rendered, recordingLine: "Recording is on." });
+  assert.ok(out.length <= PRIMER_TEXT_MAX, String(out.length));
+  assert.equal(out.includes(PRIMER_CUT_LINE), false);
+  assert.ok(out.includes(`\n${rendered.trim()}\n</loom-recalled-data`), out.slice(-300));
 });
 
 /** A checkout of x/y with src/a.py and src/b.py committed, and its HEAD. */
