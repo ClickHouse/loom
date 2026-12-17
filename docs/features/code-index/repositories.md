@@ -297,8 +297,10 @@ What the pass does with the option:
   an address is never overwritten or retired.
 - The documents follow the repository's id. When an entry's remote changes so that the
   id changes (the repository was renamed, or moved to another owner or host), the next
-  pass writes each selected file at its address under the new id, then retires the
-  documents it wrote under any other id, each with a `knowledge.delete` audit row.
+  pass moves one file at a time: it writes the file at its address under the new id,
+  then retires the document it wrote for that file under any other id, before it
+  writes the next file. Once every file is written it retires the documents it still
+  holds under any other id. Each retirement leaves a `knowledge.delete` audit row.
   Turning the option off retires them under every id. A document another writer holds
   at a `repo-doc:` address is kept whatever its id, and a document under legal hold is
   kept until the first pass that compares again after the hold is released. An entry
@@ -313,10 +315,11 @@ What the pass does with the option:
   document, and a former document that `knowledge.restore` brings back is retired again
   at the next comparison. A file whose address under the new id another writer holds
   keeps no document of the pass. Under an org's
-  [documents limit](../../architecture/org-quotas.md), the move needs room for the files
-  under both ids until the pass ends; where there is none, turning the option off and
-  on again retires the documents under every id, then writes the files under the new
-  one.
+  [documents limit](../../architecture/org-quotas.md), a moved file adds no document:
+  its write under the new id is admitted whatever the org holds, and the org holds at
+  most one document more than before while a file moves. A file whose former document
+  is under legal hold counts as a new document, since the held one is kept; so does a
+  file with no former document.
 - At most `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` files are documents. The selected paths
   past it, in path order, are left out and counted in `documents.left_out`. A file
   larger than `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES`, or an empty one, is not a

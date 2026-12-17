@@ -7627,6 +7627,20 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_review_brief_runs.py` check N's side, and the mixed-version gate
      does not check this rule.
 
+393. **A repository file moved to a new id replaces its former document** (no
+     migration, no stored form): when an entry's id changes, N's ingest pass writes each
+     file under the new id as a write that retires one document, retires the document
+     it wrote for that file under another id right after, and names the revision it
+     read in each retirement, so a document at another revision is kept. An N-1 pass
+     counts each moved file as a new document and retires the former ones only once
+     every file is written: under the Postgres authority, with a documents limit and no
+     room for the files under both ids, it is refused with `QUOTA_EXCEEDED` and retires
+     nothing, and the next pass of N for that entry completes the move. A pass runs
+     under its entry's lease, so N and N-1 never bring one entry over together. A
+     rollback needs no step and leaves nothing behind.
+     `tests/unit/test_repo_documents.py` checks N's side, and the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

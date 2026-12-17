@@ -1,7 +1,8 @@
 """The stored documents a pipeline that keeps one document a file compares with its
-source: the documents of one address range, and the pipeline's own documents under a
-wider range outside the prefix it keeps. Its caller is the code plane's repository
-documents leg (`server.code.app.index.repo_documents`).
+source: the documents of one address range, the pipeline's own documents under a
+wider range outside the prefix it keeps, and which of them no legal hold covers. Its
+caller is the code plane's repository documents leg
+(`server.code.app.index.repo_documents`).
 
 Every read is sequentially consistent: a replica behind the pipeline's own write would
 answer that the address is free, and the pipeline would write the document again.
@@ -9,7 +10,11 @@ answer that the address is free, and the pipeline would write the document again
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from server.core.ch import sequential_reads
+from server.knowledge.app import legal_holds
+from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.store import documents
 from server.knowledge.store.documents import DocumentRow, StoredCopy
 
@@ -37,6 +42,17 @@ async def held(org: str, namespace: str, uri: str) -> DocumentRow | None:
     # not served: whether the address is held
     with sequential_reads():
         return await documents.get_one(org, namespace, uri)
+
+
+async def unheld(org: str, namespace: str, uris: Sequence[str]) -> list[str]:
+    """The ones of `uris` no legal hold of the namespace covers, in their order; none
+    when its holds cannot be read, since every document is then held
+    (`legal_holds.held_documents`)."""
+    try:
+        held = await legal_holds.held_documents(org, namespace, uris)
+    except HoldsUnreadable:
+        return []
+    return [uri for uri in uris if uri not in held]
 
 
 async def owed(org: str, namespace: str, prefix: str, actor: str) -> bool:

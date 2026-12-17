@@ -227,6 +227,12 @@ def address(rid: str, path: str) -> str:
     return address_prefix(rid) + path
 
 
+def path_of(source_uri: str) -> str:
+    """The path of the file whose document is at `source_uri`, an address
+    `repo-doc:<id>:<path>`: the text after the id's `:`."""
+    return source_uri.removeprefix(ADDRESS_ROOT).partition(":")[2]
+
+
 def glob_problem(paths: Sequence[str]) -> str:
     """Why a glob of `paths` is not one the option stores; '' when each is."""
     for glob in paths:

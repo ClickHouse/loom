@@ -325,7 +325,17 @@ flowchart LR
    so the pass writes no document for it and retires every one it wrote. A pass that
    compares under another id than the head row names first writes the row with no id,
    which is never taken as brought over: a pass the budget cut is then repeated even
-   when the remote is set back.
+   when the remote is set back. Such a pass, and one under a row that names no id, sends
+   that keyset statement once more before its writes, when it has files to write, and
+   reads the namespace's legal holds once for each page that holds an address of such a
+   file. A file with a document of the pass under another id that no hold covers is
+   written inside `org_quota.retiring(1)`, so the commit's count check admits it at the
+   org's documents limit, and that document is retired right after the write, before
+   the next file; the statement after the writes then finds only what these pairs left.
+   A pass under a row that names the entry's id sends neither read. Each retirement
+   names the revision it read to `knowledge.delete`'s handler (`expected_revision`): a
+   document at another revision is kept and not counted, and a later comparison retires
+   it if it is still the pass's own.
    It writes as `worker:code-repo-documents` with the class `imported`, whatever token
    started the pass, and touches no document another actor holds under `repo-doc:`. The
    head row is written once the tree is brought over, and under the Postgres memory

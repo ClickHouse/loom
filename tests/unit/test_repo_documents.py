@@ -4,7 +4,10 @@
 The leg runs against a real git repository in a temporary directory and an in-memory
 document store that stands in for the knowledge plane's reads and writes: each write
 goes through the real `authorship` and `folded_metadata`, so a document here holds the
-actor, class, link and date the stored row would.
+actor, class, link and date the stored row would, and the revision its write numbered.
+With a counter (`counted`), the stand-in writes count as the stores do under the
+Postgres authority: the real early refusal before a write, and the real counter
+statement's arguments against the statement's own predicate.
 """
 
 from __future__ import annotations
@@ -15,6 +18,7 @@ import os
 import shutil
 import subprocess
 from collections import Counter
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -29,12 +33,16 @@ from server.code.app.index import repo_documents as leg
 from server.code.app.index.pass_budget import CodeIngestResult
 from server.code.domain.index import repo_documents as docs
 from server.code.domain.index import repos
-from server.core.errors import LegalHoldError, ValidationError
+from server.core import org_quota, usage_counts
+from server.core.errors import LegalHoldError, QuotaExceededError, ValidationError
+from server.knowledge.api.models_knowledge import KnowledgeUpdateMetadataInput
 from server.knowledge.app import address_copies, writes
 from server.knowledge.store.documents import StoredCopy
 from server.observability import audit
 from server.operations.base import Role
 from server.settings import settings
+from tests.unit.test_knowledge_delete_looks_again import URI, _upsert
+from tests.unit.test_knowledge_write_claims import _Claimed
 
 pytestmark = pytest.mark.asyncio
 
@@ -70,6 +78,35 @@ class _Budget:
         return self.left < 0
 
 
+class _Counter:
+    """An org's count of live documents under the Postgres authority: the counter
+    statement's answer (`usage_counts.USAGE_ANSWER`) for one org, its predicate
+    (`usage_counts.apply_ctes`) applied to one sum."""
+
+    def __init__(self) -> None:
+        self.n = self.peak = 0
+
+    async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        [org], _shards, [delta], [cap], retiring, _unit = args
+        applied = cap is None or delta - retiring <= 0 or self.n + delta - retiring <= cap
+        answer = {
+            "org": org,
+            "n": self.n,
+            "counted_at": datetime(2026, 1, 1, tzinfo=UTC),
+            "cap": cap,
+            "delta": delta,
+            "retiring": retiring,
+            "applied": applied,
+        }
+        if applied:
+            self.n += delta
+            self.peak = max(self.peak, self.n)
+        return [answer]
+
+    async def read(self, org: str, unit: str) -> int | None:
+        return self.n
+
+
 class World:
     """One repository, its mirror, the state rows of its code namespace and the
     documents of that namespace."""
@@ -98,12 +135,15 @@ class World:
         self.retired: list[str] = []
         self.audits: list[tuple[str, str, Any]] = []
         self.owed = False
+        self.holds: set[str] = set()  # the addresses a legal hold covers
+        self.counter: _Counter | None = None  # set by `counted`
         monkeypatch.setattr(leg, "repo_members", lambda org, repo: self.members)
         for name in ("ls_tree_blobs", "show_file", "last_commit"):
             monkeypatch.setattr(gitrepo, name, self._counted(name, getattr(gitrepo, name)))
         monkeypatch.setattr(address_copies, "page", self._page)
         monkeypatch.setattr(address_copies, "outside", self._former)
         monkeypatch.setattr(address_copies, "held", self._held)
+        monkeypatch.setattr(address_copies, "unheld", self._unheld)
         monkeypatch.setattr(address_copies, "owed", self._owed)
         monkeypatch.setattr(writes, "handle_knowledge_upsert", self._upsert)
         monkeypatch.setattr(writes, "handle_knowledge_delete", self._delete)
@@ -219,6 +259,17 @@ class World:
         self.calls["held"] += 1
         return self.docs.get(uri)
 
+    async def _unheld(self, org: str, ns: str, uris: list[str]) -> list[str]:
+        assert (org, ns) == (ORG, self.cfg.namespace)
+        self.calls["unheld"] += 1
+        return [uri for uri in uris if uri not in self.holds]
+
+    async def _count(self, delta: int, uri: str) -> None:
+        """The commit's counter statement, for a write that changes the org's live
+        documents by `delta`."""
+        if self.counter is not None:
+            await usage_counts.apply(self.counter, ORG, org_quota.DOCUMENTS, delta, key=uri)
+
     async def _owed(self, org: str, ns: str, prefix: str, actor: str) -> bool:
         # a commit under any id the namespace's entry held, not only the current one
         assert actor == leg.ACTOR and prefix == docs.ADDRESS_ROOT
@@ -231,20 +282,38 @@ class World:
         assert duplicate_hints is False and review_route == "internal:repo-documents" and not kw
         assert (request.org, request.namespace) == (ORG, self.cfg.namespace)
         stamp = writes.authorship(request)
+        prior = self.docs.get(request.source_uri)
+        if self.counter is not None:  # the early refusal, then the commit's check
+            await org_quota.refuse(ORG, org_quota.DOCUMENTS, 0 if prior else 1)
+            await self._count(0 if prior else 1, request.source_uri)
         self.docs[request.source_uri] = SimpleNamespace(
             source_uri=request.source_uri,
             content=request.content,
             title=request.title,
             tags=list(request.tags),
             metadata=json.dumps(writes.folded_metadata(request)),
+            revision=(prior.revision if prior else 0) + 1,
             **stamp,
         )
         self.written.append(request.source_uri)
         return SimpleNamespace()
 
     async def _delete(self, request: Any, **_: Any) -> Any:
-        self.retired.append(request.source_uri)
-        return SimpleNamespace(deleted=self.docs.pop(request.source_uri, None) is not None)
+        """As `knowledge.delete`: a held document is refused, and one at another live
+        revision than the request names is kept and answered as a conflict."""
+        uri = request.source_uri
+        if uri in self.holds:
+            raise LegalHoldError("held", held=[uri], held_count=1)
+        doc = self.docs.get(uri)
+        named = request.expected_revision
+        # no value names a live document at revision 0 (`write_outcome.guard`)
+        if doc is not None and named is not None and (named == 0 or doc.revision != named):
+            return SimpleNamespace(deleted=False, conflict=True)
+        self.retired.append(uri)
+        if self.docs.pop(uri, None) is None:
+            return SimpleNamespace(deleted=False, conflict=False)
+        await self._count(-1, uri)
+        return SimpleNamespace(deleted=True, conflict=False)
 
     async def _audit(self, event: str, **kw: Any) -> str:
         self.audits.append((event, kw["actor"], kw["subject"]))
@@ -265,6 +334,7 @@ class World:
             actor="human:alice@example.com",
             source_class="asserted",
             user_id="-",
+            revision=1,
         )
         return uri
 
@@ -281,6 +351,7 @@ class World:
             actor=leg.ACTOR,
             source_class="imported",
             user_id="-",
+            revision=1,
         )
         return uri
 
@@ -307,6 +378,21 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     if shutil.which("git") is None:
         pytest.skip("git is not installed")
     return World(tmp_path, monkeypatch)
+
+
+@pytest.fixture
+def counted(world: World, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Counter]:
+    """The org as the Postgres authority counts it: every stand-in write runs the early
+    refusal and the counter statement, every stand-in delete the statement. The counter
+    starts at 0 with no limit; a test sets `org_default_max_documents`."""
+    org_quota.reset()
+    counter = _Counter()
+    monkeypatch.setattr(org_quota, "pg", SimpleNamespace(enabled=lambda: True))
+    monkeypatch.setattr(org_quota, "counted_usage", counter.read)
+    monkeypatch.setattr(settings, "org_default_max_documents", 0)
+    world.counter = counter
+    yield counter
+    org_quota.reset()
 
 
 _TREE = {
@@ -619,7 +705,8 @@ async def test_a_changed_remote_moves_the_documents_to_the_new_id(
     """Fails when the documents written under the id the entry held before its remote
     changed stay live: when the pass at the unchanged head reads nothing, when a file
     has two documents after the next commit, when a former document is retired before
-    the file has its document under the new id, or with no audit row."""
+    its file has its document under the new id or only after the next file was
+    written, or with no audit row."""
     world.commit(_TREE)
     world.option()
     await world.run()
@@ -640,8 +727,9 @@ async def test_a_changed_remote_moves_the_documents_to_the_new_id(
     world.audits.clear()
     await world.run()  # at the same head
     assert world.written == current and world.retired == former
-    # every file has its document under the new id before the first former one goes
-    assert live_at_retirement[0] == sorted([*current, *former])
+    # each former document goes once its own file has its document under the new id,
+    # before the next file is written: one document more than before, never two
+    assert live_at_retirement == [sorted([*current[: i + 1], *former[i:]]) for i in range(3)]
     assert sorted(world.docs) == current
     assert world.audits == [("knowledge.delete", leg.ACTOR, {"source_uri": u}) for u in former]
     assert world.docs[docs.address(rid, "README.md")].tags == [docs.KIND_TAG, f"repo:{rid}"]
@@ -773,9 +861,10 @@ async def test_a_cut_retirement_of_former_documents_resumes(world: World) -> Non
     world.option()
     former = [world.leg_document(FORMER_RID, f"docs/{name}.md") for name in "abcde"]
 
-    # One check before the page read, one before the write, one before the read of the
+    # One check before the page read, one before the read of the former addresses that
+    # precedes the writes, one before the write, one before the sweep's read of the
     # former addresses, then one before each retirement: two go.
-    result = await world.run(_Budget(units=5))
+    result = await world.run(_Budget(units=6))
     assert world.written == [_uri("README.md")] and world.retired == former[:2]
     assert result.partial and result.resume == f"{ORG}/{NS}:documents@former 2/5"
     assert docs.HEAD_KEY not in world.state
@@ -789,7 +878,8 @@ async def test_a_cut_retirement_of_former_documents_resumes(world: World) -> Non
         head=world.head, count=1, digest=world.digest(docs.Options(enabled=True)), repo_id=RID
     )
 
-    # Cut before the read of the former addresses: nothing is retired, the head stays.
+    # Cut before the sweep's read of the former addresses, under a head row that names
+    # the id (no read before the write): nothing is retired, the head stays.
     world.leg_document(FORMER_RID, "docs/f.md")
     world.option(link_template=TEMPLATE)  # a changed option repeats the comparison
     result = await world.run(_Budget(units=2))
@@ -826,37 +916,41 @@ async def test_a_remote_set_back_before_the_move_ends_leaves_one_document_a_file
     monkeypatch.setattr(world, "set_state", set_seeing)
     monkeypatch.setattr(writes, "handle_knowledge_upsert", upsert_seeing)
 
-    # Cut after one write under the other id: the row names no id before that write,
-    # and keeps its head, count and digest.
+    # Cut after one file moved to the other id (one check before the page read, one
+    # before the read of the former addresses, one before its write): the row names no
+    # id before that write, and keeps its head, count and digest.
     world.move(MOVED)
     moved = [docs.address(MOVED_RID, p) for p in _FILES]
-    result = await world.run(_Budget(units=2))
-    assert result.partial and world.written == moved[:1] and not world.retired
+    result = await world.run(_Budget(units=3))
+    assert result.partial and world.written == moved[:1] and world.retired == current[:1]
     assert named_at_write == [None] and head_rows == [None]
     assert world.brought == dataclasses.replace(brought, repo_id=None)
 
     # A second cut pass reads a row that names no id and writes none.
-    result = await world.run(_Budget(units=2))
-    assert result.partial and world.written == moved[1:2] and head_rows == [None]
+    result = await world.run(_Budget(units=3))
+    assert result.partial and world.written == moved[1:2] and world.retired == current[1:2]
+    assert head_rows == [None]
 
-    # The remote is set back: the pass compares and retires the copies under the other id.
+    # The remote is set back: the two files that moved move back, each replacing its
+    # copy under the other id.
     assert world.move(REMOTE) == RID
     result = await world.run()
-    assert not result.partial and not world.written and world.retired == moved[:2]
+    assert not result.partial and world.written == current[:2] and world.retired == moved[:2]
     assert sorted(world.docs) == current and world.brought == brought
     assert head_rows == [None, RID]
     await world.run()
     assert not world.calls
 
-    # Cut inside the retirement, after the first former document went, and set back:
-    # that file has its document under the entry's id again.
+    # Cut once every file moved, before the sweep's read, and set back: the row still
+    # names no id, so the pass compares and every file has its document under the
+    # entry's id again.
     world.move(MOVED)
-    result = await world.run(_Budget(units=6))
-    assert result.resume == f"{ORG}/{NS}:documents@former 1/3"
-    assert world.written == moved and world.retired == current[:1]
+    result = await world.run(_Budget(units=5))
+    assert result.resume == f"{ORG}/{NS}:documents@former 0/0"
+    assert world.written == moved and world.retired == current
     assert world.move(REMOTE) == RID
     await world.run()
-    assert world.written == current[:1] and world.retired == moved
+    assert world.written == current and world.retired == moved
     assert sorted(world.docs) == current and world.brought == brought
     assert head_rows == [None, RID, None, RID]
 
@@ -867,17 +961,13 @@ async def test_the_former_addresses_are_read_in_keyset_pages(
     """Fails when the former addresses are read in one unbounded statement, when a page
     starts anywhere but past the last address of the one before, or when a full page of
     documents that stay (here under a legal hold) is read again: the budget is the
-    checks the three pages take, so a page read twice ends in a cut."""
+    checks the three pages take, before the writes and again in the sweep, so a page
+    read once more ends in a cut. Fails too when the holds are read for pages that
+    hold no address of a file the pass writes."""
     world.commit({"README.md": "# Handbook\n\nText.\n"})
     world.option()
     former = [world.leg_document(FORMER_RID, f"docs/{name}.md") for name in "abcde"]
-    held = set(former[:2])  # the whole first page stays
-    delete = writes.handle_knowledge_delete
-
-    async def delete_unless_held(request: Any, **kw: Any) -> Any:
-        if request.source_uri in held:
-            raise LegalHoldError("held", held=[request.source_uri], held_count=1)
-        return await delete(request, **kw)
+    held = world.holds = set(former[:2])  # the whole first page stays
 
     reads: list[tuple[str, str, int]] = []
     read = address_copies.outside
@@ -886,17 +976,59 @@ async def test_the_former_addresses_are_read_in_keyset_pages(
         reads.append((keep, rest[1], rest[2]))
         return await read(org, ns, prefix, keep, *rest)
 
-    monkeypatch.setattr(writes, "handle_knowledge_delete", delete_unless_held)
     monkeypatch.setattr(address_copies, "outside", read_seeing)
     monkeypatch.setattr(leg, "COPIES_PAGE", 2)
-    # One check before the page read, one before the write, then one before each of the
-    # three reads of former addresses and each of the five retirements.
-    result = await world.run(_Budget(units=10))
+    # One check before the page read, one before each of the three reads of former
+    # addresses that precede the write, one before the write, then one before each of
+    # the sweep's three reads and each of its five retirements.
+    result = await world.run(_Budget(units=13))
     kept = docs.address_prefix(RID)
-    assert reads == [(kept, "", 2), (kept, former[1], 2), (kept, former[3], 2)]
+    pages = [(kept, "", 2), (kept, former[1], 2), (kept, former[3], 2)]
+    assert reads == [*pages, *pages] and world.calls["unheld"] == 0
     assert world.retired == former[2:] and not result.partial
     assert sorted(world.docs) == sorted([_uri("README.md"), *held])
     assert world.brought.head == world.head and world.brought.repo_id == RID
+
+
+async def test_the_addresses_a_move_replaces_are_read_in_pages_before_the_writes(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the read before the writes is one unbounded statement, when it reads
+    the holds for a page with no address of a file the pass writes or for an address
+    of another file, or when a pass its budget cut among those pages writes or retires
+    anything."""
+    world.commit(_TREE)
+    world.option()
+    await world.run()
+    former = [_uri(p) for p in _FILES]
+    # The leg's documents of files that are not in the tree, between the others in
+    # address order: README.md, docs/a.md | docs/b.md, docs/c.md | the two others.
+    left = [world.leg_document(RID, f"docs/{name}.md") for name in "abc"]
+    asked: list[list[str]] = []
+    unheld = address_copies.unheld
+
+    async def unheld_seeing(org: str, ns: str, uris: list[str]) -> list[str]:
+        asked.append(list(uris))
+        return await unheld(org, ns, uris)
+
+    monkeypatch.setattr(address_copies, "unheld", unheld_seeing)
+    monkeypatch.setattr(leg, "COPIES_PAGE", 2)
+    rid = world.move(MOVED)
+
+    # One check before the page read, then one before each page of former addresses:
+    # the third is not read.
+    result = await world.run(_Budget(units=3))
+    assert result.partial and result.resume == f"{ORG}/{NS}:documents"
+    assert world.calls["former"] == 2 and not world.written and not world.retired
+    assert world.brought.repo_id is None
+
+    asked.clear()
+    result = await world.run()
+    assert not result.partial and asked == [former[:1], former[1:]]
+    # four pages before the writes (the third is full), two in the sweep
+    assert world.calls["former"] == 6
+    assert world.retired == [*former, *left]
+    assert sorted(world.docs) == [docs.address(rid, p) for p in _FILES]
 
 
 async def test_a_head_row_that_names_no_id_is_compared_once(world: World) -> None:
@@ -922,7 +1054,7 @@ async def test_a_head_row_that_names_no_id_is_compared_once(world: World) -> Non
 
 
 async def test_a_held_document_under_a_former_id_is_kept_and_retired_once_free(
-    world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    world: World, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Fails when a legal hold on a former document stops the move of the others, when
     the held one is deleted, when the head row waits for the hold so every pass
@@ -932,15 +1064,7 @@ async def test_a_held_document_under_a_former_id_is_kept_and_retired_once_free(
     world.option()
     await world.run()
     held = _uri("docs/runbook.md")
-    holds = {held}
-    delete = writes.handle_knowledge_delete
-
-    async def delete_unless_held(request: Any, **kw: Any) -> Any:
-        if request.source_uri in holds:
-            raise LegalHoldError("held", held=[request.source_uri], held_count=1)
-        return await delete(request, **kw)
-
-    monkeypatch.setattr(writes, "handle_knowledge_delete", delete_unless_held)
+    holds = world.holds = {held}
     rid = world.move(MOVED)
     current = [docs.address(rid, p) for p in _FILES]
     with caplog.at_level("INFO", logger=leg.logger.name):
@@ -968,6 +1092,202 @@ async def test_a_held_document_under_a_former_id_is_kept_and_retired_once_free(
     await world.run()
     assert world.retired == [left, held] and not world.written
     assert sorted(world.docs) == [u for u in current if u != left]
+
+
+async def test_a_move_completes_for_an_org_at_its_documents_limit(
+    world: World, counted: _Counter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a file written under the entry's new id counts as a new document
+    beside its former one: the move of an org at its documents limit would be refused,
+    with its documents left under the id the entry held before."""
+    world.commit(_TREE)
+    world.option()
+    await world.run()
+    former = [_uri(p) for p in _FILES]
+    assert counted.n == 3
+    monkeypatch.setattr(settings, "org_default_max_documents", 3)  # no room
+
+    rid = world.move(MOVED)
+    current = [docs.address(rid, p) for p in _FILES]
+    await world.run()
+    assert world.written == current and world.retired == former
+    assert sorted(world.docs) == current and world.brought.repo_id == rid
+    assert (counted.n, counted.peak) == (3, 4)
+    # The former addresses are read once before the writes and once by the sweep, and
+    # the namespace's holds once: the one page holds an address of a file to write.
+    assert (world.calls["former"], world.calls["unheld"]) == (2, 1)
+
+
+async def test_a_moved_file_is_counted_once(
+    world: World, counted: _Counter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the pass holds every moved file under both ids before it retires the
+    first former document: the org's count passes what it held by the repository's
+    files instead of by one. Fails too when a file with no former document is admitted
+    at the limit, or when a pass under an unchanged id reads the former addresses
+    before its writes or reads the holds."""
+    world.commit(_TREE)
+    world.option()
+    await world.run()
+    first = (world.calls["former"], world.calls["unheld"])
+    monkeypatch.setattr(settings, "org_default_max_documents", 100)
+    assert (counted.n, counted.peak) == (3, 3)
+
+    world.move(MOVED)
+    await world.run()
+    assert (counted.n, counted.peak) == (3, 4)
+    # A repository's first comparison: one read more, which returns no address.
+    assert first == (2, 0)
+
+    # A new commit under the id the head row names: the sweep's one read, no holds.
+    world.commit({"docs/runbook.md": "# Runbook\n\nDrain the queue first.\n"})
+    await world.run()
+    assert len(world.written) == 1 and (world.calls["former"], world.calls["unheld"]) == (1, 0)
+
+    # A file with no former document is a new document: refused at the limit.
+    monkeypatch.setattr(settings, "org_default_max_documents", 3)
+    head_row = dict(world.state[docs.HEAD_KEY])
+    world.commit({"docs/new.md": "# New\n\nText.\n"})
+    with pytest.raises(QuotaExceededError):
+        await world.run()
+    assert not world.written and counted.n == 3 and world.state[docs.HEAD_KEY] == head_row
+
+
+@pytest.mark.parametrize("room", [1, 0])
+async def test_a_file_whose_former_document_is_held_counts_as_a_new_document(
+    world: World, counted: _Counter, monkeypatch: pytest.MonkeyPatch, room: int
+) -> None:
+    """Fails when a file whose former document a legal hold keeps is written as
+    replacing it: the held document stays, so the write adds a document the limit never
+    saw. Fails too when the hold keeps the files whose former document is free from
+    moving."""
+    world.commit(_TREE)
+    world.option()
+    await world.run()
+    held = _uri(_FILES[-1])  # last in path order: the other files move before its write
+    world.holds.add(held)
+    monkeypatch.setattr(settings, "org_default_max_documents", 3 + room)
+
+    rid = world.move(MOVED)
+    current = [docs.address(rid, p) for p in _FILES]
+    if room:
+        await world.run()
+        assert sorted(world.docs) == sorted([*current, held])
+        assert counted.n == 4 and world.brought.repo_id == rid
+        return
+    with pytest.raises(QuotaExceededError):
+        await world.run()
+    assert world.written == current[:2] and world.retired == [_uri(p) for p in _FILES[:2]]
+    assert sorted(world.docs) == sorted([*current[:2], held])
+    assert counted.n == 3 and world.brought.repo_id is None
+
+
+async def test_a_document_changed_since_the_retirement_read_it_is_kept(
+    world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the retirement deletes a document at another revision than the one
+    it read, counts the kept document as retired, leaves an audit row for it, or holds
+    the head row back."""
+    world.commit({"README.md": "# Handbook\n\nText.\n"})
+    world.option()
+    uri = world.leg_document(FORMER_RID, "docs/a.md")
+    read = address_copies.held
+
+    async def read_then_taken(org: str, ns: str, address: str) -> Any:
+        doc = await read(org, ns, address)
+        if address == uri:
+            world.caller_document("docs/a.md", "theirs", rid=FORMER_RID)
+            world.docs[uri].revision = 2
+        return doc
+
+    monkeypatch.setattr(address_copies, "held", read_then_taken)
+    with caplog.at_level("INFO", logger=leg.logger.name):
+        await world.run()
+    assert world.docs[uri].content == "theirs" and uri not in world.retired
+    assert not world.audits and "1 written, 0 retired" in caplog.text
+    assert f"repo document {uri} kept: changed since it was read" in caplog.text
+    assert (world.brought.head, world.brought.repo_id) == (world.head, RID)
+
+
+async def test_the_retirement_names_the_revision_it_read_to_the_delete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `knowledge.delete`, as the retirement sends it, tombstones a head at
+    another revision than the leg read. Fails too when an edit that numbers no revision
+    (a title, without `reindex`) between the read and the delete keeps the leg's
+    document."""
+    store = _Claimed(monkeypatch)
+    await _upsert("first text")
+    store.documents[URI] = store.documents[URI].model_copy(update={"actor": leg.ACTOR})
+    audits: list[Any] = []
+    after_read: list[Any] = []
+
+    async def read(org: str, ns: str, uri: str) -> Any:
+        doc = store.documents[uri]
+        await after_read.pop()()
+        return doc
+
+    async def audited(event: str, **kw: Any) -> str:
+        audits.append((event, kw["actor"], kw["subject"]))
+        return ""
+
+    async def another_writer_lands() -> None:
+        held = store.documents[URI]
+        theirs = {
+            "version": held.version + 100,
+            "revision": held.revision + 1,
+            "content": "theirs",
+            "actor": "human:alice@example.com",
+        }
+        store.documents[URI] = held.model_copy(update=theirs)
+
+    async def a_title_is_edited() -> None:
+        edit = KnowledgeUpdateMetadataInput(org="o", namespace="n", source_uri=URI, title="New")
+        await writes.handle_knowledge_update_metadata(edit)
+
+    monkeypatch.setattr(address_copies, "held", read)
+    monkeypatch.setattr(audit, "emit", audited)
+    cfg = SimpleNamespace(org="o", namespace="n")
+
+    after_read.append(a_title_is_edited)
+    assert await leg._retire(cfg, URI) is True
+    gone = store.documents[URI]
+    assert (gone.revision, gone.title, gone.superseded_at is not None) == (1, "New", True)
+    assert audits == [("knowledge.delete", leg.ACTOR, {"source_uri": URI})]
+
+    await _upsert("second text")
+    live = store.documents[URI]
+    store.documents[URI] = live.model_copy(update={"actor": leg.ACTOR})
+    after_read.append(another_writer_lands)
+    assert await leg._retire(cfg, URI) is False
+    head = store.documents[URI]
+    assert (head.content, head.actor, head.superseded_at) == (
+        "theirs",
+        "human:alice@example.com",
+        None,
+    )
+    assert len(audits) == 1
+
+
+async def test_a_document_no_write_numbered_is_retired_without_a_named_revision(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the retirement names revision 0 for a document no write numbered:
+    `knowledge.delete` reads 0 as "nothing is live" and keeps the document for good."""
+    world.commit({"README.md": "# Handbook\n\nText.\n"})
+    world.option()
+    uri = world.leg_document(FORMER_RID, "docs/a.md")
+    world.docs[uri].revision = 0
+    named: list[int | None] = []
+    delete = writes.handle_knowledge_delete
+
+    async def delete_seeing(request: Any, **kw: Any) -> Any:
+        named.append(request.expected_revision)
+        return await delete(request, **kw)
+
+    monkeypatch.setattr(writes, "handle_knowledge_delete", delete_seeing)
+    await world.run()
+    assert named == [None] and world.retired == [uri] and uri not in world.docs
 
 
 async def test_an_entry_whose_remote_names_no_id_keeps_no_documents(world: World) -> None:
@@ -1007,6 +1327,15 @@ async def test_the_head_row_names_the_id_the_documents_were_brought_under() -> N
     for value in (None, 7, True, [RID], {"id": RID}):
         assert docs.brought("abc", json.dumps({"repo_id": value})).repo_id is None
     assert docs.brought(None, None) == docs.Brought() and docs.Brought().repo_id is None
+
+
+async def test_an_address_names_its_files_path() -> None:
+    """Fails when the path read from an address stops at a `:` of the path, keeps the
+    id, or reads a path from an address that names none: the pass would pair a file
+    with another file's former document."""
+    assert docs.path_of(docs.address(RID, "docs/runbook.md")) == "docs/runbook.md"
+    assert docs.path_of(docs.address(FORMER_RID, "notes/a:b.md")) == "notes/a:b.md"
+    assert docs.path_of(docs.address_prefix(RID)) == "" and docs.path_of("repo-doc:") == ""
 
 
 async def test_removing_the_repository_retires_them(world: World) -> None:
@@ -1263,8 +1592,9 @@ async def test_a_pass_cut_by_its_budget_resumes_by_comparison(world: World) -> N
     world.commit({f"docs/{name}.md": f"# {name}\n\nText.\n" for name in "abcde"})
     world.option()
 
-    # One check before the page read, then one before each write: two files land.
-    result = await world.run(_Budget(units=3))
+    # One check before the page read, one before the read of the former addresses a
+    # pass under no head row makes, then one before each write: two files land.
+    result = await world.run(_Budget(units=4))
     assert world.written == [_uri("docs/a.md"), _uri("docs/b.md")]
     assert result.partial and result.resume == f"{ORG}/{NS}:documents@2/5"
     assert docs.HEAD_KEY not in world.state
