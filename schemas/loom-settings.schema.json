@@ -7144,12 +7144,12 @@
           "default": 500,
           "minimum": 1,
           "type": "integer",
-          "description": "Deliveries one publication lane pass claims (a tenth in outage mode), the audit rows one delivery pass publishes, the jobs of each publish kind one round of its publish loop claims, the rows one retention sweep batch deletes, and the revisions one payload clearing batch checks."
+          "description": "Deliveries one publication lane pass or security mirror sender pass claims (a tenth in outage mode), the audit rows one delivery pass publishes, the jobs of each publish kind one round of its publish loop claims, the rows one retention sweep batch deletes, and the revisions one payload clearing batch checks."
         },
         "pg_delivery_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "Publication of committed memory revisions (the publication lanes, which every serving process runs) and knowledge documents a request did not publish (the pg_delivery and knowledge_pg_delivery workers). Off, a memory write's publication stays pending: memory.set and the other writes answer PUBLICATION_PENDING at their commit, a copy of a head (a pin, a restore) answers done, and the rows reach ClickHouse only when an admission or a search waiting on their namespace sends them. The retention sweep workers run whatever it says."
+          "description": "Publication of committed memory revisions (the publication lanes, which every serving process runs), of the security mirrors' rows (their senders) and of knowledge documents a request did not publish (the pg_delivery and knowledge_pg_delivery workers). Off, a memory write's publication stays pending: memory.set and the other writes answer PUBLICATION_PENDING at their commit, a copy of a head (a pin, a restore) answers done, and the rows reach ClickHouse only when an admission or a search waiting on their namespace sends them; a mirror's rows stay owed and its reads answer MIRROR_BEHIND. The retention sweep workers run whatever it says."
         },
         "pg_delivery_idle_interval_seconds": {
           "default": 10,
@@ -7165,13 +7165,13 @@
           "default": 30,
           "minimum": 5,
           "type": "integer",
-          "description": "Seconds the knowledge delivery worker holds a knowledge document's delivery before another may take it; also the lease of each publish job the delivery worker's publish loop claims, and half of it bounds that loop's pass; also the lease of a content send's delivery row (evidence, chunks, user corrections, search documents no delivery owes), which an erasure waits out when its sender stopped; also how long the conflict resolver sets aside a row whose flagged peer is not yet in ClickHouse."
+          "description": "Seconds the knowledge delivery worker holds a knowledge document's delivery, and a security mirror's sender its claimed rows, before another may take them; also the lease of each publish job the delivery worker's publish loop claims, and half of it bounds that loop's pass; also the lease of a content send's delivery row (evidence, chunks, user corrections, search documents no delivery owes), which an erasure waits out when its sender stopped; also how long the conflict resolver sets aside a row whose flagged peer is not yet in ClickHouse."
         },
         "pg_delivery_max_attempts": {
           "default": 10,
           "minimum": 1,
           "type": "integer",
-          "description": "Times a delivery is tried before it is parked: a search document it cannot build is published as a stub for the embedding worker; a memory row ClickHouse keeps refusing is left out of claims and of its namespace's watermark, and counted in /v1/health?include=postgres (`postgres.parked_deliveries`). An audit row waiting in the outbox (a row an erasure moved there, or one a claim deferred because the holder it replaced may still insert it) is parked the same way (`postgres.parked_audits`), and so is a knowledge document's row (`postgres.parked_knowledge_deliveries`) and a task event in loom.task_outbox (`postgres.backlog.task_outbox`). An unavailable ClickHouse counts no attempt. Publish jobs have no attempts cap and are never parked."
+          "description": "Times a delivery is tried before it is parked: a search document it cannot build is published as a stub for the embedding worker; a memory row ClickHouse keeps refusing is left out of claims and of its namespace's watermark, and counted in /v1/health?include=postgres (`postgres.parked_deliveries`). An audit row waiting in the outbox (a row an erasure moved there, or one a claim deferred because the holder it replaced may still insert it) is parked the same way (`postgres.parked_audits`), and so is a knowledge document's row (`postgres.parked_knowledge_deliveries`) and a task event in loom.task_outbox (`postgres.backlog.task_outbox`). A security mirror's row ClickHouse refused alone is parked still owed, so its org's reads of the mirror answer MIRROR_BEHIND (`postgres.parked_mirror_deliveries`). An unavailable ClickHouse counts no attempt. Publish jobs have no attempts cap and are never parked."
         },
         "pg_durability": {
           "default": "synchronous",
@@ -7205,6 +7205,12 @@
           "minimum": 0,
           "type": "number",
           "description": "Seconds before its lease ends that a publisher stops sending, for clock drift and the time a send takes to leave the process; under Postgres, shorter than both leases (`LOOM_PG_PUBLISH_LEASE_SECONDS`, `LOOM_PG_DELIVERY_LEASE_SECONDS`)."
+        },
+        "pg_mirror_wait_s": {
+          "default": 2.0,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "Seconds a ClickHouse read of a security mirror waits for the orgs it reads to owe nothing more to it before answering 503 MIRROR_BEHIND, and an explicit write of a mirrored head waits for its row to land before answering 503 PUBLICATION_PENDING."
         },
         "pg_payload_clear_enabled": {
           "default": false,
@@ -7258,7 +7264,7 @@
           "maximum": 2000,
           "minimum": 0,
           "type": "integer",
-          "description": "Ms between the starts of a publication lane's passes, at least 50: how long a commit can wait for its first send."
+          "description": "Ms between the starts of a publication lane's passes, and of a security mirror sender's passes while none is due, at least 50: how long a commit can wait for its first send."
         },
         "pg_publish_lanes": {
           "default": 2,
