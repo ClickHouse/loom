@@ -329,12 +329,12 @@ What a client gets with and without a plugin is in
   writes as the agent it already has, else the agent its id names, else the default
   agent. The kept agent, the reading-rule mark and the claimed-run check are kept
   in-process and bounded. A caller keeps the agents of at most a sixty-fourth of the
-  kept sessions, and at least one: 64 at the default cap of 4,096 entries, which
-  `LOOM_PROCESS_CACHE_ENTRIES` sets for `transport.mcp_agents`. An `initialize` that
-  keeps an agent under an id not yet kept drops the caller's own least recently used
-  sessions first, and one under an id already kept drops none. A session whose kept
-  agent was dropped writes as the agent its id names, else the default agent, until
-  it sends `initialize` again.
+  cache's cap, and at least one: 64 at the default cap of 4,096 entries, which
+  `LOOM_PROCESS_CACHE_ENTRIES` sets for `transport.mcp_agents`. For a caller at that
+  share, an `initialize` that keeps an agent under an id not yet kept drops the
+  caller's own least recently used session first; one under an id already kept drops
+  none. A session whose kept agent was dropped writes as the agent its id names, else
+  the default agent, until it sends `initialize` again.
 - **Identity defaults.** Tool calls usually carry only the action's arguments. The
   server fills `org` from the token (an org-wide or org-less token's is the sign-up org,
   `LOOM_SELF_SIGNUP_ORG`) and `namespace` and `agent` from the caller's default
