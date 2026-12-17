@@ -34,9 +34,10 @@ whose former document is under legal hold, or whose namespace's holds cannot be 
 is written as a new document. After the writes the comparison retires every other
 document of this actor at a `repo-doc:` address of the namespace whose id is not the
 entry's; a file whose address under the new id another writer holds keeps no document
-of the leg. Such a comparison first writes the head row with no id, which is never a
-short cut: a pass that is cut while a file has documents under two ids, or under the
-former one alone, is repeated whatever id the entry holds next.
+of the leg. A comparison under another id than the head row names first writes the row
+with no id, which is never a short cut: a pass that is cut while a file has documents
+under two ids, or under the former one alone, is repeated whatever id the entry holds
+next.
 
 A retirement names the revision it read: a document another write changed since is
 kept, as one under legal hold is, and a later comparison retires it if it is still
