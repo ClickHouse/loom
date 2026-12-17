@@ -431,7 +431,7 @@ def test_a_repository_retirement_keeps_a_held_document_and_logs_why(
     from server.code.app.index import repo_documents
 
     async def ours(org: str, ns: str, uri: str) -> Any:
-        return SimpleNamespace(actor=repo_documents.ACTOR)
+        return SimpleNamespace(actor=repo_documents.ACTOR, revision=1)
 
     async def refused(input: Any, *, review_route: str = "") -> Any:
         raise refusal
@@ -442,6 +442,25 @@ def test_a_repository_retirement_keeps_a_held_document_and_logs_why(
     with caplog.at_level("INFO", logger=repo_documents.logger.name):
         assert asyncio.run(repo_documents._retire(cfg, "docs://a/1")) is False
     assert f"repo document docs://a/1 kept: {refusal.code}" in caplog.text
+
+
+def test_a_repository_pass_reads_which_former_documents_no_hold_covers(
+    held: HoldsWorld, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a document a hold covers, by its source or by its address, is answered
+    as free, or when holds that cannot be read answer any document as free: its file
+    would be written as replacing a document the pass then keeps. Fails too when no
+    log line says the holds were unread, or when it lists the addresses."""
+    from server.knowledge.app import address_copies
+
+    uris = ["docs://a/1", "docs://free", "docs://contract.pdf", "docs://a/2", "docs://none"]
+    with caplog.at_level("INFO", logger=address_copies.__name__):
+        assert asyncio.run(address_copies.unheld(ORG, NS, uris)) == ["docs://free", "docs://none"]
+        assert not caplog.text
+        held.unreadable = True
+        assert asyncio.run(address_copies.unheld(ORG, NS, uris)) == []
+    assert f"documents of {ORG}/{NS} held: HOLDS_UNREADABLE" in caplog.text
+    assert "docs://" not in caplog.text
 
 
 # ---- the writes' retag checks, before the claim and under it ----

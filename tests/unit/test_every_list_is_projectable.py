@@ -59,6 +59,9 @@ UNPROJECTED: dict[str, str] = {
     "ConflictsAllowlistListInput": "a short admin list",
     "ConversationListInput": "messages carry content; a caller reads them whole",
     "ErasureListInput": "an admin history list read whole",
+    "ErasureSuppressionsListInput": (
+        "an admin list of short count entries, one per erased person, read whole"
+    ),
     "FactsListInput": "graph rows read whole by the explorer",
     "GrantsListInvitesInput": "seven short fields per open invitation, none of them text",
     "KnowledgeDedupListInput": "an admin list read whole",
