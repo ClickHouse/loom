@@ -27,6 +27,7 @@
   <a href="#what-loom-is-for">What Loom is for</a> ·
   <a href="#measured-results">Benchmarks</a> ·
   <a href="#get-started">Get started</a> ·
+  <a href="https://loom.clickhouse.com/docs/guides/compare-coding-agent-memory">Compare memory tools</a> ·
   <a href="https://loom.clickhouse.com/docs">Documentation</a>
 </p>
 
