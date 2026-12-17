@@ -51,8 +51,13 @@ copied once too, by `loom migrate` or that boot, into Postgres heads that ClickH
 then projects (`server/knowledge/app/threads_boot.py`). Service-account tokens and bots are
 copied whole, revoked and disabled ones too, since a revocation still reaches what their
 tokens made. Namespace invitations are copied for as long as the ClickHouse TTL keeps them,
-a week past their expiry, so a user's erasure still finds the ones that user made.
-ClickHouse-only reads and writes those tables in ClickHouse as before.
+a week past their expiry, so a user's erasure still finds the ones that user made. Every
+unexpired revocation is copied, its text stored escaped so none is skipped, and the boot
+stops if a page's revocations did not all land. OAuth clients registered within 90 days,
+unexpired refresh grants and owed revocations are copied, then ClickHouse's partition of
+refresh grants is dropped, so no identity provider token sealed under a root a later reseal
+retires stays in ClickHouse. ClickHouse-only reads and writes those tables in ClickHouse as
+before.
 
 ## The rules
 
@@ -6583,6 +6588,9 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      the namespace registry into its Postgres head and keeps the ClickHouse table as the
      head's mirror (rule 445), `heads_copied:conflict_allowlist`, which copies the live
      conflict allowlist pairs and keeps the ClickHouse table (rule 440),
+     `table_copied:revoked_tokens`, which copies every unexpired revocation,
+     `table_copied:oauth_state`, which copies the live OAuth clients, refresh grants and
+     owed revocations and drops ClickHouse's partition of refresh grants,
      `heads_copied:document_catalog` and `heads_copied:document_uploaders`, the document
      catalog's and upload records' copies (rule 417),
      `queue_carried:memory_projection_failures`, which copies the active and abandoned

@@ -21,9 +21,14 @@ The table is ReplacingMergeTree ORDER BY jti: the newest row per key governs.
 Failure semantics: until the first successful read `loaded()` is False and
 `verify_token` refuses every token (503, retryable) — an empty set would let
 revoked tokens through. After it, a failed refresh keeps the last good
-snapshot for up to `jwt_revocation_max_stale_seconds`, so a short ClickHouse
-outage does not take authentication down with it; past that bound every
+snapshot for up to `jwt_revocation_max_stale_seconds`, so a short outage of the
+store does not take authentication down with it; past that bound every
 token is refused again (503) until a refresh lands.
+
+Under the Postgres authority the revocations are rows of `loom.revoked_tokens` in
+Postgres, and owed revocations rows of its `loom.oauth_state` (`server.auth.pg_revocation`),
+copied from ClickHouse at the upgrade's boot (`copy_step`); a Postgres outage then stales
+the snapshot as a ClickHouse one does under ClickHouse-only, which keeps its tables.
 """
 
 from __future__ import annotations
@@ -38,8 +43,8 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from server.core import readiness
-from server.core.principals import ID_PATTERN, USER
+from server.core import mode_steps, pg, readiness
+from server.core.principals import ID_PATTERN, USER, org_of_end_user_revocation
 
 log = logging.getLogger(__name__)
 
@@ -128,7 +133,7 @@ _loaded_at = 0.0
 
 
 def loaded() -> bool:
-    """True once this process holds a revocation snapshot read from CH."""
+    """True once this process holds a revocation snapshot read from its store."""
     return _loaded
 
 
@@ -213,6 +218,10 @@ async def revoked_outright(jti: str) -> bool:
 
     if is_revoked(jti):
         return True
+    if pg.enabled():
+        from server.auth import pg_revocation
+
+        return await pg_revocation.revoked_outright([jti, SCIM_PREFIX + jti], jti)
     with own_write_reads():  # written a moment ago, maybe through another replica
         row = await get_client().query_one(
             """
@@ -229,25 +238,10 @@ async def revoked_outright(jti: str) -> bool:
 
 
 async def refresh() -> None:
-    """Re-read the revocation set from CH and replace the in-memory copy."""
-    from server.core.ch import get_client
-
+    """Re-read the revocation set from its store and replace the in-memory copy."""
     global _revoked_jtis, _revoked_folded, _revoked_before, _cut_off, _loaded, _loaded_at
     try:
-        ch = get_client()
-        # A session whose revocation could not be written gets a
-        # revocation_owed row instead (oauth_store.owe_revocation), which
-        # stands in for it for 30 days, the longest a session revocation lasts.
-        rows = await ch.query_all(
-            """
-            SELECT jti, issued_before, version FROM loom.revoked_tokens FINAL
-            WHERE expires_at > now()
-            UNION ALL
-            SELECT id AS jti, NULL AS issued_before, toUInt64(0) AS version
-            FROM loom.oauth_state FINAL
-            WHERE record_type = 'revocation_owed' AND expires_at > toUInt32(now())
-            """,
-        )
+        rows = await _read_snapshot()
         full: set[str] = set()
         before: dict[str, int] = {}
         operator: dict[str, int] = {}
@@ -280,12 +274,35 @@ async def refresh() -> None:
         _revoked_before, _cut_off = before, operator
         _loaded = True
         _loaded_at = time.monotonic()
-    except Exception as e:  # noqa: BLE001 — keep the last revocation set on a CH glitch
+    except Exception as e:  # noqa: BLE001 — keep the last revocation set on a store glitch
         log.warning(
             "revocation list fetch failed: %s — keeping last set of %d entries.",
             e,
             len(_revoked_jtis),
         )
+
+
+async def _read_snapshot() -> list[dict[str, Any]]:
+    """Every unexpired revocation and owed revocation: each key, its cutoff and version.
+    A session whose revocation could not be written gets a revocation_owed row instead
+    (oauth_store.owe_revocation), which stands in for it for 30 days, the longest a session
+    revocation lasts."""
+    from server.core.ch import get_client
+
+    if pg.enabled():
+        from server.auth import pg_revocation
+
+        return await pg_revocation.snapshot()
+    return await get_client().query_all(
+        """
+        SELECT jti, issued_before, version FROM loom.revoked_tokens FINAL
+        WHERE expires_at > now()
+        UNION ALL
+        SELECT id AS jti, NULL AS issued_before, toUInt64(0) AS version
+        FROM loom.oauth_state FINAL
+        WHERE record_type = 'revocation_owed' AND expires_at > toUInt32(now())
+        """,
+    )
 
 
 def _cutoff_seconds(raw: Any) -> int | None:
@@ -320,7 +337,7 @@ async def revoke(
     token leaked, the re-mint from an hour ago stays". `expires_at` is when
     the revocation may lapse — the token's own `exp`; None (a token without
     `exp`) keeps the row as long as the table can. Returns the row as
-    written. Raises on a CH failure (the caller decides how to report it; a
+    written. Raises on a store failure (the caller decides how to report it; a
     revocation that did not land must not look landed).
     """
     token_id = str(token_id or "").strip()
@@ -374,6 +391,20 @@ async def _write(
     expires_at = revocation_expiry(expires_at)
     if issued_before is not None and issued_before.tzinfo is not None:
         issued_before = issued_before.astimezone(UTC).replace(tzinfo=None)
+    if pg.enabled():
+        from server.auth import pg_revocation
+
+        written = await pg_revocation.write(
+            key,
+            expires_at=expires_at,
+            reason=reason or "",
+            revoked_by=revoked_by or "",
+            issued_before=issued_before,
+        )
+        remember_row(written)
+        if reread:
+            await refresh()
+        return written
     row: dict[str, Any] = {
         "jti": key,
         "revoked_at": now,
@@ -425,8 +456,20 @@ async def record_cutoff(
         if current is not None and as_aware_utc(current["issued_before"]) >= issued_before:
             remember_row(current)
             return current, True
-        now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
         cutoff = issued_before.astimezone(UTC).replace(tzinfo=None)
+        if pg.enabled():
+            from server.auth import pg_revocation
+
+            written = await pg_revocation.write(
+                CUTOFF_PREFIX + subject,
+                expires_at=revocation_expiry(None),
+                reason=reason,
+                revoked_by=revoked_by,
+                issued_before=cutoff,
+            )
+            remember_row(written)
+            return written, False
+        now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
         version = await _next_version(CUTOFF_PREFIX + subject)
         row: dict[str, Any] = {
             "jti": CUTOFF_PREFIX + subject,
@@ -463,6 +506,10 @@ async def stored(key: str) -> dict[str, Any] | None:
     `CUTOFF_PREFIX` or `SCIM_PREFIX`), read as of every write that landed."""
     from server.core.ch import get_client, own_write_reads
 
+    if pg.enabled():
+        from server.auth import pg_revocation
+
+        return await pg_revocation.stored(key)
     with own_write_reads():
         row = await get_client().query_one(
             """
@@ -538,14 +585,14 @@ def kills(cutoff: int | None, issued_at: int) -> bool:
 
 
 async def subjects_revoked(subjects: list[str], *, issued_at: int) -> bool:
-    """`is_revoked` for any of `subjects`, read from ClickHouse in one query:
+    """`is_revoked` for any of `subjects`, read from the store in one query:
     a token minting path cannot wait for this process's snapshot to see a
     `revoke-token`."""
     return any(kills(c, issued_at) for c in (await cutoffs(subjects)).values())
 
 
 async def cutoffs(subjects: list[str], *, permanent: bool = False) -> dict[str, int | None]:
-    """Each of `subjects` that is revoked, read from ClickHouse as `refresh`
+    """Each of `subjects` that is revoked, read from the store as `refresh`
     reads it: None when outright, else the cutoff (unix seconds) a token must
     be issued at or after to live. `permanent` excludes temporary suspensions."""
     found: dict[str, int | None] = {}
@@ -564,8 +611,8 @@ async def cutoffs(subjects: list[str], *, permanent: bool = False) -> dict[str, 
 
 
 async def scim_revocations(subjects: list[str]) -> dict[str, dict[str, Any]]:
-    """SCIM's revocation of each of `subjects` that has one, read from
-    ClickHouse: its `issued_before` (None when outright), `revoked_by` and
+    """SCIM's revocation of each of `subjects` that has one, read from the
+    store: its `issued_before` (None when outright), `revoked_by` and
     `revoked_at`."""
     if not subjects:
         return {}
@@ -580,9 +627,14 @@ def _keys_of(subjects: list[str]) -> list[str]:
 
 async def _read_revocations(keys: list[str]) -> list[dict[str, Any]]:
     """The unexpired revocation rows for `keys`, read as of every write that
-    landed, on whichever replica the read reaches."""
+    landed, on whichever replica the read reaches (Postgres's primary under the
+    Postgres authority)."""
     from server.core.ch import get_client, own_write_reads
 
+    if pg.enabled():
+        from server.auth import pg_revocation
+
+        return await pg_revocation.rows_of(keys)
     with own_write_reads():
         return await get_client().query_all(
             """
@@ -605,7 +657,7 @@ def _as_pattern(prefix: str) -> str:
 # else ''. It answers what `list_active` gives a row as `org` and what
 # `principals.org_of_end_user_revocation` gives its subject. An org admin removal's key
 # with no org to read, which no writer stores, answers NULL: it equals no org, so a
-# listing kept to a caller's orgs leaves the row out.
+# listing kept to a caller's orgs leaves the row out. `_key_org` reads it in Python.
 _NAMED_ORG = (
     "if(match(jti, {oa:String}), nullIf(extract(jti, {oa_re:String}), ''),"
     " extract(jti, {user_re:String}))"
@@ -625,6 +677,7 @@ _NAMED_ORG_PARAMS = {
 # (`authz.check_acted_for`). A row follows the org of the bot's registry row
 # (`loom.machine_identities`). An `sa:` subject the registry holds no row for is no bot's
 # and names no org: a person's own token is `sa:<name>-<6 hex>`, a name no bot may take.
+# `_key_bot` reads it in Python.
 _NAMED_BOT = "extract(lower(jti), {bot_re:String})"
 _NAMED_BOT_PARAMS = {
     "bot_re": f"^(?:{_as_pattern(CUTOFF_PREFIX)}|{_as_pattern(SCIM_PREFIX)})?sa:([^:]+)"
@@ -634,9 +687,38 @@ _NAMED_BOT_PARAMS = {
 # reads one, else ''. The subject is stored bare by a token that ends itself (a bot's or an
 # agent's own, `/oauth/revoke`), after `admin:` by the platform-admin routes and after
 # `process:` or `human:` by an op (`trust.actor_for`). Such a row follows the org of the
-# revoker's registry row too, whatever its key names.
+# revoker's registry row too, whatever its key names. `_revoker_bot` reads it in Python.
 _REVOKER_BOT = "extract(lower(revoked_by), {by_re:String})"
 _REVOKER_BOT_PARAMS = {"by_re": "^(?:admin:|process:|human:)?sa:([^:]+)"}
+_REVOKER_PREFIXES = ("admin:", "process:", "human:")
+
+
+def _key_org(key: str) -> str | None:
+    """`_NAMED_ORG` of a stored key, for the rows Postgres holds under its authority."""
+    if key.startswith(CUTOFF_PREFIX + ORG_ADMIN_PREFIX):
+        org, slash, _ = key.removeprefix(CUTOFF_PREFIX + ORG_ADMIN_PREFIX).partition("/")
+        return org if slash and org else None
+    return org_of_end_user_revocation(key.removeprefix(CUTOFF_PREFIX).removeprefix(SCIM_PREFIX))
+
+
+def _bot_of(subject: str) -> str:
+    """The bot of an `sa:` subject, read as the acted-for gate reads it, else ''."""
+    folded = subject.lower()
+    return folded.removeprefix("sa:").partition(":")[0] if folded.startswith("sa:") else ""
+
+
+def _key_bot(key: str) -> str:
+    """`_NAMED_BOT` of a stored key."""
+    return _bot_of(key.removeprefix(CUTOFF_PREFIX).removeprefix(SCIM_PREFIX))
+
+
+def _revoker_bot(revoked_by: str) -> str:
+    """`_REVOKER_BOT` of a stored revoker."""
+    folded = revoked_by.lower()
+    for prefix in _REVOKER_PREFIXES:
+        if folded.startswith(prefix):
+            return _bot_of(folded.removeprefix(prefix))
+    return _bot_of(folded)
 
 
 def _active_where(subject: str | None, since: datetime | None) -> tuple[str, dict[str, Any]]:
@@ -660,31 +742,30 @@ def _active_where(subject: str | None, since: datetime | None) -> tuple[str, dic
     return where, params
 
 
-async def _bots_named(where: str, params: dict[str, Any]) -> list[str]:
-    """The bots the rows of `where` name or were revoked by (`_NAMED_BOT`, `_REVOKER_BOT`)."""
-    from server.core.ch import get_client
+async def _pg_active(
+    subject: str | None, since: datetime | None, limit: int | None
+) -> list[dict[str, Any]]:
+    """The unexpired rows Postgres holds for `subject` and `since`, newest first, each `jti`
+    its revocation key."""
+    from server.auth import pg_revocation
 
-    rows = await get_client().query_all(
-        f"SELECT DISTINCT arrayJoin([{_NAMED_BOT}, {_REVOKER_BOT}]) AS bot"
-        f" FROM loom.revoked_tokens FINAL WHERE {where}",
-        params={**params, **_NAMED_BOT_PARAMS, **_REVOKER_BOT_PARAMS},
-    )
-    return [str(r["bot"]) for r in rows if r["bot"]]
+    keys = None if subject is None else _keys_of([subject])
+    return await pg_revocation.active(keys, subject, since, limit)
 
 
 async def _of_orgs(rows: list[dict[str, Any]], orgs: Sequence[str]) -> list[dict[str, Any]]:
-    """`rows` without those whose bot or revoker's bot (`bot`, `by_bot`) the Postgres
-    registry holds in an org not of `orgs`, each without those two columns."""
+    """`rows` without those that name an org not of `orgs` (`_key_org`) and those whose bot
+    or revoker's bot the Postgres registry holds in an org not of `orgs`."""
     from server.auth import pg_machines
 
-    named = {r[column] for r in rows for column in ("bot", "by_bot")} - {""}
-    held = await pg_machines.orgs_of(sorted(named))
-    kept = []
-    for r in rows:
-        bots = (r.pop("bot"), r.pop("by_bot"))
-        if all(b not in held or held[b] in orgs for b in bots):
-            kept.append(r)
-    return kept
+    named = [r for r in rows if _key_org(str(r["jti"])) in ("", *orgs)]
+    pairs = [(_key_bot(str(r["jti"])), _revoker_bot(str(r["revoked_by"]))) for r in named]
+    held = await pg_machines.orgs_of(sorted({b for pair in pairs for b in pair} - {""}))
+    return [
+        r
+        for r, pair in zip(named, pairs, strict=True)
+        if all(b not in held or held[b] in orgs for b in pair)
+    ]
 
 
 async def named_orgs(subject: str | None = None, *, since: datetime | None = None) -> list[str]:
@@ -692,20 +773,18 @@ async def named_orgs(subject: str | None = None, *, since: datetime | None = Non
     caller that lists only the rows of the orgs it may read: the org a key names
     (`_NAMED_ORG`), and the org of each registered bot a key names (`_NAMED_BOT`) or a
     revoker is (`_REVOKER_BOT`)."""
-    from server.core import pg
     from server.core.ch import get_client
 
-    where, params = _active_where(subject, since)
     if pg.enabled():
         from server.auth import pg_machines
 
-        rows = await get_client().query_all(
-            f"SELECT DISTINCT {_NAMED_ORG} AS org FROM loom.revoked_tokens FINAL"
-            f" WHERE {where} AND {_NAMED_ORG} != ''",
-            params={**params, **_NAMED_ORG_PARAMS},
-        )
-        bots = await pg_machines.orgs_of(await _bots_named(where, params))
-        return sorted({str(r["org"]) for r in rows} | set(bots.values()))
+        rows = await _pg_active(subject, since, None)
+        bots = {_key_bot(str(r["jti"])) for r in rows}
+        bots |= {_revoker_bot(str(r["revoked_by"])) for r in rows}
+        held = await pg_machines.orgs_of(sorted(bots - {""}))
+        named = {org for r in rows if (org := _key_org(str(r["jti"])))}
+        return sorted(named | set(held.values()))
+    where, params = _active_where(subject, since)
     rows = await get_client().query_all(
         f"""
         SELECT DISTINCT org FROM (
@@ -745,42 +824,14 @@ async def list_active(
     an `sa:` subject the registry holds no row for names no org and is listed) and
     without the rows such a bot or agent revoked (`_REVOKER_BOT`); at most `limit` of
     the rows left."""
-    from server.core import pg
-    from server.core.ch import get_client
-
-    where, params = _active_where(subject, since)
-    columns = "jti, revoked_at, expires_at, reason, revoked_by, issued_before"
-    # Under the Postgres authority the bot registry is a Postgres table: the rows are read
-    # whole with their bots, then judged against these orgs and cut to `limit` here, so the
-    # rows judged are the rows listed.
-    judged = orgs if pg.enabled() else None
-    if orgs is not None:
-        where += f" AND ({_NAMED_ORG} = '' OR {_NAMED_ORG} IN {{orgs:Array(String)}})"
-        params |= {**_NAMED_ORG_PARAMS, **_NAMED_BOT_PARAMS, **_REVOKER_BOT_PARAMS}
-        params["orgs"] = list(orgs)
-        if judged is not None:
-            columns += f", {_NAMED_BOT} AS bot, {_REVOKER_BOT} AS by_bot"
-        else:
-            others = (
-                "(SELECT name FROM loom.machine_identities FINAL"
-                " WHERE org NOT IN {orgs:Array(String)})"
-            )
-            where += f" AND {_NAMED_BOT} NOT IN {others} AND {_REVOKER_BOT} NOT IN {others}"
-    bound = ""
-    if limit is not None and judged is None:
-        bound, params["lim"] = "LIMIT {lim:UInt32}", int(limit)
-    rows = await get_client().query_all(
-        f"""
-        SELECT {columns}
-        FROM loom.revoked_tokens FINAL
-        WHERE {where}
-        ORDER BY revoked_at DESC
-        {bound}
-        """,
-        params=params,
-    )
-    if judged is not None:
-        rows = (await _of_orgs(rows, judged))[:limit]
+    if not pg.enabled():
+        rows = await _ch_active(subject, since, limit, orgs)
+    elif orgs is None:
+        rows = await _pg_active(subject, since, limit)
+    else:
+        # The rows are read whole, then judged against these orgs and cut to `limit` here,
+        # so the rows judged are the rows listed.
+        rows = (await _of_orgs(await _pg_active(subject, since, None), orgs))[:limit]
     out = []
     for r in rows:
         key = str(r["jti"])
@@ -798,6 +849,36 @@ async def list_active(
     return out
 
 
+async def _ch_active(
+    subject: str | None, since: datetime | None, limit: int | None, orgs: Sequence[str] | None
+) -> list[dict[str, Any]]:
+    """`list_active`'s rows under ClickHouse-only, each `jti` its revocation key."""
+    from server.core.ch import get_client
+
+    where, params = _active_where(subject, since)
+    if orgs is not None:
+        others = (
+            "(SELECT name FROM loom.machine_identities FINAL WHERE org NOT IN {orgs:Array(String)})"
+        )
+        where += f" AND ({_NAMED_ORG} = '' OR {_NAMED_ORG} IN {{orgs:Array(String)}})"
+        where += f" AND {_NAMED_BOT} NOT IN {others} AND {_REVOKER_BOT} NOT IN {others}"
+        params |= {**_NAMED_ORG_PARAMS, **_NAMED_BOT_PARAMS, **_REVOKER_BOT_PARAMS}
+        params["orgs"] = list(orgs)
+    bound = ""
+    if limit is not None:
+        bound, params["lim"] = "LIMIT {lim:UInt32}", int(limit)
+    return await get_client().query_all(
+        f"""
+        SELECT jti, revoked_at, expires_at, reason, revoked_by, issued_before
+        FROM loom.revoked_tokens FINAL
+        WHERE {where}
+        ORDER BY revoked_at DESC
+        {bound}
+        """,
+        params=params,
+    )
+
+
 async def load_at_boot() -> None:
     """One refresh at process start so `is_revoked` has a real set from the
     first request. If it fails, tokens are refused as not verifiable until a
@@ -809,7 +890,7 @@ def start_refresh_loop(
     interval_s: float, *, name: str = "loom-revocation-refresh"
 ) -> asyncio.Task[None]:
     """Refresh this process's snapshot every `interval_s` seconds until the
-    task is cancelled. `refresh` swallows CH errors, so the loop only ends on
+    task is cancelled. `refresh` swallows the store's errors, so the loop only ends on
     cancellation."""
     period = max(1.0, float(interval_s))
 
@@ -825,3 +906,52 @@ def start_refresh_loop(
                 log.exception("revocation refresh loop: unexpected error; continuing")
 
     return asyncio.get_running_loop().create_task(_run(), name=name)
+
+
+# -- the one-time step of the upgrade's boot (`boot.MODE_STEPS`) ---------------------------
+
+STEP = "table_copied:revoked_tokens"
+_COPY_PAGE = 5000  # not a setting: one read and one transaction of a step run once
+
+
+def copy_step(ch: Any) -> mode_steps.Step:
+    """The one-time step that copies every unexpired revocation from ClickHouse into
+    Postgres, a page of keys at a time from the last key copied. No erasure reaches a
+    revocation, which holds no memory content, so it leaves no saga's scope out. It clears
+    nothing: no build reads ClickHouse's rows under the Postgres authority, and its TTL
+    drops them."""
+    from server.auth import pg_revocation
+
+    async def page(after: str | None) -> mode_steps.Page:
+        rows = await _copy_page(ch, after, _COPY_PAGE)
+        if not rows:
+            return mode_steps.Page(None, None)
+        last = rows[-1]["cursor"] if len(rows) == _COPY_PAGE else None
+        return mode_steps.Page(lambda conn: pg_revocation.copy_rows(conn, rows), last)
+
+    return mode_steps.Step(page)
+
+
+async def _copy_page(ch: Any, after: str | None, limit: int) -> list[dict[str, Any]]:
+    """The next `limit` unexpired revocations after the key whose hex is `after`, in key
+    order. The cursor is the key's bytes: a key starting with a NUL binds as no string."""
+    rows: list[dict[str, Any]] = await ch.query_all(
+        "SELECT jti, revoked_at, expires_at, reason, revoked_by, issued_before, version, "
+        "hex(jti) AS cursor FROM loom.revoked_tokens FINAL "
+        "WHERE jti > unhex({after:String}) AND expires_at > now() "
+        "ORDER BY jti LIMIT {limit:UInt32}",
+        params={"after": after or "", "limit": limit},
+    )
+    return rows
+
+
+async def require_copied() -> None:
+    """Under the Postgres authority, raise mode_steps.StepOpen until the upgrade's copies of
+    the revocations and of `loom.oauth_state` (owed revocations, sessions) have passed: a
+    command would miss, or write under, a revocation not yet copied. Nothing under
+    ClickHouse-only."""
+    from server.auth import oauth_store
+
+    if pg.enabled():
+        for step in (STEP, oauth_store.STEP):
+            await mode_steps.require_passed(step)
