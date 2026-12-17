@@ -114,7 +114,9 @@ class MentorBriefOutput(BaseModel):
     # a coding-agent plugin's reads of a repository's rows (`repo:<id>/test-cost/pytest`,
     # `repo:<id>/command-flags/shell`, `repo:<id>/command-cost/shell`). With authentication
     # off no subject is recorded, and the `code.*` calls made over MCP in those code
-    # namespaces count.
+    # namespaces count. The searches, gets and packs those subjects made across agents in
+    # this namespace, filed under `*` (or `-`), are not counted here: `writes_never_read`
+    # alone adds them to the agent's reads.
     usage: dict[str, int] = Field(default_factory=dict)
     # Every plane the mentor knows, with this agent's calls to it (the sum of its ops' `usage`
     # counts) and whether it is available.

@@ -2152,7 +2152,7 @@ def test_whoami_asks_with_the_session_at_the_server_the_call_writes_otherwise(
         ),
     ],
 )
-def test_whoami_refused_names_the_credential_and_no_sign_in(
+def test_whoami_refused_names_the_credential_and_what_to_do(
     server, monkeypatch, tmp_path, capsys, token_file: bool, named: str, fix: str
 ) -> None:
     """Fails when `whoami()` or `loom whoami`, refused with a key, tells the person to sign
@@ -2200,19 +2200,43 @@ def test_whoami_asks_with_a_bot_after_the_key_and_before_the_session(server, mon
     assert (out["credential"], out["bearer"]) == ("LOOM_API_KEY", "Bearer sk-ci-key")
 
 
+# What a run at https://other.example is told while the default profile holds a session
+# for _SERVER: the commands that ask that session, and that sign in here beside it.
+_HELD_ELSEWHERE = (
+    f"profile 'default' is signed in to {_SERVER}, not https://other.example; ask it with "
+    "`loom whoami --profile default`, or sign in here with "
+    "`loom login --server https://other.example --profile '<name>'` and give each command "
+    "`--profile '<name>'` (or set LOOM_PROFILE)"
+)
+
+
 def test_whoami_names_the_session_held_for_another_server(server, monkeypatch) -> None:
     """Fails when `whoami()`, asked at a server the default profile is not signed in to
     while it holds a session elsewhere, names the `loom login` that would end that
-    session instead of the server it holds."""
+    session, or names no command that asks that session or signs in beside it."""
     credentials._save("default", _SERVER, _TOKENS, session="s")
     monkeypatch.setenv("LOOM_BASE_URL", "https://other.example")
     with pytest.raises(AuthInvalid) as held:
         credentials.whoami()
-    assert str(held.value) == (
-        f"profile 'default' is signed in to {_SERVER}, not https://other.example; "
-        "ask that server, or sign in here under another profile"
-    )
+    assert str(held.value) == _HELD_ELSEWHERE
     assert server.sent == []
+
+
+def test_whoami_refused_token_file_names_no_sign_in_that_ends_a_session(
+    server, monkeypatch, tmp_path
+) -> None:
+    """Fails when a refused `~/.loom/token` names the `loom login` of the default profile
+    while that profile holds a session for another server: the sign-in would end it."""
+    credentials._save("default", _SERVER, _TOKENS, session="s")
+    (tmp_path / "token").write_text("sk-old\n")
+    monkeypatch.setenv("LOOM_BASE_URL", "https://other.example")
+    server.queued["/v1/whoami"] = [httpx.Response(401)]
+    with pytest.raises(AuthInvalid) as refused:
+        credentials.whoami()
+    assert str(refused.value) == (
+        "asking the server who you are: HTTP 401; the server refused ~/.loom/token; "
+        f"replace or delete it; {_HELD_ELSEWHERE}"
+    )
 
 
 @pytest.mark.parametrize("address", ["https://ci:made-up@loom.example", "http://host/a@b"])

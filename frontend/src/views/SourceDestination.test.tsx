@@ -216,7 +216,7 @@ function open(
     />,
   );
 }
-/** The dialog as a person's own Library opens it: no opening place, nothing picked. */
+/** The dialog as a person's own My files opens it: no opening place, nothing picked. */
 async function openOwn(list: ListState = { rows: ROWS }) {
   render(<Harness list={list} opened={null} own={OWN} admin={false} />);
   // The form shows once the own place's source list said this deployment adds sources.
@@ -247,7 +247,7 @@ const grantReads = (namespace: string) =>
   api.listGrants.mock.calls.filter(([id]) => (id as { namespace: string }).namespace === namespace).length;
 const sourceReads = (namespace: string) =>
   vi.mocked(listKnowledgeSources).mock.calls.filter(([id]) => id.namespace === namespace).length;
-const stays = (title: string) => [`${title} stays in the Library, with no source.`, "info"];
+const stays = (title: string) => [`${title} stays in Documents, with no source.`, "info"];
 /** How many times the notice that `title` stays was said. */
 const staysSaid = (title: string) =>
   vi.mocked(toast).mock.calls.filter(([text, tone]) => text === stays(title)[0] && tone === "info").length;
@@ -484,7 +484,9 @@ describe("the add-source dialog's destination", () => {
 
   it("a list cut short says so and keeps the opening place", async () => {
     open({ list: { rows: [TEAM, RESEARCH], truncated: true } });
-    expect(screen.getByText("Not every collection is listed: there are more than the Library reads.")).toBeVisible();
+    expect(
+      screen.getByText("Not every collection is listed: there are more than the Documents page reads."),
+    ).toBeVisible();
     expect(select()).toHaveTextContent("Team library");
     await userEvent.click(select());
     await waitFor(() => expect(items().map((i) => i.textContent)).toEqual(["Team library", "Research"]));
@@ -819,7 +821,7 @@ describe("the add-source dialog's destination", () => {
   });
 });
 
-describe("the add-source dialog from a person's own Library", () => {
+describe("the add-source dialog from a person's own My files", () => {
   it("opens with nothing picked and Check off, after one read of the own place's source list", async () => {
     await openOwn();
     expect(sourceReads(OWN)).toBe(1);
@@ -1212,6 +1214,6 @@ describe("the add-source dialog from a person's own Library", () => {
     // The dialog made nothing, so nothing is said to stay.
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onOpenChange).toHaveBeenCalledWith(false);
-    expect(toast).not.toHaveBeenCalledWith(expect.stringContaining("stays in the Library"), "info");
+    expect(toast).not.toHaveBeenCalledWith(expect.stringContaining("stays in Documents"), "info");
   });
 });

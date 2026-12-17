@@ -139,7 +139,7 @@ a marker lost, or a pass cut inside a turn after the marker was cleared, the req
 stays in the sync state and the poll pass serves it. An erasure of the namespace purges
 the markers with the table's other rows.
 
-On the dashboard, the Library's Sources button opens the sources of the namespace or
+On the dashboard, the Documents page's Sources button opens the sources of the namespace or
 collection in view; the repository card keeps its own.
 
 ### A file a required suite holds
@@ -2972,15 +2972,15 @@ requests. That design has to answer what this page found:
   rollback](#rolling-upgrades)), and `loom doctor`'s line for the oldest listing start
   of each mirrored source (for a platform admin; a connected owner reads the listing
   state as a code with `loom call knowledge.source.inspect`).
-- **Dashboard.** The Library's Sources section: paste many links, a preview of what each
+- **Dashboard.** The Documents page's Sources section: paste many links, a preview of what each
   resolves to and which could not be read, Check, Add, edit items, who reads a source's
   copies in the words of its `access_rule` (Add waits for a check that states one), and
   each source's last sync (a mirrored source's status code only). Its add dialog picks
   the destination among the place in view and the collections the person writes, says
   who can see the pick from `grants.list` on it and on each collection above it, sends
   every call to the pick, and reads that audience again before Add, adding nothing when
-  it changed or could not be read. A person's own Library, which holds no source, opens
-  the dialog with no pick, after one `knowledge.source.list` on that place for whether
+  it changed or could not be read. On a person's **My files**, which hold no source, Add
+  a source opens the dialog with no pick, after one `knowledge.source.list` on that place for whether
   the deployment adds sources. The dialog's New collection sends `collection.create` and
   picks what it answers; the first `grants.list` and `knowledge.source.list` on that
   collection are read again while they are refused or name no grant. It calls
@@ -2992,7 +2992,7 @@ requests. That design has to answer what this page found:
   reads who connected such a source on its card and in its details, and the Permissions
   row of a source no person owns. An assigned source whose copies are
   withheld says so on its row, with how many, since when and when they are deleted; the
-  Library's Sources button carries a warning mark while a source of the place is
+  Documents page's Sources button carries a warning mark while a source of the place is
   withheld, and `?sources=open` opens the section. The subject that assigned a source
   edits its items and its document limit from the row's Edit assignment, which saves
   only an assignment the preview answered.

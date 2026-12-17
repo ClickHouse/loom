@@ -299,7 +299,7 @@ export function StewardshipPanel() {
           description={
             assignReason
               ? "A namespace admin names a steward for a shared memory or a document."
-              : "Name who answers for a shared memory or a document and how often it is reviewed: open a memory and choose Stewardship from its More menu, or choose it from a document's menu in the Library."
+              : "Name who answers for a shared memory or a document and how often it is reviewed: open a memory and choose Stewardship from its More menu, or choose it from a document's menu in Documents."
           }
         />
       ) : (

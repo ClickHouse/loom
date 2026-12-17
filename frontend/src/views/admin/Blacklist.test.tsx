@@ -183,7 +183,7 @@ describe("the add form's pattern type", () => {
     await screen.findByText("No patterns yet.");
     expect(
       screen.getByText(
-        "Contains text matches wherever the text appears, capitals included. A regular expression uses RE2 syntax, at most 256 characters.",
+        "Contains text matches wherever the text appears, in any case: in a stored value its ASCII letters, in plain text every letter. A regular expression uses RE2 syntax, at most 256 characters, and matches as written: start it with (?i) to match any case.",
       ),
     ).toBeInTheDocument();
     expect(screen.getByText(/^A pattern is matched against the value as Loom stores it/)).toHaveTextContent(

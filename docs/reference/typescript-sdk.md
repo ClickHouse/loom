@@ -45,7 +45,19 @@ session is used only for the server it signed in to.
 
 `login(server?, { profile })` signs in with the OAuth device flow and stores
 the session in the file the Python SDK and the CLI share; `logout(profile?)`
-revokes it and `whoami(profile?)` asks the server who it says you are.
+revokes it and `whoami(profile?)` asks the server who the credential a client
+sends is, in the same order, at `LOOM_BASE_URL`, else the server `loom login` signed
+in to, else `http://localhost:7777`, as `loom call` picks it; with `profile` named, who
+that session is. A session is asked at its own server, however the address writes it.
+The answer names a session in `profile`, and any other credential in `credential`
+(`LOOM_API_KEY`, `LOOM_CLIENT_ID` or `~/.loom/token`) with no `profile`. A refused
+session names the `loom login` to run. A refused key or bot says to replace or unset
+it, since a call sends it before any sign-in; a refused `~/.loom/token` says to replace
+or delete it, or names the `loom login` that a call then sends instead. While the
+default profile holds a session for another server, no message names a `loom login` of
+that profile, which would end the session: it names the `loom whoami --profile` that
+asks that session and the `loom login` that signs in beside it under another profile,
+as the Python SDK does.
 `login()` takes the server's address alone, an `@` in its path written `%40`,
 and refuses any other before it sends a request: one that holds a
 `user:password@`, a query or a fragment. A session stored under an address that
@@ -465,7 +477,7 @@ the server sent):
   (`MachineLogin`), a stored login or the first line of `~/.loom/token`, raises an
   `AuthError`, not retryable, that names the provider, before the request is built; so
   does a value a `tokenProvider` hands that is not a string. `whoami()` raises the same
-  `AuthError` for a profile's token that holds one, and sends a stored value that is not
+  `AuthError` for any credential it asks with that holds one, and sends a stored value that is not
   a string as its text; a bot's request to its CI runner raises an `AuthError`, not
   retryable, that names `ACTIONS_ID_TOKEN_REQUEST_TOKEN` when that variable holds one.
   Each is raised before its request is built, and a blank variable counts as not

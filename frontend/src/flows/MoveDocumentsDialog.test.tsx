@@ -304,7 +304,7 @@ describe("MoveDocumentsDialog", () => {
     cleanup();
     dialog(["doc://a.md"], PLACES, "truncated");
     expect(
-      screen.getByText("Not every collection is listed: there are more than the Library reads."),
+      screen.getByText("Not every collection is listed: there are more than the Documents page reads."),
     ).toBeInTheDocument();
     cleanup();
     dialog(["doc://a.md"], []);
