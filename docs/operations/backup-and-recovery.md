@@ -914,17 +914,20 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   tombstone of each delete, clear and blacklist sweep, an earlier apply's included at the
   version of the last delete of its key it carried, and for a `memory.delete_version` the
   version it checked: the apply removes no later version, since a write that call did not
-  see was written again above its tombstone. A delete of a row stored with no hash is
-  told by the hash of its value that its refusal holds; once a redaction replaced that
-  value, any such tombstone in a scope with a point refusal is read as a delete, unless
-  it is the tombstone `memory.move` wrote of the key it moved, whose row names the row it
-  moved to (`duplicate_of`) where the version below it names none or another, and that
-  row, followed through each later move or deleted redirect in its namespace, leads to a
-  live head the store still serves: a copy from before the move keeps the key. A delete
-  of a duplicate, or of the redirect a move left, whatever its status since, keeps the
-  row's `duplicate_of` on both versions and reads as a delete. One whose row leads to no live head, deleted or
-  gone, is read as a delete. A redaction of a version whose key's head moved compares the
-  copy's head with the live head the move leads to.
+  see was written again above its tombstone. A delete is told by the hash of the value
+  its refusal holds, so another tombstone of a value its identity deleted under another
+  key reads as one too. A delete of a row stored with no hash is told by the hash of its
+  value; once a redaction replaced that value, any such tombstone in a scope with a point
+  refusal is read as a delete. Neither holds for the tombstone `memory.move` wrote of the
+  key it moved, whose row names the row it moved to (`duplicate_of`) where the version
+  below it names none or another, when that row, followed through each later move or
+  deleted redirect in its namespace, leads to a live head the store still serves: the
+  writer deleted no value of that key, and a copy from before the move keeps the key,
+  whatever value it holds there. A delete of a duplicate, or of the redirect a move left,
+  whatever its status since, keeps the row's `duplicate_of` on both versions and reads as
+  a delete. A move whose row leads to no live head, deleted or gone, is read as a
+  delete. A redaction of a version whose key's head moved compares the copy's head with
+  the live head the move leads to.
   It holds each redaction, the live blacklist patterns, the completed erasures
   of the ledger's last 89 days and the grant revocations, each with its time. In a copy
   an earlier apply wrote to, it also holds as a redaction each head that apply kept with
@@ -1045,8 +1048,13 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   since, which it kept. Each step checkpoints before the census, so while the copy's
   ledger can hold the saga's rows, 6 days from its request, the copy must also hold a
   checkpoint from before `--point` naming every step; past them `--point` alone decides.
-  A later census, a copy without that checkpoint, or no `verified_at` runs every step
-  again, which deletes a turn written since that the copy holds. A completed row of the
+  A later census or no `verified_at` runs every step again, which deletes a turn written
+  since that the copy holds. A copy without that checkpoint is one from before the census,
+  when `--point` is later than the backup's start, or one whose ledger a merge left with a
+  later row of the saga alone, such as its completed row in `--point`'s second, which is
+  neither before `--point` nor later than it, and then the copy holds the turns written
+  since the census: it is not carried when it holds a row of the session, as within the
+  skew below, and runs every step again when it holds none. A completed row of the
   saga that the copy holds from before `--point` is trusted only when that census, or with
   no `verified_at` the erasure's time in the file, is as far before `--point`: the
   recovery worker can resume a saga it listed before a run completed it, and that later

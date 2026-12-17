@@ -215,6 +215,9 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     await o.call("grants.create", {"subject": "carol", "role": "writer"})
     # The copy's head of k12 is older than the value its delete refused.
     await o.set("u2", "k12", "k12 as the backup holds it")
+    # The copy's head of k13 is older than the value it moved with, which a delete of
+    # another key refused since: the writer deleted that key alone.
+    await o.set("u2", "k13", "k13 as the backup holds it")
     # Before the point: in the backup, and skipped by the apply. u3's erasure is read from
     # the copy's ledger, completed.
     await o.set("u3", "k0", "u3's note, erased before the backup")
@@ -289,6 +292,13 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
         await o.call("memory.delete", {"agent": "a", "user_id": "u2", "memory_key": "k12"})
     await o.call("memory.unlock", k6)
     assert (await o.call("memory.delete", k6))["tombstoned"]
+    moved_value = "k13 rewritten, then moved"
+    await o.set("u2", "k13", moved_value)
+    move = {"agent": "a", "user_id": "u2", "from_key": "k13", "to_key": "k14"}
+    await o.call("memory.move", move | {"keep_redirect": False})
+    await o.set("u2", "k14", "k14 rewritten after the move")
+    await o.set("u2", "k15", moved_value)
+    await o.call("memory.delete", {"agent": "a", "user_id": "u2", "memory_key": "k15"})
     scrub = {"memory_id": draft["memory_id"], "version": str(draft["version"]), "reason": "leak"}
     assert (await o.call("memory.redact", scrub))["redacted"]
     await o.set("u2", "k8", "the head written after the backup")
@@ -355,6 +365,9 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     (kept,) = [e for e in entries if e["kind"] == "erasure" and e["id"] == kept_session]
     assert datetime.fromisoformat(kept["verified_at"]) < point < datetime.fromisoformat(kept["at"])
     assert _DELETED not in record.read_text()
+    # The move's tombstone of k13 keeps the hash k15's refusal holds, and is no delete.
+    deleted_keys = {e["memory_key"] for e in entries if e["kind"] == "memory_delete"}
+    assert "k15" in deleted_keys and "k13" not in deleted_keys, entries
     redactions = {(e["memory_id"], e["version"]): e for e in entries if e["kind"] == "redaction"}
     # The head of k11's own key serves the version's text, not the restored namespace's.
     assert redactions[(shared["memory_id"], int(shared["version"]))]["head_keeps"] == 1
@@ -451,6 +464,8 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
 
     await eventually(removed, description="no carried removal is served")
     assert await o.served("u2", "k4") and await o.served("u2", "k2")
+    k13 = {"agent": "a", "user_id": "u2", "memory_key": "k13"}
+    assert "k13 as the backup holds it" in json.dumps(await o.call("memory.get", k13))
     assert not _count(ch_client, unscrubbed, o.org, **version)
     # The redacted version, the copy's head, is scrubbed in place with its search rows.
     assert _HEAD_SECRET not in json.dumps(await o.call("memory.get", k8))

@@ -212,6 +212,7 @@ def _store(
                 "memory_id": "m-1",
                 "version": 7,
                 "swept": "",
+                "moved_to": "",
                 "tombstoned_at": "2000-01-01T00:00:00Z",
                 "source_trace": "",
             }
@@ -2956,6 +2957,66 @@ def test_a_session_erasure_whose_last_census_is_before_the_point_runs_no_step(
     assert [name for name, _ in copy.issued] == ["erasure"] and len(unrun) == 1
 
 
+@pytest.mark.skipif(
+    __import__("tests.unit.clickhouse_local", fromlist=["CLICKHOUSE"]).CLICKHOUSE is None,
+    reason="clickhouse binary not installed",
+)
+def test_a_session_census_before_the_point_whose_checkpoints_a_merge_replaced_is_not_carried(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The last run's census found the session empty 10 seconds before the backup, a turn
+    landed, and the run's completed row and the backup's start fell in one second. On
+    clickhouse-local, once a merge kept only that row, neither the trusted read (`<` the
+    point) nor the later-checkpoint read (`>`) names the saga. The copy holds the turn
+    written since the census, or, with a point later than the backup's start, the turns
+    the steps deleted: no step runs, the entry is not carried and the apply exits 3. A copy
+    that holds no row of the session runs every step, which finds nothing to delete."""
+    from server.erasure.app.saga import SESSION_CARRIED_STEPS
+    from server.erasure.store.ledger import trusted_row
+    from server.storage.retention_state import CLOCK_MARGIN_S
+    from tests.unit import clickhouse_local
+
+    eid, census = "00000000-0000-0000-0000-0000000000e1", POINT - timedelta(seconds=10)
+    assert census < POINT - timedelta(seconds=CLOCK_MARGIN_S)
+
+    def ledger(at: datetime, version: int, status: str) -> str:
+        def naive(t: datetime) -> str:
+            return t.strftime("%Y-%m-%d %H:%M:%S")
+
+        row = {"id": eid, "org": "o", "scope_type": "session", "scope_value": "s"}
+        row |= {"requester": "r", "status": status, "version": version, "actor": "human:d"}
+        row |= {"requested_at": naive(census - timedelta(seconds=20))}
+        row |= {"steps_completed": sorted(SESSION_CARRIED_STEPS)}
+        return json.dumps(row | {"last_checkpoint_at": naive(at)})
+
+    rows = [ledger(census - timedelta(seconds=1), 1, "in_progress"), ledger(POINT, 2, "completed")]
+    setup = [clickhouse_local.ddl("erasure_requests")]
+    setup += [_insert("erasure_requests", r) for r in rows]
+    local = clickhouse_local.LocalCH(*setup)
+    actor = f"{erasure_ledger.APPLY_ACTOR_PREFIX}x"
+    held = asyncio.run(trusted_row("o", eid, before=POINT, actor=actor, ch=local))
+    assert held is not None and SESSION_CARRIED_STEPS <= set(held["done"])
+    merged = clickhouse_local.LocalCH(*setup, "OPTIMIZE TABLE loom.erasure_requests FINAL")
+    assert asyncio.run(trusted_row("o", eid, before=POINT, actor=actor, ch=merged)) is None
+    params = {"ids": [eid], "point": POINT.replace(tzinfo=None), "actor": actor}
+    assert clickhouse_local.run(merged.setup, restore_carry._LATER_CHECKPOINTS, params) == []
+
+    entry = _erasure(POINT) | _SESSION | {"verified_at": _iso(census)}
+    entry["requested_at"] = _iso(census - timedelta(seconds=20))
+    for apply in (False, True):
+        copy = _Copy(monkeypatch, _copy())
+        copy.sessions[_SESSION["scope_value"]] = 1
+        assert _run(_record(tmp_path, entry), apply=apply, ch=copy.ch) == 3
+        out, err = capsys.readouterr()
+        assert "naming every step, which a later row of the saga replaces in a merge," in out
+        assert "and the copy holds 1 rows of the session" in out
+        assert "1 erasures are not carried" in err
+        assert copy.names() == [] and copy.audits == []
+    copy = _Copy(monkeypatch, _copy())
+    assert _run(_record(tmp_path, entry), apply=True, ch=copy.ch) == 0
+    assert copy.names() == ["erasure"]
+
+
 def test_a_session_completion_in_the_copy_stands_only_for_a_last_census_before_the_point(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -4309,6 +4370,77 @@ def test_a_key_moved_to_a_live_row_is_kept_through_its_redacted_tombstone(
     for mid in (m8, m9):
         assert (by[(mid, 2)]["head_keeps"], by[(mid, 2)]["head_value"]) == (0, "")
         assert by[(mid, 2)]["head_quotes"] == by[(mid, 2)]["head_terms"] == ""
+
+
+@pytest.mark.skipif(
+    __import__("tests.unit.clickhouse_local", fromlist=["CLICKHOUSE"]).CLICKHOUSE is None,
+    reason="clickhouse binary not installed",
+)
+def test_a_key_moved_to_a_live_row_is_no_delete_of_a_value_its_identity_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On clickhouse-local, the export's deletes of one identity. A backup holds kA at
+    alpha. Then kA was changed to beta and moved to kC with no redirect, kC changed to
+    gamma, and kB written with beta and deleted: the delete's point refusal holds beta's
+    hash, which the move's tombstone of kA keeps. The writer deleted kB alone: the record
+    holds no delete of kA, and the copy keeps alpha. So for kG, a row stored with no hash
+    moved to kC, whose value a refusal also holds. kD moved to a row deleted since, and kF
+    was a duplicate the writer deleted, whose version below names the same canonical:
+    both are deletes."""
+    from server.core import ch_stream
+    from tests.unit import clickhouse_local
+
+    async def stream(ch: Any, sql: str, params: dict[str, Any]) -> AsyncIterator[Any]:
+        for row in await ch.query_all(sql, params=params):
+            yield row
+
+    monkeypatch.setattr(ch_stream, "stream_rows", stream)
+    alpha, beta, gamma = "a" * 64, "b" * 64, "c" * 64
+    m_a, m_c, m_b, m_d, m_e, m_f, m_g = (str(uuid.UUID(int=i)) for i in range(80, 87))
+    gone = {"tombstoned_at": "2026-01-01 00:00:02"}
+    unhashed = {"value": json.dumps("text g")}
+
+    def moved(key: str, mid: str, version: int, sha: str, to: str, **more: Any) -> str:
+        tombstone = {"tombstoned_at": "2026-01-01 00:00:01", "duplicate_of": to}
+        return _version_row("ns1", key, mid, version, sha, **tombstone, **more)
+
+    heads = [
+        moved("kA", m_a, 3, beta, m_c),
+        _version_row("ns1", "kC", m_c, 2, gamma),
+        _version_row("ns1", "kB", m_b, 2, beta, **gone),
+        moved("kD", m_d, 2, beta, m_e),
+        _version_row("ns1", "kE", m_e, 1, beta, **gone),
+        _version_row("ns1", "kF", m_f, 2, beta, **gone, status="duplicate", duplicate_of=m_c),
+        moved("kG", m_g, 2, "0", m_c, **unhashed),
+    ]
+    versions = [
+        _version_row("ns1", "kA", m_a, 1, alpha),
+        _version_row("ns1", "kA", m_a, 2, beta),
+        _version_row("ns1", "kC", m_c, 1, beta),
+        _version_row("ns1", "kB", m_b, 1, beta),
+        _version_row("ns1", "kD", m_d, 1, beta),
+        _version_row("ns1", "kF", m_f, 1, beta, status="duplicate", duplicate_of=m_c),
+        _version_row("ns1", "kG", m_g, 1, "0", **unhashed),
+        *heads,
+    ]
+    refusal = {"org": "o", "namespace": "ns1", "agent": "a", "user_id": "u", "session_id": "-"}
+    refusal |= {"scope_kind": "identity", "scope_value": "ns1", "actor": "human:alice"}
+    refusal |= {"kind": "value", "units": 0}
+    digests = (beta, restore_carry._value_sha(json.dumps("text g")))
+    tables = ("memory", "memory_versions", "memory_refusals", "audit_log", "blacklist")
+    setup = [clickhouse_local.ddl(t) for t in (*tables, "namespace_grants")]
+    setup += [clickhouse_local.ddl(t) for t in ("memory_records", "memory_record_versions")]
+    setup += [_insert("memory_versions", r) for r in versions]
+    setup += [_insert("memory", r) for r in heads]
+    setup += [_insert("memory_refusals", json.dumps(refusal | {"digest": d})) for d in digests]
+
+    async def entries() -> list[dict[str, Any]]:
+        ch = clickhouse_local.LocalCH(*setup)
+        return [e async for e in restore_carry._entries(ch, [], lambda org: True)]
+
+    got = asyncio.run(entries())
+    deleted = sorted(e["memory_key"] for e in got if e["kind"] == "memory_delete")
+    assert deleted == ["kB", "kD", "kE", "kF"]
 
 
 @pytest.mark.skipif(

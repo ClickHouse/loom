@@ -216,7 +216,7 @@ RECOVERY_WORKER_ACTOR = "erasure-recovery-worker"
 
 # The steps that delete a session's rows, which a run from the apply's checkpoint runs none
 # of: the ClickHouse authority's, which the apply runs under and a saga of the copy's
-# ledger checkpoints (`restore_carry._verified_before_point`).
+# ledger checkpoints (`restore_carry._ledger_unproven`).
 SESSION_CARRIED_STEPS = frozenset(
     name for name, _ in SESSION_STEPS if name not in PG_AUTHORITY_STEPS
 )

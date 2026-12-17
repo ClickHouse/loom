@@ -82,12 +82,15 @@ _REFUSALS = (
 # A delete or clear the writer asked for, a tombstone whose value a point refusal of its
 # own identity holds, a blacklist sweep's, which records none, or an apply's, which keeps
 # the value of the copy's head it tombstoned, older than the one the delete refused, and
-# a version of its own: its trace names the delete's (`_entries`). An expiry, move or
+# a version of its own: its trace names the delete's (`_entries`). An expiry or
 # supersession tombstone of a value its identity also deleted under another key is read
-# as a delete too.
+# as a delete too, and so is a move's, unless the row it moved to (`moved_to`) leads to
+# a live head the store still serves (`_moved_live`).
 _DELETES = (
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
     "if(startsWith(expire_reason, {sweep:String}), expire_reason, '') AS swept, "
+    "if(startsWith(expire_reason, {sweep:String}) OR startsWith(source_trace, "
+    "{carried:String}), '', duplicate_of) AS moved_to, "
     "tombstoned_at, source_trace FROM loom.memory_versions WHERE org = {org:String} "
     "AND tombstoned_at IS NOT NULL AND (startsWith(expire_reason, {sweep:String}) OR "
     "startsWith(source_trace, {carried:String}) OR "
@@ -100,11 +103,10 @@ _DELETES = (
 # restored from a snapshot entry without one) in a scope with a point refusal: the
 # delete's refusal holds the hash of the value, matched in `_unhashed`. A redaction of one
 # replaces the value the refusal's hash names, and keeps the empty hash: it is read as a
-# delete whatever its value, unless it is a move's own tombstone (`_BELOW`) and the row it
-# moved to (`moved_to`) leads to a live head the store still serves (`_moved_heads`). A
-# delete of a duplicate, a redirect's included, whatever its status since, carries the
-# row's own `duplicate_of`: it is no move. An apply removes more than the store did rather
-# than serve what it removed. An apply's tombstone and a sweep's are read by `_DELETES`.
+# delete whatever its value. Either is not, as in `_DELETES`, when it is a move's own
+# tombstone and the row it moved to (`moved_to`) leads to a live head the store still
+# serves (`_moved_live`). An apply removes more than the store did rather than serve what
+# it removed. An apply's tombstone and a sweep's are read by `_DELETES`.
 _UNHASHED = (
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
     "'' AS swept, tombstoned_at, source_trace, {served} AS served, "
@@ -683,8 +685,17 @@ async def _entries(
             at = r.pop("created_at")
             yield {"kind": "refusal", "at": _when(at), "org": org, **r}
         marks = {"org": org, "sweep": SWEEP_REASON_PREFIX, "carried": RESTORE_CARRY_TRACE}
+        # Those that name a row are read once the stream ended: a move's may be none.
+        named: list[tuple[dict[str, Any], tuple[_KeyVersion, str]]] = []
         async for r in stream_rows(ch, _DELETES, marks):
-            yield _delete_entry(org, r)
+            if to := r.pop("moved_to"):
+                named.append((r, (_key_version(r, r["version"]), str(to))))
+            else:
+                yield _delete_entry(org, r)
+        live = await _moved_live(ch, org, [t for _, t in named]) if named else set()
+        for r, (at, _) in named:
+            if at not in live:
+                yield _delete_entry(org, r)
         async for r in _unhashed(ch, org):
             yield _delete_entry(org, r)
         async for entry in _redaction_entries(ch, org):
@@ -929,12 +940,27 @@ async def _moved_heads(
     return {at: head for at in starts if (head := lead(at, {at})) is not None}
 
 
+async def _moved_live(
+    ch: Any, org: str, tombstones: Collection[tuple[_KeyVersion, str]]
+) -> set[_KeyVersion]:
+    """Which of `tombstones`, each a key, its version and its `duplicate_of`, a move wrote
+    of the key it moved (`_moves`) to a row that leads to a live head the store still
+    serves (`_moved_heads`): that move removed nothing, so a copy from before it keeps the
+    key, whatever value it holds there. A delete of a duplicate, a redirect's included,
+    whatever its status since, carries the row's own `duplicate_of`: it is no move."""
+    moves = await _moves(ch, org, tombstones) if tombstones else set()
+    named = dict(tombstones)
+    starts = {(at[0], named[at]) for at in moves}
+    heads = await _moved_heads(ch, org, starts) if starts else {}
+    return {at for at in moves if (at[0], named[at]) in heads}
+
+
 async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
     """The tombstones `_UNHASHED` reads whose value a point refusal of its own identity
     holds, or whose value a redaction replaced, a page at a time, each page's refusals
     read once the page is read. A redacted one cannot tell its value: it reads as a
-    delete, unless it is a move's to a row that leads to a live head in the store
-    (`_moved_heads`), which still serves what it moved."""
+    delete. Neither is one a move wrote to a row that leads to a live head in the store
+    (`_moved_live`), which removed nothing."""
     from server.core.repo_base import query_all_sliced
     from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE
     from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
@@ -960,22 +986,11 @@ async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
         keys = {"org": org, "keys": [k for k, _ in page]}
         rows = await query_all_sliced(ch, _UNHASHED_HELD, keys, "keys")
         held = {(*(str(h[c]) for c in _UNHASHED_IDENTITY), str(h["digest"])) for h in rows}
-        named = [
-            (_key_version(r, r["version"]), str(r["moved_to"]))
-            for _, r in page
-            if r["scrubbed"] and r["moved_to"]
-        ]
-        moves = await _moves(ch, org, named) if named else set()
-        for _, r in page:
-            at = _key_version(r, r["version"])
-            r["moved_to"] = (str(r["namespace"]), str(r["moved_to"])) if at in moves else None
-        starts = {r["moved_to"] for _, r in page if r["moved_to"]}
-        kept = await _moved_heads(ch, org, starts) if starts else {}
-        for k, r in page:
-            moved_to = r.pop("moved_to")
-            # A move to a row the store still serves removed nothing: the copy keeps it.
-            scrubbed = r.pop("scrubbed") and moved_to not in kept
-            if scrubbed or k in held:
+        named = [(_key_version(r, r["version"]), str(r["moved_to"])) for _, r in page]
+        kept = await _moved_live(ch, org, [(at, to) for at, to in named if to])
+        for (k, r), (at, _) in zip(page, named, strict=True):
+            del r["moved_to"]
+            if at not in kept and (r.pop("scrubbed") or k in held):
                 yield {**r, "memory_id": str(r["memory_id"])}
         if len(page) < _UNHASHED_PAGE:
             return
@@ -2323,8 +2338,10 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     (`_last_run_in_copy`). Within the clocks' skew of the point, the copy's rows of the
     session may be turns that run deleted or turns written since, and no clock tells
     which: a copy that holds any is not carried, and no step runs (`_census_near_point`).
-    One that holds none runs every step, which finds nothing to delete, and writes the
-    apply's receipt, which closes a start of the saga the backup copied."""
+    So too for a census before the point whose checkpoint of every step the copy's ledger
+    lacks (`_ledger_unproven`). One that holds none runs every step, which finds nothing
+    to delete, and writes the apply's receipt, which closes a start of the saga the backup
+    copied."""
     from server.erasure.app.saga import (
         audit_namespace,
         complete_session_carried,
@@ -2342,17 +2359,29 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     applied = {"id": erasure_id, "org": org, "actor": run.actor}
     if await run.ch.query_one(_APPLY_COMPLETED, params=applied):
         return "skipped: completed in the copy by an earlier apply"
-    if near and (rows := await _session_rows(run, e)):
+    census = _census_before_point(run, e)
+    unproven = census is not None and _ledger_unproven(e, trusted)
+    if (near or unproven) and (rows := await _session_rows(run, e)):
         run.not_carried.add(erasure_id)
+        if near:
+            when = (
+                "its last census, or its time in the file when it names none, is within "
+                "the clocks' skew of the point,"
+            )
+        else:
+            when = (
+                "its last census is before the point, the copy's ledger holds no checkpoint "
+                "of it from before the point naming every step, which a later row of the "
+                "saga replaces in a merge,"
+            )
         return (
-            "not carried: its last census, or its time in the file when it names none, is "
-            f"within the clocks' skew of the point, and the copy holds {rows} rows of the "
-            "session, which the backup may have copied before that run deleted them or which "
-            "were written since: no step runs; send `erasure.request` again for the session "
-            "its line in the record names, which deletes them all"
+            f"not carried: {when} and the copy holds {rows} rows of the session, which the "
+            "backup may have copied before that run deleted them or which were written "
+            "since: no step runs; send `erasure.request` again for the session its line in "
+            "the record names, which deletes them all"
         )
     done = set(trusted["done"]) if trusted is not None and e["scope_type"] != "session" else set()
-    verified_at = _verified_before_point(run, e, trusted)
+    verified_at = None if unproven else census
     if not run.apply:
         if verified_at is not None:
             return f"{WOULD}, {_UNRUN}"
@@ -2371,30 +2400,34 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     return f"{ISSUED}, residue {out.residue_count}"
 
 
-def _verified_before_point(
-    run: _Apply, e: dict[str, Any], trusted: dict[str, Any] | None
-) -> datetime | None:
-    """When the copy holds what the runs of session erasure `e` deleted and no step of it
-    need run there, the latest time a census of it found the session empty; else None. The
-    census saw its deletes land, so no write bound applies, only the clocks' skew: its time
-    is the server's, the point the backup's, read to the second as `trusted_row` reads it.
-    Each step checkpoints before the census, so while the copy's ledger can hold the
-    saga's rows, one that holds no checkpoint from before the point naming every step is
-    from before the census, or the point is later than the backup's start: every step runs.
-    Past the ledger's window the point alone decides."""
-    from server.erasure.app.saga import SESSION_CARRIED_STEPS
-    from server.erasure.domain.ledger_sql import SESSION_ROW_DAYS
-
+def _census_before_point(run: _Apply, e: dict[str, Any]) -> datetime | None:
+    """The latest time a census of session erasure `e` found the session empty, when it
+    is before the point: the copy then holds what its runs deleted, and no step of it need
+    run there, unless its ledger says otherwise (`_ledger_unproven`); else None. The census
+    saw its deletes land, so no write bound applies, only the clocks' skew: its time is the
+    server's, the point the backup's, read to the second as `trusted_row` reads it."""
     if e["scope_type"] != "session" or not e.get("verified_at"):
         return None
     verified_at = datetime.fromisoformat(e["verified_at"])
-    if not _before_point(run, verified_at):
-        return None
+    return verified_at if _before_point(run, verified_at) else None
+
+
+def _ledger_unproven(e: dict[str, Any], trusted: dict[str, Any] | None) -> bool:
+    """Whether the copy's ledger can hold the rows of session erasure `e`, 6 days from its
+    request, and holds no checkpoint from before the point naming every step. Each step
+    checkpoints before the census, so such a copy is from before the census, when the
+    point is later than the backup's start, and holds the rows the steps deleted; or a
+    merge kept only a later row of the saga, one in the point's second that neither the
+    trusted read nor the later-checkpoint read names, and the copy holds the turns written
+    since the census. No time tells which. Past the ledger's window the point alone
+    decides."""
+    from server.erasure.app.saga import SESSION_CARRIED_STEPS
+    from server.erasure.domain.ledger_sql import SESSION_ROW_DAYS
+
     window = datetime.now(UTC) - timedelta(days=SESSION_ROW_DAYS)
-    if datetime.fromisoformat(e["requested_at"]) > window:
-        if trusted is None or not SESSION_CARRIED_STEPS <= set(trusted["done"]):
-            return None
-    return verified_at
+    if datetime.fromisoformat(e["requested_at"]) <= window:
+        return False
+    return trusted is None or not SESSION_CARRIED_STEPS <= set(trusted["done"])
 
 
 def _last_run_in_copy(run: _Apply, e: dict[str, Any]) -> bool:
