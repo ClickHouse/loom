@@ -262,10 +262,13 @@ Each op declares `required_role`.
 
 - Grants, a scoped token's `ns_roles` and `loom mint-token --roles` hold only `viewer`,
   `writer` or `admin`. An `ns_roles` entry naming anything else confers nothing.
-- A flat `roles` claim may name any role, so a gateway can sign `org_admin`. Loom assigns
-  it only to a subject whose org's owner claim it redeemed, at sign-in and while its
-  `loom.org_admins` row is live, on a cell and with no router alike
-  ([owner claims](cells.md#owner-claims)). Removing it ends that org's `org_admin` tokens of
+- A flat `roles` claim may name any role, so a gateway can sign `org_admin`, and its token
+  then reaches what an org admin's does
+  ([what an org admin reaches](#what-an-org-admin-reaches)) though no `loom.org_admins` row
+  names its subject. Loom assigns it at sign-in to a subject whose `loom.org_admins` row is live, on a cell and with no
+  router alike: the row is written when the subject redeems its org's owner claim
+  ([owner claims](cells.md#owner-claims)) or when an org admin or platform admin makes it
+  one ([what an org admin reaches](#what-an-org-admin-reaches)). Removing it ends that org's `org_admin` tokens of
   the subject, never the same name's tokens in another org. No new account takes a name
   holding a live `loom.org_admins` row: self-signup refuses it as a taken name and JIT
   sign-in passes to the next name, so a row a failed redeem left live makes nobody an org
@@ -456,6 +459,97 @@ factor counts that `writer`, so an admin grant there admits no admin op through 
 session, as through any sign-in that carries `writer`. An admin reach over every org
 would let a client the person approved for their own memory grant lasting access
 anywhere, adopt an orphaned namespace or erase another org's data.
+
+#### What an org admin reaches
+
+An org admin administers its own org: every standard namespace of it, at each role up to
+`admin`, whatever its claim names and whatever grant it holds there (`authz.org_reach` in
+`server/auth/authz.py`), as a platform admin's authority covers every org's. It takes the
+conditions platform reach takes: the namespace's org is the token's own (a `*` org reaches
+none), the token holds `org_admin`, and its principal uses it itself
+(`AuthorizationClaims.principal_own`: no `ns_roles`, no subject acted for, no `creator` or
+`parents`, and no third-party client's session). On any other token an `org_admin` admits
+on no namespace past the token's claim and grants, and changes neither who is or becomes
+an org admin nor how the org's people sign in (below), so an org admin cannot hand its
+reach to a client or an agent, nor reach it again through one. Such a token erases a
+namespace or a session only where its claim or a grant makes it the namespace's admin. It
+holds no org-wide view either (`authz.org_wide_admin`): it neither erases nor exports a
+user or a namespace list (`erasure.request`, `erasure.export`), previews or erases a
+speaker across namespaces or under `["*"]` (`erasure.speaker_preview`, `erasure.request`),
+lists the org's legal holds, adopts an orphaned namespace (`/v1/admin/namespace.adopt`),
+nor pushes the org's SCIM groups (`/scim/v2/Groups`, where the deployment's SCIM token
+still does), and `erasure.status` and `erasure.list` show it the sagas of the namespaces
+its claim and grants reach, not the org's. Such a token keeps the role for the org's other
+org-level ops, such as its accounts, settings and policies, and the org-wide rollups show
+it what its claim and grants reach. The reach never covers:
+
+- a restricted namespace, which is how an org keeps data from its own admins: the
+  restricted gate runs first and asks for a token that names the namespace and a direct
+  grant, and its refusal uses the words a writer gets, never saying the namespace is
+  restricted (a registration already tells that the name is in use);
+- a repository, which its maintainers administer, as with platform reach. Platform reach
+  counts a registry row as a repository only while code self-service is on, as the
+  snapshot does. Org reach counts a configured entry or a registry row whether or not
+  self-service is on: an org admin is the narrower authority, and turning self-service
+  off must not open a repository to it, so it fails closed;
+- a collection, which `sharing.check` decides;
+- another org's namespace.
+
+`ns_write` still bounds its writes. `grants.pending_for_me` lists the requests of the
+namespaces the reach administers, and the default namespace a call lands in leaves the
+reach out (`CachedGate.admits_without_reach`), so an org admin lands in a namespace of its
+own, not the first of its org's.
+
+The org-wide rollups read the same reach (`context.reads_every_namespace`,
+`context.every_namespace_scope`): `audit.list` and `learnings.quality` with no namespace,
+`agents.connected`, `cost.summary`, `cost.budget_status`, `cost.agent_summary`,
+`ops.incidents`, `ops.projection_failures.list`, `.resolve` and `.retry`,
+`knowledge.legal_hold.list` across the org, and the hold waits of `erasure.status` and
+`erasure.list`. Each leaves out what the reach does not cover: the restricted namespaces
+the org admin holds no grant and claim for, the collections it cannot read, and every
+repository that its claim, a grant or the repository's org-wide readability does not
+admit (`context.repositories_hidden`). A rollup whose repository registry cannot be read
+answers nothing. `ops.incidents` reads only the whole org, so it answers `not_permitted`
+where a repository is left out and `unread` where the registry cannot be read. A request
+reads the org's repositories once (`directory.repositories_read_once`), then makes one gate
+check per repository.
+
+An org admin's org-wide reads of a person's data leave the same repositories out
+(`context.org_wide_read_hidden`): `erasure.export` of a user or a namespace list,
+`erasure.speaker_preview` across namespaces or under `["*"]`, and the namespace, session
+and speaker sagas `erasure.status` and `erasure.list` show. Its org-wide erasure does not:
+`erasure.request` of a user reaches every namespace that holds the user's rows,
+repositories included, and a speaker erasure's own check admits a repository it names
+(`speaker_authz.org_wide_view` with `erasing`), since deleting a person's rows reads none
+of them and an erasure must be complete.
+
+**Who may change who administers an org** (`org_admin.own_authority` in
+`server/identity/app/org_admin.py`). Every op that changes who is or becomes an org admin,
+or how the org's people sign in, admits only a platform admin or an org admin of the org on
+a token its principal uses itself, as the reach does: `org.admin.add` and
+`org.admin.remove`, `org.sso.set` and `org.sso.delete` (the sign-in connection, whose
+`admin_group` makes org admins), `org.issuers.set` and `org.issuers.delete`, and
+`org.domain.add`, `org.domain.verify` and `org.domain.remove` (which emails sign in to the
+org). Otherwise a token that keeps `org_admin` without the reach, such as a third-party
+client's session, could repoint the connection and sign in through it again as a
+first-party org admin. Their reads (`org.sso.get`, `org.issuers.get`, `org.domain.list`)
+keep the op's role.
+
+**Making and removing org admins** (`server/identity/app/org_admin_changes.py`). A platform
+admin does it in any org with `org.update` (`add_org_admin`, `remove_org_admin`), an org admin
+in its own org with `org.admin.add` and `org.admin.remove`; both run on the org's own cell
+(else 409 `PRECONDITION_FAILED`, `reason: "cell"`). An add
+needs an account of the org, since a row on a name nobody holds would keep the next sign-up
+from taking it, and is audited as `org_admin.granted`; the role takes effect at the account's
+next sign-in. A removal ends the tokens carrying `org_admin` in the org that were issued to
+the subject before it (`revocation.org_admin_key`, audited as a revocation): at once on the
+process that served it, and on the others at their next revocation refresh
+(`LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`, 30 s), or, while their refreshes fail, until
+their snapshot is older than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`, when they refuse
+every token. `org.admin.remove`
+refuses the org's last org admin with 409 `PRECONDITION_FAILED`, `reason: "last_org_admin"`,
+checked with the org's rows locked on Postgres and under the org's lease in ClickHouse, so two
+org admins removing each other cannot leave none; a platform admin's `remove_org_admin` can.
 
 ### The gate
 

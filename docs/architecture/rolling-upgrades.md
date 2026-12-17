@@ -2536,7 +2536,7 @@ those tables in ClickHouse as before.
 133. **A platform admin's default without platform reach** (no migration): for a token
      with no creator, N asks the gate for every candidate of the default, for every
      claim it lists when there is none, and for every claim the assistant toolset reads
-     from, without platform reach (`authz.CachedGate.admits_without_platform_reach`, the
+     from, without platform reach (`authz.CachedGate.admits_without_reach`, the
      same token with `platform_admin` lowered to `writer`), where N-1 asks the whole
      gate. Among tokens with no creator, only one that wields the platform admin role
      (`AuthorizationClaims.wielded_roles`) gets another namespace, so while both builds
@@ -8301,7 +8301,6 @@ those tables in ClickHouse as before.
      namespace the sign-in read stands until a reload. Nothing is stored, so a rollback
      needs no step. `tests/unit/test_policy_gate.py` checks N's side. The mixed-version
      gate does not check this rule.
-
 426. **A moved document is restored where it went, on N only** (`knowledge.restore`
      reason `moved`, `moved_to` on the restore answer and on `knowledge.list`
      `deleted_only` rows; no migration, no stored form): N answers a restore at an
@@ -8385,7 +8384,65 @@ those tables in ClickHouse as before.
      subject field. `tests/unit/test_sdk_skill_review_commands.py` checks the command.
      The mixed-version gate does not check this rule.
 
-430. **No document moves from or to an address an erasure waits on** (`knowledge.move`;
+430. **An org admin administers its org's standard namespaces** (no migration): N admits
+     a token that holds `org_admin` in the namespace's org and is used by its own
+     principal (`AuthorizationClaims.principal_own`) on every standard namespace of that
+     org, at each role up to admin (`authz.org_reach`), where N-1 admits it only where its
+     claim or a grant covers the namespace. While both builds serve, such a call on a
+     namespace outside the token's claim and grants is admitted by N and refused by N-1,
+     and `grants.pending_for_me` lists the caller the requests on every namespace with no
+     admin on N, and on N-1 only those its claim covers. A retry that lands on N is
+     admitted. Restricted namespaces, repositories, collections and other orgs answer the
+     same on both. The org-wide rollups read the same reach (`context.reads_every_namespace`,
+     `context.every_namespace_scope`): `audit.list` and `learnings.quality` with no
+     namespace, `agents.connected`, `cost.summary`, `cost.budget_status`,
+     `cost.agent_summary`, `ops.incidents`, `ops.projection_failures.list`, `.resolve` and
+     `.retry`, `knowledge.legal_hold.list` across the org, and the hold waits of
+     `erasure.status` and `erasure.list`. For such a token they read the org whole on N
+     and the token's own namespaces on N-1. On N an org admin's org-wide reads leave out
+     every repository the token's claim, a grant or org-wide readability does not admit
+     (`context.repositories_hidden`): those rollups, an export of a user or of a namespace
+     list, `erasure.speaker_preview` across namespaces and the sagas `erasure.status` and
+     `erasure.list` show (`context.org_wide_read_hidden`), where N-1's export, speaker
+     preview, legal hold list and hold waits show an org admin every repository. A
+     repository there is a configured entry or a registry row whether or not code
+     self-service is on, where platform reach counts a registry row only with self-service
+     on: an org admin is narrowed, so it fails closed, and a registry Loom could not read
+     leaves every one of those reads refused or empty. `ops.incidents` answers
+     `not_permitted` on N where a repository is left out. A request reads the org's
+     repositories once (`directory.repositories_read_once`), then makes one gate check per
+     repository. An erasure of a user still reaches every namespace that holds the user's
+     rows, repositories included, and a speaker erasure admits a repository it names, on
+     both builds: deleting a user's rows is not reading them. The widening needs no opt-in
+     and no new token: every token that carries `org_admin` and qualifies gains it at the
+     upgrade, a token a trusted gateway or issuer signed with `org_admin` included, though
+     no `loom.org_admins` row names its subject. The other way, N refuses a token holding
+     `org_admin` that its principal does not use itself (a scoped, delegated or
+     impersonated token, or a third-party client's session) what N-1 admits it:
+     `org.sso.set`, `org.sso.delete`, `org.issuers.set`, `org.issuers.delete`,
+     `org.domain.add`, `org.domain.verify` and `org.domain.remove`; a namespace or session
+     erasure outside its claim and grants; the org-wide view of `authz.org_wide_admin`, so
+     an erasure or export of a user or of a namespace list, a speaker preview or erasure
+     across namespaces or under `["*"]` and the org-wide legal hold list;
+     `/v1/admin/namespace.adopt`; and a SCIM group push (`/scim/v2/Groups`), which the
+     deployment's SCIM token still makes. `erasure.status` and `erasure.list` show such a
+     token on N the sagas of its claim alone. A retry that lands on N-1 is admitted there.
+     `ops.health` with a `namespace` reads it on N only where the gate admits the caller
+     at viewer, so N refuses a restricted namespace or a repository that N-1 reads for any
+     org admin. N also serves `org.admin.add`, `org.admin.remove`, `org.update`'s
+     `add_org_admin` and `admin.users`' `is_org_admin`: N-1 answers the two ops as unknown,
+     names `add_org_admin` in `ignored_args` and refuses that update as one that makes no
+     change, and lists no `is_org_admin`, so the dashboard offers no org admin change on
+     an answer from N-1. Both builds read and write the same `loom.org_admins` rows, so an
+     org admin N made carries `org_admin` from a sign-in on either; after a rollback it
+     reaches what N-1 gives the role. No fleet gate. `tests/unit/test_org_admin_reach.py`,
+     `tests/unit/test_org_scope_binding.py`, `tests/unit/test_erasure_authz_matrix.py`,
+     `tests/unit/test_erasure_list_authz.py`, `tests/unit/test_erasure_export_restricted.py`,
+     `tests/unit/test_speaker_authz.py`, `tests/unit/test_speaker_preview.py`,
+     `tests/unit/test_ops_incidents.py` and `tests/unit/test_org_owner_claims.py` check
+     N's side, and the mixed-version gate does not check this rule.
+
+431. **No document moves from or to an address an erasure waits on** (`knowledge.move`;
      no migration, no stored form): N's move reads the `waiting` rows of
      `loom.erasure_hold_waits` at the document's address and at the address it would take,
      where it reads the erasure ledger, and answers `erased` when a waiting row names

@@ -1346,14 +1346,18 @@ class _ListScope:
 
 async def _org_wide_scope(org: str) -> _ListScope:
     """Every namespace of `org` the caller's org-wide view may read: less the restricted
-    namespaces it holds no grant for and the collections it may not read."""
+    namespaces it holds no grant for, the repositories an org admin's reach does not cover
+    and the collections it may not read."""
     auth = auth_context.current_auth()
     if auth is not None and not authz.org_wide_admin(auth, org):
-        raise AuthInsufficientError("Listing legal holds across namespaces needs an org admin")
+        raise AuthInsufficientError(
+            "Listing legal holds across namespaces needs an org admin signed in itself, or a "
+            "platform admin"
+        )
     scope = await auth_context.every_namespace_scope(org)
     if not scope.accessible:
         raise AuthInsufficientError(
-            "Loom couldn't check which namespaces are restricted, so it can't list legal "
+            "Loom couldn't check which namespaces it may read, so it can't list legal "
             "holds across the organization. Try again, or list one namespace.",
             reason="classification_unavailable",
         )
@@ -1369,8 +1373,8 @@ async def _org_wide_scope(org: str) -> _ListScope:
 
 async def org_view_partial(org: str) -> bool:
     """Whether the caller's org-wide view leaves namespaces out: a restricted namespace it
-    holds no grant and claim for, or a collection it may not read. True when the view
-    cannot be classified."""
+    holds no grant and claim for, a repository an org admin's reach does not cover, or a
+    collection it may not read. True when the view cannot be classified."""
     scope = await auth_context.every_namespace_scope(org)
     return True if not scope.accessible else await _view_partial(org, scope.params)
 

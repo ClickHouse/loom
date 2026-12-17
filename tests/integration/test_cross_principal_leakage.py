@@ -13744,3 +13744,125 @@ async def test_words_kept_out_answer_only_the_admins_of_their_namespace(
     assert nonce not in r.text and entry_id not in r.text, r.text[:300]
     again = _post(control_plane_url, ada, "erasure.suppressions_list", {"org": org, "namespace": a})
     assert [e["entry_id"] for e in again.json()["entries"]] == [entry_id], again.text[:300]
+
+
+def test_an_org_admin_administers_its_orgs_standard_namespaces_and_no_other(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """An org admin signed in as itself, its claim naming only its own namespace, reads a
+    standard namespace of its org it holds no grant on and lists its grants (the positive
+    control). On a restricted namespace of its org it is refused as a writer of the org is,
+    and so are its third-party client session on the standard namespace and another org's
+    admin on both. No refusal holds a canary or says the namespace is restricted."""
+    nonce = _canary()
+    tag = uuid.uuid4().hex[:6]
+    org, other = unique_org("leak-oa"), unique_org("leak-ob")
+    team, vault = f"team-{tag}", f"vault-{tag}"
+    vera = f"vera-{tag}@example.com"
+    # Before the org's first call: the server reads its directory once and keeps it.
+    _restricted(ch_client, org, vault, vera)
+
+    def person(org_: str, namespaces: list[str], roles: list[str], name: str, **kw: Any) -> str:
+        return mint_test_token(
+            org=org_,
+            namespaces=namespaces,
+            roles=roles,
+            subject=name if "@" in name else f"{name}-{tag}@example.com",
+            is_service_account=False,
+            **kw,
+        )
+
+    def read(token: str, namespace: str) -> httpx.Response:
+        body = {"org": org, "namespace": namespace, "agent": "a", "memory_key": "plan"}
+        return _post(control_plane_url, token, "memory.get", body)
+
+    writer = person(org, [team], ["writer"], "wren")
+    for token, ns in ((writer, team), (person(org, [vault], ["admin", "writer"], vera), vault)):
+        body = {"org": org, "namespace": ns, "agent": "a", "memory_key": "plan"}
+        r = _post(control_plane_url, token, "memory.set", {**body, "value": f"{ns} {nonce}"})
+        assert r.status_code == 200, r.text[:300]
+
+    own = [f"ann-{tag}"]
+    dashboard = {"session_id": f"dash-{tag}", "first_party": True}
+    admin = person(org, own, ["org_admin"], "ann", **dashboard)
+    got = read(admin, team)
+    assert got.status_code == 200 and nonce in got.text, got.text[:300]
+    grants = _post(control_plane_url, admin, "grants.list", {"org": org, "namespace": team})
+    assert grants.status_code == 200, grants.text[:300]
+
+    session = person(org, own, ["org_admin"], "ann", session_id=f"client-{tag}")
+    other_admin = person(other, own, ["org_admin"], "ben", **dashboard)
+    writer_on_vault = read(person(org, [team], ["writer"], "wren"), vault)
+    for who, token, ns in (
+        ("org admin on the restricted namespace", admin, vault),
+        ("third-party session", session, team),
+        ("other org's admin", other_admin, team),
+        ("other org's admin on the restricted namespace", other_admin, vault),
+    ):
+        r = read(token, ns)
+        assert r.status_code in (403, 404), f"{who}: {r.status_code} {r.text[:300]}"
+        assert nonce not in r.text and "restricted" not in r.text.lower(), f"{who}: {r.text[:300]}"
+    assert read(admin, vault).status_code == writer_on_vault.status_code
+
+
+def test_an_org_admins_org_wide_audit_leaves_out_a_repository_it_cannot_read(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """An org admin's own reach admits no repository, so `audit.list` over the whole org
+    answers an org admin signed in as itself the rows of a standard namespace of its org
+    and none of a repository that members join by approval. A platform admin, who reads
+    every repository, is answered both (the positive control)."""
+    from server.code.app.index import repo_registry
+    from server.code.store.index import CodeRepo
+
+    tag = uuid.uuid4().hex[:6]
+    org = unique_org("leak-orepo")
+    team, code_ns = f"team-{tag}", f"code-closed-{tag}"
+    standard, closed = _canary(), _canary()
+
+    async def register() -> None:
+        await repo_registry.insert_entry(
+            org=org,
+            namespace=code_ns,
+            repo=f"acme/closed-{tag}",
+            branch="main",
+            classification="standard",
+            join_policy="approval",
+            github_token="",
+            path_prefixes=[],
+            exclude=[],
+            created_by="leakage-suite",
+        )
+
+    _in_process.run(register)
+    try:
+        ch_client.insert(
+            "loom.audit_log",
+            [
+                ["leakage.check", org, ns, "leakage-suite", json.dumps({"note": note}), tag]
+                for ns, note in ((team, standard), (code_ns, closed))
+            ],
+            column_names=["event_type", "org", "namespace", "actor", "subject", "request_id"],
+        )
+        dashboard = {"session_id": f"dash-{tag}", "first_party": True}
+
+        def listed(role: str, name: str) -> str:
+            token = mint_test_token(
+                org=org,
+                namespaces=[f"{name}-{tag}"],
+                roles=[role],
+                subject=f"{name}-{tag}@example.com",
+                is_service_account=False,
+                **dashboard,
+            )
+            r = _post(control_plane_url, token, "audit.list", {"org": org, "limit": 100})
+            assert r.status_code == 200, r.text[:300]
+            return r.text
+
+        everything = listed("platform_admin", "pat")
+        assert standard in everything and closed in everything, everything[:300]
+        org_admin = listed("org_admin", "ann")
+        assert standard in org_admin, org_admin[:300]
+        assert closed not in org_admin and code_ns not in org_admin, org_admin[:300]
+    finally:
+        _in_process.run(lambda: CodeRepo().deactivate_code_repo(org, code_ns))
