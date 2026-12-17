@@ -9,9 +9,9 @@ directories or explicit tsconfig files, and on a delta pass keeps only the
 members that contain a changed path. A change to a shared config or lockfile,
 or to an umbrella config the members are read from, falls back to the full
 member set, and so does a TypeScript path that no
-member owns when the window also selects a member or changes a manifest or
-lockfile. A window whose only changes are such paths selects none: the merge
-keeps a document only from a member that owns it.
+member owns when the window also selects a member or changes a manifest, a
+lockfile, a tsconfig or a jsconfig. A window whose only changes are such paths
+selects none: the merge keeps a document only from a member that owns it.
 
 `plan` turns the selected members into indexer runs. scip-typescript indexes
 every project a target references, recursively, in the same process, so one
@@ -1436,8 +1436,9 @@ def select_projects_for_delta(
     deleted (`extended`, `extended_configs`), keep the full set, as does any change
     but a TypeScript source when the walk could not follow an entry. A TypeScript path
     that no named project owns keeps the full set when the window also selects a
-    project or changes a manifest or lockfile, and selects none when the window holds
-    nothing else: the merge would drop it from every member's index.
+    project or changes a manifest, a lockfile, a tsconfig or a jsconfig, and selects none
+    when the window holds nothing else: the merge would drop it from every member's
+    index.
 
     A non-TypeScript, non-config change inside a member (a README, for
     example) does not select that member.
@@ -1468,7 +1469,7 @@ def select_projects_for_delta(
     if unowned_ts and (selected or any(is_project_config_change(path) for path in changed_paths)):
         # The converter reads definition kinds from the members it is given, so a
         # narrower set would write fewer `calls` edges for the owned files than the
-        # full set does; an unowned manifest rebuilds every member, as before.
+        # full set does; an unowned manifest or config rebuilds every member, as before.
         return list(projects)
     return selected
 

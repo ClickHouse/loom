@@ -880,7 +880,8 @@ memory the workers process has. The full index of such a tree takes about an hou
   `imports` of the nearest `package.json` maps it to, then the rest of that lookup), a
   package manifest or a lockfile converts the whole
   index of the project (of each selected member, under an umbrella root, a member's own
-  config of any name selecting that member alone; of every member when the changed config
+  config of any name below the root selecting the members whose directory holds it, while
+  a root-level `tsconfig*.json` is shared; of every member when the changed config
   is an extended one, another referenced one of another name or one outside the member
   whose references reach it, or one a link names, or a `package.json` an `extends` entry
   that is no file path looks for, such as the nearest one to its config, a created or
