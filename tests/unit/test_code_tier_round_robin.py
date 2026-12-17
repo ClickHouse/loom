@@ -788,6 +788,34 @@ async def test_a_version_pinned_conditional_write_pins_the_row_version_too() -> 
 
 
 @pytest.mark.asyncio
+async def test_get_state_row_reads_the_final_row_value_and_version() -> None:
+    """`get_state_row` is one FINAL read of the row's value and version; a missing row is
+    `("", 0)`, the version a conditional write pins (a value-only pin would match a
+    resumed build's same-value row)."""
+
+    class _CH:
+        def __init__(self, row: Any = None) -> None:
+            self.row = row
+            self.queries: list[tuple[str, Any]] = []
+
+        async def query_one(self, sql: str, params: Any = None, **_: Any) -> Any:
+            self.queries.append((" ".join(sql.split()), params))
+            return self.row
+
+        async def execute(self, *_: Any, **__: Any) -> None:
+            raise AssertionError("get_state_row only reads")
+
+    ch = _CH({"state_value": "h", "version": 9})
+    repo = CodeRepoBase(ch)  # type: ignore[arg-type]
+    assert await repo.get_state_row("o", "code-a", "git_head") == ("h", 9)
+    sql, params = ch.queries[0]
+    assert sql.startswith("SELECT state_value, version FROM loom.code_index_state FINAL")
+    assert "state_key = {key:String}" in sql
+    assert params == {"org": "o", "ns": "code-a", "key": "git_head"}
+    assert await CodeRepoBase(_CH(None)).get_state_row("o", "code-a", "git_head") == ("", 0)  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
 async def test_clear_state_if_is_a_tombstone_through_the_conditional_write() -> None:
     """The watermark's conditional clear writes the empty value through `set_state_if`:
     one newest row per key (no lightweight delete awaiting a merge), the filter pinning
