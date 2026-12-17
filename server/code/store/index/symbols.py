@@ -1051,10 +1051,11 @@ class SymbolsMixin(CodeRepoBase):
         apply one of those keys names, its move not followed, adds one entry beside the
         paths, `UNMOVED_APPLY`, as its files read stale, and a sample of one that holds it
         reads no mark. A claim marks such an apply's files before it gives the key up, so
-        the two reads in this order see at least one of them."""
+        two reads in this order that see the claim's writes in order see at least one of
+        them."""
         tiers = {t.watermark_key for t in TIERS if tier in (None, t.producer)}
         sample = {UNMOVED_APPLY} if await self._unmoved_applies(org, ns, tiers) else set()
-        if len(sample) < limit:
+        if limit > 1 or not sample:
             prefix = f"{SCIP_STALE_PREFIX}{tier}:" if tier else SCIP_STALE_PREFIX
             rows = await self._ch.query_all(
                 _marks_in_force("startsWith(state_key, {mark:String})") + " LIMIT {limit:UInt32}",

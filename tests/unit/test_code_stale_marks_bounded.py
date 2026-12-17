@@ -1,6 +1,6 @@
 """An incoming answer reads the namespace's stale marks with a bound: a pass that marked a
-whole source tree costs one capped read, not a fetch of every marked path, and the
-answer is still a lower bound."""
+whole source tree costs one capped read, after a point read of the tiers' keys, not a
+fetch of every marked path, and the answer is still a lower bound."""
 
 from __future__ import annotations
 
@@ -81,8 +81,8 @@ async def test_a_namespace_marked_whole_is_read_with_a_limit() -> None:
 async def test_an_apply_its_move_did_not_follow_counts_as_one_entry_without_a_row_scan() -> None:
     """A tier's key names an apply: the sample counts it as one entry, which the callers
     note names apart from the files, from one point read of the keys before the marks
-    read, which takes what room is left, and reads no compiler row. A sample of one is the
-    entry alone."""
+    read, which keeps its whole limit beside the entry, and reads no compiler row. A
+    sample of one is the entry alone."""
     ch = _CH(marked=1, applying=True)
     marked = await _marked_stale(CodeRepo(ch), "o", "n")  # type: ignore[arg-type]
     assert marked == {"src/f00000.cpp", UNMOVED_APPLY}
@@ -122,7 +122,8 @@ class _ClaimBetween(_CH):
 @pytest.mark.asyncio
 async def test_a_claim_between_the_reads_leaves_the_sample_counting_the_apply() -> None:
     ch = _ClaimBetween(marked=0, applying=True)
-    assert await CodeRepo(ch).scip_stale_sample("o", "n")  # type: ignore[arg-type]
+    sample = await CodeRepo(ch).scip_stale_sample("o", "n")  # type: ignore[arg-type]
+    assert sample == {UNMOVED_APPLY, "src/f00000.cpp"}
 
 
 @pytest.mark.asyncio
