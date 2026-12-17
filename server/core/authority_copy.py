@@ -38,8 +38,8 @@ TABLE_CLASSES: Mapping[str, str] = {
     # rows the copy already holds that no reader may see until the build publishes, and
     # the Postgres authority starts without that document: its reconciliation reads a
     # missing document as published, so the rows would stay in ClickHouse with nothing
-    # left to retire them. The switch therefore refuses while one is live
-    # (`authority_mover.check_pending_seeds`).
+    # left to retire them. The move therefore refuses while one is live — in this
+    # build the pre-copy pass itself (`authority_mover.check_pending_seeds`).
     "control_state": "empty by design",
     "memory_journal_floor": "empty by design",
     "memory_vector_stage": "empty by design",

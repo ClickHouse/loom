@@ -68,6 +68,11 @@ The mover runs under a ClickHouse user of its own and the deployment's `LOOM_PG_
   authority's boot does.
 - **ClickHouse reads are bounded.** `LOOM_CH_TIMEOUT_READ_S` is more than 0: it bounds
   how long a copy that stopped holds the org's lock (see "Within a copy").
+- **No base build mid-copy.** No `seed/` control-state document in a pending phase
+  (`authority_mover.check_pending_seeds`): a copy paused before its first watermark holds
+  rows in the pre-copy that its document alone keeps unpublished, and the Postgres
+  authority would start without that document. The pass refuses until the build publishes
+  or gives up, so the document lands in Postgres with its rows.
 
 `--apply` also checks the following after its fence wait. An erasure that runs during a
 pre-copy only makes its scopes copy again.
@@ -75,11 +80,6 @@ pre-copy only makes its scopes copy again.
 - No unfinished mutation on a copied table.
 - No erasure that is queued, in progress or failed. If one is, `--apply` lifts the fence
   and says to start the deployment and let it finish.
-- No base build mid-copy: no `seed/` control-state document in a pending phase
-  (`authority_mover.check_pending_seeds`). A copy paused before its first watermark holds
-  rows in the pre-copy that its document alone keeps unpublished, and the Postgres
-  authority starts without that document: `--apply` refuses until the build publishes or
-  gives up, so the document lands in Postgres with its rows.
 - No document ingestion job that is pending or processing
   (`authority_mover.check_ingestions_drained`): under the Postgres authority no worker runs
   a job only ClickHouse holds, and its status reads as not found. If one is, `--apply`
