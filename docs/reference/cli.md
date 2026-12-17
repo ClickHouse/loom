@@ -868,16 +868,20 @@ python scripts/codegen/docs_reference.py
 | `loom holds list` | the namespace's legal holds | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--all-namespaces`, `--include-released`, `--limit`, `--cursor` |
 | `loom audit` | Check whether and why one document was deleted (`loom audit --help`). |  |
 | `loom audit document` | whether and why one document was deleted | `<ADDRESS_OR_LINK>`, `--namespace`, `--source`, `--day`, `--json`, `--org`, `--server`, `--profile` |
-| `loom erasure` | Preview one person's words in a namespace's meetings and chats, with what could not be checked, names they may appear under and titles that name them, erase what the preview answered, and follow the… |  |
+| `loom erasure` | Preview one person's words in a namespace's meetings and chats, with what could not be checked, names they may appear under and titles that name them, erase what the preview answered, follow the… |  |
 | `loom erasure speaker` | one person's words in meetings and chats |  |
 | `loom erasure speaker preview` | list where the person's words are | `--namespace`, `--all-namespaces`, `--email`, `--slack-user-id`, `--speaker-name`, `--from-preview`, `--skip-document`, `--limit`, `--save`, `--json`, `--org`, `--server`, `--profile` |
 | `loom erasure speaker erase` | erase what a saved preview answered (admins of its namespaces) | `--preview-file`, `--confirm`, `--delete-naming-decisions`, `--keep-title`, `--no-retitle-later`, `--reference`, `--requester`, `--keep-preview`, `--org`, `--server`, `--profile` |
 | `loom erasure status` | one erasure: what it did and what is left | `<ERASURE_ID>`, `--json`, `--org`, `--server`, `--profile` |
 | `loom erasure list` | recent erasures, newest first | `--email`, `--status`, `--limit`, `--json`, `--org`, `--server`, `--profile` |
+| `loom erasure suppressions` | the words speaker erasures keep out of later syncs (namespace admins) |  |
+| `loom erasure suppressions list` | the namespace's entries, newest first | `--namespace`, `--email`, `--limit`, `--cursor`, `--json`, `--org`, `--server`, `--profile` |
+| `loom erasure suppressions remove` | let later syncs write this person's turns again | `<ID>`, `--namespace`, `--confirm`, `--org`, `--server`, `--profile` |
 | `loom sources` | Read and change one source's retention and exclusion rules, previewed and confirmed, and turn a Zoom source's recording links on or off (`loom sources --help`); adding a source or its channels is the… |  |
 | `loom sources retention` | change one source's retention | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--retention-days`, `--no-retention`, `--retention-scope`, `--dry-run`, `--confirm`, `--preview-sha256`, `--cancel-pending` |
 | `loom sources show` | print one source's retention | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
 | `loom sources links` | turn a Zoom source's recording links on or off | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--on`, `--off`, `--confirm` |
+| `loom sources optout-reaction` | set or clear a Slack source's opt-out reaction | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--reaction`, `--clear`, `--confirm` |
 | `loom sources rules` | one source's exclusion rules |  |
 | `loom sources rules list` | list the source's exclusion rules | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
 | `loom sources rules add` | preview and add one exclusion rule | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--title-contains`, `--email`, `--slack-user-id`, `--speaker-name`, `--meeting`, `--occurrence`, `--thread`, `--document`, `--on`, `--tz`, `--note`, `--dry-run`, `--confirm`, `--preview-sha256` |

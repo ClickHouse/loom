@@ -5518,6 +5518,55 @@ export interface ErasureStatusOutput {
   deleted_documents_purged?: number | null;
 }
 
+export interface ErasureSuppressionsListInput {
+  org: string;
+  namespace: string;
+  /** Entries per page, 1 to 200; default 50. */
+  limit?: number;
+  /** next_cursor of the previous page. */
+  cursor?: string | null;
+  /** List only the entry of the person with this email; Loom matches the email's hash and stores no email. */
+  person_email?: string;
+}
+
+export interface SuppressionEntryOut {
+  entry_id: string;
+  identifiers: SuppressionIdentifierCounts;
+  erasure_id: string;
+  reference: string;
+  created_at: string; // date-time
+  requester?: string;
+  turns_dropped: number;
+  documents_dropped: number;
+  last_dropped_at?: string | null;
+  retitle_later: boolean;
+}
+
+export interface SuppressionIdentifierCounts {
+  emails: number;
+  slack_user_ids: number;
+  speaker_names: number;
+}
+
+export interface ErasureSuppressionsListOutput {
+  entries: SuppressionEntryOut[];
+  next_cursor?: string | null;
+}
+
+export interface ErasureSuppressionsRemoveInput {
+  org: string;
+  namespace: string;
+  /** The entry id from erasure.suppressions_list. */
+  entry_id: string;
+  /** The entry id again; required. */
+  confirm?: string;
+}
+
+export interface ErasureSuppressionsRemoveOutput {
+  removed: boolean;
+  returns: string;
+}
+
 export interface ExtractionPolicyClearInput {
   org: string;
   scope: "org" | "namespace";
@@ -9619,6 +9668,8 @@ export interface KnowledgeSourceInspectOutput {
   retention_unreadable?: boolean;
   /** Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; false for other kinds. */
   recording_links?: boolean;
+  /** slack only: the emoji name whose reaction on a thread's first message keeps the thread out of Loom; '' when none is set, for other kinds, and when the source's  */
+  optout_reaction?: string;
   /** Recording source: whether the credential reads meeting participants, as its last sync pass found; `unavailable` names the missing scope; '' for other kinds and  */
   participants?: "" | "available" | "unavailable";
   /** With participants `unavailable`: the scope the credential lacks; '' otherwise. */
@@ -9690,6 +9741,8 @@ export interface KnowledgeSourceEntry {
   retention_unreadable?: boolean;
   /** Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; false for other kinds. */
   recording_links?: boolean;
+  /** slack only: the emoji name whose reaction on a thread's first message keeps the thread out of Loom; '' when none is set, for other kinds, and when the source's  */
+  optout_reaction?: string;
   /** Recording source: whether the credential reads meeting participants, as its last sync pass found; `unavailable` names the missing scope; '' for other kinds and  */
   participants?: "" | "available" | "unavailable";
   /** With participants `unavailable`: the scope the credential lacks; '' otherwise. */
@@ -10084,9 +10137,11 @@ export interface KnowledgeSourceUpdateInput {
   members_notified?: boolean | null;
   /** slack only: channel ids the source holds to check and read again from now, each with its backfill_days before; after a channel turned private, was shared, delet */
   read_again?: string[];
+  /** slack only: an emoji name; a thread whose first message carries it from anyone is not read, and removed with its decisions if stored; an unthreaded message that */
+  optout_reaction?: string | null;
   /** Recording source only: whether citations of its transcripts carry the recording's Zoom share link with no passcode; default unchanged. Turning it on needs confi */
   recording_links?: boolean | null;
-  /** The source's name, to confirm a change that exposes or lets content back in (turning recording links on). */
+  /** The source's name, to confirm a change that exposes or lets content back in (turning recording links on), or to set a Slack source's `optout_reaction`. */
   confirm?: string;
 }
 
@@ -10108,6 +10163,8 @@ export interface KnowledgeSourceUpdateOutput {
   copies_delete_at?: string;
   channels?: KnowledgeSourceChannel[];
   notice?: string;
+  /** Slack only: the opt-out reaction this call stored, '' when it cleared one; null when the call left the reaction as it was, and for other kinds. */
+  optout_reaction?: string | null;
   /** Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode, as in force after the call; false for other ki */
   recording_links?: boolean;
 }
@@ -20401,6 +20458,8 @@ export type OpName =
   | "erasure.request"
   | "erasure.speaker_preview"
   | "erasure.status"
+  | "erasure.suppressions_list"
+  | "erasure.suppressions_remove"
   | "extraction_policy.clear"
   | "extraction_policy.get"
   | "extraction_policy.set"
@@ -20944,6 +21003,8 @@ export interface OpMap {
   "erasure.request": { input: ErasureRequestInput; output: ErasureRequestOutput };
   "erasure.speaker_preview": { input: ErasureSpeakerPreviewInput; output: ErasureSpeakerPreviewOutput };
   "erasure.status": { input: ErasureStatusInput; output: ErasureStatusOutput };
+  "erasure.suppressions_list": { input: ErasureSuppressionsListInput; output: ErasureSuppressionsListOutput };
+  "erasure.suppressions_remove": { input: ErasureSuppressionsRemoveInput; output: ErasureSuppressionsRemoveOutput };
   "extraction_policy.clear": { input: ExtractionPolicyClearInput; output: ExtractionPolicyOutput };
   "extraction_policy.get": { input: ExtractionPolicyGetInput; output: ExtractionPolicyOutput };
   "extraction_policy.set": { input: ExtractionPolicySetInput; output: ExtractionPolicyOutput };
@@ -21487,6 +21548,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "erasure.request", group: "erasure", method: "request", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "erasure.speaker_preview", group: "erasure", method: "speakerPreview", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 20000, audit: true, readOnly: false, clientTimeoutMs: 60000 },
   { name: "erasure.status", group: "erasure", method: "status", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 25, audit: false, readOnly: true },
+  { name: "erasure.suppressions_list", group: "erasure", method: "suppressionsList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false },
+  { name: "erasure.suppressions_remove", group: "erasure", method: "suppressionsRemove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "extraction_policy.clear", group: "extraction_policy", method: "clear", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
   { name: "extraction_policy.get", group: "extraction_policy", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true },
   { name: "extraction_policy.set", group: "extraction_policy", method: "set", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
@@ -21590,7 +21653,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.set_retention", group: "knowledge", method: "sourceSetRetention", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.set_rules", group: "knowledge", method: "sourceSetRules", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.sync_now", group: "knowledge", method: "sourceSyncNow", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
-  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "read_again": "", "recording_links": "", "confirm": ""} },
+  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "read_again": "", "recording_links": "", "confirm": "", "optout_reaction": ""} },
   { name: "knowledge.source.worker.claim", group: "knowledge", method: "sourceWorkerClaim", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false },
   { name: "knowledge.source.worker.commit", group: "knowledge", method: "sourceWorkerCommit", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.source.worker.put", group: "knowledge", method: "sourceWorkerPut", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false },

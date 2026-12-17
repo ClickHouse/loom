@@ -213,7 +213,7 @@ def test_an_org_switched_off_mid_code_recovery_pass_keeps_its_stubs_and_attempts
     ]
     result = w.CodeEmbedRecoveryResult()
     switch_off("acme")
-    embedded = asyncio.run(
+    embedded, _ = asyncio.run(
         w._embed_rows(
             repo,
             "code_chunks",
@@ -222,6 +222,7 @@ def test_an_org_switched_off_mid_code_recovery_pass_keeps_its_stubs_and_attempts
             text_of=lambda r: r["text"],
             max_attempts=5,
             result=result,
+            calls=w.OrgCalls(),
             refused=[],
         )
     )
@@ -508,6 +509,7 @@ def test_a_switch_gone_stale_mid_code_recovery_pass_writes_nothing() -> None:
                 text_of=lambda r: r["text"],
                 max_attempts=5,
                 result=result,
+                calls=w.OrgCalls(),
                 refused=[],
             )
         )

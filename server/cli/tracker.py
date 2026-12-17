@@ -201,6 +201,10 @@ def _render_contract_report(rep: Any) -> list[str]:
             "  optional incomplete: "
             + ", ".join(f"{t} ({'; '.join(c)})" for t, c in d["optional_incomplete"].items())
         )
+    if d["refused"]:
+        lines.append("  optional refused to this credential: " + ", ".join(d["refused"]))
+    if d["undescribed"]:
+        lines.append("  optional not described (unknown): " + ", ".join(d["undescribed"]))
     lines.append(
         "  features: " + ", ".join(f"{k}={'yes' if v else 'no'}" for k, v in d["features"].items())
     )

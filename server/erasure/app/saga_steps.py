@@ -342,6 +342,13 @@ async def _step_scrub_decision_reviews_by_user(org: str, user_id: str) -> int:
     )
 
 
+async def _step_delete_pg_tasks_by_user(org: str, user_id: str) -> int:
+    """Under the Postgres authority, the reminder tasks whose brief names the user and the
+    questions addressed to them or posted by their token, under every spelling the
+    directory ties to them."""
+    return await pg_steps.delete_pg_tasks_by_user(org, await folded_spellings(org, user_id))
+
+
 async def _step_delete_person_tasks_by_user(org: str, user_id: str) -> int:
     """The reminder tasks whose brief names the user and the questions addressed to them
     or posted by their token, under every spelling the directory ties to them."""
@@ -941,6 +948,7 @@ PG_ONLY_STEPS = frozenset(
         "pg_learnings.delete",
         "pg_run_claims.delete",
         "pg_schema_checks.erase",
+        "pg_tasks.delete",
         "pg_vector_state.delete",
     }
 )
@@ -982,6 +990,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     # The jobs carrying the user's content, before any ClickHouse step: it waits out the
     # leases of the runs it fences.
     ("pg_cell_jobs.delete", pg_steps.delete_pg_cell_jobs_by_user),
+    # The reminder and question tasks that name the user, before `tasks.person_delete`
+    # deletes ClickHouse's.
+    ("pg_tasks.delete", _step_delete_pg_tasks_by_user),
     ("memory.tombstone", memory_steps.tombstone_memory_by_user),
     # The summaries built from the user's memories, under another identity: retired
     # with the user's rows, before the steps that remove what was derived from either.
@@ -1104,6 +1115,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("pg_knowledge.delete", pg_steps.delete_pg_knowledge_by_namespace),
     ("pg_threads.delete", pg_steps.delete_pg_threads_by_namespace),
     ("pg_cell_jobs.delete", pg_steps.delete_pg_cell_jobs_by_namespace),
+    ("pg_tasks.delete", pg_steps.delete_pg_tasks_by_namespace),
     ("query_history_sources.delete", ledger_steps.delete_query_history_by_namespace),
     ("memory.tombstone", memory_steps.delete_memory_by_namespace),
     ("memory_embeddings.tombstone", memory_steps.delete_embeddings_by_namespace),

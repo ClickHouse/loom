@@ -91,7 +91,7 @@ class _Repo:
             },
         ]
 
-    async def component_risk_latest(self, org, ns, comps):
+    async def component_risk_latest(self, org, ns, comps, *, unknown_lacks=False):
         self.calls.append(("risk", comps))
         return {
             "MergeTree": {
