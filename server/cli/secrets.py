@@ -53,13 +53,29 @@ SEALED: tuple[tuple[str, str, tuple[str, ...], str, str], ...] = (
     ),
 )
 # Postgres columns holding a sealed value, under the Postgres authority only: (table, its
-# key columns, column, purpose).
-PG_SEALED: tuple[tuple[str, tuple[str, ...], str, str], ...] = (
+# key columns, column, JSON path inside the column as in SEALED, purpose). A table named
+# here is in Postgres under that authority, so `reseal_all` skips its SEALED entries there.
+PG_SEALED: tuple[tuple[str, tuple[str, ...], str, tuple[str, ...], str], ...] = (
     (
         "loom.org_oidc_connections",
         ("org", "connection_id"),
         "client_secret_sealed",
+        (),
         "org_oidc_connections.client_secret",
+    ),
+    (
+        "loom.provider_configuration",
+        ("config_id",),
+        "envelope",
+        (),
+        "model-provider-configuration",
+    ),
+    (
+        "loom.provider_configuration",
+        ("config_id",),
+        "progress",
+        ("recipe", "views"),
+        "provider-rebuild-views",
     ),
 )
 # not a setting: rows per transaction of a one-off operator command
@@ -176,11 +192,16 @@ async def reseal_all(
     value opens with neither (lost before this rotation: re-enter them). The
     last item says whether the previous root was checked against the recorded
     one; without that, a value neither root opens may mean a wrong previous root."""
+    from server.core import pg
+
     checked = await _check_previous(ch)
     await _refuse_pending_model_change(ch)
     counts: dict[str, int] = {}
     lost: dict[str, list[str]] = {}
+    in_postgres = {entry[0] for entry in PG_SEALED} if pg.enabled() else set()
     for table, column, path, purpose, where in SEALED:
+        if table in in_postgres:
+            continue  # `reseal_postgres`: the ClickHouse rows are a copy nothing reads
         registry = await _reseal_registry(table, column, purpose, dry_run=dry_run, ch=ch)
         if registry is not None:
             n, missing = registry
@@ -229,7 +250,7 @@ async def reseal_postgres(*, dry_run: bool) -> tuple[dict[str, int], dict[str, l
     lost: dict[str, list[str]] = {}
     if not pg.enabled():
         return counts, lost
-    for table, keys, column, purpose in PG_SEALED:
+    for table, keys, column, path, purpose in PG_SEALED:
         named = ", ".join(f"{k}::text AS {k}" for k in keys)
         rows = await pg.fetch(
             f"SELECT {named}, {column} FROM {table} WHERE {column} != '' ORDER BY {', '.join(keys)}"
@@ -238,7 +259,7 @@ async def reseal_postgres(*, dry_run: bool) -> tuple[dict[str, int], dict[str, l
         unopened: list[str] = []
         for row in rows:
             key = tuple(str(row[k]) for k in keys)
-            new, opens = _resealed_value(str(row[column]), (), purpose)
+            new, opens = _resealed_value(str(row[column]), path, purpose)
             if not opens:
                 unopened.append("/".join(key))
             if new is not None:

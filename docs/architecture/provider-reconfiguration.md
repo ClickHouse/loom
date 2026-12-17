@@ -1,10 +1,18 @@
 # Provider reconfiguration
 
 Loom stores dashboard model configuration as encrypted, versioned rows in
-`loom.provider_configuration`. A configuration has one committed predecessor;
-stale saves are rejected. Dashboard overrides take precedence over the server's
-startup environment. Resetting to the environment restores that startup snapshot,
-not a newly edited dotenv file.
+`loom.provider_configuration`, a Postgres table under the Postgres authority. A
+configuration has one committed predecessor; stale saves are rejected. Dashboard overrides
+take precedence over the server's startup environment. Resetting to the environment restores
+that startup snapshot, not a newly edited dotenv file.
+
+Every process refreshes the rows every 3 s. Under the Postgres authority a write applies
+only above the stored row's version and bumps the `providers` generation in its transaction,
+and a refresh reads that one row and reads the configurations again only when it moved; the
+rows it holds are applied and coordinated every pass all the same ([cache
+generations](storage-layout.md#cache-generations)). The first boot or `loom migrate` under
+that authority copies the ClickHouse rows once, in the one-time step
+`table_copied:provider_configuration`, and the ClickHouse table stays as it was.
 
 ## Activation and admission
 
@@ -331,18 +339,20 @@ verification, replacement preparation, publication and cleanup to the durable
 step runner. It receives an explicit embedder, frozen policy and barrier callback;
 it does not create the coordinator lease or prove distributed quiescence itself.
 
-Boot migrations and `loom migrate` share the provider configuration fence once its
-table exists (`server.boot.migrations_fence`), and every way of running the files goes
-through one of them. Same-schema restarts skip migration DDL while a transition is
-pending; upgrades with pending migrations must wait for that transition to finish, a
-failed one included, so no migration writes rows into a table after its snapshot.
-`loom migrate --discard-failed-model-change` lets a transition that failed before
-publication through and discards it once the files applied, under the same lock: its
-copies, which predate the files, are dropped and never published. It runs the CLI write
-gate ([cells](cells.md)) before it takes the lock. Retention DDL is admitted through the
-model-work gate and is skipped on a maintenance restart.
-Apply a changed retention environment after the rebuild by restarting again.
-MCP idle-run sweeps do not start new summarization work during maintenance.
+Boot migrations and `loom migrate` share the provider configuration fence once its table
+exists (`server.boot.migrations_fence`), and every way of running the files goes through one
+of them. Under the Postgres authority the fence reads the Postgres rows, running the copy
+first while it has not passed: a change pending in ClickHouse then still refuses the files,
+and `--discard-failed-model-change` finds it in Postgres. Same-schema restarts skip
+migration DDL while a transition is pending; upgrades with pending migrations must wait for
+that transition to finish, a failed one included, so no migration writes rows into a table
+after its snapshot. `loom migrate --discard-failed-model-change` lets a transition that
+failed before publication through and discards it once the files applied, under the same
+lock: its copies, which predate the files, are dropped and never published. It runs the CLI
+write gate ([cells](cells.md)) before it takes the lock. Retention DDL is admitted through
+the model-work gate and is skipped on a maintenance restart. Apply a changed retention
+environment after the rebuild by restarting again. MCP idle-run sweeps do not start new
+summarization work during maintenance.
 
 ### Discarding a failed transition
 

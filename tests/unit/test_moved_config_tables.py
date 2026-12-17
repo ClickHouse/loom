@@ -41,6 +41,23 @@ MOVED: dict[str, dict[str, str]] = {
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
     },
+    "provider_configuration": {
+        "server/insights/store/provider_configuration.py:configurations": (
+            "pg:server.insights.store.pg_provider_configuration.rows"
+        ),
+        "server/insights/store/provider_configuration.py:configuration": (
+            "pg:server.insights.store.pg_provider_configuration.row"
+        ),
+        "server/insights/store/provider_configuration.py:write_configuration": (
+            "pg:server.insights.store.pg_provider_configuration.write"
+        ),
+        "server/insights/store/provider_configuration.py:copy_step": "copy",
+        # SEALED's entries, which `reseal_all` skips under Postgres, where PG_SEALED's are
+        # resealed by `reseal_postgres`.
+        "server/cli/secrets.py:<module>": "ch_only",
+        "server/erasure/store/census.py:<module>": "classification",
+        "server/erasure/store/org_scope.py:<module>": "classification",
+    },
 }
 
 _SQL = re.compile(r"\b(SELECT|INSERT|FROM|INTO|ALTER|TABLE|JOIN|UPDATE|DELETE|OPTIMIZE)\b")
