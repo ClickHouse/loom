@@ -14,9 +14,11 @@ Every page that read an event records its last key, so the step ends on a read t
 none. A boot stopped after the clear then reads no event again: the clear's two deletes run
 apart, and an event read again after its attempts were deleted would be copied as untried.
 
-It leaves out an event in the scope of an erasure the ledger has not completed, and one
-Postgres cannot store or whose id is not 32 hex digits, which it counts in the log. Its
-clear then deletes every row of both ClickHouse tables, those it left out included.
+It leaves out an event in the scope of an erasure the ledger has not completed, by its
+namespace or its user but never its session, since a session saga deletes no webhook event,
+and one Postgres cannot store or whose id is not 32 hex digits, which it counts in the log.
+Its clear then deletes every row of both ClickHouse tables, those it left out included,
+which expire within 3 days on the tables' TTL.
 """
 
 from __future__ import annotations
@@ -48,7 +50,7 @@ def mode_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
         for row in rows:
             if row["status"] == "delivered":
                 continue
-            if unfinished.covers(row["org"], row["namespace"], row["user_id"], row["session_id"]):
+            if unfinished.covers(row["org"], row["namespace"], row["user_id"]):
                 continue
             if pg_hooks.job_id(str(row["event_id"])) is None:
                 bad_ids += 1

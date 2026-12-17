@@ -125,7 +125,7 @@ def delivery_summary(attempts: int, last_status: int) -> dict[str, Any]:
 
 
 def _event(
-    payload: Mapping[str, Any], user_id: str, namespace: str, created_at: datetime | None
+    payload: Mapping[str, Any], user_id: str, namespace: str, created_at: datetime
 ) -> dict[str, Any]:
     who = payload["users"].get(user_id) or {}
     return {

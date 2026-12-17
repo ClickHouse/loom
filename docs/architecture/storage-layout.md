@@ -2064,13 +2064,13 @@ the pass: a boot stopped between the two submits the clear again. Such a step le
 rows of each saga the Postgres erasure ledger has not completed, abandoned ones included, so
 a saga resumed later finds none brought back. Its clear spares them while the saga's
 ClickHouse step for that table still runs under the Postgres authority, for that step to
-delete, except where the rows expire on their own, as the knowledge uploads and the deferred
-extraction requests do, and takes them with the rest only where the saga reaches the table's
-rows in Postgres alone, as `run_claims_copied` empties the claims' KeeperMap. No step leaves
-a row out for a speaker saga: its steps change its suppression entries, documents, their
-versions and the decisions that quote the person, none of which a step copies, and a carried
-upload is ingested through the namespace's suppression entries, as every later discussion
-write is.
+delete, except where the rows expire on their own, as the knowledge uploads, the deferred
+extraction requests and the webhook events do, and takes them with the rest only where the
+saga reaches the table's rows in Postgres alone, as `run_claims_copied` empties the claims'
+KeeperMap. No step leaves a row out for a speaker saga: its steps change its suppression
+entries, documents, their versions and the decisions that quote the person, none of which a
+step copies, and a carried upload is ingested through the namespace's suppression entries,
+as every later discussion write is.
 
 A step that leaves its rows frozen copies them again at the next boot after a Postgres
 restore to a point before it passed. `heads_copied:knowledge_schema_checks` and

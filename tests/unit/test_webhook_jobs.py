@@ -9,7 +9,9 @@ server/memory/workers/webhook_deliver.py).
   ClickHouse authority's pass and announcement reach no job;
 - an event whose end fails keeps its lease and ends its webhook's turn with no next claim;
 - the first boot's copy carries an event not delivered by the state of its newest attempt,
-  and keys every page that read an event, so it ends on a read that finds none.
+  and keys every page that read an event, so it ends on a read that finds none;
+- the copy leaves out an event of an unfinished erasure by its namespace or user, never by
+  its session.
 
 The statements run against Postgres in tests/integration/test_webhook_jobs_pg.py.
 """
@@ -248,6 +250,34 @@ async def test_the_copy_keys_every_page_that_read_an_event_and_ends_on_an_empty_
     assert first.last == mode_steps.cursor(store.carried_key(rows[-1]))
     assert (await step.page(first.last)).last is None
     assert reads == [None, tuple(store.carried_key(rows[-1]))]
+
+
+@pytest.mark.parametrize(
+    ("unfinished", "copied"),
+    [
+        (Unfinished(sessions=frozenset({("acme", "chat", "s1")})), 1),
+        (Unfinished(session_orgs=frozenset({"acme"})), 1),
+        (Unfinished(namespaces=frozenset({("acme", "chat")})), 0),
+        (Unfinished(users=frozenset({("acme", "u1")})), 0),
+    ],
+)
+async def test_the_copy_leaves_out_an_event_by_its_namespace_or_user_never_its_session(
+    monkeypatch: pytest.MonkeyPatch, unfinished: Unfinished, copied: int
+) -> None:
+    """A session saga deletes no webhook event, and the clear deletes what the copy left."""
+
+    async def carried(ch: Any, after: Any, limit: int, **_: Any) -> list[dict[str, Any]]:
+        return [] if after else [_carried("pending")]
+
+    async def copy(conn: Any, page: list[jobs.Carried]) -> jobs.Copied:
+        return jobs.Copied(len(page), 0)
+
+    monkeypatch.setattr(store, "carried_events", carried)
+    monkeypatch.setattr(jobs, "copy", copy)
+
+    read = await webhook_boot.mode_step(None, unfinished).page(None)
+
+    assert read.insert is not None and await read.insert(None) == copied
 
 
 # --- the pass ---------------------------------------------------------------------------
