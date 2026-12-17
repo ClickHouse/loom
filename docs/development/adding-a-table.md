@@ -64,8 +64,8 @@ For a `_CENSUS` table:
 - `sequential` counts the table with sequential consistency, so a replica behind an
   acknowledged write cannot count zero while the row is there.
 - `session_step` names the owner step in the session scope, where the census finds the
-  session's rows by the table's column in `SESSION_TABLES` (`server/erasure/domain/scopes.py`);
-  empty means the session scope does not count the table.
+  session's rows by the table's column in `SESSION_TABLES` (`server/erasure/domain/scopes.py`),
+  or org-wide when `ns_pred` is `"1"`; empty means the session scope does not count the table.
 - `speaker_step` names the owner step in the speaker scope; empty means the speaker scope
   does not count the table.
 - `not_residue` is the predicate of the rows in scope that no count takes as residue.

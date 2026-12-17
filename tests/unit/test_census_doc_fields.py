@@ -24,9 +24,14 @@ ADDING_A_TABLE = ROOT / "docs" / "development" / "adding-a-table.md"
 _BLOCK_START = re.compile(r"\s*(?:[-*]|\d+\.|\|)\s")
 # The class, not the Agent Substrate integration the integration pages describe.
 _MENTION = re.compile(r"Substrate\(|`Substrate`")
+_CENSUS = re.compile(r"census|Substrate\(|`Substrate`", re.I)
+# What the pages said of the census when `Substrate` had a `live` field.
+_LIVE = re.compile(r"live predicate|live rows? in (?:the )?scope")
 _CALL = re.compile(r"Substrate\(([^)]*)\)")
 _FIELD_BULLET = re.compile(r"[-*] `(\w+)`")
-_ERASURE_SECTION = re.compile(r"^## .*Classify the table for erasure\n(.*?)(?=^## )", re.M | re.S)
+_ERASURE_SECTION = re.compile(
+    r"^## [^\n]*Classify the table for erasure\n(.*?)(?=^## )", re.M | re.S
+)
 
 
 def _blocks(text: str) -> list[str]:
@@ -69,13 +74,14 @@ def test_every_substrate_call_on_a_page_names_fields_the_dataclass_has() -> None
     assert not unknown, f"not fields of Substrate (server/erasure/store/census.py): {unknown}"
 
 
-def test_no_page_gives_a_substrate_final_or_a_live_predicate() -> None:
+def test_no_page_gives_a_substrate_final_or_the_census_a_live_predicate() -> None:
     """`final` is an argument of a step's `count_then_mutate`, and the census counts every
     row in scope, a tombstoned one too."""
     stale = [
         (page, block)
         for page, block in _page_blocks()
-        if _MENTION.search(block) and ("final=" in block or "live predicate" in block)
+        if (_MENTION.search(block) and "final=" in block)
+        or (_CENSUS.search(block) and _LIVE.search(block))
     ]
     assert not stale, stale
 
