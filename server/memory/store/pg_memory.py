@@ -1865,9 +1865,9 @@ _SENT = (
 # The staged vectors of the revisions `emptied` (org, namespace, seq, committed_at: the
 # journal row each delivery pointed at), published with them, but for those whose search
 # document's marker stands, this clear's or an earlier one's (memory_unconfirmed_documents):
-# a search scores those from the stage until the marker goes (`unconfirmed.delete`). Then
-# the journal rows of those delivered late ($6: LATE_DELIVERY_S) stamped at this
-# statement's time: a republication after a ClickHouse restore finds such a row by its stamp
+# a search scores those from the stage until the marker goes (`delete_markers`). Then the
+# journal rows of those delivered late ($6: LATE_DELIVERY_S) stamped at this statement's
+# time: a republication after a ClickHouse restore finds such a row by its stamp
 # (`restore_backlog`), and a drop carries it forward while the stamp is within the horizon.
 _STAMP_LATE = (
     ", unstaged AS (DELETE FROM loom.memory_vector_stage v USING emptied d "
@@ -2207,12 +2207,11 @@ def _staged(r: Mapping[str, Any], row: Mapping[str, Any]) -> Staged | None:
 
 @dataclass(frozen=True)
 class GapRow:
-    """A revision ClickHouse may not hold yet, or may not show on every replica yet: an
-    unsettled delivery owing a searched target, or, on self-managed replicas, a revision
-    whose clear left an unconfirmed marker. Its targets, owed or marked; whether it is
-    parked; the row a lane would send for it; the vectors its writer staged; its key's
-    head: `row` itself while the revision is the head, the newer head's row otherwise,
-    None when the key has none; and those of its targets whose clear left a marker."""
+    """A revision ClickHouse may not hold yet, or may not show on every replica yet: its
+    targets, owed or marked; whether it is parked; the row a lane would send for it; the
+    vectors its writer staged; its key's head (`row` while the revision is the head, the
+    newer head's row otherwise, None when the key has none); and the targets whose clear
+    left a marker."""
 
     seq: int
     targets: int
@@ -2225,15 +2224,11 @@ class GapRow:
 
 @dataclass(frozen=True)
 class Gap:
-    """What a search's gap read saw (`gap`): each namespace's gap rows, oldest first; each
-    namespace whose gap is longer than the cap and holds an owed delivery, with its current
-    generation, which a search waits for as at the barrier; each one longer than the cap
-    whose deliveries are all parked, which nothing waits for; the newest unconfirmed marker
-    of each namespace holding one (`server.core.unconfirmed`); and the namespaces holding a
-    marker whose revision the rows do not hold, which a search on self-managed replicas
-    confirms: a direct write's, one of a namespace past the cap or of a revision whose
-    journal row was not found, and, on SharedMergeTree, where no marked revision is read,
-    every one."""
+    """What a search's gap read saw (`gap`): each namespace's gap rows, oldest first; the
+    namespaces past the cap holding an owed delivery, with the generation to wait for; those
+    past the cap whose deliveries are all parked; the newest marker read of each namespace;
+    and the namespaces whose markers the rows do not stand for, which a search on
+    self-managed replicas confirms."""
 
     rows: dict[str, list[GapRow]]
     over: dict[str, int]
@@ -2279,32 +2274,32 @@ LEFT JOIN LATERAL (
 {{markers}}ORDER BY namespace, seq
 """
 # Each namespace's newest unconfirmed markers, at most $5, one backward probe of the primary
-# key each, as the barrier reads them: the target each marks, the seq of the revision it
-# names (none for a direct write's) and that revision's commit time, which names its journal
-# partition (one probe of the revisions' primary key).
+# key each, as the barrier reads them: the target each marks, and the seq and commit time of
+# the revision it names, which name its journal row (none for a direct write's).
 _GAP_MARKERS = f"""UNION ALL
-SELECT n.namespace, NULL, m.seq, r.committed_at,
+SELECT n.namespace, NULL, m.seq, m.committed_at,
     CASE m.tbl WHEN 'memory' THEN {MEMORY_ROW} WHEN 'memory_embeddings' THEN {SEARCH_DOC}
     ELSE 0 END, false, NULL, m.id
 FROM (SELECT DISTINCT unnest($2::text[])) AS n(namespace)
 CROSS JOIN LATERAL (
-    SELECT u.id, u.seq, u.tbl FROM {unconfirmed.TABLE} u
+    SELECT u.id, u.seq, u.committed_at, u.tbl FROM {unconfirmed.TABLE} u
     WHERE u.org = $1 AND u.namespace = n.namespace ORDER BY u.id DESC LIMIT $5
 ) m
-LEFT JOIN loom.memory_revisions r ON (r.org, r.namespace, r.seq) = ($1, n.namespace, m.seq)
 """
 # The gap's revisions ($2..$4: namespace, seq, committed_at), each with where its delivery
 # points now, the journal row a lane would send for it and its staged vectors, read as a
-# claim reads them (`_SENT`, `_STAGED`), and its key's head (one probe of the primary key),
-# whole and with its own content key only when it is another revision. Planned with the
-# values bound, the commit times prune the journal to their partitions.
+# claim reads them (`_SENT`, `_STAGED`), its key's head (one probe of the primary key),
+# whole and with its own content key only when it is another revision, and, on a replicated
+# ClickHouse, its search document's standing marker (`_DOC_MARKER`). Planned with the values
+# bound, the commit times prune the journal to their partitions.
 _GAP_SENT = f"""
 SELECT due.namespace, due.seq, d.committed_at, s.sent AS row, s.content_key,
     h.seq AS head_seq,
     CASE WHEN h.seq <> due.seq THEN h.head END AS head,
     CASE WHEN h.seq <> due.seq THEN h.content_key END AS head_content_key,
     st.agent AS staged_agent, st.user_id AS staged_user_id, st.session_id AS staged_session_id,
-    st.embedding_model, st.embedding, st.key_embedding, st.conflict_checked_at
+    st.embedding_model, st.embedding, st.key_embedding, st.conflict_checked_at,
+    {{doc_marker}} AS doc_marker
 FROM (
     SELECT $1::text AS org, k.namespace, k.seq, k.committed_at
     FROM unnest($2::text[], $3::bigint[], $4::timestamptz[]) AS k(namespace, seq, committed_at)
@@ -2322,6 +2317,13 @@ LEFT JOIN LATERAL (
 LEFT JOIN LATERAL ({_STAGED}) st ON true
 ORDER BY due.namespace, due.seq
 """
+# The id of a standing search-document marker of the revision, one probe of
+# memory_unconfirmed_documents: a clear between the gap's two statements may have left one.
+# Any of them bounds a confirm that covers the revision's row.
+_DOC_MARKER = (
+    f"(SELECT u.id FROM {unconfirmed.TABLE} u WHERE (u.org, u.namespace, u.seq) = "
+    "(due.org, due.namespace, due.seq) AND u.tbl = 'memory_embeddings' LIMIT 1)"
+)
 
 
 async def gap(
@@ -2330,90 +2332,96 @@ async def gap(
     """The gap of each of `namespaces`: every revision committed so far that still owes
     ClickHouse its memory row or search document, parked ones included, with what a lane
     would send for it and its key's head; one that points at no journal row
-    (`PAYLOAD_CLEARED`) has nothing to send and is left out. With `listing` (a replicated
-    ClickHouse), also the newest unconfirmed marker of each namespace, which bounds the
-    markers a wait confirms, as the barrier's does; and on self-managed replicas the
-    revisions whose clear left a marker, which a replica may not show yet: a search
-    document's keeps its staged vectors while it stands (`_STAMP_LATE`). A namespace with
-    more than `cap` such revisions, the left-out ones counted, is in `over` instead while
-    one of its deliveries is owed and not parked (the barrier's test), and in `parked`
-    when all of them are parked.
+    (`PAYLOAD_CLEARED`) is left out. A namespace with more than `cap` deliveries is in
+    `over` while one is owed and not parked (the barrier's test), else in `parked`. With
+    `listing` (a replicated ClickHouse), also each namespace's newest markers, and on
+    self-managed replicas the revisions they name, overlaid when they fit the cap with the
+    deliveries. storage-authority.md, "Search".
 
-    One statement reads the deliveries and the markers, in one snapshot. The journal, every
-    partition of which a statement on it plans, is read by a second one, sent only when a
-    namespace within the cap has a gap (`_gap_journal`)."""
+    One statement reads the deliveries and the markers, in one snapshot; a second reads the
+    journal, only for a namespace with a gap within the cap (`_gap_journal`)."""
     held = [n for n in namespaces if not pg.unstorable(n)]
     if pg.unstorable(org) or not held:
         return Gap({}, {}, [])  # Postgres holds no such scope, so none of it is owed
     args: list[Any] = [org, held, SEARCHED, cap + 1]
-    markers = ""
+    marker_leg = ""
+    self_managed = listing is not None and not listing.shared
+    # On SharedMergeTree a marker only makes the read sequential, so its newest is read;
+    # elsewhere those of up to `cap` revisions, each of which leaves at most two.
+    markers_read = 2 * cap + 1 if self_managed else 1
     if listing is not None:
-        # On SharedMergeTree a marker only makes the read sequential, so its newest is read;
-        # elsewhere each marked revision, which leaves at most two markers.
-        markers = _GAP_MARKERS
-        args.append(1 if listing.shared else 2 * cap + 1)
-    records = await pg.fetch(_SEARCH_GAP.format(markers=markers), *args)
-    owed: dict[str, list[Mapping[str, Any]]] = {}
-    marks: dict[str, list[Mapping[str, Any]]] = {}
+        marker_leg = _GAP_MARKERS
+        args.append(markers_read)
+    records = await pg.fetch(_SEARCH_GAP.format(markers=marker_leg), *args)
+    deliveries_of: dict[str, list[Mapping[str, Any]]] = {}
+    markers_of: dict[str, list[Mapping[str, Any]]] = {}
     for r in records:
         if r["marker"] is not None:
-            marks.setdefault(r["namespace"], []).append(r)
+            markers_of.setdefault(r["namespace"], []).append(r)
         elif r["seq"] is not None:
-            owed.setdefault(r["namespace"], []).append(r)
-    overlaid = listing is not None and not listing.shared
+            deliveries_of.setdefault(r["namespace"], []).append(r)
     within: list[dict[str, Any]] = []
     over: dict[str, int] = {}
     parked: list[str] = []
     unread: set[str] = set()
     for namespace in dict.fromkeys(r["namespace"] for r in records):
-        deliveries, marked = owed.get(namespace, []), marks.get(namespace, [])
+        deliveries = deliveries_of.get(namespace, [])
+        markers = markers_of.get(namespace, [])
         unsettled = {int(d["seq"]): {**d, "marked": 0} for d in deliveries}
-        # Overlaid when every marker was read and each names a revision, else confirmed.
-        if overlaid and len(marked) <= 2 * cap and all(m["seq"] is not None for m in marked):
-            for m in marked:
+        # Its marked revisions join its deliveries when every marker was read, each names a
+        # revision, and together they fit the cap; else its markers are confirmed.
+        overlaid = (
+            self_managed
+            and len(markers) < markers_read
+            and all(m["seq"] is not None for m in markers)
+            and len(unsettled.keys() | {int(m["seq"]) for m in markers}) <= cap
+        )
+        if overlaid:
+            for m in markers:
                 g = unsettled.setdefault(int(m["seq"]), {**m, "targets": 0, "marked": 0})
                 g["targets"] |= int(m["targets"])
                 g["marked"] |= int(m["targets"])
-        elif marked:
+        elif markers:
             unread.add(namespace)
         if len(unsettled) <= cap:
             within += sorted(unsettled.values(), key=lambda d: int(d["seq"]))
-            continue
-        if marked:
-            unread.add(namespace)
-        if deliveries and deliveries[0]["owing"]:
+        elif deliveries[0]["owing"]:
             over[namespace] = int(deliveries[0]["generation"])
-        elif deliveries:
+        else:
             parked.append(namespace)
-    newest = {n: max(int(m["marker"]) for m in found) for n, found in marks.items()}
+    newest = {n: max(int(m["marker"]) for m in found) for n, found in markers_of.items()}
     if not within:
         return Gap({}, over, parked, newest, frozenset(unread))
-    rows, missing = await _gap_journal(org, within)
+    rows, again, missing = await _gap_journal(org, within, probe=listing is not None)
+    for namespace, marker in again.items():
+        newest[namespace] = max(newest.get(namespace, 0), marker)
     return Gap(rows, over, parked, newest, frozenset(unread | missing))
 
 
 async def _gap_journal(
-    org: str, due: Sequence[Mapping[str, Any]]
-) -> tuple[dict[str, list[GapRow]], set[str]]:
-    """The gap rows of the revisions `due`, each namespace's oldest first, and the
-    namespaces of a marked revision whose journal row was not found.
+    org: str, due: Sequence[Mapping[str, Any]], *, probe: bool
+) -> tuple[dict[str, list[GapRow]], dict[str, int], set[str]]:
+    """The gap rows of the revisions `due`, each namespace's oldest first; with `probe` (a
+    replicated ClickHouse), the newest search-document marker it found on them in each
+    namespace; and the namespaces of a marked revision whose journal row was not found.
 
     It reads a later snapshot than `gap`'s first statement, which costs the search nothing
     it must serve. A journal row changes only by a redaction and leaves only by an erasure
     or the drop of its partition, and validation judges every hit by a head read later
-    still. A delivery cleared in between took its staged vectors with it when every
-    replica showed what it sent, and ClickHouse serves its row; when its clear left a
-    marker instead, its stage stays for the overlay. One the drop carried forward in
+    still. A delivery cleared in between with no marker took its staged vectors with it, and
+    every replica shows the row ClickHouse serves. One whose clear left a marker is marked
+    here, so the search confirms it when its stage is gone. One the drop carried forward in
     between points at a copy of its row in the current hour, which no drop reaches, and is
     read once more there. A marked revision has no delivery to point at a copy: one whose
-    marker outlived the journal's horizon is not found at its commit time, and its
-    namespace's markers are confirmed."""
+    marker outlived the journal's horizon is not found at its commit time."""
     rows: dict[str, list[GapRow]] = {}
+    markers: dict[str, int] = {}
     found: set[tuple[str, int]] = set()
-    marked = [d for d in due if d["marked"]]
+    marked = {(d["namespace"], d["seq"]) for d in due if d["marked"]}
+    sql = _GAP_SENT.format(doc_marker=_DOC_MARKER if probe else "NULL::bigint")
     for _ in range(2):  # the second pass only for deliveries carried forward
         records = await pg.fetch(
-            _GAP_SENT,
+            sql,
             org,
             [d["namespace"] for d in due],
             [d["seq"] for d in due],
@@ -2422,10 +2430,14 @@ async def _gap_journal(
         by_seq = {(d["namespace"], d["seq"]): d for d in due}
         moved: list[dict[str, Any]] = []
         for r in records:
-            d = by_seq[r["namespace"], r["seq"]]
+            namespace, seq = r["namespace"], r["seq"]
+            d = by_seq[namespace, seq]
+            if r["doc_marker"] is not None:
+                markers[namespace] = max(markers.get(namespace, 0), int(r["doc_marker"]))
+                marked.add((namespace, seq))
             if r["row"] is not None:
-                rows.setdefault(r["namespace"], []).append(_gap_row(d, r))
-                found.add((r["namespace"], r["seq"]))
+                rows.setdefault(namespace, []).append(_gap_row(d, r))
+                found.add((namespace, seq))
             elif r["committed_at"] not in (None, d["committed_at"]):
                 moved.append({**d, "committed_at": r["committed_at"]})
         if not moved:
@@ -2433,7 +2445,7 @@ async def _gap_journal(
         due = moved
     for unsettled in rows.values():
         unsettled.sort(key=lambda g: g.seq)
-    return rows, {d["namespace"] for d in marked if (d["namespace"], d["seq"]) not in found}
+    return rows, markers, {namespace for namespace, _ in marked - found}
 
 
 def _gap_row(due: Mapping[str, Any], sent: Mapping[str, Any]) -> GapRow:
@@ -2443,14 +2455,9 @@ def _gap_row(due: Mapping[str, Any], sent: Mapping[str, Any]) -> GapRow:
     if sent["head"] is not None:
         head = decode_head({**sent["head"], "content_key": sent["head_content_key"]})
     staged = _staged(sent, row)
+    marked = int(due["marked"]) | (SEARCH_DOC if sent["doc_marker"] is not None else 0)
     return GapRow(
-        int(due["seq"]),
-        int(due["targets"]),
-        bool(due["parked"]),
-        row,
-        staged,
-        head,
-        int(due["marked"]),
+        int(due["seq"]), int(due["targets"]), bool(due["parked"]), row, staged, head, marked
     )
 
 
@@ -2705,18 +2712,18 @@ async def settled_age(after: datetime | None = None) -> float:
 # not a setting: only bounds what a clear that did not delete them leaves behind
 STAGE_GRACE_S = 10.0
 # Stage rows `v` staged past the grace ($1) from the cursor ($2) whose version no delivery
-# still owes and whose search document's marker no longer stands: a probe of the revision by
-# id and of its document markers by seq (memory_unconfirmed_documents), which a replica that
-# stays down piles up.
+# still owes and whose search document's marker no longer stands: a probe of the journal by
+# id, then of the revision's deliveries and of its document markers by seq
+# (memory_unconfirmed_documents), which a replica that stays down piles up.
 _STAGE_LEFT = (
     "v.staged_at < now() - make_interval(secs => $1) "
     "AND v.staged_at >= coalesce($2::timestamptz, '-infinity') "
     "AND NOT EXISTS (SELECT FROM loom.memory_journal j JOIN loom.memory_deliveries d "
     f"  ON {_POINTED} WHERE (j.org, j.memory_id, j.namespace, j.version) = "
     "  (v.org, v.memory_id, v.namespace, v.version) AND NOT d.settled) "
-    "AND NOT EXISTS (SELECT FROM loom.memory_revisions r "
-    f"  JOIN {unconfirmed.TABLE} u ON (u.org, u.namespace, u.seq) = (r.org, r.namespace, r.seq) "
-    "  WHERE (r.org, r.memory_id, r.namespace, r.version) = "
+    "AND NOT EXISTS (SELECT FROM loom.memory_journal j "
+    f"  JOIN {unconfirmed.TABLE} u ON (u.org, u.namespace, u.seq) = (j.org, j.namespace, j.seq) "
+    "  WHERE (j.org, j.memory_id, j.namespace, j.version) = "
     "  (v.org, v.memory_id, v.namespace, v.version) AND u.tbl = 'memory_embeddings')"
 )
 
@@ -2750,6 +2757,28 @@ async def staged_age(after: datetime | None = None) -> float:
         after,
     )
     return float(age or 0)
+
+
+async def delete_markers(stored: Sequence[unconfirmed.Stored]) -> None:
+    """Delete these unconfirmed markers and, in the same statement, the staged vectors a
+    search document's marker kept for its revision (`_STAMP_LATE`), found through the
+    journal row the marker names. One whose journal row moved or left keeps them for the
+    sweep, which `_STAGE_LEFT` lets take them once no marker stands."""
+    if stored:
+        await pg.execute(
+            f"WITH gone AS (DELETE FROM {unconfirmed.TABLE} u USING unnest($1::text[], "
+            "$2::text[], $3::bigint[]) AS k(org, namespace, id) "
+            "WHERE (u.org, u.namespace, u.id) = (k.org, k.namespace, k.id) "
+            "RETURNING u.org, u.namespace, u.seq, u.committed_at, u.tbl) "
+            "DELETE FROM loom.memory_vector_stage v USING gone m JOIN loom.memory_journal j "
+            "ON (j.org, j.namespace, j.seq, j.committed_at) = "
+            "(m.org, m.namespace, m.seq, m.committed_at) "
+            "WHERE m.tbl = 'memory_embeddings' AND (v.org, v.namespace, v.memory_id, v.version) "
+            "= (j.org, j.namespace, j.memory_id, j.version)",
+            [s.marker.org for s in stored],
+            [s.marker.namespace for s in stored],
+            [s.id for s in stored],
+        )
 
 
 async def parked_audits_count() -> int:
@@ -3984,8 +4013,8 @@ def _meta(col: str, alias: str = "") -> str:
 def _mark_sql() -> str:
     """One unconfirmed marker per cleared target ($5, a delivery's MEMORY_ROW and
     SEARCH_DOC bits) of each delivery ($1-$4), witnessed by the key and version of the
-    journal row it points at (`unconfirmed.spec`); its search document's also by scope
-    'private' and the model it was built with ($6)."""
+    journal row it points at (`unconfirmed.spec`), whose seq and commit time it keeps; its
+    search document's also by scope 'private' and the model it was built with ($6)."""
 
     def witness(table: str) -> str:
         given = {"scope": "'private'::text", "embedding_model": "d.model"}
@@ -3993,11 +4022,12 @@ def _mark_sql() -> str:
         return f"jsonb_build_array({', '.join(given.get(c) or f'j.{c}' for c, _ in columns)})"
 
     return (
-        f"INSERT INTO {unconfirmed.TABLE} (org, namespace, tbl, witness, version, user_id, seq) "
-        f"SELECT j.org, j.namespace, t.tbl, CASE t.bit WHEN {MEMORY_ROW} THEN "
+        f"INSERT INTO {unconfirmed.TABLE} (org, namespace, tbl, witness, version, user_id, seq, "
+        f"committed_at) SELECT j.org, j.namespace, t.tbl, CASE t.bit WHEN {MEMORY_ROW} THEN "
         f"{witness('memory')} ELSE {witness('memory_embeddings')} END, j.version, j.user_id, "
-        "j.seq FROM unnest($1::text[], $2::text[], $3::bigint[], $4::timestamptz[], "
-        "$5::int[], $6::text[]) AS d(org, namespace, seq, committed_at, bits, model) "
+        "j.seq, j.committed_at FROM unnest($1::text[], $2::text[], $3::bigint[], "
+        "$4::timestamptz[], $5::int[], $6::text[]) AS d(org, namespace, seq, committed_at, bits, "
+        "model) "
         f"JOIN loom.memory_journal j ON {_POINTED} "
         f"JOIN (VALUES ({MEMORY_ROW}, 'memory'), ({SEARCH_DOC}, 'memory_embeddings')) "
         "AS t(bit, tbl) ON d.bits & t.bit <> 0"

@@ -7,26 +7,30 @@ vectors and an owed delivery, and answers. ClickHouse has two replicas: an inser
 either, and a fetch later copies its part to the other. A publication lane claims an owed
 delivery and sends it, then either confirms it (visible on both replicas: the delivery
 settles and takes its staged vectors) or, past its budget, settles it and leaves an
-unconfirmed marker in the same statement, which keeps the staged vectors. A sweep deletes a
-marker, and the staged vectors it kept, once a confirm shows its version on both replicas.
+unconfirmed marker in the same statement, which keeps the staged vectors, or, in the
+`stageless_marked_clear` variant, may take them too (a build that keeps no stage for a
+marker). A sweep deletes a marker, and the staged vectors it kept, once a confirm shows its
+version on both replicas.
 An eraser, in one transaction that waits out a lane's pass, deletes the head, the revisions,
 the deliveries, the staged vectors and the markers, then the rows on both replicas. A
 search, started at any step: the gap read (a statement on the owed deliveries and the marked
-revisions, then, when there were any, one on their revisions, of which it overlays those
-whose staged vectors are still there), then a read of ClickHouse, then the merge (the newest
-version of both) and the validation against the head, which drops a version that is not
-the head. The read is of either replica, or, when a marked revision the first statement saw
-has no staged vectors left at the second, one that a confirm of the marked rows on every
-replica precedes.
+revisions, then, when there were any, one on their revisions and their markers, of which it
+overlays those whose staged vectors are still there), then a read of ClickHouse, then the
+merge (the newest version of both) and the validation against the head, which drops a
+version that is not the head. The read is of either replica, or, when a revision either
+statement saw marked has no staged vectors left at the second, one that a confirm of the
+marked rows on every replica precedes.
 
 Guarantees: a search started after a write answered serves that version or a newer one,
 validation dropping it only for a revision committed during the search (`MISSED`); a
-search started after an erasure finished serves nothing of the key (`ERASED`). Variants
-that must fail: a gap read that neither reads nor confirms the marked revisions
-(`gap_skips_markers`), a marked clear that takes the staged vectors with it while the search
-confirms no marked revision it read (`clear_drops_marked_stage`), a sweep that deletes a
-marker before both replicas show its version (`early_sweep`), a settle past the budget with
-no marker (`settle_without_marker`), a confirm that asks the insert's replica only
+search started after an erasure finished serves nothing of the key (`ERASED`), with and
+without `stageless_marked_clear`. Variants that must fail: a gap read that neither reads
+nor confirms the marked revisions (`gap_skips_markers`); with marked clears that may take
+the stage, a search that confirms no marked revision it cannot score
+(`unscored_unconfirmed`), or whose second statement reads no marker
+(`journal_skips_markers`); a sweep that deletes a marker before both replicas show its
+version (`early_sweep`), a settle past the budget with no marker
+(`settle_without_marker`), a confirm that asks the insert's replica only
 (`confirm_one_replica`), and the replica read before the gap read (`replica_first`).
 
 Runs under `python3 -I tests/unit/test_search_overlay_model.py` as well as under pytest.
@@ -42,12 +46,15 @@ ERASED = "a key erased before the search started was served"
 # Each broken variant, and the guarantee it must break.
 BROKEN = {
     "gap_skips_markers": MISSED,
-    "clear_drops_marked_stage": MISSED,
+    "unscored_unconfirmed": MISSED,
+    "journal_skips_markers": MISSED,
     "early_sweep": MISSED,
     "settle_without_marker": MISSED,
     "confirm_one_replica": MISSED,
     "replica_first": MISSED,
 }
+# The variants whose marked clear may take the staged vectors with it.
+STAGELESS = {"stageless_marked_clear", "unscored_unconfirmed", "journal_skips_markers"}
 
 NONE: frozenset[int] = frozenset()
 
@@ -122,8 +129,10 @@ def _lane(s: State, variant: str | None) -> list[State]:
         if variant == "settle_without_marker":
             out.append(s._replace(lane=None, owed=s.owed - {v}, staged=s.staged - {v}))
         else:
-            kept = s.staged - {v} if variant == "clear_drops_marked_stage" else s.staged
-            out.append(s._replace(lane=None, owed=s.owed - {v}, staged=kept, marked=s.marked | {v}))
+            marked = s._replace(lane=None, owed=s.owed - {v}, marked=s.marked | {v})
+            out.append(marked)
+            if variant in STAGELESS:
+                out.append(marked._replace(staged=s.staged - {v}))
     return out
 
 
@@ -161,8 +170,11 @@ def _search(s: State, variant: str | None) -> list[State]:
             if not s.due:  # sent only for a gap
                 return [s._replace(step=s.step + 1)]
             gap = s.due & s.revisions & s.staged
+            marked = s.marked_seen
+            if variant != "journal_skips_markers":  # each revision's marker, read again
+                marked |= s.due & s.marked
             # A marked revision with nothing staged to score is confirmed instead.
-            confirm = bool(s.marked_seen - s.staged) and variant != "clear_drops_marked_stage"
+            confirm = bool(marked - s.staged) and variant != "unscored_unconfirmed"
             return [s._replace(step=s.step + 1, gap=gap, confirm=confirm)]
         if s.confirm:
             return [s._replace(step=s.step + 1, read=s.replica_a | s.replica_b)]
@@ -219,6 +231,7 @@ def explore(variant: str | None) -> set[str]:
 
 def test_the_overlay_keeps_its_guarantees() -> None:
     assert explore(None) == set()
+    assert explore("stageless_marked_clear") == set()
 
 
 def test_each_broken_variant_breaks_its_guarantee() -> None:

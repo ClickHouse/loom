@@ -3,12 +3,11 @@
 A read at the barrier (`admit`: every revision through each namespace's generation is in
 ClickHouse, or 503 PROJECTION_BEHIND) waits for what is owed. A `memory.search` reads its
 namespaces' gap from Postgres instead (`server.memory.app.search.overlay`) and waits here
-only for a namespace past the overlay's cap that holds an owed delivery and the markers
-its overlay does not stand for (`admit_seen`). Each memory hit is served only while the
-head of its own key still shows what its document was built from (`validate`,
-`stale_flags`); a page is refilled once from the ranked remainder and counts what it
-dropped (`stale_dropped`). What is checked and what is not:
-docs/architecture/storage-authority.md, "Search".
+only for a namespace past the overlay's cap that holds an owed delivery and the markers its
+overlay does not stand for (`admit_seen`). Each memory hit is served only while the head of
+its own key still shows what its document was built from (`validate`, `stale_flags`); a page
+is refilled once from the ranked remainder and counts what it dropped (`stale_dropped`).
+What is checked and what is not: docs/architecture/storage-authority.md, "Search".
 """
 
 from __future__ import annotations

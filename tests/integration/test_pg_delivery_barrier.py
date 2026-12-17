@@ -645,8 +645,9 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
     # its statement on the journal without a gap within the cap, or reads a journal
     # partition no commit time of the gap names. On self-managed replicas, fails when it
     # misses a revision whose clear left a marker or reads another namespace's, reads the
-    # markers or the revisions other than through their primary keys, or overlays a
-    # namespace that holds a direct write's marker without confirming it.
+    # markers other than through their primary key, reads memory_revisions, overlays a
+    # namespace that holds a direct write's marker without confirming it, or probes a
+    # revision's search-document marker other than through memory_unconfirmed_documents.
     import asyncpg
 
     from server.memory.domain.content_keys import seal_row
@@ -878,15 +879,17 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
                 ORG,
                 OTHER,
             )
+            # n6's markers carry 21's commit time, which names its journal row, as a clear's do.
             await conn.execute(
                 "INSERT INTO loom.memory_unconfirmed (org, namespace, tbl, witness, version, "
-                "seq) SELECT o, 'n6', t, '[]'::jsonb, 21, 21 "
-                "FROM unnest(ARRAY[$1, $2]) o, unnest(ARRAY['memory', 'memory_embeddings']) t",
+                "seq, committed_at) SELECT o, 'n6', t, '[]'::jsonb, 21, 21, (SELECT "
+                "j.committed_at FROM loom.memory_journal j WHERE (j.org, j.namespace, j.seq) = "
+                "(o, 'n6', 21)) FROM unnest(ARRAY[$1, $2]) o, "
+                "unnest(ARRAY['memory', 'memory_embeddings']) t",
                 ORG,
                 OTHER,
             )
             await conn.execute("ANALYZE loom.memory_unconfirmed")
-            await conn.execute("ANALYZE loom.memory_revisions")
             sent.clear()
             managed = unconfirmed.Listing("c", False, {})
             revisions = await pg_memory.gap(ORG, ["n6", "n1"], 10, managed)
@@ -899,13 +902,16 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
             assert revisions.unread == {"n1"} and set(revisions.markers) == {"n1", "n6"}
             (sql, args, _), (journal, journal_args, _) = sent
             assert journal_args[1:3] == (["n1"] * 5 + ["n6", "n6"], [21, 22, 25, 26, 27, 21, 22])
+            # The journal's statement probes each revision's search-document marker by seq.
+            plan = await conn.fetchval(f"EXPLAIN (FORMAT JSON) {journal}", *journal_args)
+            assert _through(plan[0]["Plan"], "memory_unconfirmed", "memory_unconfirmed_documents")
             await conn.execute(f"PREPARE marked AS {sql}")
             execute = f"EXECUTE marked('{ORG}', ARRAY['n6', 'n1'], {args[2]}, 11, 21)"
             for mode in ("force_custom_plan", "force_generic_plan"):
                 await conn.execute(f"SET plan_cache_mode = {mode}")
                 plan = (await conn.fetchval(f"EXPLAIN (FORMAT JSON) {execute}"))[0]["Plan"]
                 assert _through(plan, "memory_unconfirmed", "memory_unconfirmed_pkey"), mode
-                assert _through(plan, "memory_revisions", "memory_revisions_pkey"), mode
+                assert not _scans(plan, "memory_revisions"), mode
             await conn.execute("DEALLOCATE marked")
             await conn.execute("RESET plan_cache_mode")
             # The stage sweep finds a kept stage's markers by seq, not by a scan of its
@@ -1068,9 +1074,9 @@ async def test_a_marked_search_documents_staged_vectors_stay_until_its_marker_go
                 ("memory_embeddings", 1),
                 ("memory_embeddings", 4),
             ]
-            await unconfirmed.delete([s for s in markers if s.marker.table == "memory"])
+            await pg_memory.delete_markers([s for s in markers if s.marker.table == "memory"])
             assert await staged() == [1, 4]
-            await unconfirmed.delete(markers)
+            await pg_memory.delete_markers(markers)
             assert await staged() == []
         finally:
             await pg.close_pool()

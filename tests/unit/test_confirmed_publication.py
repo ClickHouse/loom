@@ -364,7 +364,7 @@ async def test_the_sweep_deletes_what_every_replica_shows_or_agrees_on_past_the_
         deleted.extend(s.id for s in gone)
 
     monkeypatch.setattr(unconfirmed, "oldest", oldest)
-    monkeypatch.setattr(unconfirmed, "delete", delete)
+    monkeypatch.setattr(pg_memory, "delete_markers", delete)
     monkeypatch.setattr(pg, "insert_bound_s", lambda: 80.0)
     monkeypatch.setattr(pg_pipeline, "set_unconfirmed", lambda *reading: readings.append(reading))
     assert await visibility.sweep(LISTING, 1, 2) == 4
@@ -389,7 +389,7 @@ async def test_a_direct_writes_marker_is_swept_once_the_confirm_sees_its_rows(
         deleted.extend(s.id for s in gone)
 
     monkeypatch.setattr(unconfirmed, "oldest", oldest)
-    monkeypatch.setattr(unconfirmed, "delete", delete)
+    monkeypatch.setattr(pg_memory, "delete_markers", delete)
     replicas.land(0, "memory_chunks", chunk)
     await visibility.sweep(LISTING)
     assert deleted == []
@@ -457,7 +457,7 @@ def barrier(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "barrier", read)
     monkeypatch.setattr(unconfirmed, "captured", captured)
-    monkeypatch.setattr(unconfirmed, "delete", delete)
+    monkeypatch.setattr(pg_memory, "delete_markers", delete)
     monkeypatch.setattr(settings, "pg_projection_wait_ms", 30)
     return seen
 
