@@ -608,7 +608,9 @@ before it serves one. The answer of a row-scoped op records the namespace its ha
 admitted the caller on as the one that holds the row, and a repeat of the key is served
 it only once `authz.row_in_scope` admits the caller on that namespace at the op's role
 (`gates.idempotency_check`). Any other repeat runs its handler as a call with no key. An
-answer that records no namespace is not served for a row-scoped op.
+answer whose handler admitted the caller on no namespace (an answer as for a missing
+row, the removal of an org or global blacklist pattern) records that and is served with
+no check. An answer that records nothing is not served for a row-scoped op.
 
 `extraction_policy.get` and `memory.verify` carry a `namespace` field the transport
 cannot authorize, because a transport may fill it from the caller's session. Both declare
