@@ -368,6 +368,40 @@ async def test_the_files_with_a_compiler_row_written_since_a_version_are_read_a_
 
 
 @pytest.mark.asyncio
+async def test_the_marks_ended_since_a_version_are_read_and_a_mark_in_force_is_not(
+    ch_client: Any,
+) -> None:
+    """A tier's mark whose newest row ended it at the version or past it counts its file, in
+    path order from past `after`; one ended before, one set since (a Go module's
+    `unbuilt:` mark), one ended and set again since, and another tier's do not, so the
+    unmoved apply's scan leaves those as they were written (`mark_unmoved_rows`)."""
+    org, ns = unique_org("scip-marks-since"), "code-marks-since"
+    repo = await _repo()
+    since = 10**18
+    rows = [
+        ("go", "a.go", "", since + 1),
+        ("go", "b.go", "", since + 2),
+        ("go", "c.go", "", since - 1),  # ended before
+        ("go", "d.go", f"unbuilt:{'a' * 40}", since + 1),  # set since: in force
+        ("go", "e.go", "", since + 1),
+        ("typescript", "f.ts", "", since + 1),
+        ("go", "dir:x.go", "", since + 1),  # a path holding ':'
+    ]
+    again = [("go", "e.go", "b" * 40, since + 3)]  # ended, then set again since
+    for written in (rows, again):  # two parts, as two writes leave them before a merge
+        ch_client.insert(
+            "loom.code_index_state",
+            [[org, ns, f"scip_stale:{t}:{p}", v, ver] for t, p, v, ver in written],
+            column_names=["org", "namespace", "state_key", "state_value", "version"],
+        )
+
+    async def page(after: str = "", limit: int = 2) -> list[str]:
+        return await repo.scip_marks_written_since(org, ns, "go", since, limit=limit, after=after)
+
+    assert [await page(), await page("b.go")] == [["a.go", "b.go"], ["dir:x.go"]]
+
+
+@pytest.mark.asyncio
 async def test_the_marks_of_given_paths_are_read_under_their_tier_or_every_tier() -> None:
     org, ns = unique_org("scip-marks-of-paths"), "code-marks-of-paths"
     repo = await _repo()

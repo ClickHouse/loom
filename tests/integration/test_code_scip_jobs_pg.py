@@ -679,6 +679,30 @@ async def test_a_run_that_fails_while_its_tiers_key_names_the_batch_runs_again(
     assert (named.batch_id, named.owed) == (batch, "expired")
 
 
+async def test_a_move_that_sends_past_its_lease_counts_the_run(
+    ch: _ClickHouse, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A move whose send starts past the job's lease, which bounds the phase as the fence
+    does, runs again as a run a store did not answer does, counted toward the cap, where
+    a hold would count none and the window would overrun the same way every run. The
+    files its delta names are marked first."""
+    from server.core.ch import LateSendError
+
+    batch = _batch()
+    delta = {"commit": SHA, "files": [{"path": "src/a.cpp"}]}
+    await _upload(batch, 0, total=1, payload=json.dumps(delta))
+
+    async def late(*a: Any, **kw: Any) -> None:
+        raise LateSendError("the marks read reached the server too late; retry")
+
+    monkeypatch.setattr(scip_delta, "mark_uncovered", late)
+    result = await _apply_pass()
+    assert (result.batches_held, result.batches_failed, result.batches_applied) == (0, 0, 0)
+    job = await _job(batch)
+    assert (job["state"], job["attempts"], job["payload"]["handed_back"]) == ("running", 1, 0)
+    assert ch.marks == {"scip_stale:clang:src/a.cpp": SHA} and ch.states == []
+
+
 async def test_the_batch_a_tiers_key_names_is_read_from_its_job(ch: _ClickHouse) -> None:
     """Under the Postgres authority the batch the tier's `applying_key` names is pending
     while its job is due or running with every part stored, owes nothing once done, and

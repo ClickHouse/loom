@@ -533,8 +533,11 @@ table. Requirements, as the module meets them:
   under the renewed lease, and hands the job back first in its org when the pass's deadline
   is near. A run that Postgres or ClickHouse did not answer leaves the job running, so the
   namespace's later batches still wait for it, under a lease of 2 minutes times the run's
-  number, and a third run a store does not answer fails the batch with the store's answer. A
-  batch whose runs stopped three times before they ended fails too. The batch's bytes are
+  number, and a third run a store does not answer fails the batch with the store's answer;
+  a run that fails while its tier's `<watermark>_applying` key names the batch runs again
+  the same way. A run whose batch waits for its tier's rows or its fence keeps the job
+  running under a 2-minute lease, a run the cap does not count. A batch whose runs stopped
+  three times before they ended fails too. The batch's bytes are
   capped by `code_scip_max_batch_bytes`. `code_pg_retention_sweep` deletes the jobs 30 days
   after their enqueue, as the batches' TTL does under the ClickHouse authority, which keeps
   its tables. The first boot under the Postgres authority carries the batches a

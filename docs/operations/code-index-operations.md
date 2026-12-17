@@ -2813,7 +2813,7 @@ watermark the batch moves. When the named batch's parts expired first (after sev
 or its record (after 30 days), no pass can apply it again, and the list of its files went
 with its parts: the claim marks stale, at the batch's commit, which the key holds beside
 its ID with the time of its upload, each file of the tier with a compiler row written or
-removed, or a mark of the tier set or ended, since that upload (from a minute before, the
+removed, or a mark of the tier ended, since that upload (from a minute before, the
 servers' clock margin), as it does for a batch the key names that a previous build
 recorded failed, then clears the watermark and the key, and the pass logs a warning and
 notes `cleared: an uploaded batch's parts or record expired before its move; the next

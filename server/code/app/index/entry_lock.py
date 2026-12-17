@@ -603,7 +603,7 @@ async def mark_unmoved_rows(
     """Mark stale, at the commit of `named`, a batch the tier's `applying_key` names whose
     move is owed (`named_batch`), each file of the tier `watermark` moves with a compiler
     row version written since the batch's `since` (`scip_paths_written_since`), a
-    tombstone included, and each whose mark of the tier was set or ended since
+    tombstone included, and each whose mark of the tier was ended since
     (`scip_marks_written_since`), as an apply that finds a file's rows unchanged ends its
     mark and writes no row, `MARKS_PAGE` at a time: the files the batch may have written,
     whose list an expired one's parts took with them. That version is on ClickHouse's
@@ -620,7 +620,6 @@ async def mark_unmoved_rows(
     prefix = f"{SCIP_STALE_PREFIX}{tier}:"
     since = named.since - CLOCK_MARGIN_S * 1_000_000_000
     value = named.commit or named.batch_id  # a mark holds a value; an empty one is none
-    # the marks first: each mark this writes is of a path no later page of them reads
     reads: tuple[Callable[[str], Awaitable[list[str]]], ...] = (
         lambda after: repo.scip_marks_written_since(
             org, namespace, tier, since, limit=MARKS_PAGE, after=after

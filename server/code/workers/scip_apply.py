@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pydantic
 
+from server.code.app.index.entry_lock import EntryLockLost, EntryLockUnavailable
 from server.code.domain.index.blame_range import sha_text
 from server.code.domain.index.compiler_tiers import (
     CLOCK_MARGIN,
@@ -76,6 +77,9 @@ _ATTEMPTS = 3  # not a setting: a bound on the runs of one upload
 # What a store answers when it is down, busy or past a statement's deadline: the batch is
 # not at fault.
 _PASSING = (*BACKEND_NOT_NOW, PostgresUnavailableError)
+# ... and on a job's run, a rows lease the lease store did not answer for or lost: counted
+# toward the cap, as a run that held for its tier's rows or its fence is not (`_apply_held`)
+_RUNS_AGAIN = (*_PASSING, EntryLockUnavailable, EntryLockLost)
 # A run hands its job back rather than start a write phase this close to the pass's
 # deadline: longer than one phase of `APPLY_ROUND_FILES` files and the hand-back take.
 _PASS_END_S = 30.0  # not a setting: a bound on one write phase
@@ -317,7 +321,7 @@ async def _apply_job(
                 pass_context.note_failure(e, job.namespace)
                 # one its tier's key still names began its apply, and its rows stand
                 # unmarked (`_named`): it runs again, as a store that did not answer does
-                again = isinstance(e, _PASSING) or await _named(repo, _batch_of(held.job))
+                again = isinstance(e, _RUNS_AGAIN) or await _named(repo, _batch_of(held.job))
                 if again and _runs(held.job) < _ATTEMPTS:
                     logger.warning("code_scip_apply: batch %s runs again later: %s", batch_id, text)
                     await _back_off(held.job)
@@ -492,13 +496,7 @@ async def _apply_held(
     (`_moved`); a batch the key still names when it fails stays pending (`_named`). Each
     write phase runs in `leased()`, as `apply_delta`'s do: a run that holds a job renews
     it there, and one that lost it writes nothing more (`jobs.JobLost`)."""
-    from server.code.app.index.entry_lock import (
-        EntryLockHeld,
-        EntryLockLost,
-        EntryLockUnavailable,
-        batch_held,
-        named_detail,
-    )
+    from server.code.app.index.entry_lock import EntryLockHeld, batch_held, named_detail
     from server.code.app.index.scip_delta import apply_delta, watermark_stamp
 
     org, ns = str(batch["org"]), str(batch["namespace"])
@@ -531,12 +529,17 @@ async def _apply_held(
                         await _keep_stale(repo, org, ns, delta, tier, after=e)
                 raise
             if published:
-                async with leased():
-                    await _give_key_up(repo, batch, tier)
+                # moved: a pass's end that comes first leaves the key naming the job, which
+                # the next claim gives up once the job is done (`entry_lock.named_batch`)
+                with contextlib.suppress(_PassEnds):
+                    async with leased():
+                        await _give_key_up(repo, batch, tier)
                 return stats
     except EntryLockHeld as e:
         logger.info("code_scip_apply: batch %s waits for its tier: %s", batch["batch_id"], e)
     except (EntryLockUnavailable, EntryLockLost) as e:
+        if pg.enabled():
+            raise  # a job's run counts it toward the cap (`_apply_job`)
         logger.warning("code_scip_apply: batch %s waits for its tier: %s", batch["batch_id"], e)
     return None
 
@@ -560,7 +563,9 @@ async def _named_before(repo: CodeRepo, batch: PendingScipBatch, tier: str) -> N
         named = await named_batch(repo, org, ns, watermark)
         if named.batch_id not in ("", batch_id) and named.owed:
             await mark_unmoved_rows(repo, org, ns, watermark, named)
-    except Exception as e:  # noqa: BLE001 — unread or unmarked, the rows could read current
+    except Exception as e:  # unread or unmarked, the rows could read current
+        if pg.enabled():
+            raise  # a job's run counts it toward the cap (`_apply_job`)
         logger.warning("code_scip_apply: batch %s waits for its tier's key: %s", batch_id, e)
         return None
     return named
@@ -713,6 +718,8 @@ async def _publish(
         # the fence's deadline, or a write in it that started past its send deadline
         if e.extra.get("operation") != "leased_write" and not isinstance(e, LateSendError):
             raise
+        if pg.enabled():
+            raise  # a job's run counts it toward the cap, as its lease ends the phase too
         # the fence cut its work, most likely the `FINAL` read of the files to mark
         logger.warning("code_scip_apply: batch %s ran past its fence's deadline: %s", batch_id, e)
         return False

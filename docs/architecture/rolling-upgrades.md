@@ -8276,7 +8276,7 @@ those tables in ClickHouse as before.
      N-1's passes neither name nor mark, so a native move N-1 runs after an N pass's
      unmoved apply can leave such a file reading current, as before. A pass whose claim
      finds the named batch's parts or record expired marks stale each file of the tier
-     with a row written, or a mark of the tier set or ended, since the batch's upload,
+     with a row written, or a mark of the tier ended, since the batch's upload,
      which the key holds beside the ID, then clears the watermark and the key, so the
      next pass indexes in full; an N batch that finds the key so, or naming a batch still
      pending with every part in, marks them before it names itself, and gives the key

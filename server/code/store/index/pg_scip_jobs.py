@@ -3,7 +3,8 @@
 the kind and the namespace (`scip_jobs.job_id`), with a hash row per recorded part
 (`loom.job_part_hashes`). Its payload is small and of fixed size: the batch's fields, where
 its parts are stored (`parts_in`), how many it has recorded (`received`, its hash rows) and
-their bytes, and how often a run handed it back at a pass's end (`handed_back`). The parts'
+their bytes, and how often a run handed it back at a pass's end or held it for its tier's
+rows or fence (`handed_back`, runs the apply's cap does not count). The parts'
 bytes stay in ClickHouse `loom.code_scip_parts`, as under the ClickHouse authority.
 
 Every statement names the kind, so a row of another kind under the id is neither read nor
@@ -321,7 +322,9 @@ async def hold(job: jobs.Job, reason: str, lease_s: float) -> None:
 async def waiting_producers(org: str, namespace: str) -> set[str]:
     """The producers of the namespace's batches ready or running with every part recorded:
     each may have applied its delta already and wait for its move (`scip_apply._publish`),
-    as `pending_scip_producers` reads them under the ClickHouse authority."""
+    as `pending_scip_producers` reads them under the ClickHouse authority, but from the
+    parts the job recorded, not the parts stored: one whose parts expired reads waiting
+    until its run fails it."""
     rows = await pg.fetch(_WAITING_PRODUCERS, KIND, org, namespace)
     return {str(r["producer"] or "") for r in rows}
 

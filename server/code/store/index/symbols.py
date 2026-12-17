@@ -652,21 +652,20 @@ class SymbolsMixin(CodeRepoBase):
     async def scip_marks_written_since(
         self, org: str, ns: str, tier: str, version: int, *, limit: int, after: str = ""
     ) -> list[str]:
-        """The paths whose `tier` mark (`SCIP_STALE_PREFIX`) was ended at `version` or later:
-        the files an uploaded batch, or a native pass, whose move did not follow its apply
-        may have ended the mark of without writing a compiler row, as an apply that finds a
-        file's rows unchanged does (`entry_lock.mark_unmoved_rows`). A mark set since stands
-        as it was written, with its own end. Read without `FINAL`, as
-        `scip_paths_written_since` reads, so a mark ended and set again since is read. At
-        most `limit`, in path order from past `after`: the last path of a full page is the
-        next page's `after`."""
+        """The paths whose `tier` mark (`SCIP_STALE_PREFIX`) is ended, by a row written at
+        `version` or later: the files an uploaded batch, or a native pass, whose move did not
+        follow its apply may have ended the mark of without writing a compiler row, as an
+        apply that finds a file's rows unchanged does (`entry_lock.mark_unmoved_rows`). The
+        newest row of each mark is read (`FINAL`): a mark set since, or ended and set again,
+        stands as it was written, with its own end. At most `limit`, in path order from past
+        `after`: the last path of a full page is the next page's `after`."""
         rows = await self._ch.query_all(
             """
             SELECT path FROM (
                 -- `scip_stale:<tier>:<path>`; a path may hold ':' itself
                 SELECT DISTINCT
                     arrayStringConcat(arraySlice(splitByChar(':', state_key), 3), ':') AS path
-                FROM loom.code_index_state
+                FROM loom.code_index_state FINAL
                 WHERE org = {org:String} AND namespace = {ns:String}
                   AND startsWith(state_key, {mark:String}) AND state_value = ''
                   AND version >= {since:UInt64}
