@@ -430,6 +430,22 @@ table. Requirements, as the module meets them:
     they are that user's.
   - _Namespace erasure._ Deletes the namespace's own jobs and scrubs its memories from the
     jobs of other namespaces.
+  - _Finished jobs first._ Before its fence, the step deletes the scope's finished jobs it
+    drops whole and no run can still send under, a thousand a transaction, skipping a row
+    another transaction holds (`erase_finished`). The fence then locks what is left: open
+    jobs, jobs finished too recently or since, skipped ones and the jobs it scrubs. A kind
+    that keeps 30 days of finished status rows costs an erasure batches, not one
+    transaction's row locks and id arrays.
+  - _Waits and the two transactions._ A scrub raises the token, and the fenced runs' leases
+    are waited out before the saga's ClickHouse steps: a running or cancelled job's
+    `lease_until`, or, for a ready job whose last run failed with a retry, `fenced_until`,
+    when that run stopped. The step `pg_cell_jobs.delete` waits between two transactions.
+    The first cancels the jobs it deletes and scrubs the rest. The second locks them all in
+    id order, as a fence and a redaction do, deletes the cancelled jobs and, from the
+    scrubbed ones, the index rows of what their payloads no longer hold, and marks the step.
+    A run after a crash between them fences and waits again. A scrubbed job stays claimable
+    during the wait, so a run may save the scope's content again: its index row stays, the
+    residue census counts it, and the saga runs the step again.
   - _Session erasure._ Its two Postgres steps run first, under the Postgres authority alone.
     `pg_cell_jobs.delete` deletes the session's extraction jobs whatever their state, found
     by `jobs_by_session`: fenced in id order, the leases of the replays under way waited
@@ -447,22 +463,6 @@ table. Requirements, as the module meets them:
     `(org, kind, namespace, payload->>'thread_id')`, one probe however many jobs a kind
     holds. `conversations.tombstone` runs next and finds every projection row those jobs
     could land. The saga's census counts the thread head and the extraction jobs.
-  - _Finished jobs first._ Before its fence, the step deletes the scope's finished jobs it
-    drops whole and no run can still send under, a thousand a transaction, skipping a row
-    another transaction holds (`erase_finished`). The fence then locks what is left: open
-    jobs, jobs finished too recently or since, skipped ones and the jobs it scrubs. A kind
-    that keeps 30 days of finished status rows costs an erasure batches, not one
-    transaction's row locks and id arrays.
-  - _Waits and the two transactions._ A scrub raises the token, and the fenced runs' leases
-    are waited out before the saga's ClickHouse steps: a running or cancelled job's
-    `lease_until`, or, for a ready job whose last run failed with a retry, `fenced_until`,
-    when that run stopped. The step `pg_cell_jobs.delete` waits between two transactions.
-    The first cancels the jobs it deletes and scrubs the rest. The second locks them all in
-    id order, as a fence and a redaction do, deletes the cancelled jobs and, from the
-    scrubbed ones, the index rows of what their payloads no longer hold, and marks the step.
-    A run after a crash between them fences and waits again. A scrubbed job stays claimable
-    during the wait, so a run may save the scope's content again: its index row stays, the
-    residue census counts it, and the saga runs the step again.
   - _Redaction._ Scrubs the redacted text from the jobs that name the memory, matched by
     namespace and id, since a memory id is not unique within an org, in `pg_memory.redact`'s
     transaction. It waits with its deliveries' leases and keeps the index rows, so a retry

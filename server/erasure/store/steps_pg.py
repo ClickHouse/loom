@@ -1688,6 +1688,7 @@ _SESSION_RESIDUE = (
     "SELECT count(*) FROM loom.jobs j WHERE j.org = $1 AND j.namespace = $2 "
     "AND j.session_id = $3 AND j.kind = 'extraction'"
 )
+_SESSION_ENQUEUED_AFTER = _SESSION_RESIDUE + " AND j.created_at > $4"
 
 
 async def delete_pg_cell_jobs_by_session(org: str, namespace: str, session_id: str) -> int:
@@ -2345,3 +2346,14 @@ async def pg_written_after(
         if drafts:
             total += sum([len(page) async for page in _orphan_drafts(conn, org, after)])
     return total
+
+
+async def pg_session_written_after(
+    org: str, namespace: str, session_id: str, after: datetime
+) -> int:
+    """The session's extraction jobs enqueued after `after`: what `pg_cell_jobs.delete`,
+    run again, would delete that was written then."""
+    named = (org, namespace, session_id)
+    if pg.unstorable(named):
+        return 0  # no row holds what Postgres cannot store
+    return int(await pg.fetchval(_SESSION_ENQUEUED_AFTER, *named, after) or 0)

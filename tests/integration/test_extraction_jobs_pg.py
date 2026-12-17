@@ -7,7 +7,8 @@ identity's other jobs; a request waiting too long is dropped with a record, its 
 kept, at most 500 a pass, and one past the queue's TTL is deleted; a session's, a user's and
 a namespace's erasure delete their jobs, which the residue counts, a session's waiting only
 for what a run may still send, and a claimed job they fence before its turn never starts;
-the refusal capture refuses a scope's requests; and the first boot copies the open
+a failover reconcile counts the jobs a session enqueued after its erasure completed; the
+refusal capture refuses a scope's requests; and the first boot copies the open
 ClickHouse requests, whose two reads, and the refusal capture's twin, run against the
 ClickHouse of the run (LOOM_CH_HOST)."""
 
@@ -28,6 +29,7 @@ import pytest
 from server.core import jobs, mode_steps, org_registry, pg
 from server.core.ch import get_client
 from server.core.errors import ValidationError
+from server.erasure.app import replay
 from server.erasure.domain.scopes import Unfinished
 from server.erasure.store import refusals as capture
 from server.erasure.store import steps_pg
@@ -422,6 +424,30 @@ async def test_a_session_s_erasure_deletes_its_jobs_alone(dsn: str) -> None:
         "SELECT count(*) FROM loom.jobs WHERE id = ANY($1)", [UUID(i) for i in ours]
     )
     assert left == 0
+
+
+async def test_a_failover_reconcile_counts_the_session_s_jobs_enqueued_after_its_erasure(
+    dsn: str,
+) -> None:
+    """Run again on a promoted node, a session erasure's jobs step would delete what the
+    session enqueued after the erasure completed, so `loom reconcile` counts those jobs and
+    refuses. An older job and another session's are not counted."""
+    older = await _enqueue()
+    await pg.execute(
+        "UPDATE loom.jobs SET created_at = now() - interval '1 hour' WHERE id = $1", UUID(older)
+    )
+    await _enqueue(session_id="s2")
+    completed = await pg.fetchval("SELECT date_trunc('second', now() - interval '1 minute')")
+    entry = {
+        "org": ORG,
+        "id": str(uuid.uuid4()),
+        "scope_type": "session",
+        "scope_value": json.dumps({"namespace": NS, "session_id": "s1"}),
+        "completed_at": completed,
+    }
+    assert await replay._written_after(entry) == 0
+    await _enqueue(agent="b")
+    assert await replay._written_after(entry) == 1
 
 
 async def test_a_session_s_erasure_waits_only_for_a_replay_under_way(

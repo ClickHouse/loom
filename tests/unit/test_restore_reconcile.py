@@ -24,6 +24,7 @@ from server.erasure.app.saga_steps import (
     NAMESPACE_STEPS,
     PG_AUTHORITY_STEPS,
     PG_ONLY_STEPS,
+    SESSION_STEPS,
     USER_STEPS,
 )
 from server.erasure.store.ledger import trusted_row as _trusted_row
@@ -285,17 +286,22 @@ def test_a_write_after_a_lost_erasure_refuses_a_postgres_restore(
     assert asyncio.run(cli_restore._refusal("clickhouse", _now(), live=False, ch=_CH())) == ""
 
 
-@pytest.mark.parametrize("scope_type", ["user_id", "namespace_list"])
+@pytest.mark.parametrize("scope_type", ["user_id", "namespace_list", "session"])
 def test_later_writes_counts_from_the_second_after_an_erasure_completed(
     monkeypatch: pytest.MonkeyPatch, scope_type: str
 ) -> None:
     """Only the steps the restored ledger row does not record run again, so only their
     tables count, in the erasure's scope and after its completion, which the ledger keeps in
-    whole seconds; an erasure whose every step is recorded counts nothing."""
+    whole seconds; an erasure whose every step is recorded counts nothing. A session's scope
+    counts its extraction jobs."""
     from server.erasure.store import pg_ledger, steps_pg
 
     done = _now().replace(microsecond=0, tzinfo=None)  # as the ClickHouse ledger reads it
-    value = "u1" if scope_type == "user_id" else '["ns-b","ns-a"]'
+    value = {
+        "user_id": "u1",
+        "namespace_list": '["ns-b","ns-a"]',
+        "session": '{"namespace": "n", "session_id": "s"}',
+    }[scope_type]
     entries = [
         {
             "id": "e1",
@@ -313,7 +319,7 @@ def test_later_writes_counts_from_the_second_after_an_erasure_completed(
         },
     ]
     marked = {"e1": {"pg_memory.delete"}, "e2": set(PG_ONLY_STEPS)}
-    steps = USER_STEPS if scope_type == "user_id" else NAMESPACE_STEPS
+    steps = {"user_id": USER_STEPS, "namespace_list": NAMESPACE_STEPS, "session": SESSION_STEPS}
     asked: list[Any] = []
 
     async def completed_since(restored: str, point: datetime) -> list[dict[str, Any]]:
@@ -334,11 +340,19 @@ def test_later_writes_counts_from_the_second_after_an_erasure_completed(
     monkeypatch.setattr(replay, "census_spellings", census_spellings)
     monkeypatch.setattr(pg_ledger, "pg_steps", pg_steps)
     monkeypatch.setattr(steps_pg, "pg_written_after", written_after)
+    monkeypatch.setattr(steps_pg, "pg_session_written_after", written_after)
     found = asyncio.run(_LATER_WRITES(_now()))
     assert found == [(entries[0], 4)]
-    kind, scope = ("user_id", "u1") if scope_type == "user_id" else ("namespace", ["ns-a", "ns-b"])
     after = done.replace(tzinfo=UTC) + timedelta(seconds=1)
-    left = (PG_ONLY_STEPS & _names(steps)) - {"pg_memory.delete"}
+    if scope_type == "session":
+        assert asked == [(("o", "n", "s", after), {})]
+        # Its jobs step recorded, no extraction job of the session is counted.
+        marked["e1"] = {"pg_cell_jobs.delete"}
+        asked.clear()
+        assert asyncio.run(_LATER_WRITES(_now())) == [] and asked == []
+        return
+    kind, scope = ("user_id", "u1") if scope_type == "user_id" else ("namespace", ["ns-a", "ns-b"])
+    left = (PG_ONLY_STEPS & _names(steps[scope_type])) - {"pg_memory.delete"}
     # A user's schema checks are found by who wrote them, so the user scope passes the
     # user's spellings.
     by_actor = {"spellings": ["u1", "u1@example.com"]} if scope_type == "user_id" else {}
@@ -434,6 +448,7 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
     assert asyncio.run(count("o", "namespace", ["b\x00"], after, set(PG_ONLY_STEPS))) == 0
     assert asyncio.run(count("o\x00", "user_id", "u1", after, set(PG_ONLY_STEPS))) == 0
     assert asyncio.run(count("o", "user_id", "u1", after, {"idempotency.delete"})) == 0
+    assert asyncio.run(steps_pg.pg_session_written_after("o", "n", "s\x00", after)) == 0
     assert not asked
 
 
