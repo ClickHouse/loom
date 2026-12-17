@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -427,8 +427,65 @@ def test_both_stores_stamp_the_same_versions_under_the_authority() -> None:
     for where in (pg_memory._REDACTED_HEADS, pg_memory._REDACTED, pg_memory._REDACTED_EVER):
         assert "rejection_reason" not in where
     assert "redacted_at" not in pg_memory._REDACTED_EVER
-    stamped = f"if(redacted_at IS NULL OR ({redaction._NAMED}), "
-    assert redaction._MARK_FIRST_REDACTED.count(stamped) == 2
+    for col, call in (("redacted_at", "{ts:DateTime}"), ("redaction_reason", "{rb:String}")):
+        kept = f"{col} = multiIf({redaction._NAMED}, {call}, redacted_at IS NOT NULL, {col}, "
+        assert kept in redaction._MARK_FIRST_REDACTED, col
+
+
+# The first redaction's stamp in the rows above, and the stamp of the call the tests make.
+_FIRST, _AGAIN = (True, "first|admin"), (False, "again|admin")
+
+
+async def _redact_under_the_authority(
+    monkeypatch: pytest.MonkeyPatch, held: dict[int, tuple[bool, str]]
+) -> dict[str, dict[int, Any]]:
+    """Redact version 1 of `_version_rows` under Postgres, with the authority holding the
+    stamps `held` (by version) once its transaction committed; each table's rows other
+    than version 5 by version, with their rejection reason and stamp."""
+    from server.core import pg
+    from server.memory.store import pg_memory
+    from tests.unit.clickhouse_local import ddl
+    from tests.unit.test_profile_redaction import _StatefulLocalCH
+
+    async def authority_redact(*_a: Any, **_k: Any) -> tuple[list[Any], list[int]]:
+        return [], [2, 3, 4]
+
+    async def authority_stamps(*_a: Any) -> list[tuple[str, int, datetime, str]]:
+        at = {True: datetime.fromtimestamp(1700000000, UTC), False: datetime(2026, 1, 1)}
+        return [
+            (_PROFILE_MID if v == _PROFILE_VERSION else _MID, v, at[first], reason)
+            for v, (first, reason) in held.items()
+        ]
+
+    async def no_wait(*_a: Any) -> None:
+        return None
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "wait_out", no_wait)
+    monkeypatch.setattr(pg_memory, "redact", authority_redact)
+    monkeypatch.setattr(pg_memory, "redaction_stamps", authority_stamps)
+    tables = ("memory", "memory_versions")
+    ch = _StatefulLocalCH(
+        *(ddl(t) for t in tables), *(row for t in tables for row in _version_rows(t))
+    )
+    await redaction.redact_versions(
+        _KEY, _MID, 1, when=datetime(2026, 1, 1), reason_blob="again|admin", head=None, ch=ch
+    )
+    out = {}
+    for table in tables:
+        rows = await ch.query_all(
+            "SELECT version, rejection_reason, redaction_reason, toUnixTimestamp(redacted_at) "
+            f"AS at FROM loom.{table} ORDER BY version"
+        )
+        out[table] = {
+            int(r["version"]): (
+                r["rejection_reason"],
+                (int(r["at"]) == 1700000000, r["redaction_reason"]),
+            )
+            for r in rows
+            if int(r["version"]) != 5
+        }
+    return out
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -440,48 +497,30 @@ async def test_under_the_authority_a_redacted_copy_keeps_its_first_time_and_reas
     ClickHouse clears the reason it holds and keeps the copy's first time and reason, as
     the authority does. The named version and an unredacted copy take this call's. Fails
     when the two stores answer a different redaction for one version."""
-    from server.core import pg
-    from server.memory.store import pg_memory
-    from tests.unit.clickhouse_local import ddl
-    from tests.unit.test_profile_redaction import _StatefulLocalCH
-
-    async def authority_redact(*_a: Any, **_k: Any) -> tuple[list[Any], list[int]]:
-        return [], [2, 3, 4]
-
-    async def no_wait(*_a: Any) -> None:
-        return None
-
-    monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg, "wait_out", no_wait)
-    monkeypatch.setattr(pg_memory, "redact", authority_redact)
-    tables = ("memory", "memory_versions")
-    ch = _StatefulLocalCH(
-        *(ddl(t) for t in tables), *(row for t in tables for row in _version_rows(t))
-    )
-    await redaction.redact_versions(
-        _KEY, _MID, 1, when=datetime(2026, 1, 1), reason_blob="again|admin", head=None, ch=ch
-    )
-    for table in tables:
-        rows = await ch.query_all(
-            "SELECT version, rejection_reason, redaction_reason, toUnixTimestamp(redacted_at) "
-            f"AS at FROM loom.{table} ORDER BY version"
-        )
-        stored = {int(r["version"]): r for r in rows}
-        assert {v: r["rejection_reason"] for v, r in stored.items() if v != 5} == {
+    held = {1: _AGAIN, 2: _AGAIN, 3: _FIRST, 4: _FIRST, _PROFILE_VERSION: _FIRST}
+    for table, stored in (await _redact_under_the_authority(monkeypatch, held)).items():
+        assert {v: reason for v, (reason, _) in stored.items()} == {
             1: "",
             2: "",
             3: "",
             4: "",
             _PROFILE_VERSION: "",
         }, table
-        # The first redaction's time is 1700000000; this call's is in 2026.
-        stamps = {
-            v: (int(r["at"]) == 1700000000, r["redaction_reason"])
-            for v, r in stored.items()
-            if v != 5
-        }
-        first, again = (True, "first|admin"), (False, "again|admin")
-        assert stamps == {1: again, 2: again, 3: first, 4: first, _PROFILE_VERSION: first}, table
+        assert {v: stamp for v, (_, stamp) in stored.items()} == held, table
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_retry_carries_the_authoritys_first_stamp_to_clickhouse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The authority committed a redaction and its ClickHouse step failed, so the
+    authority holds the first call's time and reason for the copy ClickHouse has not
+    redacted yet. The retry stamps that copy in ClickHouse with the authority's first
+    stamp, not its own; the named version takes the retry's in both stores. Fails when
+    ClickHouse stamps the copy with the retry's time and reason."""
+    held = {1: _AGAIN, 2: _FIRST, 3: _FIRST, 4: _FIRST, _PROFILE_VERSION: _FIRST}
+    for table, stored in (await _redact_under_the_authority(monkeypatch, held)).items():
+        assert {v: stamp for v, (_, stamp) in stored.items()} == held, table
 
 
 def test_a_version_served_from_clickhouse_for_a_cleared_payload_is_scrubbed_alike() -> None:

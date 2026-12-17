@@ -144,14 +144,22 @@ _MEMORY = (
     " AND session_id = {sid:String} AND memory_key = {key:String} AND memory_id = {mid:UUID}"
 )
 _NAMED = _MEMORY + " AND version = {v:UInt64}"
-# Under Postgres a copy or a profile version already redacted keeps its first time and
-# reason here too, as the authority's rows do: the boot cleared the rejection reason an
-# earlier build's redaction left in them (`sealed_memory.seal_stored`), so the authority
-# does not rewrite such a version again, and ClickHouse only clears the reason it holds.
+# A row's entry in the stamps the authority holds, 0 for none.
+_HELD = "indexOf({held:Array(Tuple(UUID, UInt64))}, (memory_id, version))"
+# Under Postgres a copy or a profile version ClickHouse has not redacted takes the time
+# and reason the authority holds for it (`pg_memory.redaction_stamps`): a retry after the
+# authority committed and ClickHouse's step failed leaves both stores with the first
+# call's. One ClickHouse already redacted keeps its own, as the authority's rows do: the
+# boot cleared the rejection reason an earlier build's redaction left in them
+# (`sealed_memory.seal_stored`), so the authority does not rewrite such a version again,
+# and ClickHouse only clears the reason it holds.
 _MARK_FIRST_REDACTED = (
-    ", redacted_at = if(redacted_at IS NULL OR (" + _NAMED + "), {ts:DateTime}, redacted_at)"
-    ", redaction_reason = if(redacted_at IS NULL OR (" + _NAMED + "), {rb:String}, "
-    "redaction_reason)"
+    f", redacted_at = multiIf({_NAMED}, {{ts:DateTime}}, redacted_at IS NOT NULL, "
+    f"redacted_at, {_HELD} > 0, arrayElement({{held_at:Array(DateTime)}}, {_HELD}), "
+    "{ts:DateTime})"
+    f", redaction_reason = multiIf({_NAMED}, {{rb:String}}, redacted_at IS NOT NULL, "
+    f"redaction_reason, {_HELD} > 0, arrayElement({{held_reason:Array(String)}}, {_HELD}), "
+    "{rb:String})"
 )
 # The user's profile versions whose trace names the memory among those they were
 # built from (`profile.fold:<label>:<id>,<id>,...`, a move's marker after it).
@@ -313,7 +321,8 @@ async def redact_versions(
     """Scrub the named (memory_id, version) of `key`, the later versions of the key that
     copy its text and the user's profile versions built from the memory, in two mutations
     on loom.memory and memory_versions. Under Postgres its rows are scrubbed first, only
-    while the key's live head is still `head`. Returns the later copies scrubbed."""
+    while the key's live head is still `head`, and ClickHouse's rows take the time and
+    reason the authority holds for them. Returns the later copies scrubbed."""
     ch = ch or _default_client()
     org, namespace, agent, user_id, session_id, memory_key = key
     if pg.enabled():
@@ -322,9 +331,17 @@ async def redact_versions(
         )
         # A publisher of the old text still in flight lands before ClickHouse is scrubbed.
         await pg.wait_out(leases)
+        held = await pg_memory.redaction_stamps(key, memory_id, version, copies)
+        mark = _MARK_FIRST_REDACTED
+        stamps = {
+            "held": [(mid, v) for mid, v, _, _ in held],
+            "held_at": [at for _, _, at, _ in held],
+            "held_reason": [reason for _, _, _, reason in held],
+        }
     else:
         live = head[1] if head and UUID(str(head[0])) == UUID(str(memory_id)) else None
         copies = await _later_copies(key, memory_id, version, live=live, ch=ch)
+        mark, stamps = _MARK_REDACTED, {}
     params = {
         "org": org,
         "ns": namespace,
@@ -337,8 +354,8 @@ async def redact_versions(
         "copies": copies,
         "ts": when,
         "rb": reason_blob,
+        **stamps,
     }
-    mark = _MARK_FIRST_REDACTED if pg.enabled() else _MARK_REDACTED
     for update in (_MEMORY_SCRUB, _VERSIONS_SCRUB):
         await ch.execute(
             f"{update}{mark}\nWHERE {_REDACTED_ROWS}\nSETTINGS mutations_sync = 2",

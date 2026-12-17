@@ -3825,6 +3825,35 @@ async def redact(
     return [float(r["left_s"]) for r in leases] + job_leases, copies
 
 
+async def redaction_stamps(
+    key: IdentityKey, memory_id: str, version: int, copies: Sequence[int]
+) -> list[tuple[str, int, datetime, str]]:
+    """The (memory_id, version, time, reason) the journal holds for each version a
+    redaction of `version` reaches, read once `redact` has committed. A copy or a profile
+    version redacted before keeps its first time and reason here: ClickHouse's scrub
+    carries them to its own rows, so a retry after a failed ClickHouse step leaves both
+    stores with the first call's."""
+    org, namespace, agent, user_id, session_id, memory_key = key
+    rows = await pg.fetch(
+        f"SELECT memory_id, version, {_meta('redacted_at')} AS at, "
+        f"{_meta('redaction_reason')} AS reason FROM loom.memory_revisions "
+        f"WHERE {_REDACTED_EVER} AND {_meta('redacted_at')} IS NOT NULL",
+        org,
+        namespace,
+        user_id,
+        UUID(str(memory_id)),
+        agent,
+        session_id,
+        memory_key,
+        int(version),
+        list(copies),
+    )
+    return [
+        (str(r["memory_id"]), int(r["version"]), datetime.fromisoformat(r["at"]), r["reason"])
+        for r in rows
+    ]
+
+
 async def key_versions(key: IdentityKey, memory_ids: Sequence[str]) -> list[Version]:
     """The journal's versions of `key` under `memory_ids`, each with its content hash:
     `redaction.key_versions` for the revisions ClickHouse may not hold yet."""

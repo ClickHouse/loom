@@ -1992,7 +1992,10 @@ in is scrubbed again in ClickHouse, which clears the reason
 there, as in its Postgres rows, which store no reason: the boot cleared it when it sealed
 them ([content keys](#content-keys)), so the authority does not rewrite them again. A retry
 names every copy again, so it reaches a store a failed call left, and `memory.redacted` is
-announced again for each. The copy writers (a lock,
+announced again for each. ClickHouse stamps a copy or a profile version it has not
+redacted with the time and reason its Postgres rows hold, so a retry after the transaction
+committed and the ClickHouse step failed leaves the first call's in both stores. The copy
+writers (a lock,
 a touch, an unpin, a verify, a move, an expiry, a delete's tombstone, a status mark, a
 supersession, a cascade tombstone, a label or demote by `memory.apply`, a proposal's
 decision, an entity or crystallize tag, a restore) are built from the head the authority
