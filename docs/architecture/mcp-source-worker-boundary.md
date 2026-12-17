@@ -792,7 +792,7 @@ worker has an enrollment key, and the caller's own account on the profile: wheth
 linked, its connection ID and its generation as exact decimal text, `0` when the caller
 has none. `authorization` says who creates an account on the profile: `person`, by
 connecting it in a browser, for a profile the routes file marks `person_authorization`,
-with `connect_url`, the collection's Library on the deployment's public address (a
+with `connect_url`, the collection's Documents page on the deployment's public address (a
 relative address when none is set); `operator` otherwise, by provisioning a connection
 to enroll. When the caller holds several accounts on one profile, the entry shows the
 linked account written last, else the account written last. A member never sees a
@@ -871,7 +871,7 @@ profile that is not provisioned read alike.
   held an `error`, else `{state, code}`. An address with no `state`, with neither a
   `code` nor an `error`, or with a `state` or a `code` past the route's bounds is not
   posted. For `connected`, `declined` and `unavailable` the page is replaced with the
-  Library of the answered collection, its Sources section open, where the result is
+  answered collection on the Documents page, its Sources section open, where the result is
   said once; `expired`, an answer with no collection and a failed request end on the
   page. The values go with the page: a person whose sign-in loads the dashboard again
   starts the connection again. The page at that address answers

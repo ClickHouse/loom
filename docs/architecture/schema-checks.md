@@ -330,7 +330,7 @@ namespace gets the refusal every operation gives.
 ## In the dashboard
 
 The dashboard shows a check beside the content it was written for, in a **Schema
-check** section in two places: a document's preview in the Library, and the drawer of a
+check** section in two places: a document's preview on the Documents page, and the drawer of a
 memory the whole namespace shares. One user's or one session's memory and a sensitive
 memory show no section, as no check binds them.
 
@@ -375,7 +375,7 @@ caller below admin sees it unavailable with the role it needs.
   (`knowledge.query_history.list`) and offers them by name, with one that serves checks
   only marked as such. Each row declares one column: a database picked from the chosen
   registration's allowlist, a table, a column and an optional type. A namespace with no
-  registration gets a line that points to the Library's Query history panel and no form,
+  registration gets a line that points to the Documents page's Query history panel and no form,
   and a stored source that is no longer registered is said, with none selected. The
   dialog checks only that a source is chosen and that every row names its database, table
   and column: the name pattern, the limits and the allowlist are the server's.

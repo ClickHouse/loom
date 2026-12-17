@@ -33,6 +33,7 @@ from server.core.error_summary import error_summary
 from server.memory.store import pg_memory, pg_publish, refusals, visibility
 from server.memory.store.pg_memory import Claimed
 from server.memory.store.rows import (
+    ROW_SIGNALS,
     IdentityKey,
     identity_key,
     parse_memory_value,
@@ -42,10 +43,6 @@ from server.observability import pg_pipeline, usage_meter
 from server.settings import settings
 
 log = logging.getLogger(__name__)
-
-
-# The row's fields a writer's search document carries beyond `search_document_row`'s.
-_CARRIED = ("concepts", "temporal_anchor", "temporal_confidence", "mentioned_at")
 
 
 def _search_documents(claims: list[Claimed], *, stub: bool = False) -> list[dict[str, Any]]:
@@ -91,7 +88,7 @@ def search_document(
         key_text=key,
         excerpt=excerpt,
     )
-    return {**doc, **{f: row.get(f, doc[f]) for f in _CARRIED}}
+    return {**doc, **{f: row.get(f, doc[f]) for f in ROW_SIGNALS}}
 
 
 def _stage_late(c: Claimed) -> bool:

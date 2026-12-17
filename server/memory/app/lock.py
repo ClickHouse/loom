@@ -20,13 +20,13 @@ from fastapi import HTTPException
 from server.auth.context import current_auth
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now, to_naive_utc
-from server.identity.app.request_scope import request_scope
 from server.memory.api.models_lock import (
     MemoryLockInput,
     MemoryLockOutput,
     MemoryUnlockInput,
     MemoryUnlockOutput,
 )
+from server.memory.app.handlers import user_scope
 from server.memory.domain import lock as _lock
 from server.memory.domain import trust as _trust
 from server.memory.domain.resolved_head import assert_head_at
@@ -57,7 +57,9 @@ async def _head(input: MemoryLockInput | MemoryUnlockInput) -> MemoryRow | None:
         input.memory_key,
         fresh=True,  # a lock follows a set; a replica-lag miss is not 'not found'
         strong=True,  # a lock built on a stale head erases a newer write
-        scope=request_scope(),
+        # The caller's user's rows only, as memory.delete reads them: under `*` another
+        # user's newer row of the key is not the one locked or unlocked.
+        scope=user_scope(input.user_id),
     )
 
 

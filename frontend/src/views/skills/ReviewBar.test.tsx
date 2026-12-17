@@ -1,4 +1,5 @@
 import { cleanup, render, screen, waitFor, within } from "../../test/rtl";
+import { confirmAction } from "../../components/ConfirmDialog";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -24,6 +25,11 @@ import { Skills } from "../Skills";
 // one, what the page does with a refusal, and who may still send a draft back. The page
 // is drawn whole: the bar decides on the answer the page read.
 
+// A publish asks first: the person answers Publish unless a test says otherwise.
+vi.mock("../../components/ConfirmDialog", async (original) => ({
+  ...(await original<typeof import("../../components/ConfirmDialog")>()),
+  confirmAction: vi.fn(async () => true),
+}));
 vi.mock("../../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api")>()),
   listSkills: vi.fn(),
@@ -156,6 +162,23 @@ describe("The decision bar", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+  });
+
+  // Fails if a stray click on Publish publishes: the person is asked first, and Cancel
+  // sends nothing.
+  it("asks before a publish, and Cancel publishes nothing", async () => {
+    const user = userEvent.setup();
+    vi.mocked(confirmAction).mockResolvedValueOnce(false);
+    render(<Skills />);
+    const decision = await bar();
+    await waitFor(() => expect(live(publishButton(decision))).toBe(true));
+    await user.click(publishButton(decision) as HTMLElement);
+    await waitFor(() =>
+      expect(confirmAction).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "Publish revision 3 of deploy-notes?", confirmLabel: "Publish" }),
+      ),
+    );
+    expect(decideSkill).not.toHaveBeenCalled();
   });
 
   // Fails if a publish sends a hash other than the one of the answer the page drew: one

@@ -1,19 +1,19 @@
 """The platform-admin routes that name no org tell their caller nothing of an org that refuses it.
 
 `bots.list` lists the bots of each org in which the acted-for decision does not refuse
-the caller, each whole. `revocations` leaves out, in its statement, each row that names
-an org that refuses the caller (an org admin removal there, a row whose subject is an
-end user of that org) and each row of a bot registered there or of one of its agents, so
-`limit` counts listed rows; it lists every other row, an `sa:` subject that is no
-registered bot's among them. `workers.status` lists under
-`code_doc_anchors.repositories` the repositories of the orgs that admit the caller, its
-cap counting listed rows, and serves the text a pass wrote only where every org of the
-namespace directory admits the caller. `ratelimit.set` sets a namespace's limit, which
-applies to that name in every org, only for such a caller. A decision that cannot be
-read in one org answers 503 for `bots.list`, `revocations` and the namespace limit, and
-leaves `repositories` and the pass text out of a `workers.status` that still answers. A
-read that names no org keeps the rows of a suspended org that admits the caller. With
-auth off nothing is left out."""
+the caller, each whole. `revocations` leaves out, in its statement (under the Postgres
+authority, from the rows of its one read), each row that names an org that refuses the
+caller (an org admin removal there, a row whose subject is an end user of that org) and
+each row of a bot registered there or of one of its agents, so `limit` counts listed
+rows; it lists every other row, an `sa:` subject that is no registered bot's among them.
+`workers.status` lists under `code_doc_anchors.repositories` the repositories of the
+orgs that admit the caller, its cap counting listed rows, and serves the text a pass
+wrote only where every org of the namespace directory admits the caller. `ratelimit.set`
+sets a namespace's limit, which applies to that name in every org, only for such a
+caller. A decision that cannot be read in one org answers 503 for `bots.list`,
+`revocations` and the namespace limit, and leaves `repositories` and the pass text out
+of a `workers.status` that still answers. A read that names no org keeps the rows of a
+suspended org that admits the caller. With auth off nothing is left out."""
 
 from __future__ import annotations
 
@@ -677,6 +677,88 @@ def test_the_listing_reads_a_revokers_bot_as_it_reads_a_subjects(
         revocation._REVOKER_BOT_PARAMS,
     )
     assert {r["revoked_by"]: r["bot"] for r in asyncio.run(read)} == forms
+
+
+def _registry_in_postgres(
+    monkeypatch: pytest.MonkeyPatch, during: Callable[[], Any] | None = None
+) -> list[list[str]]:
+    """The Postgres authority's bot registry holding `_BOTS`, `during` awaited while it is
+    read; the names each read asks for."""
+    from server.auth import pg_machines
+
+    asked: list[list[str]] = []
+
+    async def orgs_of(names: list[str]) -> dict[str, str]:
+        asked.append(list(names))
+        if during is not None:
+            await during()
+        return {name: org for name, org in _BOTS if name in names}
+
+    monkeypatch.setattr(pg_machines, "orgs_of", orgs_of)
+    return asked
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("limit", [None, 3])
+@pytest.mark.parametrize("revokers", [False, True])
+def test_under_postgres_the_listing_keeps_the_rows_clickhouse_only_keeps(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, limit: int | None, revokers: bool
+) -> None:
+    """Fails when the listing under Postgres, which reads the org of a bot from the
+    Postgres registry, lists other rows than ClickHouse-only for the same orgs: a bot's
+    row, its agents', a row a bot revoked, a person's `sa:` token, or the rows `limit`
+    keeps."""
+    from server.core import pg
+
+    if revokers:
+        _stored_by(tmp_path, monkeypatch)
+    else:
+        _stored(tmp_path, monkeypatch)
+    asked = _registry_in_postgres(monkeypatch)
+    for orgs in ([], ["acme"], ["globex"], ["acme", "globex"]):
+        monkeypatch.setattr(pg, "enabled", lambda: False)
+        expected = asyncio.run(revocation.list_active(orgs=orgs, limit=limit))
+        monkeypatch.setattr(pg, "enabled", lambda: True)
+        assert asyncio.run(revocation.list_active(orgs=orgs, limit=limit)) == expected, orgs
+    assert len(asked) == 4
+
+
+@needs_clickhouse
+def test_under_postgres_a_row_written_while_the_registry_is_read_is_judged_first(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when a row of another org's bot, or one that bot revoked, written while the
+    listing reads the orgs of the bots its rows name, is listed: the rows judged must be
+    the rows listed. The next listing reads the new rows and judges them."""
+    from server.core import pg
+
+    kept = _stored(tmp_path, monkeypatch, [("jti-1", ""), ("sa:acme-ci", "acme")])
+    late = [
+        {
+            "jti": jti,
+            "revoked_at": f"2026-01-01 00:01:0{n}.000",
+            "expires_at": "2105-01-01 00:00:00.000",
+            "revoked_by": by,
+            "version": 10 + n,
+        }
+        for n, (jti, by) in enumerate(
+            [("sa:globex-ci", "admin:ops"), ("jti-late", "process:sa:globex-old")]
+        )
+    ]
+
+    async def write() -> None:  # once, during the first listing
+        rows = late.copy()
+        late.clear()
+        if rows:
+            await kept.insert("loom.revoked_tokens", rows)
+
+    _registry_in_postgres(monkeypatch, during=write)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    for _ in range(2):
+        listed = asyncio.run(revocation.list_active(orgs=["acme"]))
+        assert [r["jti"] for r in listed] == ["sa:acme-ci", "jti-1"]
+    listed = asyncio.run(revocation.list_active(orgs=["globex"]))
+    assert [r["jti"] for r in listed] == ["jti-late", "sa:globex-ci", "jti-1"]
 
 
 # ---- workers.status --------------------------------------------------------------

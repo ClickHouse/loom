@@ -22,7 +22,7 @@ const CALL_BUDGET = 16;
 // changes, Meetings and chat, and Skills), three of which the sidebar's badges take instead
 // of asking, and the reads of every page besides. An empty Library reads 17 times: it also
 // reads the kinds of file the server takes (`knowledge.formats`), which its text names.
-const ROUTE_CALL_BUDGET: Record<string, number> = { "/admin/review_queue": 18, "/library": 17 };
+const ROUTE_CALL_BUDGET: Record<string, number> = { "/admin/review_queue": 18, "/documents": 17 };
 
 // A read a route makes exactly once on load: none means the page did not read what it
 // shows, and a second is a duplicate read.
@@ -44,7 +44,7 @@ const ROUTES: Array<[string, string]> = [
   ["Connected accounts", "/settings/connected-accounts"],
   ["Repositories", "/repositories"],
   ["Flow", "/flow"],
-  ["Library", "/library"],
+  ["Documents", "/documents"],
   ["Skills", "/skills"],
   ["Conversations", "/conversations"],
   ["Graph", "/graph"],

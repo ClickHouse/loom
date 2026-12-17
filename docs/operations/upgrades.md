@@ -939,6 +939,10 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    Above about 5 million, raise `probes.startup.failureThreshold` and the `--timeout` below
    so the startup budget covers the copy at the rate of one process.
 
+   Until the one-time step that copies the service-account tokens and bots has passed, a
+   command that reads or writes them refuses and names `loom migrate`, rather than miss a
+   row not yet copied.
+
    The full stop publishes nothing: keep `LOOM_JWT_SECRET` as it is, run no
    `loom deployment publish`, and on Helm leave `mustMatchChange.publish` unchanged. Under
    the Postgres authority `loom secrets reseal` (with `--dry-run` and `--check`) and

@@ -138,7 +138,7 @@ describe("Library download", () => {
     await settle();
     await pick("Handbook", "Delete");
     await waitFor(() => expect(screen.queryByText("Handbook")).toBeNull());
-    expect(screen.getByLabelText("Search library")).toHaveFocus();
+    expect(screen.getByLabelText("Search documents")).toHaveFocus();
   });
 });
 

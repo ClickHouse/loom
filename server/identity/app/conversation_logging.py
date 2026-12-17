@@ -10,6 +10,7 @@ from server.auth.fail_closed import note_answered_unverified
 from server.auth.grant_claims import account_change
 from server.auth.own_namespace import caller_owns, creator_owns
 from server.core.datetimes import naive_utc_now_seconds
+from server.core.listed_names import quoted_name
 from server.identity.store import namespaces as namespaces_repo
 from server.operations.base import Role
 
@@ -38,7 +39,7 @@ async def check_may_set_logging(org: str, namespace: str) -> None:
     if await creator_owns(org, namespace, owner, auth):
         raise await scope_refusal(TOKEN_IS_NOT_YOU, Role.ADMIN, org, namespace)
     raise await scope_refusal(
-        f"only an admin of {namespace} can turn its recording on or off; "
+        f"only an admin of {quoted_name(namespace)} can turn its recording on or off; "
         "in your own namespace you can",
         Role.ADMIN,
         org,
