@@ -6,8 +6,7 @@ The admin route writes the row, then applies it in its own process; every
 process re-reads the table every `runtime_overrides_refresh_seconds`, so an
 override binds the whole deployment within that interval and outlives a
 restart or a move to another host. Under the Postgres authority the table is in
-Postgres (`server.core.pg_overrides`), and a process reads it again only once the
-deployment's `config` generation moved.
+Postgres (`server.core.pg_overrides`).
 """
 
 from __future__ import annotations
@@ -17,7 +16,7 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any
 
-from server.core import pg, pg_overrides
+from server.core import pg, pg_generations, pg_overrides
 from server.core.ch_errors import error_code
 from server.core.errors import BackendUnavailableError, LoomServerError
 from server.core.logging_config import log_value
@@ -169,7 +168,7 @@ async def _read_postgres() -> tuple[Snapshot, dict[tuple[str, tuple[str, ...]], 
     generation is not the one of the last read. A copy of the snapshot, which `load`
     changes."""
     global _read_at
-    generation = await pg_overrides.generation()
+    generation = await pg_generations.current(pg_generations.CONFIG)
     if _read_at is None or _read_at[0] != generation:
         _read_at = (generation, *_parse(await pg_overrides.rows()))
     _, out, seen = _read_at
@@ -209,10 +208,8 @@ def copy_step(ch: Any) -> Step:
     # Not at import: the ClickHouse client's module imports this one.
     from server.core import mode_steps
 
-    async def page(after: Any) -> mode_steps.Page:
-        # The cursor holds the key as JSON text: a jsonb value holds no NUL, and the key of
-        # a row the copy skips may.
-        kind, key = json.loads(after) if after else ("", "")
+    async def page(after: list[str] | None) -> mode_steps.Page:
+        kind, key = after or ("", "")
         found = await ch.query_all(
             f"SELECT kind, key, value, deleted, version FROM {TABLE} FINAL "
             "WHERE kind > {kind:String} OR (kind = {kind:String} AND key > {key:String}) "
@@ -221,7 +218,7 @@ def copy_step(ch: Any) -> Step:
         )
         if not found:
             return mode_steps.Page(None, None)
-        cursor = json.dumps([str(found[-1]["kind"]), str(found[-1]["key"])])
+        cursor = [str(found[-1]["kind"]), str(found[-1]["key"])]
 
         async def insert(conn: Any) -> int:
             return await pg_overrides.copy_rows(conn, found)

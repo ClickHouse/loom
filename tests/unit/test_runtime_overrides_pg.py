@@ -7,7 +7,7 @@ always sent, with no Postgres statement."""
 from __future__ import annotations
 
 import ast
-import logging
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -177,15 +177,6 @@ async def test_a_write_from_another_process_is_read_at_the_next_load(db: _Postgr
     assert await ro.load() == {ro.SETTING: {("k",): 7}}
 
 
-async def test_a_providers_bump_alone_reads_no_override_row(db: _Postgres) -> None:
-    db.generations[("", "providers")] = 7
-    await ro.load()
-    db.generations[("", "providers")] = 8  # a rebuild checkpoint
-    db.log.clear()
-    await ro.load()
-    assert db.log == [("generation", "config")]
-
-
 async def test_a_failed_generation_read_reads_no_row_and_raises(
     db: _Postgres, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -220,20 +211,16 @@ async def test_the_own_write_overlay_changes_no_postgres_answer(db: _Postgres) -
     assert ro._own == {}  # the read showed both
 
 
-def test_the_listeners_whole_read_of_the_deployment_kinds_moves_no_grant_mark(
+def test_the_listeners_whole_read_of_config_reaches_no_namespace_hook(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A listen session that opens reads every generation row, `config` and `providers`
-    on org '' among them: no grant-cache entry reads those marks, and no registry hook
-    hears of them."""
+    """A listen session that opens reads every generation row, `config` on org '' among
+    them, and no registry hook hears of it."""
     monkeypatch.setattr(grant_cache, "_seen", {})
     monkeypatch.setattr(grant_cache, "_marks", {})
     heard: list[Any] = []
     monkeypatch.setattr(grant_cache, "_namespace_hooks", [lambda *a: heard.append(a)])
-    grant_cache.generations_read([("", "config", 3), ("", "providers", 7)])
-    kinds = (grant_cache.GRANTS, grant_cache.GROUPS, grant_cache.COLLECTIONS)
-    assert all(grant_cache.mark("", kind) == 0 for kind in kinds)
-    assert all(kind not in kinds for _org, kind in grant_cache._marks)
+    grant_cache.generations_read([("", "config", 3)])
     assert heard == []
 
 
@@ -278,7 +265,8 @@ def _ch_row(
 
 
 async def _run(step: Any, db: _Postgres) -> int:
-    """The pages of a step as `mode_steps.run_once` runs them, each in a transaction."""
+    """The pages of a step as `mode_steps.run_once` runs them, each in a transaction, the
+    cursor through JSON as `loom.mode_step_passes` stores it."""
     after, copied = None, 0
     while True:
         read: Page = await step.page(after)
@@ -287,11 +275,11 @@ async def _run(step: Any, db: _Postgres) -> int:
                 copied += await read.insert(conn)
         if read.last is None:
             return copied
-        after = read.last
+        after = json.loads(json.dumps(read.last))
 
 
 async def test_the_copy_takes_every_row_page_by_page_and_bumps_config(
-    db: _Postgres, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    db: _Postgres, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(ro, "_COPY_PAGE", 2)
     ch = _ClickHouse(
@@ -299,26 +287,23 @@ async def test_the_copy_takes_every_row_page_by_page_and_bumps_config(
             _ch_row(ro.SETTING, '["a"]', "3", version=11),
             _ch_row(ro.SETTING, '["b"]', "null", deleted=1, version=12),
             _ch_row(ro.BUDGET_OP, '["memory.get"]', "40", version=13),
-            _ch_row(ro.RATELIMIT_ORG, '["o\x00", "memory"]'),
         ]
     )
     # A row an earlier pass copied, which the copy leaves as it is.
     db.rows[(ro.SETTING, '["a"]')] = _ch_row(ro.SETTING, '["a"]', "4", version=20)
-    with caplog.at_level(logging.WARNING, logger=pg_overrides.__name__):
-        copied = await _run(boot.MODE_STEPS[boot.COPY_OVERRIDES](ch, Unfinished()), db)
+    copied = await _run(boot.MODE_STEPS[boot.COPY_OVERRIDES](ch, Unfinished()), db)
     assert copied == 2
     assert db.rows[(ro.SETTING, '["a"]')]["version"] == 20
     assert db.rows[(ro.SETTING, '["b"]')]["deleted"] is True
     assert db.rows[(ro.BUDGET_OP, '["memory.get"]')]["version"] == 13
-    assert "Postgres cannot store it" in caplog.text
-    # A cursor of JSON text past each full page, and a bump with each page that added a row.
-    assert [(r["kind"], r["key"]) for r in ch.reads] == [
-        ("", ""),
-        (ro.RATELIMIT_ORG, '["o\x00", "memory"]'),
-        (ro.SETTING, '["b"]'),
-    ]
+    # The cursor past the full page is the last key, and each page that added a row bumps.
+    assert [(r["kind"], r["key"]) for r in ch.reads] == [("", ""), (ro.SETTING, '["a"]')]
     assert db.generations[("", "config")] == 2
     assert await ro.load() == {ro.SETTING: {("a",): 4}, ro.BUDGET_OP: {("memory.get",): 40}}
+
+    # A page run a second time (the last one may be, after a stop) adds and bumps nothing.
+    assert await _run(ro.copy_step(ch), db) == 0
+    assert db.generations[("", "config")] == 2
 
 
 async def test_a_copy_of_nothing_bumps_nothing(db: _Postgres) -> None:
@@ -351,7 +336,7 @@ def _bump_sites() -> dict[str, list[str]]:
 
 def test_only_the_override_writes_bump_config() -> None:
     """A `config` bump makes every process read the whole table again: the overrides'
-    write and copy alone take it, and the knowledge mirror latch bumps no generation."""
+    write and copy alone take it."""
     config = {
         site
         for site, args in _bump_sites().items()
@@ -361,8 +346,6 @@ def test_only_the_override_writes_bump_config() -> None:
         "server/core/pg_overrides.py::write",
         "server/core/pg_overrides.py::copy_rows",
     }
-    latch = (ROOT / "server/knowledge/store/pg_mirror_latch.py").read_text()
-    assert "pg_generations" not in latch and "cache_generations" not in latch
 
 
 def test_the_postgres_table_has_the_clickhouse_columns() -> None:

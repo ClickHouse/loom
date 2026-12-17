@@ -4,9 +4,8 @@ announced on `loom_generation` once it commits; why it waits for the commit:
 docs/architecture/storage-layout.md#cache-generations.
 
 A notice is `kind:generation:org[:namespace]`, the namespace last so a reserved name that
-holds ':' still parses. The deployment's `config` kind, on org '', is poll-only: its writer
-bumps it and sends no notice, and each process reads its row (`current`), since the workers
-child and the CLI run no listener.
+holds ':' still parses. The deployment's `config` kind, on org '', is poll-only: its bump
+sends no notice, and a process reads it with `current` (why: the same page).
 """
 
 from __future__ import annotations

@@ -68,18 +68,18 @@ originals are rows of `document_blobs`, addressed per namespace by SHA-256
 the catalog entry of an object in an S3-compatible bucket, which holds the bytes
 ([knowledge](../features/knowledge.md#where-originals-are-stored)). The token signing
 keys (`signing_keys`), admin runtime overrides of rate limits, latency budgets and live
-settings (`runtime_overrides`), sign-in attempt counts (`auth_attempts`), graph-walk
-marks (`graph_projections`: the projections in flight and each namespace's last graph
-write, kept in Postgres instead under the Postgres authority), the write keys
-(`namespace_write_keys`: when a namespace's identity decisions last changed, and on
-ClickHouse alone its last write) and, on ClickHouse alone, the supervisor lease are in
-ClickHouse too, so a new Loom pointed at this ClickHouse (and its Postgres, under the
-Postgres memory authority), and the document bucket while rows name objects in it, gets
-every feature back. On the filesystem: the code plane's git mirrors under
-`var/code_repos`, a cache of the remotes ClickHouse records that a host without them
-re-clones. The root secret `LOOM_JWT_SECRET`, which seals the signing keys and stored
-credentials, is in the env. Process caches and file locks are listed in
-[system overview](system-overview.md#deployment-topology).
+settings (`runtime_overrides`, kept in Postgres instead under the Postgres authority),
+sign-in attempt counts (`auth_attempts`), graph-walk marks (`graph_projections`: the
+projections in flight and each namespace's last graph write, kept in Postgres instead
+under the Postgres authority), the write keys (`namespace_write_keys`: when a namespace's
+identity decisions last changed, and on ClickHouse alone its last write) and, on
+ClickHouse alone, the supervisor lease are in ClickHouse too, so a new Loom pointed at
+this ClickHouse (and its Postgres, under the Postgres memory authority), and the document
+bucket while rows name objects in it, gets every feature back. On the filesystem: the
+code plane's git mirrors under `var/code_repos`, a cache of the remotes ClickHouse
+records that a host without them re-clones. The root secret `LOOM_JWT_SECRET`, which
+seals the signing keys and stored credentials, is in the env. Process caches and file
+locks are listed in [system overview](system-overview.md#deployment-topology).
 
 ## Conventions every table follows
 
