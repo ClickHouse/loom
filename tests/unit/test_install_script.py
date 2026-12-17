@@ -515,14 +515,16 @@ def test_the_telemetry_notice_comes_before_the_server_starts(
         in again.stdout
     )
     assert "Ctrl-C" not in again.stdout and "first report" not in again.stdout
-    # A files-only run over it, whose rerun would start nothing, gives the .env route.
+    # A files-only run over it, whose rerun would start nothing, gives the .env route at
+    # the next start, not a recreate that would also start the files this run wrote.
     files_again = run()
     assert files_again.returncode == 0, files_again.stderr
     assert (
         "The server reports while it runs. To turn it off, set LOOM_ADOPTION_TELEMETRY_ENABLED"
-        f"=false in {target}/.env and recreate the server: docker compose --project-directory "
-        f"{target} up -d --force-recreate loom."
+        f"=false in {target}/.env: it applies when the server next starts on the files this "
+        "run wrote, as the install command does without LOOM_SKIP_START=1."
     ) in files_again.stdout
+    assert "force-recreate" not in files_again.stdout
     assert "no report has gone out" not in files_again.stdout
 
 
