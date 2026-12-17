@@ -8506,6 +8506,7 @@ export interface KnowledgeListEntry {
   deleted_reason?: "" | "person" | "moved" | "excluded" | "source_retired" | "store_retired" | "copy_expired";
   deleted_source?: string;
   deleted_by?: string;
+  moved_to?: string;
   decisions_retired?: number;
   decisions_restorable?: number;
   decisions_restorable_until?: string | null;
@@ -9047,7 +9048,8 @@ export interface DecisionsNotRestored {
 
 export interface KnowledgeRestoreOutput {
   restored: boolean;
-  reason?: "" | "not_found" | "live" | "revision_mismatch" | "not_restorable" | "expired" | "purged";
+  reason?: "" | "not_found" | "live" | "revision_mismatch" | "not_restorable" | "expired" | "purged" | "moved";
+  moved_to?: string;
   purge_cause?: "" | "retention" | "store_deleted" | "rule" | "channel_change" | "optout" | "erasure";
   purged_at?: string | null;
   doc_id?: string;
