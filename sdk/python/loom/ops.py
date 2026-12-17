@@ -5437,7 +5437,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "viewer",
         "experimental",
-        300,
+        100,
         False,
         True,
     ),
