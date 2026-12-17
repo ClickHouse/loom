@@ -371,7 +371,7 @@ _NAMED: dict[str, tuple[str, dict[str, Any]]] = {
     "memory.apply_everywhere": ("memory.apply_everywhere", _BY_KEY),
     "memory.verify": ("memory.verify", _BY_KEY),
 }
-# The calls that name the namespace their handler's check notes: the gate asked it.
+# The calls that name the namespace their handler's check notes.
 _NAMES_IT: dict[str, tuple[str, dict[str, Any], str]] = {
     "audit.list": ("audit.list", {"org": "o", "namespace": "n"}, "read"),
     "code.why": (
@@ -507,7 +507,9 @@ def test_the_refusal_by_id_carries_what_the_refusal_by_key_carries(
     """Fails when the refusal of a call by id differs from the refusal of the same row by
     key in its code, its decision, its rules or its errors; over HTTP in its status, the
     keys of its body or its headers; or when over MCP the refusal by id lacks `status`
-    403 or a text line that starts with the code."""
+    403 or a text line that starts with the code. Over MCP the refusal by key carries
+    `status` where the handler asks the rules (`memory.verify`, whose namespace the role
+    gate does not check) and none where the transports' gate does."""
     op, body = _by_id(served, monkeypatch, call)
     by_id = served.send(transport, op, body)
     named, named_body = _NAMED[call]
@@ -521,7 +523,8 @@ def test_the_refusal_by_id_carries_what_the_refusal_by_key_carries(
         assert by_id.headers["link"] == by_key.headers["link"]
     else:
         assert by_id.status == 403
-        assert sorted(by_id.body) == sorted([*by_key.body, "status"])
+        assert by_key.status == (403 if named == "memory.verify" else None)
+        assert sorted(by_id.body) == sorted({*by_key.body, "status"})
         assert by_id.text == f"POLICY_FORBIDDEN: {by_id.body['message']}"
 
 
@@ -574,8 +577,7 @@ def test_a_call_answered_as_for_a_missing_row_reads_no_rule(
     answer = served.send(transport, op, body)
     unheld = served.send(transport, op, {k: _UNHELD_IDS.get(k, v) for k, v in body.items()})
     assert _without_ids(answer) == _without_ids(unheld)
-    # `decision.review` names the namespace its caller works in, which the gate asked.
-    assert set(rules.read) <= {("o", "mine")}
+    assert rules.read == []
     assert rules.decisions == []
 
 
@@ -663,20 +665,20 @@ def test_a_review_of_a_row_that_is_no_decision_is_judged_before_it_names_the_row
     assert rules.decided() == [(op, "n", "deny", True)]
 
 
-def test_a_namespace_is_asked_once_for_a_call(
+def test_a_review_is_judged_by_the_decisions_namespace_and_not_by_the_one_its_body_names(
     served: _Served, rules: _Rules, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when `decision.review` whose body names the namespace that holds the decision
-    leaves two decision rows there; or when, with another namespace in its body, the
-    rules of that namespace or of the decision's are not asked."""
+    """Fails when `decision.review` leaves another decision row than one, in the namespace
+    that holds the decision, whether its body names that namespace or the one its caller
+    works in; or when the rules of the namespace its body names are read for it."""
     applies = _rule(_NEVER)
     rules.stored = {("o", "n"): [applies], ("o", "mine"): [applies]}
     op, body = _by_id(served, monkeypatch, "decision.review")
-    assert not served.send("http", op, {**body, "namespace": "n"}).refused
-    assert rules.decided() == [(op, "n", "allow", False)]
-    rules.decisions.clear()
-    assert not served.send("http", op, body).refused
-    assert rules.decided() == [(op, "mine", "allow", False), (op, "n", "allow", False)]
+    for named in ("n", "mine"):
+        assert not served.send("http", op, {**body, "namespace": named}).refused
+        assert rules.decided() == [(op, "n", "allow", False)]
+        rules.decisions.clear()
+    assert set(rules.read) == {("o", "n")}
     assert served.reached == ["lease", "write"] * 2
 
 
@@ -688,9 +690,9 @@ def test_a_call_that_names_the_namespace_its_handlers_check_notes_is_judged_once
     served: _Served, rules: _Rules, call: str, transport: str
 ) -> None:
     """Fails when `audit.list` of a namespace, or `code.why` or `code.catch_up` of a code
-    namespace the call names, whose handler's check notes the namespace the gate asked,
-    is not served, leaves two decision rows in that namespace or none, or files its ledger
-    row outside it."""
+    namespace the call names, whose handler's check notes that namespace, is not served,
+    leaves two decision rows in that namespace or none, or files its ledger row outside
+    it."""
     rules.stored[("o", "n")] = [_rule(_NEVER)]
     op, body, reached = _NAMES_IT[call]
     assert not served.send(transport, op, body).refused
@@ -702,13 +704,13 @@ def test_a_call_that_names_the_namespace_its_handlers_check_notes_is_judged_once
 
 
 @pytest.mark.parametrize("transport", _TRANSPORTS)
-def test_a_code_read_of_a_repository_is_judged_by_its_trunk_beside_the_namespace_the_gate_asked(
+def test_a_code_read_of_a_repository_is_judged_by_its_trunk_alone(
     served: _Served, rules: _Rules, monkeypatch: pytest.MonkeyPatch, transport: str
 ) -> None:
     """Fails when a code read that names a repository and no namespace, on a deployment
-    whose code namespace is another than the repository's trunk, is not judged by the
-    rules of both: the deployment's code namespace at the gate and the trunk in the
-    handler, once each."""
+    whose code namespace is another than the repository's trunk, is not judged once by
+    the rules of the trunk, in the handler; or when the rules of the deployment's code
+    namespace, which the call does not read, are read for it."""
     monkeypatch.setattr(settings, "code_org", "o")
     monkeypatch.setattr(settings, "code_namespace", "codens")
     monkeypatch.setattr(settings, "code_self_service_enabled", False)
@@ -717,7 +719,8 @@ def test_a_code_read_of_a_repository_is_judged_by_its_trunk_beside_the_namespace
     op, body = _by_id(served, monkeypatch, "code.why")
     assert not served.send(transport, op, body).refused
     assert served.reached == ["served"]
-    assert rules.decided() == [(op, "codens", "allow", False), (op, "n", "allow", False)]
+    assert rules.decided() == [(op, "n", "allow", False)]
+    assert ("o", "codens") not in rules.read
 
 
 @pytest.mark.parametrize("transport", _TRANSPORTS)
@@ -936,15 +939,19 @@ def test_the_handlers_ask_needs_a_kept_call_of_its_op_and_a_noted_namespace(
 
 
 @pytest.mark.parametrize("mode", ["shadow", "enforce", "off"])
+@pytest.mark.parametrize("checked", ["n", None])
 def test_the_gate_keeps_every_call_it_judges_with_the_pair_it_asked(
-    monkeypatch: pytest.MonkeyPatch, mode: str
+    monkeypatch: pytest.MonkeyPatch, checked: str | None, mode: str
 ) -> None:
     """Fails when, under `shadow` or `enforce`, `gates.policy` judges a call of an op and
     keeps no call for its handler, or keeps another pair than it asked: the rules of the
-    namespace a handler's check notes would judge nothing. With `off` none is kept."""
+    namespace a handler's check notes would judge nothing. Fails also when it asks another
+    namespace than the one the role gate checked the caller's role on: for a target whose
+    namespace that gate did not check, the namespace the call acts in, where it asks for
+    none. With `off` none is kept."""
     monkeypatch.setattr(settings, "policy_mode", mode)
     asked = _asked(monkeypatch)
-    target = gates.Target(org="o", namespace=None, named_namespace=None, register_namespace="n")
+    target = gates.Target(org="o", namespace=checked, named_namespace="n", register_namespace="n")
 
     async def judged() -> None:
         set_current_auth(None)
@@ -958,7 +965,9 @@ def test_the_gate_keeps_every_call_it_judges_with_the_pair_it_asked(
             assert isinstance(kept, policy_gate._HeldCall), op.name
             name, identity = asked[-1]
             assert (kept.op, name, kept.request_id) == (op, op.name, "r"), op.name
-            assert kept.asked == {(identity["org"], identity["namespace"])} == {("o", "n")}
+            assert (
+                kept.asked == {(identity["org"], identity["namespace"])} == {("o", checked or "-")}
+            )
             assert sorted(kept.labels) == ["agent", "session_id", "user_id"], op.name
 
     asyncio.run(judged())
