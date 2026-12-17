@@ -134,8 +134,9 @@ namespace_register = Operation(
     output_model=NamespaceRegisterOutput,
     handler=handle_namespace_register,
     idempotent=True,
-    # The handler checks the name: admin to update a registered namespace; a new name
-    # inside a role map's writer entries or a write claim, its caller then made admin.
+    # The handler checks the name: admin to update a registered namespace; a new name by
+    # any caller, a token with a map or a write claim only a name inside it, and the
+    # caller is made its admin.
     required_role=Role.VIEWER,
     audit=True,
     skip_namespace_authz=True,

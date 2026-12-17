@@ -34,7 +34,7 @@ from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.grounding import CITED
 from server.memory.domain.memory_types import is_embedded
 from server.memory.store.lifecycle import hear_new_rows
-from server.memory.store.rows import next_version, search_document_row, version_over
+from server.memory.store.rows import ROW_SIGNALS, next_version, search_document_row, version_over
 
 if TYPE_CHECKING:
     from server.identity.domain.read_scope import ReadFilters
@@ -150,7 +150,7 @@ async def _search_document(row: dict[str, Any], value: Any) -> dict[str, Any] | 
         row["memory_type"], value, row["value"], row["memory_key"]
     )
     vectors = await document_vectors(embedder, [embed_text, key_text] if key_text else [embed_text])
-    return search_document_row(
+    document = search_document_row(
         row,
         embedding_model=embedder.model_name,
         embedding=vectors[0],
@@ -158,6 +158,9 @@ async def _search_document(row: dict[str, Any], value: Any) -> dict[str, Any] | 
         key_text=key_text,
         excerpt=excerpt,
     )
+    # The copy's dates and concepts (a copied extraction memory stays in a dated query's
+    # anchor pool), and its row's age.
+    return {**document, **{c: row[c] for c in ("created_at", *ROW_SIGNALS)}}
 
 
 async def _write_copy(row: dict[str, Any], value: Any, *, ch: Any) -> bool:

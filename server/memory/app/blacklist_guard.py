@@ -23,7 +23,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from fastapi import HTTPException
@@ -156,6 +156,11 @@ class BlacklistPattern:
     compiled: Any = None  # the RE2 pattern, set for regex patterns
     # What a token narrowed to one user is told; set for a refusal with no stored pattern.
     narrowed_reason: str = ""
+    # The pattern case-folded once, when the cache loads, for the substring match.
+    folded: str = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "folded", self.pattern.lower())
 
 
 # The first match wins, so the cache holds the most specific scope first; the
@@ -420,7 +425,7 @@ def _first_match(
         (
             p
             for p in patterns
-            if (p.compiled.search(data) if p.compiled is not None else p.pattern.lower() in folded)
+            if (p.compiled.search(data) if p.compiled is not None else p.folded in folded)
         ),
         None,
     )

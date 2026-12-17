@@ -160,6 +160,13 @@ COPIES = [_copy_to, _cross_promote]
 @pytest.mark.parametrize("copy", COPIES, ids=["copy_to", "cross_promote"])
 @pytest.mark.asyncio
 async def test_a_copy_is_written_with_its_search_document(writes: _Writes, copy: Any) -> None:
+    writes.source = _row(
+        "A",
+        temporal_anchor=datetime(2026, 3, 1),
+        temporal_confidence=0.8,
+        concepts=["deploy"],
+        mentioned_at=datetime(2026, 3, 2),
+    )
     await copy()
     assert writes.plain == [] and writes.queued == []
     ((row, document),) = writes.documented
@@ -176,6 +183,11 @@ async def test_a_copy_is_written_with_its_search_document(writes: _Writes, copy:
     assert document["status"] == row["status"] == "active"
     assert document["source_class"] == row["source_class"]
     assert document["tombstoned_at"] is None
+    # The copy's own dates and concepts: a copied extraction memory stays in the dated
+    # query's anchor pool, and its document is as old as its row.
+    carried = ("created_at", "temporal_anchor", "temporal_confidence", "concepts", "mentioned_at")
+    assert [document[c] for c in carried] == [row[c] for c in carried]
+    assert row["temporal_anchor"] is not None and row["concepts"] == ["deploy"]
     assert document["content_excerpt"] == excerpt
     assert (document["embedding_model"], document["embedding_dim"]) == (
         embedder.model_name,
