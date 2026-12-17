@@ -7472,7 +7472,17 @@ full stop covers it.
      `tests/unit/test_erasure_authz_matrix.py` checks both gates; the mixed-version gate
      does not check this rule.
 
-387. **A session's kept agent, reading-rule mark and claimed-run check are kept per
+387. **A narrowed pack has no namespace health section, and a narrowed call is told no
+     hint that points at an operation the read scope list refuses** (no migration, no
+     stored form): on N a `context.pack` for a request narrowed to one user or session
+     has no `namespace_health` section, and a call narrowed to one user or session is
+     told no per-call mentor hint that points at an operation the read scope list
+     refuses to a token narrowed to one user or session. A process answers by its own
+     build, so this holds for every such pack and call once every process runs N.
+     `tests/unit/test_namespace_health.py` and `tests/unit/test_mentor_narrowed_caller.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+388. **A session's kept agent, reading-rule mark and claimed-run check are kept per
      caller on N** (`POST /mcp`, `DELETE /mcp`; no migration, no stored form): N keeps
      the agent a session's client name gave it, whether the reading rule of
      `loom_search` was sent and the positive check of a run `X-Loom-Run-Id` claims for
