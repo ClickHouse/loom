@@ -150,6 +150,12 @@ def repo_document_of(source_uri: str, tags: Sequence[str]) -> tuple[str, str] | 
     address `repo-doc:<id>:<path>`); None for any other document."""
     if KIND_TAG not in tags or not source_uri.startswith(ADDRESS_ROOT):
         return None
+    return _split(source_uri)
+
+
+def _split(source_uri: str) -> tuple[str, str]:
+    """(repository id, path) of an address `repo-doc:<id>:<path>`: the path is the text
+    after the id's `:`."""
     rid, _, path = source_uri.removeprefix(ADDRESS_ROOT).partition(":")
     return rid, path
 
@@ -229,8 +235,8 @@ def address(rid: str, path: str) -> str:
 
 def path_of(source_uri: str) -> str:
     """The path of the file whose document is at `source_uri`, an address
-    `repo-doc:<id>:<path>`: the text after the id's `:`."""
-    return source_uri.removeprefix(ADDRESS_ROOT).partition(":")[2]
+    `repo-doc:<id>:<path>`."""
+    return _split(source_uri)[1]
 
 
 def glob_problem(paths: Sequence[str]) -> str:

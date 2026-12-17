@@ -28,8 +28,12 @@ addresses of this actor's documents under every other id before its writes. A fi
 writes that has such a document, under no legal hold, replaces it: the write counts as
 one that retires a live document (`org_quota.retiring`), so an org at its documents
 limit admits it, and the former document is retired right after that write, before the
-next file. The org so holds at most one document more than before while a file moves,
-and each file has its document under the new id before the former one goes. A file
+next file. Each file so has its document under the new id before the former one goes,
+and while each of these retirements deletes the org holds at most one document more
+than the pass found. One that keeps its document (a legal hold placed since the holds
+were read, holds that cannot be read, another revision) leaves the org one document
+higher until the retirement after the writes, of this comparison or of a later one,
+can delete it, and the holds are read again before each later file of the pass. A file
 whose former document is under legal hold, or whose namespace's holds cannot be read,
 is written as a new document. After the writes the comparison retires every other
 document of this actor at a `repo-doc:` address of the namespace whose id is not the
@@ -39,9 +43,8 @@ with no id, which is never a short cut: a pass that is cut while a file has docu
 under two ids, or under the former one alone, is repeated whatever id the entry holds
 next.
 
-A retirement names the revision it read: a document another write changed since is
-kept, as one under legal hold is, and a later comparison retires it if it is still
-the leg's.
+A retirement names the revision it read: a document at another revision is kept, as
+one under legal hold is, and a later comparison retires it if it is still the leg's.
 
 Off, on an entry that is no longer the repository's trunk, or on one whose remote names
 no id, the same comparison runs with nothing selected: it retires the documents the leg
@@ -272,17 +275,26 @@ async def _bring(
     retire the documents `moved` names for its path, the ones it replaces: (how many
     files have their document, how many documents were retired); None when the budget
     ended first, with the cut recorded. A file whose write stored nothing retires
-    nothing here."""
+    nothing here. Once one of these retirements kept its document, the holds are read
+    again for each later file before its write."""
     written = retired = 0
+    kept = False
     for i, path in enumerate(changed):
         if budget.exhausted():
             result.cut(f"{cfg.namespace}:documents@{i}/{len(changed)}", cfg=cfg)
             return None
         former = moved.get(path, ())
+        if kept and former:
+            # A file whose former document is held by now is a new document: the pass
+            # ends above what the org held by at most one document for each hold placed
+            # between a file's hold read and its retirement.
+            former = await address_copies.unheld(cfg.org, cfg.namespace, former)
         if await _write(cfg, rid, options, head, path, changed[path], replaces=bool(former)):
             written += 1
             for uri in former:
-                retired += await _retire(cfg, uri)
+                gone = await _retire(cfg, uri)
+                retired += gone
+                kept = kept or not gone
     return written, retired
 
 
@@ -361,7 +373,7 @@ async def _compare(
 async def _retire(cfg: Any, uri: str) -> bool:
     """Retire the document at `uri` when it is still the leg's, at the revision read
     here, with the audit row the transport would have written for `knowledge.delete`.
-    A document another write changed since the read is kept."""
+    A document at another revision is kept."""
     doc = await address_copies.held(cfg.org, cfg.namespace, uri)
     if doc is None or doc.actor != ACTOR:
         return False
@@ -379,7 +391,7 @@ async def _retire(cfg: Any, uri: str) -> bool:
                 request, review_route="internal:repo-documents"
             )
         if out.conflict:  # kept; a later pass retires it if it is still the leg's
-            logger.info("repo document %s kept: changed since it was read", uri)
+            logger.info("repo document %s kept: at another revision than the one read", uri)
             return False
         deleted = out.deleted
     except PublicationPending:  # the delete is committed; the delivery worker publishes it

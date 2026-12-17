@@ -41,6 +41,7 @@ from server.knowledge.store.documents import StoredCopy
 from server.observability import audit
 from server.operations.base import Role
 from server.settings import settings
+from server.workers import pass_context
 from tests.unit.test_knowledge_delete_looks_again import URI, _upsert
 from tests.unit.test_knowledge_write_claims import _Claimed
 
@@ -1182,6 +1183,109 @@ async def test_a_file_whose_former_document_is_held_counts_as_a_new_document(
     assert counted.n == 3 and world.brought.repo_id is None
 
 
+async def test_the_holds_are_read_again_once_a_retirement_kept_its_document(
+    world: World, counted: _Counter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a file is still written as replacing its former document after a
+    retirement of the pass kept one: a legal hold that covers the former documents
+    since the read before the writes keeps each of them, so each later write would
+    add a document the limit never saw."""
+    world.commit(_TREE)
+    world.option()
+    await world.run()
+    former = [_uri(p) for p in _FILES]
+    monkeypatch.setattr(settings, "org_default_max_documents", 3)  # no room
+    rid = world.move(MOVED)
+    current = [docs.address(rid, p) for p in _FILES]
+    retiring: dict[str, int] = {}
+    upsert = writes.handle_knowledge_upsert
+
+    async def upsert_then_held(request: Any, **kw: Any) -> Any:
+        retiring[request.source_uri] = org_quota.retiring_heads()
+        if request.source_uri == current[1]:
+            world.holds.update(former[1:])  # placed since the read before the writes
+        return await upsert(request, **kw)
+
+    monkeypatch.setattr(writes, "handle_knowledge_upsert", upsert_then_held)
+    with pytest.raises(QuotaExceededError):
+        await world.run()
+    # the third file is a new document, which the limit refuses
+    assert retiring == {current[0]: 1, current[1]: 1, current[2]: 0}
+    assert world.written == current[:2] and world.retired == former[:1]
+    assert sorted(world.docs) == sorted([*current[:2], *former[1:]])
+    # one above the limit, for the one hold placed between a file's hold read and its
+    # retirement
+    assert (counted.n, counted.peak) == (4, 4) and world.brought.repo_id is None
+    assert world.calls["unheld"] == 2  # before the writes, and for the third file
+
+
+async def test_a_former_document_kept_at_another_revision_stops_no_later_file(
+    world: World, counted: _Counter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a retirement that kept a document no legal hold covers makes the
+    later files new documents: an org at its documents limit would be refused the
+    rest of the move."""
+    world.commit(_TREE)
+    world.option()
+    await world.run()
+    former = [_uri(p) for p in _FILES]
+    monkeypatch.setattr(settings, "org_default_max_documents", 3)  # no room
+    rid = world.move(MOVED)
+    current = [docs.address(rid, p) for p in _FILES]
+    read = address_copies.held
+    renumbered = [former[0]]
+
+    async def read_then_renumbered(org: str, ns: str, address: str) -> Any:
+        doc = await read(org, ns, address)
+        if address in renumbered:  # the same text indexed again, once
+            renumbered.remove(address)
+            world.docs[address] = SimpleNamespace(**{**vars(doc), "revision": doc.revision + 1})
+        return doc
+
+    monkeypatch.setattr(address_copies, "held", read_then_renumbered)
+    await world.run()
+    # the first former document is kept by its pair and retired by the sweep
+    assert world.written == current and world.retired == [*former[1:], former[0]]
+    assert sorted(world.docs) == current and world.brought.repo_id == rid
+    assert (counted.n, counted.peak) == (3, 5)
+    assert world.calls["unheld"] == 3  # before the writes, and for each later file
+
+
+async def test_a_pass_cut_off_between_a_write_and_its_retirement_is_ended_by_the_next(
+    world: World, counted: _Counter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a pass that stopped between a file's write and the retirement of its
+    former document leaves the org's count above what it held: the next pass keeps the
+    new document and its sweep retires the former one."""
+    world.commit(_TREE)
+    world.option()
+    await world.run()
+    former = [_uri(p) for p in _FILES]
+    monkeypatch.setattr(settings, "org_default_max_documents", 3)  # no room
+    rid = world.move(MOVED)
+    current = [docs.address(rid, p) for p in _FILES]
+    retire = leg._retire
+    stops = [pass_context.PassStopped()]
+
+    async def retire_or_stop(cfg: Any, uri: str) -> bool:
+        if stops:
+            raise stops.pop()
+        return await retire(cfg, uri)
+
+    monkeypatch.setattr(leg, "_retire", retire_or_stop)
+    with pytest.raises(pass_context.PassStopped):
+        await world.run()
+    assert world.written == current[:1] and not world.retired
+    assert (counted.n, counted.peak) == (4, 4) and world.brought.repo_id is None
+
+    await world.run()
+    # the first file's former document goes last, in the sweep: until then the pass
+    # holds it beside the one of the file it moves
+    assert world.written == current[1:] and world.retired == [*former[1:], former[0]]
+    assert sorted(world.docs) == current and world.brought.repo_id == rid
+    assert (counted.n, counted.peak) == (3, 5)
+
+
 async def test_a_document_changed_since_the_retirement_read_it_is_kept(
     world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1205,7 +1309,7 @@ async def test_a_document_changed_since_the_retirement_read_it_is_kept(
         await world.run()
     assert world.docs[uri].content == "theirs" and uri not in world.retired
     assert not world.audits and "1 written, 0 retired" in caplog.text
-    assert f"repo document {uri} kept: changed since it was read" in caplog.text
+    assert f"repo document {uri} kept: at another revision than the one read" in caplog.text
     assert (world.brought.head, world.brought.repo_id) == (world.head, RID)
 
 

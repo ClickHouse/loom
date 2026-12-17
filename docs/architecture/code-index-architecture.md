@@ -332,6 +332,9 @@ flowchart LR
    written inside `org_quota.retiring(1)`, so the commit's count check admits it at the
    org's documents limit, and that document is retired right after the write, before
    the next file; the statement after the writes then finds only what these pairs left.
+   Once one of these retirements kept its document, the pass reads the holds again
+   before each later file that has such a document, so a file whose former document is
+   held by then is written as a new document.
    A pass under a row that names the entry's id sends neither read. Each retirement
    names the revision it read to `knowledge.delete`'s handler (`expected_revision`): a
    document at another revision is kept and not counted, and a later comparison retires

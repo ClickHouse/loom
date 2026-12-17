@@ -316,10 +316,18 @@ What the pass does with the option:
   at the next comparison. A file whose address under the new id another writer holds
   keeps no document of the pass. Under an org's
   [documents limit](../../architecture/org-quotas.md), a moved file adds no document:
-  its write under the new id is admitted whatever the org holds, and the org holds at
-  most one document more than before while a file moves. A file whose former document
-  is under legal hold counts as a new document, since the held one is kept; so does a
-  file with no former document.
+  its write under the new id is admitted whatever the org holds, and while each former
+  document is retired right after its file's write, the org holds at most one document
+  more than the pass found. A former document that retirement kept (a legal hold placed
+  since the pass read the holds, holds that could not be read, a document at another
+  revision) leaves the org one document higher until a pass can retire it: the same
+  pass tries once more after its writes, and after it the first pass that compares
+  again, which for a held document is the first after its hold is released. Once a
+  retirement kept its document, the pass reads the holds again before each later file.
+  A pass that resumes after one that stopped between a file's write and that retirement
+  holds that file's former document, one more, until it has written every file. A file
+  whose former document is under legal hold counts as a new document, since the held
+  one is kept; so does a file with no former document.
 - At most `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` files are documents. The selected paths
   past it, in path order, are left out and counted in `documents.left_out`. A file
   larger than `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES`, or an empty one, is not a

@@ -10,13 +10,17 @@ answer that the address is free, and the pipeline would write the document again
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
 
 from server.core.ch import sequential_reads
+from server.core.errors import HoldsUnreadableError
 from server.knowledge.app import legal_holds
 from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.store import documents
 from server.knowledge.store.documents import DocumentRow, StoredCopy
+
+log = logging.getLogger(__name__)
 
 
 async def page(org: str, namespace: str, prefix: str, after: str, limit: int) -> list[StoredCopy]:
@@ -49,10 +53,11 @@ async def unheld(org: str, namespace: str, uris: Sequence[str]) -> list[str]:
     when its holds cannot be read, since every document is then held
     (`legal_holds.held_documents`)."""
     try:
-        held = await legal_holds.held_documents(org, namespace, uris)
+        covered = await legal_holds.held_documents(org, namespace, uris)
     except HoldsUnreadable:
+        log.info("documents of %s/%s held: %s", org, namespace, HoldsUnreadableError.code)
         return []
-    return [uri for uri in uris if uri not in held]
+    return [uri for uri in uris if uri not in covered]
 
 
 async def owed(org: str, namespace: str, prefix: str, actor: str) -> bool:
