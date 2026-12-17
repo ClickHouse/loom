@@ -18,7 +18,7 @@ import pytest
 import server.insights.app.agents as agents_mod
 from server.auth import context
 from server.auth.jwt import AuthInfo
-from server.insights.api.models_agents import AgentsConnectedInput
+from server.insights.api.models_agents import AgentsConnectedInput, AgentsConnectedOutput
 from server.operations.base import Role
 
 ORG = "acme"
@@ -163,17 +163,17 @@ def test_the_count_and_the_rows_of_one_scope_keep_separate_entries(
 
     monkeypatch.setattr(agents_mod, "get_client", lambda: _FakeCH())
 
-    async def ask(count_only: bool) -> Any:
+    async def ask(count_only: bool) -> AgentsConnectedOutput:
         _as(Role.ORG_ADMIN)
         return await agents_mod.handle_agents_connected(
             AgentsConnectedInput(org=ORG, count_only=count_only)
         )
 
-    async def run() -> list[Any]:
+    async def run() -> list[AgentsConnectedOutput]:
         return [await ask(False), await ask(True), await ask(False), await ask(True)]
 
     rows, count, rows_again, count_again = asyncio.run(run())
     assert reads == ["rows", "count"], "each form reads once, then serves its own entry"
-    assert count.new_count == 3 and rows.new_count != 3
+    assert count.new_count == 3 and rows.new_count is None
     assert rows_again is rows and count_again is count
     assert len(agents_mod._connected_cache) == 2
