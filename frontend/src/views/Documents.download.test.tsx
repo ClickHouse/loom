@@ -189,6 +189,22 @@ describe("Library preview", () => {
     expect(d.querySelector("img")?.getAttribute("src")).toBe("blob:i");
   });
 
+  it("opens a document with no original file on its text, with nothing in the file's place", async () => {
+    api.getKnowledge.mockResolvedValue({ found: true, content: "Pasted words.", source_uri: "notes/text-only" });
+    render(<Documents />);
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Preview Text only" }));
+    await settle();
+    const d = screen.getByRole("dialog");
+    expect(d).toHaveTextContent("Pasted words.");
+    expect(screen.getByRole("button", { name: "Extracted text (what your agents search)" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(d).not.toHaveTextContent("No original file preserved");
+    expect(api.fetchKnowledgePreview).not.toHaveBeenCalled();
+  });
+
   it("frames nothing for a type that only downloads", async () => {
     const d = await open({ kind: "download", url: null, contentType: "text/html", size: 4 });
     expect(d.querySelector("iframe")).toBeNull();
