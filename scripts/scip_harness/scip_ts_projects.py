@@ -219,8 +219,9 @@ def umbrella_configs(checkout: Path) -> frozenset[str]:
     return frozenset(name for hub in hubs for name in _reported_names(hub, root, root))
 
 
-# not a setting: the largest blob a config is read from at a window's base; a tsconfig is
-# a few KB, and a JSON blob past this is data, not a project's config
+# not a setting: the largest blob a config is read from at a window's base. A config is
+# a few KB, though a valid one with thousands of `paths` entries can be larger; one past
+# this is not read and counts as a hub (`hubs_at`), so the full set rebuilds
 _BASE_CONFIG_LIMIT = 1 << 20
 
 
@@ -233,7 +234,8 @@ def hubs_at(checkout: Path, commit: str, paths: Iterable[str]) -> set[str]:
     change (`umbrella_configs`). A config of that shape no reference reached, and such a
     link to anything else, count too: the full set rebuilds where a narrower one would
     do. tsc reads a config by a name that ends in `.json`, so only a file named so, or one
-    a link of that name leads to, is read, one at a time and up to the read limit."""
+    a link of that name leads to, is read, one at a time and up to the read limit; one
+    past it counts, unread."""
     wanted = {posix_path(p) for p in paths if not is_typescript_path(p)}
     if not wanted:
         return set()
@@ -253,6 +255,7 @@ def hubs_at(checkout: Path, commit: str, paths: Iterable[str]) -> set[str]:
     asked = {oid: names for oid, names in configs.items() if names}
     sizes = _sizes_at(checkout, list(asked))
     readable = [oid for oid in asked if sizes[oid] <= _BASE_CONFIG_LIMIT]
+    held.update(n for oid, names in asked.items() if sizes[oid] > _BASE_CONFIG_LIMIT for n in names)
     for oid, data in _read_blobs(checkout, readable):
         names = asked[oid]
         try:

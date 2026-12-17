@@ -2152,17 +2152,24 @@ def test_a_discovery_that_fails_fails_the_pass(tmp_path: Path) -> None:
     assert not (tmp_path / "delta.json").exists()
 
 
-@pytest.mark.parametrize("linked", [False, True], ids=["file", "link"])
+@pytest.mark.parametrize("shape", ["file", "link", "large"])
 def test_a_hub_that_turns_into_a_member_rebuilds_the_member_that_owns_its_members_files(
-    tmp_path: Path, linked: bool
+    tmp_path: Path, shape: str
 ) -> None:
     """The root names `pkg`, which compiles root.ts, and the hub `hubs`, which names
     `../pkg/a`, which compiles x.ts. The window turns hubs/tsconfig.json into a project
     that compiles own.ts, by an edit or by retargeting it as a link: `pkg/a` is no member
     then, and `pkg` owns x.ts but does not compile it. The config was a hub at the base,
-    so the change rebuilds every member, and x.ts is retired."""
-    hub = json.dumps({"files": [], "references": [{"path": "../pkg/a"}]})
+    or, with 24,000 `paths` entries, one too large for the base's configs to be read from
+    (`_BASE_CONFIG_LIMIT`), so the change rebuilds every member, and x.ts is retired."""
+    shaped: dict[str, Any] = {"files": [], "references": [{"path": "../pkg/a"}]}
+    if shape == "large":
+        paths = {f"@gen/package-{i:05d}/*": [f"../gen/package-{i:05d}/*"] for i in range(24_000)}
+        shaped["compilerOptions"] = {"paths": paths}
+    hub = json.dumps(shaped)
+    assert (len(hub) > 1 << 20) == (shape == "large")
     project = json.dumps({"files": ["own.ts"]})
+    linked = shape == "link"
     repo, base = _layout(
         tmp_path,
         {

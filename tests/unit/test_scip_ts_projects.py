@@ -107,17 +107,17 @@ def test_the_hubs_at_a_base_are_its_umbrella_configs_and_the_links_a_hub_can_pas
     tmp_path: Path,
 ) -> None:
     """Of the window's paths, those that held an umbrella config at the base, with
-    comments, under a `.json` name or one a `.json` link leads to, or a link named as a
-    config or one that does not lead to a regular file there: to a directory, a missing
-    path or outside the tree. A regular config, a JSON blob past the read limit or nested
-    too deep for the parser, a file that is no JSON object, a hub's shape under another
-    name, a link to a regular file (through another link too), a TypeScript file and a
-    path the base lacks are none."""
+    comments, under a `.json` name or one a `.json` link leads to, a `.json` blob past the
+    read limit, which is not read (a regular config's here), or a link named as a config
+    or one that does not lead to a regular file there: to a directory, a missing path or
+    outside the tree. A regular config, a JSON blob nested too deep for the parser, a file
+    that is no JSON object, a hub's shape under another name, a link to a regular file
+    (through another link too), a TypeScript file and a path the base lacks are none."""
     hub = '{"files": [], // a hub\n "references": [{"path": "../a"}]}'
     _write(tmp_path, "hubs/tsconfig.json", hub)
     _write(tmp_path, "hubs/one.json", hub)
     _write(tmp_path, "a/tsconfig.json", json.dumps({"include": ["."]}))
-    _write(tmp_path, "big.json", json.dumps({"files": [], "references": ["a"], "x": "y" * 2**20}))
+    _write(tmp_path, "big.json", json.dumps({"include": ["."], "x": "y" * 2**20}))  # unread
     _write(tmp_path, "notes.txt", "[1, 2]")
     _write(tmp_path, "hub.cfg", hub)  # a hub's shape, under a name tsc reads no config by
     _write(tmp_path, "deep/one.cfg", hub)  # the same, read through `deep.json`
@@ -133,7 +133,7 @@ def test_the_hubs_at_a_base_are_its_umbrella_configs_and_the_links_a_hub_can_pas
         ("up", "../elsewhere"),
         ("docs/LICENSE", "../LICENSE"),  # a regular file, by `..`
         ("docs/hubs", "../linked/x/../.."),  # back out of a link: where the link leads
-        ("license", "LICENSE"),  # a regular file
+        ("license-link", "LICENSE"),  # a regular file
         ("a/y.ts", "x.ts"),
     ):
         (tmp_path / link).parent.mkdir(parents=True, exist_ok=True)
@@ -145,10 +145,11 @@ def test_the_hubs_at_a_base_are_its_umbrella_configs_and_the_links_a_hub_can_pas
     paths = ["hubs/tsconfig.json", "./hubs/one.json", "a/tsconfig.json", "big.json"]
     paths += ["notes.txt", "hub.cfg", "deep/one.cfg", "nested.json", "a/x.ts", "linked"]
     paths += ["cfg.json", "gone", "chained", "deep.json", "up"]
-    paths += ["docs/LICENSE", "docs/hubs", "license", "a/y.ts", "deleted/tsconfig.json"]
+    paths += ["docs/LICENSE", "docs/hubs", "license-link", "a/y.ts", "deleted/tsconfig.json"]
     assert _MOD.hubs_at(tmp_path, base, paths) == {
         "hubs/tsconfig.json",
         "hubs/one.json",
+        "big.json",
         "linked",
         "deep/one.cfg",
         "cfg.json",
@@ -333,9 +334,10 @@ def test_a_member_two_hubs_name_is_listed_once(tmp_path: Path) -> None:
 
 def test_a_directory_link_loop_is_read_as_far_as_the_kernel_follows_it(tmp_path: Path) -> None:
     """`hubs/sub` links to `.`, and the hub names `sub` and `../a`: tsc 5.9.3 reads the hub
-    at `hubs`, `hubs/sub`, `hubs/sub/sub` and on until the kernel's 40 links refuse the
-    path (TS5083), and builds `a` and `hubs/a`, the real directory each deeper `../a`
-    names. Discovery reads it as far, and names each member once."""
+    at `hubs`, `hubs/sub`, `hubs/sub/sub` and on until the kernel's link limit refuses the
+    path (TS5083; 40 links on Linux, 32 on macOS), and builds `a` and `hubs/a`, the real
+    directory each deeper `../a` names. Discovery reads it as far, and names each member
+    once: the deepest config it read opens, and the one a link further does not."""
     _write(tmp_path, "tsconfig.json", json.dumps({"files": [], "references": [{"path": "hubs"}]}))
     _write(
         tmp_path,
@@ -347,8 +349,9 @@ def test_a_directory_link_loop_is_read_as_far_as_the_kernel_follows_it(tmp_path:
     (tmp_path / "hubs/sub").symlink_to(".")
     hubs: set[Path] = set()
     assert sorted(discover_umbrella_projects(tmp_path, hubs=hubs)) == ["a", "hubs/a"]
-    deepest = max(len(hub.parts) for hub in hubs) - len(tmp_path.parts)
-    assert deepest == 42  # hubs, 40 links, tsconfig.json
+    deepest = max(hubs, key=lambda hub: len(hub.parts))
+    assert deepest.parent.name == "sub" and os.path.isfile(deepest)
+    assert not os.path.isfile(deepest.parent / "sub" / deepest.name)
     assert {"hubs/sub", "hubs/tsconfig.json"} <= _MOD.umbrella_configs(tmp_path)
 
 
