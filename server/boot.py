@@ -563,14 +563,12 @@ def _copy_providers(ch: Any, unfinished: Unfinished) -> Step:
     return provider_configuration.copy_step(ch)
 
 
-# The orgs' model-call switches into their Postgres table (`server.core.pg_model_calls`);
-# the ClickHouse table stays as it was.
+# The orgs' model-call switches into their Postgres table (`server.core.pg_model_calls`).
 COPY_MODEL_CALLS = "table_copied:org_model_calls"
 
 
 def _copy_model_calls(ch: Any, unfinished: Unfinished) -> Step:
-    """None is left out: no erasure saga reaches the table, which holds no memory content.
-    The orgs deleting or deleted are, their names never used again."""
+    """Leaves out no saga's scope, and leaves out the orgs deleting or deleted."""
     from server.erasure.store import org_deletions
     from server.identity.store import model_calls
 

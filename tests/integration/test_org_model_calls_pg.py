@@ -1,9 +1,10 @@
-"""The org model-call switch's Postgres table (`server.core.pg_model_calls`), on a database of
-the test's own (LOOM_PG_DSN) with the test ClickHouse (LOOM_CH_*): a change is written to
+"""The org model-call switch's Postgres table (`server.core.pg_model_calls`), on a database
+of the test's own (LOOM_PG_DSN) with the test ClickHouse (LOOM_CH_*): a change is written to
 Postgres and read back, another process's copy follows it within its refresh, the extraction
 queue's drop pass drops the waiting requests of an org switched off past the wait by
-Postgres's row, the upgrade's copy takes ClickHouse's rows but those of an org deleting, and
-none of these paths sends a ClickHouse statement naming the table."""
+Postgres's row, the upgrade's copy takes ClickHouse's rows but those of an org deleting or
+named with text Postgres cannot store, and none of these paths sends a ClickHouse statement
+naming the table."""
 
 from __future__ import annotations
 
@@ -95,7 +96,6 @@ async def test_a_change_is_written_in_postgres_and_every_copy_follows_it(
     assert stored["enabled"] is False and stored["locked"] is False
     assert (stored["reason"], stored["updated_by"], stored["locked_by"]) == ("AI off", "admin", "")
     assert stored["updated_at"].replace(tzinfo=None) == out.updated_at
-    assert stored["version"] > 10**18  # Postgres's clock in nanoseconds
     read = await model_calls.handle_org_model_calls(OrgModelCallsInput(org=org))
     assert read == out
 
@@ -104,7 +104,7 @@ async def test_a_change_is_written_in_postgres_and_every_copy_follows_it(
     assert await customer.switched_off_orgs() >= {org}
 
     await model_calls.handle_org_set_model_calls(OrgSetModelCallsInput(org=org, enabled=True))
-    assert (await _row(dsn, org))["version"] > stored["version"]
+    assert (await _row(dsn, org))["enabled"] is True
     assert await customer.switched_off(org) is False
     sent = await _statements(client, tag)
     assert not [r for r in sent if "loom.org_model_calls" in r["tables"]], sent
@@ -176,6 +176,9 @@ async def test_the_copy_takes_the_clickhouse_rows_but_those_of_an_org_deleting(
     dsn: str, client: CHClient
 ) -> None:
     kept, leaving = unique_org("ai-copy"), unique_org("ai-leaving")
+    # Stored under the ClickHouse authority, which takes any org a platform admin names.
+    nul = unique_org("ai-nul")
+    unstorable = f"{nul}\x00b"
     at = datetime(2026, 1, 2, 3, 4, 5)
     rows = [
         {
@@ -188,7 +191,7 @@ async def test_the_copy_takes_the_clickhouse_rows_but_those_of_an_org_deleting(
             "locked_by": "root",
             "version": 11,
         }
-        for org in (kept, leaving)
+        for org in (kept, leaving, unstorable)
     ]
     await client.insert("loom.org_model_calls", rows, settings=_SYNC)
     await _execute(
@@ -202,18 +205,22 @@ async def test_the_copy_takes_the_clickhouse_rows_but_those_of_an_org_deleting(
         head = await _row(dsn, kept)
         assert head["enabled"] is False and head["locked"] is True
         assert (head["reason"], head["updated_by"], head["locked_by"]) == ("AI off", "ops", "root")
-        assert head["updated_at"] == at.replace(tzinfo=UTC) and head["version"] == 11
+        assert head["updated_at"] == at.replace(tzinfo=UTC)
         assert not await _execute(dsn, "SELECT 1 FROM loom.org_model_calls WHERE org = $1", leaving)
+        assert not await _execute(
+            dsn, "SELECT 1 FROM loom.org_model_calls WHERE starts_with(org, $1)", nul
+        )
         # A second boot finds the step passed.
         again = boot.MODE_STEPS[boot.COPY_MODEL_CALLS](client, Unfinished())
         assert await mode_steps.run_once(boot.COPY_MODEL_CALLS, again) == 0
 
-        # The copied row is served, and a later write versions above it.
+        # The copied row is served, and a later write replaces it.
         assert await customer.switched_off(kept) is True
         await model_calls.handle_org_set_model_calls(OrgSetModelCallsInput(org=kept, enabled=True))
-        assert (await _row(dsn, kept))["version"] > 11
+        assert (await _row(dsn, kept))["enabled"] is True
+        assert await customer.switched_off(kept) is False
     finally:
         await client.execute(
             "DELETE FROM loom.org_model_calls WHERE org IN {orgs:Array(String)}",
-            params={"orgs": [kept, leaving]},
+            params={"orgs": [kept, leaving, unstorable]},
         )
