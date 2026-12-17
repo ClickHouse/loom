@@ -655,7 +655,7 @@ async def test_a_redaction_behind_a_late_carry_scrubs_the_copy(
     assert [r["value"] for r in rows] == [REDACTED_VALUE] * 2
 
 
-async def test_a_late_row_a_purge_under_way_deleted_is_not_carried_forward(
+async def test_a_late_row_a_purge_under_way_locked_is_not_carried_forward(
     conn: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A deletion of a memory (the decision purge, whose statements an erasure page shares)

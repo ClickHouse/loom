@@ -444,8 +444,9 @@ plus 60 nor under the insert bound plus 60; at 0 (the default) it is twice the b
 interval plus 60. Both settings are LIVE and read at each pass, and a process drops nothing
 until it has adopted the deployment's overrides. A row delivered late is carried forward
 while its stamp is within the horizon (step 1), so the journal keeps every revision for the
-horizon after ClickHouse got it. The worker drops each partition whose hour ended that long
-ago, oldest first (`pg_journal.drop_past`):
+horizon after its commit, or after its delivery when that came more than
+`pg_memory.LATE_DELIVERY_S` later. The worker drops each partition whose hour ended that
+long ago, oldest first (`pg_journal.drop_past`):
 
 1. It locks the deliveries that point into the partition, in a commit's order, then, shared,
    the unconfirmed markers ([confirmed publication](#confirmed-publication)) that name a

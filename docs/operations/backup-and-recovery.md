@@ -859,12 +859,12 @@ brings the scope back until `erasure.request` is sent again with the same scope.
 ## The Postgres journal and a ClickHouse restore
 
 Under the Postgres authority, the journal (`loom.memory_journal`) holds each revision for
-at least the horizon below after ClickHouse received it, and every revision that still owes
-ClickHouse a delivery
+at least the horizon below after its commit, and every revision that still owes ClickHouse
+a delivery
 ([the journal](../architecture/storage-authority.md#the-journal-and-the-vector-stage)).
 A delivery more than 15 minutes after its commit, after a ClickHouse outage for one, stamps
 its revision's journal row, and the partition worker carries a stamped row forward while the
-stamp is within the horizon, so the horizon counts from the delivery.
+stamp is within the horizon, so the horizon of that revision counts from its delivery.
 After a ClickHouse restore, the versions committed since the backup are in the journal
 and not in the restored `memory_versions`, and `loom reconcile` publishes them again from
 the journal. The journal's partition worker stops with the deployment at step 1 of
@@ -872,7 +872,8 @@ the journal. The journal's partition worker stops with the deployment at step 1 
 horizon minus 60 minutes before that stop. Older history is in ClickHouse alone.
 
 **The horizon.** Set `LOOM_CH_BACKUP_INTERVAL_MINUTES` to how often a ClickHouse backup
-starts. The journal keeps a revision for the horizon after ClickHouse received it, which is
+starts. The journal keeps a revision for the horizon after its commit, or after its
+delivery when that came more than 15 minutes later. The horizon is
 `LOOM_PG_PAYLOAD_RESTORE_HORIZON_MINUTES`:
 
 - At 0 (the default), it is twice the interval plus 60. A restore can then fall back one
@@ -887,13 +888,16 @@ process re-reads the overrides (every `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS`).
 ClickHouse that keeps only its newest backup (ClickHouse Cloud's default) has no backup left
 to restore from when that one fails.
 
-**Why the margin.** The 60 minutes cover what a backup's start time does not show:
+**Why the margin.** The 60 minutes cover what the horizon and a backup's start time do not
+show:
 
+- up to 15 minutes from a revision's commit to its delivery, since a delivery within 15
+  minutes leaves no stamp;
 - the replica a backup reads lagging the replica that took the insert;
 - clock skew between Postgres and the backup host.
 
 A backup that started less than the horizon minus 60 minutes before the deployment stopped
-holds every revision the journal no longer holds while lag and skew together stay under 60
+holds every revision the journal no longer holds while lag and skew together stay under 45
 minutes. A backup that started late shows it in its own start time: at the smallest horizon
 the newest backup passes when it started on schedule, and a late one may not. If the horizon
 was lowered, use the smallest horizon that was in force at any time in the last horizon.
