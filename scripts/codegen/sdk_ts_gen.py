@@ -232,6 +232,8 @@ def build() -> str:
         "  readonly readOnly: boolean;",
         "  /** The attempt timeout while the caller set none (`Operation.client_timeout_s`). */",
         "  readonly clientTimeoutMs?: number;",
+        '  /** The op\'s `agent` defaults to every agent\'s rows (`"*"`): `Agent.call` sends `"*"` there, not its own name, unless the caller names an agent. */',  # noqa: E501
+        "  readonly everyAgent?: boolean;",
         "  /** The request fields that ask the op for another time; set where the answer carries `coverageField`. */",  # noqa: E501
         "  readonly timeFields?: readonly string[];",
         "  /** The answer field that holds the coverage block of an answer for another time. */",
@@ -270,6 +272,7 @@ def build() -> str:
                 f"audit: {_ts_bool(f.audit)}",
                 f"readOnly: {_ts_bool(f.read_only)}",
                 *([f"clientTimeoutMs: {f.client_timeout_s * 1000}"] if f.client_timeout_s else []),
+                *(["everyAgent: true"] if f.every_agent else []),
                 *(
                     [
                         f"timeFields: {json.dumps(list(past_time[f.name][0]))}",

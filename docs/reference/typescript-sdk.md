@@ -115,7 +115,9 @@ server; on the stock stack's fake providers it abstains or returns a stub.
     spec.
 - **`Agent(org, namespace, agent, options | client)`** fills the identity
   `(org, namespace, agent)` on every request, with `userId`, `sessionId` and
-  `runId` per call. Its verbs: `remember`, `recall`, `ask`, `ingest`,
+  `runId` per call. A read whose `agent` defaults to every agent's rows
+  (`memory.search`, `memory.ask`, `procedure.list`, …) gets `"*"` unless
+  `agentId` names one. Its verbs: `remember`, `recall`, `ask`, `ingest`,
   `outcome`, `contextPack`, `canCall`, `mentor`, `guide`, `session(sessionId)` and
   `tools(scope)`. An agent named `""`, `"-"` or `"*"` becomes
   `sdk-ts:<script>` with a warning. A call given a `runId` (a verb's scope, a
