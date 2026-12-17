@@ -108,6 +108,8 @@ async def test_a_change_is_read_at_once_by_the_head_reads_and_the_passes(
     )
     tag = f"it.org_retention.{uuid.uuid4().hex}"
     with query_tag(tag):
+        # A short default first, so that 90 days lengthens the retention on every table.
+        await _set(org, 7)
         await _set(org, 90)
         stored = await _row(dsn, org)
         assert stored is not None and stored["retention_days"] == 90
@@ -127,9 +129,7 @@ async def test_a_change_is_read_at_once_by_the_head_reads_and_the_passes(
         assert pending[1].changed_at == stored["retention_changed_at"].replace(tzinfo=None)
         held = (await retention_state.holds(client, [TABLE]))[TABLE]
         assert [(p.namespace, p.org_days) for p in held.pairs if p.org == org] == [("home", 90)]
-        # Held when it lengthened some table's retention (the table defaults decide).
-        lengthened = stored["retention_lengthened_at"] > datetime(1970, 1, 1, tzinfo=UTC)
-        assert [o.org_days for o in held.orgs if o.org == org] == ([90] if lengthened else [])
+        assert [o.org_days for o in held.orgs if o.org == org] == [90]
 
         # A lowering is due for a recalculation at once.
         await _set(org, 30)

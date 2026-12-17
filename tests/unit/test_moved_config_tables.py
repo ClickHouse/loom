@@ -61,7 +61,7 @@ MOVED: dict[str, dict[str, str]] = {
     "org_model_calls": {
         "server/identity/store/model_calls.py:insert_row": "pg:server.core.pg_model_calls.write",
         "server/identity/store/model_calls.py:get": "pg:server.core.pg_model_calls.row",
-        "server/identity/store/model_calls.py:copy_step": "copy",
+        "server/boot.py:_copy_model_calls": "copy",
         "server/llm/customer.py:_read": "pg:server.core.pg_model_calls.switched_off",
         "server/memory/app/extraction_queue.py:drop_waiting": (
             "pg:server.core.pg_model_calls.long_off"
@@ -74,7 +74,7 @@ MOVED: dict[str, dict[str, str]] = {
         "server/memory/app/namespace_types.py:_type_rows": (
             "pg:server.core.pg_namespace_types.listed"
         ),
-        "server/memory/app/namespace_types.py:copy_step": "copy",
+        "server/boot.py:_copy_types": "copy",
         # The types commit in the head's transaction (`_write_registered`).
         "server/identity/app/namespace.py:handle_namespace_register": (
             "pg:server.core.pg_namespace_types.put"
@@ -89,24 +89,20 @@ MOVED: dict[str, dict[str, str]] = {
         "server/erasure/store/org_scope.py:<module>": "classification",
     },
     "org_retention": {
+        # The three cell-wide passes are not sites: `pg_org_retention.source` gives what
+        # they read, the table itself under ClickHouse-only.
         "server/identity/store/retention.py:org_days": "pg:server.core.pg_org_retention.days",
         "server/identity/store/retention.py:org_row": "pg:server.core.pg_org_retention.row",
         "server/identity/store/retention.py:insert_org_row": (
             "pg:server.core.pg_org_retention.write"
         ),
-        "server/identity/store/retention.py:copy_step": "copy",
+        "server/boot.py:_copy_org_retention": "copy",
         "server/storage/retention_overrides.py:fetch_org_defaults": (
             "pg:server.core.pg_org_retention.defaults"
         ),
         "server/erasure/store/retention_backfill.py:_org_items": (
             "pg:server.core.pg_org_retention.page"
         ),
-        # The three cell-wide passes bind the head's rows in place of the table.
-        "server/erasure/store/retention_restamp.py:pending": (
-            "pg:server.core.pg_org_retention.source"
-        ),
-        "server/erasure/store/retention_recalc.py:due": "pg:server.core.pg_org_retention.source",
-        "server/storage/retention_state.py:holds": "pg:server.core.pg_org_retention.source",
         # Beside the head's row, in its statement (`pg_registry.ORG_DAYS`).
         "server/identity/app/namespace.py:_registry_row": "pg:server.core.pg_registry.row",
         "server/knowledge/store/conversations.py:session_reach_rows": (

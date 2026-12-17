@@ -17,7 +17,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
-from server.core import pg, pg_org_retention, pg_registry
+from server.core import pg_org_retention, pg_registry
 from server.core.retention_stamps import EPOCH, FOREVER_DAYS, read_time
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
@@ -174,18 +174,17 @@ async def holds(ch: Any, tables: list[str]) -> dict[str, Hold]:
         return {}
     params: dict[str, Any] = {"tables": tables}
     org_params: dict[str, Any] = {"tables": tables}
-    defaults = lengthened = "loom.org_retention FINAL"
-    if pg.enabled():
-        # The org defaults from Postgres: those set, beside the lengthened namespaces (a
-        # missing org reads 0 under join_use_nulls = 0), and those lengthened.
-        defaults = await pg_org_retention.source(
-            params, ("org", "retention_days"), "retention_days > 0"
-        )
-        lengthened = await pg_org_retention.source(
-            org_params,
-            ("org", "retention_days", "retention_lengthened_at"),
-            "retention_lengthened_at > 'epoch'",
-        )
+    # What the two statements read of the org defaults: those set, beside the lengthened
+    # namespaces (a missing org reads 0 under join_use_nulls = 0), and those lengthened.
+    defaults = await pg_org_retention.source(
+        params, "org_defaults", ("org", "retention_days"), "retention_days > 0"
+    )
+    lengthened = await pg_org_retention.source(
+        org_params,
+        "org_lengthened",
+        ("org", "retention_days", "retention_lengthened_at"),
+        "retention_lengthened_at > 'epoch'",
+    )
     with pg_registry.patching(_LENGTHENED, "retention_lengthened_at > 'epoch'") as registry:
         source = await registry.source(params)
         pairs = await ch.query_all(

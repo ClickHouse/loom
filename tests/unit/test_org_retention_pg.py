@@ -22,7 +22,7 @@ import pytest
 from clickhouse_connect.driver.binding import format_bind_value
 
 from server import boot
-from server.core import ch_params, pg, pg_mirrors, pg_org_retention, pg_registry
+from server.core import ch_params, mode_steps, pg, pg_mirrors, pg_org_retention, pg_registry
 from server.erasure.domain.scopes import Unfinished
 from server.erasure.store import retention_backfill, retention_recalc, retention_restamp
 from server.identity.api.models_org_retention import OrgRetentionInput, OrgSetRetentionInput
@@ -259,6 +259,15 @@ async def test_the_stamper_reads_postgres_alone(db: _Postgres) -> None:
     ]
 
 
+async def test_only_row_and_select_read_the_org_days(db: _Postgres) -> None:
+    # Not a head column: a sort or a count on it is refused before any statement.
+    with pytest.raises(ValueError, match="no column"):
+        await pg_registry.select(("org",), "true", order=(pg_registry.ORG_DAYS,))
+    with pytest.raises(ValueError, match="no column"):
+        await pg_registry.count_first(pg_registry.ORG_DAYS, "true", limit=1)
+    assert db.log == []
+
+
 @pytest.mark.stamp_clauses
 async def test_the_backfill_pages_and_the_ttl_plan_read_postgres(db: _Postgres) -> None:
     db.orgs = {"acme": _org(90, CHANGED, EPOCH, CHANGED), "beta": _org(0, CHANGED, CHANGED, EPOCH)}
@@ -395,8 +404,8 @@ async def test_with_no_default_set_the_bound_source_is_one_empty_parameter(
     assert await retention_restamp.pending(TABLE, ch=ch) != []  # type: ignore[arg-type]
     assert await retention_recalc.due([TABLE], ch=ch) == {}  # type: ignore[arg-type]
     for sql, params in ch.sent:
-        bound = {k: v for k, v in params.items() if k.startswith(pg_org_retention.PARAM)}
-        assert bound == {f"{pg_org_retention.PARAM}0": []}, sql
+        bound = [v for k, v in params.items() if k.startswith("org_")]
+        assert bound == [[]], sql
     _no_org_retention(ch)
 
 
@@ -405,7 +414,8 @@ async def test_twenty_thousand_defaults_are_bound_a_form_field_at_a_time(db: _Po
     db.orgs = {f"org-{i:05d}": _org(90, CHANGED, EPOCH, CHANGED) for i in range(20_000)}
     params: dict[str, Any] = {}
     columns = ("org", "retention_days", "retention_lengthened_at")
-    source = await pg_org_retention.source(params, columns, "retention_lengthened_at > 'epoch'")
+    where = "retention_lengthened_at > 'epoch'"
+    source = await pg_org_retention.source(params, "org_lengthened", columns, where)
     assert len(params) > 1
     assert all(len(format_bind_value(v).encode()) <= ch_params.FIELD_BYTES for v in params.values())
     (row,) = run(
@@ -427,8 +437,7 @@ class _ClickHouse:
     async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         assert "FROM loom.org_retention FINAL" in sql and "ORDER BY org" in sql
         self.reads.append(params)
-        after = params.get("after", "")
-        return [r for r in self.rows if r["org"] > after][: params["n"]]
+        return [r for r in self.rows if r["org"] > params["k0"]][: params["n"]]
 
 
 async def _run(step: Any, db: _Postgres) -> int:
@@ -447,7 +456,7 @@ async def _run(step: Any, db: _Postgres) -> int:
 async def test_the_copy_leaves_out_the_orgs_deleting_or_deleted(
     db: _Postgres, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(repo, "_COPY_PAGE", 2)
+    monkeypatch.setattr(mode_steps, "_COPY_PAGE", 2)
     naive = CHANGED.replace(tzinfo=None)
     ch = _ClickHouse(
         {
@@ -468,7 +477,7 @@ async def test_the_copy_leaves_out_the_orgs_deleting_or_deleted(
     assert (acme["retention_days"], acme["updated_by"], acme["version"]) == (90, "ops", 5)
     assert acme["retention_changed_at"] == CHANGED and acme["updated_at"] == CHANGED
     assert db.orgs["zeta"]["retention_days"] == 20 and db.orgs["zeta"]["version"] == 20
-    assert [r.get("after") for r in ch.reads] == [None, "beta", "leaving"]
+    assert [r["k0"] for r in ch.reads] == ["", "beta", "leaving"]
     retired = [entry for entry in db.log if isinstance(entry, tuple) and entry[0] == "retired"]
     assert retired == [
         ("retired", ["acme", "beta"]),
@@ -507,7 +516,7 @@ async def test_clickhouse_only_passes_read_the_clickhouse_table(tmp_path: Path) 
     assert len(ch.sent) == 4
     for sql, params in ch.sent:
         assert "FROM loom.org_retention FINAL" in sql and "{" + "orgs}" not in sql
-        assert not [k for k in params if k.startswith(pg_org_retention.PARAM)]
+        assert not [k for k in params if k.startswith("org_")]
 
 
 @pytest.mark.stamp_clauses
@@ -550,9 +559,3 @@ def test_the_postgres_table_has_the_clickhouse_columns() -> None:
     assert sorted(columns) == sorted(names)
     assert 'org text COLLATE "C" PRIMARY KEY' in migration
     assert "CHECK (retention_days BETWEEN 0 AND 65535)" in migration  # the UInt16's range
-
-
-def test_no_mirror_of_the_table_is_registered(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(pg_mirrors, "_mirrors", {})
-    pg_registry.register_mirror()
-    assert pg_mirrors.tables() == [pg_registry.TABLE]

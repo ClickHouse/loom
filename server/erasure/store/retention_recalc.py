@@ -14,7 +14,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from server.core import pg, pg_org_retention, pg_registry
+from server.core import pg_org_retention, pg_registry
 from server.core.ch_names import split_table
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
@@ -38,9 +38,9 @@ async def due(tables: list[str], *, ch: _CHClient | None = None) -> dict[str, li
     recalculation finished is not read."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"tables": tables}
-    orgs = "loom.org_retention FINAL"
-    if pg.enabled():
-        orgs = await pg_org_retention.source(params, _ORG_LOWERED, "retention_lowered_at > 'epoch'")
+    orgs = await pg_org_retention.source(
+        params, "org_lowered", _ORG_LOWERED, "retention_lowered_at > 'epoch'"
+    )
     with pg_registry.patching(_LOWERED, "retention_lowered_at > 'epoch'") as registry:
         source = await registry.source(params)
         rows = await ch.query_all(

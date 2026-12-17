@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from server.core import pg, pg_org_retention, pg_registry
+from server.core import pg_org_retention, pg_registry
 from server.core.ch_names import split_table
 from server.core.ch_params import chunks_multi, rendered_width
 from server.core.repo_base import _CHClient, _default_client
@@ -47,9 +47,9 @@ async def pending(table: str, *, ch: _CHClient | None = None) -> list[Entry]:
     never changed is never read."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"t": table}
-    orgs = "loom.org_retention FINAL"
-    if pg.enabled():
-        orgs = await pg_org_retention.source(params, _ORG_CHANGED, "retention_changed_at > 'epoch'")
+    orgs = await pg_org_retention.source(
+        params, "org_changed", _ORG_CHANGED, "retention_changed_at > 'epoch'"
+    )
     with pg_registry.patching(_CHANGED, "retention_changed_at > 'epoch'") as registry:
         source = await registry.source(params)
         rows = await ch.query_all(

@@ -1,7 +1,7 @@
 """The org model-call switch under the Postgres authority: `loom.org_model_calls` is a
 Postgres table (`server.identity.store.model_calls`, `server.llm.customer` and
 `server.memory.app.extraction_queue` branch on `pg.enabled()`), copied once from the
-ClickHouse table of the same name (`model_calls.copy_step`).
+ClickHouse table of the same name (`boot.COPY_MODEL_CALLS`).
 
 No generation guards the reads: each process reads the orgs switched off at its own
 refresh interval, a few rows on a partial index, which a generation read would not make
@@ -15,7 +15,9 @@ from typing import Any
 
 from server.core import pg
 
-_COLUMNS = "org, enabled, reason, updated_by, updated_at, locked, locked_by"
+# The columns of a row, which the upgrade's copy reads from ClickHouse.
+COLUMNS = ("org", "enabled", "reason", "updated_by", "updated_at", "locked", "locked_by")
+_COLUMNS = ", ".join(COLUMNS)
 _UPSERT = (
     f"INSERT INTO loom.org_model_calls ({_COLUMNS}) VALUES ($1, $2, $3, $4, $5, $6, $7) "
     "ON CONFLICT (org) DO UPDATE SET enabled = EXCLUDED.enabled, reason = EXCLUDED.reason, "
@@ -78,7 +80,7 @@ async def long_off(days: int) -> list[str]:
 
 
 async def copy_rows(conn: Any, found: list[dict[str, Any]]) -> int:
-    """Insert a page of the upgrade's copy (`model_calls.copy_step`), each org not stored
+    """Insert a page of the upgrade's copy (`boot.COPY_MODEL_CALLS`), each org not stored
     yet. Free text Postgres cannot store loses its NUL characters rather than the row: a
     switch left out would let the org's model calls through."""
     if not found:

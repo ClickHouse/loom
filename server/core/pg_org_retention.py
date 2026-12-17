@@ -1,11 +1,12 @@
 """Each org's default retention under the Postgres authority: `loom.org_retention` is a
-Postgres table (`server.identity.store.retention` and the retention passes branch on
-`pg.enabled()`). The upgrade's one-time step copies the ClickHouse table of the same name
-into it, and that table stays as it was: no Postgres-mode statement reads it again.
+Postgres table (`server.identity.store.retention` branches on `pg.enabled()`, and the
+retention passes read it through `source`). The upgrade's one-time step copies the
+ClickHouse table of the same name into it, and that table stays as it was: no
+Postgres-mode statement reads it again.
 
 No ClickHouse mirror is kept. The cell-wide retention passes, the only statements that read
 the defaults inside ClickHouse, bind the rows they need (`source`). No generation guards the
-reads: the stamper caches its own, and the rest are point reads or leader passes.
+reads: the stamper caches its own, and every other read goes to Postgres each time.
 """
 
 from __future__ import annotations
@@ -24,13 +25,18 @@ TYPES = {
     "retention_lowered_at": "DateTime64(3)",
     "retention_lengthened_at": "DateTime64(3)",
 }
-# `source`'s parameters, a number after each.
-PARAM = "org_retention"
-
-_COLUMNS = (
-    "org, retention_days, retention_changed_at, retention_lowered_at, "
-    "retention_lengthened_at, updated_by, updated_at, version"
+# The columns of a row, which the upgrade's copy reads from ClickHouse.
+COLUMNS = (
+    "org",
+    "retention_days",
+    "retention_changed_at",
+    "retention_lowered_at",
+    "retention_lengthened_at",
+    "updated_by",
+    "updated_at",
+    "version",
 )
+_COLUMNS = ", ".join(COLUMNS)
 # A copied row's version is the floor of its next write, which takes Postgres's clock in
 # nanoseconds, the unit of the ClickHouse versions.
 _UPSERT = (
@@ -117,30 +123,24 @@ async def page(lo: str, hi: tuple[str, str] | None, limit: int) -> list[dict[str
     return await pg.fetch_rows(f"{sql} ORDER BY org LIMIT ${len(args) + 1}", *args, limit)
 
 
-async def source(params: dict[str, Any], columns: Sequence[str], where: str) -> str:
-    """What a ClickHouse statement reads in place of `loom.org_retention FINAL`: `columns`
-    of the rows matching `where` (a predicate on the table's columns, no arguments), bound
-    in `params` as `PARAM` and a number, a parameter per form field's worth, since
-    ClickHouse refuses a field past 128 KiB. With no row, one empty parameter."""
+async def source(params: dict[str, Any], key: str, columns: Sequence[str], where: str) -> str:
+    """What a ClickHouse statement reads for `loom.org_retention FINAL`: that table under
+    ClickHouse-only; under Postgres `columns` of the rows matching `where` (a predicate on
+    the table's columns, no arguments), bound in `params` as `key` and a number
+    (`ch_params.bound_rows`)."""
+    if not pg.enabled():
+        return "loom.org_retention FINAL"
     names = ", ".join(columns)
     rows = await pg.fetch(f"SELECT {names} FROM loom.org_retention WHERE {where} ORDER BY org")
     values = [
         tuple(_ch_time(r[c]) if isinstance(r[c], datetime) else r[c] for c in columns) for r in rows
     ]
-    types = ", ".join(TYPES[c] for c in columns)
-    picks = ", ".join(f"tupleElement(p, {i}) AS {c}" for i, c in enumerate(columns, 1))
-    parts = []
-    for n, some in enumerate(list(ch_params.chunks(values)) or [[]]):
-        key = f"{PARAM}{n}"
-        params[key] = some
-        parts.append(
-            f"SELECT {picks} FROM (SELECT arrayJoin({{{key}:Array(Tuple({types}))}}) AS p)"
-        )
-    return "(" + " UNION ALL ".join(parts) + ")"
+    types = [TYPES[c] for c in columns]
+    return "(" + ch_params.bound_rows(params, key, columns, types, values) + ")"
 
 
 async def copy_rows(conn: Any, found: Sequence[Mapping[str, Any]]) -> int:
-    """Insert a page of the upgrade's copy (`retention.copy_step`), each org not stored
+    """Insert a page of the upgrade's copy (`boot.COPY_ORG_RETENTION`), each org not stored
     yet. Who set a default loses its NUL characters rather than the row: a default left out
     would let the org's rows follow the table's retention."""
     if not found:
