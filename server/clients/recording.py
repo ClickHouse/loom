@@ -26,6 +26,7 @@ from server.clients._vendor import (
     CredentialRefused,
     NotFound,
     RateLimited,
+    Redirected,
     TooLarge,
     VendorError,
     bearer_get,
@@ -186,10 +187,18 @@ def zoom_download_allowed(url: str) -> bool:
 
 
 async def zoom_download(token: str, url: str, *, max_bytes: int) -> str:
-    """A transcript file's text, read up to `max_bytes`; TooLarge past it."""
+    """A transcript file's text, read up to `max_bytes`; TooLarge past it. A link that
+    answers a redirect to another of the store's hosts is read there once, without the
+    token; any other redirect, and a second one, is the VendorError."""
     if not zoom_download_allowed(url):
         raise ValueError("not a download link of the store")
-    body = await get_capped(get_client(), url, token, "transcript download", max_bytes=max_bytes)
+    what = "transcript download"
+    try:
+        body = await get_capped(get_client(), url, token, what, max_bytes=max_bytes)
+    except Redirected as moved:
+        if not zoom_download_allowed(moved.location):
+            raise
+        body = await get_capped(get_client(), moved.location, None, what, max_bytes=max_bytes)
     return body.decode("utf-8", errors="replace")
 
 

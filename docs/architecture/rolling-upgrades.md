@@ -7547,6 +7547,20 @@ full stop covers it.
      `tests/unit/test_decision_extract.py` check N's side; the mixed-version gate does
      not check this rule.
 
+389. **A sender's credential and body go only to the address it was given** (no
+     migration, no stored form, no wire field): N's shared provider and source clients
+     follow a redirect only within the scheme, host and port of the request it answers,
+     and N's score post to `LOOM_LANGFUSE_URL` follows none. On N a model, embedding or
+     coverage address, `LOOM_LANGFUSE_URL` or a machine trust's issuer that answers a
+     redirect to another scheme, host or port fails as any status that is no success
+     does. Before the upgrade, set each such address to the address it redirects to:
+     that address serves both builds, and a rollback needs nothing. A process sends by
+     its own build, so this holds for every request once every process runs N.
+     `tests/unit/test_http_client_redirects.py`,
+     `tests/unit/test_server_senders_follow_no_redirect.py`,
+     `tests/unit/test_langfuse_scores.py` and `tests/unit/test_vendor_client.py` check
+     N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

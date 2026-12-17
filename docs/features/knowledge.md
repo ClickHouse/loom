@@ -2242,7 +2242,9 @@ meeting it is checked again whenever a listing has it, at none of the pass bound
 its transcript is written once the store has one; after that it is given up on, like a
 refused file, and checked once more on each periodic full listing and on a full sync
 request. A transcript whose download link is not on the store's own hosts is given up
-on under `transcript_off_host`, and the token is never sent there.
+on under `transcript_off_host`, and the token is never sent there. A link that answers a
+redirect is read once more, without the token, only on the store's hosts; any other
+redirect leaves the transcript unread until a later pass.
 
 | `provider` | `ids`               | Credential                                                                                                                                                                   | A recording                                                                                                                           |
 | ---------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |

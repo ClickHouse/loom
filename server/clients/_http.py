@@ -7,15 +7,21 @@ discovery document). A pool keeps the socket count flat and skips a handshake
 per call; the lifespan in server/main.py calls `aclose()` at shutdown.
 Callers pass their own per-request timeout when the default is too short.
 
-Both follow redirects, so neither is for caller-supplied URLs: a client that
-must not be redirected to another host (webhook delivery) builds its own, and a
-model call to one (a namespace's classifier) passes `follow_redirects=False`.
-The model client runs `_on_request` before every request it sends, each
-redirect hop included: while the gateway is required no model call leaves for
-a host LOOM_INFERENCE_GATEWAY_HOSTS does not list, the identity headers go only
-to a host it lists, and a job's call for an identity the gateway holds is
-refused unsent (`server.llm.gateway.sending`). `_on_response` runs after every
-answer, which tells the gateway's bearer and its identity holds what it said
+A request goes to the address its sender was given. These clients follow a
+redirect only to the scheme, host and port of the request it answers (a model
+server that adds a trailing slash, a repository's new path on its forge), with
+the request as it was. A redirect to any other address is the answer, with its
+status and its body, and no request goes there: a caller reads it as it reads
+any status that is no success. A call that passes `follow_redirects=False`
+follows none, and a client for a caller-supplied address (webhook delivery)
+builds its own.
+
+The model client runs `_on_request` before every request it sends: while the
+gateway is required no model call leaves for a host
+LOOM_INFERENCE_GATEWAY_HOSTS does not list, the identity headers go only to a
+host it lists, and a job's call for an identity the gateway holds is refused
+unsent (`server.llm.gateway.sending`). `_on_response` runs after every answer,
+which tells the gateway's bearer and its identity holds what it said
 (`server.llm.gateway.answered`).
 """
 
@@ -40,22 +46,40 @@ _ca_clients: dict[str, httpx.AsyncClient] = {}
 KEY_HEADERS = ("x-api-key", "x-goog-api-key", "api-key")
 
 
+def _origin(url: httpx.URL) -> tuple[str, str, int | None]:
+    return url.scheme, url.host, url.port
+
+
 class _ProviderClient(httpx.AsyncClient):
-    """httpx drops `Authorization` when a redirect leaves the origin; the
-    Anthropic and Gemini keys ride `x-api-key` / `x-goog-api-key`, which it
-    would forward to whatever host the redirect names. This client drops
-    those too, on any redirect that changes scheme, host or port."""
+    """Sends a request, with its headers and its body, only to the scheme, host
+    and port it was built for. A redirect within them is followed, up to
+    `max_redirects` times; a redirect to another address is returned as the
+    answer, and no request is built for the address it names."""
 
     async def send(self, request: httpx.Request, **kwargs: Any) -> httpx.Response:
         from server.llm import gateway
 
         try:
-            return await super().send(request, **kwargs)
+            return await self._send_within_origin(request, **kwargs)
         except gateway.RetryIdentityCall as retry:
             await retry.response.aclose()
             await gateway._sleep(retry.seconds)
             request.extensions["loom_identity_retried"] = True
-            return await super().send(request, **kwargs)
+            return await self._send_within_origin(request, **kwargs)
+
+    async def _send_within_origin(self, request: httpx.Request, **kwargs: Any) -> httpx.Response:
+        asked = kwargs.pop("follow_redirects", httpx.USE_CLIENT_DEFAULT)
+        follow = asked if isinstance(asked, bool) else self.follow_redirects
+        for _ in range(self.max_redirects + 1):
+            # The library follows nothing: each hop is decided here.
+            response = await super().send(request, follow_redirects=False, **kwargs)
+            hop = response.next_request
+            if hop is None or not follow or _origin(hop.url) != _origin(request.url):
+                response.next_request = None
+                return response
+            await response.aclose()
+            request = hop
+        raise httpx.TooManyRedirects("Exceeded maximum allowed redirects.", request=request)
 
     def _build_redirect_request(
         self, request: httpx.Request, response: httpx.Response
@@ -65,21 +89,11 @@ class _ProviderClient(httpx.AsyncClient):
             redirected.read()
         return redirected
 
-    def _redirect_headers(
-        self, request: httpx.Request, url: httpx.URL, method: str
-    ) -> httpx.Headers:
-        headers = super()._redirect_headers(request, url, method)
-        src = request.url
-        if (url.scheme, url.host, url.port) != (src.scheme, src.host, src.port):
-            for name in KEY_HEADERS:
-                headers.pop(name, None)
-        return headers
-
 
 def refuse_off_gateway(url: str) -> None:
     """Refuses a send to `url` while the gateway is required and does not list
     its host, whatever named it (a model named per request, the dashboard's
-    check, a redirect, a namespace's endpoint): neither a key nor content goes there."""
+    check, a namespace's endpoint): neither a key nor content goes there."""
     host = settings.off_gateway(url)
     if host:
         raise GatewayRequiredError(
@@ -92,7 +106,7 @@ async def _on_request(request: httpx.Request) -> None:
     identity = settings.identity_headers()
     if identity and url_host(str(request.url)) not in settings.gateway_hosts():
         # Whom a call is for is the gateway's to know: a reranker, a classifier or a
-        # provider elsewhere never gets the identity headers, a redirect hop included.
+        # provider elsewhere never gets the identity headers.
         for name, _ in identity:
             request.headers.pop(name, None)
     from server.llm import gateway
@@ -118,7 +132,8 @@ def _build(**extra: Any) -> httpx.AsyncClient:
             max_connections=settings.http_client_max_connections,
             max_keepalive_connections=settings.http_client_max_keepalive_connections,
         ),
-        # Follow a provider's trailing-slash or moved-endpoint redirect.
+        # Within the request's scheme, host and port only (`_ProviderClient`): a
+        # provider's trailing-slash redirect, a repository's new path on its forge.
         follow_redirects=True,
         **extra,
     )

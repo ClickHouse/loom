@@ -121,6 +121,29 @@ async def test_refusal_never_quotes_the_body_or_follows_a_redirect(transport, st
 
 
 @pytest.mark.asyncio
+async def test_a_redirect_is_an_error_for_a_read_that_is_not_strict(transport):
+    """Fails when a read that passes no `strict`, answered a redirect, takes the `data`
+    of the redirect's body as its answer."""
+    calls, replies, _, http = transport
+    replies.append(
+        httpx.Response(
+            302,
+            json={"data": {"viewer": {"id": "made-up"}}},
+            headers={"location": "https://elsewhere.example"},
+        )
+    )
+    try:
+        with pytest.raises(linear.LinearError) as error:
+            await linear.graphql(
+                "lin_api_secret", "query { viewer { id } }", {}, "viewer", max_bytes=10_000
+            )
+    finally:
+        await http.aclose()
+    assert (error.value.reason, error.value.status) == ("http_302", 302)
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "status,body",
     [

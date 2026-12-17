@@ -6205,7 +6205,7 @@ class ProviderSettings(ModelSettings):
     def _check_gateway_hosts(self) -> ProviderSettings:
         """Every gateway host is a bare hostname, and with the gateway required
         every address Loom sends model calls to is one of them (the senders
-        refuse any other too, on every redirect hop)."""
+        refuse any other too, and follow no redirect to one)."""
         refusal = host_list_refusal("LOOM_INFERENCE_GATEWAY_HOSTS", self.inference_gateway_hosts)
         if refusal:
             raise ValueError(refusal)
