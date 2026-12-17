@@ -525,6 +525,9 @@ export const DOCS_TEXT = {
   "ui.review.note_missing": "Say why the draft is rejected",
   "ui.review.decide_person_only": "Only a person publishes or rejects a draft. Sign in as a person.",
   "ui.review.publish": "Publish",
+  "ui.review.publish_confirm": "Publish this draft?",
+  "ui.review.publish_confirm_body":
+    "Readers are served what it changes from now on. A publish is not undone: a later draft replaces it.",
   "ui.review.reject": "Reject",
   "ui.review.published_toast": "Published as revision {revision}",
   "ui.review.published_links_toast": "Links published; revision {revision} stays live",

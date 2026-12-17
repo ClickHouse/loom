@@ -1338,9 +1338,10 @@ evidence has no section.
 
 Under it, **Decision** holds the review of a draft:
 
-- **Publish** serves the revision to every reader of the namespace. It sends the content
-  hash of the answer the page drew, so a draft that changed after the page was read is not
-  published. Above the button stands who can read the namespace: the grants in force on
+- **Publish** serves the revision to every reader of the namespace. A publish is not
+  undone, so it asks first ("Publish revision 3 of deploy-notes?"), with the focus on
+  **Cancel**. It sends the content hash of the answer the page drew, so a draft that changed
+  after the page was read is not published. Above the button stands who can read the namespace: the grants in force on
   it, each subject with its role.
 - **Send back** rejects the draft that waits, with a note that says why. The revision
   stays, and what readers are served does not change. A send back that fails while the
@@ -3083,8 +3084,8 @@ the reader on each read. The page prints no memory version from a number: a publ
 row is named by the first 12 characters of its content hash, and a resolved report's line
 carries its revision as the server writes it in text.
 
-**Accept and publish** is shown while the plan awaits review or is published in part. It
-sends the hash of the plan on the page, so a plan that changed since the page read it is
+**Accept and publish** is shown while the plan awaits review or is published in part. An
+accept is not undone, so it asks first. It sends the hash of the plan on the page, so a plan that changed since the page read it is
 refused and nothing is published; the page then reads the plan again and says "The plan
 changed since you opened it. Read it again before accepting." The server decides who may
 accept. Where it does not offer the call the button stays in view, unavailable, with the
@@ -3278,9 +3279,9 @@ and says how many hold it. While rows are selected the toolbar holds **Reject…
   its rejection sends, the one the list served, cut to 12 digits: the whole hash is its
   tooltip on hover and on keyboard focus, and **Copy** beside it copies the whole hash. A
   row the list served no hash for, or whose hash another listed proposal of its key lists,
-  shows none and is left out, with the reason. The plan, like the review's reason field,
-  says that the tab cannot undo a rejection and that an API call puts a rejected fact back
-  in the queue (`memory.proposal_decide` with `decision` `reopen`, see
+  shows none and is left out, with the reason. The toast after a rejection, here or from a
+  proposal's review, offers **Undo**, which puts each rejected fact back in the queue under
+  the hash it was rejected with (`memory.proposal_decide` with `decision` `reopen`, see
   [proposals](memory/writing.md#proposals)).
 - **Accept…** takes at most 20 rows. Its plan reads each text whole and shows it with format
   and bidirectional control characters drawn as code points (`U+202E`), marks a proposal

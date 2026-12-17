@@ -7,12 +7,18 @@ import { afterEach, expect, it, vi } from "vitest";
 import { ageSince, reviewQuery } from "../api/documentDrafts";
 import { docsText } from "../lib/docsText";
 import { useStore } from "../lib/state";
+import { confirmAction } from "../components/ConfirmDialog";
 import { toast } from "../components/Toast";
 import { Documents } from "./Documents";
 
 vi.mock("../components/Toast", async (original) => ({
   ...(await original<typeof import("../components/Toast")>()),
   toast: vi.fn(),
+}));
+// A publish asks first: the person answers Publish unless a test says otherwise.
+vi.mock("../components/ConfirmDialog", async (original) => ({
+  ...(await original<typeof import("../components/ConfirmDialog")>()),
+  confirmAction: vi.fn(async () => true),
 }));
 
 const WAITING = { draft_id: "d1", author: "process:ci-bot", author_kind: "agent", age_s: 7200, clears_marks: [] };
@@ -216,6 +222,22 @@ it("reads the preview under the review again after a publish", async () => {
   const [preview] = screen.getAllByRole("dialog", { hidden: true }).filter((d) => d !== review);
   const state = docsText("ui.review.state.published");
   expect(within(preview).getByText(new RegExp(`: ${state}$`))).toBeInTheDocument();
+});
+
+// Fails if a stray click on Publish publishes: the person is asked first, and Cancel sends
+// nothing.
+it("asks before a publish, and Cancel publishes nothing", async () => {
+  held = HELD;
+  vi.mocked(confirmAction).mockResolvedValueOnce(false);
+  window.history.replaceState(null, "", `/library?doc=${encodeURIComponent(URI)}&draft=d1`);
+  open(() => useStore.getState().bootView("knowledge"));
+  await settle();
+  const review = await reviewOverPreview();
+  fireEvent.click(await within(review).findByRole("button", { name: docsText("ui.review.publish") }));
+  await settle();
+  expect(confirmAction).toHaveBeenCalledWith(expect.objectContaining({ title: docsText("ui.review.publish_confirm") }));
+  expect(published).toBe(false);
+  expect(within(review).getByRole("button", { name: docsText("ui.review.publish") })).toBeInTheDocument();
 });
 
 it("opens the Review queue's draft over its document's preview", async () => {
