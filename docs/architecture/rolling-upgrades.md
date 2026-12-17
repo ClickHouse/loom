@@ -7943,7 +7943,7 @@ writes those tables in ClickHouse as before.
      does not check this rule.
 
 408. **Compiler-tier uploads are jobs under the Postgres authority**
-     (`081_job_part_hashes.sql`, `loom.job_part_hashes`). Under the Postgres authority N
+     (`082_job_part_hashes.sql`, `loom.job_part_hashes`). Under the Postgres authority N
      keeps a `code.scip_ingest` batch as a `loom.jobs` row of kind `code_scip` with a hash
      row per part, and its `code_scip_apply` claims those jobs; N-1 keeps a batch in
      `code_scip_batches` and applies it from there. Side by side, a batch whose parts
