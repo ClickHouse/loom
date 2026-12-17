@@ -107,7 +107,9 @@ class MentorBriefOutput(BaseModel):
     sessions: int
     # Calls per operation by this agent in the window, leaving out a coding-agent plugin's
     # reads of a repository's rows (`repo:<id>/test-cost/pytest`,
-    # `repo:<id>/command-flags/shell`, `repo:<id>/command-cost/shell`).
+    # `repo:<id>/command-flags/shell`, `repo:<id>/command-cost/shell`). A `code.*` call
+    # made over MCP by a subject the agent called under counts when it was made in a code
+    # namespace whose repository `code.repos` lists as readable to the caller.
     usage: dict[str, int] = Field(default_factory=dict)
     # Every plane the mentor knows, with this agent's calls to it (the sum of its ops' `usage`
     # counts) and whether it is available.

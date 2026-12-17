@@ -31,7 +31,7 @@ def world(monkeypatch):
     mentor._cache.clear()
     mentor._sessions.clear()
     monkeypatch.setattr(mentor, "CALL_RULES", (rule,))
-    monkeypatch.setattr(mentor, "warm_profile", lambda *identity: warmed.append(identity))
+    monkeypatch.setattr(mentor, "warm_profile", lambda *identity, **_k: warmed.append(identity))
 
     def call():
         return mentor.call_hint(
@@ -49,7 +49,7 @@ def world(monkeypatch):
 
 def cache_state():
     """How many profiles are cached, and the reader's profile and shown codes."""
-    kept = mentor._cache.get(("org-a", "team-a", "reader", mentor.WINDOW_SECONDS_DEFAULT))
+    kept = mentor._cache.get(("org-a", "team-a", "reader", mentor.WINDOW_SECONDS_DEFAULT, None))
     return len(mentor._cache), kept and (kept.profile, set(kept.shown))
 
 

@@ -250,15 +250,19 @@ async def _advisory_mentor(
     input: ContextPackInput, wanted: Callable[[str], bool], put: Callable[..., None]
 ) -> None:
     """The store names the plane this agent is not using, from its own ledger profile, at
-    session start. Cached per (org, namespace, agent); nothing rendered when no rule fires; a
-    failed read is an empty section, never an error. Nothing for a request narrowed to one
-    user or session: the profile counts every user's calls under the agent."""
+    session start. Cached per (org, namespace, agent) and calling token; nothing rendered
+    when no rule fires; a failed read is an empty section, never an error. Nothing for a
+    request narrowed to one user or session: the profile counts every user's calls under
+    the agent."""
+    from server.auth.context import current_auth
     from server.identity.app.request_scope import request_narrowed
     from server.insights.app import mentor as _mentor_svc
 
     if not wanted("mentor") or request_narrowed():
         return
-    profile = await _mentor_svc.mentor_profile(input.org, input.namespace, input.agent or "-")
+    profile = await _mentor_svc.mentor_profile(
+        input.org, input.namespace, input.agent or "-", auth=current_auth()
+    )
     body = _mentor_svc.render_pack_section(profile)
     if body and profile is not None:
         put(

@@ -1,0 +1,627 @@
+"""The mentor's code facts are the calling token's.
+
+A profile's `repos` and `repo_entries` count the repositories `code.repos` lists as
+readable to the token that asks, and its `usage` holds the `code.*` calls the subjects
+the agent called under made over MCP in those code namespaces and in no other. A process
+keeps the agent's read once per agent and, under each token's claims, the profile as
+that token is told it, so no outlet serves a token an entry kept under other claims: a
+response's hint, the `mentor` section of `context.pack`, the MCP handshake line and
+`mentor.brief`. A count the listing's gate could not decide is unknown.
+
+Three configured entries: `code-api` (standard, readable by the whole org), `code-vault`
+(restricted, join rule closed) and `code-closed` (standard, closed). subject-b holds a
+viewer grant on the last two and subject-a holds none. The gate is the real
+`check_authorized` and the listing the real `handle_code_repos`, on a directory read and
+a grant read that hold those grants; the store is the fake of `tests.unit.test_mentor`.
+One case runs the calls statement on clickhouse-local and skips without the binary."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Iterator
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from fastapi import Response
+
+import server.auth.authz as authz
+import server.identity.app.namespace_classification as nc
+import tests.unit.test_mentor as tm
+from server.auth.jwt import AuthInfo
+from server.code.api.models_repos import CodeReposInput
+from server.code.app import index_status
+from server.code.app import repos as listing
+from server.code.domain.index import repos as code_repos
+from server.core import ttl_cache
+from server.insights.api.models_mentor import MentorBriefInput, MentorBriefOutput
+from server.insights.app import mentor as m
+from server.insights.app import mentor_brief as handler
+from server.insights.app import mentor_rules
+from server.memory.api.models_context import ContextPackInput
+from server.memory.app import context_pack
+from server.observability import degradations, ledger
+from server.operations.base import Role
+from server.operations.registry import OPERATIONS_BY_NAME
+from server.settings import settings
+from server.transport import http, mcp_outcome, mcp_primer, mcp_tools
+from tests.unit.clickhouse_local import CLICKHOUSE
+from tests.unit.code_fixtures import repo_config
+from tests.unit.principals import acting_as
+
+ORG, NS, AGENT = "acme", "team", "bot"
+_HERE = {"org": ORG, "namespace": NS, "agent": AGENT}
+SUBJECT_A, SUBJECT_B = "subject-a@acme.test", "subject-b@acme.test"
+API, VAULT, CLOSED = "code-api", "code-vault", "code-closed"
+CODE_HINT = "code_index_unused"
+# The statement that holds the shown hint codes, the last of the agent's read.
+M_SHOWN = "groupUniqArray(20)(args['out_hint_code'])"
+# One agent's read, in order, then the calls statement of the token that asked.
+_AGENT_READ = [
+    tm.M_USAGE,
+    tm.M_SESS,
+    tm.M_FIRST,
+    tm.M_OUT,
+    tm.M_RELY,
+    tm.M_MISS,
+    tm.M_HOT,
+    tm.M_PREFIX,
+    tm.M_NSLEDGER,
+    tm.M_NSROWS,
+    tm.M_DOCS,
+    tm.M_RECS,
+    tm.M_SHAPES,
+    M_SHOWN,
+]
+# The `code.*` calls the agent's subjects made over MCP, by code namespace.
+_CALLS = {API: {"code.symbol": 4}, VAULT: {"code.search": 2}}
+
+
+def _token(subject: str, *namespaces: str) -> AuthInfo:
+    return AuthInfo(
+        subject=subject,
+        org=ORG,
+        namespaces=tuple(namespaces),
+        roles=(Role.WRITER,),
+        is_service_account=False,
+    )
+
+
+TOKEN_A = _token(SUBJECT_A, NS)
+# subject-b's token that names the restricted namespace, and one that does not.
+TOKEN_B_NAMING = _token(SUBJECT_B, NS, VAULT)
+TOKEN_B = _token(SUBJECT_B, NS)
+# token -> the repositories `code.repos` lists to it as readable
+_TOKENS = {
+    "subject_a": (TOKEN_A, 1),
+    "subject_b_naming_the_restricted_namespace": (TOKEN_B_NAMING, 3),
+    "subject_b": (TOKEN_B, 2),
+}
+
+
+class _Ledger(tm._CH):
+    """The fake store of `tests.unit.test_mentor`, whose calls statement answers with the
+    `code.*` calls held by the code namespaces it is asked for."""
+
+    def __init__(self, by_marker: dict[str, Any], calls: dict[str, dict[str, int]]) -> None:
+        super().__init__(by_marker)
+        self.calls = calls
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+        if tm.M_CODE_CALLS not in sql:
+            return await super().query_all(sql, params)
+        self.sqls.append(sql)
+        self.params.append(params or {})
+        totals: dict[str, int] = {}
+        for namespace in (params or {}).get("code_ns", []):
+            for op, n in self.calls.get(namespace, {}).items():
+                totals[op] = totals.get(op, 0) + n
+        return [{"operation": op, "n": n} for op, n in totals.items()]
+
+    def sent(self, marker: str) -> list[dict[str, Any]]:
+        """The parameters of each statement sent that holds `marker`, in order."""
+        return [p for sql, p in zip(self.sqls, self.params, strict=True) if marker in sql]
+
+    def statements(self) -> list[str]:
+        """The marker of each statement sent, in order; the calls statement first, since
+        it ends as the usage read does."""
+        markers = [tm.M_CODE_CALLS, *_AGENT_READ]
+        return [next((mk for mk in markers if mk in sql), sql) for sql in self.sqls]
+
+
+class _World:
+    """The org's entries, the grants its subjects hold and the store behind the mentor."""
+
+    def __init__(self, entries: list[Any], grants: dict[tuple[str, str, str], Role]) -> None:
+        self.entries = entries
+        self.grants = grants
+        self.ch = _Ledger({}, {})
+
+    def store(self, calls: dict[str, dict[str, int]] | None = None, **usage: int) -> _Ledger:
+        """A fresh store: the agent's own calls (46 sets and 30 searches in 5 sessions
+        unless given), and the `code.*` calls each code namespace holds."""
+        own = tm._usage(**(usage or {"memory__set": 46, "memory__search": 30}))
+        answers = {
+            **tm._EVIDENCE_ROWS,
+            tm.M_RETENTION: [{"retention_days": 0}],
+            **tm._store(own, 5),
+        }
+        self.ch.by_marker, self.ch.calls = answers, dict(calls or {})
+        self.ch.sqls.clear()
+        self.ch.params.clear()
+        return self.ch
+
+
+def _entry(namespace: str, repo: str, **fields: Any) -> Any:
+    return repo_config(org=ORG, namespace=namespace, repo=repo, git_branch="main", **fields)
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[_World]:
+    held = _World(
+        [
+            _entry(API, "acme/api", org_readable=True),
+            _entry(VAULT, "acme/vault-ledger", classification="restricted"),
+            _entry(CLOSED, "acme/closed"),
+        ],
+        {(ORG, VAULT, SUBJECT_B): Role.VIEWER, (ORG, CLOSED, SUBJECT_B): Role.VIEWER},
+    )
+    monkeypatch.setattr(settings, "mentor_ttl_seconds", 3600, raising=False)
+    monkeypatch.setattr(settings, "mentor_max_hints_per_session", 6, raising=False)
+    monkeypatch.setattr(settings, "restricted_serve", True)
+    monkeypatch.setattr(settings, "tracker_org", "", raising=False)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: held.ch)
+    monkeypatch.setattr(handler, "get_client", lambda: held.ch)
+
+    async def _no_backlog(*_a: Any, **_k: Any) -> dict[str, dict[str, int]]:
+        return {}
+
+    monkeypatch.setattr(handler, "_conflict_backlog", _no_backlog)
+
+    # The registry and what the gate reads of an entry: its class, the org's restricted
+    # set and a subject's own grant.
+    monkeypatch.setattr(code_repos, "configured_repos", lambda: list(held.entries))
+    monkeypatch.setattr(
+        code_repos,
+        "config_entry",
+        lambda org, ns: next((c for c in held.entries if (c.org, c.namespace) == (org, ns)), None),
+    )
+
+    async def _refreshed(**_k: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr("server.code.app.index.repo_registry.refresh_db_repos", _refreshed)
+
+    async def _restricted_set(org: str) -> frozenset[str]:
+        return frozenset(c.namespace for c in held.entries if c.classification == "restricted")
+
+    monkeypatch.setattr(nc, "restricted_set", _restricted_set)
+
+    async def _grant(org: str, namespace: str, subject: str) -> Role | None:
+        return held.grants.get((org, namespace, subject))
+
+    monkeypatch.setattr(authz, "grant_role_for", _grant)
+
+    # The listing's directory read: the join rules, and the caller's own grants.
+    async def _directory(auth: Any, entries: Any = None) -> Any:
+        policies = {
+            (ORG, c.namespace): "open" if c.namespace == API else "closed" for c in held.entries
+        }
+        roles: dict[tuple[str, str], str] = {}
+        standing: dict[tuple[str, str], str] = {}
+        rows = [
+            {"org": org, "namespace": namespace, "status": "active", "role": role.name.lower()}
+            for (org, namespace, subject), role in held.grants.items()
+            if subject == getattr(auth, "subject", "")
+        ]
+        listing._fold_grants(rows, roles, standing)
+        restricted = frozenset(
+            (ORG, c.namespace) for c in held.entries if c.classification == "restricted"
+        )
+        return listing._DirectoryState(
+            policies, dict.fromkeys(policies, "code"), standing, roles, set(), restricted
+        )
+
+    monkeypatch.setattr(listing, "_repo_directory_state", _directory)
+    monkeypatch.setattr(index_status, "require_code_intel", lambda: None)
+
+    async def _status(cfg: Any) -> Any:
+        return SimpleNamespace(
+            org=cfg.org,
+            namespace=cfg.namespace,
+            repo=cfg.repo,
+            branch=cfg.git_branch,
+            git_head="h",
+            clone_head="h",
+            fast_tier_lag=0,
+            scip_lag=0,
+            scip_py_lag=0,
+            tier_health=[],
+            state={},
+            last_refresh_at="",
+            counts={},
+            chunks_total=0,
+            chunks_embedded=0,
+            embedding_coverage=0.0,
+        )
+
+    monkeypatch.setattr(index_status, "_repo_status", _status)
+    index_status.reset_repo_status_cache()
+    nc.reset()
+    m.reset_cache()
+    held.store()
+    yield held
+    m.reset_cache()
+    nc.reset()
+    index_status.reset_repo_status_cache()
+    ledger.set_hint_context("")
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """A clock that moves only when the case moves it."""
+    at = [1000.0]
+    frozen = SimpleNamespace(monotonic=lambda: at[0])
+    monkeypatch.setattr(ttl_cache, "time", frozen)
+    monkeypatch.setattr(m, "time", frozen)
+    return at
+
+
+def _profile(auth: AuthInfo | None) -> mentor_rules.MentorProfile:
+    profile = asyncio.run(m.mentor_profile(ORG, NS, AGENT, auth=auth))
+    assert profile is not None
+    return profile
+
+
+def _listed_readable(auth: AuthInfo | None) -> list[Any]:
+    """The rows `code.repos` lists to this token as readable."""
+    with acting_as(auth):
+        out = asyncio.run(listing.handle_code_repos(CodeReposInput(org=ORG)))
+    return [row for row in out.repos if row.readable]
+
+
+def _call(
+    auth: AuthInfo | None, session: str, op: str = "memory.list", result: Any = None
+) -> tuple[str, str] | None:
+    """The hint a call under this token is told."""
+    answered = {"items": []} if result is None else result
+    with acting_as(auth):
+        return m.call_hint(op, dict(_HERE), answered, session_key=session, **_HERE)
+
+
+def _brief(auth: AuthInfo | None) -> MentorBriefOutput:
+    with acting_as(auth):
+        return asyncio.run(handler.handle_mentor_brief(MentorBriefInput(**_HERE)))
+
+
+def _plane(out: MentorBriefOutput) -> Any:
+    (plane,) = [p for p in out.planes if p.plane == "code index"]
+    return plane
+
+
+def _quotes(count: int) -> str:
+    """How the code hint opens for this many repositories."""
+    return f"{count} indexed {'repo' if count == 1 else 'repos'} and 0 code.* calls"
+
+
+# --- the count ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("token", sorted(_TOKENS))
+def test_a_tokens_repository_count_is_what_code_repos_lists_readable_to_it(
+    world: _World, token: str
+) -> None:
+    auth, readable = _TOKENS[token]
+    listed = _listed_readable(auth)
+    assert len({row.repo for row in listed}) == readable
+    facts = _profile(auth).facts
+    assert facts["repos"] == readable and facts["repo_entries"] == len(listed)
+
+
+def _over_http(auth: AuthInfo) -> str:
+    resp = Response()
+    with acting_as(auth):
+        http._mentor_headers(
+            OPERATIONS_BY_NAME["memory.list"], {**_HERE, "session_id": "s1"}, {"items": []}, resp
+        )
+    return str(resp.headers.get("X-Loom-Hint") or "")
+
+
+def _over_mcp(auth: AuthInfo) -> str:
+    with acting_as(auth):
+        hint = mcp_outcome._mentor_hint(
+            "memory.list", dict(_HERE), {"items": []}, "s1", mcp_tools.mentor_namer(None)
+        )
+    return hint[1] if hint else ""
+
+
+def _pack_section(auth: AuthInfo) -> str:
+    put: dict[str, str] = {}
+
+    def _put(name: str, body: str, **_meta: Any) -> None:
+        put[name] = body
+
+    with acting_as(auth):
+        asyncio.run(
+            context_pack._advisory_mentor(ContextPackInput(**_HERE), lambda _name: True, _put)
+        )
+    return put.get("mentor", "")
+
+
+def _handshake(auth: AuthInfo) -> str:
+    # The handshake binds no request: the token is the one it is handed.
+    return asyncio.run(mcp_primer._mentor_line(auth, dict(_HERE), None))
+
+
+_OUTLETS = {
+    "http_call": _over_http,
+    "mcp_call": _over_mcp,
+    "pack": _pack_section,
+    "handshake": _handshake,
+}
+
+
+@pytest.mark.parametrize("token", ["subject_a", "subject_b_naming_the_restricted_namespace"])
+def test_every_outlet_tells_a_token_its_own_count(world: _World, token: str) -> None:
+    """The store holds no `code.*` call, so each token is told the code hint with the
+    number of repositories it reads."""
+    auth, readable = _TOKENS[token]
+    for outlet, told in _OUTLETS.items():
+        # A profile hint is said once to an agent: each outlet starts from a fresh process.
+        m.reset_cache()
+        assert _profile(auth).hints[0].code == CODE_HINT
+        assert _quotes(readable) in told(auth), outlet
+    brief = _brief(auth)
+    (hint,) = [h for h in brief.hints if h.code == CODE_HINT]
+    assert hint.evidence == {"repos": readable} and _quotes(readable) in hint.text
+    assert (_plane(brief).available, _plane(brief).calls) == (True, 0)
+
+
+def test_a_token_that_reads_no_repository_is_told_no_code_hint(world: _World) -> None:
+    world.entries[0] = _entry(API, "acme/api")  # read through a grant only, which nobody holds
+    ch = world.store()
+    profile = _profile(TOKEN_A)
+    assert (profile.facts["repos"], profile.facts["repo_entries"]) == (0, 0)
+    assert CODE_HINT not in tm._codes(profile)
+    plane = _plane(_brief(TOKEN_A))
+    assert (plane.available, plane.calls) == (False, 0)
+    # A search that abstains is pointed at the code index only where the caller reads one.
+    abstained = {"abstain": True, "hits": []}
+    told = _call(TOKEN_A, "s-a", "memory.search", abstained)
+    assert told is None or told[0] != "search_abstain_code"
+    # The agent's other subject reads two, through its grants, and is told so.
+    theirs = _profile(TOKEN_B_NAMING)
+    assert theirs.facts["repos"] == 2 and _quotes(2) in theirs.hints[0].text
+    told = _call(TOKEN_B_NAMING, "s-b", "memory.search", abstained)
+    assert told is not None and told[0] == "search_abstain_code"
+
+    # The calls made in those two namespaces are not in the first token's usage, and no
+    # statement is issued for a token that reads no code namespace.
+    m.reset_cache()
+    ch = world.store(_CALLS)
+    profile = _profile(TOKEN_A)
+    assert profile.usage == {"memory.set": 46, "memory.search": 30}
+    assert ch.sent(tm.M_CODE_CALLS) == [] and ch.statements() == _AGENT_READ
+
+
+# --- the calls ---------------------------------------------------------------------------
+
+
+def test_a_briefs_usage_counts_code_calls_only_in_the_tokens_code_namespaces(
+    world: _World,
+) -> None:
+    world.store(_CALLS)
+    mine = _brief(TOKEN_A)
+    (asked,) = world.ch.sent(tm.M_CODE_CALLS)
+    assert asked["code_ns"] == [API] and "subjects" not in asked
+    assert (asked["org"], asked["ns"], asked["agent"]) == (ORG, NS, AGENT)
+    assert {op: n for op, n in mine.usage.items() if op.startswith("code.")} == {"code.symbol": 4}
+    assert _plane(mine).calls == 4
+
+    theirs = _brief(TOKEN_B_NAMING)
+    asked = world.ch.sent(tm.M_CODE_CALLS)[-1]
+    assert asked["code_ns"] == [API, CLOSED, VAULT] and "subjects" not in asked
+    assert {op: n for op, n in theirs.usage.items() if op.startswith("code.")} == {
+        "code.symbol": 4,
+        "code.search": 2,
+    }
+    assert _plane(theirs).calls == 6
+
+
+def _ledger_row(namespace: str, agent: str, subject: str, operation: str, transport: str) -> str:
+    return (
+        "INSERT INTO loom.agent_events (org, namespace, agent, operation, kind, success, "
+        "request_id, ts, subject, transport) VALUES "
+        f"('o', '{namespace}', '{agent}', '{operation}', 'request', 1, generateUUIDv4(), now(), "
+        f"'{subject}', '{transport}')"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_calls_statement_counts_the_agents_subjects_in_the_namespaces_asked() -> None:
+    """A model's own `code.*` call over MCP names no agent, so it is known by the token
+    subject: counted for a subject the agent called under, in a namespace asked for."""
+    row = _ledger_row
+    rows = [
+        # The agent called under two subjects.
+        *[row("ns", "claude-code", SUBJECT_A, "memory.set", "http")] * 3,
+        *[row("ns", "claude-code", SUBJECT_B, "memory.set", "mcp")] * 2,
+        # Their own `code.*` calls over MCP, in two code namespaces.
+        *[row(VAULT, "-", SUBJECT_B, "code.search", "mcp")] * 14,
+        *[row(API, "-", SUBJECT_A, "code.symbol", "mcp")] * 3,
+        # Not counted: a subject the agent never called under, a plugin hook's calls
+        # over HTTP, and a call under the agent's own namespace and name.
+        *[row(API, "-", "subject-c@acme.test", "code.search", "mcp")] * 5,
+        *[row(API, "-", SUBJECT_A, "code.grep", "http")] * 7,
+        row("ns", "claude-code", SUBJECT_A, "code.callers", "mcp"),
+    ]
+    reads = tm._ledger_reads(rows)
+    assert asyncio.run(reads.code_calls([API, VAULT])) == {"code.search": 14, "code.symbol": 3}
+    assert asyncio.run(reads.code_calls([API])) == {"code.symbol": 3}
+    assert asyncio.run(reads.code_calls([VAULT])) == {"code.search": 14}
+    assert asyncio.run(reads.code_calls(["ns", API])) == {"code.symbol": 3}
+
+
+# --- one entry a token -------------------------------------------------------------------
+
+
+def test_one_tokens_entry_is_not_served_to_another(world: _World) -> None:
+    ch = world.store(_CALLS)
+    theirs = _profile(TOKEN_B_NAMING)
+    assert theirs.facts["repos"] == 3
+    assert theirs.usage == {
+        "memory.set": 46,
+        "memory.search": 30,
+        "code.symbol": 4,
+        "code.search": 2,
+    }
+    mine = _profile(TOKEN_A)
+    assert mine is not theirs and mine.facts["repos"] == 1
+    assert mine.usage == {"memory.set": 46, "memory.search": 30, "code.symbol": 4}
+    # The agent's statements ran once; each token added its own calls statement.
+    assert ch.statements() == [*_AGENT_READ, tm.M_CODE_CALLS, tm.M_CODE_CALLS]
+    # Each token finds its own entry, and neither read wrote into the other's.
+    assert _profile(TOKEN_B_NAMING) is theirs and _profile(TOKEN_A) is mine
+    assert theirs.facts["repos"] == 3 and theirs.usage["code.search"] == 2
+    assert m.cached_profile(ORG, NS, AGENT, auth=TOKEN_B) is None
+    assert len(ch.sqls) == len(_AGENT_READ) + 2
+
+
+def test_a_call_whose_token_has_no_entry_is_told_no_profile_hint_and_starts_its_read(
+    world: _World,
+) -> None:
+    agent = (ORG, NS, AGENT)
+
+    async def calls() -> None:
+        await m.mentor_profile(*agent, auth=TOKEN_B_NAMING)
+        assert _call(TOKEN_A, "s1") is None
+        (read,) = m._inflight.values()
+        # One background read an agent: a third token's call starts none.
+        assert _call(TOKEN_B, "s2") is None
+        assert list(m._inflight.values()) == [read]
+        await read
+        assert not m._inflight
+        assert m.cached_profile(*agent, auth=TOKEN_A) is not None
+        assert m.cached_profile(*agent, auth=TOKEN_B) is None
+        told = _call(TOKEN_A, "s3")
+        assert told is not None and told[0] == CODE_HINT and told[1].startswith(_quotes(1))
+
+    asyncio.run(calls())
+
+
+def test_a_profile_hint_is_said_once_to_an_agent_across_its_tokens(world: _World) -> None:
+    """Both tokens' profiles hold the same two hints, neither about the code index."""
+    world.store(_CALLS)
+    codes = [h.code for h in _profile(TOKEN_A).hints]
+    assert codes == [h.code for h in _profile(TOKEN_B_NAMING).hints] and len(codes) == 2
+    first = _call(TOKEN_A, "s1")
+    second = _call(TOKEN_B_NAMING, "s2")
+    assert first is not None and second is not None
+    assert [first[0], second[0]] == codes
+    assert _call(TOKEN_A, "s3") is None and _call(TOKEN_B_NAMING, "s4") is None
+
+
+def test_the_handshake_line_and_a_background_read_are_for_the_token_handed_in(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _profile(TOKEN_B_NAMING)
+    started: list[tuple[tuple[str, ...], dict[str, Any]]] = []
+    monkeypatch.setattr(m, "warm_profile", lambda *agent, **kw: started.append((agent, kw)))
+    # No principal is bound at the handshake.
+    assert _quotes(3) in _handshake(TOKEN_B_NAMING)
+    assert started == []
+    assert _handshake(TOKEN_A) == ""
+    assert started == [((ORG, NS, AGENT), {"auth": TOKEN_A})]
+
+
+# --- a gate that could not decide --------------------------------------------------------
+
+
+def _gate_notes_an_unchecked_entry(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _gates(auth: Any, org: str, namespaces: Any = None) -> dict[str, bool | None]:
+        degradations.partial("identity", "listing_gate_unchecked", RuntimeError("grants unread"))
+        return {API: True, VAULT: False, CLOSED: False}
+
+    monkeypatch.setattr(listing, "listing_gates", _gates)
+
+
+def _registry_is_unread(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _unread() -> list[Any]:
+        raise code_repos.RegistryUnread("the registry is not read yet")
+
+    monkeypatch.setattr(code_repos, "configured_repos", _unread)
+
+
+@pytest.mark.parametrize(
+    "undecided",
+    [_gate_notes_an_unchecked_entry, _registry_is_unread],
+    ids=["the_gate_notes_an_unchecked_entry", "the_registry_is_unread"],
+)
+def test_an_undecided_gate_leaves_the_count_unknown_and_the_entry_short_lived(
+    world: _World, monkeypatch: pytest.MonkeyPatch, clock: list[float], undecided: Any
+) -> None:
+    ch = world.store(_CALLS)
+    undecided(monkeypatch)
+    degradations.begin()
+    profile = _profile(TOKEN_A)
+    assert "repos" not in profile.facts and "repo_entries" not in profile.facts
+    assert [s for s in profile.skipped if s.startswith(f"{m.REPOS_FACT}:")]
+    assert CODE_HINT not in tm._codes(profile)
+    assert ch.sent(tm.M_CODE_CALLS) == []
+    # The gate's note stays inside the read: the caller's request holds none of it.
+    assert degradations.current() == []
+    # The entry is kept `FAILURE_TTL_SECONDS` at most; the agent's read keeps its time.
+    clock[0] += m.FAILURE_TTL_SECONDS - 1
+    assert m.cached_profile(ORG, NS, AGENT, auth=TOKEN_A) is profile
+    clock[0] += 2
+    assert m.cached_profile(ORG, NS, AGENT, auth=TOKEN_A) is None
+    again = _profile(TOKEN_A)
+    assert again is not profile and "repos" not in again.facts
+    assert ch.statements() == _AGENT_READ
+    assert _plane(_brief(TOKEN_A)).available is None
+
+
+def test_a_tokens_entry_ends_with_the_agents_read_it_was_built_from(
+    world: _World, clock: list[float]
+) -> None:
+    ch = world.store(_CALLS)
+    _profile(TOKEN_B_NAMING)
+    clock[0] += 50 * 60
+    mine = _profile(TOKEN_A)
+    assert ch.statements() == [*_AGENT_READ, tm.M_CODE_CALLS, tm.M_CODE_CALLS]
+    clock[0] += 10 * 60 - 1
+    assert m.cached_profile(ORG, NS, AGENT, auth=TOKEN_A) is mine
+    clock[0] += 2
+    assert m.cached_profile(ORG, NS, AGENT, auth=TOKEN_A) is None
+    assert _profile(TOKEN_A) is not mine
+    # The next read is a new read of the agent, then the token's calls statement.
+    assert ch.statements()[len(_AGENT_READ) + 2 :] == [*_AGENT_READ, tm.M_CODE_CALLS]
+
+
+# --- a caller that reads every code namespace --------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "auth",
+    [TOKEN_B_NAMING, None],
+    ids=["a_token_admitted_on_every_entry", "authentication_off"],
+)
+def test_a_token_that_reads_every_code_namespace_counts_every_entry_and_call(
+    world: _World, auth: AuthInfo | None
+) -> None:
+    """With authentication off every entry is counted, which is also how the server
+    command line's `loom mentor` is answered: it binds no principal."""
+    ch = world.store(_CALLS)
+    profile = _profile(auth)
+    assert (profile.facts["repos"], profile.facts["repo_entries"]) == (3, 3)
+    assert profile.usage == {
+        "memory.set": 46,
+        "memory.search": 30,
+        "code.symbol": 4,
+        "code.search": 2,
+    }
+    assert [h.code for h in profile.hints] == ["no_session_pack", "runs_unused"]
+    assert ch.statements() == [*_AGENT_READ, tm.M_CODE_CALLS]
+    (asked,) = ch.sent(tm.M_CODE_CALLS)
+    assert asked["code_ns"] == [API, CLOSED, VAULT]
+    assert profile.skipped == ()

@@ -126,7 +126,6 @@ def profile(client: CHClient, org: str) -> mentor.ProfileReads:
         "hot_keys",
         "top_id_prefix",
         "namespace_ledger",
-        "subjects",
     ],
 )
 async def test_profile_facts_ignore_protected_historical_values(

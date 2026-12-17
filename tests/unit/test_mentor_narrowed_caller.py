@@ -132,12 +132,18 @@ def _profile(
 
 
 def _cache(profile: mentor_rules.MentorProfile) -> None:
-    m._cache_put((profile.org, profile.namespace, profile.agent), 10**12, profile)
+    """Cache `profile` as each caller here that reads the whole namespace is told it: one
+    entry a token, and one set of said codes for the agent."""
+    said: set[str] = set()
+    for auth in (None, _token(), contract._principal(Role.WRITER)):
+        m._cache_put(
+            (profile.org, profile.namespace, profile.agent), 10**12, profile, auth=auth, shown=said
+        )
 
 
 def _said(org: str = "o", namespace: str = "ns", agent: str = "a") -> set[str]:
     """The profile hint codes marked said for the agent whose profile is cached."""
-    kept = m._kept(org, namespace, agent)
+    kept = m._kept(org, namespace, agent, None)
     assert kept is not None
     return kept.shown
 
@@ -676,7 +682,7 @@ def test_a_code_the_table_of_followed_operations_does_not_name_is_not_told_to_a_
 def warmed(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
     """The identities a profile read was started for."""
     started: list[tuple[str, ...]] = []
-    monkeypatch.setattr(m, "warm_profile", lambda *identity: started.append(identity))
+    monkeypatch.setattr(m, "warm_profile", lambda *identity, **_k: started.append(identity))
     return started
 
 

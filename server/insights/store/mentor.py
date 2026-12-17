@@ -1,7 +1,7 @@
 """The mentor's reads: the agent's calls in the window from `loom.agent_events`
 (sort key `(org, namespace, agent, ts)`: bounded scans) and the namespace facts a
-rule needs — its live memory rows, documents, records, runs and the grants the
-agent reads code under — and the usage-evidence ladder `mentor.brief` reads at each
+rule needs — its live memory rows, documents, records and runs — and the
+usage-evidence ladder `mentor.brief` reads at each
 brief (call outcomes, indexed keys, reported keys, graded runs, the namespace's
 retention). Each method is one statement (two for the credited-keys
 pair) and returns plain values; the mentor decides what they mean."""
@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from server.core.grant_sql import LIVE_GRANT
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.scopes import ERASED
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
@@ -140,18 +139,19 @@ class ProfileReads:
         )
         return {str(r["operation"]): int(r["n"]) for r in rows}
 
-    async def code_calls(self, namespaces: list[str], subjects: list[str]) -> dict[str, int]:
-        """The `code.*` calls these subjects made in these code namespaces, by operation.
-        The agent's own namespace and name are left out: `op_counts` holds those rows."""
+    async def code_calls(self, namespaces: list[str]) -> dict[str, int]:
+        """The `code.*` calls made in these code namespaces by the subjects the agent
+        called under in the window (at most 8), by operation. The agent's own namespace
+        and name are left out: `op_counts` holds those rows."""
         rows = await self._rows(
             f"SELECT operation, count() AS n FROM {MASKED_EVENTS} "
             "WHERE org = {org:String} AND namespace IN {code_ns:Array(String)} "
-            f"AND subject IN {{subjects:Array(String)}} AND {_CODE_CALL} AND {_WIN} "
+            f"AND subject IN (SELECT DISTINCT subject {_LEDGER_AGENT} AND subject != '' LIMIT 8) "
+            f"AND {_CODE_CALL} AND {_WIN} "
             f"AND kind != 'worker' AND {_AGENT_CALL} "
             "AND NOT (namespace = {ns:String} AND agent = {agent:String}) "
             "GROUP BY operation ORDER BY n DESC LIMIT 400",
             code_ns=namespaces,
-            subjects=subjects,
         )
         return {str(r["operation"]): int(r["n"]) for r in rows}
 
@@ -382,32 +382,6 @@ class ProfileReads:
             """
         )
         return {k: int(r.get(k) or 0) for k in ("oversized", "json_prefix", "episodic_blobs")}
-
-    async def subjects(self) -> list[str]:
-        """The subjects the agent called under in the window (at most 8)."""
-        rows = await self._rows(
-            f"SELECT DISTINCT subject {_LEDGER_AGENT} AND subject != '' LIMIT 8"
-        )
-        return [str(r["subject"]) for r in rows if r.get("subject")]
-
-    async def granted_namespaces(self, subjects: list[str]) -> set[str]:
-        """The namespaces live grants give these subjects; a service account
-        inherits its creator's grants when it was minted to."""
-        rows = await self._rows(
-            """
-            SELECT DISTINCT namespace FROM loom.namespace_grants FINAL
-            WHERE org = {org:String} AND {live}
-              AND subject IN (
-                  SELECT arrayJoin({subjects:Array(String)})
-                  UNION ALL
-                  SELECT created_by FROM loom.service_accounts FINAL
-                  WHERE org = {org:String} AND sa_subject IN {subjects:Array(String)}
-                    AND inherit_creator_grants AND revoked_at IS NULL
-              )
-            """.replace("{live}", LIVE_GRANT),
-            subjects=subjects,
-        )
-        return {str(r["namespace"]) for r in rows if r.get("namespace")}
 
 
 # ---------------------------------------------------------------------------

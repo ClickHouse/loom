@@ -289,7 +289,11 @@ async def _usage_evidence(org: str, namespace: str, agent: str, window_seconds: 
 async def handle_mentor_brief(inp: MentorBriefInput) -> MentorBriefOutput:
     agent, writers, defaulted = await _resolve_agent(inp)
     window = int(inp.window_seconds)
-    profile = await svc.mentor_profile(inp.org, inp.namespace, agent, window_seconds=window)
+    from server.auth.context import current_auth
+
+    profile = await svc.mentor_profile(
+        inp.org, inp.namespace, agent, auth=current_auth(), window_seconds=window
+    )
     # A cached profile keeps the window it was read over, which the brief
     # reports, so the ladder counts that window. It uses none of the profile's
     # counts, so it answers when the mentor is off too.

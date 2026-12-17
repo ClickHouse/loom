@@ -7547,6 +7547,15 @@ full stop covers it.
      `tests/unit/test_decision_extract.py` check N's side; the mixed-version gate does
      not check this rule.
 
+391. **The mentor's code facts are the calling token's** (no migration, no stored form):
+     for a call's hint, the `mentor` section of `context.pack`, the mentor line of the
+     MCP handshake and `mentor.brief`, N's mentor counts the repositories `code.repos`
+     lists as readable to the calling token and the `code.*` calls made in those code
+     namespaces, and keeps a profile per token. A call is answered by the build of the
+     replica it reaches, so this holds for every call once every replica runs N. Nothing
+     is stored, so a rollback needs no step. `tests/unit/test_mentor_code_reach.py`
+     checks N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
