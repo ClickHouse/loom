@@ -2392,8 +2392,8 @@ async def gap(
     newest = {n: max(int(m["marker"]) for m in found) for n, found in markers_of.items()}
     if not within:
         return Gap({}, over, parked, newest, frozenset(unread))
-    rows, again, missing = await _gap_journal(org, within, probe=listing is not None)
-    for namespace, marker in again.items():
+    rows, doc_markers, missing = await _gap_journal(org, within, probe=listing is not None)
+    for namespace, marker in doc_markers.items():
         newest[namespace] = max(newest.get(namespace, 0), marker)
     return Gap(rows, over, parked, newest, frozenset(unread | missing))
 
@@ -2415,7 +2415,7 @@ async def _gap_journal(
     read once more there. A marked revision has no delivery to point at a copy: one whose
     marker outlived the journal's horizon is not found at its commit time."""
     rows: dict[str, list[GapRow]] = {}
-    markers: dict[str, int] = {}
+    doc_marker_ids: dict[str, int] = {}
     found: set[tuple[str, int]] = set()
     marked = {(d["namespace"], d["seq"]) for d in due if d["marked"]}
     sql = _GAP_SENT.format(doc_marker=_DOC_MARKER if probe else "NULL::bigint")
@@ -2432,11 +2432,14 @@ async def _gap_journal(
         for r in records:
             namespace, seq = r["namespace"], r["seq"]
             d = by_seq[namespace, seq]
+            marked_targets = int(d["marked"])
             if r["doc_marker"] is not None:
-                markers[namespace] = max(markers.get(namespace, 0), int(r["doc_marker"]))
+                doc_marker = int(r["doc_marker"])
+                doc_marker_ids[namespace] = max(doc_marker_ids.get(namespace, 0), doc_marker)
                 marked.add((namespace, seq))
+                marked_targets |= SEARCH_DOC
             if r["row"] is not None:
-                rows.setdefault(namespace, []).append(_gap_row(d, r))
+                rows.setdefault(namespace, []).append(_gap_row(d, r, marked_targets))
                 found.add((namespace, seq))
             elif r["committed_at"] not in (None, d["committed_at"]):
                 moved.append({**d, "committed_at": r["committed_at"]})
@@ -2445,17 +2448,17 @@ async def _gap_journal(
         due = moved
     for unsettled in rows.values():
         unsettled.sort(key=lambda g: g.seq)
-    return rows, markers, {namespace for namespace, _ in marked - found}
+    return rows, doc_marker_ids, {namespace for namespace, _ in marked - found}
 
 
-def _gap_row(due: Mapping[str, Any], sent: Mapping[str, Any]) -> GapRow:
-    """A gap row of revision `due`, from what `_GAP_SENT` read for it."""
+def _gap_row(due: Mapping[str, Any], sent: Mapping[str, Any], marked: int) -> GapRow:
+    """A gap row of revision `due`, from what `_GAP_SENT` read for it; `marked` holds the
+    targets whose clear left a marker."""
     row = decode_head({**sent["row"], "content_key": sent["content_key"]})
     head = row if sent["head_seq"] is not None else None
     if sent["head"] is not None:
         head = decode_head({**sent["head"], "content_key": sent["head_content_key"]})
     staged = _staged(sent, row)
-    marked = int(due["marked"]) | (SEARCH_DOC if sent["doc_marker"] is not None else 0)
     return GapRow(
         int(due["seq"]), int(due["targets"]), bool(due["parked"]), row, staged, head, marked
     )
