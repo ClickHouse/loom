@@ -7956,7 +7956,26 @@ writes those tables in ClickHouse as before.
      N-1's. A rollback leaves the jobs, which N-1 does not read: batches uploaded to N are
      uploaded again.
 
-409. **The mentor's code facts are the calling token's** (no migration, no stored form):
+409. **A namespace's release keeps a bot's claim until its save of that bot has landed
+     or stopped** (no migration, no stored form): N's release holds the claim of each
+     bot it saves, and the namespace's, until that save has answered, also when the
+     release is stopped while the save is in flight (its request cancelled, its process
+     stopping, or the bound of its change running out). A save that is itself cut off,
+     at the claims' end or by a stop that does not wait for it, leaves both claims to
+     expire, at most a minute after each was taken, and so does every other write N
+     runs to its end within its claims, a create, a replace and a disable of a bot
+     among them. A release is run by the build that runs it, the replica
+     `POST /v1/admin/claim_release` reaches or the install that runs
+     `loom claim-release`, so this holds for every release once each of them runs N.
+     Both builds take the same claims, with the same keys, order and TTL, so a release
+     on one build and a create, replace or disable of a bot on the other wait for each
+     other's claims; how long a stopped change keeps its claims is decided by the build
+     that runs it. Nothing new is stored, so a rollback needs no step.
+     `tests/unit/test_namespace_release_bot_registry.py`,
+     `tests/unit/test_grant_claims.py` and `tests/unit/test_bot_save_census.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+410. **The mentor's code facts are the calling token's** (no migration, no stored form):
      for a call's hint, the `mentor` section of `context.pack`, the mentor line of the
      MCP handshake and `mentor.brief`, N's mentor counts the repositories `code.repos`
      lists as readable to the calling token and the `code.*` calls made in those code
