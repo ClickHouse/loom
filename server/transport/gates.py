@@ -91,6 +91,7 @@ from server.code.app.common import (
 )
 from server.core import fail_open, request_work
 from server.core.errors import IdentityIncompleteError, ProviderRefusedError
+from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.core.naming import RESERVED_REFUSED, SENTINEL, is_reserved_name, present
 
@@ -166,7 +167,7 @@ def authz_target(op: Operation, *, org: Any, namespace: Any, auth: AuthInfo | No
     authz_ns = None if op.skip_namespace_authz else resolved_ns
     if auth is not None and authz_ns is not None and resolved_org is None:
         raise IdentityIncompleteError(
-            f"{op.name} names namespace {authz_ns!r} but no org, and the token has no "
+            f"{op.name} names namespace {quoted_name(authz_ns)} but no org, and the token has no "
             "single org to take it from; put `org` in the request"
         )
     return Target(
@@ -981,5 +982,5 @@ def rate_limited_message(op: Operation, target: Target) -> str:
     """What a refusal by `rate_limit` says: the namespace whose bucket the call drew,
     else the org."""
     if target.named_namespace is None or target.namespace is None:
-        return f"org {target.org!r} exceeded {op.name} rate limit"
-    return f"namespace {target.named_namespace!r} exceeded {op.name} rate limit"
+        return f"org {quoted_name(target.org)} exceeded {op.name} rate limit"
+    return f"namespace {quoted_name(target.named_namespace)} exceeded {op.name} rate limit"

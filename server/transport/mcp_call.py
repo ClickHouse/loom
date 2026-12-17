@@ -35,6 +35,7 @@ from server.core.errors import (
     unverified_class,
 )
 from server.core.errors import ValidationError as LoomValidationError
+from server.core.listed_names import quoted_name, shown_name
 from server.core.logging_config import log_value
 from server.core.naming import named, present
 from server.core.nesting import MAX_NESTING, nests_past
@@ -71,13 +72,7 @@ from server.transport._common import (
     validation_note,
 )
 from server.transport._common import validation_errors as _validation_errors
-from server.transport.arg_check import (
-    asks_namespace,
-    named_argument_error,
-    quoted_name,
-    served_cut,
-    shown_name,
-)
+from server.transport.arg_check import asks_namespace, named_argument_error, served_cut
 from server.transport.arg_feedback import (
     feedback,
     filled_identity_keys,

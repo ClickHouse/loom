@@ -276,7 +276,9 @@ def test_a_refusal_points_at_the_library_and_confirms_nothing(
     assert "collection.list (or the dashboard's Library) lists the ones you can read" in messages[0]
     assert messages[0] == messages[1], "an existing and a missing collection read the same"
     # It names a collection, from the reserved prefix alone, never a namespace.
-    assert messages[0].startswith("principal 'user:alice' cannot access the collection acme/<name>")
+    assert messages[0].startswith(
+        "principal 'user:alice' cannot access the collection 'acme/<name>'"
+    )
     # Someone else's personal collection takes no grant: no advice to ask for one.
     with pytest.raises(PermissionError) as refused:
         asyncio.run(sharing.check(_user("alice"), Role.VIEWER, ORG, "col-me-0123456789abcdef"))
@@ -1158,7 +1160,9 @@ def test_an_unreadable_grant_refuses_with_the_short_words(
     monkeypatch.setattr(sharing, "tree", _broken)
     with pytest.raises(PermissionError) as refused:
         asyncio.run(sharing.check(_user("alice"), Role.WRITER, ORG, "col-hr"))
-    assert str(refused.value) == f"principal 'user:alice' cannot access the collection {ORG}/col-hr"
+    assert (
+        str(refused.value) == f"principal 'user:alice' cannot access the collection '{ORG}/col-hr'"
+    )
 
 
 def test_every_op_an_end_user_reaches_without_a_namespace_is_known() -> None:
