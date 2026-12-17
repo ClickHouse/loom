@@ -10,6 +10,7 @@ import argparse
 import asyncio
 import json
 from typing import Any
+from uuid import UUID
 
 import pytest
 
@@ -110,7 +111,15 @@ class _Namespace(CodeRepo):
         if not self.pages:
             return []
         self.pages -= 1
-        return [{"org": "acme", "namespace": "code-a", "content": "def f(): pass"}]
+        return [
+            {
+                "org": "acme",
+                "namespace": "code-a",
+                "path": "a.py",
+                "chunk_id": str(UUID(int=self.pages + 1)),
+                "content": "def f(): pass",
+            }
+        ]
 
     @staticmethod
     def tombstone_of(table: str, live_row: dict[str, Any]) -> dict[str, Any]:
