@@ -327,8 +327,8 @@ export function navigationHref(
   return qs ? `${want}?${qs}` : want;
 }
 
-/** `navigationHref` for a link the browser loads (another namespace's page): Documents as
- *  `/library`, which every build serves and the page moves to `/documents`. */
+/** `navigationHref` for a link the browser may load (another namespace's page, a new tab):
+ *  Documents as `/library`, which every build serves and the page moves to `/documents`. */
 export function loadHref(v: View, query?: Record<string, string>, namespace?: string): string {
   const href = navigationHref(v, query, namespace);
   return v === "knowledge" ? href.replace(/^\/documents/, "/library") : href;

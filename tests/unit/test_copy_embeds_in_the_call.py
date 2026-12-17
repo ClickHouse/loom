@@ -8,10 +8,10 @@ no search, even for its exact text, until the worker fills it.
 
 These tests fail when a copy is written without its search document, when the document's
 identity, version, hash or texts are not the copy's and the embedder's, when its dates,
-concepts and age are not the copy row's, when a 'high' copy is given one, when a copy is
-written although its embedding failed, when a copy whose publication is pending under the
-Postgres authority answers as written, and when a copy on ClickHouse does not fold its
-document into the BM25 statistics as a late write."""
+concepts and age are not the copy row's, when a 'high', episodic or profile copy is given
+one, when a copy is written although its embedding failed, when a copy whose publication is
+pending under the Postgres authority answers as written, and when a copy on ClickHouse does
+not fold its document into the BM25 statistics as a late write."""
 
 from __future__ import annotations
 
@@ -209,6 +209,21 @@ async def test_a_high_sensitivity_copy_has_no_search_document(writes: _Writes, c
     assert writes.documented == [] and writes.queued == []
     (row,) = writes.plain
     assert (row["namespace"], row["sensitivity"]) == ("B", "high")
+
+
+@pytest.mark.parametrize("memory_type", ["episodic", "profile"])
+@pytest.mark.parametrize("copy", COPIES, ids=["copy_to", "cross_promote"])
+@pytest.mark.asyncio
+async def test_a_copy_of_a_type_no_search_returns_has_no_search_document(
+    writes: _Writes, copy: Any, memory_type: str
+) -> None:
+    """An episodic or a profile row has no embedding row (`is_embedded`), as memory.set
+    stores one, so the copy has none either and no search returns it."""
+    writes.source = _row("A", memory_type=memory_type)
+    await copy()
+    assert writes.documented == [] and writes.queued == []
+    (row,) = writes.plain
+    assert (row["namespace"], row["memory_type"]) == ("B", memory_type)
 
 
 class _Down:

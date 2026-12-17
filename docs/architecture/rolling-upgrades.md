@@ -8563,12 +8563,13 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      still names `/library`, which every build serves: a draft's `review_url` and the
      notes that carry it, an invite's collection link, a source worker account's
      `connect_url` and the document links a code index page stores. So do the page loads
-     N's dashboard makes itself: the one that ends a worker account's connection, and a
-     link to another namespace's Documents (`loadHref`). N-1 serves `/library` alone.
+     N's dashboard makes itself: the one that ends a worker account's connection, and the
+     document links of `PageLink` and of a file's covering documents, which the browser
+     loads for another namespace or a new tab (`loadHref`). N-1 serves `/library` alone.
      While both builds serve, these reach N-1 with a `/documents` address it does not
      open, and the same address opens on N:
-     - a reload of an N tab on Documents, a link opened in a new tab, or an address
-       copied from it, which N-1 answers with the router's 404;
+     - a reload of an N tab on Documents, another link to Documents opened in a new
+       tab, or an address copied from it, which N-1 answers with the router's 404;
      - the stale-chunk reload: Documents is its own chunk, and when an N-1 replica
        answers that chunk's request, `frontend/src/lib/staleChunk.ts` reloads the
        current address, `/documents`, which can reach N-1 and answer the 404;

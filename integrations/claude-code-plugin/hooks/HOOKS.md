@@ -319,7 +319,7 @@ be written ([Cline hooks](../../cline/README.md#off-the-record)).
   goes to the notices file, and the next
   prompt that reaches the model gives it to the agent right after the
   switch's line, with the waited scripts' contexts cut whole to keep the
-  answer within 10,000 characters; a binding recorded before that prompt
+  answer within 10,000 bytes of UTF-8; a binding recorded before that prompt
   drops it, since the session has left that workstream. Each request is bounded by the request
   bound and the action's 12 seconds. A request that fails, or a binding the
   record cannot keep, binds nothing; an off session sends nothing; Cline
@@ -703,11 +703,12 @@ in.
   and procedures a search for it finds: a resume, a compaction and a start
   that names no source (under `first` its recall may be spent), the recall
   off, and a hand-wired client, whose `hooks.generic.json` wires no recall.
-  That search also reads the namespaces the user took up (`namespace_scope:
-"taken_up"`), whose matching rows print under `taken_up_memories` less each
-  row the pinned rows of `other_namespaces` already show: a hit counts as
-  shown when its citation is a pin's, or a pin's followed by `#`, so a key
-  `a#b` goes too when `a` is pinned (`primerPackText`).
+  That search also reads the namespaces the user took up
+  (`namespace_scope: "taken_up"`), whose matching rows print under
+  `taken_up_memories` less each row the pinned rows of `other_namespaces`
+  already show: a hit counts as shown when its citation is a pin's, or a
+  pin's followed by `#`, so a key `a#b` goes too when `a` is pinned
+  (`primerPackText`).
   When a new or cleared conversation (`source`
   `startup` or `clear`) is served a working-memory note that names another
   branch than `git symbolic-ref HEAD` does under `refs/heads/`, the hook asks

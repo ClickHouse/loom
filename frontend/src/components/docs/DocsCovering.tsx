@@ -10,7 +10,7 @@ import { isModifiedClick } from "../../lib/graphLink";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isCollectionName } from "../../lib/namespace";
 import { isOpAbsentNotMissing } from "../../lib/opAbsent";
-import { navigationHref, useStore } from "../../lib/state";
+import { loadHref, useStore } from "../../lib/state";
 import { markTone, trustLabel } from "../../lib/trust";
 import { SkeletonText } from "../Skeleton";
 import { Alert } from "../ui/Alert";
@@ -60,9 +60,9 @@ function libraryQuery(row: CoveringRow, here: string): { query: Record<string, s
 }
 
 /** The row's location, linked to where its text is read: a repository's file at its code
- *  host (the Library does not show a repository's own files), else the document in the
- *  Library. A plain click opens a document of this page's namespace or a collection here; a
- *  document of another namespace loads the page there. */
+ *  host (Documents does not show a repository's own files), else the document in
+ *  Documents. A plain click opens a document of this page's namespace or a collection here;
+ *  a document of another namespace loads the page there. */
 function RowLocation({ row, here }: { row: CoveringRow; here: string }) {
   if (row.text_owner.kind === "repository") {
     return row.text_owner.link ? (
@@ -80,7 +80,8 @@ function RowLocation({ row, here }: { row: CoveringRow; here: string }) {
     useStore.getState().openDocument(row.source_uri, { collection: at.query.collection });
   };
   return (
-    <Link href={navigationHref("knowledge", at.query, at.namespace)} size="sm" onClick={onClick}>
+    // The browser loads another namespace's document, and any modified click: as /library.
+    <Link href={loadHref("knowledge", at.query, at.namespace)} size="sm" onClick={onClick}>
       <span className="wrap-anywhere">{row.location}</span>
     </Link>
   );
