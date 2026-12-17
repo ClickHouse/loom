@@ -1,5 +1,7 @@
 """Every Loom container's healthcheck and the redeploy swap gate on readiness,
-not on `/v1/health` (which stays 200 while keys, config or warm-up are wrong)."""
+not on `/v1/health` (which stays 200 while keys, config or warm-up are wrong).
+The bundled ClickHouse's check runs only the `clickhouse` binary, the one
+program every server image ships."""
 
 from __future__ import annotations
 
@@ -29,6 +31,15 @@ def test_every_loom_healthcheck_reads_readiness_with_room_for_boot() -> None:
     for name, check in checks:
         assert "/v1/health/ready'" in " ".join(check["test"]), name
         assert check["start_period"] == "900s", name
+
+
+def test_the_bundled_clickhouse_check_needs_only_the_clickhouse_binary() -> None:
+    service = yaml.safe_load((ROOT / "compose.yaml").read_text())["services"]["clickhouse"]
+    test = service["healthcheck"]["test"]
+    assert test[:3] == ["CMD", "clickhouse", "client"]
+    env = service["environment"]
+    assert test[test.index("--user") + 1] == env["CLICKHOUSE_USER"]
+    assert test[test.index("--password") + 1] == env["CLICKHOUSE_PASSWORD"]
 
 
 def test_redeploy_waits_for_readiness() -> None:
