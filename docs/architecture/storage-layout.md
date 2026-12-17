@@ -495,28 +495,32 @@ never outrank a later commit and the readers that compare `version` with the clo
 working.
 
 A `record.publish` job carries the rows themselves (`server/memory/store/pg_records.py`).
-`records` holds one
-row per active keyed record; a commit that supersedes or retires one deletes its head,
-its `record_fields` rows with it, and puts the closed version in its job beside the new
-record's rows, so history stays in ClickHouse, and a record with no key lives in the
-projection alone. Each record's rows sit in the payload's `memories` map under its
-namespace, its user and its record id, so the jobs' memory index reaches them by record
-and by user ([jobs](#jobs)). A conflict row holds both records' values of a field, so it
-is split by side: the prior record's value sits under the prior record's entry and the
-rest under the new one's, and the loop sends the row only while the payload holds both
+`records` holds one row per active keyed record; a commit that supersedes or retires one
+deletes its head, its `record_fields` rows with it, and puts the closed version in its job
+beside the new record's rows, so history stays in ClickHouse, and a record with no key
+lives in the projection alone. Each record's rows sit in the payload's `memories` map
+under its namespace, its user and its record id, so the jobs' memory index reaches them by
+record and by user ([jobs](#jobs)). A conflict row holds both records' values of a field,
+so it is split by side: the prior record's value sits under the prior record's entry and
+the rest under the new one's, and the loop sends the row only while the payload holds both
 halves. A scrub of either record or its user then leaves none of its text in the job.
 
 A record write commits under the key's record lock: it draws its version under the lock,
 reads the head and its field rows, folds onto them and replaces the head, so concurrent
 writes of a key leave one head and close every other version in ClickHouse
-(`pg_records.write`). Its job is held by the writer from the commit that inserts it
-(`jobs.enqueue_held`): running under its first claim, which the writer's send runs under
-before the write answers, so the next `memory.record.query` sees it. A send that fails
-releases the job for the publish loop and answers 503 `PUBLICATION_PENDING` with
-`committed` and the `record_id`; a writer that stops leaves the job to the loop once its
-lease ends. The record of a deleted requirement, hypothesis, experiment or decision row
-retires in the delivery's transaction: one statement deletes each head whose writer has no
-live row of the kind at its key, the retired versions go in a held job, and the
+(`pg_records.write`). A value the record's columns cannot hold, a time outside 1970 to
+2106 or a memory id that is no UUID, is refused at the wire in both modes, so no commit
+owes ClickHouse a row it would refuse. A user's or a namespace's erasure takes the record
+locks of each page of heads before it deletes them, so a write that read one of them
+commits first and the jobs step after it fences the write's job, which carries that head
+as the version it superseded. A write's job is held by the writer from the commit that
+inserts it (`jobs.enqueue_held`): running under its first claim, which the writer's send
+runs under before the write answers, so the next `memory.record.query` sees it. A send
+that fails releases the job for the publish loop and answers 503 `PUBLICATION_PENDING`
+with `committed` and the `record_id`; a writer that stops leaves the job to the loop once
+its lease ends. The record of a deleted requirement, hypothesis, experiment or decision
+row retires in the delivery's transaction: one statement deletes each head whose writer
+has no live row of the kind at its key, the retired versions go in a held job, and the
 delivery's target is cleared (`pg_records.retire`). The first boot copies each key's
 newest active record of `memory_records` as its head and closes the key's other active
 records, then copies the field rows of the records the heads hold (steps
@@ -552,14 +556,16 @@ every kind in turn:
 - **Complete.** One statement ends the round's jobs (`jobs.complete_many`), leaving one
   whose token an erasure's fence raised, so the others still end.
 
-Rounds repeat until no kind claims a job, or half of `LOOM_PG_DELIVERY_LEASE_SECONDS`
-has passed since the pass began, the audit outbox counted in it. A projection row is
-never given up, since a resend leaves the highest version: a failed send retries its jobs
-with no attempts cap. When ClickHouse refused nothing the loop stops for the pass and the
-jobs are due again after `LOOM_PG_DELIVERY_INTERVAL_SECONDS`; any other failure retries
-them after a backoff that doubles from that interval up to 300 s, and the loop goes on
-with the next kind. A pass that claimed a job is not idle, and its row in
-`loom.worker_status` counts the jobs claimed, completed and released for a retry.
+Rounds repeat until no kind claims a job, or half of `LOOM_PG_DELIVERY_LEASE_SECONDS` has
+passed since the pass began, the audit outbox counted in it. A projection row is never
+given up, since a resend leaves the highest version: a failed send retries its jobs with
+no attempts cap. When ClickHouse refused nothing the loop stops for the pass and the jobs
+are due again after `LOOM_PG_DELIVERY_INTERVAL_SECONDS`. A round ClickHouse refused is
+sent again in halves, each halved again while refused, so the rows of one job it cannot
+store hold back only that job, which is retried after a backoff that doubles from that
+interval up to 300 s; the loop then goes on with the next kind. A pass that claimed a job
+is not idle, and its row in `loom.worker_status` counts the jobs claimed, completed and
+released for a retry.
 Each kind has a backlog source, its kind less `.publish`: its ready and running jobs
 counted through `jobs_due` and the age of the oldest org's next job
 (`pg_publish_jobs.backlog`), none parked. The retention worker sweeps its done and
@@ -1646,7 +1652,7 @@ Postgres step the flip splits off it, which joins `PG_ONLY_STEPS`
 | `erased_messages`                                                                                                                                                                                                                                                   | `(org, erasure_id, namespace, agent, thread_id, msg_id)`                                                                                                                                | SoR                                                                                                                                                                                                                                  | evidence, no content; the messages a conversation erasure matched by their saver, which its ClickHouse replay reads, swept with its `erasure_ledger` row                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `erasure_ledger`                                                                                                                                                                                                                                                    | [storage authority](storage-authority.md#the-tables)                                                                                                                                    | SoR                                                                                                                                                                                                                                  | evidence, no content; Postgres's erasure record, which `loom reconcile` runs again after a ClickHouse restore, swept after `erasure_ledger_days` once completed, an unfinished one after 90 days                                                                                                                                                                                                                                                                                                                                                                                |
 | `record_schemas`                                                                                                                                                                                                                                                    | `(org, namespace, name)`, one row per schema name                                                                                                                                       | SoR                                                                                                                                                                                                                                  | the name's current schema with its fields; no memory content, and no erasure step, as for `memory_schemas`; deleted with the org                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `records`                                                                                                                                                                                                                                                           | `(org, namespace, schema_name, memory_key)`, one row per active keyed record; unique `(org, namespace, record_id)`                                                                      | SoR                                                                                                                                                                                                                                  | census `pg:loom.records`, step `pg_records.delete` by namespace and user (`PG_ONLY_STEPS`), before `pg_cell_jobs.delete`; redaction and the decision purge delete a head under its key's record lock                                                                                                                                                                                                                                                                                                                                                                            |
+| `records`                                                                                                                                                                                                                                                           | `(org, namespace, schema_name, memory_key)`, one row per active keyed record; unique `(org, namespace, record_id)`                                                                      | SoR                                                                                                                                                                                                                                  | census `pg:loom.records`, step `pg_records.delete` by namespace and user (`PG_ONLY_STEPS`), before `pg_cell_jobs.delete`; that step, redaction and the decision purge delete a head under its key's record lock                                                                                                                                                                                                                                                                                                                                                                 |
 | `record_fields`                                                                                                                                                                                                                                                     | `(org, namespace, record_id, field_name)`, referencing its head, `ON DELETE CASCADE`                                                                                                    | SoR                                                                                                                                                                                                                                  | census `pg:loom.record_fields`, owned by `pg_records.delete`; deleted with its head                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `namespace_visits`, `extraction_policies`, `namespace_policies`, `namespace_types`, `namespace_ontology`, `profile_schemas`, `user_state`, `webhooks`, `code_repos`, `code_repo_groups`, `qa_sources`                                                               | led by `org`, as the ClickHouse key                                                                                                                                                     | SoR                                                                                                                                                                                                                                  | no memory content                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `knowledge_uploads`                                                                                                                                                                                                                                                 | `(org, namespace, upload_id)`, as the ClickHouse key                                                                                                                                    | SoR                                                                                                                                                                                                                                  | a `pg:` census row owned by `pg_knowledge.delete`, which deletes a user's or a namespace's uploads; in the in-use check (`PG_IN_USE_TABLES`)                                                                                                                                                                                                                                                                                                                                                                                                                                    |

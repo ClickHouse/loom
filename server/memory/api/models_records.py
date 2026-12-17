@@ -14,6 +14,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from server.core.datetimes import fits_datetime_column
 from server.core.past_time import Coverage
 from server.memory.api.models_common import IdentityName
 
@@ -164,17 +165,39 @@ class MemoryRecordWriteInput(BaseModel):
     schema_name: str
     # The logical key; empty derives it from identity fields, or leaves the record anonymous.
     memory_key: str = ""
-    # The memory row this record cites; stored on the record and on its conflict rows.
+    # The id (UUID) of the memory row this record cites, empty for none; stored on the
+    # record and on its conflict rows.
     memory_id: str | None = None
     agent: str = ""
     user_id: IdentityName = "-"
     session_id: IdentityName = "-"
     # Field name → value and state; names outside the schema or missing required ones are 400.
     fields: dict[str, RecordFieldInput] = Field(fail_fast=True)
-    # When the fact became true in the world; closes the superseded record's `valid_to`.
+    # When the fact became true in the world, between 1970 and 2106; closes the superseded
+    # record's `valid_to`.
     valid_at: datetime | None = None
-    # When the fact stops being true; None = open-ended.
+    # When the fact stops being true, between 1970 and 2106; None = open-ended.
     valid_to: datetime | None = None
+
+    # Refused at the wire, as in both modes the record's columns (Nullable(UUID),
+    # Nullable(DateTime)) cannot hold them: no statement is sent for a write that would fail.
+    @field_validator("memory_id", mode="before")
+    @classmethod
+    def _memory_id_is_uuid_or_none(cls, v: object) -> str | None:
+        text = "" if v is None else str(v).strip()
+        if not text:
+            return None
+        try:
+            return str(uuid.UUID(text))
+        except ValueError as e:
+            raise ValueError("memory_id must be a memory id (a UUID), or omitted") from e
+
+    @field_validator("valid_at", "valid_to")
+    @classmethod
+    def _fits_the_record_columns(cls, v: datetime | None) -> datetime | None:
+        if v is not None and not fits_datetime_column(v):
+            raise ValueError("must fall between 1970 and 2106")
+        return v
 
 
 class MemoryRecordWriteOutput(BaseModel):

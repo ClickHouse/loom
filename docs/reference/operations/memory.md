@@ -2178,13 +2178,13 @@ Write one typed record (schema name + fields, optional validity window); a newer
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `schema_name` | `str` | required | An `active` schema of the namespace, else 404 SCHEMA_NOT_FOUND. |
 | `memory_key` | `str` | `''` | The logical key; empty derives it from identity fields, or leaves the record anonymous. |
-| `memory_id` | `str \| None` | `None` | The memory row this record cites; stored on the record and on its conflict rows. |
+| `memory_id` | `str \| None` | `None` | The id (UUID) of the memory row this record cites, empty for none; stored on the record and on its conflict rows. |
 | `agent` | `str` | `''` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `fields` | `dict[str, RecordFieldInput]` | required | Field name → value and state; names outside the schema or missing required ones are 400. |
-| `valid_at` | `datetime \| None` | `None` | When the fact became true in the world; closes the superseded record's `valid_to`. |
-| `valid_to` | `datetime \| None` | `None` | When the fact stops being true; None = open-ended. |
+| `valid_at` | `datetime \| None` | `None` | When the fact became true in the world, between 1970 and 2106; closes the superseded record's `valid_to`. |
+| `valid_to` | `datetime \| None` | `None` | When the fact stops being true, between 1970 and 2106; None = open-ended. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

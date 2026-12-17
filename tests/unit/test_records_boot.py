@@ -137,11 +137,12 @@ def test_the_reconcile_sends_a_missing_head_again_and_closes_what_no_head_holds(
     active = [_row(2, version=3), _row(3, "vendor:gone"), _row(4, "vendor:shown")]
     stale, closing = records_boot._repairs(heads, active, {str(UUID(int=1)): 7})
     assert stale == [(held, 7)]
-    assert [(r["record_id"], r["status"]) for r in closing] == [
-        (str(UUID(int=2)), "superseded"),
-        (str(UUID(int=3)), "tombstoned"),
+    # Each with the head its key had, which the repair checks again under the key's lock.
+    assert [(r["record_id"], r["status"], seen) for r, seen in closing] == [
+        (str(UUID(int=2)), "superseded", held.record["record_id"]),
+        (str(UUID(int=3)), "tombstoned", None),
     ]
-    assert closing[0]["valid_to"] == LATER and closing[1]["tombstoned_at"] is not None
+    assert closing[0][0]["valid_to"] == LATER and closing[1][0]["tombstoned_at"] is not None
 
 
 async def test_a_dry_run_before_the_copy_steps_passed_counts_nothing(

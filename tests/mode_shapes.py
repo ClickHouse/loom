@@ -131,7 +131,6 @@ _DECISION = "decision.record"
 _SETTINGS = ("namespace settings and identity rows read from Postgres", "N+1")
 _GRANTS = ("grants read from Postgres", "N+1")
 _HEADS = ("document, shared-row and conflict-allowlist heads in Postgres", "N+2")
-_RECORD_HEADS = ("record heads in Postgres", "N")
 
 # Why the property keeps a statement.
 _SCAN = "a scan of a projection or of rows only ClickHouse holds"
@@ -177,11 +176,6 @@ P_ALLOWED: tuple[Allowed, ...] = (
         _SETTINGS,
     ),
     *_allowed((*_SET, _PROPOSED, *_UPDATE, _DECISION), ["final:conflict_allowlist"], _HEADS),
-    # A record write's read of the key's active record, and a decision's of its own.
-    *_allowed(("memory.record.write", _DECISION), ["final:memory_records"], _RECORD_HEADS),
-    *_allowed(
-        (_DECISION,), _seq("memory.app.decision._write_decision", "memory_records"), _RECORD_HEADS
-    ),
     # The document reads of a search, a get, the writers and the heads a proposal cites:
     # read without sequential consistency, since the heads answer for an own write.
     *_allowed((*_DOCUMENT_READERS, _PROPOSED), ["final:documents"], _HEADS),
@@ -465,6 +459,9 @@ P_KEPT: tuple[Kept, ...] = (
         _SCAN,
     ),
     *_kept(("knowledge.get",), _seq("knowledge.app.drafts.get_reads", "document_drafts"), _CH_ROWS),
+    # A record query's scan of the projection, and the records it found of a schema with
+    # no key: they have no head and live in ClickHouse alone.
+    *_kept(("memory.record.query",), ["final:memory_records"], _SCAN),
     *_kept(
         ("memory.get",),
         _seq("memory.app.handlers.handle_memory_get", "memory_instruction_refs"),

@@ -1,10 +1,11 @@
 """Record writes under the Postgres authority, on a Postgres database of their own beside
 the test ClickHouse: concurrent writes of a key leave one head and one active record in
 ClickHouse; a send that fails answers PUBLICATION_PENDING and the publish loop lands it; a
-NUL in a value is written and one in a key refused; the retirement keeps the record of a
-live writer; records with no key are queried from ClickHouse; the first boot's copy
-makes each key's newest active record its head, page by page, and closes the others; and
-the reconcile after a restore sends a lost head again and closes a record no head holds."""
+job ClickHouse refuses holds back no other; a NUL in a value is written and one in a key
+refused; the retirement keeps the record of a live writer; records with no key are queried
+from ClickHouse; the first boot's copy makes each key's newest active record its head,
+page by page, and closes the others; and the reconcile after a restore sends a lost head
+again and closes a record no head holds, keeping one written beside its reads."""
 
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from server.core import ch, mode_steps, pg, pg_lease
+from server.core import ch, jobs, mode_steps, pg, pg_lease
 from server.core.errors import ValidationError
 from server.erasure.domain.scopes import Unfinished
 from server.memory.api.models_records import (
@@ -53,7 +54,7 @@ async def stores(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
         await pg.close_pool()
         monkeypatch.setattr(settings, "pg_dsn", dsn)
         monkeypatch.setattr(settings, "storage_authority", "postgres")
-        monkeypatch.setattr(loop, "_partitions", {})
+        monkeypatch.setattr(pg_lease, "_partitions", {})
         monkeypatch.setattr(loop, "_after", {})
         client = ch.get_client()
         await client.connect()
@@ -136,19 +137,18 @@ async def test_a_failed_send_answers_pending_and_the_loop_lands_it(
     org = unique_org("recwrite")
     await _schema(org)
 
-    class _Down:
-        async def insert(self, *a: Any, **k: Any) -> None:
-            raise ConnectionError("clickhouse down")
+    async def down(table: str, rows: list[dict[str, Any]]) -> None:
+        raise ConnectionError("clickhouse down")
 
-    real = pg_records._default_client
-    monkeypatch.setattr(pg_records, "_default_client", lambda: _Down())
+    real = pg_lease.insert
+    monkeypatch.setattr(pg_lease, "insert", down)
     monkeypatch.setattr(settings, "pg_delivery_interval_seconds", 0)
     with pytest.raises(pg_lease.PublicationPending) as raised:
         await h.handle_memory_record_write(_write(org, name="Acme", rating="5"))
     rid = raised.value.to_detail()["record_id"]
     head = await pg.fetchval("SELECT record_id::text FROM loom.records WHERE org = $1", org)
     assert head == rid
-    monkeypatch.setattr(pg_records, "_default_client", real)
+    monkeypatch.setattr(pg_lease, "insert", real)
     assert (await _publish()).completed == 1
     sent = _query(
         ch_client,
@@ -156,6 +156,32 @@ async def test_a_failed_send_answers_pending_and_the_loop_lands_it(
         org=org,
     )
     assert sent == [(rid, "active")]
+
+
+async def test_a_job_clickhouse_refuses_holds_back_no_other_orgs_record(
+    stores: str, ch_client: Any
+) -> None:
+    """A `record.publish` job whose row ClickHouse cannot store, a time before 1970 (which
+    the wire refuses, so it is enqueued here directly): the other job of its round lands,
+    and the refused one alone waits for its retry."""
+    good_org, bad_org = unique_org("recwrite"), unique_org("recwrite")
+    good, bad = str(uuid4()), str(uuid4())
+    refused = _ch_record(bad_org, bad, "vendor:a", version=1, valid_at=datetime(1900, 1, 1))
+    for org, row in (
+        (bad_org, refused),
+        (good_org, _ch_record(good_org, good, "vendor:a", version=1)),
+    ):
+        await jobs.enqueue(org, pg_records.KIND, pg_records.encode_payload([row]), namespace=NS)
+    run = await _publish()
+    assert (run.claimed, run.completed, run.retried) == (2, 1, 1)
+    landed = _query(
+        ch_client,
+        "SELECT toString(record_id) FROM loom.memory_records WHERE org IN {orgs:Array(String)}",
+        orgs=[good_org, bad_org],
+    )
+    assert landed == [(good,)]
+    states = await pg.fetch("SELECT org, state FROM loom.jobs WHERE kind = $1", pg_records.KIND)
+    assert {r["org"]: r["state"] for r in states} == {good_org: "done", bad_org: "ready"}
 
 
 async def test_a_nul_in_a_value_is_written_and_one_in_a_key_is_refused(
@@ -220,13 +246,13 @@ def _build(org: str, key: str, agent: str) -> Any:
             "updated_at": NOW,
             "tombstoned_at": None,
         }
-        return pg_records.Written(record, [], [])
+        return pg_records.Written(record, [], [], {}, "")
 
     return build
 
 
 async def _decision(org: str, key: str, agent: str, *, live_writer: bool = False) -> None:
-    job = await pg_records.write(
+    job, _ = await pg_records.write(
         _build(org, key, agent),
         org=org,
         namespace=NS,
@@ -438,21 +464,9 @@ async def test_the_first_boot_copies_each_keys_newest_active_record_page_by_page
     assert closed == [("superseded",)]
 
 
-async def test_the_reconcile_sends_a_lost_head_again_and_closes_a_record_no_head_holds(
-    stores: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    org = unique_org("recrestore")
-    await _schema(org)
-    kept = await h.handle_memory_record_write(_write(org, name="Acme", rating="5"))
-    # A restore of ClickHouse to before the write: its record is gone from the projection.
-    ch_client.command(
-        "DELETE FROM loom.memory_records WHERE org = {org:String}", parameters={"org": org}
-    )
-    orphan = str(uuid4())
-    await _insert(
-        ch_client, "loom.memory_records", [_ch_record(org, orphan, "vendor:old", version=1)]
-    )
-    after = datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=1)
+async def _reconciles_only(org: str, monkeypatch: pytest.MonkeyPatch) -> datetime:
+    """The copy steps passed and the reconcile's key reads kept to `org`; returns the time
+    it reconciles from."""
     for name in records_boot.STEPS:
         await pg.execute(
             "INSERT INTO loom.mode_step_passes (step, passed_at) VALUES ($1, now())", name
@@ -467,6 +481,24 @@ async def test_the_reconcile_sends_a_lost_head_again_and_closes_a_record_no_head
 
     monkeypatch.setattr(pg_records, "keys_written_since", pg_keys)
     monkeypatch.setattr(records_boot, "keys_written_since", ch_keys)
+    return datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=1)
+
+
+async def test_the_reconcile_sends_a_lost_head_again_and_closes_a_record_no_head_holds(
+    stores: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org = unique_org("recrestore")
+    await _schema(org)
+    kept = await h.handle_memory_record_write(_write(org, name="Acme", rating="5"))
+    # A restore of ClickHouse to before the write: its record is gone from the projection.
+    ch_client.command(
+        "DELETE FROM loom.memory_records WHERE org = {org:String}", parameters={"org": org}
+    )
+    orphan = str(uuid4())
+    await _insert(
+        ch_client, "loom.memory_records", [_ch_record(org, orphan, "vendor:old", version=1)]
+    )
+    after = await _reconciles_only(org, monkeypatch)
     client = ch.get_client()
     assert await records_boot.reconcile_after_restore(after, apply=False, ch=client) == (1, 1)
     assert await records_boot.reconcile_after_restore(after, apply=True, ch=client) == (1, 1)
@@ -480,3 +512,34 @@ async def test_the_reconcile_sends_a_lost_head_again_and_closes_a_record_no_head
     assert sorted(states) == sorted([(kept.record_id, "active"), (orphan, "tombstoned")])
     # Done once: the projection holds the heads.
     assert await records_boot.reconcile_after_restore(after, apply=False, ch=client) == (0, 0)
+
+
+async def test_the_reconcile_keeps_a_record_written_between_its_reads(
+    stores: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write that commits and sends between the reconcile's read of the heads and its
+    read of the projection: the closing decided from the two reads finds the key's head
+    moved under the key's lock and is dropped, so the key keeps its active record."""
+    org = unique_org("recrestore")
+    await _schema(org)
+    await h.handle_memory_record_write(_write(org, name="Acme", rating="4"))
+    after = await _reconciles_only(org, monkeypatch)
+    real = records_boot.projection_of_keys
+    written: list[Any] = []
+
+    async def after_a_write(*a: Any, **k: Any) -> Any:
+        if not written:
+            written.append(await h.handle_memory_record_write(_write(org, name="Acme", rating="5")))
+        return await real(*a, **k)
+
+    monkeypatch.setattr(records_boot, "projection_of_keys", after_a_write)
+    client = ch.get_client()
+    assert await records_boot.reconcile_after_restore(after, apply=True, ch=client) == (0, 0)
+    await _publish()
+    active = _query(
+        ch_client,
+        "SELECT toString(record_id) FROM loom.memory_records FINAL "
+        "WHERE org = {org:String} AND status = 'active'",
+        org=org,
+    )
+    assert active == [(written[0].record_id,)]

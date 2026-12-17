@@ -14,10 +14,12 @@ outbox before the loop spends too.
 A projection row is never given up: a resend leaves the highest version, so a failed send
 retries its round's jobs with no attempts cap. When ClickHouse refused nothing (it is down,
 or answered with a state that clears by itself) the publishers stop for the rest of the
-pass and the round's jobs are due again after `pg_delivery_interval_seconds`; any other
-failure retries them after a backoff doubling from that interval up to 300 s, and the loop
-goes on with the next publisher. A job whose token moved (an erasure's fence cancelled it)
-is left as it is by both the completion and the retry.
+pass and the round's jobs are due again after `pg_delivery_interval_seconds`. A batch
+ClickHouse refused is sent again in halves, each halved again while refused, so the rows of
+one job it cannot store hold back only that job, which is retried after a backoff doubling
+from that interval up to 300 s; the loop then goes on with the next publisher. A job whose
+token moved (an erasure's fence cancelled it) is left as it is by both the completion and
+the retry.
 
 Each kind's backlog gauge (`backlog`) and retention sweep of its finished jobs (`sweep`)
 come from its `Publisher` too.
@@ -32,8 +34,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core import ch, ch_errors, ch_writes, jobs, org_registry, pg_lease
-from server.core.ch_names import split_table
+from server.core import ch, ch_errors, jobs, org_registry, pg_lease
 from server.core.error_summary import error_summary
 from server.observability import pg_pipeline
 from server.settings import settings
@@ -46,10 +47,6 @@ _clock = time.monotonic
 
 # not a setting: the ceiling of a refused round's backoff, as long as a slow delivery waits
 _MAX_BACKOFF_S = 300.0
-
-# Each projection's partition (`ch_writes.partition_of`), from its live partition key read
-# once per process: None for a table without one, whose inserts are never split.
-_partitions: dict[str, ch_writes.Partition | None] = {}
 
 # The finished jobs a kind's retention sweep deletes: delivered, or cancelled by an
 # erasure; never a failed one, which has not delivered.
@@ -140,13 +137,14 @@ async def _claim(publisher: Publisher, refused: Sequence[str]) -> list[jobs.Job]
 
 async def _publish(publisher: Publisher, batch: list[jobs.Job], result: PublishRun) -> bool:
     """Send the batch's rows and end its jobs; False when ClickHouse refused nothing."""
+    pages = publisher.rows(batch, settings.pg_publish_insert_rows)
     try:
-        with pg_lease.leased(min(job.deadline for job in batch)):
-            async for table, rows in publisher.rows(batch, settings.pg_publish_insert_rows):
-                await _insert(table, rows)
+        await pg_lease.send(pages, min(job.deadline for job in batch))
     except Exception as e:  # noqa: BLE001 — a failed send retries its jobs, never drops them
         error = error_summary(e)
         stops = await _refused_nothing(e)
+        if not stops and len(batch) > 1:
+            return await _halves(publisher, batch, result, error)
         if stops:
             delays = [float(settings.pg_delivery_interval_seconds)] * len(batch)
         else:
@@ -156,6 +154,20 @@ async def _publish(publisher: Publisher, batch: list[jobs.Job], result: PublishR
         return not stops
     result.completed += await jobs.complete_many(batch)
     return True
+
+
+async def _halves(
+    publisher: Publisher, batch: list[jobs.Job], result: PublishRun, error: str
+) -> bool:
+    """A refused batch sent again as two halves; once ClickHouse refuses nothing, the half
+    not sent is due again after the interval, as the first is."""
+    half = len(batch) // 2
+    if await _publish(publisher, batch[:half], result):
+        return await _publish(publisher, batch[half:], result)
+    rest = batch[half:]
+    delays = [float(settings.pg_delivery_interval_seconds)] * len(rest)
+    result.retried += await jobs.fail_many(rest, error, delays)
+    return False
 
 
 async def _refused_nothing(e: BaseException) -> bool:
@@ -169,29 +181,6 @@ async def _refused_nothing(e: BaseException) -> bool:
 def _backoff(attempts: int) -> float:
     """A refused job's wait: the delivery interval, doubled at each claim it has had."""
     return min(settings.pg_delivery_interval_seconds * 2.0 ** max(attempts - 1, 0), _MAX_BACKOFF_S)
-
-
-async def _insert(table: str, rows: list[dict[str, Any]]) -> None:
-    """One committed insert of `rows` into `table`, split into blocks of at most 100
-    partitions when the live table has a partition key."""
-    if not rows:
-        return
-    partition = await _partition(table)
-    client = ch.get_client()
-    for block in ch_writes.partition_blocks(rows, partition):
-        await client.insert(table, block, settings=ch_writes.committed_insert_settings())
-
-
-async def _partition(table: str) -> ch_writes.Partition | None:
-    if table not in _partitions:
-        db, name = split_table(table)
-        row = await ch.get_client().query_one(
-            "SELECT partition_key FROM system.tables WHERE database = {db:String} "
-            "AND name = {t:String}",
-            params={"db": db, "t": name},
-        )
-        _partitions[table] = ch_writes.partition_of(str((row or {}).get("partition_key") or ""))
-    return _partitions[table]
 
 
 async def backlog(publisher: Publisher, cap: int) -> pg_pipeline.Backlog:

@@ -4,7 +4,8 @@ Its publisher (for memory a publication lane, or a writer that sends rows of its
 knowledge the writer) sends nothing once the lease is about to end, and every insert it
 sends starts within the transit allowance of that end (`rmt_carry.under_lease`): an
 erasure that removed the delivery waits out the lease (`pg.wait_out`) and then finds
-every copy the publisher could land.
+every copy the publisher could land. A publish job's rows are sent one way, by the publish
+loop and by a writer that sends its own job (`send`).
 Past it, another holder publishes the committed rows, and a write still waiting for
 them answers PUBLICATION_PENDING (the memory writes that answer at their commit:
 docs/architecture/storage-authority.md, "Publication"). Shared by the memory and
@@ -16,10 +17,11 @@ from __future__ import annotations
 import contextlib
 import logging
 import time
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
-from server.core import pg, rmt_carry
+from server.core import ch, ch_writes, pg, rmt_carry
+from server.core.ch_names import split_table
 from server.core.error_summary import error_summary
 from server.core.errors import LoomServerError
 from server.settings import settings
@@ -29,6 +31,10 @@ log = logging.getLogger(__name__)
 # The `last_error` of a delivery `loom reconcile` holds parked until the erasures it
 # predates ran again (memory's and knowledge's alike).
 HELD_BY_RECONCILE = "held by loom reconcile"
+
+# Each projection's partition (`ch_writes.partition_of`), from its live partition key read
+# once per process: None for a table without one, whose inserts are never split.
+_partitions: dict[str, ch_writes.Partition | None] = {}
 
 
 class PublicationPending(LoomServerError):
@@ -87,3 +93,34 @@ def leased(deadline: float | None) -> Iterator[None]:
     check_lease(deadline)
     with rmt_carry.under_lease(deadline):
         yield
+
+
+async def send(pages: AsyncIterator[tuple[str, list[dict[str, Any]]]], deadline: float) -> None:
+    """A publish job's pages, each into the ClickHouse projection it names, under the lease
+    ending at `deadline` (`leased`)."""
+    with leased(deadline):
+        async for table, rows in pages:
+            await insert(table, rows)
+
+
+async def insert(table: str, rows: list[dict[str, Any]]) -> None:
+    """One committed insert of `rows` into `table`, split into blocks of at most 100
+    partitions when the live table has a partition key."""
+    if not rows:
+        return
+    partition = await _partition(table)
+    client = ch.get_client()
+    for block in ch_writes.partition_blocks(rows, partition):
+        await client.insert(table, block, settings=ch_writes.committed_insert_settings())
+
+
+async def _partition(table: str) -> ch_writes.Partition | None:
+    if table not in _partitions:
+        db, name = split_table(table)
+        row = await ch.get_client().query_one(
+            "SELECT partition_key FROM system.tables WHERE database = {db:String} "
+            "AND name = {t:String}",
+            params={"db": db, "t": name},
+        )
+        _partitions[table] = ch_writes.partition_of(str((row or {}).get("partition_key") or ""))
+    return _partitions[table]

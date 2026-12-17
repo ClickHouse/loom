@@ -192,7 +192,7 @@ SELECT id FROM job
 """
 # A job its writer holds from the commit that inserts it (`enqueue_held`): running, its
 # first claim's token and attempt taken, its lease ending $9 seconds from now. $5 to $7
-# are unused, bound as `_INSERT` binds them.
+# bind its fair key '' and no serial or dedup key, at the places `_INSERT` binds them.
 _INSERT_HELD = f"""
 WITH job AS (
     INSERT INTO loom.jobs AS j (org, id, kind, namespace, fair_key, serial_key, dedup_key,

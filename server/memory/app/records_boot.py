@@ -149,11 +149,13 @@ async def reconcile_after_restore(after: datetime, *, apply: bool, ch: Any) -> t
     projection row was written for at or after `after`, the projection's active records
     made the heads. A head the projection lacks, or holds only closed, is sent again above
     the projection's version; an active keyed record with no head is closed, superseded
-    when its key has a head and retired otherwise. Nothing is deleted: the history and
-    conflict rows ClickHouse holds stay. Under `apply`, a restore to before the copy steps
-    passed runs them first, as the next boot would, so the heads come back from the
-    projection; a dry run of such a restore counts nothing. Returns the heads sent again
-    and the records closed (to send and to close, in a dry run)."""
+    when its key has a head and retired otherwise, each checked again under the keys'
+    record locks, so a write that commits beside the reads keeps its record
+    (`pg_records.republish`). Nothing is deleted: the history and conflict rows ClickHouse
+    holds stay. Under `apply`, a restore to before the copy steps passed runs them first,
+    as the next boot would, so the heads come back from the projection; a dry run of such
+    a restore counts nothing. Returns the heads sent again and the records closed (to send
+    and to close, in a dry run)."""
     if apply:
         for name, make in STEPS.items():
             await mode_steps.run_once(name, make(ch, Unfinished()))
@@ -172,11 +174,11 @@ async def reconcile_after_restore(after: datetime, *, apply: bool, ch: Any) -> t
             heads = await pg_records.heads_of_keys(org, namespace, part)
             active, newest = await projection_of_keys(org, namespace, part, ch=ch)
             stale, closing = _repairs(heads, active, newest)
-            closed += len(closing)
             if not apply:
-                sent += len(stale)
+                sent, closed = sent + len(stale), closed + len(closing)
             elif stale or closing:
-                sent += await pg_records.republish(org, namespace, stale, closing)
+                raised, shut = await pg_records.republish(org, namespace, stale, closing)
+                sent, closed = sent + raised, closed + shut
     return sent, closed
 
 
@@ -184,9 +186,11 @@ def _repairs(
     heads: dict[tuple[str, str], pg_records.Prior],
     active: list[dict[str, Any]],
     newest: dict[str, int],
-) -> tuple[list[tuple[pg_records.Prior, int]], list[dict[str, Any]]]:
+) -> tuple[list[tuple[pg_records.Prior, int]], list[tuple[dict[str, Any], str | None]]]:
     """The heads the projection holds no active row of, each with the newest version it
-    holds of that record, and the closed versions of its active rows no head holds."""
+    holds of that record, and the closed versions of its active rows no head holds, each
+    with the record id of its key's head (None for none), which the repair checks again
+    under the key's lock."""
     shown = {(r["schema_name"], r["memory_key"], str(r["record_id"])) for r in active}
     stale = [
         (head, newest.get(head.record["record_id"], 0))
@@ -194,21 +198,20 @@ def _repairs(
         if (*key, head.record["record_id"]) not in shown
     ]
     now = naive_utc_now_seconds()
-    closing = []
+    closing: list[tuple[dict[str, Any], str | None]] = []
     for row in active:
         head = heads.get((row["schema_name"], row["memory_key"]))
         if head is not None and str(row["record_id"]) == head.record["record_id"]:
             continue
         if head is None:
-            closing.append(pg_records.retired(row))
+            closing.append((pg_records.retired(row), None))
             continue
-        closing.append(
-            pg_records.close(
-                row,
-                status="superseded",
-                close_at=head.record["valid_at"] or head.record["updated_at"],
-                version=next_version(),
-                now=now,
-            )
+        shut = pg_records.close(
+            row,
+            status="superseded",
+            close_at=head.record["valid_at"] or head.record["updated_at"],
+            version=next_version(),
+            now=now,
         )
+        closing.append((shut, head.record["record_id"]))
     return stale, closing

@@ -59,7 +59,7 @@ _NOT_READS = {
     # send of a job its writer holds.
     "pg_records": {
         "encode_payload", "decode_payload", "publish_rows", "lock_keys", "purge_records",
-        "purge_decision_heads", "close", "retired", "refuse_unstorable", "storable_head",
+        "purge_decision_heads", "close", "retired", "storable_head",
         "storable_field", "write", "write_anonymous", "send", "retire", "copy_heads",
         "copy_fields", "republish",
     },
@@ -142,8 +142,9 @@ _CALLERS = {
     "durably, and the document built or settled from that read; the owed audit read only "
     "holds the audit verifier back and sends nothing",
     "server/memory/app/records.py": "the heads `memory.record.query` serves; sends nothing",
-    "server/memory/app/records_boot.py": "the reconcile's heads are sent again only through "
-    "its own commit, which finds each still held under its key's lock",
+    "server/memory/app/records_boot.py": "the reconcile's heads are sent again, and the "
+    "records no head holds closed, only through its own commit, which reads the keys' heads "
+    "again under their locks",
     "server/memory/app/restore_reconcile.py": "the reconcile's heads decide holds, its "
     "redactions run through a commit; a held revision reaches ClickHouse through a claim",
     "server/memory/app/restore.py": "the outcome of the caller's own commit",

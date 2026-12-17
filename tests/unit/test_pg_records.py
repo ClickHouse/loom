@@ -438,7 +438,7 @@ def _build(seen: list[Any]) -> Any:
     def build(prior: pg_records.Prior | None, version: int) -> pg_records.Written:
         seen.append((prior, version))
         record = _record(NEW, version=version)
-        return pg_records.Written(record, [_field(NEW, version=version)], [])
+        return pg_records.Written(record, [_field(NEW, version=version)], [], {}, "")
 
     return build
 
@@ -452,7 +452,7 @@ async def test_a_write_replaces_the_head_under_its_lock_and_holds_its_job(
     conn = _WriteConn(written, head=_stored_head(), fields=[_stored_field()])
     _transaction(monkeypatch, conn)
     seen: list[Any] = []
-    job = await pg_records.write(
+    job, made = await pg_records.write(
         _build(seen),
         org="acme",
         namespace="team",
@@ -463,6 +463,7 @@ async def test_a_write_replaces_the_head_under_its_lock_and_holds_its_job(
     )
     steps = [s if isinstance(s, str) else (s[0], s[1].split()[0]) for s in written]
     assert steps == [
+        ("execute", "SET"),  # the lock waits bounded
         ("execute", "SELECT"),  # the record lock
         "version",
         ("fetchrow", "SELECT"),  # the head
@@ -482,11 +483,13 @@ async def test_a_write_replaces_the_head_under_its_lock_and_holds_its_job(
     assert closed["valid_to"] == NOW
     assert (new["record_id"], new["status"], new["version"]) == (NEW, "active", 10)
     assert [f["record_id"] for f in fields] == [NEW] and conflicts == []
-    head = written[5][2]
+    head = written[6][2]
     assert head[pg_records._HEAD.index("record_id")] == UUID(NEW)
     assert (job.token, job.attempts, job.kind) == (1, 1, pg_records.KIND)
-    held = written[7]
+    held = written[8]
     assert "'running', 1, 1" in held[1]
+    assert written[0][1].startswith("SET LOCAL lock_timeout")
+    assert made.record["record_id"] == UUID(NEW)
 
 
 async def test_a_writer_with_no_live_row_leaves_no_head(
@@ -497,7 +500,7 @@ async def test_a_writer_with_no_live_row_leaves_no_head(
     hold it after a write and the retirement."""
     conn = _WriteConn(written, head=_stored_head(), live=False)
     _transaction(monkeypatch, conn)
-    job = await pg_records.write(
+    job, _ = await pg_records.write(
         _build([]),
         org="acme",
         namespace="team",
@@ -525,7 +528,7 @@ async def test_a_first_write_of_a_key_has_nothing_to_supersede(
     conn = _WriteConn(written)
     _transaction(monkeypatch, conn)
     seen: list[Any] = []
-    job = await pg_records.write(
+    job, _ = await pg_records.write(
         _build(seen),
         org="acme",
         namespace="team",
@@ -541,13 +544,13 @@ async def test_a_first_write_of_a_key_has_nothing_to_supersede(
 
 
 class _Sent:
-    """ClickHouse inserts, refused while `down`."""
+    """The committed inserts of a send, refused while `down`."""
 
     def __init__(self, down: bool = False) -> None:
         self.tables: list[str] = []
         self.down = down
 
-    async def insert(self, table: str, rows: Any, settings: Any = None) -> None:
+    async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
         if self.down:
             raise ConnectionError("clickhouse down")
         self.tables.append(table)
@@ -571,16 +574,41 @@ def _held_job() -> jobs.Job:
 async def test_the_writer_sends_its_job_then_completes_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The job's pages go through the publish loop's insert, then the job is completed."""
+    from server.core import pg_lease
+
     sent, done = _Sent(), []
 
     async def complete(job: jobs.Job, **kw: Any) -> None:
+        assert sent.tables, "completed before its rows were sent"
         done.append(job.id)
-        raise jobs.JobLost()  # an erasure fenced it during the send: the write stands
 
-    monkeypatch.setattr(pg_records, "_default_client", lambda: sent)
+    monkeypatch.setattr(pg_lease, "insert", sent.insert)
     monkeypatch.setattr(jobs, "complete", complete)
     await pg_records.send(_held_job(), record_id=NEW)
     assert sent.tables == [pg_records.RECORDS, pg_records.FIELDS] and done == [UUID(int=1)]
+
+
+async def test_a_job_fenced_during_its_send_leaves_the_write_standing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An erasure's fence raised the token while the rows were sent: the fence waited the
+    send out and cleans after it, so the write answers as written."""
+    from server.core import pg_lease
+
+    sent = _Sent()
+
+    async def complete(job: jobs.Job, **kw: Any) -> None:
+        raise jobs.JobLost()
+
+    async def fail(job: jobs.Job, error: str, **kw: Any) -> None:
+        raise AssertionError("a sent job is not released")
+
+    monkeypatch.setattr(pg_lease, "insert", sent.insert)
+    monkeypatch.setattr(jobs, "complete", complete)
+    monkeypatch.setattr(jobs, "fail", fail)
+    await pg_records.send(_held_job(), record_id=NEW)
+    assert sent.tables == [pg_records.RECORDS, pg_records.FIELDS]
 
 
 async def test_a_send_that_fails_leaves_the_job_to_the_loop_and_says_the_write_stands(
@@ -597,7 +625,7 @@ async def test_a_send_that_fails_leaves_the_job_to_the_loop_and_says_the_write_s
     async def complete(job: jobs.Job, **kw: Any) -> None:
         raise AssertionError("a job whose send failed is not completed")
 
-    monkeypatch.setattr(pg_records, "_default_client", lambda: _Sent(down=True))
+    monkeypatch.setattr(pg_lease, "insert", _Sent(down=True).insert)
     monkeypatch.setattr(jobs, "fail", fail)
     monkeypatch.setattr(jobs, "complete", complete)
     with pytest.raises(pg_lease.PublicationPending) as raised:
@@ -684,12 +712,44 @@ async def test_the_reconcile_raises_a_head_above_the_projection_unless_it_was_re
     kept = pg_records.Prior(_record(PRIOR, version=3, record_id=PRIOR), [_field(PRIOR)])
     replaced = pg_records.Prior(_record(NEW, version=3, record_id=NEW), [])
     sent = await pg_records.republish("acme", "team", [(kept, 50), (replaced, 2)], [])
-    assert sent == 1
+    assert sent == (1, 0)
     assert [a[3] for a in raised] == [51, 11]  # above the projection's version, or a new one
     (job,) = [s for s in _statements(written) if "INSERT INTO loom.jobs" in s[1]]
     records, fields, _ = pg_records.decode_payload(_jsonb(job[2][7]))
     assert [(r["record_id"], r["version"]) for r in records] == [(PRIOR, 51)]
     assert [(f["record_id"], f["version"]) for f in fields] == [(PRIOR, 51)]
+
+
+async def test_the_reconcile_closes_a_record_only_while_its_key_keeps_the_head_it_read(
+    monkeypatch: pytest.MonkeyPatch, written: list[Any]
+) -> None:
+    """A write that committed between the reconcile's reads of the heads and of the
+    projection changed its key's head: the closings decided for that key are dropped, so
+    the write's record stays active. The heads are read again under the keys' locks."""
+    other = str(UUID(int=9))
+
+    class _Conn(_WriteConn):
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+            self.log.append(("fetch", sql, args))
+            # Now: `a` still has the head the repair saw, `b` a head written since, `c` one
+            # where the repair saw none, and `d` still none.
+            heads = {"a": PRIOR, "b": NEW, "c": NEW}
+            return [{"schema_name": "vendor", "memory_key": k, "rid": r} for k, r in heads.items()]
+
+    conn = _Conn(written)
+    _transaction(monkeypatch, conn)
+    closed = [
+        (_record(other, memory_key="a", status="superseded"), PRIOR),
+        (_record(NEW, memory_key="b", status="superseded"), PRIOR),
+        (_record(NEW, memory_key="c", status="tombstoned"), None),
+        (_record(other, memory_key="d", status="tombstoned"), None),
+    ]
+    assert await pg_records.republish("acme", "team", [], closed) == (0, 2)
+    lock, heads = _statements(written)[:2]
+    assert lock[1] == pg_records._LOCK_KEYS and heads[1].startswith("SELECT schema_name")
+    (job,) = [s for s in _statements(written) if "INSERT INTO loom.jobs" in s[1]]
+    records, _, _ = pg_records.decode_payload(_jsonb(job[2][7]))
+    assert sorted(r["memory_key"] for r in records) == ["a", "d"]
 
 
 # ---------------------------------------------------------------- memory.record.write
@@ -720,7 +780,7 @@ def record_write(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             [{**_field(PRIOR, field_type="string"), "value_string": "4"}],
         )
         seen["written"] = build(prior, 10)
-        return "job"
+        return "job", seen["written"]
 
     async def write_anonymous(written: pg_records.Written) -> str:
         seen["written"] = written

@@ -4,8 +4,9 @@ rows to the ClickHouse projection. The tables, the payload's layout and why a co
 is split by side are in docs/architecture/storage-layout.md, "Other heads".
 
 Every writer of a key takes the key's record lock (`RECORD_LOCK_KEY`) for its transaction:
-a purge of a key's heads takes it too, so a write commits before the purge, and is deleted
-and scrubbed with the rest, or after it, and finds no head of the removed records to fold.
+a purge of a key's heads and an erasure's page take it too, so a write commits before them,
+and its job is deleted, scrubbed or fenced with the rest, or after them, and finds no head
+of the removed records to fold.
 
 A record write holds its job from the commit that inserts it (`jobs.enqueue_held`) and sends
 it before it answers (`send`); a send that fails leaves the job to the publish loop.
@@ -22,10 +23,8 @@ from typing import Any, NamedTuple
 from uuid import UUID
 
 from server.core import jobs, pg, pg_lease
-from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import as_aware_utc, naive_utc_now_seconds, to_naive_utc
 from server.core.error_summary import error_summary
-from server.core.repo_base import _default_client
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.store.rows import next_version
@@ -40,19 +39,18 @@ CONFLICTS = "loom.memory_record_conflicts"
 # The writer of the decision records the extractor mines (agent, user_id, session_id).
 _EXTRACTOR = (EXTRACTOR_AGENT, "-", "-")
 
-# The advisory lock of one record key (`$1` the org, `$2` the namespace, `s` the schema,
+# The advisory lock of one record key (`$1` the org, `n` the namespace, `s` the schema,
 # `k` the key): every writer of the key holds it for its transaction.
-RECORD_LOCK_KEY = (
-    "hashtextextended('records/' || $1::text || '/' || $2::text || '/' || s || '/' || k, 0)"
-)
+RECORD_LOCK_KEY = "hashtextextended('records/' || $1::text || '/' || n || '/' || s || '/' || k, 0)"
 
-# The record locks of the (schema, key) pairs `$3`, `$4`, each once, in ascending order of
-# the lock key, so two holders of several never wait in a cycle: the sorted subquery feeds
-# the locks one row at a time.
+# The record locks of the (namespace, schema, key) triples `$2`, `$3`, `$4`, each once, in
+# ascending order of the lock key, so two holders of several never wait in a cycle: the
+# sorted subquery feeds the locks one row at a time. The erasure's page takes them with a
+# copy of this statement (`steps_pg._LOCK_RECORD_KEYS`, pinned equal in test_pg_authority).
 _LOCK_KEYS = (
     "SELECT count(pg_advisory_xact_lock(k)) FROM ("
     f"SELECT DISTINCT {RECORD_LOCK_KEY} AS k "
-    "FROM unnest($3::text[], $4::text[]) AS t(s, k) ORDER BY 1) AS keys"
+    "FROM unnest($2::text[], $3::text[], $4::text[]) AS t(n, s, k) ORDER BY 1) AS keys"
 )
 
 # A float that is not finite, which jsonb refuses as a number, and a time, which jsonb has
@@ -185,10 +183,11 @@ async def publish_rows(
 
 
 async def lock_keys(conn: Any, org: str, namespace: str, keys: Iterable[tuple[str, str]]) -> None:
-    """The record locks of the (schema, key) pairs, to the end of `conn`'s transaction, in
-    the order `_LOCK_KEYS` takes them whatever the order given."""
+    """The record locks of the namespace's (schema, key) pairs, to the end of `conn`'s
+    transaction, in the order `_LOCK_KEYS` takes them whatever the order given."""
     pairs = list(keys)
-    await conn.execute(_LOCK_KEYS, org, namespace, [s for s, _ in pairs], [k for _, k in pairs])
+    names = [namespace] * len(pairs)
+    await conn.execute(_LOCK_KEYS, org, names, [s for s, _ in pairs], [k for _, k in pairs])
 
 
 def _storable(*values: Any) -> bool:
@@ -442,11 +441,14 @@ class Prior(NamedTuple):
 
 class Written(NamedTuple):
     """What a record write builds: the new record's `memory_records` row, its
-    `memory_record_fields` rows and the conflict rows its fold found."""
+    `memory_record_fields` rows and the conflict rows its fold found, with what its answer
+    says of the fold: its summary and the record it superseded ('' for none)."""
 
     record: dict[str, Any]
     fields: list[dict[str, Any]]
     conflicts: list[dict[str, Any]]
+    fold: dict[str, Any]
+    superseded_id: str
 
 
 def _record(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -525,12 +527,6 @@ def retired(record: Mapping[str, Any]) -> dict[str, Any]:
     )
 
 
-def refuse_unstorable(record: Mapping[str, Any]) -> None:
-    """422 before any statement when the key or identity of a record write holds text
-    Postgres cannot store; its JSON and field values are held as JSON text."""
-    pg.refuse_unstorable({c: record[c] for c in _HEAD_TEXT if c != "record_json"})
-
-
 async def write(
     build: Callable[[Prior | None, int], Written],
     *,
@@ -541,7 +537,7 @@ async def write(
     close_at: datetime,
     now: datetime,
     live_writer: tuple[str, str, str] | None = None,
-) -> jobs.Job:
+) -> tuple[jobs.Job, Written]:
     """A keyed record write's commit, one transaction: the key's record lock, a version
     drawn under it (so the key's versions follow its commits), the head read with its field
     rows, `build(prior, version)` (the fold, in Python), the prior head deleted and its
@@ -549,8 +545,11 @@ async def write(
     commit owes ClickHouse, held by the writer (`jobs.enqueue_held`), which sends it
     (`send`). With `live_writer` (agent, user_id, session_id), a writer with no live row of
     the schema's kind at the key gets no head: the job carries the new record's active and
-    retired versions, as a write and the retirement after it leave them in ClickHouse."""
+    retired versions, as a write and the retirement after it leave them in ClickHouse.
+    Returns the job and what `build` made. A wait for the lock past
+    `pg_commit_lock_timeout_ms` answers a retryable 503 (`pg.bound_lock_waits`)."""
     async with pg.transaction() as conn:
+        await pg.bound_lock_waits(conn)
         await lock_keys(conn, org, namespace, [(schema_name, memory_key)])
         version = next_version()
         head = await conn.fetchrow(_HEAD_OF_KEY, org, namespace, schema_name, memory_key)
@@ -577,7 +576,7 @@ async def write(
         else:
             records.append(retired(written.record))
         payload = encode_payload(records, written.fields, written.conflicts)
-        return await _held(conn, org, namespace, payload)
+        return await _held(conn, org, namespace, payload), written
 
 
 async def write_anonymous(written: Written) -> jobs.Job:
@@ -597,14 +596,12 @@ async def _held(conn: Any, org: str, namespace: str, payload: dict[str, Any]) ->
 
 async def send(job: jobs.Job, **made: Any) -> None:
     """The writer's send of its held job's rows, under the job's lease, as the publish loop
-    sends a claimed job, then the job completed. A failed or cut send releases the job for
-    the loop and answers 503 PUBLICATION_PENDING (`committed`, with `made`); a job an
-    erasure or a redaction fenced during the send was waited out and cleaned after, so the
-    write stands."""
+    sends a claimed job (`pg_lease.send`), then the job completed. A failed or cut send
+    releases the job for the loop and answers 503 PUBLICATION_PENDING (`committed`, with
+    `made`); a job an erasure or a redaction fenced during the send was waited out and
+    cleaned after, so the write stands."""
     try:
-        with pg_lease.leased(job.deadline):
-            async for table, rows in publish_rows([job], settings.pg_publish_insert_rows):
-                await _default_client().insert(table, rows, settings=committed_insert_settings())
+        await pg_lease.send(publish_rows([job], settings.pg_publish_insert_rows), job.deadline)
     except Exception as e:  # noqa: BLE001 — the commit stands; the publish loop sends the job
         try:
             await jobs.fail(
@@ -924,19 +921,25 @@ async def republish(
     org: str,
     namespace: str,
     heads: Sequence[tuple[Prior, int]],
-    closed: Sequence[Mapping[str, Any]],
-) -> int:
+    closed: Sequence[tuple[Mapping[str, Any], str | None]],
+) -> tuple[int, int]:
     """The reconcile's repair of one namespace's projection, one transaction under the keys'
     record locks: each head of `heads` raised above the version the projection holds of its
     record (its second item) and sent again with its field rows, unless a write replaced it
-    since, and the `closed` versions of the active records it holds with no head, all in a
-    ready `record.publish` job. The heads sent again."""
+    since, and each of the `closed` versions of the active records it holds with no head,
+    unless a write changed its key's head since the repair read it (each comes with the head
+    record id the repair saw at its key, None for none), all in a ready `record.publish` job.
+    Returns the heads sent again and the records closed."""
     keys = [(p.record["schema_name"], p.record["memory_key"]) for p, _ in heads]
-    keys += [(r["schema_name"], r["memory_key"]) for r in closed]
-    records: list[Mapping[str, Any]] = list(closed)
+    keys += [(r["schema_name"], r["memory_key"]) for r, _ in closed]
+    records: list[Mapping[str, Any]] = []
     fields: list[dict[str, Any]] = []
     async with pg.transaction() as conn:
         await lock_keys(conn, org, namespace, keys)
+        if closed:
+            now = await _head_ids(conn, org, namespace, keys[len(heads) :])
+            records += [r for r, seen in closed if now.get(_key_of(r)) == seen]
+        shut = len(records)
         for prior, above in heads:
             version = max(next_version(), above + 1)
             raised = await conn.fetchval(
@@ -967,4 +970,24 @@ async def republish(
         if records:
             payload = encode_payload(records, fields)
             await jobs.enqueue(org, KIND, payload, namespace=namespace, conn=conn)
-    return len(records) - len(closed)
+    return len(records) - shut, shut
+
+
+def _key_of(record: Mapping[str, Any]) -> tuple[str, str]:
+    return str(record["schema_name"]), str(record["memory_key"])
+
+
+async def _head_ids(
+    conn: Any, org: str, namespace: str, keys: Sequence[tuple[str, str]]
+) -> dict[tuple[str, str], str]:
+    """The record id of each (schema_name, memory_key) pair's head, read in `conn`."""
+    rows = await conn.fetch(
+        "SELECT schema_name, memory_key, record_id::text AS rid FROM loom.records "
+        "WHERE org = $1 AND namespace = $2 "
+        "AND (schema_name, memory_key) IN (SELECT * FROM unnest($3::text[], $4::text[]))",
+        org,
+        namespace,
+        [s for s, _ in keys],
+        [k for _, k in keys],
+    )
+    return {(r["schema_name"], r["memory_key"]): r["rid"] for r in rows}

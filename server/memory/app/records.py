@@ -682,7 +682,6 @@ async def _write_in_postgres(
     )
     record_id = str(uuid.uuid4())
     now = naive_utc_now()
-    built: list[tuple[_RecordFold, pg_records.Written]] = []
 
     def build(prior: pg_records.Prior | None, version: int) -> pg_records.Written:
         survivor = None
@@ -708,12 +707,11 @@ async def _write_in_postgres(
             version=version,
             now=now,
         )
-        built.append((fold, pg_records.Written(row, rows, fold.conflict_rows)))
-        return built[-1][1]
+        return pg_records.Written(row, rows, fold.conflict_rows, fold.fold_out, fold.superseded_id)
 
     if memory_key:
         writer = (input.agent, input.user_id, input.session_id)
-        job = await pg_records.write(
+        job, written = await pg_records.write(
             build,
             org=input.org,
             namespace=input.namespace,
@@ -724,17 +722,17 @@ async def _write_in_postgres(
             live_writer=writer if retire_unless_live else None,
         )
     else:
-        job = await pg_records.write_anonymous(build(None, next_version()))
-    fold, written = built[-1]
+        written = build(None, next_version())
+        job = await pg_records.write_anonymous(written)
     await pg_records.send(job, record_id=record_id)
     return MemoryRecordWriteOutput(
         record_id=record_id,
         field_count=len(written.fields),
         memory_key=memory_key,
         key_source=key_source,
-        fold=fold.fold_out,
-        superseded_record_id=fold.superseded_id,
-        conflicts=len(fold.conflict_rows),
+        fold=written.fold,
+        superseded_record_id=written.superseded_id,
+        conflicts=len(written.conflicts),
     )
 
 

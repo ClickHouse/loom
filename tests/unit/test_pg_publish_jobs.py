@@ -109,7 +109,7 @@ def inserts(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, list[dict[str, A
     async def insert(table: str, rows: list[dict[str, Any]]) -> None:
         sent.append((table, rows))
 
-    monkeypatch.setattr(loop, "_insert", insert)
+    monkeypatch.setattr(pg_lease, "insert", insert)
     return sent
 
 
@@ -240,7 +240,7 @@ async def test_the_next_pass_claims_from_past_the_last_org_walked(
     async def insert(table: str, rows: list[dict[str, Any]]) -> None:
         clock.advance(10)  # the first round spends the pass's budget
 
-    monkeypatch.setattr(loop, "_insert", insert)
+    monkeypatch.setattr(pg_lease, "insert", insert)
     await loop.run([_publisher("a")], until=5.0)
     await loop.run([_publisher("a")], until=FAR)
     assert walked[:2] == [None, "b"]
@@ -328,11 +328,69 @@ async def test_a_refused_round_retries_its_jobs_after_a_doubling_backoff_and_goe
     monkeypatch.setattr(jobs, "claim_spread", queue.claim_spread)
     publishers = [_publisher("a", fail=ValueError("bad row")), _publisher("b")]
     run = await loop.run(publishers, until=FAR)
-    ((batch, error, delays),) = ended["retried"]
-    assert batch == failing and error == "ValueError"  # the class alone, never a row
-    assert delays == [5.0, 20.0, 300.0]
+    # Every half is refused too, down to each job alone.
+    assert [(batch, error, delays) for batch, error, delays in ended["retried"]] == [
+        ([failing[0]], "ValueError", [5.0]),  # the class alone, never a row
+        ([failing[1]], "ValueError", [20.0]),
+        ([failing[2]], "ValueError", [300.0]),
+    ]
     assert (run.retried, run.completed) == (3, 1)
     assert inserts == [("loom.b", [{"org": "o", "id": 7}])]
+
+
+async def test_a_job_clickhouse_refuses_holds_back_only_itself(
+    monkeypatch: pytest.MonkeyPatch, ended: dict[str, list[Any]]
+) -> None:
+    """A round's insert refused for one job's row is sent again in halves until that job
+    is alone: the others land and complete, and only it waits out a backoff."""
+    monkeypatch.setattr(settings, "pg_delivery_interval_seconds", 5)
+
+    async def refused(_e: BaseException, *, probe: bool) -> bool:
+        return False
+
+    sent: list[list[int]] = []
+
+    async def insert(table: str, rows: list[dict[str, Any]]) -> None:
+        if any(r["id"] == 3 for r in rows):
+            raise ValueError("a value the column cannot hold")
+        sent.append([r["id"] for r in rows])
+
+    monkeypatch.setattr(ch_errors, "refused_nothing", refused)
+    monkeypatch.setattr(pg_lease, "insert", insert)
+    batch = [_job(ids=[n]) for n in range(1, 6)]
+    monkeypatch.setattr(jobs, "claim_spread", _Queue({"a": list(batch)}).claim_spread)
+    run = await loop.run([_publisher("a")], until=FAR)
+    assert (run.claimed, run.completed, run.retried) == (5, 4, 1)
+    assert [ids for ids in sent] == [[1, 2], [4, 5]]
+    assert [b for b, _, _ in ended["retried"]] == [[batch[2]]]
+    assert sorted(j.payload["ids"][0] for b in ended["completed"] for j in b) == [1, 2, 4, 5]
+
+
+async def test_a_half_sent_once_clickhouse_refuses_nothing_releases_the_rest(
+    monkeypatch: pytest.MonkeyPatch, ended: dict[str, list[Any]]
+) -> None:
+    """A refused round whose first half then finds ClickHouse down stops the publishers:
+    both halves are due again after the interval, and nothing more is sent."""
+    monkeypatch.setattr(settings, "pg_delivery_interval_seconds", 5)
+    calls: list[int] = []
+
+    async def refused(e: BaseException, *, probe: bool) -> bool:
+        return isinstance(e, ConnectionError)
+
+    async def insert(table: str, rows: list[dict[str, Any]]) -> None:
+        calls.append(len(rows))
+        raise ValueError("refused") if len(calls) == 1 else ConnectionError("down")
+
+    monkeypatch.setattr(ch_errors, "refused_nothing", refused)
+    monkeypatch.setattr(pg_lease, "insert", insert)
+    batch = [_job(ids=[n], attempts=4) for n in range(1, 5)]
+    monkeypatch.setattr(jobs, "claim_spread", _Queue({"a": list(batch)}).claim_spread)
+    run = await loop.run([_publisher("a")], until=FAR)
+    assert calls == [4, 2] and (run.completed, run.retried) == (0, 4)
+    assert [(b, d) for b, _, d in ended["retried"]] == [
+        (batch[:2], [5.0, 5.0]),
+        (batch[2:], [5.0, 5.0]),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -409,10 +467,10 @@ async def test_an_insert_is_committed_and_split_by_the_live_partition_key(
 ) -> None:
     client = _Client(key)
     monkeypatch.setattr(ch, "get_client", lambda: client)
-    monkeypatch.setattr(loop, "_partitions", {})
-    await loop._insert("loom.projection", _ROWS)
-    await loop._insert("loom.projection", _ROWS[:1])
-    await loop._insert("loom.projection", [])  # a page whose ids were all deleted sends nothing
+    monkeypatch.setattr(pg_lease, "_partitions", {})
+    await pg_lease.insert("loom.projection", _ROWS)
+    await pg_lease.insert("loom.projection", _ROWS[:1])
+    await pg_lease.insert("loom.projection", [])  # a page whose ids were all deleted sends nothing
     assert [n for _, n, _ in client.inserts] == [*blocks, 1]
     assert {s["async_insert"] for _, _, s in client.inserts} == {0}
     assert client.reads == 1  # the key is read once per process

@@ -216,7 +216,7 @@ UNBOUNDED: dict[str, str] = {
     "server/tracker/app/similar.py::_BACKGROUND": _IN_FLIGHT,
     "server/tracker/domain/sources.py::_warned": _CODE_KEYED,
     "server/workers/pg_publish_jobs.py::_after": "code-keyed: one org per publish kind",
-    "server/workers/pg_publish_jobs.py::_partitions": "code-keyed: one entry per projection",
+    "server/core/pg_lease.py::_partitions": "code-keyed: one entry per projection",
     "source_worker/loom_source_worker/sync.py::_claim_failed_logged_at": _CODE_KEYED,
 }
 

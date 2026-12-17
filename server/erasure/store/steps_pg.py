@@ -39,10 +39,10 @@ write built from them (`loom.erased_documents`), and waits out the removed deliv
 publishers.
 
 `pg_records.delete` erases the record heads (`loom.records`) of the scope, their field rows
-going with them, a page of heads per transaction locked in key order; it runs before
-`pg_cell_jobs.delete`, whose fence waits out every run that may still send a record's rows
-to ClickHouse, and before `records.tombstone`, which then finds every row such a send
-landed.
+going with them, a page of heads per transaction under their keys' record locks; it runs
+before `pg_cell_jobs.delete`, whose fence waits out every run that may still send a
+record's rows to ClickHouse, and before `records.tombstone`, which then finds every row
+such a send landed.
 
 `pg_learnings.delete` erases the learnings queue (`loom.learning_candidates`,
 `loom.learning_supporters`) after the ClickHouse step `learnings_queue.delete`, a page of
@@ -906,25 +906,42 @@ async def delete_pg_cell_jobs_by_user(org: str, user_id: str) -> int:
 
 _RECORDS = "loom.records"
 _RECORD_FIELDS = "loom.record_fields"
+# The record locks of the (namespace, schema, key) triples $2, $3, $4 in the order every
+# writer of a record takes them: a copy of `pg_records._LOCK_KEYS`, which this layer cannot
+# import (pinned equal in test_pg_authority).
+_LOCK_RECORD_KEYS = (
+    "SELECT count(pg_advisory_xact_lock(k)) FROM (SELECT DISTINCT "
+    "hashtextextended('records/' || $1::text || '/' || n || '/' || s || '/' || k, 0) AS k "
+    "FROM unnest($2::text[], $3::text[], $4::text[]) AS t(n, s, k) ORDER BY 1) AS keys"
+)
 
 
 def _records_page(scope: str) -> str:
-    """A page of the scope's record heads ($3 of them), locked in key order and deleted,
-    their field rows with them (ON DELETE CASCADE)."""
-    return f"""
-WITH page AS (
-    SELECT org, namespace, schema_name, memory_key FROM loom.records
-    WHERE org = $1 AND {scope}
-    ORDER BY org, namespace, schema_name, memory_key LIMIT $3 FOR UPDATE)
-DELETE FROM loom.records r USING page
-WHERE r.org = page.org AND r.namespace = page.namespace AND r.schema_name = page.schema_name
-  AND r.memory_key = page.memory_key"""
+    """The keys of a page of the scope's record heads ($3 of them), in key order."""
+    return (
+        "SELECT namespace, schema_name, memory_key FROM loom.records "
+        f"WHERE org = $1 AND {scope} ORDER BY namespace, schema_name, memory_key LIMIT $3"
+    )
+
+
+def _delete_records(scope: str) -> str:
+    """The heads at the page's keys ($3, $4, $5) still in the scope, their field rows with
+    them (ON DELETE CASCADE)."""
+    return (
+        f"DELETE FROM loom.records WHERE org = $1 AND {scope} "
+        "AND (namespace, schema_name, memory_key) IN "
+        "(SELECT * FROM unnest($3::text[], $4::text[], $5::text[]))"
+    )
 
 
 async def _erase_records(org: str, namespaces: list[str] | None, user_id: str | None) -> int:
     """The scope's record heads out of Postgres, `pg_erasure_page_rows` a transaction, the
-    last page marking the step. A write of a record that commits after the last page is a
-    head the residue census counts, and the saga runs the step again."""
+    last page marking the step. Each page takes its keys' record locks before its delete,
+    as every writer of a key does, so a write that read one of its heads commits first and
+    the jobs step after this one fences the write's job, which carries the head as the
+    version it superseded; a write after the page finds no head. A write of a record that
+    commits after the last page is a head the residue census counts, and the saga runs the
+    step again."""
     scope, arg = (
         ("namespace = ANY($2::text[])", namespaces)
         if user_id is None
@@ -936,12 +953,17 @@ async def _erase_records(org: str, namespaces: list[str] | None, user_id: str | 
     async with pg.dedicated(session_class="long") as conn:
         while True:
             async with conn.transaction():
-                n = int((await conn.execute(_records_page(scope), org, arg, limit)).split()[-1])
-                if n < limit:
+                page = await conn.fetch(_records_page(scope), org, arg, limit)
+                if page:
+                    keys = [
+                        [r[c] for r in page] for c in ("namespace", "schema_name", "memory_key")
+                    ]
+                    await conn.execute(_LOCK_RECORD_KEYS, org, *keys)
+                    status = await conn.execute(_delete_records(scope), org, arg, *keys)
+                    removed += int(status.split()[-1])
+                if len(page) < limit:
                     await _mark_step(conn, org)
-            removed += n
-            if n < limit:
-                return removed
+                    return removed
 
 
 async def delete_pg_records_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
