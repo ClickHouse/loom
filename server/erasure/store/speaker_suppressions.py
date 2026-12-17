@@ -18,9 +18,9 @@ from server.erasure.store.mutations import delete_scoped
 from server.erasure.store.predicates import NS_EQ
 
 TABLE = "loom.speaker_suppressions"
-# The most active entries one namespace keeps. Not a setting: past it a speaker request is
-# refused (409 suppressions_full) and a read fails closed, never a partial list.
-MAX_ACTIVE_ENTRIES = 10_000
+# The most active entries one namespace keeps: past it a speaker request is refused (409
+# suppressions_full) and a read fails closed, never a partial list.
+MAX_ACTIVE_ENTRIES = 10_000  # not a setting: the documented bound
 _INSERT_SETTINGS = {"async_insert": 0, "wait_for_async_insert": 1}
 # Every column a decoder reads: the suppressor's columns, then the release's.
 _ACTIVE = (

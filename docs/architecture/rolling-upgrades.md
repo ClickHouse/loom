@@ -7731,7 +7731,21 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_machines.py` check N's side; the mixed-version gate does not check
      this rule.
 
-398. **A repository file moved to a new id replaces its former document** (no
+398. **A session-start pack leaves out of its sections only the memory `out_of_date`
+     lists, and a hit's code-link state is read from memory heads inside the read scope**
+     (no migration, no stored form): on N a session-start `context.pack` leaves out of
+     `memory_stack`, `memories` and `decisions` the memory `out_of_date` lists, by its
+     id, and prints another memory stored under the same key in its section; a search hit
+     that holds no id of a stored memory row (its head was not read or holds another
+     revision, or it is a shared copy) leaves by its key. On N the code-link state of a
+     hit (`code_state`) in `memory.search`, `memory.ask` and `context.pack` is read from
+     memory heads inside the request's read scope; that read changes no field of an
+     answer. A process answers by its own build, so this holds for every pack once every
+     process runs N. `tests/unit/test_context_pack_out_of_date.py` and
+     `tests/unit/test_read_scope_admission.py` check N's side; the mixed-version gate does
+     not check this rule.
+
+399. **A repository file moved to a new id replaces its former document** (no
      migration, no stored form): when an entry's id changes, N's ingest pass writes each
      file that has a document of the pass under another id, under no legal hold, as a
      write that retires one document, retires that document right after, and names the

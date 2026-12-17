@@ -402,6 +402,7 @@ def _readers() -> list[Any]:
 
     return [
         code_links.heads_by_identity,
+        code_links.served_heads,
         event_refs.cued_in_namespace,
         event_refs.has_cued_refs,
         worklist.ranked,
@@ -567,6 +568,32 @@ async def test_the_out_of_date_reads_carry_the_scope() -> None:
     )
     whole = await reads(WHOLE_NAMESPACE)
     assert not any("scope_" in sql or "scope_uid" in p for sql, p in whole.calls)
+
+
+async def test_the_heads_read_by_key_carries_the_scope() -> None:
+    """The served heads stored under a (namespace, key) pair: the read binds the user
+    under `own_user`, the session too under `own_session`, and over the whole namespace
+    its statement ends with the status predicate and takes the org and the keys alone."""
+    from server.memory.store import code_links
+
+    async def read(scope: ReadFilters) -> tuple[str, dict[str, Any]]:
+        ch = _CH()
+        await code_links.served_heads("o", [("n", "k")], scope=scope, ch=ch)
+        ((sql, params),) = ch.calls
+        return sql, params
+
+    served = "AND tombstoned_at IS NULL AND status IN ('active', 'conflicted')"
+    sql, params = await read(U1)
+    assert sql.endswith(served + " AND user_id = {scope_uid:String}")
+    assert params["scope_uid"] == "u1" and "scope_sid" not in params
+    sql, params = await read(S1)
+    assert sql.endswith(
+        served + " AND user_id = {scope_uid:String} AND session_id = {scope_sid:String}"
+    )
+    assert (params["scope_uid"], params["scope_sid"]) == ("u1", "s1")
+    sql, params = await read(WHOLE_NAMESPACE)
+    assert sql.endswith(served) and "scope_" not in sql
+    assert params == {"org": "o", "keys": [("n", "k")]}
 
 
 async def test_policy_decisions_carry_the_scope() -> None:

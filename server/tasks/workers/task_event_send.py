@@ -44,9 +44,8 @@ from server.workers.status import record_pass
 log = logging.getLogger(__name__)
 
 # Rows one round claims and sends in one insert: one part and one Keeper commit a round,
-# about one a second at the sized event rate. Not a setting: the round is what the claim,
-# the insert and the delete are sized for.
-ROUND_ROWS = 5000
+# about one a second at the sized event rate.
+ROUND_ROWS = 5000  # not a setting: what the claim, the insert and the delete are sized for
 _LAG_US = LAG_SECONDS * 1_000_000
 
 

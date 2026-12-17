@@ -677,8 +677,8 @@ A reference of more than 1,024 characters is refused. Three kinds of value are n
 by this rule. Registering a remote is stricter: `code.repo.add` and
 `code.repo.remote_branches` refuse an HTTPS URL with a user name, and any URL with a
 password, a query or a fragment, and take the access token in its own field. A tracker
-source's `repos` and `loom tracker-feed --repo` take an allowlisted `owner/name`, and
-`repo` of `conversation.search` takes a repository id.
+source's `repos` and `loom tracker-feed configure|sync|documents --repo` take an
+allowlisted `owner/name`, and `repo` of `conversation.search` takes a repository id.
 
 ## Failure modes
 

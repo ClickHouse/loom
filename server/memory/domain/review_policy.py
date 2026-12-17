@@ -268,6 +268,7 @@ ROUTES: tuple[Route, ...] = (
         (
             "decision.outcome",
             "decision.record",
+            "hypothesis.record",
             "memory.import_curated",
             "memory.pin",
             "memory.set",
@@ -279,6 +280,7 @@ ROUTES: tuple[Route, ...] = (
             "profile.replace",
             "profile.set",
             "question.answer",
+            "requirement.record",
             "run.complete",
         ),
         "writes through memory.set: a new key is stored as a proposal, and a key that "
@@ -387,6 +389,13 @@ ROUTES: tuple[Route, ...] = (
     ),
     Route(
         ADDS_NOTHING,
+        ("decision.review",),
+        "a writer who is not a person may only confirm, which writes the attestation of the "
+        "content the decision serves; a correction, a mark and a withdraw are a person's: "
+        "allowed",
+    ),
+    Route(
+        ADDS_NOTHING,
         ("memory.instructions_sync",),
         "records which memories a repository's instruction files carry, so a session in that "
         "repository is served them through its file instead of recall: allowed",
@@ -427,6 +436,8 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
         (
             "admin.users",
             "curator.status",
+            "erasure.speaker_preview",
+            "erasure.suppressions_list",
             "grants.list_invites",
             "inbox.principals",
             "instance.transfer.get",
@@ -460,6 +471,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "org.model_calls",
             "org.retention",
             "org.sso.get",
+            "usage.month",
             "webhook.deliveries",
             "webhook.list",
         ),
@@ -480,6 +492,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
     (
         NOT_SERVED,
         (
+            "code.draft_doc",
             "knowledge.gaps.draft",
             "knowledge.suites.add_draft",
             "knowledge.suites.dismiss_drafts",
@@ -532,6 +545,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "entity.decide",
             "erasure.export",
             "erasure.request",
+            "erasure.suppressions_remove",
             "extraction_policy.clear",
             "extraction_policy.set",
             "grants.accept_invite",
@@ -568,6 +582,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "knowledge.query_history.add",
             "knowledge.query_history.remove",
             "knowledge.reports.evidence",
+            "knowledge.reports.request_removal",
             "knowledge.reports.submit",
             "knowledge.reports.update",
             "knowledge.restore",
@@ -580,6 +595,8 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "knowledge.source.push_confirm",
             "knowledge.source.remove",
             "knowledge.source.rotate",
+            "knowledge.source.set_retention",
+            "knowledge.source.set_rules",
             "knowledge.source.sync_now",
             "knowledge.source.update",
             "knowledge.source.worker.claim",
@@ -638,6 +655,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "run.begin",
             "run.intent",
             "run.progress",
+            "session.brief_close",
             "session.brief_delete",
             "session.brief_save",
             "stewardship.assign",
