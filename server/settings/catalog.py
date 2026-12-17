@@ -2937,6 +2937,12 @@ class KnowledgeSettings(BaseModel):
     # goes first.
     knowledge_query_history_max_breakers: int = Field(default=1000, ge=1, le=100000)
 
+    # ---- knowledge reports ----
+    # Under the Postgres authority, the most reports one page or fold of knowledge.reports.list
+    # reads from its index before it applies the other filters; past it the answer says
+    # truncated. ClickHouse-only reads the namespace whole.
+    knowledge_reports_scan_cap: Annotated[int, LIVE] = Field(default=20_000, ge=1)
+
     # ---- chunking ----
     # Sliding-window chunking on knowledge.add/upsert, in characters.
     # chunk_size 0 = one chunk per doc (hurts long-form retrieval). Smaller

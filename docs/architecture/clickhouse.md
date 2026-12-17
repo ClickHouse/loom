@@ -2551,6 +2551,14 @@ versions.
   candidate review lease. An invalidated model attempt instead removes only its own
   candidate versions through a lightweight `DELETE FROM`, bounded by the claim version,
   so it cannot remove a later review decision.
+- **A copied removal request's note**: under the Postgres authority a knowledge report is a
+  Postgres head, and the ClickHouse versions the first boot copied stay, frozen. When a
+  speaker erasure's finish replaces the note of such a request (`copied_at` set), one
+  `ALTER TABLE loom.knowledge_reports UPDATE problem = …` with `mutations_sync = 2`
+  rewrites the note in every frozen version of that report before the head changes, so a
+  failed rewrite leaves the head to retry from. No build writes a later ClickHouse version
+  that a merge would keep in their place ([knowledge
+  reports](knowledge-reports.md#storage)).
 - **Orphaned vector retirement** deletes cache versions below the caller's cutoff by
   the complete vector sort key, across all creation partitions. A missing authoritative
   source or matching erasure policy cannot be represented by a newly inserted marker:

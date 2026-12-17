@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any
@@ -627,6 +627,18 @@ _REPORT_SCRUB = (
 )
 
 
+@asynccontextmanager
+async def _report_fence(org: str, ch: _CHClient | None) -> AsyncIterator[Callable[[bool], None]]:
+    """The reports' write fence, which ClickHouse-only writers write inside. Under the
+    Postgres authority no build writes the ClickHouse table, so none is taken: its rows are
+    the ones the first boot copied, frozen, and `pg_reports.delete` erases the heads."""
+    if pg.enabled():
+        yield lambda _: None
+        return
+    async with lease_writes.fenced(report_writer_lease_name(org), ch=ch) as uncertain:
+        yield uncertain
+
+
 async def delete_knowledge_reports_by_user(
     org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
@@ -636,7 +648,7 @@ async def delete_knowledge_reports_by_user(
     and counts in sequence: a replica behind an acknowledged report counts none."""
     params = {"spellings": list(spellings)}
     where = f"org = {{org:String}} AND {REPORT_MAINTAINED}"
-    async with lease_writes.fenced(report_writer_lease_name(org), ch=ch) as uncertain:
+    async with _report_fence(org, ch) as uncertain:
         uncertain(True)
         with sequential_reads():
             n = await delete_scoped(
@@ -660,7 +672,7 @@ async def delete_knowledge_reports_by_namespace(
 ) -> int:
     """Runs inside the reports' write fence, after any write in flight, and counts in
     sequence, as the user step does."""
-    async with lease_writes.fenced(report_writer_lease_name(org), ch=ch) as uncertain:
+    async with _report_fence(org, ch) as uncertain:
         uncertain(True)
         with sequential_reads():
             n = await delete_scoped(

@@ -415,7 +415,9 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
         assert k == {"session_class": "long"}
         yield _Conn()
 
-    async def held_reports(org: str, pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
+    async def held_reports(
+        _conn: Any, org: str, pairs: list[tuple[str, str]]
+    ) -> set[tuple[str, str]]:
         assert org == "o" and pairs == [("a", "gone"), ("a", "held")]
         return {("a", "held")}
 

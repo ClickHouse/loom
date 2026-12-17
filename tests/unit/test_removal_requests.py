@@ -20,7 +20,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.core import ch
+from server.core import ch, pg
 from server.core.errors import NotFoundError, OverloadedError, ValidationError
 from server.erasure.app import handlers as erasure_handlers
 from server.erasure.app import hold_waits, speaker_saga
@@ -35,6 +35,7 @@ from server.knowledge.app import removal_requests as app
 from server.knowledge.app import reports as reports_app
 from server.knowledge.domain import reports as rules
 from server.knowledge.domain.removals import Removal
+from server.knowledge.store import pg_reports
 from server.knowledge.store import reports as reports_store
 
 ORG, NS = "acme", "team"
@@ -83,6 +84,13 @@ class _World:
         self.copies_asked: list[Any] = []
         # The people each fenced write waited for, in the order written.
         self.fenced: list[set[str]] = []
+        # Under the Postgres authority: the reports the first boot copied, the frozen notes
+        # rewritten, changes another writer makes to a head before a write lands, and the
+        # writes in order.
+        self.copied: set[str] = set()
+        self.rewritten: list[str] = []
+        self.moves: list[dict[str, Any]] = []
+        self.writes: list[str] = []
 
     # reports_store
     async def latest(self, org: str, namespace: str, report_id: str, **_: Any) -> Any:
@@ -269,6 +277,60 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     monkeypatch.setattr(speaker_decisions, "cited_documents", cited)
     return w
+
+
+@pytest.fixture
+def pg_world(world: _World, monkeypatch: pytest.MonkeyPatch) -> _World:
+    """`world` under the Postgres authority: a report is a head, its first version an
+    insert a filing of the same request meets, a later one written while the head is at
+    the version read; no claim and no fence."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+
+    async def committed(
+        org: str, namespace: str, started_s: int, people: set[str], **kw: Any
+    ) -> Any:
+        assert (kw["lock_key"], kw["busy"]) == (pg.REPORTS_LOCK_KEY, pg_reports.ReportsBusy)
+        world.fenced.append(set(people))
+        return await kw["write"](None)
+
+    async def insert_new(conn: Any, row: dict[str, Any]) -> int | None:
+        if row["report_id"] in world.rows:
+            return None
+        world.writes.append(row["report_id"])
+        await world.insert_version(row)
+        return 1
+
+    async def update_at_version(conn: Any, row: dict[str, Any], read_version: int) -> bool:
+        head = world.rows[row["report_id"]]
+        if world.moves:
+            head.update(world.moves.pop(0), version=head["version"] + 1)
+        if head["version"] != read_version:
+            return False
+        world.writes.append(row["report_id"])
+        await world.insert_version(row)
+        return True
+
+    async def copied(org: str, namespace: str, report_id: str) -> bool:
+        return report_id in world.copied
+
+    async def rewrite(org: str, namespace: str, report_id: str) -> None:
+        world.writes.append(f"frozen:{report_id}")
+        world.rewritten.append(report_id)
+
+    def no_claim(name: str) -> Any:
+        raise AssertionError(f"a claim under the Postgres authority: {name}")
+
+    async def no_fence(*args: Any, **kw: Any) -> None:
+        raise AssertionError("a write fence under the Postgres authority")
+
+    monkeypatch.setattr(record_writes, "committed", committed)
+    monkeypatch.setattr(pg_reports, "insert_new", insert_new)
+    monkeypatch.setattr(pg_reports, "update_at_version", update_at_version)
+    monkeypatch.setattr(pg_reports, "copied", copied)
+    monkeypatch.setattr(reports_store, "rewrite_frozen_note", rewrite)
+    monkeypatch.setattr(record_writes, "claim", no_claim)
+    monkeypatch.setattr(record_writes, "fenced_insert", no_fence)
+    return world
 
 
 def _ask(**over: Any) -> Any:
@@ -1011,3 +1073,110 @@ def test_the_removal_id_hashes_no_note() -> None:
         {**row, "problem": "b"}
     )
     assert app._removal_report_id(row) != app._removal_report_id({**row, "reporter": BOB})
+
+
+# ---- under the Postgres authority ------------------------------------------------------
+
+
+async def test_a_postgres_request_inserts_its_head_with_no_claim(pg_world: _World) -> None:
+    out = await _ask(note="Please.")
+    assert out.state == "open" and pg_world.writes == [out.report_id]
+    row = pg_world.rows[out.report_id]
+    assert (row["version"], row["reporter"], row["problem"]) == (1, ANA, "Please.")
+    assert pg_world.fenced == [{ANA, "-"}]
+
+
+async def test_a_postgres_request_that_meets_another_filing_answers_its_state(
+    pg_world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a request whose insert met the head another filing left answers 'open':
+    that filing may have been taken since."""
+    first = await _ask()
+    pg_world.rows[first.report_id] |= {"state": "taken", "version": 2}
+    stored = pg_world.latest
+    reads = iter([None])
+
+    async def late(org: str, namespace: str, report_id: str, **kw: Any) -> Any:
+        # The early read misses the other filing, which lands before the insert.
+        return next(reads, None) or await stored(org, namespace, report_id, **kw)
+
+    monkeypatch.setattr(reports_store, "latest", late)
+    again = await _ask()
+    assert (again.report_id, again.state) == (first.report_id, "taken")
+    assert pg_world.writes == [first.report_id]
+
+
+async def test_a_declined_postgres_request_asked_again_reopens_at_the_version_read(
+    pg_world: _World,
+) -> None:
+    first = await _ask(note="Please.")
+    declined = rules.resolution_action_text("declined", "", "kept for the audit")
+    pg_world.rows[first.report_id] |= {
+        "state": "dismissed",
+        "resolution_action": declined,
+        "reason": "kept for the audit",
+        "reason_by": OLGA,
+        "assignee": OLGA,
+        "version": 2,
+    }
+    again = await _ask(note="It names my health.")
+    assert again.state == "open"
+    row = pg_world.rows[first.report_id]
+    assert (row["version"], row["state"], row["problem"]) == (3, "open", "It names my health.")
+    # Asked again while another writer reopened it: the request answers the head it read.
+    pg_world.rows[first.report_id] |= {"state": "dismissed"}
+    pg_world.moves.append({"state": "open"})
+    count = len(pg_world.writes)
+    assert (await _ask(note="Again.")).state == "open"
+    assert len(pg_world.writes) == count
+
+
+async def test_finishing_a_copied_request_rewrites_its_frozen_note_before_its_head(
+    pg_world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a speaker erasure's finish replaces the note of a request the first boot
+    copied in its Postgres head alone: the frozen ClickHouse versions would keep the words.
+    The rewrite runs first, so a failed one leaves the request taken, to retry from."""
+    _taken_by_erasure(pg_world, "rep-1")
+    _taken_by_erasure(pg_world, "rep-2")
+    pg_world.copied = {"rep-1"}
+    assert await app.finish_by_erasure(ORG, ERASURE) == 2
+    assert pg_world.writes == ["frozen:rep-1", "rep-1", "rep-2"]
+    assert pg_world.rows["rep-1"]["problem"] == rules.NOTE_REMOVED
+
+    _taken_by_erasure(pg_world, "rep-3")
+    pg_world.copied = {"rep-3"}
+    monkeypatch.setattr(
+        reports_store, "rewrite_frozen_note", AsyncMock(side_effect=RuntimeError("down"))
+    )
+    assert await app.finish_by_erasure(ORG, ERASURE) == 0
+    assert pg_world.rows["rep-3"]["state"] == "taken"
+
+
+async def test_a_postgres_take_reads_no_head_again_and_a_moved_head_is_busy(
+    pg_world: _World,
+) -> None:
+    pg_world.report()
+    pg_world.person = OLGA
+    report = await app.report_for_erasure(ORG, [NS], "rep-1")
+    reads = pg_world.reads
+    await app.take_for_erasure(report, ERASURE)
+    assert pg_world.reads == reads and pg_world.rows["rep-1"]["state"] == "taken"
+    pg_world.report(report_id="rep-2")
+    report = await app.report_for_erasure(ORG, [NS], "rep-2")
+    pg_world.moves.append({"state": "needs_evidence"})
+    with pytest.raises(OverloadedError):
+        await app.take_for_erasure(report, ERASURE)
+    assert pg_world.rows["rep-2"]["state"] == "needs_evidence"
+
+
+async def test_a_postgres_finish_whose_head_keeps_moving_writes_nothing(
+    pg_world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A finisher, like a settle, answers None for a request whose head another writer kept
+    moving past the wait, as for a claim another change held."""
+    _taken_by_erasure(pg_world, "rep-1")
+    pg_world.moves.extend({"related": []} for _ in range(2))
+    monkeypatch.setattr(record_writes, "CLAIM_WAIT_S", 0.0)
+    assert await app.finish_by_erasure(ORG, ERASURE) == 0
+    assert pg_world.writes == [] and pg_world.rows["rep-1"]["state"] == "taken"

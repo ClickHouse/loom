@@ -5,7 +5,7 @@ supporter pages take their candidates' support counts down and remove the rules 
 leave unbacked, a row committed behind a page's read is counted and taken by the step's
 next run, the failover guard counts what the step would delete that was written after an
 erasure, and each read the step sends reaches its rows through an index. The drafts whose
-report is gone are checked against ClickHouse's `loom.knowledge_reports` (LOOM_CH_HOST)."""
+report is gone are checked against the reports' Postgres table."""
 
 from __future__ import annotations
 
@@ -19,7 +19,6 @@ import pytest
 from server.core import pg
 from server.erasure.store import steps_pg
 from server.settings import settings
-from tests.integration._in_process import stores
 from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
 
@@ -274,10 +273,10 @@ async def test_a_user_erasure_takes_the_support_down_and_the_rules_left_unbacked
 async def test_a_user_erasure_takes_the_drafts_whose_report_is_gone(
     admin: Any, monkeypatch: pytest.MonkeyPatch, user: str
 ) -> None:
-    """A draft whose report ClickHouse still holds is kept; one whose report the reports'
-    step deleted is deleted when pending and blanked when decided, its status read again
-    under the lock, so a draft decided after the read is blanked. The same holds for a user
-    id Postgres cannot store, whose reports ClickHouse held."""
+    """A draft whose report the reports' Postgres table still holds is kept; one whose
+    report the reports' step deleted is deleted when pending and blanked when decided, its
+    status read again under the lock, so a draft decided after the read is blanked. The
+    same holds for a user id Postgres cannot store."""
     org = unique_org("pg-learnings")
     draft = {"source_kind": "curator_draft", "memory_type": "definition"}
     for cid, report, status in (
@@ -292,29 +291,30 @@ async def test_a_user_erasure_takes_the_drafts_whose_report_is_gone(
     await _candidate(admin, org, "a", 5, source_resource_id="gap:x", **draft)
     held = steps_pg._held_reports
 
-    async def _decided_meanwhile(o: str, pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
-        found = await held(o, pairs)
+    async def _decided_meanwhile(
+        conn: Any, o: str, pairs: list[tuple[str, str]]
+    ) -> set[tuple[str, str]]:
+        found = await held(conn, o, pairs)
         await admin.execute(
             "UPDATE loom.learning_candidates SET status = 'rejected' WHERE candidate_id = $1",
             UUID(int=4),
         )
         return found
 
-    async with stores() as ch:
-        await ch.execute(
-            "INSERT INTO loom.knowledge_reports (org, namespace, report_id, version, kind, "
-            "state, problem, reporter, created_at) "
-            "VALUES ({org:String}, 'a', 'kept', 1, 'missing', 'open', 'p', 'r', now64(3))",
-            {"org": org},
-        )
-        residue = await steps_pg.pg_residue(org, "user_id", user)
-        assert residue["pg:loom.learning_candidates"] == 3
+    await admin.execute(
+        "INSERT INTO loom.knowledge_reports (org, namespace, report_id, version, kind, state, "
+        "problem, reporter, created_at, updated_at) "
+        "VALUES ($1, 'a', 'kept', 1, 'missing', 'open', '\"p\"', 'r', now(), now())",
+        org,
+    )
+    residue = await steps_pg.pg_residue(org, "user_id", user)
+    assert residue["pg:loom.learning_candidates"] == 3
 
-        monkeypatch.setattr(steps_pg, "_held_reports", _decided_meanwhile)
-        assert await steps_pg.delete_pg_learnings_by_user(org, user) == 3
-        monkeypatch.setattr(steps_pg, "_held_reports", held)
-        residue = await steps_pg.pg_residue(org, "user_id", user)
-        assert residue["pg:loom.learning_candidates"] == 0
+    monkeypatch.setattr(steps_pg, "_held_reports", _decided_meanwhile)
+    assert await steps_pg.delete_pg_learnings_by_user(org, user) == 3
+    monkeypatch.setattr(steps_pg, "_held_reports", held)
+    residue = await steps_pg.pg_residue(org, "user_id", user)
+    assert residue["pg:loom.learning_candidates"] == 0
     rows = await admin.fetch(
         "SELECT candidate_id, status, proposed_value, version FROM loom.learning_candidates "
         "WHERE org = $1 ORDER BY candidate_id",
@@ -366,19 +366,18 @@ async def test_the_failover_guard_counts_the_learnings_written_after_an_erasure(
     )
     completed = await admin.fetchval("SELECT now() - interval '1 hour'")
     step = {"pg_learnings.delete"}
-    async with stores() as ch:
-        await ch.execute(
-            "INSERT INTO loom.knowledge_reports (org, namespace, report_id, version, kind, "
-            "state, problem, reporter, created_at) "
-            "VALUES ({org:String}, 'b', 'kept', 1, 'missing', 'open', 'p', 'r', now64(3))",
-            {"org": org},
-        )
-        assert await steps_pg.pg_written_after(org, "namespace", ["a"], completed, step) == 4
-        assert await steps_pg.pg_written_after(org, "namespace", ["b"], completed, step) == 3
-        assert await steps_pg.pg_written_after(org, "user_id", "u1", completed, step) == 1 + 2
-        assert await steps_pg.pg_written_after(org, "user_id", "u\x00", completed, step) == 2
-        other = {"pg_memory.delete"}
-        assert await steps_pg.pg_written_after(org, "user_id", "u1", completed, other) == 0
+    await admin.execute(
+        "INSERT INTO loom.knowledge_reports (org, namespace, report_id, version, kind, state, "
+        "problem, reporter, created_at, updated_at) "
+        "VALUES ($1, 'b', 'kept', 1, 'missing', 'open', '\"p\"', 'r', now(), now())",
+        org,
+    )
+    assert await steps_pg.pg_written_after(org, "namespace", ["a"], completed, step) == 4
+    assert await steps_pg.pg_written_after(org, "namespace", ["b"], completed, step) == 3
+    assert await steps_pg.pg_written_after(org, "user_id", "u1", completed, step) == 1 + 2
+    assert await steps_pg.pg_written_after(org, "user_id", "u\x00", completed, step) == 2
+    other = {"pg_memory.delete"}
+    assert await steps_pg.pg_written_after(org, "user_id", "u1", completed, other) == 0
 
 
 def _plan(plan: dict[str, Any]) -> list[dict[str, Any]]:

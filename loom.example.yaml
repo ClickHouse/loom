@@ -3522,6 +3522,13 @@ settings:
   # recently goes first. [restart]
   # knowledge_query_history_max_breakers: 1000
 
+  # --- knowledge reports ---
+
+  # Under the Postgres authority, the most reports one page or fold of
+  # knowledge.reports.list reads from its index before it applies the other filters;
+  # past it the answer says truncated. ClickHouse-only reads the namespace whole. [live]
+  # knowledge_reports_scan_cap: 20000
+
   # --- chunking ---
 
   # Sliding-window chunking on knowledge.add/upsert, in characters. chunk_size 0 = one

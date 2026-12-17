@@ -65,7 +65,9 @@ async def open_reports(
     total = (await open_report_counts(org, namespace)).total
     if limit == 0:
         return total, False, []
-    rows = await reports_store.list_reports(
+    # The open walk matches every row it reads and stops at the limit, so it is never
+    # capped.
+    page = await reports_store.list_reports(
         org,
         namespace,
         states=list(OPEN_STATES),
@@ -77,6 +79,7 @@ async def open_reports(
         limit=limit,
         oldest_first=True,
     )
+    rows = page.rows
     own = [
         str(r["target_key"])
         for r in rows

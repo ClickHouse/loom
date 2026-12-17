@@ -1566,7 +1566,7 @@ async def _orphan_drafts(
             )
             for r in rows
         ]
-        held = await _held_reports(org, sorted({(ns, report) for ns, _, report in drafts}))
+        held = await _held_reports(conn, org, sorted({(ns, report) for ns, _, report in drafts}))
         if orphans := [(ns, cid) for ns, cid, report in drafts if (ns, report) not in held]:
             yield orphans
         if len(rows) < _LEARNINGS_BATCH:
@@ -1574,22 +1574,20 @@ async def _orphan_drafts(
         after = [drafts[-1][0], drafts[-1][1]]
 
 
-async def _held_reports(org: str, pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
-    """The (namespace, report id) pairs `loom.knowledge_reports` still holds, any version,
-    read in sequence: on a replica behind an acknowledged report, the draft that answers
-    it would read as an orphan."""
-    from server.core.ch import get_client, sequential_reads
-    from server.core.repo_base import query_all_sliced
-
-    with sequential_reads():
-        rows = await query_all_sliced(
-            get_client(),
-            "SELECT DISTINCT namespace, report_id FROM loom.knowledge_reports "
-            "WHERE org = {org:String} "
-            "AND (namespace, report_id) IN {pairs:Array(Tuple(String, String))}",
-            {"org": org, "pairs": pairs},
-            "pairs",
-        )
+async def _held_reports(conn: Any, org: str, pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
+    """The (namespace, report id) pairs the reports' Postgres table holds, read on the
+    walk's connection: under the Postgres authority every report is a head there, the
+    ones the first boot copied included, so a draft answering a report filed since is not
+    an orphan."""
+    if not pairs:
+        return set()
+    rows = await conn.fetch(
+        f"SELECT namespace, report_id FROM {_REPORTS} WHERE org = $1 "
+        "AND (namespace, report_id) IN (SELECT * FROM unnest($2::text[], $3::text[]))",
+        org,
+        [ns for ns, _ in pairs],
+        [report_id for _, report_id in pairs],
+    )
     return {(str(r["namespace"]), str(r["report_id"])) for r in rows}
 
 

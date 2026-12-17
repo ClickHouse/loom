@@ -266,7 +266,7 @@ async def test_a_mirrored_copy_is_a_target_without_an_address() -> None:
         False,
     )
     # The store's rows hold neither the address nor the copy of the mirrored document.
-    rows = await reports_store.open_on_targets(org, NS, CAP)
+    rows = (await reports_store.open_on_targets(org, NS, CAP)).rows
     assert COPY_A not in repr(rows) and repr(rows).count(ADDRESS) == 1
 
 

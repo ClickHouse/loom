@@ -538,9 +538,10 @@ async def _reported(org: str, ns: str, limit: int) -> tuple[list[_Listed], Curat
     namespace holds, `limit` of them. A report names one row identity, and the fact
     listed is the row at it: a target with no accepted row there, a mirrored copy and an
     address the namespace holds no document at are counted as not listed. With more
-    targets than the scan cap nothing is listed and no memory is read; with a report
-    read that failed nothing is counted either, and the answer says so: a count of 0
-    would read as no open report."""
+    targets than the scan cap, or under the Postgres authority more open reports on them
+    than `knowledge_reports_scan_cap`, nothing is listed and no memory is read; with a
+    report read that failed nothing is counted either, and the answer says so: a count
+    of 0 would read as no open report."""
     try:
         counts, found = await asyncio.gather(
             open_report_counts(org, ns), reported_targets(org, ns, store.SCAN_CAP)

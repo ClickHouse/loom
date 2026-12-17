@@ -495,6 +495,12 @@ def _knowledge_schema_checks(ch: Any, unfinished: Unfinished) -> Step:
     return schema_checks_boot.mode_step(ch, unfinished)
 
 
+def _knowledge_reports(ch: Any, unfinished: Unfinished) -> Step:
+    from server.knowledge.app import reports_boot
+
+    return reports_boot.mode_step(ch, unfinished)
+
+
 def _copy_vector_state(ch: Any, unfinished: Unfinished) -> Step:
     from server.knowledge.app import vector_state_boot
 
@@ -534,6 +540,8 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
     # The learnings queue, whose ClickHouse rows stay.
     "learnings_copied": _learnings_copied,
     "heads_copied:knowledge_schema_checks": _knowledge_schema_checks,
+    # The knowledge reports' heads, whose ClickHouse rows stay.
+    "heads_copied:knowledge_reports": _knowledge_reports,
     # The document vector index state, before a worker's orphan sweep reads its method rows.
     "state_copied:chunk_vector_state": _copy_vector_state,
     "table_copied:auth_attempts": _copy_auth_attempts,

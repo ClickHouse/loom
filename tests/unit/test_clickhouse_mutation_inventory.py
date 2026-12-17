@@ -114,6 +114,10 @@ _EXPECTED_MUTATIONS = Counter(
         # Historical definition redaction scrubs every private candidate version,
         # including status copies; a replacement row leaves the copied text in history.
         ("server/memory/store/learnings.py", "learnings_queue", "UPDATE"): 1,
+        # Under the Postgres authority a speaker erasure's finish replaces the note of a
+        # removal request the first boot copied in its frozen versions too, before its head:
+        # no later version is written there to take their place. Rare, waited for.
+        ("server/knowledge/store/reports.py", "knowledge_reports", "UPDATE"): 1,
         # Expiry sweep `demote`: clears expires_at and lowers
         # confidence on the key's embedding rows in place — the same mirror
         # memory.touch performs; the memory-table side is a version row.

@@ -34,6 +34,7 @@ import time
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from typing import Any, Literal
 
+from server.core import pg
 from server.core.datetimes import naive_utc_now
 from server.core.errors import AuthInsufficientError, NotFoundError, ValidationError
 from server.erasure.app import hold_waits
@@ -109,6 +110,8 @@ async def handle_knowledge_reports_request_removal(
     existing = await reports_store.latest(input.org, input.namespace, report_id)
     if existing is not None and existing["state"] != "dismissed":
         return KnowledgeReportsRequestRemovalOutput(report_id=report_id, state=existing["state"])
+    if pg.enabled():
+        return await _filed_in_postgres(row, existing, started_s)
     async with record_writes.claim(
         reports.claim_name(input.org, input.namespace, report_id)
     ) as held:
@@ -119,12 +122,38 @@ async def handle_knowledge_reports_request_removal(
             return KnowledgeReportsRequestRemovalOutput(
                 report_id=report_id, state=existing["state"]
             )
-        if existing is not None:
-            row = _reopened(existing, row)
-        await reports.write_version(
-            row, row["reporter"], started_s, {row["reporter"], row["user_id"]}
-        )
+        version = row if existing is None else _reopened(existing, row)
+        people = {version["reporter"], version["user_id"]}
+        await reports.write_version(version, version["reporter"], started_s, people, read=existing)
     return KnowledgeReportsRequestRemovalOutput(report_id=report_id, state="open")
+
+
+async def _filed_in_postgres(
+    row: dict[str, Any], existing: dict[str, Any] | None, started_s: int
+) -> KnowledgeReportsRequestRemovalOutput:
+    """A request under the Postgres authority, with no claim: a new one is the insert of
+    its first version, a declined one asked again its next version over the head read.
+    A write that finds the head moved reads it again and decides again, a repeat answering
+    its state, until CLAIM_WAIT_S has passed."""
+    org, namespace, report_id = row["org"], row["namespace"], row["report_id"]
+    deadline = time.monotonic() + record_writes.CLAIM_WAIT_S
+    while True:
+        if existing is not None and existing["state"] != "dismissed":
+            return KnowledgeReportsRequestRemovalOutput(
+                report_id=report_id, state=existing["state"]
+            )
+        version = row if existing is None else _reopened(existing, row)
+        people = {version["reporter"], version["user_id"]}
+        try:
+            await reports.write_version(
+                version, version["reporter"], started_s, people, read=existing
+            )
+        except reports.HeadMoved:
+            if time.monotonic() >= deadline:
+                raise reports.busy() from None
+            existing = await reports_store.latest(org, namespace, report_id)
+            continue
+        return KnowledgeReportsRequestRemovalOutput(report_id=report_id, state="open")
 
 
 def request_audit_subject(
@@ -418,7 +447,7 @@ async def _write_next_version(
         "updated_at": naive_utc_now(),
     }
     people = {*reports.people_named(row), *reports.people_named(next_row), writer}
-    await reports.write_version(next_row, writer, started_s, people)
+    await reports.write_version(next_row, writer, started_s, people, read=row)
     return next_row
 
 
@@ -439,20 +468,28 @@ async def _rewrite_taken_by(
     changes: Callable[[dict[str, str]], dict[str, Any] | None],
 ) -> dict[str, Any] | None:
     """Write the request's next version with `changes(action)` if it is still taken by
-    the speaker erasure `erasure_id`, under its claim. Answers the version written, None
-    when nothing was (another erasure took it over, an admin changed it, `changes`
-    answered None, or another change holds its claim)."""
+    the speaker erasure `erasure_id`, under its claim (`reports.turn`). Answers the version
+    written, None when nothing was (another erasure took it over, an admin changed it,
+    `changes` answered None, or another change holds its claim or kept moving its head)."""
     started_s = int(time.time())
-    async with record_writes.claim(reports.claim_name(org, namespace, report_id)) as held:
-        if not held:
-            log.warning("removal request %s not changed: another change holds it", report_id)
-            return None
-        row = await reports_store.latest(org, namespace, report_id)
-        action = _taken_for(row, ("speaker_erasure",))
-        if row is None or action is None or action["ref"] != erasure_id:
-            return None
-        update = changes(action)
-        return None if update is None else await _write_next_version(row, update, started_s)
+
+    async def change() -> dict[str, Any] | None:
+        async with reports.turn(org, namespace, report_id) as held:
+            if not held:
+                log.warning("removal request %s not changed: another change holds it", report_id)
+                return None
+            row = await reports_store.latest(org, namespace, report_id)
+            action = _taken_for(row, ("speaker_erasure",))
+            if row is None or action is None or action["ref"] != erasure_id:
+                return None
+            update = changes(action)
+            return None if update is None else await _write_next_version(row, update, started_s)
+
+    try:
+        return await reports.rereading(change)
+    except reports.HeadMoved:
+        log.warning("removal request %s not changed: another change holds it", report_id)
+        return None
 
 
 async def finish(
@@ -496,9 +533,10 @@ type _RequestWrite = Callable[[str, str, str, str], Awaitable[dict[str, Any] | N
 async def _each_taken_by(org: str, erasure_id: str, write: _RequestWrite) -> int:
     """Call `write` on each removal request taken by the speaker erasure `erasure_id`, a
     page at a time: a page goes on after the last request of the one before, so a request
-    `write` leaves taken is read once. A write that fails (a write fence not taken in time,
-    a user erasure running) is logged and the next request still written, since the
-    erasure's hooks do not run again. Answers how many versions it wrote."""
+    `write` leaves taken is read once. A write that fails (a write fence or a report lock
+    not taken in time, a user erasure running) is logged and the next request still
+    written, since the erasure's hooks do not run again. Answers how many versions it
+    wrote."""
     written, after = 0, ("", "")
     while True:
         page = await reports_store.taken_by_erasure(org, erasure_id, after=after)
@@ -595,21 +633,29 @@ async def settle_removal(org: str, namespace: str, report_id: str) -> dict[str, 
     (the rule change was cancelled, or its sweep left the item), puts it back to its
     assignee with no action, so the requester reads no outcome; `candidate` and `deferred`
     leave it. Answers the version written, None for none (also when another change holds
-    the claim: the record's next transition or the admin's next resolve settles it)."""
+    the claim or kept moving the head: the record's next transition or the admin's next
+    resolve settles it)."""
     started_s = int(time.time())
-    async with record_writes.claim(reports.claim_name(org, namespace, report_id)) as held:
-        if not held:
-            return None
-        row = await reports_store.latest(org, namespace, report_id)
-        action = _taken_for(row, _RECORD_KINDS)
-        if row is None or action is None:
-            return None
-        record = await document_removals.removal_of(org, namespace, action["address"])
-        if record is None or record.kind != "privacy":
-            return await _write_next_version(row, {"resolution_action": ""}, started_s)
-        if record.state not in _GONE:
-            return None
-        return await _write_next_version(row, {"state": "resolved"}, started_s)
+
+    async def change() -> dict[str, Any] | None:
+        async with reports.turn(org, namespace, report_id) as held:
+            if not held:
+                return None
+            row = await reports_store.latest(org, namespace, report_id)
+            action = _taken_for(row, _RECORD_KINDS)
+            if row is None or action is None:
+                return None
+            record = await document_removals.removal_of(org, namespace, action["address"])
+            if record is None or record.kind != "privacy":
+                return await _write_next_version(row, {"resolution_action": ""}, started_s)
+            if record.state not in _GONE:
+                return None
+            return await _write_next_version(row, {"state": "resolved"}, started_s)
+
+    try:
+        return await reports.rereading(change)
+    except reports.HeadMoved:
+        return None
 
 
 # ---- A speaker erasure started from a request (`erasure.request` with `report_id`) ----
@@ -640,10 +686,11 @@ async def take_for_erasure(report: dict[str, Any], erasure_id: str) -> None:
     org, namespace, report_id = report["org"], report["namespace"], report["report_id"]
     started_s = int(time.time())
     assignee = await record_writes.person(org) or "-"
-    async with record_writes.claim(reports.claim_name(org, namespace, report_id)) as held:
+    async with reports.turn(org, namespace, report_id) as held:
         if not held:
             raise reports.busy()
-        row = await reports_store.latest(org, namespace, report_id)
+        # Under the Postgres authority the write itself checks the version read.
+        row = report if pg.enabled() else await reports_store.latest(org, namespace, report_id)
         if row is None or int(row["version"]) != int(report["version"]):
             raise reports.busy()
         next_row = {
@@ -654,9 +701,12 @@ async def take_for_erasure(report: dict[str, Any], erasure_id: str) -> None:
             "version": int(row["version"]) + 1,
             "updated_at": naive_utc_now(),
         }
-        await reports.write_version(
-            next_row, assignee, started_s, {*reports.people_named(row), assignee}
-        )
+        try:
+            await reports.write_version(
+                next_row, assignee, started_s, {*reports.people_named(row), assignee}, read=row
+            )
+        except reports.HeadMoved:
+            raise reports.busy() from None
 
 
 async def release_for_erasure(report: dict[str, Any], erasure_id: str) -> None:
