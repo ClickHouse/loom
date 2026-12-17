@@ -666,6 +666,7 @@ def test_the_caches_cap_bounds_the_agents_kept_over_all_callers(
     monkeypatch.setattr(cache, "_maxsize", 2)
     for session in ("a", "b"):
         assert sessions.initialize("alice", _CLIENT, session) == session
+    assert _kept() == 1  # its second session dropped its first; a count reads none as used
     assert sessions.initialize("bob", _CLIENT, "a") == "a"
     assert _kept() == 2
     counted = cache.evicted
