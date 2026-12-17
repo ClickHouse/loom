@@ -440,9 +440,16 @@ NOT_A_REQUEST = "NOT match(run_id, '^curq-[0-9]{10}$')"
 # fold below never hides it.
 OFF_RECORD = "JSONExtractBool(metadata, 'off_record')"
 # run.list's memory-activity fold: the runs that relied on or wrote a memory or went off
-# the record (`with`), and the rest (`without`).
-MEMORY_ACTIVE = f"(notEmpty(memories_used) OR notEmpty(memories_written) OR {OFF_RECORD})"
-HOLLOW = f"(empty(memories_used) AND empty(memories_written) AND NOT {OFF_RECORD})"
+# the record (`with`), and the rest (`without`). A run's lists are written at its close, so
+# an active run is listed with the first until then: reading its writes from `loom.memory`
+# would read the namespace's rows, which hold no index on `run_id`.
+MEMORY_ACTIVE = (
+    f"(status = 'active' OR notEmpty(memories_used) OR notEmpty(memories_written) OR {OFF_RECORD})"
+)
+HOLLOW = (
+    f"(status != 'active' AND empty(memories_used) AND empty(memories_written)"
+    f" AND NOT {OFF_RECORD})"
+)
 
 
 async def sessions_with_runs(ch: Any, org: str, ns: str, session_ids: list[str]) -> set[str]:
