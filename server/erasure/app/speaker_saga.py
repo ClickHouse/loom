@@ -38,7 +38,7 @@ from server.core.errors import (
 from server.core.naming import RESERVED_REFUSED, is_reserved_name
 from server.erasure.api.erasure import ErasureRequestInput
 from server.erasure.app import hold_waits, speaker_entries
-from server.erasure.app.speaker_authz import admits_org_wide, org_wide_view
+from server.erasure.app.speaker_authz import ACROSS_NAMESPACES, admits_org_wide, org_wide_view
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import person_hash, text_names_person
 from server.erasure.domain.scopes import (
@@ -322,14 +322,14 @@ async def authorize(input: ErasureRequestInput, auth: AuthInfo | None) -> Decisi
     view_needed = False
     if len(named) > 1:
         if not authz.org_wide_admin(auth, org):
-            raise AuthInsufficientError("Erasing across namespaces needs an org admin.")
+            raise AuthInsufficientError(ACROSS_NAMESPACES)
         view_needed = True
     elif not await authz.row_in_scope(org, named[0], Role.ADMIN):
         if not authz.org_wide_admin(auth, org):
             raise _needs_admin(named[0])
         view_needed = True
     if view_needed:
-        view = await org_wide_view(auth, org)
+        view = await org_wide_view(auth, org, erasing=True)
         for ns in named:
             if view is None or not admits_org_wide(ns, view):
                 raise _needs_admin(ns)

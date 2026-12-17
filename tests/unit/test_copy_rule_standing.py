@@ -45,7 +45,7 @@ class _Directory:
     def code_entry(self, org: str, namespace: str) -> None:
         return None
 
-    async def is_repository(self, org: str, namespace: str) -> bool:
+    async def is_repository(self, org: str, namespace: str, **_: bool) -> bool:
         return False
 
 

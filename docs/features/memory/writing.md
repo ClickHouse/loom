@@ -1170,6 +1170,13 @@ accept: 1 of 1 decided
   active: deploy_window
 ```
 
+At a terminal, `loom proposals accept <key> --namespace <ns>` with no `--sha256`, `--json`
+or `--dry-run` prints the proposal as `show` does and asks
+`Accept <key> at content_sha256 <hash>? [y/N]`; a yes accepts it by the hash it printed.
+Any other answer, a key no pending proposal holds, or a proposal listed but not read,
+sends nothing and exits 1, and a key that more than one proposal holds prints each and
+exits 2. A script names the hash with `--sha256` and sends it with `--apply`.
+
 `list` prints each pending proposal's key, proposer, age, graded runs, `advice`, the
 `verdict_counts` of its `citation_check`, the `state` of its `checks`, a source column and
 the listed hash, and takes `--key` (repeatable), `--prefix`, `--tag` (repeatable),
@@ -1887,6 +1894,11 @@ sweep, the `delete_version` check).
   are read for 3 days and leave the disk within about 4: each day's events are dropped
   together once the day's last one is 3 days old. An erasure deletes the events in its scope; their delivery records
   name no key or identity and expire with the rest.
+- **Under the Postgres authority.** Each event and webhook is a job in Postgres instead of
+  an outbox row, sent under the same rules and the same `webhook-id`, and deleted 3 days
+  after it happened. The first boot after the upgrade carries over the events of the last 3
+  days that were not delivered, so `webhook.deliveries` no longer lists an event delivered
+  before it. A `memory.erased` event does not keep the erased namespace's name in use.
 
 ## Settings
 
