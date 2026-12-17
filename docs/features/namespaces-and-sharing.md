@@ -996,7 +996,8 @@ verifications, reviews,
 proposals, drafted answers, skill drafts, document drafts, suite drafts, questions,
 then corrections, so
 what is served wrong comes first, then what waits unserved. The
-conflict and proposal totals are the two counts of the Review queue badge. A kind carries
+conflict total counts conflicted rows, as the Review queue's `total` does (its badge shows
+`open_conflicts`), and the proposal total is the badge's. A kind carries
 its whole count (`total`), `truncated` when it holds more than `limit` lists (10 per kind
 by default, at most 100), why its rows wait (`reason`), the operation and role that
 settle one (`settle_op`, `settle_role`), the lowest role that may list it

@@ -8437,6 +8437,11 @@ fn conflicts_list() {
         "conflicts.list:total"
     );
     assert_eq!(
+        encoded["open_conflicts"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "conflicts.list:open_conflicts"
+    );
+    assert_eq!(
         encoded["proposals"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "conflicts.list:proposals"
@@ -8500,6 +8505,11 @@ fn conflicts_resolve() {
         encoded["total"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "conflicts.resolve:total"
+    );
+    assert_eq!(
+        encoded["open_conflicts"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "conflicts.resolve:open_conflicts"
     );
     assert_eq!(
         encoded["ignored_args"],

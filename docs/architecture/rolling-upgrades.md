@@ -8279,6 +8279,18 @@ those tables in ClickHouse as before.
      `tests/integration/test_projection_repairs_pg.py` check the paths; the mixed-version
      gate does not check this rule.
 
+424. **The open conflicts a count answers in `open_conflicts`** (no migration): N answers
+     `conflicts.list` with `count_only`, and `conflicts.resolve`, with `open_conflicts`
+     beside `total`. `total` stays the conflicted rows; `open_conflicts` counts two
+     conflicted rows that name each other once, and a conflicted row that no conflicted row
+     names back once. N-1 answers no `open_conflicts`. N's dashboard counts its Conflicts
+     tab and the rail's badge from `open_conflicts`, and from `total` on an answer without
+     it, so while both builds serve, a count an N-1 replica answers shows conflicted rows,
+     up to twice the conflicts, until a later read reaches N. N-1's dashboard reads `total`
+     alone and shows rows. Nothing is written, so a rollback leaves nothing behind.
+     `tests/unit/test_conflict_pair_count_sql.py` checks N's count; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -4316,6 +4316,7 @@ type ConflictsListOutput struct {
 	Rows              []ConflictRow             `json:"rows"`
 	NextBeforeVersion Optional[uint64]          `json:"next_before_version,omitempty"`
 	Total             Optional[int64]           `json:"total,omitempty"`
+	OpenConflicts     Optional[int64]           `json:"open_conflicts,omitempty"`
 	Proposals         Optional[int64]           `json:"proposals,omitempty"`
 	Backlog           Optional[ConflictBacklog] `json:"backlog,omitempty"`
 	Keys              Optional[[]string]        `json:"keys,omitempty"`
@@ -4365,6 +4366,7 @@ type ConflictsResolveOutput struct {
 	AffectedMemoryIds []string           `json:"affected_memory_ids"`
 	ResolvedAt        Optional[string]   `json:"resolved_at,omitempty"`
 	Total             Optional[int64]    `json:"total,omitempty"`
+	OpenConflicts     Optional[int64]    `json:"open_conflicts,omitempty"`
 }
 
 // ConflictsResolverAcceptItem is a model used by Loom operations.

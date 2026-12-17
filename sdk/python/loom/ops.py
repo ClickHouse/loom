@@ -12752,6 +12752,7 @@ class ConflictsListOutput(TypedDict, total=False):
     rows: Required[list["ConflictRow"]]
     next_before_version: NotRequired[Optional[int]]
     total: NotRequired[Optional[int]]
+    open_conflicts: NotRequired[Optional[int]]
     proposals: NotRequired[Optional[int]]
     backlog: NotRequired[Optional["ConflictBacklog"]]
     keys: NotRequired[Optional[list[str]]]
@@ -12859,6 +12860,7 @@ class ConflictsResolveOutput(TypedDict, total=False):
     affected_memory_ids: Required[list[str]]
     resolved_at: NotRequired[Optional[str]]
     total: NotRequired[Optional[int]]
+    open_conflicts: NotRequired[Optional[int]]
     ignored_args: NotRequired[list[str]]
 
 

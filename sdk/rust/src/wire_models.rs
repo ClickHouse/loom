@@ -26126,6 +26126,8 @@ pub struct ConflictsListOutput {
     pub next_before_version: Option<Integer>,
     #[serde(default = "default_conflicts_list_output_total")]
     pub total: Option<Integer>,
+    #[serde(default = "default_conflicts_list_output_open_conflicts")]
+    pub open_conflicts: Option<Integer>,
     #[serde(default = "default_conflicts_list_output_proposals")]
     pub proposals: Option<Integer>,
     #[serde(default = "default_conflicts_list_output_backlog")]
@@ -26380,6 +26382,8 @@ pub struct ConflictsResolveOutput {
     pub resolved_at: Option<String>,
     #[serde(default = "default_conflicts_resolve_output_total")]
     pub total: Option<Integer>,
+    #[serde(default = "default_conflicts_resolve_output_open_conflicts")]
+    pub open_conflicts: Option<Integer>,
     #[serde(default = "default_conflicts_resolve_output_ignored_args")]
     pub ignored_args: Vec<String>,
 }
@@ -105180,6 +105184,9 @@ fn default_conflicts_list_output_next_before_version() -> Option<Integer> {
 fn default_conflicts_list_output_total() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_conflicts_list_output_open_conflicts() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_conflicts_list_output_proposals() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -105226,6 +105233,9 @@ fn default_conflicts_resolve_output_resolved_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_conflicts_resolve_output_total() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_conflicts_resolve_output_open_conflicts() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_conflicts_resolve_output_ignored_args() -> Vec<String> {
