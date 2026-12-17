@@ -198,7 +198,7 @@ def values_differ(a: str, b: str) -> bool:
 
 def same_content_words(a: str, b: str) -> bool:
     """True when two values carry the same content words, one side possibly
-    adding to the other (`_content_word_set`: canonical form, function words
+    adding to the other (`_content_word_sets`: canonical form, function words
     dropped, a word's plural and tenses read as the word).
     Cosine above the duplicate gate says "about the same thing"; this says
     "saying the same thing" — the difference between a restatement and a
@@ -208,7 +208,7 @@ def same_content_words(a: str, b: str) -> bool:
     a, b = strip_parentheticals(a), strip_parentheticals(b)
     if values_differ(a, b):
         return False
-    wa, wb = _content_word_set(a), _content_word_set(b)
+    wa, wb = _content_word_sets(a, b)
     if not wa or not wb:
         return canonical(a or "") == canonical(b or "")
     # A restatement may add or drop words ("PR 1 has a bug" / "PR 1 has a bug:
@@ -226,25 +226,29 @@ def same_content_words(a: str, b: str) -> bool:
     return jaccard < 0.5
 
 
-# The fold below takes only the Porter stemmer's inflection steps: its later steps join
-# derived words ("operation" / "operator"), which a duplicate check must keep apart.
+# The fold below takes only the Porter stemmer's inflection steps and its short-word test:
+# its later steps join derived words ("operation" / "operator"), which a duplicate check
+# must keep apart.
 _VOWELS = frozenset("aeiouy")
 
 # Words the fold keeps whole: singulars that end in "s" ("news", "status"), protocols
 # whose "s" makes another protocol ("https" beside "http"), and "embed", whose "-ed" is
 # its own.
 _WHOLE = frozenset(
-    "news status alias bias canvas corpus focus bonus virus campus embed "
-    "https ftps smtps imaps ldaps pop3s".split()
+    "news status alias bias canvas corpus focus bonus virus campus bus gas lens embed "
+    "https ftps smtps imaps ldaps pop3s sips ircs".split()
 )
 
 
 def _singular(word: str) -> str:
     """`word` without its plural or third-person "s": "jobs" / "job", "menus" / "menu",
     "policies" / "policy", "batches" / "batch", "PDFs" / "PDF". A word of three letters
-    or fewer, one ending in "ss" and one in `_WHOLE` keep it."""
+    or fewer, one ending in "ss" and one in `_WHOLE` keep it; the "-es" plural of one in
+    `_WHOLE` reads as it ("statuses", "buses")."""
     if len(word) <= 3 or not word.endswith("s") or word.endswith("ss") or word in _WHOLE:
         return word
+    if word.endswith("es") and word[:-2] in _WHOLE:
+        return word[:-2]
     if word.endswith("ies") and len(word) > 4:
         return word[:-3] + "y"
     if word.endswith(("sses", "ches", "shes", "xes", "zzes")):
@@ -293,43 +297,43 @@ def _without_tail(word: str) -> str:
     return word
 
 
-def _drops_final_e(w: str) -> bool:
-    """The Porter stemmer's rule for a final "e": it goes in R2, or in R1 after no short
-    syllable ("create" to "creat", "cache" to "cach"); "state", "plane", "theme" and
-    "save" keep theirs."""
-    r1 = _r1(w)
-    if not w.endswith("e") or r1 >= len(w):
-        return False
-    return r1 + _r1(w[r1:]) < len(w) or not _ends_short_syllable(w[:-1])
-
-
-def _word_stem(word: str) -> str:
-    """The form the inflections of `word` meet at: its singular, without an "-ing" or
-    "-ed" tail ("-eed" is read as "-ee": "agreed", "exceed"), without a final "e" where
-    the Porter stemmer drops it. "create", "creates", "created" and "creating" all read
-    "creat"; "save", "saves" and "saved" read "save"; "try", "tries" and "tried" read
-    "try"; "meeting" and "meetings" read "meet". A final "y" stays, so "Katy" and "Katie"
-    ("kati") stay apart; a name ending in "s" meets the same name without it ("Jens" /
-    "Jen")."""
+def _word_stem(word: str) -> tuple[str, bool]:
+    """The form the inflections of `word` meet at, and whether a tail was cut ("-ing",
+    "-ed", or the "es" of "caches"): its singular, without an "-ing" or "-ed" tail
+    ("-eed" is read as "-ee": "agreed", "exceed").
+    "save", "saves" and "saved" read "save"; "try", "tries" and "tried" read "try";
+    "meeting" and "meetings" read "meet"; "created" reads "creat", which
+    `_content_word_sets` lets "create" meet. A final "y" stays ("Katy" / "Katie"); a name
+    ending in "s" meets the same name without it ("Jens" / "Jen")."""
     w = _singular(word)
-    if w in _WHOLE:
-        return w
-    if not w.endswith("eed"):
-        w = _without_tail(w)
-    if w.endswith("eed") and len(w) >= 6:
-        w = w[:-1]
-    return w[:-1] if _drops_final_e(w) else w
+    if w in _WHOLE or w.endswith("eed"):
+        return (w[:-1] if w.endswith("eed") and len(w) >= 6 else w), False
+    stem = _without_tail(w)
+    if stem.endswith("eed") and len(stem) >= 6:
+        stem = stem[:-1]
+    return stem, stem != w or w + "es" == word
 
 
-def _content_word_set(text: str) -> set[str]:
-    """The content words of `text`, each as its `_word_stem`: canonical form, function
-    words and words under three letters dropped (a number of any length is a content
-    word: "26" vs "27")."""
-    return {
-        _word_stem(w)
-        for w in canonical(text or "").split()
-        if (len(w) >= 3 or w.isdigit()) and w not in _CONTENT_STOP
-    }
+def _content_word_sets(a: str, b: str) -> tuple[set[str], set[str]]:
+    """The content words of `a` and of `b`, each as its `_word_stem`: canonical form,
+    function words and words under three letters dropped (a number of any length is a
+    content word: "26" vs "27"). A word ending in "e" meets the stem a cut tail left in
+    either value ("create" / "created" read "creat", "cache" / "caches" read "cach");
+    otherwise a word and the same word plus "e" stay apart ("Simon" / "Simone", "plan" /
+    "plane")."""
+    stems = [
+        [
+            _word_stem(w)
+            for w in canonical(t or "").split()
+            if (len(w) >= 3 or w.isdigit()) and w not in _CONTENT_STOP
+        ]
+        for t in (a, b)
+    ]
+    cut = {s for side in stems for s, was_cut in side if was_cut}
+    wa, wb = (
+        {s[:-1] if s.endswith("e") and s[:-1] in cut else s for s, _ in side} for side in stems
+    )
+    return wa, wb
 
 
 def templated_substitution(a: str, b: str) -> bool:
@@ -342,8 +346,7 @@ def templated_substitution(a: str, b: str) -> bool:
     it needs no judge: the row being written is the newer statement (the
     judge calls the Soviet Union statement a restatement, which would file
     the update as a duplicate of the original)."""
-    wa = _content_word_set(strip_parentheticals(a))
-    wb = _content_word_set(strip_parentheticals(b))
+    wa, wb = _content_word_sets(strip_parentheticals(a), strip_parentheticals(b))
     if not wa or not wb or wa <= wb or wb <= wa:
         return False
     shared = len(wa & wb)

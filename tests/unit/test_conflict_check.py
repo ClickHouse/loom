@@ -232,6 +232,7 @@ _NUMBER_ONLY = [
     ),
     ("The extractor reads the uploaded PDF", "The extractor reads the uploaded PDFs"),
     ("The tracker syncs the issue status", "The tracker syncs the issue statuses"),
+    ("The worker reads from the event bus", "The worker reads from the event buses"),
 ]
 
 
@@ -301,9 +302,11 @@ def test_a_word_in_another_case_is_the_same_word(old: str, new: str) -> None:
         ("The control plane runs on one node", "The control plans run on one node"),
         ("The dashboard keeps the theme", "The dashboard keeps them"),
         ("The crawler keeps each scrape", "The crawler keeps each scrap"),
-        # a name that ends in "y" or "ie", and a protocol whose "s" makes another protocol
+        # a name that ends in "y", "ie" or "e", and a protocol whose "s" makes another one
         ("The billing on-call is Katie", "The billing on-call is Katy"),
         ("The billing on-call is Kelly", "The billing on-call is Kelli"),
+        ("The billing on-call is Simon", "The billing on-call is Simone"),
+        ("The release owner is Justin", "The release owner is Justine"),
         ("Mail goes out over SMTP", "Mail goes out over SMTPS"),
     ],
 )
