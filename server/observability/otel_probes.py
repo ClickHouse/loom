@@ -514,17 +514,19 @@ _AGENT_TRUSTS_SQL = f"""
 """
 
 
-# Under the Postgres authority the trusts live in Postgres and the namespaces in
-# ClickHouse: the auth retention worker reads the active agent trusts from Postgres and has
-# ClickHouse count the live namespaces each machine mark tags, binding no list (one row
-# per mark that tags a live namespace), then joins the two here (`read_agent_trusts`). A
-# gauge thread has no event loop to read Postgres on, so the probe exports that reading.
-_AGENT_MARKS_SQL = f"""
+# Under the Postgres authority the trusts live in Postgres and the namespaces in ClickHouse:
+# the auth retention worker reads the active agent trusts from Postgres and has ClickHouse
+# count the live namespaces each machine mark tags, binding no list of trusts (one row per
+# mark that tags a live namespace), then joins the two here (`read_agent_trusts`). A gauge
+# thread has no event loop to read Postgres on, so the probe exports that reading. The read
+# is split at the end of its WHERE, where the registry's `skip` term goes.
+_AGENT_MARKS_WHERE = """
         SELECT org, mark, count() AS made,
-               countIf(created_at >= now() - INTERVAL {{window:UInt32}} SECOND) AS recent
+               countIf(created_at >= now() - INTERVAL {window:UInt32} SECOND) AS recent
         FROM loom.namespaces FINAL
         ARRAY JOIN tags AS mark
-        WHERE startsWith(mark, 'machine:') AND active = 1
+        WHERE startsWith(mark, 'machine:') AND active = 1"""
+_AGENT_MARKS_GROUP = f"""
         GROUP BY org, mark
         SETTINGS {integrity_census.FINAL_SINGLE_PASS}
 """
@@ -570,9 +572,13 @@ async def read_agent_trusts(ch: Any) -> None:
 async def _agent_marks(ch: Any) -> dict[tuple[str, str], tuple[int, int]]:
     """The live namespaces (made, recent) each (org, mark) tags, recent within the surge
     window as it is set at this read."""
-    rows = await ch.query_all(
-        _AGENT_MARKS_SQL, params={"window": settings.otel_trust_surge_window_s}
-    )
+    from server.core import pg_registry
+
+    # An org owing the registry a delivery is counted at the next reading.
+    with pg_registry.skipping() as skip:
+        params: dict[str, Any] = {"window": settings.otel_trust_surge_window_s}
+        left_out = await skip.term(params)
+        rows = await ch.query_all(_AGENT_MARKS_WHERE + left_out + _AGENT_MARKS_GROUP, params=params)
     return {(str(r["org"]), str(r["mark"])): (int(r["made"]), int(r["recent"])) for r in rows}
 
 

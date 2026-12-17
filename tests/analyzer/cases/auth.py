@@ -80,7 +80,8 @@ async def _postgres_mode(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await machines._copy_page(ch, "b1", 5000)
     await service_accounts._copy_page(ch, [ORG, "t1"], 5000)
-    await ch.query_all(otel_probes._AGENT_MARKS_SQL, params={"window": 600})
+    marks = otel_probes._AGENT_MARKS_WHERE + otel_probes._AGENT_MARKS_GROUP
+    await ch.query_all(marks, params={"window": 600})
     subs = {"org": ORG, "subs": ["alice@x.io"]}
     await ch.query_all(me_service_accounts._ADMIN_NAMESPACES, params=subs)
     await ch.query_all(me_service_accounts._LAST_USED, params={"org": ORG, "subjects": ["sa:t1-1"]})

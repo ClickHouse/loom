@@ -36,7 +36,7 @@ from server.auth import (
 )
 from server.auth.delegation import Delegated
 from server.cli import bots, cell_scim, dispatch
-from server.core import grant_cache, mode_steps, pg
+from server.core import grant_cache, mode_steps, pg, pg_mirrors
 from server.identity.app import me_callers, me_service_accounts, token_grants
 from server.observability import otel_probes
 from server.settings import settings
@@ -792,7 +792,11 @@ async def test_the_worker_reads_the_trusts_once_a_period_and_only_its_process_ex
     async def agent_trusts() -> list[dict[str, Any]]:
         return [{"org": "acme", "name": "fleet", "max_agents": 3}]
 
+    async def none_owing(names: list[str], params: dict[str, Any]) -> str:
+        return ""  # no org owes the registry a delivery: the read leaves none out
+
     monkeypatch.setattr(pg_machines, "agent_trusts", agent_trusts)
+    monkeypatch.setattr(pg_mirrors, "behind", none_owing)
     ch = _Recorder(
         strict=True,
         answers={
