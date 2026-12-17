@@ -17,7 +17,7 @@ A counted value is a formatted value whose expression ends in a name that is, or
 as a word between underscores, one of `_WORDS`. The expression is read through
 attributes, subscripts, the operands of `or` and of a conditional expression, the calls
 `sorted`, `list`, `tuple` and `str`, a `join` and the element of a comprehension. Bare
-and `repr` count alike. A constant, a name in capitals, is not counted.
+and `!r` count alike. A constant, a name in capitals, is not counted.
 
 The scan does not see a name under another word (`{owner}`, `{parent}`, `{refused}`), a
 name inside a call other than the ones it reads through (`{repr(org)}`,

@@ -136,9 +136,7 @@ async def authorize(org: str, namespaces: list[str], *, op: str = "code.search")
     verdicts = await asyncio.gather(*(row_in_scope(org, ns, Role.VIEWER) for ns in namespaces))
     refused = [ns for ns, ok in zip(namespaces, verdicts, strict=True) if not ok]
     if refused:
-        # Listed together or not at all: the answer counts them when one reads
-        # `(name not shown)`, when they are past the bound on listed names together or
-        # when the list as written is past the bound on a quoted name.
+        # Listed together or not at all (`quoted_names`); else the answer counts them.
         listed = quoted_names(refused)
         if listed is not None:
             named = f"namespace(s) [{listed}]"
