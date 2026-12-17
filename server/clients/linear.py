@@ -250,9 +250,10 @@ async def graphql(
         body = json.loads(raw)
     except ValueError:
         body = None
-    _raise_for(resp.status_code, body, what)
-    if not resp.is_success:
+    if resp.status_code < 400 and not resp.is_success:
+        # A redirect is not the tracker's answer: its body names no error class.
         raise LinearError(what, f"http_{resp.status_code}", status=resp.status_code)
+    _raise_for(resp.status_code, body, what)
     data = body.get("data") if isinstance(body, dict) else None
     if not isinstance(data, dict):
         raise LinearError(what, "no_data", status=resp.status_code)
