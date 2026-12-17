@@ -2824,7 +2824,7 @@ async def _copy_rule_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
 # The handlers whose reads turn on the caller's claim: the org-wide reads
 # `resolve_org_scope` scopes (an org admin's `*` claim renders the whole-org branch, its
 # own listed claim the reach branch, a listed claim with no reach, `member`, the member
-# one), and memory.for_file, whose gate reads a member's grant on a restricted namespace.
+# one), and memory.for_file, whose gate reads a member's grant on a namespace outside its claim.
 _CLAIMED = frozenset({"cost", "learnings", "audit", "agents", "memory_for_file"})
 
 

@@ -70,8 +70,8 @@ async def publishing_of(org: str, namespace: str, contributors: Sequence[str]) -
             return Publishing(self_publish=bool(single_user_person()))
         return Publishing(no_publisher(False, 0))
     # The subject comes from the token, so a role that cannot be read still leaves the
-    # caller out of the publishers named; it says nothing of whether the caller publishes,
-    # so no wait is answered either.
+    # caller out of the publishers named; where the role decides whether the caller
+    # publishes, no wait is answered either.
     auth = reviewers.person()
     subject = auth.subject if auth is not None else ""
     role_read = True
@@ -95,7 +95,10 @@ async def publishing_of(org: str, namespace: str, contributors: Sequence[str]) -
     except Exception as e:  # noqa: BLE001 — a hint must not fail a read or a save that is already written
         log.warning("skill: the admin grants of %s/%s were not read: %r", org, namespace, e)
         return Publishing(self_publish=self_publish)
-    waits = "" if self_publish or reviews or not role_read else no_publisher(True, len(named))
+    # Under the rule a contributor waits for another administrator whatever its role.
+    role_decides = not rule_on or reviewers.independent({subject.casefold()}, contributors)
+    unknown = role_decides and not role_read
+    waits = "" if self_publish or reviews or unknown else no_publisher(True, len(named))
     return Publishing(
         waits,
         self_publish,

@@ -424,15 +424,19 @@ the org (what it leaves is listed below). Every erasure deletes the rows it reac
 tombstones none. `memory.clear` tombstones one agent's or user's memories in one
 namespace only ([delete is not erase](#delete-is-not-erase)).
 
-| `scope_type`     | `scope_value`                                                                  | Who may request it                           |
-| ---------------- | ------------------------------------------------------------------------------ | -------------------------------------------- |
-| `user_id`        | The user id, across every namespace of the org                                 | An org admin                                 |
-| `namespace`      | One namespace                                                                  | An admin of that namespace (or an org admin) |
-| `namespace_list` | A JSON array of 1–500 namespaces, or `{"namespaces": [...], "external": bool}` | An org admin                                 |
-| `session`        | `{"namespace": "...", "session_id": "..."}`: one session of one namespace      | An admin of that namespace (or an org admin) |
+| `scope_type`     | `scope_value`                                                                  | Who may request it                               |
+| ---------------- | ------------------------------------------------------------------------------ | ------------------------------------------------ |
+| `user_id`        | The user id, across every namespace of the org                                 | The org-wide view                                |
+| `namespace`      | One namespace                                                                  | An admin of that namespace, or the org-wide view |
+| `namespace_list` | A JSON array of 1–500 namespaces, or `{"namespaces": [...], "external": bool}` | The org-wide view                                |
+| `session`        | `{"namespace": "...", "session_id": "..."}`: one session of one namespace      | An admin of that namespace, or the org-wide view |
 
-The op is callable with a writer token, but the handler requires admin on the target
-(403 `AUTH_INSUFFICIENT` otherwise).
+The org-wide view is an org admin signed in itself, or a platform admin. The op is
+callable with a writer token, but the handler refuses anyone else with 403
+`AUTH_INSUFFICIENT`. An org admin's `namespace` or `session` erasure of a namespace an
+org-wide read hides from it, a restricted namespace without its grant or a repository its
+reach does not cover, answers 404 `NAMESPACE_NOT_FOUND`, as an unknown name does
+([what an org admin reaches](../../architecture/security.md#what-an-org-admin-reaches)).
 
 Category links (`loom.memory_categories`) carry no user, so a `user_id` erasure leaves them
 and the `memory.import` audit rows that list them. For an imported item the link's key is

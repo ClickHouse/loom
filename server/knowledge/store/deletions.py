@@ -57,8 +57,8 @@ FROM (
                AND JSONExtractString(subject, 'from_namespace') = {ns:String}))
 )
 WHERE src IN {uris:Array(String)}
-  -- a move's own row from its own tombstone, which the same process wrote just before it,
-  -- until MOVE_ROW_MAX after; a delete's from RETIREMENT_MATCH before it
+  -- a move's own row from MOVE_ROW_SLACK before its tombstone, which the same process
+  -- wrote just before it, until MOVE_ROW_MAX after; a delete's from RETIREMENT_MATCH before it
   AND if(kind = 'knowledge.move',
          lag BETWEEN -{move_slack_ms:Int64} AND {move_max_ms:Int64},
          lag >= -{match_ms:Int64})

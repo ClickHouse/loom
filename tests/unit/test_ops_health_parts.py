@@ -17,6 +17,7 @@ import pytest
 
 from server.insights.api.models_ops import OpsHealthInput
 from server.insights.app import ops as ops_mod
+from server.settings import settings
 
 
 class _CH:
@@ -155,6 +156,8 @@ def test_an_org_admin_reads_each_workers_error_kind_and_a_probes_kind(
 
     monkeypatch.setattr(ops_store, "embedding_stub_count", _stubs)
     monkeypatch.setattr(_ch, "get_client", lambda: _CH(parts=[], failed=[]))
+    # With auth off the install's caller reads the org whole, so the org's counts are read.
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
     try:
         with pytest.raises(RuntimeError), record_pass("w_ops_health"):
             raise RuntimeError(text)

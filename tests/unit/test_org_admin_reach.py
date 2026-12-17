@@ -223,6 +223,54 @@ async def test_an_erasure_of_a_user_refuses_an_org_admin_not_signed_in_itself_sa
             await handle_erasure_request(body)
 
 
+class _Admitted(Exception):
+    """Raised past erasure.request's authorization, so no saga runs."""
+
+
+async def test_an_org_admin_erases_no_namespace_an_org_wide_read_hides_from_it(org, monkeypatch):
+    """A namespace or session erasure of a restricted namespace or a repository its reach
+    does not cover answers as an unknown namespace, so no saga is left that it cannot
+    read and the refusal says nothing of why; a standard namespace and a collection are
+    erased, and a platform admin erases the restricted namespace."""
+    import json
+
+    from server.core.errors import NamespaceNotFoundError
+    from server.erasure.api.erasure import ErasureRequestInput
+    from server.erasure.app import handlers, hold_waits
+    from tests.unit.ch_fake import RecordingCH
+    from tests.unit.principals import acting_as
+
+    async def admitted(*args, **kwargs):
+        raise _Admitted
+
+    monkeypatch.setattr(hold_waits, "require_holds_rollout", admitted)
+    monkeypatch.setattr(handlers, "require_session_rollout", admitted)
+    monkeypatch.setattr(sharing, "readable", AsyncMock(return_value=[]))
+    RecordingCH(strict=False).install(monkeypatch)
+
+    def erase(scope_type, namespace):
+        value = namespace
+        if scope_type == "session":
+            value = json.dumps({"namespace": namespace, "session_id": "s-1"})
+        body = ErasureRequestInput(
+            org=ORG, scope_type=scope_type, scope_value=value, requester="human:admin"
+        )
+        return handlers.handle_erasure_request(body)
+
+    with acting_as(_org_admin()):
+        for scope_type in ("namespace", "session"):
+            for namespace in (SECRET, REPO):
+                with pytest.raises(NamespaceNotFoundError) as refused:
+                    await erase(scope_type, namespace)
+                assert str(refused.value) == f"{namespace!r} is not a namespace of org {ORG!r}"
+        for namespace in (STANDARD, "col-team"):
+            with pytest.raises(_Admitted):
+                await erase("namespace", namespace)
+    with acting_as(principal(Role.PLATFORM_ADMIN, org="ops", service_account=False)):
+        with pytest.raises(_Admitted):
+            await erase("namespace", SECRET)
+
+
 def test_an_org_admin_signed_in_itself_or_a_platform_admin_has_the_authority():
     from server.core.errors import AuthInsufficientError
     from server.identity.app.org_admin import own_authority
@@ -259,3 +307,42 @@ async def test_ops_health_reads_a_namespace_only_where_the_gate_admits_the_calle
     # Its own reach admits the standard namespace: the checks go on to read.
     with acting_as(_org_admin()), pytest.raises(AssertionError, match="checks read"):
         await ops.handle_ops_health(OpsHealthInput(org=ORG, namespace=STANDARD))
+
+
+async def test_ops_health_counts_the_org_only_for_a_caller_that_reads_it_whole(org, monkeypatch):
+    """With no namespace the counts are the org's, and a caller that reads part of it could
+    subtract the namespaces it reads to get a hidden one's. An org admin a restricted
+    namespace and a repository are hidden from, and its third-party client's session, get
+    each count as not counted and send no count read; a caller that reads the org whole
+    gets the counts."""
+    from server.insights.api.models_ops import OpsHealthInput
+    from server.insights.app import op_mix, ops
+    from server.insights.store import ops as ops_store
+    from server.memory.app import procedure_plane_health
+    from tests.unit.ch_fake import RecordingCH
+    from tests.unit.principals import acting_as
+
+    names = ["embedding_stubs", "op_mix", "procedure_plane"]
+    counted: list[str] = []
+
+    def count(name):
+        async def read(*args, **kwargs):
+            counted.append(name)
+            raise OSError("no count here")
+
+        return read
+
+    monkeypatch.setattr(ops_store, "embedding_stub_count", count("embedding_stubs"))
+    monkeypatch.setattr(op_mix, "op_mix", count("op_mix"))
+    monkeypatch.setattr(procedure_plane_health, "procedure_plane", count("procedure_plane"))
+    RecordingCH(strict=False).install(monkeypatch)
+    for auth in (_org_admin(), _org_admin(session_id="client-session")):
+        with acting_as(auth):
+            out = await ops.handle_ops_health(OpsHealthInput(org=ORG))
+        shown = {c.name: (c.status, c.data) for c in out.checks if c.name in names}
+        assert shown == {name: ("warn", {"read": "not_permitted"}) for name in names}
+    assert counted == []
+    monkeypatch.setattr(classification, "restricted_set", AsyncMock(return_value=frozenset()))
+    with acting_as(principal(Role.PLATFORM_ADMIN, org="ops", service_account=False)):
+        await ops.handle_ops_health(OpsHealthInput(org=ORG))
+    assert counted == names

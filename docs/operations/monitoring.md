@@ -164,6 +164,13 @@ and flags only.
 | `procedure_plane`        | `loom.procedure_runs` and the procedure keys recorded on the ledger   |
 | `session_search`         | past-session search: extraction worker, embedder, unindexed old parts |
 
+`embedding_stubs`, `op_mix` and `procedure_plane` count one namespace when the call names
+it, read only where the caller may read that namespace. With no namespace they count the
+whole org, and only for a caller that reads it whole, as `ops.incidents` reads its
+request counts: a caller that reads part of it could subtract the namespaces it reads.
+Any other caller gets each of the three as `warn`, with `data.read` `not_permitted` or
+`unread` and nothing counted.
+
 ### ops.incidents
 
 `POST /v1/ops.incidents` (any `viewer`; over MCP through `loom_op`) answers whether Loom

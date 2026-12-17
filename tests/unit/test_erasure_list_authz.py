@@ -449,6 +449,28 @@ async def test_a_speaker_saga_naming_a_hidden_namespace_or_unreadable_collection
     assert params["sp_hidden"] == ["R"] and "sp_col_readable" not in params
 
 
+@pytest.mark.asyncio
+async def test_an_org_admins_user_and_speaker_sagas_keep_their_reads(monkeypatch) -> None:
+    """A user or speaker erasure reaches a repository outside the org admin's reach, where
+    a namespace erasure there is refused at the request: the user saga names no namespace
+    and is read, and a speaker saga naming that repository stays hidden in
+    erasure.status and erasure.list, as every read of the repository is."""
+    from unittest.mock import AsyncMock
+
+    import server.auth.context as ctx
+    from server.erasure.app import handlers as h
+
+    _speaker_world(monkeypatch, "org_admin")
+    own = _auth("ops", ("ops",), (Role.ORG_ADMIN,))
+    monkeypatch.setattr(ctx, "current_auth", lambda: own)
+    monkeypatch.setattr(ctx, "repositories_hidden", AsyncMock(return_value=["code-closed"]))
+    user = {"org": "dev", "scope_type": "user_id", "scope_value": "u-1"}
+    assert await h._authorize_status_read(user)
+    assert await _served(["A"]) and not await _served(["A", "code-closed"])
+    where, params = await h._list_scope("dev")
+    assert "{sp_hidden:Array(String)}" in where and params["sp_hidden"] == ["R", "code-closed"]
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.asyncio
 async def test_list_hides_the_sagas_of_more_hidden_namespaces_than_one_parameter_carries(

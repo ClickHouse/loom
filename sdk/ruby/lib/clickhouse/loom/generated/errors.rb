@@ -695,7 +695,7 @@ module ClickHouse
       CODE = "NAMESPACE_NOT_ACCESSIBLE"
     end
 
-    # `NAMESPACE_NOT_FOUND`: Server code
+    # `NAMESPACE_NOT_FOUND`: HTTP 404. 404 — the namespace is not one the caller may name: a missing one, or one an org-wide read hides from it, answered alike so the refusal tells no such name.
     class NamespaceNotFound < Error
       CODE = "NAMESPACE_NOT_FOUND"
     end

@@ -8473,7 +8473,12 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      token on N the sagas of its claim alone. A retry that lands on N-1 is admitted there.
      `ops.health` with a `namespace` reads it on N only where the gate admits the caller
      at viewer, so N refuses a restricted namespace or a repository that N-1 reads for any
-     org admin. N also serves `org.admin.add`, `org.admin.remove`, `org.update`'s
+     org admin; with none, N counts the org only for a caller that reads it whole, as
+     `ops.incidents` does, and answers each count as a `warn` check with `data.read`
+     otherwise, where N-1 counts it for any org admin. N refuses an org admin's namespace
+     or session erasure of a restricted namespace it holds no grant for, or of a
+     repository its reach does not cover, with 404 `NAMESPACE_NOT_FOUND`, which N-1
+     admits; a platform admin and the namespace's admins erase it on both. N also serves `org.admin.add`, `org.admin.remove`, `org.update`'s
      `add_org_admin` and `admin.users`' `is_org_admin`: N-1 answers the two ops as unknown,
      names `add_org_admin` in `ignored_args` and refuses that update as one that makes no
      change, and lists no `is_org_admin`, so the dashboard offers no org admin change on

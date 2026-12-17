@@ -11,9 +11,9 @@ from server.insights.domain.objectives import BurnState, ObjectiveName
 
 class OpsHealthInput(BaseModel):
     org: str
-    # The namespace the counts (embedding stubs, op mix, procedure plane) are read for,
-    # where the gate admits the caller at viewer; none counts the whole org, restricted
-    # namespaces and repositories included, naming none of them.
+    # The namespace counted (embedding stubs, op mix, procedure plane), where the gate
+    # admits the caller at viewer; with none, the whole org, counted only for a caller
+    # that reads it whole, else each check is `warn` with `data.read`.
     namespace: str | None = None
 
 

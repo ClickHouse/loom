@@ -187,7 +187,7 @@ def test_a_bulk_delete_that_ran_long_keeps_its_row() -> None:
 
 def test_a_row_from_before_the_tombstone_is_not_read() -> None:
     """Fails when a move undone before a later delete names that delete: a move's row
-    counts only from its own tombstone, a delete's from a minute before it."""
+    counts only from a second before its tombstone, a delete's from a minute before it."""
     assert _events({"r.md": _T + timedelta(minutes=20, seconds=40)}) == {
         "r.md": ("knowledge.delete", "human:ana", "")
     }
