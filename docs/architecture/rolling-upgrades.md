@@ -8000,7 +8000,27 @@ writes those tables in ClickHouse as before.
      `tests/integration/test_boot_copies_ch.py` check them on live stores; the
      mixed-version gate does not check this rule.
 
-411. **The agent, user and session a history rule's leaves over the event trace read**
+411. **The namespace a stored answer records** (migrations
+     `263_idempotency_row_namespace.sql` and, under the Postgres authority,
+     `084_idempotency_row_namespace.sql`: one `row_namespace` column on
+     `loom.idempotency` in each store, `''` or null for none): N stores, with the answer
+     of a keyed call to an op addressed by a row's id, the namespace its handler admitted
+     the caller on as the one that holds the row, and serves an answer that records one
+     only to a caller who holds the op's role on it. N does not serve an answer of such
+     an op that records none, which is every such answer a build that does not know the
+     column stored: the call runs as one sent with no key, so for the 24 hours such an
+     answer is kept a retry of `memory.update_by_id`, `memory.apply_everywhere`,
+     `memory.verify`, `memory.redact`, `blacklist.remove` or `decision.review` whose
+     first call that build answered runs its handler again. A build that does not know
+     the column neither reads nor writes it, and the column is part of neither the key
+     nor the request hash, so for every other op an answer one build stored is served by
+     the other as it is without the column. `memory.instructions_sync` keeps no stored
+     answer on N. A call is answered by the build of the replica it reaches, so this
+     holds for every call once every replica runs N. The column stays on a rollback,
+     which needs no step. `tests/unit/test_replay_by_id_row_namespace.py` checks N's
+     side; the mixed-version gate does not check this rule.
+
+412. **The agent, user and session a history rule's leaves over the event trace read**
      (no migration, no stored form, no statement): on N, for every call a rule applies
      to, judged before its handler or in it, the `formerly`, `count_within` and
      `not_since` leaves are bound to the agent, user and session the call's ledger row is
@@ -8020,7 +8040,7 @@ writes those tables in ClickHouse as before.
      `tests/unit/test_policy_breadth.py` and `tests/unit/test_policy_gate.py` check N's
      side; the mixed-version gate does not check this rule.
 
-412. **History rules of a pattern's namespace judge a sweep with it** (no migration, no
+413. **History rules of a pattern's namespace judge a sweep with it** (no migration, no
      stored form, no statement): on N `blacklist.sweep` with a namespace's pattern is
      judged in its handler by the rules of the pattern's namespace, once the handler has
      admitted the caller as a writer there and before a row is tombstoned, beside the
@@ -8039,7 +8059,7 @@ writes those tables in ClickHouse as before.
      `tests/unit/test_restricted_access_row_by_id.py` check N's side; the mixed-version
      gate does not check this rule.
 
-413. **History rules of an erasure's namespace judge its status read sent with no
+414. **History rules of an erasure's namespace judge its status read sent with no
      token** (no migration, no stored form, no statement): on N, on a server that
      verifies no token, `erasure.status` of the erasure of a namespace or of a session
      makes the row check a read with a token makes: the handler notes the erasure's

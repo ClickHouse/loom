@@ -62,7 +62,7 @@ from loom.session_protection import SessionProtection
 from loom.tasks import TasksClient
 from loom.tools import AgentTools
 from loom.tracker import TrackerClient
-from loom.transport import CallResult, Transport, first_key, token_from_file
+from loom.transport import CallResult, Transport, checked_base_url, first_key, token_from_file
 from loom.working_memory import WorkingMemoryClient
 
 ANONYMOUS_AGENTS = frozenset({"", "-", "*"})
@@ -84,9 +84,11 @@ def _credentials(
     base_url: str | None, api_key: str | None, profile: str | None
 ) -> tuple[str, str | None, StoredLogin | MachineLogin | None]:
     """The server and credential to use. A `profile` named here is the
-    `loom login` session to use, on the server it signed in to. Otherwise
-    the server is `base_url=`, else LOOM_BASE_URL, else localhost, and the
-    credential, first found wins: `api_key=`, LOOM_API_KEY, a bot's
+    `loom login` session to use, on the server it signed in to; a `base_url`
+    given with a profile that holds a session is judged as the transport
+    judges it (`checked_base_url`) before it is compared with that server.
+    Otherwise the server is `base_url=`, else LOOM_BASE_URL, else localhost,
+    and the credential, first found wins: `api_key=`, LOOM_API_KEY, a bot's
     LOOM_CLIENT_ID (loom.machine), the session of
     LOOM_PROFILE (else `default`) for that server, `~/.loom/token` (what
     `loom mint-token --save` writes); an `api_key=` or a LOOM_API_KEY that
@@ -97,6 +99,10 @@ def _credentials(
             raise AuthInvalid(
                 f"not signed in (profile {profile!r}); run `{login_command(profile, base_url)}`"
             )
+        if base_url:
+            # The comparison below reads no `user:password@`: the address is judged as
+            # given, not as the session's server.
+            checked_base_url(base_url)
         if first_key(api_key) or (base_url and not same_server(base_url, server)):
             raise ValueError(
                 f"profile {profile!r} is a session for {server_shown(server)}; "

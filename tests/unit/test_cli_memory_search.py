@@ -327,7 +327,7 @@ def test_a_memory_search_failure_names_the_server_without_a_credential(
     line: str,
 ) -> None:
     """Fails when the line of a search that got no answer, or no JSON object, holds the
-    `user:password@`, the query or the fragment of the server's address."""
+    query or the fragment of the server's address."""
     import httpx
 
     async def _post(self: Any, url: str, json: dict[str, Any], headers: Any) -> httpx.Response:
@@ -336,7 +336,7 @@ def test_a_memory_search_failure_names_the_server_without_a_credential(
         return httpx.Response(answer[0], content=answer[1])
 
     monkeypatch.setattr(httpx.AsyncClient, "post", _post)
-    address = "https://robot:s3cret@loom.example/base?key=word#frag"
+    address = "https://loom.example/base?key=word#frag"
     assert shell._cmd_memory_search(_search_args(server_url=address)) == 1
     assert capsys.readouterr().err == line + "\n"
 

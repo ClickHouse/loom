@@ -23,7 +23,7 @@ import asyncio
 import contextlib
 import dataclasses
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -248,10 +248,17 @@ def _access_checks(monkeypatch: pytest.MonkeyPatch, audit: list[dict[str, Any]])
     monkeypatch.setattr(mentor, "call_hint", lambda *_a, **_k: None)
 
 
-def _serve(monkeypatch: pytest.MonkeyPatch, *, own_code_reads: bool = False) -> _Env:
+def _serve(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    own_code_reads: bool = False,
+    rows: list[Any] | None = None,
+    also: Sequence[Operation] = (),
+) -> _Env:
     """The transports around the probe ops and the ops run with their own handlers. The
     three code reads run the read check alone, or with `own_code_reads` their own
-    handlers."""
+    handlers. With `rows`, each ledger row a call leaves is appended to it; `also` are
+    served beside them."""
     audit: list[dict[str, Any]] = []
 
     async def _found(inp: Any) -> _Out:
@@ -320,8 +327,9 @@ def _serve(monkeypatch: pytest.MonkeyPatch, *, own_code_reads: bool = False) -> 
         _GET_RULES,
         _REGISTER,
         _SWEEP,
+        *also,
     ]
-    wired = wire(monkeypatch, served_ops)
+    wired = wire(monkeypatch, served_ops, rows)
     _access_checks(monkeypatch, audit)
     register_exception_handler(wired.app)
     for op in ops.values():
@@ -575,13 +583,14 @@ def test_each_entry_of_a_batch_leaves_its_own_row(env: _Env) -> None:
 
 
 @pytest.mark.parametrize("transport", ["http", "mcp"])
-def test_a_keyed_call_by_id_leaves_one_row_and_its_replay_none(env: _Env, transport: str) -> None:
+def test_a_keyed_call_by_id_and_its_replay_leave_one_row_each(env: _Env, transport: str) -> None:
     """Fails when a call by id sent with an idempotency key leaves another row than the
     same call with no key, or when the same key and body sent again, which is answered
-    from the stored result and runs no handler, leaves a row."""
+    from the stored result once its caller is admitted on the namespace that result
+    records, leaves another row than the first call left."""
     key = f"key-{transport}"
     first = _left(env, env.by_id, _UPDATE, transport, key)
-    assert _left(env, env.by_id, _UPDATE, transport, key) == []
+    assert _left(env, env.by_id, _UPDATE, transport, key) == first
     _is_the_row_of(env, first, env.by_id, transport)
 
 

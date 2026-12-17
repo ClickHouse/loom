@@ -353,8 +353,8 @@ def ledger_arguments(op_name: str, args: dict[str, Any], *, failed: bool) -> dic
     That is the row of an op addressed by a row's id, of an op that skips the gate's
     namespace check and names a namespace in one of its input fields, and of a code op
     that skips that check, each until a handler's check has named the namespace of the
-    row: a stored answer replayed, a refusal, a call its handler admitted on no
-    namespace."""
+    row: a stored answer replayed that records no namespace, a refusal, a call its
+    handler admitted on no namespace."""
     from server.core import request_work
     from server.core.naming import SENTINEL
     from server.observability.event_args import IDENTITY_KEYS, UNPLACED_ROW_KEYS

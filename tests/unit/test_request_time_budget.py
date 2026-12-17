@@ -227,7 +227,36 @@ async def test_an_idempotency_claim_and_read_are_a_gate_wait(
     monkeypatch.setattr(idempotency, "check_owned" if postgres else "check", _slow)
     request_work.begin()  # in this test's own task, so the bag goes with it
     target = gates.Target(org="acme", namespace="n", named_namespace="n", register_namespace="n")
-    await gates.idempotency_check(OPERATIONS_BY_NAME["memory.delete"], None, target, "k", {})
+    op = OPERATIONS_BY_NAME["memory.delete"]
+    await gates.idempotency_check(op, None, target, "k", {}, transport="http")
+    assert request_work.gate_wait_ms() >= _DELAY_S * 1000
+
+
+async def test_the_check_of_a_stored_answers_namespace_is_a_gate_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the check of the namespace a stored answer of a call by a row's id
+    records counts against the op's budget."""
+    from server.auth import authz
+    from server.core import idempotency, pg
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    async def _hit(*_: Any) -> idempotency.CacheResult:
+        hit = idempotency.CacheHit(status_code=200, body={}, headers={}, row_namespace="n")
+        return idempotency.CacheResult(hit=hit, conflict=False)
+
+    async def _slow(*_: Any, **__: Any) -> bool:
+        await asyncio.sleep(_DELAY_S)
+        return True
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(idempotency, "check", _hit)
+    monkeypatch.setattr(authz, "row_in_scope", _slow)
+    request_work.begin()  # in this test's own task, so the bag goes with it
+    target = gates.Target(org="acme", namespace=None, named_namespace=None, register_namespace=None)
+    op = OPERATIONS_BY_NAME["memory.update_by_id"]
+    replay = await gates.idempotency_check(op, None, target, "k", {}, transport="http")
+    assert replay.hit is not None
     assert request_work.gate_wait_ms() >= _DELAY_S * 1000
 
 
