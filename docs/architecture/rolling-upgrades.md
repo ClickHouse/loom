@@ -8298,18 +8298,6 @@ those tables in ClickHouse as before.
      admin drawer, and its address still opens it. Nothing is stored, so a rollback
      needs no step. `tests/unit/test_policy_gate.py` checks N's side. The mixed-version
      gate does not check this rule.
-426. **`memory.chain` reads the typed path through a row** (no migration, no stored
-     form): N serves `memory.chain`, which walks a row's edges up to four hops over every
-     relation and serves each shown row's kind, status, label and assessments. N-1 answers
-     it as an unknown operation; no caller in this release sends it, and a client that
-     does succeeds on a retry that reaches N. N walks `decision.chain` with the same walk
-     over its four relations, as N-1 does under one 200-key cap for both directions and
-     reading on past a hop whose edges fill a read, so its answer is the one N-1 serves.
-     Both read `loom.operator_edges` through the sort key and the `to_key` index N-1
-     reads, and write nothing. **Rollback**: nothing to undo; `decision.chain` is served
-     by both builds. `tests/unit/test_memory_chain_walk.py`,
-     `tests/unit/test_decision_ops.py` and `tests/integration/test_memory_chain.py` check
-     N's side; the mixed-version gate does not check this rule.
 
 426. **A moved document is restored where it went, on N only** (`knowledge.restore`
      reason `moved`, `moved_to` on the restore answer and on `knowledge.list`
@@ -8332,6 +8320,19 @@ those tables in ClickHouse as before.
      A rollback leaves nothing behind. `tests/unit/test_knowledge_restore.py` and
      `tests/unit/test_removal_events_sql.py` check N's side. The mixed-version gate does
      not check this rule.
+
+427. **`memory.chain` reads the typed path through a row** (no migration, no stored
+     form): N serves `memory.chain`, which walks a row's edges up to four hops over every
+     relation and serves each shown row's kind, status, label and assessments. N-1 answers
+     it as an unknown operation; no caller in this release sends it, and a client that
+     does succeeds on a retry that reaches N. N walks `decision.chain` with the same walk
+     over its four relations, as N-1 does under one 200-key cap for both directions and
+     reading on past a hop whose edges fill a read, so its answer is the one N-1 serves.
+     Both read `loom.operator_edges` through the sort key and the `to_key` index N-1
+     reads, and write nothing. **Rollback**: nothing to undo; `decision.chain` is served
+     by both builds. `tests/unit/test_memory_chain_walk.py`,
+     `tests/unit/test_decision_ops.py` and `tests/integration/test_memory_chain.py` check
+     N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 
