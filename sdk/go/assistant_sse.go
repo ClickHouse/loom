@@ -14,6 +14,8 @@ const (
 	maxAssistantTextBytes   = 4 << 20
 )
 
+var errAssistantEncoding = errors.New("Assistant event is not UTF-8")
+
 type assistantFrames struct {
 	reader    *bufio.Reader
 	remaining int
@@ -48,6 +50,9 @@ func (r *assistantFrames) next() ([]byte, error) {
 		if r.skipLF {
 			r.skipLF = false
 			if b == '\n' {
+				if frameBytes != 0 {
+					frameBytes++
+				}
 				continue
 			}
 		}
@@ -64,9 +69,13 @@ func (r *assistantFrames) next() ([]byte, error) {
 			line = bytes.TrimPrefix(line, []byte("\xef\xbb\xbf"))
 		}
 		if !utf8.Valid(line) {
-			return nil, errors.New("Assistant event is not UTF-8")
+			return nil, errAssistantEncoding
 		}
 		if len(line) == 0 {
+			// Reserve room for the optional LF without waiting for it on a live stream.
+			if r.skipLF && (frameBytes == maxAssistantFrameBytes || r.remaining == 0) {
+				return nil, errResponseTooLarge
+			}
 			if haveData {
 				return r.data, nil
 			}

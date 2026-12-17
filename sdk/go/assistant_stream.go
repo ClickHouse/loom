@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"mime"
-	"net"
 	"net/http"
 	"strings"
 	"unicode"
@@ -60,10 +59,10 @@ type AssistantUsage struct {
 // Stream opens a streaming Assistant answer. The bearer token determines the caller's
 // identity. Use [WithInput] to set a namespace or pass earlier messages.
 //
-// The question must contain non-whitespace text. The context covers opening the
-// stream and reading its events. Call Close even if
-// the context was canceled or you stop reading early. The stream never follows
-// redirects or retries an accepted answer.
+// The question must contain non-whitespace text. The context covers the HTTP
+// request and reads, but cannot interrupt a session protection store call.
+// Call Close after canceling or stopping early. The stream never follows redirects
+// or retries an accepted answer.
 func (s AssistantService) Stream(ctx context.Context, question string, opts ...Option[AssistantStreamInput]) (*AssistantStream, error) {
 	capture := responseCapture(ctx)
 	capture.store(nil)
@@ -112,9 +111,11 @@ func (s AssistantService) Stream(ctx context.Context, question string, opts ...O
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		defer resp.Body.Close()
 		raw, readErr := readResponseWithLimit(resp.Body, credentialResponseLimit)
-		if refused := c.observe(assistantChatOp, raw, readErr, resp.StatusCode); refused != nil {
+		if refused := c.observeResponse(assistantChatOp, raw, readErr, resp.StatusCode, func(bool) {
+			cancel()
+			_ = resp.Body.Close()
+		}); refused != nil {
 			return nil, refused
 		}
 		failure := errorFromResponse(assistantChatOp, resp.StatusCode, raw, requestID, resp.Header.Get("Retry-After"))
@@ -163,12 +164,17 @@ func (s *AssistantStream) Next() bool {
 	s.event = AssistantEvent{}
 	for s.body != nil {
 		if err := s.ctx.Err(); err != nil {
-			s.stop(false, networkError(assistantChatOp, s.metadata.RequestID, err))
+			s.stop(false, s.readError(err))
 			return false
 		}
 		data, err := s.frames.next()
 		if err != nil {
-			s.stop(false, s.protocolError(err))
+			switch err {
+			case errAssistantIncomplete, errAssistantEncoding, errResponseTooLarge:
+				s.stop(false, s.protocolError(err))
+			default:
+				s.stop(false, s.readError(err))
+			}
 			return false
 		}
 		if bytes.Equal(data, []byte("[DONE]")) {
@@ -182,9 +188,13 @@ func (s *AssistantStream) Next() bool {
 			s.stop(true, nil)
 			return true
 		}
-		if err := s.client.observe(assistantChatOp, data, nil, http.StatusOK); err != nil {
-			// The observer has already latched the unchecked response.
-			s.stop(true, err)
+		if err := s.client.observeResponse(assistantChatOp, data, nil, http.StatusOK, func(unchecked bool) {
+			if unchecked {
+				_ = s.closeBody()
+			}
+		}); err != nil {
+			_ = s.closeBody()
+			s.err = err
 			return false
 		}
 		terminal, err := s.fold(data)
@@ -219,8 +229,7 @@ func (s *AssistantStream) stop(checked bool, streamErr error) error {
 	if unchecked {
 		protection.latch()
 	}
-	s.cancel()
-	closeErr := s.body.Close()
+	closeErr := s.closeBody()
 	var markErr error
 	if unchecked {
 		markErr = protection.mark()
@@ -228,29 +237,41 @@ func (s *AssistantStream) stop(checked bool, streamErr error) error {
 			streamErr = errors.Join(streamErr, ErrSessionProtectionUnavailable)
 		}
 	}
+	s.err = streamErr
+	return errors.Join(markErr, closeErr)
+}
+
+func (s *AssistantStream) closeBody() error {
+	if s.body == nil {
+		return nil
+	}
+	s.cancel()
+	err := s.body.Close()
 	s.body = nil
 	s.frames = assistantFrames{}
 	s.text.Reset()
-	s.err = streamErr
-	return errors.Join(markErr, closeErr)
+	return err
 }
 
 var errAssistantIncomplete = fmt.Errorf("Assistant stream ended without a complete answer: %w", io.ErrUnexpectedEOF)
 
 func (s *AssistantStream) protocolError(err error) *Error {
 	if canceled := s.ctx.Err(); canceled != nil {
-		return networkError(assistantChatOp, s.metadata.RequestID, canceled)
-	}
-	var transport net.Error
-	if errors.As(err, &transport) && transport.Timeout() {
-		failure := networkError(assistantChatOp, s.metadata.RequestID, err)
-		failure.Retryable = false
-		return failure
+		return s.readError(canceled)
 	}
 	return &Error{
 		Op: assistantChatOp, Status: s.metadata.Status, Code: CodeInvalidResponse,
 		Message: err.Error(), Category: CategoryInternal, RequestID: s.metadata.RequestID, cause: err,
 	}
+}
+
+func (s *AssistantStream) readError(err error) *Error {
+	if canceled := s.ctx.Err(); canceled != nil {
+		err = canceled
+	}
+	failure := networkError(assistantChatOp, s.metadata.RequestID, err)
+	failure.Retryable = false
+	return failure
 }
 
 func (s *AssistantStream) fold(data []byte) (terminal bool, err error) {

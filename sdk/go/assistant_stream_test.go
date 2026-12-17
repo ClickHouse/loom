@@ -186,6 +186,31 @@ func TestAssistantStreamRequiresCheckedCompletion(t *testing.T) {
 	}
 }
 
+func TestAssistantStreamReportsInterruptedHTTPBody(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Length", strconv.Itoa(len(assistantDelta)+1))
+		w.Header().Set("X-Request-Id", "interrupted-answer")
+		writeAssistantEvent(w, assistantDelta)
+	}))
+	defer server.Close()
+	stream, err := assistantTestClient(server).Assistant.Stream(context.Background(), "Question")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	if !stream.Next() || stream.Event().Text != "hello " || stream.Next() {
+		t.Fatalf("unexpected event sequence: %+v, %v", stream.Event(), stream.Err())
+	}
+	var failure *Error
+	if !errors.As(stream.Err(), &failure) || failure.Code != "NETWORK" ||
+		failure.RequestID != "interrupted-answer" || failure.Retryable ||
+		!errors.Is(stream.Err(), io.ErrUnexpectedEOF) || requests.Load() != 1 {
+		t.Fatalf("interrupted response: err=%v requests=%d", stream.Err(), requests.Load())
+	}
+}
+
 func TestAssistantStreamDoesNotRepeatGeneration(t *testing.T) {
 	for _, status := range []int{http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusServiceUnavailable, http.StatusTemporaryRedirect, 0} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
@@ -372,46 +397,86 @@ func (s *slowAssistantProtection) Mark() error {
 }
 
 func TestAssistantStreamDisconnectsBeforeWaitingForStore(t *testing.T) {
-	store := &slowAssistantProtection{
-		protectionStore: cleanStore(), marking: make(chan struct{}), release: make(chan struct{}),
-	}
-	closed := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writeAssistantEvent(w, assistantDelta)
-		w.(http.Flusher).Flush()
-		<-r.Context().Done()
-		close(closed)
-	}))
-	defer server.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	client := New(Config{BaseURL: server.URL, APIKey: "test-token", SessionProtection: store})
-	stream, err := client.Assistant.Stream(ctx, "Question")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stream.Close()
-	done := make(chan error, 1)
-	go func() { done <- stream.Close() }()
-	func() {
-		defer func() {
-			close(store.release)
-			if err := <-done; err != nil {
-				t.Error(err)
+	for _, test := range []struct {
+		name     string
+		wire     string
+		status   int
+		explicit bool
+	}{
+		{"explicit close", assistantDelta, http.StatusOK, true},
+		{"invalid event", "data: {\n\n", http.StatusOK, false},
+		{"oversized refusal", strings.Repeat("x", credentialResponseLimit+1), http.StatusServiceUnavailable, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			store := &slowAssistantProtection{
+				protectionStore: cleanStore(), marking: make(chan struct{}), release: make(chan struct{}),
 			}
-		}()
-		for _, ch := range []<-chan struct{}{store.marking, closed} {
-			select {
-			case <-ch:
-			case <-ctx.Done():
-				t.Fatal("did not disconnect before protection persistence")
+			closed := make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(test.status)
+				_, _ = io.WriteString(w, test.wire)
+				w.(http.Flusher).Flush()
+				<-r.Context().Done()
+				close(closed)
+			}))
+			defer server.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			client := New(Config{BaseURL: server.URL, APIKey: "test-token", SessionProtection: store})
+			done := make(chan error, 1)
+			go func() {
+				stream, err := client.Assistant.Stream(ctx, "Question")
+				if err != nil {
+					done <- err
+					return
+				}
+				defer stream.Close()
+				if test.explicit {
+					done <- stream.Close()
+				} else if stream.Next() {
+					done <- errors.New("unchecked event reached the caller")
+				} else {
+					done <- stream.Err()
+				}
+			}()
+			defer func() {
+				close(store.release)
+				err := <-done
+				if test.explicit && err != nil || !test.explicit && !errors.Is(err, ErrSessionProtectionUnavailable) {
+					t.Errorf("terminal error = %v", err)
+				}
+			}()
+			for _, ch := range []<-chan struct{}{store.marking, closed} {
+				select {
+				case <-ch:
+				case <-ctx.Done():
+					t.Fatal("did not disconnect while protection persistence was pending")
+				}
 			}
-		}
-		_, err := client.Assistant.Stream(WithAutomaticCapture(ctx), "Automatic follow-up")
-		if !errors.Is(err, ErrAutomaticCaptureSuppressed) {
-			t.Fatalf("automatic send while persistence was pending: %v", err)
-		}
-	}()
+			if _, err := client.Assistant.Stream(WithAutomaticCapture(ctx), "Automatic follow-up"); !errors.Is(err, ErrAutomaticCaptureSuppressed) {
+				t.Fatalf("automatic send while persistence was pending: %v", err)
+			}
+		})
+	}
+}
+
+func TestAssistantFramesCountCRLFBytes(t *testing.T) {
+	const tail = "\r\n: ignored\r\ndata: event\r\n\r\n"
+	for _, excess := range []int{0, 1, 2} {
+		t.Run(strconv.Itoa(excess), func(t *testing.T) {
+			wire := ":" + strings.Repeat("x", maxAssistantFrameBytes-1-len(tail)+excess) + tail
+			frames := newAssistantFrames(strings.NewReader(wire))
+			data, err := frames.next()
+			if excess == 0 {
+				if string(data) != "event" || err != nil {
+					t.Fatalf("frame at limit: %q, %v", data, err)
+				}
+			} else if data != nil || !errors.Is(err, errResponseTooLarge) {
+				t.Fatalf("frame with %d excess bytes: %q, %v", excess, data, err)
+			}
+		})
+	}
 }
 
 func TestAssistantStreamReportsHTTPClientTimeout(t *testing.T) {
