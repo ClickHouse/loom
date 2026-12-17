@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 from server.auth.directory import ClassificationUnavailable, directory
 from server.auth.fail_closed import note_answered_unverified, refused_unverified, reset
 from server.core.ch import set_quota_key
-from server.core.ch_params import chunks
+from server.core.ch_params import chunks, none_of
 from server.core.naming import is_reserved_name, not_reserved_sql, present
 from server.core.principals import COLLECTION_PREFIX
 
@@ -365,8 +365,9 @@ async def every_namespace_scope(org: str, *, column: str = "namespace") -> OrgSc
     where, params = await collection_clause(org, column)
     where += f" AND {not_reserved_sql(column)}"
     if hidden:
-        where += f" AND {column} NOT IN {{ns_hidden:Array(String)}}"
-        params["ns_hidden"] = hidden
+        term, bound = none_of(column, hidden, "ns_hidden")
+        where += f" AND {term}"
+        params.update(bound)
     return OrgScopeFilter(accessible=True, where=where, params=params)
 
 

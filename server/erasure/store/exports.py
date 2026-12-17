@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Any, cast
 
 from server.core import pg
+from server.core.ch_params import none_of
 from server.core.naming import NOT_RESERVED_PG, not_reserved_sql
 from server.core.principals import COLLECTION_PREFIX
 from server.core.repo_base import _CHClient, _default_client
@@ -36,8 +37,9 @@ class Shown:
     collections: tuple[str, ...] | None = None
 
     def clause(self) -> tuple[str, dict[str, Any]]:
-        sql = f" AND namespace NOT IN {{shown_hidden:Array(String)}} AND {not_reserved_sql()}"
-        params: dict[str, Any] = {"shown_hidden": list(self.hidden)}
+        not_hidden, bound = none_of("namespace", self.hidden, "shown_hidden")
+        sql = f" AND {not_hidden} AND {not_reserved_sql()}"
+        params: dict[str, Any] = dict(bound)
         if self.collections is not None:
             sql += (
                 " AND (NOT startsWith(namespace, {shown_prefix:String})"

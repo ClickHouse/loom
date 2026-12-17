@@ -358,17 +358,18 @@ async def collection_sources(
     """`(namespace, name, kind)` of at most `limit` active sources of the org's collections,
     personal ones and the `hidden` names aside, in `(namespace, name)` order. The kind is
     the one `knowledge.source.list` answers: `mcp` for a worker row."""
+    not_hidden, bound = ch_params.none_of("namespace", hidden, "hidden")
     rows = await (ch or _default_client()).query_all(
         f"SELECT namespace, name, kind, source_kind, credential_mode FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND startsWith(namespace, {collection:String}) "
         "AND NOT startsWith(namespace, {personal:String}) AND active "
-        "AND namespace NOT IN {hidden:Array(String)} "
+        f"AND {not_hidden} "
         "ORDER BY namespace, name LIMIT {lim:UInt32}",
         params={
             "org": org,
             "collection": COLLECTION_PREFIX,
             "personal": PERSONAL_PREFIX,
-            "hidden": hidden,
+            **bound,
             "lim": limit,
         },
     )

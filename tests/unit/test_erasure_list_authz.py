@@ -156,8 +156,9 @@ _SAGAS = [
 ]
 
 
-async def _listed(monkeypatch, auth, *, hidden=(), member=()) -> list[str]:
-    """The scope values of `_SAGAS` that `auth`'s erasure.list rows keep."""
+async def _listed(monkeypatch, auth, *, hidden=(), member=(), sagas=None) -> list[str]:
+    """The scope values of `sagas` (`_SAGAS` by default) that `auth`'s erasure.list rows
+    keep."""
     import server.auth.context as ctx
     from server.auth import sharing
     from server.erasure.app import handlers as h
@@ -182,7 +183,7 @@ async def _listed(monkeypatch, auth, *, hidden=(), member=()) -> list[str]:
         " tupleElement(s, 2) AS scope_value, tupleElement(s, 3) AS requester"
         " FROM (SELECT arrayJoin({sagas:Array(Tuple(String, String, String))}) AS s))"
         f" WHERE 1 {where}",
-        {**params, "sagas": _SAGAS},
+        {**params, "sagas": sagas or _SAGAS},
     )
     return sorted(r["scope_value"] for r in rows)
 
@@ -424,3 +425,43 @@ async def test_a_speaker_saga_naming_a_hidden_namespace_or_unreadable_collection
     _speaker_world(monkeypatch, "platform_admin")
     where, params = await h._list_scope("dev")
     assert params["sp_hidden"] == ["R"] and "sp_col_readable" not in params
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_list_hides_the_sagas_of_more_hidden_namespaces_than_one_parameter_carries(
+    monkeypatch,
+):
+    """1,100 hidden names, longer together than one parameter may be: the scope binds
+    them, for the namespace and session terms and for the speaker term, in parameters
+    that each fit and together hold every name once, and the fragment leaves out the
+    namespace saga, the session saga and the speaker saga of the first hidden name and of
+    the last, keeping those of a readable namespace. Fails when a list is bound whole,
+    and when a term reads part of it."""
+    from server.core.ch_params import fits
+    from server.erasure.app import handlers as h
+
+    many = [f"r{i:063d}" for i in range(1100)]
+    kept = [
+        ("namespace", "mine", "human:ops"),
+        ("session", _session("mine", "s1"), "human:bob"),
+        ("speaker", _speaker_value(["mine"]), "human:ops"),
+    ]
+    sagas = list(kept)
+    for name in (many[0], many[-1]):
+        sagas += [
+            ("namespace", name, "human:ops"),
+            ("session", _session(name, "s9"), "human:bob"),
+            ("speaker", _speaker_value(["mine", name]), "human:ops"),
+        ]
+    org_admin = _auth("ops", ("*",), (Role.ORG_ADMIN,))
+    listed = await _listed(monkeypatch, org_admin, hidden=many, sagas=sagas)
+    assert listed == sorted(value for _, value, _ in kept)
+
+    _, params = await h._list_scope("dev")
+    assert not fits(many)
+    for name in ("hidden", "sp_hidden"):
+        assert [key for key in params if key.startswith(name)] == [name, f"{name}_1"]
+        bound = [params[name], params[f"{name}_1"]]
+        assert all(fits(part) for part in bound)
+        assert [n for part in bound for n in part] == many

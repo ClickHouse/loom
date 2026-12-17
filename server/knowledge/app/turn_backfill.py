@@ -334,6 +334,7 @@ async def _suppressed_maps(
     mirrored source (`namespace` its mirror) reads no hold. A document gone or written
     again since its map was built stays pending. SuppressionUnreadable, HoldsUnreadable:
     the source fails the pass and its maps stay pending."""
+    # not served: the stored text is compared without the person's turns; the pass serves none
     suppress = await suppression.suppressor(src.org, src.namespace)
     out = _Suppressed(maps, suppression.applied_ids(suppress), [])
     if not suppress.entries:
@@ -436,6 +437,7 @@ async def _drive_maps(
 ) -> _Walk:
     """Each export's map from its stored text, TEXT_BATCH texts a read: `marker` when Loom
     recognizes it, else `section`. A document gone or written again since is passed."""
+    # not served: the stored text is mapped into turns; the pass serves none
     walk = _Walk(state.cursor)
     for start in range(0, len(rows), TEXT_BATCH):
         pass_context.check_stop()
@@ -518,6 +520,7 @@ async def _zoom_one(
 ) -> tuple[TurnMap | None, _Step]:
     """One transcript's map, or none, and what the walk does next. Its title and metadata
     are never used: the map is what the stored text gets."""
+    # not served: the stored text is mapped into turns; the pass serves none
     metadata = json_object(row.metadata)
     meta = zoom.listing_meta(
         {
