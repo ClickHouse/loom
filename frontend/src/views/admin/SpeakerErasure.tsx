@@ -253,10 +253,14 @@ export function erasureRefusal(e: unknown): { text: string; stale: boolean } {
 
 /** What the page starts with when an erasure's details open it: the erasure's namespaces
  *  (an org admin's choice; anyone else previews their namespace) and a user erasure's
- *  email. The record holds identifiers only as hashes, so nothing else is filled in. */
+ *  email. The record holds identifiers only as hashes, so nothing else is filled in. A
+ *  removal request opens it with the requester's verified email as the person and as the
+ *  erasure's requester, and names itself (`reportId`): the erasure takes the request. */
 export interface SpeakerStart {
   namespaces?: string[];
   email?: string;
+  requester?: string;
+  reportId?: string;
 }
 
 /** The page that erases one person's words in meetings and chats: who, then where their
@@ -388,7 +392,8 @@ export function SpeakerErasure({
         includeNamingDecisions: choices.includeNamingDecisions,
         retitleLater: choices.retitleLater,
         reference: reference.trim(),
-        requester: whoami?.subject || "dashboard",
+        requester: start.requester || whoami?.subject || "dashboard",
+        reportId: start.reportId,
       });
       await requestSpeakerErasure(identity.org, body);
       const first = identifiers.emails[0];

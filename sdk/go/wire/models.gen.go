@@ -5879,6 +5879,7 @@ type CuratorReports struct {
 	Missing     *int64                     `json:"missing,omitempty"`
 	Incorrect   *int64                     `json:"incorrect,omitempty"`
 	Outdated    *int64                     `json:"outdated,omitempty"`
+	Remove      *int64                     `json:"remove,omitempty"`
 	OldestAt    Optional[string]           `json:"oldest_at,omitempty"`
 	Documents   *[]CuratorReportedDocument `json:"documents,omitempty"`
 	NotListed   *int64                     `json:"not_listed,omitempty"`
@@ -6919,6 +6920,7 @@ type ErasureRequestInput struct {
 	External      *bool   `json:"external,omitempty"`
 	PreviewSHA256 *string `json:"preview_sha256,omitempty"`
 	Reference     *string `json:"reference,omitempty"`
+	ReportID      *string `json:"report_id,omitempty"`
 }
 
 // ErasureRequestOutput is the response from erasure.request.
@@ -7015,6 +7017,43 @@ type ErasureStepResult struct {
 	Step         string  `json:"step"`
 	RowsAffected int64   `json:"rows_affected"`
 	Notes        *string `json:"notes,omitempty"`
+}
+
+// ErasureSuppressionsListInput is the request to erasure.suppressions_list.
+type ErasureSuppressionsListInput struct {
+	Org         string           `json:"org"`
+	Namespace   string           `json:"namespace"`
+	Limit       *int64           `json:"limit,omitempty"`
+	Cursor      Optional[string] `json:"cursor,omitempty"`
+	PersonEmail *string          `json:"person_email,omitempty"`
+}
+
+// ErasureSuppressionsListOutput is the response from erasure.suppressions_list.
+type ErasureSuppressionsListOutput struct {
+	IgnoredArgs *[]string             `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string    `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                 `json:"mirrored,omitempty"`
+	Degraded    *[]string             `json:"degraded,omitempty"`
+	Entries     []SuppressionEntryOut `json:"entries"`
+	NextCursor  Optional[string]      `json:"next_cursor,omitempty"`
+}
+
+// ErasureSuppressionsRemoveInput is the request to erasure.suppressions_remove.
+type ErasureSuppressionsRemoveInput struct {
+	Org       string  `json:"org"`
+	Namespace string  `json:"namespace"`
+	EntryID   string  `json:"entry_id"`
+	Confirm   *string `json:"confirm,omitempty"`
+}
+
+// ErasureSuppressionsRemoveOutput is the response from erasure.suppressions_remove.
+type ErasureSuppressionsRemoveOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Removed     bool               `json:"removed"`
+	Returns     string             `json:"returns"`
 }
 
 // EventCoverage is a model used by Loom operations.
@@ -9755,18 +9794,20 @@ type KnowledgeReadsOutput struct {
 
 // KnowledgeReport is a model used by Loom operations.
 type KnowledgeReport struct {
-	ReportID          string  `json:"report_id"`
-	Version           int64   `json:"version"`
-	Kind              string  `json:"kind"`
-	State             string  `json:"state"`
-	TargetKind        *string `json:"target_kind,omitempty"`
-	TargetKey         *string `json:"target_key,omitempty"`
-	TargetVersion     *uint64 `json:"target_version,omitempty"`
-	TargetVersionText *string `json:"target_version_text,omitempty"`
-	Reporter          string  `json:"reporter"`
-	Assignee          *string `json:"assignee,omitempty"`
-	CreatedAt         string  `json:"created_at"`
-	UpdatedAt         string  `json:"updated_at"`
+	ReportID          string                         `json:"report_id"`
+	Version           int64                          `json:"version"`
+	Kind              string                         `json:"kind"`
+	State             string                         `json:"state"`
+	TargetKind        *string                        `json:"target_kind,omitempty"`
+	TargetKey         *string                        `json:"target_key,omitempty"`
+	TargetVersion     *uint64                        `json:"target_version,omitempty"`
+	TargetVersionText *string                        `json:"target_version_text,omitempty"`
+	Reporter          string                         `json:"reporter"`
+	Assignee          *string                        `json:"assignee,omitempty"`
+	CreatedAt         string                         `json:"created_at"`
+	UpdatedAt         string                         `json:"updated_at"`
+	RemoveWhat        *string                        `json:"remove_what,omitempty"`
+	ResolutionAction  Optional[ResolutionActionWire] `json:"resolution_action,omitempty"`
 }
 
 // KnowledgeReportDetail is a model used by Loom operations.
@@ -9783,6 +9824,8 @@ type KnowledgeReportDetail struct {
 	Assignee            *string                               `json:"assignee,omitempty"`
 	CreatedAt           string                                `json:"created_at"`
 	UpdatedAt           string                                `json:"updated_at"`
+	RemoveWhat          *string                               `json:"remove_what,omitempty"`
+	ResolutionAction    Optional[ResolutionActionWire]        `json:"resolution_action,omitempty"`
 	TargetChanged       *bool                                 `json:"target_changed,omitempty"`
 	Problem             string                                `json:"problem"`
 	SuggestedCorrection *string                               `json:"suggested_correction,omitempty"`
@@ -9800,6 +9843,8 @@ type KnowledgeReportDetail struct {
 	TargetUserID        *string                               `json:"target_user_id,omitempty"`
 	TargetSessionID     *string                               `json:"target_session_id,omitempty"`
 	Search              Optional[KnowledgeReportSearchServed] `json:"search,omitempty"`
+	RequesterEmail      *string                               `json:"requester_email,omitempty"`
+	CitedDocument       *string                               `json:"cited_document,omitempty"`
 }
 
 // KnowledgeReportSearch is a model used by Loom operations.
@@ -9920,6 +9965,25 @@ type KnowledgeReportsListOutput struct {
 	Truncated   *bool                    `json:"truncated,omitempty"`
 }
 
+// KnowledgeReportsRequestRemovalInput is the request to knowledge.reports.request_removal.
+type KnowledgeReportsRequestRemovalInput struct {
+	Org        string        `json:"org"`
+	Namespace  string        `json:"namespace"`
+	Target     RemovalTarget `json:"target"`
+	RemoveWhat string        `json:"remove_what"`
+	Note       *string       `json:"note,omitempty"`
+}
+
+// KnowledgeReportsRequestRemovalOutput is the response from knowledge.reports.request_removal.
+type KnowledgeReportsRequestRemovalOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	ReportID    string             `json:"report_id"`
+	State       string             `json:"state"`
+}
+
 // KnowledgeReportsSubmitInput is the request to knowledge.reports.submit.
 type KnowledgeReportsSubmitInput struct {
 	Org                 string                          `json:"org"`
@@ -9954,17 +10018,18 @@ type KnowledgeReportsSubmitOutput struct {
 
 // KnowledgeReportsUpdateInput is the request to knowledge.reports.update.
 type KnowledgeReportsUpdateInput struct {
-	Org                string           `json:"org"`
-	Namespace          string           `json:"namespace"`
-	ReportID           string           `json:"report_id"`
-	Action             Optional[string] `json:"action,omitempty"`
-	Reason             *string          `json:"reason,omitempty"`
-	ResolutionRevision *string          `json:"resolution_revision,omitempty"`
-	ResolutionKind     *string          `json:"resolution_kind,omitempty"`
-	ResolutionKey      *string          `json:"resolution_key,omitempty"`
-	ResolutionAgent    *string          `json:"resolution_agent,omitempty"`
-	Related            *[]string        `json:"related,omitempty"`
-	ExpectedVersion    Optional[int64]  `json:"expected_version,omitempty"`
+	Org                string                         `json:"org"`
+	Namespace          string                         `json:"namespace"`
+	ReportID           string                         `json:"report_id"`
+	Action             Optional[string]               `json:"action,omitempty"`
+	Reason             *string                        `json:"reason,omitempty"`
+	ResolutionRevision *string                        `json:"resolution_revision,omitempty"`
+	ResolutionKind     *string                        `json:"resolution_kind,omitempty"`
+	ResolutionKey      *string                        `json:"resolution_key,omitempty"`
+	ResolutionAgent    *string                        `json:"resolution_agent,omitempty"`
+	ResolutionAction   Optional[ResolutionActionWire] `json:"resolution_action,omitempty"`
+	Related            *[]string                      `json:"related,omitempty"`
+	ExpectedVersion    Optional[int64]                `json:"expected_version,omitempty"`
 }
 
 // KnowledgeReportsUpdateOutput is the response from knowledge.reports.update.
@@ -10271,6 +10336,7 @@ type KnowledgeSourceEntry struct {
 	PendingChanges       *[]PendingChange                    `json:"pending_changes,omitempty"`
 	RetentionUnreadable  *bool                               `json:"retention_unreadable,omitempty"`
 	RecordingLinks       *bool                               `json:"recording_links,omitempty"`
+	OptoutReaction       *string                             `json:"optout_reaction,omitempty"`
 	Participants         *string                             `json:"participants,omitempty"`
 	MissingScope         *string                             `json:"missing_scope,omitempty"`
 	RuleCounts           *map[string]int64                   `json:"rule_counts,omitempty"`
@@ -10361,6 +10427,7 @@ type KnowledgeSourceInspectOutput struct {
 	PendingChanges       *[]PendingChange                    `json:"pending_changes,omitempty"`
 	RetentionUnreadable  *bool                               `json:"retention_unreadable,omitempty"`
 	RecordingLinks       *bool                               `json:"recording_links,omitempty"`
+	OptoutReaction       *string                             `json:"optout_reaction,omitempty"`
 	Participants         *string                             `json:"participants,omitempty"`
 	MissingScope         *string                             `json:"missing_scope,omitempty"`
 	TimePrecisionCounts  *map[string]int64                   `json:"time_precision_counts,omitempty"`
@@ -10652,6 +10719,7 @@ type KnowledgeSourceUpdateInput struct {
 	Repo            Optional[string]                      `json:"repo,omitempty"`
 	MembersNotified Optional[bool]                        `json:"members_notified,omitempty"`
 	ReadAgain       *[]string                             `json:"read_again,omitempty"`
+	OptoutReaction  Optional[string]                      `json:"optout_reaction,omitempty"`
 	RecordingLinks  Optional[bool]                        `json:"recording_links,omitempty"`
 	Confirm         *string                               `json:"confirm,omitempty"`
 }
@@ -10676,6 +10744,7 @@ type KnowledgeSourceUpdateOutput struct {
 	CopiesDeleteAt   *string                             `json:"copies_delete_at,omitempty"`
 	Channels         *[]KnowledgeSourceChannel           `json:"channels,omitempty"`
 	Notice           *string                             `json:"notice,omitempty"`
+	OptoutReaction   Optional[string]                    `json:"optout_reaction,omitempty"`
 	RecordingLinks   *bool                               `json:"recording_links,omitempty"`
 }
 
@@ -18435,6 +18504,12 @@ type RemovalEffect struct {
 	DecisionsFrozen   int64  `json:"decisions_frozen"`
 }
 
+// RemovalTarget is a model used by Loom operations.
+type RemovalTarget struct {
+	SourceURI *string `json:"source_uri,omitempty"`
+	MemoryID  *string `json:"memory_id,omitempty"`
+}
+
 // RenameCandidate is a model used by Loom operations.
 type RenameCandidate struct {
 	SymbolID      string  `json:"symbol_id"`
@@ -18604,6 +18679,13 @@ type RequirementView struct {
 	ID      string  `json:"id"`
 	Text    *string `json:"text,omitempty"`
 	Covered *bool   `json:"covered,omitempty"`
+}
+
+// ResolutionActionWire is a model used by Loom operations.
+type ResolutionActionWire struct {
+	Kind   string  `json:"kind"`
+	Ref    *string `json:"ref,omitempty"`
+	Reason *string `json:"reason,omitempty"`
 }
 
 // ResourceIdentity is a model used by Loom operations.
@@ -21012,6 +21094,27 @@ type SupersedeSkipped struct {
 	Key     string `json:"key"`
 	Reason  string `json:"reason"`
 	Message string `json:"message"`
+}
+
+// SuppressionEntryOut is a model used by Loom operations.
+type SuppressionEntryOut struct {
+	EntryID          string                      `json:"entry_id"`
+	Identifiers      SuppressionIdentifierCounts `json:"identifiers"`
+	ErasureID        string                      `json:"erasure_id"`
+	Reference        string                      `json:"reference"`
+	CreatedAt        string                      `json:"created_at"`
+	Requester        *string                     `json:"requester,omitempty"`
+	TurnsDropped     int64                       `json:"turns_dropped"`
+	DocumentsDropped int64                       `json:"documents_dropped"`
+	LastDroppedAt    Optional[string]            `json:"last_dropped_at,omitempty"`
+	RetitleLater     bool                        `json:"retitle_later"`
+}
+
+// SuppressionIdentifierCounts is a model used by Loom operations.
+type SuppressionIdentifierCounts struct {
+	Emails       int64 `json:"emails"`
+	SlackUserIds int64 `json:"slack_user_ids"`
+	SpeakerNames int64 `json:"speaker_names"`
 }
 
 // SyncedFrom is a model used by Loom operations.

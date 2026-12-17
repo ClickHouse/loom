@@ -598,11 +598,12 @@ async def test_the_hold_read_is_one_statement_over_both_queues(
     assert "loom.audit_outbox" in sql and "loom.memory_deliveries" in sql
     assert f"JOIN loom.memory_journal j ON {pg_memory._POINTED}" in sql
     assert "o.audit ? 'ts'" in sql and "j.payload->'audit' ? 'ts'" in sql
-    # Owed: leased, held by reconcile, or parked while its last send can still land.
-    assert "d.lease_until < 'infinity' OR d.last_error = $1" in sql
-    assert "d.fenced_until > now() - make_interval(secs => $2)" in sql
+    # Owed: leased, or parked while its last send can still land.
+    assert "d.lease_until < 'infinity' OR d.fenced_until > now() - make_interval(secs => $1)" in (
+        " ".join(sql.split())
+    )
     assert "o.due_at < 'infinity'" in sql
-    assert args[0] == pg_lease.HELD_BY_RECONCILE
+    assert args == (pg.insert_bound_s(),)
 
 
 @pytest.mark.asyncio
@@ -1701,6 +1702,7 @@ async def test_a_wait_for_a_key_that_owes_nothing_checks_no_backlog(
 async def test_a_lane_claims_its_batch_and_a_tenth_of_it_in_outage_mode(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from server.core import jobs
     from server.memory.app import pg_delivery
     from server.memory.workers import pg_delivery as worker
     from server.settings import settings
@@ -1722,10 +1724,16 @@ async def test_a_lane_claims_its_batch_and_a_tenth_of_it_in_outage_mode(
         asked.append(limit)
         return [], 0, 0.0
 
-    # The worker claims the audit outbox alone; the sweeps are the retention worker's.
+    async def _claim_jobs(kind: str, *, limit: int, **_: object) -> tuple[None, list[object]]:
+        asked.append(limit)
+        return None, []
+
+    # The worker claims the audit outbox, then a batch of each publish kind's jobs; the
+    # sweeps are the retention worker's.
     monkeypatch.setattr(pg_memory, "claim_outbox", _claim_outbox)
+    monkeypatch.setattr(jobs, "claim_spread", _claim_jobs)
     assert (await worker.run_pass()).published_audits == 0
-    assert asked == [70, 7, 70]
+    assert asked == [70, 7, 70] + [70] * len(worker.PUBLISHERS)
     assert settings.pg_delivery_enabled and settings.pg_delivery_idle_interval_seconds > 0
 
 
@@ -6316,13 +6324,18 @@ async def test_a_boot_without_migrations_lists_the_postgres_files_it_skips(
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_profile, "start", _start)
-    from server.memory.store import pg_journal
+    from server.memory.store import pg_journal, restore_backlog
 
     async def _no_partitions() -> None:
         return None
 
     monkeypatch.setattr(pg_journal, "prepare", _no_partitions)
     monkeypatch.setattr(pg_memory, "point_old_deliveries", _no_partitions)
+
+    async def _no_leftover(ch: object) -> None:
+        return None
+
+    monkeypatch.setattr(restore_backlog, "drop_leftover", _no_leftover)
     monkeypatch.setattr(boot, "SKIPPED_PENDING_MIGRATIONS", ("900_ch.sql",))
     monkeypatch.setattr(boot, "SKIPPED_PG_MIGRATIONS", ())
 
@@ -10520,9 +10533,9 @@ async def test_a_stopped_pass_releases_no_claim_of_a_refused_org(
 async def test_the_lanes_and_the_outbox_send_the_refused_list_and_take_nothing_gated(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A lane's claim and the worker's outbox claim send `work_refused`'s list; with the
-    cell gate shut (None) neither is sent."""
-    from server.core import org_registry
+    """A lane's claim, the worker's outbox claim and its publish claims send
+    `work_refused`'s list; with the cell gate shut (None) none is sent."""
+    from server.core import jobs, org_registry
     from server.memory.app import pg_delivery
     from server.memory.workers import pg_delivery as worker
     from server.settings import settings
@@ -10545,12 +10558,17 @@ async def test_the_lanes_and_the_outbox_send_the_refused_list_and_take_nothing_g
         sent.append(list(refused))
         return [], 0, 0.0
 
+    async def _claim_jobs(kind: str, *, refused: list[str], **_: object) -> tuple[None, list]:
+        sent.append(list(refused))
+        return None, []
+
     monkeypatch.setattr(org_registry, "work_refused", _refused)
     monkeypatch.setattr(pg_memory, "claim_due", _claim)
     monkeypatch.setattr(pg_memory, "claim_outbox", _claim_outbox)
+    monkeypatch.setattr(jobs, "claim_spread", _claim_jobs)
     await pg_delivery.lane_pass()
     await worker.run_pass()
-    assert sent == [["hold"], ["hold"]]
+    assert sent == [["hold"]] * (2 + len(worker.PUBLISHERS))
     answer[0] = None
     sent.clear()
     assert await pg_delivery.lane_pass() == pg_delivery.LanePass()

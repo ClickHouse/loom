@@ -590,11 +590,15 @@ export interface AdminUsersResult {
   next_cursor?: string | null;
   /** Inputs this server does not know (a release behind), named rather than refused. */
   ignored_args?: string[];
+  /** Absent from a complete answer. `identity: restricted_unread`: the listing could not
+   *  check which restricted namespaces the caller may read and lists nobody (`users` empty,
+   *  `total` 0, no cursor). Any other note: part of the listing is left out. */
+  degraded?: string[];
 }
 
-/** Org-wide user list (platform admin only; the op refuses non-admin
- *  callers server-side). Aggregates subjects from namespace_grants +
- *  namespaces.owner_email + last-active on agent_events. */
+/** An org admin's listing of every subject with a grant or an owned namespace outside the
+ *  restricted namespaces the caller cannot read, with those grants and its last activity
+ *  from the audit log. */
 export async function adminListUsers(
   id: Pick<Identity, "org"> & {
     namespace?: string;
@@ -675,16 +679,22 @@ export const BY_EMAIL_NOT_READY = "Not every Loom replica can find erasures by e
  *  namespace-scoped erasures on their accessible namespaces. */
 export async function listErasures(
   id: Pick<Identity, "org">,
-  opts: { limit?: number; status?: ErasureListRow["status"]; personEmail?: string } & RequestOpts = {},
-): Promise<{ rows: ErasureListRow[] }> {
+  opts: { limit?: number; status?: ErasureListRow["status"]; personEmail?: string; cursor?: string } & RequestOpts = {},
+): Promise<{ rows: ErasureListRow[]; next_cursor?: string | null }> {
   const body: Record<string, unknown> = {
     org: id.org,
     limit: opts.limit ?? 50,
   };
   if (opts.status) body["status"] = opts.status;
+  // The next page of the same list: `next_cursor` of the page before.
+  if (opts.cursor) body["cursor"] = opts.cursor;
   // The speaker erasures of the person with this email (admins; the server matches its hash).
   if (opts.personEmail) body["person_email"] = opts.personEmail;
-  const out = await post<{ rows: ErasureListRow[]; ignored_args?: string[] }>("/v1/erasure.list", body, opts.signal);
+  const out = await post<{ rows: ErasureListRow[]; next_cursor?: string | null; ignored_args?: string[] }>(
+    "/v1/erasure.list",
+    body,
+    opts.signal,
+  );
   if (opts.personEmail && out.ignored_args?.includes("person_email")) throw new Error(BY_EMAIL_NOT_READY);
   return out;
 }

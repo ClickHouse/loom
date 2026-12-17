@@ -74,6 +74,7 @@ const UNSENDABLE_KEYS: Array<[string, string]> = [
 const KEY_PARTS = ["sk-made", "up-key"];
 const WORDS = "word-a\nword-b";
 const WORD_PARTS = ["word-a", "word-b"];
+const NO_PARTS: string[] = [];
 
 /** Made-up headers of the `headers` option, and the parts of their values no printed client holds. */
 const OPTION_HEADERS = {
@@ -90,6 +91,28 @@ const OPTION_HEADER_PARTS = [
   "bWFkZTp1cC1wYXNzd29yZA",
   "made-up-token",
 ];
+
+/** Forms of the `headers` option that are not an object of header names and values. */
+const UNREAD_HEADERS: Array<[string, unknown]> = [
+  [
+    "an array of pairs",
+    [
+      ["X-Api-Key", "made-up-key-0001"],
+      ["X-Team", "made-up-team"],
+    ],
+  ],
+  ["a Headers object", new Headers({ "X-Api-Key": "made-up-key-0001" })],
+  ["a Map", new Map([["X-Api-Key", "made-up-key-0001"]])],
+  ["a Set", new Set(["X-Api-Key: made-up-key-0001"])],
+  ["a string", "X-Api-Key: made-up-key-0001"],
+  ["a number", 5],
+  ["a function", () => ({ "X-Api-Key": "made-up-key-0001" })],
+  ["false", false],
+];
+const UNREAD_HEADERS_SAID =
+  "headers must be an object of header names and values; " +
+  "an array of pairs, a Headers object, a Map or another iterable is not read";
+const UNREAD_HEADER_PARTS = ["made-up-key", "made-up-team", "X-Api-Key", "X-Team"];
 
 /** Fails when `text` holds one of `parts`. */
 function holdsNone(text: string, parts: string[]): void {
@@ -423,7 +446,7 @@ describe("credential hygiene", () => {
       (t: Transport) => t.post("memory.set", {}),
       "memory.set",
       "a header of the headers option holds a character it cannot carry",
-      true,
+      WORD_PARTS,
     ],
     [
       "a header name of the headers option",
@@ -431,7 +454,7 @@ describe("credential hygiene", () => {
       (t: Transport) => t.post("memory.set", {}),
       "memory.set",
       "a header of the headers option holds a character it cannot carry",
-      false,
+      ["word-b"],
     ],
     [
       "onBehalfOf",
@@ -439,7 +462,7 @@ describe("credential hygiene", () => {
       (t: Transport) => t.post("memory.set", {}),
       "memory.set",
       "the onBehalfOf option holds a character a header cannot carry",
-      false,
+      NO_PARTS,
     ],
     [
       "a call's idempotencyKey",
@@ -447,7 +470,7 @@ describe("credential hygiene", () => {
       (t: Transport) => t.post("memory.set", {}, { idempotencyKey: WORDS }),
       "memory.set",
       "the idempotencyKey option holds a character a header cannot carry",
-      false,
+      NO_PARTS,
     ],
     [
       "the namespace header of a stream",
@@ -455,7 +478,7 @@ describe("credential hygiene", () => {
       (t: Transport) => t.stream(ASSISTANT_ROUTE, {}, { headers: { "X-Loom-Namespace": WORDS } }),
       ASSISTANT_ROUTE,
       "the namespace option holds a character a header cannot carry",
-      false,
+      NO_PARTS,
     ],
     [
       "another header of a stream",
@@ -463,11 +486,11 @@ describe("credential hygiene", () => {
       (t: Transport) => t.stream(ASSISTANT_ROUTE, {}, { headers: { "X-Team": WORDS } }),
       ASSISTANT_ROUTE,
       "a header of the headers option holds a character it cannot carry",
-      false,
+      NO_PARTS,
     ],
   ])(
     "does not send a request with %s that the runtime refuses: the error names the option to fix, and it and the message text of each log line hold no part of the header",
-    async (_, opts, call, op, said, credential) => {
+    async (_, opts, call, op, said, masked) => {
       const f = runtimeFetch();
       const kept = keptLines();
       const t = new Transport({
@@ -489,14 +512,86 @@ describe("credential hygiene", () => {
       expect(refused.message).toBe(`${op}: not sent: ${said} (TypeError)`);
       expect(refused.cause).toBeUndefined();
       holdsNone(inspect(refused, { depth: 5, showHidden: true }), WORD_PARTS);
-      // A header outside the credential set is the debug line's argument as it is, so every row
-      // reads the message text of each line, and a credential header's row each line whole.
+      // A header's name, and a header outside the credential set, is the debug line's argument
+      // as it is, so every row reads the message text of each line, and a row whose header is a
+      // credential header reads each line whole for the parts of its value.
       holdsNone(kept.lines.map((l) => l.message).join("\n"), WORD_PARTS);
-      if (credential) holdsNone(inspect(kept.lines, { depth: 5 }), WORD_PARTS);
+      holdsNone(inspect(kept.lines, { depth: 5 }), masked);
       expect(kept.lines.filter((l) => l.level === "warn")).toEqual([]);
       expect(f.calls).toEqual([]);
     },
   );
+
+  it.each(UNREAD_HEADERS)(
+    "does not build a transport or a client with %s as the headers option: the error holds no part of the option",
+    (_, headers) => {
+      const opts = { baseUrl: "http://x", headers: headers as Record<string, string> };
+      for (const build of [() => new Transport(opts), () => new LoomClient(opts)]) {
+        let err: unknown;
+        try {
+          build();
+        } catch (e) {
+          err = e;
+        }
+        expect(err).toBeInstanceOf(LoomError);
+        const refused = err as LoomError;
+        expect([refused.name, refused.category, refused.retryable]).toEqual(["LoomError", "input", false]);
+        expect(refused.message).toBe(`Transport: ${UNREAD_HEADERS_SAID}`);
+        expect(refused.cause).toBeUndefined();
+        holdsNone(inspect(refused, { depth: 5, showHidden: true }), UNREAD_HEADER_PARTS);
+      }
+    },
+  );
+
+  it("stream refuses an array of pairs as its headers before it asks for a token or builds a request", async () => {
+    const f = runtimeFetch();
+    let asked = 0;
+    const token = () => {
+      asked += 1;
+      return "made-up-token-0001";
+    };
+    const t = new Transport({ baseUrl: "http://x", tokenProvider: { token, label: "bot:made" }, fetch: f.fetch });
+    const headers = [["X-Api-Key", "made-up-key-0001"]] as unknown as Record<string, string>;
+    const err = await t.stream(ASSISTANT_ROUTE, {}, { headers }).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(LoomError);
+    const refused = err as LoomError;
+    expect([refused.name, refused.category, refused.retryable]).toEqual(["LoomError", "input", false]);
+    expect(refused.message).toBe(`${ASSISTANT_ROUTE}: not sent: ${UNREAD_HEADERS_SAID}`);
+    expect(refused.cause).toBeUndefined();
+    holdsNone(inspect(refused, { depth: 5, showHidden: true }), UNREAD_HEADER_PARTS);
+    expect(f.calls).toEqual([]);
+    expect(asked).toBe(0);
+  });
+
+  it.each([
+    ["a class instance", () => Object.assign(new (class Bag {})(), { "X-Api-Key": "made-up-key-0001" })],
+    ["an object without a prototype", () => Object.assign(Object.create(null), { "X-Api-Key": "made-up-key-0001" })],
+  ])("reads %s as the headers option by its own properties", async (_, make) => {
+    const f = runtimeFetch();
+    const t = new Transport({ baseUrl: "http://x", headers: make() as Record<string, string>, fetch: f.fetch });
+    await t.post("memory.get", {});
+    expect(f.calls.map((c) => c["X-Api-Key"])).toEqual(["made-up-key-0001"]);
+  });
+
+  it.each([
+    ["null", null],
+    ["undefined", undefined],
+  ])("reads %s as the headers option as no headers", async (_, headers) => {
+    // The headers of a post and of a stream, without the request id each call makes up.
+    const sent = async (opts: { headers?: Record<string, string> }) => {
+      const f = runtimeFetch();
+      const t = new Transport({ baseUrl: "http://x", fetch: f.fetch, ...opts });
+      await t.post("memory.get", {});
+      await t.stream(ASSISTANT_ROUTE, {}, opts);
+      return f.calls.map(({ "X-Request-Id": _id, ...rest }) => rest);
+    };
+    const without = await sent({});
+    expect(without.map((c) => c.Accept)).toEqual(["application/json", "text/event-stream"]);
+    expect(await sent({ headers: headers as unknown as Record<string, string> })).toEqual(without);
+  });
 
   it.each([
     ["whitespace of any kind at its ends", " \tsk-madeup-key\r\n", "Bearer sk-madeup-key"],

@@ -179,6 +179,26 @@ async def test_a_view_that_cannot_be_told_refuses_every_caller(grants: Grants) -
     assert not await speaker_authz.saga_visible(_scoped_admin("eng"), "acme", ["eng"])
 
 
+async def test_a_page_of_scopes_reads_the_view_once_and_each_namespace_once(
+    grants: Grants,
+) -> None:
+    """`erasure.suppressions_list` decides its page's erasures together, by the rule
+    `saga_visible` applies to one."""
+    grants.admin_of = {"eng"}
+    grants.hidden = ["r"]
+    scopes = [("eng",), ("eng", "ops"), ("eng", "r"), ("ops", "web")]
+    visible = await speaker_authz.visible_scopes(_scoped_admin("eng"), "acme", scopes)
+    assert visible == {("eng",), ("eng", "ops")}
+    assert sorted(grants.row_reads) == ["eng", "ops", "web"]
+    assert grants.view_reads == 1
+
+
+async def test_a_page_no_scope_of_which_is_administered_reads_no_view(grants: Grants) -> None:
+    visible = await speaker_authz.visible_scopes(_scoped_admin("ops"), "acme", [("eng",)])
+    assert visible == set()
+    assert grants.view_reads == 0
+
+
 async def test_an_unparsable_scope_is_read_by_an_org_admin_only(grants: Grants) -> None:
     grants.admin_of = {"eng"}
     assert await speaker_authz.saga_visible(_auth(Role.ORG_ADMIN), "acme", None)

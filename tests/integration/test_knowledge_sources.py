@@ -470,7 +470,9 @@ def test_read_again_is_an_option_of_a_slack_source(control_plane_url: str, tenan
     assert out.status_code == 422, out.text
     detail = out.json()["detail"]
     assert detail["code"] == "BAD_CONFIG"
-    assert detail["message"] == "members_notified and read_again: options of a slack source"
+    assert detail["message"] == (
+        "members_notified, read_again and optout_reaction: options of a slack source"
+    )
     seen = _post(
         control_plane_url, "knowledge.source.inspect", {"org": org, "namespace": ns, "name": name}
     )
@@ -843,3 +845,64 @@ async def test_five_pages_under_a_document_bound_of_two(
             assert top["source_uri"] == f"https://docs.example.com/document/d/{file_id}/edit"
     finally:
         await client.aclose()
+
+
+def test_an_optout_reaction_is_an_option_of_a_slack_source(
+    control_plane_url: str, tenant: Any
+) -> None:
+    org, ns, name = tenant
+    body = {"org": org, "namespace": ns, "name": name, "optout_reaction": "no_entry_sign"}
+    out = _post(control_plane_url, "knowledge.source.update", body)
+    assert out.status_code == 422, out.text
+    assert out.json()["detail"]["code"] == "BAD_CONFIG"
+
+
+def test_a_slack_source_takes_retention_and_rules_and_asks_to_confirm_a_reaction(
+    control_plane_url: str,
+) -> None:
+    """No request reaches Slack: the confirm is asked before the token's scopes, and
+    retention and a thread rule are stored controls."""
+    from server.knowledge.domain.sources import KnowledgeSource
+    from server.knowledge.store import sources as sources_store
+    from tests.integration._in_process import run
+
+    org, ns, name = unique_org("kslack"), f"chat-{uuid.uuid4().hex[:6]}", "eng-slack"
+    src = KnowledgeSource(
+        org=org,
+        namespace=ns,
+        name=name,
+        kind="slack",
+        source_id=str(uuid.uuid4()),
+        config={"team_id": "T0123ABCD", "backfill_days": 30},
+        items=[{"type": "channel", "id": "C0123ABCD", "read_from": "2026-12-01T00:00:00Z"}],
+    )
+    run(lambda: sources_store.insert_source(src))
+    scope = {"org": org, "namespace": ns, "name": name}
+
+    out = _post(
+        control_plane_url,
+        "knowledge.source.update",
+        {**scope, "optout_reaction": ":No_Entry_Sign:"},
+    )
+    assert out.status_code == 422, out.text
+    detail = out.json()["detail"]
+    assert (detail["code"], detail["documents"]) == ("CONFIRM_REQUIRED", 0)
+
+    out = _post(
+        control_plane_url, "knowledge.source.set_retention", {**scope, "retention_days": 30}
+    )
+    assert out.status_code == 200, out.text
+    rule = {
+        "kind": "thread",
+        "value": {"channel_id": "C0123ABCD", "thread_ts": "1733234567.000100"},
+    }
+    out = _post(control_plane_url, "knowledge.source.set_rules", {**scope, "add": [rule]})
+    assert out.status_code == 200, out.text
+    assert out.json()["changed"] is True
+
+    seen = _post(control_plane_url, "knowledge.source.inspect", scope)
+    assert seen.status_code == 200, seen.text
+    body = seen.json()
+    assert (body["retention_days"], body["optout_reaction"]) == (30, "")
+    assert [r["kind"] for r in body["rules"]] == ["thread"]
+    assert "Loom keeps a thread for 30 days after its last message" in body["notice"]

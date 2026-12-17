@@ -228,6 +228,21 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.org_scan_slots", (("slot", "integer"),)),
     Batch("loom.budget_warning_claims", (("day", "date"), ("event_id", "uuid"))),
     Batch("loom.run_claims", (("namespace", "text"), ("run_id", "text"))),
+    # The tasks before their counts: each delete of a task subtracts from its counter row.
+    Batch("loom.tasks", (("task_id", "uuid"),)),
+    # A task event a send pass holds, or the send that parked it, may still land: its
+    # lease or its fence is waited out as a delivery's. A row never claimed has neither.
+    Batch("loom.task_outbox", (("seq", "bigint"),), leased=True),
+    Batch(
+        "loom.task_counts",
+        (
+            ("inbox", "text"),
+            ("namespace", "text"),
+            ("status", "text"),
+            ("blocked_on", "text"),
+            ("shard", "smallint"),
+        ),
+    ),
     Batch(
         "loom.suite_revisions", (("namespace", "text"), ("suite", "text"), ("revision", "integer"))
     ),

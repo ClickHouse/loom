@@ -153,12 +153,14 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // filtered to (`check_state`) and the upstream the Upstream changes tab shows alone
   // (`upstream`), and the item the Meetings and chat tab is filtered to (`source_uri`); with
   // that tab, `key` names one decision. That item's agent is `target_agent`: Runs owns
-  // `agent`, and a navigation keeps the keys its destination owns.
+  // `agent`, and a navigation keeps the keys its destination owns. `filed=me` turns the
+  // Reports tab's Filed by me filter on as it opens, as a sent removal request's toast asks.
   "admin:review_queue": [
     "tab",
     "key",
     "source_uri",
     "report",
+    "filed",
     "correction",
     "for_report",
     ...STEWARDSHIP_ITEM_KEYS,
@@ -546,6 +548,16 @@ export interface AdminBadges {
   upstreamFlagged?: boolean;
 }
 
+/** A speaker erasure started from a removal request: the request's namespace, the
+ *  requester's verified email as the person to find and as the erasure's requester (both
+ *  empty when Loom has none), and the request the erasure answers. */
+export interface SpeakerErasureStart {
+  namespace: string;
+  emails: string[];
+  requester: string;
+  reportId: string;
+}
+
 export interface AppState {
   authed: boolean;
   whoami: WhoAmI | null;
@@ -629,6 +641,11 @@ export interface AppState {
   /** The run whose recorded searches the Recall history tab shows; set by a run's replay,
    *  cleared by the tab's chip. */
   recallRunFilter: string | null;
+  /** What the speaker erasure page starts with when a removal request opens it: set by the
+   *  request's Start a speaker preview, taken once by the Erasures tab. Never in the
+   *  address, which would carry the person's email. */
+  speakerErasureStart: SpeakerErasureStart | null;
+  setSpeakerErasureStart: (start: SpeakerErasureStart | null) => void;
 
   // actions
   setAuthed: (v: boolean) => void;
@@ -749,6 +766,8 @@ export const useStore = create<AppState>((set, get) => ({
   inspectedProfileLabel: null,
   pendingEditProfileLabel: null,
   recallRunFilter: null,
+  speakerErasureStart: null,
+  setSpeakerErasureStart: (speakerErasureStart) => set({ speakerErasureStart }),
   sidebarCollapsed: typeof localStorage !== "undefined" && localStorage.getItem("loom_sidebar_collapsed") === "1",
   setAuthed: (authed) => set({ authed }),
   setGateReason: (gateReason) => set({ gateReason }),

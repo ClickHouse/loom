@@ -751,3 +751,48 @@ def test_under_postgres_the_run_claims_step_runs_right_after_the_runs_step(
     assert "pg_run_claims.delete" in saga_steps.PG_ONLY_STEPS
     monkeypatch.setattr(pg, "enabled", lambda: False)
     assert "pg_run_claims.delete" not in [n for n, _ in saga_steps.authority_steps(steps)]
+
+
+@pytest.mark.parametrize("scope", ["user_id", "namespace"])
+def test_under_postgres_the_tasks_step_runs_beside_the_jobs_step(
+    scope: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`pg_tasks.delete` runs right after `pg_cell_jobs.delete`, before every ClickHouse
+    step: a user's reminder and question tasks before `tasks.person_delete`, a
+    namespace's tasks before `tasks.delete`. A ClickHouse-only saga runs neither the step
+    nor a statement of it."""
+    from server.core import pg
+    from server.erasure.app import saga_steps
+
+    steps = saga_steps.USER_STEPS if scope == "user_id" else saga_steps.NAMESPACE_STEPS
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    names = [name for name, _ in saga_steps.authority_steps(steps)]
+    tasks = names.index("pg_tasks.delete")
+    assert names[tasks - 1] == "pg_cell_jobs.delete"
+    assert tasks < names.index("memory.tombstone")
+    assert "pg_tasks.delete" in saga_steps.PG_ONLY_STEPS
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    assert "pg_tasks.delete" not in [n for n, _ in saga_steps.authority_steps(steps)]
+
+
+def test_under_postgres_the_task_outbox_step_runs_after_the_tasks_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A namespace's `pg_task_outbox.delete` runs right after `pg_tasks.delete`, so no
+    transition of its tasks commits another event, and before `tasks.delete` deletes the
+    events that landed. A user scope has none: a task event names user '-'. A
+    ClickHouse-only saga runs no such step."""
+    from server.core import pg
+    from server.erasure.app import saga_steps
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    names = [name for name, _ in saga_steps.authority_steps(saga_steps.NAMESPACE_STEPS)]
+    outbox = names.index("pg_task_outbox.delete")
+    assert names[outbox - 1] == "pg_tasks.delete"
+    assert outbox < names.index("tasks.delete")
+    assert "pg_task_outbox.delete" in saga_steps.PG_ONLY_STEPS
+    user = [name for name, _ in saga_steps.authority_steps(saga_steps.USER_STEPS)]
+    assert "pg_task_outbox.delete" not in user
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    names = [name for name, _ in saga_steps.authority_steps(saga_steps.NAMESPACE_STEPS)]
+    assert "pg_task_outbox.delete" not in names

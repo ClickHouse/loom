@@ -180,6 +180,8 @@ OpName = Literal[
     "erasure.request",
     "erasure.speaker_preview",
     "erasure.status",
+    "erasure.suppressions_list",
+    "erasure.suppressions_remove",
     "extraction_policy.clear",
     "extraction_policy.get",
     "extraction_policy.set",
@@ -260,6 +262,7 @@ OpName = Literal[
     "knowledge.reports.evidence",
     "knowledge.reports.get",
     "knowledge.reports.list",
+    "knowledge.reports.request_removal",
     "knowledge.reports.submit",
     "knowledge.reports.update",
     "knowledge.restore",
@@ -723,6 +726,8 @@ OP_NAMES: tuple[str, ...] = (
     "erasure.request",
     "erasure.speaker_preview",
     "erasure.status",
+    "erasure.suppressions_list",
+    "erasure.suppressions_remove",
     "extraction_policy.clear",
     "extraction_policy.get",
     "extraction_policy.set",
@@ -803,6 +808,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.reports.evidence",
     "knowledge.reports.get",
     "knowledge.reports.list",
+    "knowledge.reports.request_removal",
     "knowledge.reports.submit",
     "knowledge.reports.update",
     "knowledge.restore",
@@ -2768,6 +2774,30 @@ OPS: dict[str, OpSpec] = {
         False,
         True,
     ),
+    "erasure.suppressions_list": OpSpec(
+        "erasure.suppressions_list",
+        "ErasureSuppressionsListInput",
+        "ErasureSuppressionsListBody",
+        "ErasureSuppressionsListOutput",
+        True,
+        "admin",
+        "experimental",
+        1000,
+        False,
+        False,
+    ),
+    "erasure.suppressions_remove": OpSpec(
+        "erasure.suppressions_remove",
+        "ErasureSuppressionsRemoveInput",
+        "ErasureSuppressionsRemoveBody",
+        "ErasureSuppressionsRemoveOutput",
+        True,
+        "admin",
+        "experimental",
+        1000,
+        True,
+        False,
+    ),
     "extraction_policy.clear": OpSpec(
         "extraction_policy.clear",
         "ExtractionPolicyClearInput",
@@ -3728,6 +3758,18 @@ OPS: dict[str, OpSpec] = {
         200,
         False,
         True,
+    ),
+    "knowledge.reports.request_removal": OpSpec(
+        "knowledge.reports.request_removal",
+        "KnowledgeReportsRequestRemovalInput",
+        "KnowledgeReportsRequestRemovalBody",
+        "KnowledgeReportsRequestRemovalOutput",
+        True,
+        "viewer",
+        "experimental",
+        1000,
+        True,
+        False,
     ),
     "knowledge.reports.submit": OpSpec(
         "knowledge.reports.submit",
@@ -7741,6 +7783,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "read_again": "",
         "recording_links": "",
         "confirm": "",
+        "optout_reaction": "",
     },
     "knowledge.add": {
         "change_note": "",
@@ -14311,6 +14354,7 @@ class CuratorReports(TypedDict, total=False):
     missing: NotRequired[int]
     incorrect: NotRequired[int]
     outdated: NotRequired[int]
+    remove: NotRequired[int]
     oldest_at: NotRequired[Optional[str]]
     documents: NotRequired[list["CuratorReportedDocument"]]
     not_listed: NotRequired[int]
@@ -15219,6 +15263,7 @@ class ErasureRequestInput(TypedDict, total=False):
     external: NotRequired[bool]
     preview_sha256: NotRequired[str]
     reference: NotRequired[str]
+    report_id: NotRequired[str]
 
 
 class ErasureRequestBody(TypedDict, total=False):
@@ -15231,6 +15276,7 @@ class ErasureRequestBody(TypedDict, total=False):
     external: NotRequired[bool]
     preview_sha256: NotRequired[str]
     reference: NotRequired[str]
+    report_id: NotRequired[str]
 
 
 class ErasureRequestOutput(TypedDict, total=False):
@@ -15438,6 +15484,73 @@ class SourceWithoutReader(TypedDict, total=False):
     namespace: Required[str]
     name: Required[str]
     kind: Required[str]
+
+
+class ErasureSuppressionsListInput(TypedDict, total=False):
+    "The words kept out after speaker erasures in one namespace: one entry per erased"
+
+    org: Required[str]
+    namespace: Required[str]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+    person_email: NotRequired[str]
+
+
+class ErasureSuppressionsListBody(TypedDict, total=False):
+    "The words kept out after speaker erasures in one namespace: one entry per erased"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+    person_email: NotRequired[str]
+
+
+class ErasureSuppressionsListOutput(TypedDict, total=False):
+    entries: Required[list["SuppressionEntryOut"]]
+    next_cursor: NotRequired[Optional[str]]
+
+
+class SuppressionEntryOut(TypedDict, total=False):
+    entry_id: Required[str]
+    identifiers: Required["SuppressionIdentifierCounts"]
+    erasure_id: Required[str]
+    reference: Required[str]
+    created_at: Required[str]  # date-time as ISO-8601 text
+    requester: NotRequired[str]
+    turns_dropped: Required[int]
+    documents_dropped: Required[int]
+    last_dropped_at: NotRequired[Optional[str]]
+    retitle_later: Required[bool]
+
+
+class SuppressionIdentifierCounts(TypedDict, total=False):
+    emails: Required[int]
+    slack_user_ids: Required[int]
+    speaker_names: Required[int]
+
+
+class ErasureSuppressionsRemoveInput(TypedDict, total=False):
+    "Stop keeping one erased person's words out of later syncs."
+
+    org: Required[str]
+    namespace: Required[str]
+    entry_id: Required[str]
+    confirm: NotRequired[str]
+
+
+class ErasureSuppressionsRemoveBody(TypedDict, total=False):
+    "Stop keeping one erased person's words out of later syncs."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    entry_id: Required[str]
+    confirm: NotRequired[str]
+
+
+class ErasureSuppressionsRemoveOutput(TypedDict, total=False):
+    removed: Required[bool]
+    returns: Required[str]
 
 
 class ExtractionPolicyClearInput(TypedDict, total=False):
@@ -19697,7 +19810,7 @@ class KnowledgeReportsGetOutput(TypedDict, total=False):
 class KnowledgeReportDetail(TypedDict, total=False):
     report_id: Required[str]
     version: Required[int]
-    kind: Required[Literal["missing", "incorrect", "outdated"]]
+    kind: Required[Literal["missing", "incorrect", "outdated", "remove"]]
     state: Required[Literal["open", "taken", "needs_evidence", "resolved", "dismissed"]]
     target_kind: NotRequired[Literal["", "memory", "document"]]
     target_key: NotRequired[str]
@@ -19707,6 +19820,8 @@ class KnowledgeReportDetail(TypedDict, total=False):
     assignee: NotRequired[str]
     created_at: Required[str]  # date-time as ISO-8601 text
     updated_at: Required[str]  # date-time as ISO-8601 text
+    remove_what: NotRequired[str]
+    resolution_action: NotRequired[Optional["ResolutionActionWire"]]
     target_changed: NotRequired[bool]
     problem: Required[str]
     suggested_correction: NotRequired[str]
@@ -19724,6 +19839,18 @@ class KnowledgeReportDetail(TypedDict, total=False):
     target_user_id: NotRequired[str]
     target_session_id: NotRequired[str]
     search: NotRequired[Optional["KnowledgeReportSearchServed"]]
+    requester_email: NotRequired[str]
+    cited_document: NotRequired[str]
+
+
+class ResolutionActionWire(TypedDict, total=False):
+    "What an admin did about a removal request."
+
+    kind: Required[
+        Literal["excluded", "deleted_for_good", "rule_added", "speaker_erasure", "declined"]
+    ]
+    ref: NotRequired[str]
+    reason: NotRequired[str]
 
 
 class KnowledgeReportSearchServed(TypedDict, total=False):
@@ -19753,7 +19880,7 @@ class KnowledgeReportsListInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     states: NotRequired[list[Literal["open", "taken", "needs_evidence", "resolved", "dismissed"]]]
-    kinds: NotRequired[list[Literal["missing", "incorrect", "outdated"]]]
+    kinds: NotRequired[list[Literal["missing", "incorrect", "outdated", "remove"]]]
     target_kind: NotRequired[Literal["", "memory", "document"]]
     target_key: NotRequired[str]
     assignee: NotRequired[str]
@@ -19771,7 +19898,7 @@ class KnowledgeReportsListBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     states: NotRequired[list[Literal["open", "taken", "needs_evidence", "resolved", "dismissed"]]]
-    kinds: NotRequired[list[Literal["missing", "incorrect", "outdated"]]]
+    kinds: NotRequired[list[Literal["missing", "incorrect", "outdated", "remove"]]]
     target_kind: NotRequired[Literal["", "memory", "document"]]
     target_key: NotRequired[str]
     assignee: NotRequired[str]
@@ -19792,7 +19919,7 @@ class KnowledgeReportsListOutput(TypedDict, total=False):
 class KnowledgeReport(TypedDict, total=False):
     report_id: Required[str]
     version: Required[int]
-    kind: Required[Literal["missing", "incorrect", "outdated"]]
+    kind: Required[Literal["missing", "incorrect", "outdated", "remove"]]
     state: Required[Literal["open", "taken", "needs_evidence", "resolved", "dismissed"]]
     target_kind: NotRequired[Literal["", "memory", "document"]]
     target_key: NotRequired[str]
@@ -19802,6 +19929,8 @@ class KnowledgeReport(TypedDict, total=False):
     assignee: NotRequired[str]
     created_at: Required[str]  # date-time as ISO-8601 text
     updated_at: Required[str]  # date-time as ISO-8601 text
+    remove_what: NotRequired[str]
+    resolution_action: NotRequired[Optional["ResolutionActionWire"]]
 
 
 class KnowledgeReportTarget(TypedDict, total=False):
@@ -19818,6 +19947,38 @@ class KnowledgeReportTarget(TypedDict, total=False):
     reporter_count: Required[int]
     run_count: Required[int]
     last_reported_at: Required[str]  # date-time as ISO-8601 text
+
+
+class KnowledgeReportsRequestRemovalInput(TypedDict, total=False):
+    "Ask this namespace's admins to remove a meeting or thread, or your words in it. Your"
+
+    org: Required[str]
+    namespace: Required[str]
+    target: Required["RemovalTarget"]
+    remove_what: Required[Literal["item", "my_words"]]
+    note: NotRequired[str]
+
+
+class RemovalTarget(TypedDict, total=False):
+    "The meeting transcript, chat thread or discussion decision a removal request is"
+
+    source_uri: NotRequired[str]
+    memory_id: NotRequired[str]
+
+
+class KnowledgeReportsRequestRemovalBody(TypedDict, total=False):
+    "Ask this namespace's admins to remove a meeting or thread, or your words in it. Your"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    target: Required["RemovalTarget"]
+    remove_what: Required[Literal["item", "my_words"]]
+    note: NotRequired[str]
+
+
+class KnowledgeReportsRequestRemovalOutput(TypedDict, total=False):
+    report_id: Required[str]
+    state: Required[Literal["open", "taken", "needs_evidence", "resolved", "dismissed"]]
 
 
 class KnowledgeReportsSubmitInput(TypedDict, total=False):
@@ -19904,6 +20065,7 @@ class KnowledgeReportsUpdateInput(TypedDict, total=False):
     resolution_kind: NotRequired[Literal["", "memory", "shared", "document"]]
     resolution_key: NotRequired[str]
     resolution_agent: NotRequired[str]
+    resolution_action: NotRequired[Optional["ResolutionActionWire"]]
     related: NotRequired[list[str]]
     expected_version: NotRequired[Optional[int]]
 
@@ -19922,6 +20084,7 @@ class KnowledgeReportsUpdateBody(TypedDict, total=False):
     resolution_kind: NotRequired[Literal["", "memory", "shared", "document"]]
     resolution_key: NotRequired[str]
     resolution_agent: NotRequired[str]
+    resolution_action: NotRequired[Optional["ResolutionActionWire"]]
     related: NotRequired[list[str]]
     expected_version: NotRequired[Optional[int]]
 
@@ -20678,6 +20841,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     pending_changes: NotRequired[list["PendingChange"]]
     retention_unreadable: NotRequired[bool]
     recording_links: NotRequired[bool]
+    optout_reaction: NotRequired[str]
     participants: NotRequired[Literal["", "available", "unavailable"]]
     missing_scope: NotRequired[str]
     time_precision_counts: NotRequired[dict[str, int]]
@@ -20892,6 +21056,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     pending_changes: NotRequired[list["PendingChange"]]
     retention_unreadable: NotRequired[bool]
     recording_links: NotRequired[bool]
+    optout_reaction: NotRequired[str]
     participants: NotRequired[Literal["", "available", "unavailable"]]
     missing_scope: NotRequired[str]
     rule_counts: NotRequired[dict[str, int]]
@@ -21278,6 +21443,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     repo: NotRequired[Optional[str]]
     members_notified: NotRequired[Optional[bool]]
     read_again: NotRequired[list[str]]
+    optout_reaction: NotRequired[Optional[str]]
     recording_links: NotRequired[Optional[bool]]
     confirm: NotRequired[str]
 
@@ -21299,6 +21465,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     repo: NotRequired[Optional[str]]
     members_notified: NotRequired[Optional[bool]]
     read_again: NotRequired[list[str]]
+    optout_reaction: NotRequired[Optional[str]]
     recording_links: NotRequired[Optional[bool]]
     confirm: NotRequired[str]
 
@@ -21318,6 +21485,7 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     copies_delete_at: NotRequired[str]
     channels: NotRequired[list["KnowledgeSourceChannel"]]
     notice: NotRequired[str]
+    optout_reaction: NotRequired[Optional[str]]
     recording_links: NotRequired[bool]
 
 

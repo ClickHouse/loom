@@ -250,9 +250,9 @@ async def _batch(
 
 
 def _export(rescans: dict[str, list[int | None]], ages: dict[str, list[float | None]]) -> None:
-    """Export one rescan and one backlog reading per table: for a table that two sweeps
-    delete from, the older rescan and the larger backlog, and nothing while either sweep has
-    no reading."""
+    """Export one rescan and one backlog reading per table: for a table that several sweeps
+    delete from, the oldest rescan and the largest backlog among them, and nothing while any
+    of them has no reading."""
     for table, done in rescans.items():
         known = [d for d in done if d is not None]
         if len(known) == len(done):
