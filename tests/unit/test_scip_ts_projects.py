@@ -902,3 +902,104 @@ def test_a_hub_inside_a_member_change_selects_every_member(tmp_path: Path) -> No
         # departing member live and miss the entering one
         assert select_projects_for_delta(projects, ["app/hub/tsconfig.json"]) == projects
     assert discover_umbrella_projects(tmp_path) == ["app", "b", "other"]
+
+
+def test_filter_reads_base_only_for_config_names(tmp_path: Path) -> None:
+    """The filter reads BASE only for config names. An explicit member's own
+    config named something other than tsconfig* (`app/build.json`) still reads
+    BASE, so its collapse from an umbrella keeps the full set; a non-member JSON
+    fixture is not loaded as a config even when its object has an umbrella's
+    shape (it would otherwise force a full rebuild)."""
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": "app/build.json"}, {"path": "other"}]}),
+    )
+    _write(
+        tmp_path,
+        "app/build.json",
+        json.dumps({"files": [], "references": [{"path": "../extra"}]}),
+    )
+    _write(tmp_path, "extra/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "other/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(
+        tmp_path,
+        "fixtures/rows.json",
+        json.dumps({"files": [], "references": [{"path": "../app"}]}),
+    )
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "-A"], check=True, capture_output=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(tmp_path),
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "base",
+        ],
+        check=True,
+        capture_output=True,
+    )
+    base = (
+        subprocess.run(
+            ["git", "-C", str(tmp_path), "rev-parse", "HEAD"], check=True, capture_output=True
+        )
+        .stdout.decode()
+        .strip()
+    )
+    _write(tmp_path, "app/build.json", json.dumps({"include": ["src"]}))
+    _write(tmp_path, "fixtures/rows.json", json.dumps({"a": 2}))
+    subprocess.run(["git", "-C", str(tmp_path), "add", "-A"], check=True, capture_output=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(tmp_path),
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "head",
+        ],
+        check=True,
+        capture_output=True,
+    )
+    changed = tmp_path / "changed.txt"
+    deleted = tmp_path / "deleted.txt"
+    deleted.write_bytes(b"")
+
+    def run(*paths: str) -> list[str]:
+        changed.write_bytes(b"".join(os.fsencode(path) + b"\0" for path in paths))
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(_SCRIPT),
+                "filter",
+                "--changed-file-list",
+                str(changed),
+                "--deleted-file-list",
+                str(deleted),
+                "--base-rev",
+                base,
+                "--checkout",
+                str(tmp_path),
+                "--",
+                "app/build.json",
+                "other",
+            ],
+            check=True,
+            capture_output=True,
+        )
+        return [name for name in proc.stdout.decode().split("\0") if name]
+
+    # the fixture's object looks like an umbrella but it is not a config
+    assert run("fixtures/rows.json") == []
+    # an explicit member config keeps its BASE content whatever it is named
+    assert run("app/build.json") == ["app/build.json", "other"]
