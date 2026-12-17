@@ -236,6 +236,12 @@ Users whose grants allow them to read a stored row, such as teammates, and the
 server's operator can read it
 ([namespaces and sharing](https://loom.clickhouse.com/docs/features/namespaces-and-sharing/)).
 
+Every text a hook hands the session, at its start, at a prompt, around a tool
+call or at a Stop, shows each character that is not drawn (one that renders as
+nothing, a control character other than a tab, a line feed or a carriage
+return before one, a line or paragraph separator) as its escape, `\uXXXX`
+(`hooks/HOOKS.md`, "What every hook guarantees").
+
 The plugin's hooks and its MCP header helper (the script that adds the token to
 Loom's MCP requests) run `node`, `git` and `grep` on your machine: `git` reads
 the checkout's remotes, branch, `HEAD` commit, its merge base with the remote's
@@ -1019,8 +1025,9 @@ then gives the answer, and ends with "To run the original anyway, repeat the
 identical call once." The identical call within ten minutes runs
 (`repeat_allowed`), and so does a whole read of a file, or a grep for a
 symbol, that another call was just answered for. Every call a refusal names
-carries `namespace="<ns>"`, and a refusal stays under 9,000 characters: a long
-declaration list ends with the `code.outline` call for the rest.
+carries `namespace="<ns>"`, and a refusal stays under 9,000 characters, counted
+before the escapes of characters that are not drawn: a long declaration list
+ends with the `code.outline` call for the rest.
 
 **A rename plan runs with the checkout's changed files.** Under Claude Code
 and Codex a `loom_code_rename_plan` call starts the hook too, which adds the

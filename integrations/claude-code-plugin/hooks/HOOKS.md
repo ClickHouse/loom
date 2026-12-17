@@ -32,6 +32,34 @@ is JSON on stdin.
 - **It asks the configured server only.** No request follows a redirect: a
   3xx answer is a failed request, so nothing a hook sends goes on to another
   host.
+- **Its text shows every character.** In every text a hook hands its host
+  (the session start's primer and notice, the context a prompt or a tool
+  call gets, a Stop's reason, the code hook's refusal under every client), a
+  character that is not drawn is written as the escape JSON writes for it,
+  `\uXXXX` for each of its UTF-16 units, two of them for a code point past
+  U+FFFF (`lib/host-text.mjs`): one that renders as nothing (a zero-width or
+  formatting character, a bidirectional control, a tag, a variation
+  selector), U+007F, a C1 control, U+2028, U+2029, a C0 control other than a
+  tab, a line feed or a carriage return, and a carriage return that no line
+  feed follows. Those are the characters the server's MCP transport writes
+  as escapes in a tool result, and a value a hook quotes as JSON still
+  parses to itself. Tabs, line feeds, a carriage return before a line feed
+  and every other character stay as they are. The joiner and the variation
+  selector inside an emoji and the non-joiner between letters, which the
+  collections line keeps in a description, are escaped like any other; a
+  document line the server already wrote with `⟨U+XXXX⟩` in place of such a
+  character stays in that form. A tool input a hook replaces
+  (`updatedInput`) is written as given, and nothing a hook sends, stores or
+  writes to stderr changes. Two lengths count the text as printed. The
+  session start's primer: its 10,000 bytes of UTF-8 are those of the
+  printed text, so its bundle gives way, and its pack text loses whole
+  trailing lines, for escapes anywhere in the primer. A prompt's answer
+  beside a workstream brief: it drops scripts' contexts by the escaped
+  text, against its 10,000 characters. Every other length a hook holds a
+  text to is counted before the escapes: the 9,000 characters of the code hook's
+  refusal, a prompt's recall (`LOOM_PROMPT_RECALL_MAX_CHARS`) and the
+  primer's token budget. The refusal that answers a `gh` issue search from
+  the tracker has no bound of its own.
 - **A recording script does not hold the session.** The scripts that only
   send data print nothing the host reads. Claude Code's wiring starts them
   through `loom-record`. At a prompt, after a tool call, at Stop and at
@@ -1306,7 +1334,8 @@ in.
   original anyway, repeat the identical call once."; the identical call
   within 10 minutes runs (repeat_allowed), as does a whole read or a symbol
   grep that works around an answer just given. A refusal stays under 9,000
-  characters, and every call it names carries namespace="<ns>".
+  characters, counted before the escapes of characters that are not drawn,
+  and every call it names carries namespace="<ns>".
   Fail-open; targeted reads (offset/limit, single file) and changed files
   pass. With LOOM_SHUNT_READ_CAP=<lines> (default 0 = off) a ranged Read
   whose span is longer than the cap on an indexed file unchanged since the
