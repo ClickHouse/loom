@@ -1282,8 +1282,13 @@ def test_a_workspace_package_an_extends_names_counts_the_config_typescript_resol
     [
         ({"types@<4.0": "./old.json", "default": "./new.json"}, None, {"old.json", "new.json"}),
         ({"default": "./new.json", "types@<4.0": "./old.json"}, "new.json", {"new.json"}),
+        (
+            {"types@>=6.0": "./new.json", "types@>=5.0": "./old.json", "default": "./new.json"},
+            None,
+            {"old.json", "new.json"},
+        ),
     ],
-    ids=["ranged-first", "ranged-after"],
+    ids=["ranged-first", "ranged-after", "ranged-reuses-the-fallback"],
 )
 def test_a_config_an_exports_key_for_a_typescript_range_names_counts_but_is_never_picked(
     tmp_path: Path, conditions: dict[str, str], picked: str | None, counted: set[str]
@@ -1308,6 +1313,56 @@ def test_a_config_an_exports_key_for_a_typescript_range_names_counts_but_is_neve
     config = tmp_path / "apps/web/tsconfig.json"
     got = _MOD._extended_config(config, "@org/config")
     assert got == (None if picked is None else tmp_path / "node_modules/@org/config" / picked)
+
+
+def test_a_missing_target_of_a_range_between_two_of_the_fallback_counts(
+    tmp_path: Path,
+) -> None:
+    """`types@>=6.0` and `default` name `new.json`, and `types@>=5.0` between them names
+    `old.json`, which no commit holds yet: every TypeScript reads `new.json`, and a window
+    that adds `old.json` moves 5.x to it, so the name counts."""
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    _write(tmp_path, "apps/web/tsconfig.json", json.dumps({"extends": "@org/config"}))
+    conditions = {"types@>=6.0": "./new.json", "types@>=5.0": "./old.json", "default": "./new.json"}
+    manifest = {"name": "@org/config", "exports": {".": conditions}}
+    _write(tmp_path, "packages/config/package.json", json.dumps(manifest))
+    _write(tmp_path, "packages/config/new.json", "{}")
+    (tmp_path / "node_modules/@org").mkdir(parents=True)
+    (tmp_path / "node_modules/@org/config").symlink_to("../../packages/config")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    config = tmp_path / "apps/web/tsconfig.json"
+    assert _MOD._extended_config(config, "@org/config") == (
+        tmp_path / "node_modules/@org/config/new.json"
+    )
+    projects = ["apps/web", "apps/admin"]
+    extended = _MOD.extended_configs(tmp_path)
+    assert select_projects_for_delta(projects, ["packages/config/old.json"], extended) == projects
+
+
+def test_a_link_whose_target_leaves_another_link_counts_that_link(tmp_path: Path) -> None:
+    """`aliases.json` links to `current/../aliases.json`, and `current` to `v1/config`:
+    the kernel follows `current` before the `..`, so TypeScript reads `v1/aliases.json`.
+    A commit that only points `current` at `v2/config` moves the config to
+    `v2/aliases.json`, and rebuilds every member."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"extends": "./aliases.json"}))
+    for version in ("v1", "v2"):
+        _write(tmp_path, f"{version}/config/README.md", "")
+        _write(tmp_path, f"{version}/aliases.json", "{}")
+    (tmp_path / "current").symlink_to("v1/config")
+    (tmp_path / "aliases.json").symlink_to("current/../aliases.json")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base")
+    (tmp_path / "current").unlink()
+    (tmp_path / "current").symlink_to("v2/config")
+    _git(tmp_path, "commit", "-qam", "retarget")
+    changed = [p for p in _git(tmp_path, "diff", "--name-only", "HEAD~1", "HEAD").split("\n") if p]
+    assert changed == ["current"]
+    extended = _MOD.extended_configs(tmp_path)
+    assert {"aliases.json", "current", "v2/aliases.json"} <= extended.names
+    projects = ["packages/a", "packages/b"]
+    assert select_projects_for_delta(projects, changed, extended) == projects
 
 
 @pytest.mark.parametrize(

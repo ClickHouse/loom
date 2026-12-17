@@ -894,16 +894,39 @@ def _extended_config(config: Path, spec: str) -> Path | None:
     path or a config under node_modules; None otherwise, and when a config that a range of
     TypeScript versions picks, which this does not test, would come first: one an `exports`
     key for the range names (`types@`), or one a `typesVersions` range before `*` maps the
-    entry to, or the path itself, which such a range that maps nothing reads."""
+    entry to, or the path itself, which such a range that maps nothing reads
+    (`_extended_place`)."""
+    found = _extended_place(config, spec)
+    return None if found is None else found[0]
 
-    def first(ranged: bool) -> Path | None:
-        candidates, _ = _extends_candidates(config, spec, ranged=ranged)
-        # Not `Path.is_file`, which raises on a stat error such as ENAMETOOLONG: TypeScript
-        # reads any as no file.
-        return next((path for path in candidates if os.path.isfile(path)), None)
 
-    found = first(True)
-    return found if found == first(False) else None
+def _extended_place(config: Path, spec: str) -> tuple[Path, int] | None:
+    """The file `_extended_config` names, and how many of the entry's candidates
+    (`_extends_candidates`) count for it: those through the place of the first that
+    exists without a range. A range's target can be that file too, ahead of a range that
+    names another between them (`types@>=6.0` and `default` the one, `types@>=5.0` the
+    other): the candidates without a range are placed among all of them as late as they
+    fit, so the one read is the fallback's own, and every file before it that exists,
+    other than it, could come first."""
+    candidates, _ = _extends_candidates(config, spec)
+    unranged, _ = _extends_candidates(config, spec, ranged=False)
+    places: list[int] = []
+    at = len(candidates)
+    for path in reversed(unranged):
+        at = next((i for i in range(at - 1, -1, -1) if candidates[i] == path), -1)
+        if at < 0:
+            return None
+        places.append(at)
+    # Not `Path.is_file`, which raises on a stat error such as ENAMETOOLONG: TypeScript
+    # reads any as no file.
+    pairs = zip(unranged, reversed(places), strict=True)
+    found = next(((path, at) for path, at in pairs if os.path.isfile(path)), None)
+    if found is None:
+        return None
+    path, at = found
+    if any(other != path and os.path.isfile(other) for other in candidates[:at]):
+        return None
+    return path, at + 1
 
 
 def _files_stay_in(config: Path, directory: Path, seen: set[Path] | None = None) -> bool:
@@ -939,10 +962,11 @@ def _read_extended(config: Path, spec: str) -> Path | None:
     """Where TypeScript reads the config an `extends` entry names (`_extended_config`,
     `_read_at`); None when it is unknown, as it is when the entry can resolve through a
     target the walk does not follow (`_unfollowed`)."""
-    if (base := _extended_config(config, spec)) is None or _unfollowed(config, spec):
+    if (found := _extended_place(config, spec)) is None or _unfollowed(config, spec):
         return None
-    candidates, in_place = _extends_candidates(config, spec)
-    return _read_at(base, linked=candidates.index(base) >= in_place)
+    _, in_place = _extends_candidates(config, spec)
+    base, through = found
+    return _read_at(base, linked=through > in_place)
 
 
 def _read_at(path: Path, *, linked: bool) -> Path:
@@ -1194,8 +1218,9 @@ def extended_configs(checkout: Path, projects: Iterable[str] = ()) -> ExtendedCo
     unless the references of one of `projects` reach it from outside that project, whose
     merge can keep the documents of the project it names (`_merge_can_keep`). The files
     an `extends` entry can name count up to the one TypeScript reads, the first that
-    exists (`_extends_candidates`, `_extended_config`), whether the checkout holds them or
-    not: a window that adds one before it, or changes or deletes it, changes the config.
+    exists, through its place among them (`_extends_candidates`, `_extended_place`),
+    whether the checkout holds them or not: a window that adds one before it, or changes
+    or deletes it, changes the config.
     The one it reads is followed in turn, where TypeScript reads it (`_read_at`). When
     none exists, or the one read is unknown, each counts and each that exists is
     followed. A config outside the checkout, or one that cannot be read, adds nothing. An
@@ -1245,8 +1270,8 @@ def extended_configs(checkout: Path, projects: Iterable[str] = ()) -> ExtendedCo
             if not isinstance(spec, str):
                 continue
             candidates, in_place = _extends_candidates(config, spec)
-            if (base := _extended_config(config, spec)) is not None:
-                candidates = candidates[: candidates.index(base) + 1]
+            if (place := _extended_place(config, spec)) is not None:
+                candidates = candidates[: place[1]]
             for path in candidates:
                 found |= _reported_names(path, checkout, root)
             for manifest in _manifests_read(config, spec):
@@ -1318,33 +1343,44 @@ def _manifests_read(config: Path, spec: str) -> list[Path]:
 def _reported_names(path: Path, checkout: Path, root: Path) -> set[str]:
     """The `root`-relative names git can report a change of the config at `path` under
     (`path` lexical, under `checkout`): its own, each symlink its resolution passes (a
-    directory's on the way, its own, one a link names), and the file it resolves to. A
-    commit that only retargets a link changes the link's name alone; one that deletes a
-    link or a directory on the way changes the name of the first one the target lacks.
-    Names outside the checkout add nothing."""
+    directory's on the way, its own, one a link names), the path each link names, and the
+    file it resolves to. The resolution walks a name at a time, as the kernel does: a `..`
+    in a link's target leaves the directory the names before it resolve to, so a link
+    those pass counts. A commit that only retargets a link changes the link's name alone;
+    one that deletes a link or a directory on the way changes the name of the first one
+    the target lacks. Names outside the checkout add nothing."""
     try:
-        todo = [root / Path(os.path.abspath(path)).relative_to(os.path.abspath(checkout))]
+        rest = list(Path(os.path.abspath(path)).relative_to(os.path.abspath(checkout)).parts)
     except ValueError:
-        todo = []
+        return set()
     names: set[str] = set()
-    for _ in range(40):  # the hops the kernel follows before ELOOP
-        if not todo:
-            break
-        current = todo.pop()
-        if not current.is_relative_to(root):
+
+    def count(name: Path) -> None:
+        if name.is_relative_to(root) and name != root:
+            names.add(name.relative_to(root).as_posix())
+
+    at, hops = root, 0  # `at` holds no link: the names walked so far resolved
+    count(root.joinpath(*rest))
+    while rest:
+        name = rest.pop(0)
+        if name == "..":
+            at = at.parent
             continue
-        names.add(current.relative_to(root).as_posix())
-        for link in [*reversed(current.parents), current]:
-            if not link.is_relative_to(root) or link == root:
-                continue
-            if not os.path.islink(link) and not os.path.exists(link):
-                names.add(link.relative_to(root).as_posix())  # deleted, or never there
+        step = at / name
+        if os.path.islink(step):
+            count(step)
+            hops += 1
+            if hops > 40:  # the links the kernel follows before ELOOP
                 break
-            if os.path.islink(link):
-                names.add(link.relative_to(root).as_posix())
-                target = Path(os.path.normpath(link.parent / os.readlink(link)))
-                todo.append(target / current.relative_to(link))
-                break
+            target = Path(os.readlink(step))
+            at = Path(target.anchor) if target.is_absolute() else at
+            rest = [*target.relative_to(target.anchor).parts, *rest]
+            count(Path(os.path.normpath(at.joinpath(*rest))))
+            continue
+        if not os.path.exists(step):
+            count(step)  # deleted, or never there
+            break
+        at = step
     # Not `Path.resolve`: before Python 3.13 it raises on a link loop, a name TypeScript
     # passes over for the next (`_extended_config`). A NUL in the name, which no file
     # holds, raises here too.
