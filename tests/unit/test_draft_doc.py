@@ -13,6 +13,7 @@ import pytest
 from server.code.domain import draft_doc as dd
 from server.code.domain.anchor_globs import matches
 from server.code.domain.index.test_gate import is_test_path
+from server.core.errors import ValidationError
 from server.core.yaml_shape import load_mapping
 from server.knowledge.domain.anchor_grammar import (
     EXPLICIT_ANCHORS_MAX,
@@ -80,9 +81,18 @@ def test_normalize_path(raw: str, want: str) -> None:
     assert dd.normalize_path(raw) == want
 
 
-@pytest.mark.parametrize("raw", ["a/../b", "a/./b", "a\x00", "a\x7fb", "a" * 1025])
-def test_normalize_path_refuses_segments_controls_and_length(raw: str) -> None:
-    with pytest.raises(ValueError):
+@pytest.mark.parametrize(
+    ("raw", "reason"),
+    [
+        ("a/../b", "segment"),
+        ("a/./b", "segment"),
+        ("a\x00", "control character"),
+        ("a\x7fb", "control character"),
+        ("a" * 1025, "longer than 1,024 characters"),
+    ],
+)
+def test_normalize_path_refuses_segments_controls_and_length(raw: str, reason: str) -> None:
+    with pytest.raises(ValidationError, match=reason):
         dd.normalize_path(raw)
 
 

@@ -153,10 +153,7 @@ async def handle_code_draft_doc(input: CodeDraftDocInput) -> CodeDraftDocOutput:
     # plane's default, which is no target here.
     target = input.named_namespace or trunk
     await _require_target(org, target, rr=rr)
-    try:
-        path = dd.normalize_path(input.path)
-    except ValueError as e:
-        raise ValidationError(str(e)) from None
+    path = dd.normalize_path(input.path)
     if input.cursor and not input.tree:
         raise ValidationError("cursor continues a tree; send it with tree")
     repo = CodeRepo()

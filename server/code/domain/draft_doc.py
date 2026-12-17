@@ -23,6 +23,7 @@ from server.code.domain.anchor import bare_name
 from server.code.domain.extract.context_text import module_of
 from server.code.domain.index import repo_documents
 from server.code.domain.index.remote import host_owner_name
+from server.core.errors import ValidationError
 from server.knowledge.domain.anchor_grammar import AnchorWarning, Declared, parse_entry
 
 Section = Literal["entry_points", "public", "called_by", "calls_into", "tests"]
@@ -252,19 +253,19 @@ class IndexEntry:
 
 def normalize_path(raw: str) -> str:
     """The scope path as code_files stores paths: '.', '/' and '' are the root (''); a
-    leading './' or '/' and a trailing '/' are dropped and '//' collapsed. ValueError
+    leading './' or '/' and a trailing '/' are dropped and '//' collapsed. ValidationError
     for a '.' or '..' segment elsewhere, a control character or more than
     PATH_CHARS_MAX characters."""
     p = raw.strip()
     if len(p) > PATH_CHARS_MAX:
-        raise ValueError(f"path is longer than {PATH_CHARS_MAX:,} characters.")
+        raise ValidationError(f"path is longer than {PATH_CHARS_MAX:,} characters.")
     if any(c < " " or c == "\x7f" for c in p):
-        raise ValueError("path holds a control character.")
+        raise ValidationError("path holds a control character.")
     parts = [s for s in p.split("/") if s]
     if parts[:1] == ["."]:
         parts = parts[1:]
     if "." in parts or ".." in parts:
-        raise ValueError("path holds a '.' or '..' segment; name it from the repository root.")
+        raise ValidationError("path holds a '.' or '..' segment; name it from the repository root.")
     return "/".join(parts)
 
 

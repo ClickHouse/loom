@@ -37,10 +37,7 @@ async def handle_code_draft_targets(input: CodeDraftTargetsInput) -> CodeDraftTa
         raise NotFoundError(f"No repository {written_ref(input.repo)} here, or you can't read it.")
     await gate_row("code.draft_targets")
     trunk, label = rr.repository.code_namespace, rr.repository.name
-    try:
-        path = dd.normalize_path(input.path)
-    except ValueError as e:
-        raise ValidationError(str(e)) from None
+    path = dd.normalize_path(input.path)
     if not path:
         raise ValidationError("path names a file of the repository, from its root")
     wanted = dd.targets_of(path)
