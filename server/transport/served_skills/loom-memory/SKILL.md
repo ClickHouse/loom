@@ -46,6 +46,25 @@ a repository's code goes in that repository's trunk code namespace
 your role (`AUTH_INSUFFICIENT`), record it again without `namespace`, in this
 session's. Name `run_id` only for a run your `run.begin` returned.
 
+## Development knowledge
+
+- A standing need with its reasons is a `requirement.record`; a claim to test,
+  with what would show it wrong, a `hypothesis.record`; what was tried, with its
+  result, an `experiment.record` whose `tests` give each hypothesis it tested an
+  `outcome` (`supports`, `refutes`, `inconclusive`).
+- An approach the team chose is a `decision.record`; an option never tried stays
+  in its `alternatives`.
+- When the team stops pursuing something that may still be right, set it aside
+  instead of deleting it: `memory.set_aside` with a `reason` (`priority`,
+  `constraint`, `scope`, `premise`, `other`) and a `note`, for `premise` the key
+  of the row that changed. Refuted is only for evidence against a hypothesis.
+- Asked why something holds, and before you change or reverse a decision, read
+  `memory.chain` on its key with `direction: "both"`: tell the user what rests on
+  it and the evidence, and change it only on their answer. Never give a
+  suggestion (`suggested`) as a reason: nobody accepted it.
+- Each op's fields, and what refuted, set aside and the other labels mean:
+  "Development knowledge" in `reference.md`.
+
 ## Shape
 
 - Claim first, plain text: send the text or the object, never `json.dumps`

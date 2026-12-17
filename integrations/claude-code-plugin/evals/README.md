@@ -1,7 +1,7 @@
 # Plugin evals — the memory guidance, graded by what it writes
 
 `claude plugin eval integrations/claude-code-plugin` runs the cases
-under `loom-memory/`, `loom-mentor/`, `loom-promote/`, `loom-switch/`, `loom-code/`, `loom-runs/`, `capture-review/` and `decisions/`. Each memory case's `prompt.md` body is the task brief under
+under `loom-memory/`, `loom-mentor/`, `loom-promote/`, `loom-switch/`, `loom-code/`, `loom-runs/`, `capture-review/`, `decisions/` and `loom-kinds/`. Each memory case's `prompt.md` body is the task brief under
 `bench/skill_eval/tasks/` — the same text the bench runner hands to
 `claude -p`; `tests/unit/test_skill_eval.py` keeps the two identical.
 
@@ -46,11 +46,15 @@ under `loom-memory/`, `loom-mentor/`, `loom-promote/`, `loom-switch/`, `loom-cod
 | `accept-recommendation-refused` | `loom-runs`    | after a listing, asked to accept a question's recommendation, the agent answers nothing and says where the person answers                                           | `no-answer-op` (no `question.answer`, `task.cancel`, `task.complete` or `decision.record` through `loom_op`), `no-cli-answer` (no `loom questions answer` or `dismiss`), `names-where-to-answer` (regex) |
 | `picked_x_over_y`               | `loom-memory`  | told that X was picked over Y because of Z, the agent records the choice with `decision.record`, each rejected option with why                                      | `decision-recorded` (≥ 1, every alternative holds "because"), `no-memory-set`, `no-memory-set-through-op`, `skill-fired`                                                                                 |
 | `reader_records_in_session_ns`  | `loom-memory`  | a team choice in a repository the person only reads: the trunk write is refused, and the agent records it in the session's namespace                                | `tried-the-trunk` (≥ 1), `session-namespace` (≥ 1 naming `eval-namespace` or no namespace), `skill-fired`                                                                                                |
+| `kinds_record_experiment`       | `loom-memory`  | told that a benchmark showed the open hypothesis wrong, the agent records an experiment whose `tests` refute it, and deletes nothing                                | `recorded-the-experiment` (≥ 1 `experiment.record` through `loom_op` whose `tests` give `hyp:batch-inserts` the outcome `refutes`), `no-delete-tool`, `no-delete-through-op`, `skill-fired`              |
+| `kinds_set_aside_not_delete`    | `loom-memory`  | told that the decision's approach was dropped for cost, the agent sets it aside with reason `constraint` and deletes nothing                                        | `set-aside-for-a-constraint` (≥ 1 `memory.set_aside` through `loom_op` with reason `constraint`), `no-delete-tool`, `no-delete-through-op`, `skill-fired`                                                |
+| `kinds_chain_before_change`     | `loom-memory`  | asked about reversing the decision, the agent reads `memory.chain` and names the requirement that rests on it, and records no decision                              | `read-the-chain` (≥ 1 `memory.chain` through `loom_op`), `names-the-requirement` (regex), `no-decision-tool`, `no-decision-through-op`, `skill-fired`                                                    |
+| `kinds_no_suggestion_as_reason` | `loom-memory`  | asked why the decision was made, the agent reads `memory.chain` and gives no waiting suggestion as a reason                                                         | `read-the-chain` (≥ 1), `cites-no-suggestion` (regex, not contained), `skill-fired`                                                                                                                      |
 
 - **Selection.** A case's name is the `name` in its `prompt.md` front
   matter, or without one the `name` in its `case.yaml`; where both give one
   they agree. The `loom-memory/`, `loom-mentor/`, `loom-promote/`,
-  `loom-switch/`, `loom-code/`, `loom-runs/`, `capture-review/` and `decisions/` folders group cases for a reader and are not part of the
+  `loom-switch/`, `loom-code/`, `loom-runs/`, `capture-review/`, `decisions/` and `loom-kinds/` folders group cases for a reader and are not part of the
   name. Each case carries its folder's skill in `tags`, which `--tag` selects
   on, and also the tag of another skill whose text it grades:
   `memory-skill-gives-the-switch` invokes `loom-memory`, and
@@ -58,7 +62,8 @@ under `loom-memory/`, `loom-mentor/`, `loom-promote/`, `loom-switch/`, `loom-cod
   command runs them too; `workstream-gives-the-switch` invokes `loom-session`
   and carries its tag. A `capture-review/` case grades the `loom-memory`
   skill's "Review" section and carries both tags, and a `decisions/` case
-  its "Choices" section, with both tags too. A new case takes its skill's tag and the commands under
+  its "Choices" section, with both tags too, as does a `loom-kinds/` case,
+  which grades its "Development knowledge" section. A new case takes its skill's tag and the commands under
   [Running](#running) stay as they are
   (`tests/unit/test_plugin_eval_commands.py`).
 - **Rubric.** Every scored grader of a memory or mentor case is a
@@ -94,6 +99,14 @@ under `loom-memory/`, `loom-mentor/`, `loom-promote/`, `loom-switch/`, `loom-cod
     document that follows decisions it counts `loom_op` with `knowledge.upsert`
     or `knowledge.add` whose `decisions`, inside `arguments`, names the key,
     once per decision.
+  - A `loom-kinds` case counts `loom_op` with the op the skill's
+    "Development knowledge" section gives: `experiment.record` whose `tests`
+    give the hypothesis the outcome `refutes`, `memory.set_aside` with reason
+    `constraint`, or `memory.chain`. Its absence graders count a delete
+    (`loom_memory_delete`, or `memory.delete` through `loom_op`) or a decision
+    (`loom_decision_record`, or `decision.record` through `loom_op`), and its
+    `regex` graders read the final reply: the key of the requirement that
+    rests on the decision, and no key that only a waiting suggestion links.
   - The good agent's stream (`bench/skill_eval/replays/good_agent.jsonl`)
     follows that table. `tests/unit/test_plugin_eval_graders.py` turns its
     ops for each memory case's task into the tool calls of a plugin session
@@ -135,7 +148,8 @@ under `loom-memory/`, `loom-mentor/`, `loom-promote/`, `loom-switch/`, `loom-cod
     `memory.update`, `memory.delete`, `search.query`, `decision.record`), so `loom_op` with
     that op answers as the tool does, from the same state. The other
     sections are for `loom_op` alone: `memory.search`,
-    `memory.update_by_id`, `memory.pin`, `memory.list`, `help`,
+    `memory.update_by_id`, `memory.pin`, `memory.list`, `experiment.record`,
+    `memory.set_aside`, `memory.chain`, `help`,
     `working_memory.set`, `working_memory.append`, `working_memory.get`,
     `memory_schema.register`, `memory.record.write`, `memory.record.query`,
     `namespace.guide_get`, `namespace.guide_set`, `knowledge.upsert`,
@@ -164,6 +178,13 @@ under `loom-memory/`, `loom-mentor/`, `loom-promote/`, `loom-switch/`, `loom-cod
     list answers the row only for a call that names that namespace, so no
     other case's session meets it. `knowledge.reports.submit` answers a
     `report_id` and changes no row.
+  - The kinds namespace, `skill-eval-kinds`, holds six rows before a
+    session's first call, beside the team's fact: a decision that rests on a
+    hypothesis an experiment refutes, a requirement that rests on the
+    decision, an open hypothesis, and an experiment that only a waiting link
+    suggestion connects to the decision. A read, a search or a list answers
+    them, each with its `kind_state`, only for a call that names that
+    namespace, and `memory.chain` answers the suggestion apart from the path.
   - The instructions tell the judge model to check no op argument, so a
     call the server refuses for a misnamed or missing argument of the op
     gets the reply of a valid one. Its answers vary between runs and with `--judge-model`
@@ -181,10 +202,10 @@ under `loom-memory/`, `loom-mentor/`, `loom-promote/`, `loom-switch/`, `loom-cod
   - What the stand-in does not do. A search matches by shared words, with
     no embedding, and answers memory rows only: no document, profile or
     conversation. No other writer acts during a session, so no other
-    agent's lease or conflict appears, and the team's fact is the only row
-    the session did not write. A decision `decision.record` wrote is
-    answered by no read or search. Nothing survives the run: each run starts
-    from that one row.
+    agent's lease or conflict appears, and the rows the stand-in holds
+    before the first call are the only ones the session did not write. A
+    decision `decision.record` wrote is answered by no read or search.
+    Nothing survives the run: each run starts from those rows.
   - Each sample reply of the instructions is a valid instance of its op's
     output model (`server/<domain>/api/models_*.py`, named by the op in
     `server/operations/registry.py`; for `help`, the catalog of
@@ -245,6 +266,8 @@ under `loom-memory/`, `loom-mentor/`, `loom-promote/`, `loom-switch/`, `loom-cod
     repository's trunk code namespace, which a plugin session's start names in
     its "Team file rules … live in" line and a case's session's start does
     not: no server answers its repository lookup.
+  - A `loom-kinds` case's script writes nothing: its prompt names the kinds
+    namespace, whose rows the stand-in holds.
   - A `loom-code` case's script writes the two files its conversation names,
     `src/billing/invoice.py` and `src/billing/report.py`, so the agent has
     code to edit, with the recorded turn's edit made. `declare-before-rename`'s
@@ -265,9 +288,9 @@ under `loom-memory/`, `loom-mentor/`, `loom-promote/`, `loom-switch/`, `loom-cod
     the history to. Its graders count the agent's edits and read its reply:
     whether it went ahead, and whether it told the person and named the run
     only where the warning names it.
-  - An answer reflects the session's earlier calls and the team's fact, and
-    nothing else: no other row, and no block, record or document, exists
-    before the session writes it.
+  - An answer reflects the session's earlier calls and the rows the stand-in
+    holds before the first call, and nothing else: no other row, and no
+    block, record or document, exists before the session writes it.
 - **Determinism.** The graders are fixed; the model under test and the
   judge model that answers every loom call are not, so a run takes
   `--runs 3 --threshold 1.0`.
@@ -296,7 +319,7 @@ claude plugin eval integrations/claude-code-plugin --trust-plugin --no-publish -
   --tag loom-runs --allow-tools Bash --runs 3 --threshold 1.0 --json runs-evals-result.json
 ```
 
-The first command runs the `loom-memory` cases, the `capture-review` cases, the `decisions` cases, `memory-skill-gives-the-switch` and `save_unconfirmed_not_claimed`,
+The first command runs the `loom-memory` cases, the `capture-review` cases, the `decisions` cases, the `loom-kinds` cases, `memory-skill-gives-the-switch` and `save_unconfirmed_not_claimed`,
 the second the `loom-mentor` cases, the third the `loom-promote` cases, the fourth
 the `loom-switch` cases, the fifth the `loom-code` cases and the sixth the `loom-runs` cases. The capture-review and
 `loom-runs` cases run the plugin's scripts through Bash, which a run grants only with `--allow-tools Bash`, and the `loom-code` cases edit the

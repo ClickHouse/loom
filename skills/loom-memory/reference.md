@@ -80,6 +80,89 @@ earlier record. One `decision.record` call:
 }
 ```
 
+## Development knowledge
+
+Requirements, hypotheses, experiments and decisions are rows with a kind. A read serves
+a row's kind and state in `kind_state` (`kind`, `status`, `status_by`, `status_on`, and
+`set_aside` while it is set aside); a decision carries it only while set aside, and its
+stage in `stage`. The words mean:
+
+| Word | Means | Applies to |
+| --- | --- | --- |
+| Refuted | an experiment (or the hypothesis's own writer) showed it wrong | hypotheses only |
+| Set aside | no longer pursued, may still be right, with a reason and no successor; `restore` brings it back | requirements, hypotheses, experiments, decisions |
+| Superseded | replaced by a named newer row (`supersedes`) | any row |
+| Contradicted | two rows that cannot both hold: a conflict a person resolves in the Review queue | any row |
+| (contradicted by the user) | a person said in a session that the row is wrong | any row |
+| Upstream changed | something this row rests on changed; a person decides whether it still holds | any row with `depends_on` or `derived_from` |
+
+The record ops run through `loom_op`. Each takes `namespace`, a short `name` (the row's
+title; it gives the key, `req:`, `hyp:` or `exp:` and the name's words, unless you send
+`memory_key`), `depends_on` (keys it rests on, each watched as on `decision.record`) and
+`tags`. Recording your key again revises your row; a hypothesis recorded without
+`status` keeps its status, and no record brings back a row set aside. The answer reads as
+`decision.record`'s does, plus the row's `kind_state`.
+
+- `requirement.record`: `statement`, `rationale`, `source` (who or what asked: a
+  customer, a regulation, the team, a document), `exception` (when it stops holding)
+  and `derived_from` (keys it comes from). It has no status: it is current until set
+  aside.
+- `hypothesis.record`: `claim`, `refutation_criterion` (what result would show it
+  wrong) and `rationale`. Its status, `open`, `supported` or `refuted`, follows the
+  evidence; send `status` only to state one as its writer.
+- `experiment.record`: `tried`, `conditions`, `result`, `status` (`planned` or `done`),
+  `evidence_refs` (run ids, PRs, links) and `tests`, one entry per hypothesis it tested
+  with its `outcome`: `supports`, `refutes` or `inconclusive` (a planned experiment
+  takes only `inconclusive`). A done experiment's `refutes` sets the hypothesis
+  `refuted` and `supports` sets it `supported`; `status_set` lists the hypotheses the
+  call changed, and `tests_missing` the keys it found no row for.
+- An approach is a decision: `decision.record` with `stage: "proposed"` while it is
+  tried, decided once adopted. An option never tried stays in its `alternatives`.
+
+```json
+{
+  "op": "experiment.record",
+  "arguments": {
+    "namespace": "team-ledger",
+    "name": "latency run",
+    "tried": "Ledger reads with FINAL at 2,000 requests a second",
+    "result": "p99 rose to 80 ms",
+    "status": "done",
+    "tests": [{ "key": "hyp:ledger-latency", "outcome": "refutes" }]
+  }
+}
+```
+
+`memory.set_aside` takes `memory_key`, `reason` and `note` (one line, cut to 300
+characters, required with `other`); `restore: true` takes the row back. It sets aside the
+team's row at the key and your own, and their status stays. A row of no kind answers
+`not_a_kind`, and another person's own row `not_permitted`.
+
+| `reason` | When | Label |
+| --- | --- | --- |
+| `priority` | objectives or priorities changed | `(set aside: priorities changed, 15 Dec)` |
+| `constraint` | a commercial, cost, technical or time limit | `(set aside: a constraint, "infra budget cut", 15 Dec)` |
+| `scope` | it is out of scope | `(set aside: out of scope, 15 Dec)` |
+| `premise` | a row it rests on changed; the note is that row's key | `(set aside: a premise changed, "hyp:ledger-latency", 15 Dec)` |
+| `other` | none of these; the label is the note's first words | `(set aside: "waiting on legal", 15 Dec)` |
+
+A served line carries one label. On a refuted one, `(refuted by exp:latency-run, 14 Dec)`
+or `(refuted by its writer, 14 Dec)`, the evidence went against it: don't build on it,
+and read `memory.chain` before reviving it. On a set-aside one the team stopped pursuing
+it for the reason shown, though it may still be right: don't treat it as current, and
+ask the user before reviving it (`memory.set_aside` with `restore: true`). A row both
+refuted and set aside shows the refuted label. For `(upstream changed: …)`, see
+"End-of-task review" below.
+
+`memory.chain` takes `memory_key`, `direction` and `depth` (1 to 4 edges, default 3):
+`why` (the default) walks what the row rests on and the evidence for and against it,
+`impact` what rests on it, and `both` each. It answers `nodes` (each row with its
+`kind_state`, `label`, `excerpt` and writer; a hypothesis's `assessments`), `edges` as
+one `sentence` each, newest first (`depends_on` reads "rests on", `derived_from` "comes
+from", `supersedes` "replaces"), and `not_shown`, the keys you cannot read, counted.
+`suggested` holds pending suggestions, apart from the path: nobody accepted them, so
+never give one as a reason. `cut: true` means the walk stopped before it read every edge.
+
 ## Changing a document someone else may change
 
 A person, another agent or a sync may write the document while you edit it.

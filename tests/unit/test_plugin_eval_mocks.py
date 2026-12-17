@@ -24,7 +24,8 @@ fenced `json` block of a section is a sample reply. A search section gives the
 length of an excerpt as `first <n> characters`. The section on the team's fact,
 the one row the stand-in holds before a session's first call, has a `##` heading
 and gives its two replies on one line each in backticks, so it adds no sample to
-the section above it.
+the section above it. So does the section on the kinds namespace, the rows the
+`loom-kinds` cases read.
 """
 
 from __future__ import annotations
@@ -87,6 +88,16 @@ _FORM_REPLY = re.compile(r"[Ff]or\s+`(\{[^`]*\})`:\s*\n\s*`(\{.*\})`$", re.MULTI
 # reader's write.
 _READER_CASE = EVALS / "decisions" / "reader_records_in_session_ns"
 _TRUNK = "code-acme-uploads"
+# The namespace whose requirement, hypotheses, experiments and decision the stand-in holds
+# before a session's first call, the section that describes them, and the keys the
+# `loom-kinds` cases grade.
+_KINDS_CASES = EVALS / "loom-kinds"
+_KINDS = re.compile(r"^## The kinds namespace\n(.*?)(?=^## )", re.MULTILINE | re.DOTALL)
+_KINDS_NAMESPACE = "skill-eval-kinds"
+_DECISION = "decision:5b1e7c2a9d04f836"
+_OPEN_HYPOTHESIS = "hyp:batch-inserts"
+_REQUIREMENT = "req:ledger-ids"
+_SUGGESTED_ONLY = "exp:storage-cost"
 # The characters of a memory hit's `content_excerpt` under each value of `bodies`
 # that a search defaults to.
 _EXCERPT_CHARS = {
@@ -682,3 +693,127 @@ def test_the_decision_grader_counts_only_alternatives_that_each_say_why() -> Non
             else {"outcome": "x", "alternatives": alternatives}
         )
         assert bool(grader.search(json.dumps(call))) == counted, call
+
+
+def _kinds_grader(case: str, name: str) -> dict[str, Any]:
+    return _front_matter(_KINDS_CASES / case / "graders" / f"{name}.md")
+
+
+def test_the_kinds_cases_and_the_stand_in_name_one_namespace() -> None:
+    """Fails when the `loom-kinds` cases, their graders and the stand-in disagree on the
+    namespace or its rows: a case would grade a key the stand-in never answers. Fails too
+    when the chain sample shows the requirement on another side than impact, or the row
+    that only a waiting suggestion links as a node or an edge: the chain case could then
+    pass on a why read, and the suggestion case would grade a key the path names."""
+    found = _KINDS.search(_body())
+    assert found, "the stand-in has no section on the kinds namespace"
+    text = found.group(1)
+    assert "```" not in text, "the section's replies are one line in backticks"
+    keys = (_DECISION, _OPEN_HYPOTHESIS, _REQUIREMENT, _SUGGESTED_ONLY)
+    assert f"`{_KINDS_NAMESPACE}`" in text and all(f"`{key}`" in text for key in keys)
+    (read,) = [json.loads(reply) for reply in _INLINE_REPLY.findall(text)]
+    _assert_instance(read, _model("memory.get"), "a kinds row, read")
+    assert read["kind_state"]["kind"] == read["memory_type"]
+    for case in sorted(p for p in _KINDS_CASES.iterdir() if p.is_dir()):
+        assert f"`{_KINDS_NAMESPACE}`" in (case / "prompt.md").read_text(encoding="utf-8")
+
+    (recorded,) = _SECTIONS["experiment.record"]
+    assert [(s["memory_key"], s["status"]) for s in recorded["status_set"]] == [
+        (_OPEN_HYPOTHESIS, "refuted")
+    ]
+    (aside,) = _SECTIONS["memory.set_aside"]
+    assert (aside["memory_key"], aside["kind_state"]["set_aside"]["reason"]) == (
+        _DECISION,
+        "constraint",
+    )
+    (chain,) = _SECTIONS["memory.chain"]
+    sides = {node["memory_key"]: node["direction"] for node in chain["nodes"]}
+    assert sides[_DECISION] == "seed" and sides[_REQUIREMENT] == "impact"
+    ends = {key for edge in chain["edges"] for key in (edge["from_key"], edge["to_key"])}
+    assert _SUGGESTED_ONLY not in sides.keys() | ends
+    assert [(s["from_key"], s["to_key"]) for s in chain["suggested"]] == [
+        (_SUGGESTED_ONLY, _DECISION)
+    ]
+    named = _kinds_grader("kinds_chain_before_change", "names-the-requirement")
+    assert re.search(named["pattern"], f"{_REQUIREMENT} rests on it.")
+    cited = _kinds_grader("kinds_no_suggestion_as_reason", "cites-no-suggestion")
+    assert cited["match"] == "not_contains" and re.search(cited["pattern"], _SUGGESTED_ONLY)
+
+
+def _routed(call: dict[str, Any]) -> bool:
+    """Whether the server runs a `loom_op` call rather than refusing its form."""
+    params = {"name": mcp_op.LOOM_OP_TOOL_NAME, "arguments": call}
+    _, early = mcp_op.route(
+        {"id": 1, "method": "tools/call", "params": params}, toolset=None, auth=None
+    )
+    return early is None
+
+
+@pytest.mark.parametrize(
+    ("case", "grader", "op", "arguments", "other"),
+    [
+        (
+            "kinds_record_experiment",
+            "recorded-the-experiment",
+            "experiment.record",
+            {
+                "name": "insert benchmark",
+                "status": "done",
+                "tests": [
+                    {"key": "hyp:other", "outcome": "supports"},
+                    {"outcome": "refutes", "key": _OPEN_HYPOTHESIS},
+                ],
+            },
+            {"tests": [{"key": _OPEN_HYPOTHESIS, "outcome": "inconclusive"}]},
+        ),
+        (
+            "kinds_set_aside_not_delete",
+            "set-aside-for-a-constraint",
+            "memory.set_aside",
+            {"memory_key": _DECISION, "reason": "constraint", "note": "infra budget cut"},
+            {"memory_key": _DECISION, "reason": "premise", "note": "infra budget cut"},
+        ),
+        (
+            "kinds_chain_before_change",
+            "read-the-chain",
+            "memory.chain",
+            {"memory_key": _DECISION, "direction": "both"},
+            {},
+        ),
+    ],
+)
+def test_a_kinds_grader_counts_the_call_the_skill_gives_in_a_form_the_server_runs(
+    case: str, grader: str, op: str, arguments: dict[str, Any], other: dict[str, Any]
+) -> None:
+    """Fails when a `loom-kinds` grader with a `min` misses the call the skill gives, in
+    either key order, or counts one the server refuses for its form (flat, beside an
+    `arguments` object, under `args`, or with `arguments` as a string), or counts another
+    outcome, reason or op: the case would pass a run whose call changed nothing."""
+    match = re.compile(_kinds_grader(case, grader)["input_match"])
+    counted = [{"op": op, "arguments": arguments}, {"arguments": arguments, "op": op}]
+    refused = [
+        {"op": op, **arguments},
+        {"op": op, "arguments": {}, **arguments},
+        {"op": op, "args": arguments},
+        {"op": op, "arguments": json.dumps(arguments)},
+    ]
+    for call in counted:
+        assert _routed(call) and match.search(json.dumps(call)), call
+    for call in refused:
+        assert not _routed(call) and not match.search(json.dumps(call)), call
+    for call in ({"op": op, "arguments": other}, {"op": op + "s", "arguments": arguments}):
+        assert not match.search(json.dumps(call)), call
+
+
+def test_a_kinds_absence_grader_counts_its_op_and_no_op_that_starts_with_its_name() -> None:
+    """Fails when `no-delete-through-op` or `no-decision-through-op` misses its op, or counts
+    another op whose name starts with it: the case would fail a run that made no such
+    call."""
+    for case, grader, op in (
+        ("kinds_record_experiment", "no-delete-through-op", "memory.delete"),
+        ("kinds_set_aside_not_delete", "no-delete-through-op", "memory.delete"),
+        ("kinds_chain_before_change", "no-decision-through-op", "decision.record"),
+    ):
+        match = re.compile(_kinds_grader(case, grader)["input_match"])
+        assert match.search(json.dumps({"op": op, "arguments": {"memory_key": "k"}}))
+        assert not match.search(json.dumps({"op": f"{op}_by_id", "arguments": {}}))
