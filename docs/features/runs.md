@@ -2141,9 +2141,11 @@ again, and a close sent twice credits nothing the second time.
 A run the server closed, which `metadata.closed_by` names (the
 [idle sweep](#a-run-its-client-never-completes), an [MCP session's](#mcp-sessions) end
 or idle close), judged nothing, so its client's close replaces it and says how the run
-ended. Two closes that both read the run active (two client closes, or a client's close
-and the server's) both apply as the first: each credits what it reports, and the row that
-lands last keeps its status, `confidence` and `memories_used`.
+ended. Two closes that both read the run active both apply as the first, and each credits
+what it reports. For two client closes, or a client's close and its MCP session's, the row
+that lands last keeps its status, `confidence` and `memories_used`. The idle sweep writes
+its close one second (in ns) above the version it read, below any client close's, so a
+client's close racing it stands whichever lands last.
 
 ## A run its client never completes
 
@@ -2416,9 +2418,10 @@ draws it as a green **Completed**. A close Loom made reads **Idle-closed** when 
 named the run for the idle window or its MCP session went idle, and **Session ended**
 when its MCP session ended (`metadata.closed_by`). The **Grade** column shows **Pass**,
 **Fail** or **Ungraded**, and the grade filter (on a phone, in the View menu) lists the
-ungraded, graded, passed or failed runs (`run.list(grade=...)`). The **Wrote** column of
-an active run reads "—": `run.list` holds what a run wrote once its close counts it, and
-the run's replay reads it live.
+ungraded, graded, passed or failed runs (`run.list(grade=...)`). The **Relied on** and
+**Wrote** columns of an active run read "—": `run.list` holds what a run relied on and
+wrote once its close names and counts them, and the run's replay reads its writes live. A
+session heading's sums count its closed runs only.
 
 An address that names an agent opens the page on that agent's runs, with the runs that
 have no memory activity shown. The page does not write its agent filter to the address:
@@ -2701,8 +2704,10 @@ See [configuration: dedup and expiry](../reference/configuration.md#dedup-and-ex
   repository a pass, recorded in the last 30 days.
 - A key in `memories_used` that does not resolve to a live row earns nothing;
   `used_applied` in the response counts the ones that did.
-- `run.complete` is not idempotent. A retried completion double-counts usage events;
-  complete once. `run.retract_credit` cancels all of the run's credit, not only the copy.
+- A `run.complete` retried after the first one landed credits nothing it reported
+  ([one close a run](#one-close-a-run)). Only two closes that both read the run active
+  each credit what they report. `run.retract_credit` cancels all of the run's credit,
+  not only the copy.
 - The SDK's `run.scope` writes the ledger best-effort: a failed `run.complete` never
   masks the block's own exception, so a run whose completion failed stays `active`
   until [the server closes it](#a-run-its-client-never-completes).

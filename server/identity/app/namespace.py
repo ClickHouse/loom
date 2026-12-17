@@ -37,6 +37,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.listed_names import quoted_name, quoted_scope
 from server.core.naming import (
     RESERVED_REFUSED,
     SSO_NAMESPACE_PREFIX,
@@ -563,11 +564,11 @@ async def require_admin_of_existing(
         ):
             # Where wielding a held platform_admin would pass, the gate says so.
             noted = isinstance(refused, UnwieldedRefusal)
-            refusal = f"{caller!r} cannot update {org}/{namespace}"
+            refusal = f"{quoted_name(caller)} cannot update {quoted_scope(org, namespace)}"
             raise AuthInsufficientError(unwielded_note(refusal, noted, auth)) from refused
         if visibility == "public":
             raise AuthInsufficientError(
-                f"{org}/{namespace} is restricted and cannot be made public"
+                f"{quoted_scope(org, namespace)} is restricted and cannot be made public"
             )
     # A first write's row names its writer owner (none on a name in use), who may complete
     # the form while nobody else holds a live grant there (the form sets who may join);

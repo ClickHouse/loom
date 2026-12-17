@@ -421,3 +421,28 @@ def test_setting_an_opt_out_reaction_is_refused_on_mcp_and_clearing_it_reaches_i
         return
     assert (body["code"], body["fields"], reached) == ("OP_NOT_ON_MCP", ["optout_reaction"], [])
     assert "loom sources optout-reaction" in body["instead"]
+
+
+def _listed() -> list:
+    from server.operations.registry import ALL_OPERATIONS
+
+    return [op for op in ALL_OPERATIONS if op.name not in _MCP_HIDDEN_OPS]
+
+
+def test_no_listed_ops_summary_names_an_op_mcp_hides() -> None:
+    """Fails when the one line the op catalog shows for an op sends the agent to an op it
+    cannot call."""
+    named = {
+        op.name: sorted(
+            set(re.findall(r"\b[a-z_]+\.[a-z_.]*[a-z_]\b", mcp_op._purpose(op))) & _MCP_HIDDEN_OPS
+        )
+        for op in _listed()
+    }
+    assert {name: ops for name, ops in named.items() if ops} == {}
+
+
+def test_promotes_summary_is_its_whole_first_sentence() -> None:
+    """Fails when the catalog cuts promote's first sentence at its 140 characters."""
+    (op,) = [op for op in _listed() if op.name == "memory.promote"]
+    summary = mcp_op._purpose(op)
+    assert summary.endswith(".") and len(summary) < 140

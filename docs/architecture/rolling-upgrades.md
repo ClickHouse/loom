@@ -7894,6 +7894,16 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      written as an escape, and as `(name not shown)` when the pair cannot be listed or
      its quoted form is past the same bound; N-1 names it bare and always. N words the
      refusal of a claim capped at its subject's grant `the reach of this token on …`.
+     The role refusals of the operations the
+     [error reference](../reference/errors.md#the-error-envelope-over-http) names
+     read as the gates' do: N writes the org and namespace of its check, a
+     namespace alone, the caller and the session id of `conversation.delete` quoted or
+     as `(name not shown)`, N-1 bare or as `repr` writes them, with the same codes,
+     statuses and fields; N words the refusal of a schedule whose owner lost access
+     `the grants of its owner` and `the claims of a token`. N's refusal of a code
+     operation that checks several namespaces at once gives the count of the refused
+     namespaces when they cannot be listed together, where N-1 lists them. N's code or
+     tracker index refusal over MCP writes the token's subject quoted, N-1 bare.
      `IDENTITY_INCOMPLETE`, `RATE_LIMITED`, `UNKNOWN_BRANCH`, the refusal of branches
      that could not be checked and the transports' own errors that quote a name the
      caller sent read the same on both builds for a name that can be listed, holds no
@@ -7906,8 +7916,9 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      never the words. The ledger row's error text is built from the text each build
      answers, within the same 200 characters, so the same refused call can read
      differently on the two builds. No fleet gate, and a rollback leaves nothing
-     behind. `tests/unit/test_refusal_scope_names.py` checks N's answers. The
-     mixed-version gate does not check this rule.
+     behind. `tests/unit/test_refusal_scope_names.py` and
+     `tests/unit/test_handler_refusal_names.py` check N's answers. The mixed-version
+     gate does not check this rule.
 
 406. **The conflict resolver releases a distilled event's pairs** (no migration: a new
      value of `memory_embeddings.conflict_checked_at`): N never judges an event
@@ -8307,6 +8318,7 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      namespace the sign-in read stands until a reload. Nothing is stored, so a rollback
      needs no step. `tests/unit/test_policy_gate.py` checks N's side. The mixed-version
      gate does not check this rule.
+
 426. **A moved document is restored where it went, on N only** (`knowledge.restore`
      reason `moved`, `moved_to` on the restore answer and on `knowledge.list`
      `deleted_only` rows; no migration, no stored form): N answers a restore at an
@@ -8455,20 +8467,26 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
 431. **A run takes one close from its client, and `run.get` answers a run's writes in
      its row** (no migration): N's `run.get` answers the live list of what a run wrote
      as `run.memories_written` and no longer at the top level. N's dashboard reads only
-     the row's list, so when N-1 answers, an open run, or a closed run whose rows landed
-     after its close, reads as having written nothing, and an N-1 `loom runs show`
-     against N prints no writes. N's `run.list(memory_activity="with")` keeps active
-     runs and `"without"` leaves them out, while N-1 folds an active run as one with no
-     memory activity, so the Runs page's default list and its total depend on the
-     replica that answers. N keeps the first client close's status, confidence and
-     credit on a later close; N-1 replaces the record, so a coding plugin's session-end
-     close that lands on N-1 overwrites the agent's status, credits its memories again
-     and replaces `memories_used` with its own list, empty when it reports none. After a
-     rollback every later close does so. N-1 also keeps a `closed_by` a client sends and
-     drops the server's when it cuts oversize metadata, so N can read such a close as
-     the other kind. No fleet gate: the differences last as long as the rollout, and a
-     rollback changes no stored data. `tests/unit/test_run_ledger.py` checks N's close
-     and fold, and the mixed-version gate does not check this rule.
+     the row's list, so when N-1 answers, an open run reads as having written nothing,
+     and a closed run reads without the rows that landed after its close (as nothing
+     only when every row landed late); an N-1 `loom runs show` against N prints no
+     writes. N's `run.list(memory_activity="with")` keeps active runs and `"without"`
+     leaves them out, while N-1 folds an active run as one with no memory activity, so
+     the Runs page's default list and its total depend on the replica that answers, and
+     an N-1 dashboard draws each active run N lists there dimmed as "no memory
+     activity". N keeps the first client close's status, confidence and credit on a
+     later close, and applies its `retain` only when it names another mode; N-1 replaces
+     the record and applies the close's `retain` again on every close, so a demotion
+     sent twice demotes twice. A coding plugin's session-end close that lands on N-1
+     credits nothing, since it sends no `memories_used`, but overwrites the agent's
+     status and confidence and empties `memories_used` and `used_versions`; a client
+     close sent again to N-1 credits its memories again. After a rollback, every later
+     close replaces the record. N-1 also keeps a `closed_by` a client sends, which N
+     reads as a client's close whatever its shape, and drops the server's when it cuts
+     oversize metadata, so N can read such a close as the client's. No fleet gate: the
+     differences last as long as the rollout, and a rollback changes no stored data.
+     `tests/unit/test_run_ledger.py` checks N's close and fold, and the mixed-version
+     gate does not check this rule.
 
 432. **Memory webhook events are jobs under the Postgres authority** (no migration): N
      announces each (event, webhook) as a job of kind `webhook` in `loom.jobs` at its event
@@ -8490,7 +8508,22 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      `tests/integration/test_webhook_jobs_pg.py` check the paths; the mixed-version gate
      does not check this rule.
 
-433. **The checks a stored answer records, and the org it is filed under** (migrations
+433. **The marked calls a `breadth_within` leaf keyed by agent, user or session reads**
+     (no migration, no stored form): on N such a leaf is unknown when the trace of the
+     rule's namespace holds a marked call in the leaf's window, among its operations
+     where it names any, under the label the judged call's exposure rows carry or under
+     the label the call's ledger row is filed under, and for a call judged in its
+     handler under the label its ledger row is filed under alone; where the two are
+     equal the leaf reads one label. An enforcing rule then refuses the call, a read
+     included, with 403 `POLICY_FORBIDDEN` and the reason
+     `protected history unavailable`, and a shadow rule records the reason. A call is
+     judged by the build of the replica it reaches, so this holds for every call once
+     every replica runs N, and while two builds serve one call can be refused by one
+     replica and served by another. Nothing is stored in a new shape, and a rollback
+     needs no step. `tests/unit/test_policy_breadth.py` checks N's side; the
+     mixed-version gate does not check this rule.
+
+434. **The checks a stored answer records, and the org it is filed under** (migrations
      `265_idempotency_handler_checks.sql` and, under the Postgres authority,
      `091_idempotency_handler_checks.sql`: one `handler_checks` column on
      `loom.idempotency` in each store, the empty map or null for none): N stores, with

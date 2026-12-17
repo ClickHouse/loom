@@ -263,12 +263,11 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "ARGS: memory_key. Server fills identity."
     ),
     "memory.promote": (
-        "Copy a private memory into the namespace's shared layer, which "
-        "memory.search reads with scope=shared (the default private scope "
-        "already reads every agent's rows). Call on 'share this with the "
-        "team'. A definition: promote its namespace-wide "
-        "row (agent='-') with approved_sha256 set to the content_sha256 "
-        "memory.get served."
+        "Copy a private memory into the namespace's shared layer; memory.demote undoes it. "
+        "loom_search already finds a private memory for every agent of the namespace, so "
+        "call it on 'share this with the team'. A definition: promote its namespace-wide "
+        "row (agent='-') with approved_sha256 set to the content_sha256 memory.get served, "
+        "and loom_search serves it first when a query names its term."
     ),
     "memory.demote": (
         "Revert a shared memory back to private. Call on 'unshare X' / 'make X private again'."

@@ -925,9 +925,12 @@ def _with_held(
 
 def _closed_by_client(row: RunLedgerRow) -> bool:
     """Whether `row` is closed by a close its client sent: one the server made names
-    itself in `closed_by`."""
+    itself in `closed_by`. An older build stored a client's `closed_by` as sent, so the
+    value may be no text."""
     closer = _parse_metadata(row.get("metadata")).get(CLOSED_BY)
-    return row.get("status") != "active" and closer not in SERVER_CLOSES
+    return row.get("status") != "active" and not (
+        isinstance(closer, str) and closer in SERVER_CLOSES
+    )
 
 
 async def _complete(

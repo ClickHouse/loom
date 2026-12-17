@@ -158,7 +158,10 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
       when the peer's `valid_at` is later than the new row's or its standing is above
       the new row's ([standing](#standing-of-a-retiring-row));
     - peer at or above `LOOM_DUPLICATE_THRESHOLD` with the same content words, unless
-      each side states a value the other lacks (`values_differ`): `duplicate`;
+      each side states a value the other lacks (`values_differ`) or the two sides state
+      different negations (`merge_guard.negations`: every negation word counts as one
+      "not", a form of stop or quit as that word), compared with an "(updated from …)"
+      aside dropped and again on the main clauses: `duplicate`;
     - any other close peer: `conflict`.
 
     A `decision` row (`KEY_IDENTIFIED_TYPES`) is identified by its key: a close peer in
@@ -240,9 +243,7 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     matches its vector row by the distiller's tags and the `observed` class). An event
     joins no cluster (`_LIVE_VECTORS`, `_PEER_ROWS_SQL`), so the resolver never judges,
     flags or retires one. A release makes no model call but runs on the resolver's passes,
-    so it waits where a judgement waits: with the resolver off or its model's key missing,
-    and for a namespace the queue reads leave out
-    ([the conflict resolver](#the-conflict-resolver)).
+    so it waits where a judgement waits ([the conflict resolver](#the-conflict-resolver)).
 
     A capture's adoption of an idea its writer floated
     ([adoption](../features/memory/extraction.md#a-users-decision-adopts-a-stored-idea))
@@ -1850,8 +1851,9 @@ vectors, or the cosine reaches the larger of `similarity_threshold + 0.05` and 0
 summary carries the union of its sources' entities. A mark the entity extractor leaves on
 a row (`_none_`, `_parse_failed_`) is no entity: it joins no rows and reaches no summary,
 so a summary of marked rows is read by the extractor. A summary that lost a date, quantity,
-identifier, name or negation one of its sources carried is refused, whichever rule formed
-the cluster: nothing is written, the drop is `refused_lossy`, and the run is recorded as
+identifier or name one of its sources carried, or holds fewer of a negation than one of them
+(every negation word counts as one "not", a form of stop or quit as that word), is refused,
+whichever rule formed the cluster: nothing is written, the drop is `refused_lossy`, and the run is recorded as
 `failed` with what was lost, by kind and count, in `failure_reason`. It writes `memory_belief_sources` lineage
 (`support_type='derived_from'`) from the summary to its merged rows, tombstones the
 merged keys and logs to `loom.consolidation_runs`. A suppression memory never merges with

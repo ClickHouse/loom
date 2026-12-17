@@ -1965,6 +1965,14 @@ leave out a coding-agent plugin's reads of a repository's test cost row (key `re
 command conventions row (key `repo:<id>/command-flags/shell`) and command cost row (key
 `repo:<id>/command-cost/shell`), which its prompt hook sends under the session's agent;
 the ladder below counts them, as rows the ledger records under the agent.
+A search, get or pack across agents is filed under `*`, or `-` when it names no agent (the SDKs'
+`Agent` searches every agent's rows, and MCP's cross-agent reads are filed under `*`), so the
+agent's calls do not hold it. `writes_never_read` alone adds to the agent's reads the ones made in
+the namespace by the subjects the agent called under: at most eight of them, the first by name, and
+with authentication off, where no subject is recorded, the reads that carry none. No other rule
+and no count in `usage` includes them. When they cannot be read, `skipped` names
+`every_agent_reads` and `writes_never_read` is not told. The agent `*` or `-` holds those rows as
+its own.
 `context.pack` renders up to three hints at session start, and a successful response carries at most one (`hint` on
 MCP, `X-Loom-Hint` on HTTP), capped by `LOOM_MENTOR_MAX_HINTS_PER_SESSION`.
 A call carries a hint only for a namespace the role gate checked or the namespace its handler admitted the caller
