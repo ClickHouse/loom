@@ -4,7 +4,8 @@ A read at module or class level, in a default argument, in `__init__`, in a cach
 function or in a function that assigns a module global keeps the value it saw
 first. A field named by a string (the worker registry builds its specs once, at
 start) is read where the test cannot follow, except as the argument of
-`settings_overrides.row`, which reads the field's row when it is called. A field
+`settings_overrides.row`, which reads the field's row when it is called, and as the
+name `readiness.register` gives a check, which reads no setting. A field
 passed as the fallback of a calibration (`embedder_calibration.effective_*`) is
 replaced by the calibrated value whenever there is one. A field with any of these
 is not LIVE.
@@ -71,7 +72,8 @@ def _row_lookup(node: ast.AST) -> ast.Constant | None:
 def _reads(tree: ast.Module, fields: frozenset[str]) -> list[tuple[str, int, str]]:
     """(field, line, where) for every `x.<field>` and every string naming a field but the
     key of a dict whose value there is `settings.<the same field>`: an answer that names
-    a setting by its own name (`/v1/health`), whose read the attribute is checked as.
+    a setting by its own name (`/v1/health`), whose read the attribute is checked as, or
+    the name a readiness check is registered under (`readiness.register("<name>", check)`).
     `where` is "call" for a read in a plain function body."""
     out: list[tuple[str, int, str]] = []
     keys = {
@@ -82,6 +84,12 @@ def _reads(tree: ast.Module, fields: frozenset[str]) -> list[tuple[str, int, str
         if isinstance(key, ast.Constant)
         and isinstance(key.value, str)
         and ast.unparse(value) == f"settings.{key.value}"
+    } | {
+        id(node.args[0])
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and ast.unparse(node.func) == "readiness.register"
+        and node.args
     }
 
     def visit(node: ast.AST, where: str) -> None:
@@ -192,8 +200,11 @@ def m():
 def n():
     return {"n": settings.n}
 SPECS = {"o": spec(), "p": settings.q}
+def r():
+    readiness.register("r", check)
+    register("s", check)
 """
-    seen = {(f, w) for f, _, w in _reads(ast.parse(src), frozenset("abcdefghijklmnopq"))}
+    seen = {(f, w) for f, _, w in _reads(ast.parse(src), frozenset("abcdefghijklmnopqrs"))}
     assert seen == {
         ("a", "module level"),
         ("b", "class level"),
@@ -213,4 +224,6 @@ SPECS = {"o": spec(), "p": settings.q}
         ("o", "a string"),
         ("p", "a string"),
         ("q", "module level"),
+        # A readiness check's name reads no setting; another call's string still counts.
+        ("s", "a string"),
     }

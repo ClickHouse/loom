@@ -140,6 +140,8 @@ _SDK_METHOD = re.compile(r"\.(\w+)\(")
 _KIND_HEAD = re.compile(
     r"(\w+): (at least )?(\d+) waiting(?: on (?:at least )?(\d+) changed upstreams?)?, settled by .*"
 )
+# The line `loom worklist` names the kinds with nothing waiting on, after the others.
+_IDLE_KINDS = re.compile(r"nothing waiting: (.+) \(-v prints each\)")
 
 # The command families with no dashboard view, each with the reason.
 _NO_VIEW = {
@@ -398,23 +400,31 @@ def _worklist_sample(page: Path) -> str:
 
 def worklist_faults(page: Path) -> list[str]:
     """How the page's worklist sample differs from what `loom worklist` prints for an
-    answer that holds every kind as it is declared, with the sample's own counts."""
+    answer that holds every kind as it is declared, with the sample's own counts: 0 for
+    a kind it names on its nothing-waiting line."""
     sample = _worklist_sample(page)
-    heads = [found for line in sample.splitlines() if (found := _KIND_HEAD.fullmatch(line))]
-    names = [found.group(1) for found in heads]
-    if names != [kind.kind for kind in KINDS]:
+    lines = sample.splitlines()
+    heads = {found.group(1): found for line in lines if (found := _KIND_HEAD.fullmatch(line))}
+    idle = [
+        name
+        for line in lines
+        if (found := _IDLE_KINDS.fullmatch(line))
+        for name in found.group(1).split(", ")
+    ]
+    names = [*heads, *idle]
+    if sorted(names) != sorted(kind.kind for kind in KINDS):
         return [f"the sample's kinds are {names}"]
     answered = [
         {
             "kind": kind.kind,
-            "total": int(found.group(3)),
-            "capped": bool(found.group(2)),
-            "groups_total": int(found.group(4)) if found.group(4) else None,
+            "total": int(found.group(3)) if found else 0,
+            "capped": bool(found and found.group(2)),
+            "groups_total": int(found.group(4)) if found and found.group(4) else None,
             "reason": kind.reason,
             "settle_op": kind.settle_op,
             "settle_role": kind.settle_role,
         }
-        for kind, found in zip(KINDS, heads, strict=True)
+        for kind, found in zip(KINDS, (heads.get(kind.kind) for kind in KINDS), strict=True)
     ]
     printed = cli_worklist.render({"kinds": answered}, None, ["loom"], WORKLIST_NAMESPACE, [])
     return [
