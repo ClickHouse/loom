@@ -286,7 +286,7 @@ def test_a_cursor_too_long_to_store_resumes_at_its_delivery_time() -> None:
     """The stored cursor holds MAX_CURSOR characters: one naming a long org and namespace
     keeps only its delivery time, so the next pass reads again only what was delivered
     at that instant, not the whole index."""
-    long = dataclasses.replace(_revision(2), namespace="名" * 600).cursor
+    long = dataclasses.replace(_revision(2), namespace="名" * pass_context.MAX_CURSOR).cursor
     text = pg_payload_clear._cursor_text(long)
     assert len(text) <= pass_context.MAX_CURSOR
     assert pg_payload_clear._cursor_of(text) == (long[0], "", "", -1)

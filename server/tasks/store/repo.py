@@ -29,11 +29,12 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, cast
 
-from server.core import org_registry
+from server.core import org_registry, pg
 from server.core.grant_sql import LIVE_GRANT
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_where
 from server.tasks.domain.cursors import BACKFILLED
+from server.tasks.store import pg_task_outbox
 from server.tasks.store.rows import (
     TASK_COLS,
     TASK_FIELDS,
@@ -698,6 +699,19 @@ async def insert_event(row: TaskEventRow, *, ch: _CHClient | None = None) -> Non
     await ch.insert("loom.task_events", [dict(row)], settings=settings)
 
 
+def _first_copies(rows: list[TaskEventRow]) -> list[TaskEventRow]:
+    """`rows` without a second copy of an event, by (task_id, seq): under the Postgres
+    authority a send whose rows landed before its pass could delete them is sent again."""
+    seen: set[tuple[str, int]] = set()
+    out = []
+    for r in rows:
+        key = (str(r["task_id"]), int(r["seq"]))
+        if key not in seen:
+            seen.add(key)
+            out.append(r)
+    return out
+
+
 def _first_created_only(history: list[TaskEventRow]) -> list[TaskEventRow]:
     """A task's `history` in seq order, without any created event after its first: past
     the dedup window, a create's own event and its backfill can both be stored."""
@@ -762,8 +776,17 @@ async def task_history(
     )
     if consistent:
         sql += " SETTINGS select_sequential_consistency = 1"
-    rows = await ch.query_all(sql, params={"org": org, "tid": task_id, "limit": int(limit)})
-    return _first_created_only(cast("list[TaskEventRow]", rows))
+    # Under the Postgres authority, the events the send pass has not sent, read before
+    # ClickHouse's: one deleted after this read landed before its delete.
+    under_pg = pg.enabled()
+    unsent = await pg_task_outbox.history(org, task_id, limit=limit) if under_pg else []
+    rows = cast(
+        "list[TaskEventRow]",
+        await ch.query_all(sql, params={"org": org, "tid": task_id, "limit": int(limit)}),
+    )
+    if under_pg:
+        rows = _first_copies(sorted([*rows, *unsent], key=lambda r: int(r["seq"])))
+    return _first_created_only(rows)[: int(limit)]
 
 
 async def events_since(
@@ -782,8 +805,17 @@ async def events_since(
     are served, so a row still landing on another replica is not skipped for
     ever. Sequentially consistent: every acknowledged insert is in the read.
     ``warning_scope=None`` excludes warnings when the caller's identity is incomplete;
-    ordinary task events retain the inbox's shared visibility."""
+    ordinary task events retain the inbox's shared visibility.
+
+    Under the Postgres authority a page stops before the scope's oldest event the send
+    pass has not sent (`pg_task_outbox.page_end`), read first, and drops a second copy of
+    an event; a read names an inbox or a poster."""
     ch = ch or _default_client()
+    end = None
+    if pg.enabled():
+        end = await pg_task_outbox.page_end(
+            org, inbox=inbox, from_subject=from_subject, since=since_seq, lag_s=lag_s
+        )
     where = [
         "org = {org:String}",
         "seq > {since:UInt64}",
@@ -801,6 +833,9 @@ async def events_since(
     if from_subject:
         where.append("from_subject = {subj:String}")
         params["subj"] = from_subject
+    if end is not None:
+        where.append("seq < {end:UInt64}")
+        params["end"] = end
     if warning_scope is None:
         where.append("event != 'budget.warning'")
     else:
@@ -817,7 +852,8 @@ async def events_since(
     kept: list[TaskEventRow] = []
     while True:
         rows = cast("list[TaskEventRow]", await ch.query_all(sql, params=params))
-        kept += await _drop_second_creations(org, rows, ch=ch)
+        page = await _drop_second_creations(org, rows, ch=ch)
+        kept += _first_copies(page) if pg.enabled() else page
         if len(rows) < int(limit) or len(kept) >= int(limit):
             return kept[: int(limit)]
         params["since"] = int(rows[-1]["seq"])

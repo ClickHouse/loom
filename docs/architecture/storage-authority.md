@@ -1800,9 +1800,10 @@ Rows that have served their time are deleted by always-on workers, not by the
 delivery passes: `pg_retention_sweep` deletes idempotency keys past their 24 hours,
 erased memories' ids past `LOOM_PG_ERASURE_EVIDENCE_HOURS` (with the usage counter row
 of each that no head holds), taken-over settled deliveries past the insert bound,
-[content delivery](#content-deliveries) rows past their lease and the insert bound, and
+[content delivery](#content-deliveries) rows past their lease and the insert bound,
 memory.delete_version check jobs once finished or 30 days after their enqueue in any
-state, whether or not the `delete_version_check` worker runs;
+state, whether or not the `delete_version_check` worker runs, and each publish kind's jobs
+once done or cancelled and no run of them may send;
 `knowledge_pg_retention_sweep` deletes erased documents' ids, settled knowledge
 deliveries, ingestion jobs no run has saved for 30 days and uploads 7 days past their
 expiry; `auth_pg_retention_sweep` deletes sign-in and sign-up attempt counts once past the
@@ -1824,9 +1825,10 @@ timeout. That position is the pass's cursor in `loom.worker_status`, so a restar
 deploy or a lease handover resumes it. Two copies of a pass during a handover are
 harmless: each skips the rows the other holds.
 
-The check jobs have two sweeps of `loom.jobs`, each with its own cursor: the finished ones
-by when they finished, and all of them by when they were enqueued. Their gauges read as
-one table's: the larger backlog and the older rescan of the two.
+`loom.jobs` has several sweeps, each with its own cursor: two of the check jobs, the
+finished ones by when they finished and all of them by when they were enqueued, and one per
+publish kind, its done and cancelled jobs by when they finished. Their gauges read as one
+table's: the largest backlog and the oldest rescan among them.
 
 Rows can arrive below a cursor (one a concurrent sweep skipped, a job imported with an
 older update time, a delivery settled after its lease), so once every
