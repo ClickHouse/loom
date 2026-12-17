@@ -903,9 +903,9 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    `SELECT count() FROM loom.working_memory FINAL WHERE tombstoned_at IS NULL`. The thread
    copy prints a line per million rows, `SELECT count() FROM loom.conversation_threads`
    gives their number, and with both stores on one host it copied 1,000,000 rows in 34
-   seconds; stores across a network copy slower, and its first lines give the rate. A boot
-   runs a step still open, as after a `--target` migrate, before it is ready, and resumes
-   one stopped by its startup probe or a timeout from the last page it recorded ([how a table
+   seconds; a network between them slows it, and its first lines give the rate. A boot runs
+   a step still open, as after a `--target` migrate, before it is ready, and resumes one
+   stopped by its startup probe or a timeout from the last page it recorded ([how a table
    moves](../architecture/storage-layout.md#how-a-table-moves) says which steps record one).
    If a step fails, `loom migrate`'s error names it. A router runs `loom router migrate` and
    starts on the new build before the cells ([the org registry](#the-org-registry)). Then,
