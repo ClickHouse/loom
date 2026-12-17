@@ -1677,29 +1677,23 @@ def test_a_delegated_token_is_never_asked_about_a_name_outside_its_candidates(
     assert asks == [("docs", Role.WRITER), ("docs", Role.VIEWER)]
 
 
-@pytest.mark.parametrize(
-    ("ranks", "answer"),
-    [({"team": 1}, ("team", [])), ({}, ("", []))],
-    ids=["a candidate it reads", "no candidate"],
-)
 def test_a_namespace_the_gate_admits_outside_the_candidates_is_neither_picked_nor_listed(
-    _inputs, monkeypatch: pytest.MonkeyPatch, ranks: dict[str, int], answer: tuple[str, list[str]]
+    _inputs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The gate counts the personal namespace being given to a person as theirs before
     its grant exists, so it admits there a `*` token the person delegated to themself.
-    No live grant of the creator names it yet, so it is outside the token's candidates:
-    their saved pick of it is passed over for a candidate the token reads, and with no
-    candidate the token has no default and no name to list."""
+    A person is given one only while they hold no live grant (`_provisioned`), so the
+    token has no candidate and the namespace is outside them: their saved pick of it is
+    not picked, and the token has no default and no name to list."""
     from server.auth import authz
 
     async def _being_given(*_a: Any, **_k: Any) -> str:
         return "carol"
 
-    _gate_asks(monkeypatch, ranks)
+    _gate_asks(monkeypatch, {})
     monkeypatch.setattr(home, "_provisioned", _being_given)
-    _inputs["kinds"].update(dict.fromkeys(["carol", "team"], "memory"))
+    _inputs["kinds"].update({"carol": "memory"})
     _inputs["saved"] = "carol"
-    _inputs["rows"] = list(ranks)
     token = AuthInfo(
         subject="carol",
         org="o",
@@ -1710,7 +1704,7 @@ def test_a_namespace_the_gate_admits_outside_the_candidates_is_neither_picked_no
     )
     gate = authz.CachedGate(token, "o", provisioned="carol")
     assert asyncio.run(gate.admits("carol", Role.WRITER))
-    assert asyncio.run(home.default_and_readable(token, "o")) == answer
+    assert asyncio.run(home.default_and_readable(token, "o")) == ("", [])
 
 
 def _shed_collections(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1737,18 +1731,40 @@ def test_a_retry_for_a_namespace_the_pick_never_reaches_does_not_fail_the_defaul
     assert asks == [("team", Role.WRITER), ("team", Role.VIEWER)]
 
 
-def test_a_retry_for_a_collection_the_creator_holds_a_grant_on_does_not_fail_the_default(
+def test_a_retry_for_a_collection_the_claim_lists_is_raised_on_the_assistant_toolset(
     _inputs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A call on the assistant toolset that names no namespace reads from the first claim
+    the token names and may read, so every named claim is asked for the read before the
+    pick. The token that saves to `team` and may write it is asked about the collection
+    it lists first: the retry the gate answers is raised."""
+    from server.core.errors import OverloadedError
+
+    asks = _gate_asks(monkeypatch, {"team": 2, "col-x": 1})
+    _shed_collections(monkeypatch)
+    _inputs["kinds"].update({"team": "memory"})
+    token = _delegated(["col-x", "team"], Role.WRITER, saves_to="team")
+    with pytest.raises(OverloadedError):
+        asyncio.run(home.default_and_readable(token, "o", assistant=True))
+    assert asks == [("col-x", Role.VIEWER)]
+
+
+@pytest.mark.parametrize(
+    "assistant", [False, True], ids=["another toolset", "the assistant toolset"]
+)
+def test_a_retry_for_a_collection_the_creator_holds_a_grant_on_does_not_fail_the_default(
+    _inputs, monkeypatch: pytest.MonkeyPatch, assistant: bool
 ) -> None:
     """Under `*` a collection the token's creator holds a grant on is a candidate. No
     write step asks about a collection and the pick ends at the first namespace the
-    token may write, so the unreadable collection tree fails no default."""
+    token may write, so the unreadable collection tree fails no default. The assistant
+    toolset asks first about the claims the token names, and `*` names none."""
     asks = _gate_asks(monkeypatch, {"col-x": 1, "team": 2})
     _shed_collections(monkeypatch)
     _inputs["kinds"].update({"team": "memory"})
     _inputs["rows"] = ["col-x", "team"]
     token = _delegated(["*"], Role.WRITER)
-    assert asyncio.run(home.default_and_readable(token, "o")) == ("team", [])
+    assert asyncio.run(home.default_and_readable(token, "o", assistant=assistant)) == ("team", [])
     assert asks == [("team", Role.WRITER), ("team", Role.VIEWER)]
 
 
