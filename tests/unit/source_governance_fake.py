@@ -9,10 +9,11 @@ each take of the sources lease, so a test can count what a write sends while it 
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -31,6 +32,7 @@ from server.knowledge.app.document_removals import RemoveResult
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain import source_controls as domain
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
+from server.knowledge.domain.removals import Removal
 from server.knowledge.domain.source_controls import Change, Controls, Item, StateDelta
 from server.knowledge.domain.source_rules import Rule, TurnHeader, parse_rule
 from server.knowledge.domain.sources import KnowledgeSource, source_tag
@@ -91,6 +93,8 @@ class GovWorld:
     busy: set[str] = field(default_factory=set)  # turn leases another holder keeps
     failing: set[str] = field(default_factory=set)  # sources whose page read raises
     candidates: dict[str, int] = field(default_factory=dict)  # change id -> open candidates
+    # `store_deleted` removal records, as a store check and the follow sweeps write them
+    store: list[Removal] = field(default_factory=list)
     sent: list[tuple[str, str]] = field(default_factory=list)  # (statement, what it read)
     leased: list[list[str]] = field(default_factory=list)  # statements, per lease take
     lease_held: bool = False
@@ -221,6 +225,33 @@ class GovWorld:
     def docs_of(self, src: KnowledgeSource, count: int, days_old: float, prefix: str = "") -> None:
         for i in range(count):
             self.doc(src, f"zoom://{prefix or src.name}/{i:05}", days_old)
+
+    def store_candidate(
+        self, src: KnowledgeSource, uri: str, change_id: str, *, doc_id: str | None = None
+    ) -> Removal:
+        """A `store_deleted` candidate of `change_id` at `uri`, naming the document its head
+        holds now (`d-<uri>`) unless `doc_id` says another."""
+        record = Removal(
+            removal_id=f"r-{change_id}-{uri}",
+            kind="privacy",
+            cause="store_deleted",
+            state="candidate",
+            source_name=src.name,
+            item_type="meeting_transcript",
+            item_time=None,
+            hold_ids=(),
+            pass_id="",
+            source_uri=uri,
+            address_sha256=hashlib.sha256(uri.encode()).hexdigest(),
+            change_id=change_id,
+            doc_id=f"d-{uri}" if doc_id is None else doc_id,
+        )
+        self.store.append(record)
+        return record
+
+    def store_states(self, change_id: str) -> dict[str, str]:
+        """{address: state} of the `store_deleted` records of `change_id`."""
+        return {r.source_uri: r.state for r in self.store if r.change_id == change_id}
 
     def row(self, src: KnowledgeSource, **detail: Any) -> None:
         """The source's governance row, as an earlier pass left it."""
@@ -447,12 +478,54 @@ class GovWorld:
             w.removals.append(
                 {"uris": list(uris), **kw, "removed": result.removed, "deferred": result.deferred}
             )
+            if kw["cause"] == "store_deleted":  # the open record of the cause is written over
+                done = {**dict.fromkeys(result.removed, "removed")}
+                done |= dict.fromkeys(result.deferred, "deferred")
+                w.store = [
+                    replace(r, state=done[r.source_uri])
+                    if r.source_uri in done and r.state == "candidate"
+                    else r
+                    for r in w.store
+                ]
             return result
 
         async def cancel_candidates(org: str, ns: str, change_id: str) -> int:
             w._log("cancel candidates", change_id)
             w.cancelled.append(change_id)
-            return w.candidates.pop(change_id, 0)
+            open_ = [r for r in w.store if r.change_id == change_id and r.state == "candidate"]
+            w.store = [
+                replace(r, state="cancelled")
+                if r.change_id == change_id and r.state == "candidate"
+                else r
+                for r in w.store
+            ]
+            return w.candidates.pop(change_id, 0) + len(open_)
+
+        async def removals_where(org: str, ns: str, *, limit: int, **kw: Any) -> list[Removal]:
+            w._log("removals where", f"{kw.get('change_id', '')}|{kw.get('source_name', '')}")
+            after = kw.get("after", ("", ""))
+            found = sorted(
+                (
+                    r
+                    for r in w.store
+                    if r.state == kw["state"]
+                    and all(
+                        not kw.get(k) or getattr(r, k) == kw[k]
+                        for k in ("kind", "cause", "change_id", "source_name")
+                    )
+                    and (r.address_sha256, r.removal_id) > after
+                ),
+                key=lambda r: (r.address_sha256, r.removal_id),
+            )
+            return found[:limit]
+
+        async def set_state(
+            org: str, ns: str, removals: Any, state: str, **_: Any
+        ) -> list[Removal]:
+            w._log("set state", state)
+            ids = {r.removal_id for r in removals}
+            w.store = [replace(r, state=state) if r.removal_id in ids else r for r in w.store]
+            return [r for r in w.store if r.removal_id in ids]
 
         @asynccontextmanager
         async def cluster_lease(name: str, **_: Any) -> AsyncIterator[None]:
@@ -625,6 +698,8 @@ class GovWorld:
             (document_state, "head_facts", head_facts),
             (document_removals, "privacy_remove", privacy_remove),
             (document_removals, "cancel_candidates", cancel_candidates),
+            (document_removals, "removals_where", removals_where),
+            (document_removals, "set_state", set_state),
             (leases, "cluster_lease", cluster_lease),
             (source_ops, "sources_lease", sources_lease),
             (source_ops, "_read_state", read_sync),

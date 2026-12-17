@@ -2341,8 +2341,10 @@ links. While the source's controls cannot be read, no link is served. While link
 off, the Library says so on the transcript's row and in its turn list. The SDK CLI's
 `loom sources links --name NAME --on|--off` sets it; `loom sources show` prints it.
 
-A recording its store no longer lists retires nothing: the store deletes recordings
-and transcripts on its own retention schedule, so absence is not the writer asking. A recording's document goes with
+A recording no longer listed is never retired, unless follow-the-store is on: then Loom
+asks Zoom about each stored transcript and removes those Zoom deleted
+([below](#following-zooms-deletions)). Zoom lists only recent meetings, so absence from a
+listing is not deletion. Without it, a recording's document goes with
 `remove(delete_documents=true)` or `knowledge.delete`; while the store still lists it, a
 full listing writes it again. At `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` a source holds
 back every new recording until the setting is raised or some of its documents are
@@ -2366,6 +2368,62 @@ one such pass over one namespace's sources now, in-process, and leaves a manual
 request, as `sync_now(full=true)` does; run again while that request is unfinished, it
 goes on with it, so repeated runs work through a large folder rather than starting
 over.
+
+#### Following Zoom's deletions
+
+Zoom deletes cloud recordings after the account's retention period. A namespace admin can
+have Loom delete its copies of those too, with the decisions mined only from them:
+**Delete transcripts Zoom has deleted** in **Privacy and retention…**, or `follow_store:
+true` on `knowledge.source.set_retention`. Other kinds take no switch: a document deleted
+in Google Drive, Notion, Linear or Slack is always removed.
+
+Turning it on takes two steps. First a store check asks Zoom about each transcript the
+source holds, one request per transcript, and changes nothing: `start_store_check: true`,
+sent alone, or **Check Zoom now**. The `knowledge_store_check` worker runs it whether or
+not anyone watches, in up to 6 hours for 10,000 transcripts. A transcript counts as
+deleted only on Zoom's word: Zoom answers that the recording or its transcript file is
+gone while the meeting's series is still visible to the source's credential. A refused
+request, a rate limit, a server error or a meeting the credential no longer sees is no
+evidence, and the transcript stays.
+
+`store_check` on `knowledge.source.list`, `inspect` and the `set_retention` answer
+carries the check's state, for namespace admins only:
+
+| State     | Meaning                                                                                                                                      |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `none`    | no check yet                                                                                                                                 |
+| `running` | `checked` of `total` transcripts asked so far                                                                                                |
+| `done`    | finished: Zoom no longer has `missing_at_store` of them; turning on deletion from it is possible until `usable_until`, 7 days after it ended |
+| `failed`  | stopped, with `error`, such as "Zoom refused the credential: rotate it."                                                                     |
+| `stale`   | done more than 7 days ago; check again                                                                                                       |
+
+Second, from a done check, turning it on is previewed and confirmed like a retention
+change: the dry run counts the transcripts the check found missing, the confirm takes the
+source's name and the hash, and the deletion waits the pending hour. With nothing missing
+it is on at once. While it is on, Loom asks Zoom about the transcripts of the last 30 days
+every day and about every stored transcript every week, and the governance pass removes
+those Zoom deleted, with no further confirm. Turning it off is in force at once and stops
+the removals not yet made, except for held transcripts the confirmed check found: those
+are deleted when their hold is released.
+
+```bash
+loom sources retention --namespace legal --name board-calls --check-store
+loom sources show --namespace legal --name board-calls
+loom sources retention --namespace legal --name board-calls --follow-store --dry-run
+loom sources retention --namespace legal --name board-calls --follow-store \
+  --confirm board-calls --preview-sha256 <the hash the dry run printed>
+loom sources retention --namespace legal --name board-calls --no-follow-store
+```
+
+The switch is a retention setting: it is saved in a change of its own, and while a
+retention change is pending, a change of it answers `change_pending`. A new source holds
+nothing yet, so `retention.follow_store` on `knowledge.source.add` (`loom knowledge
+source add --follow-store`, or the switch in the Zoom add form) is on at once. A source
+that follows the store takes no check: its sweeps ask Zoom, and `start_store_check`
+answers `BAD_CONFIG`. Until then the source's row shows the check while it runs, when it
+is done (with **Review and turn on…**), and when it failed or went stale (with **Check
+again**). The design is
+[follow-the-store](../architecture/source-governance.md#follow-the-store).
 
 ### A Slack source
 

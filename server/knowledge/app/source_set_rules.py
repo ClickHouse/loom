@@ -381,6 +381,7 @@ async def _would_delete(
         as_of=as_of,
         expires_at=as_of + PREVIEW_TTL,
         preview_sha256=sha,
+        store_check=None,
     )
 
 
