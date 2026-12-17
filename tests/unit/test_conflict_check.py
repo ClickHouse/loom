@@ -376,6 +376,8 @@ _NEGATED = [
     ("The Stop hook captures the transcript", "The Stop hook does not capture the transcript"),
     ("The tokenizer drops stop words", "The tokenizer no longer drops stop words"),
     ("The janitor removes stopped containers", "The janitor does not remove stopped containers"),
+    # negations are counted, so a second one beside a look-alike is no restatement
+    ("The lookup returns None", "The lookup does not return None"),
 ]
 
 
@@ -420,6 +422,30 @@ def test_every_form_of_stop_or_quit_is_the_same_negation(old: str, new: str) -> 
     from server.memory.domain.conflicts import same_content_words
 
     assert same_content_words(old, new) and same_content_words(new, old)
+
+
+# one negation in other words: every negation word reads as "not"
+_SAME_NEGATION = [
+    ("The importer does not skip failed uploads", "The importer never skips failed uploads"),
+    ("The importer doesn't skip failed uploads", "The importer does not skip failed uploads"),
+]
+
+
+@pytest.mark.parametrize(("old", "new"), _SAME_NEGATION)
+def test_one_negation_in_other_words_is_the_same_content(old: str, new: str) -> None:
+    from server.memory.domain.conflicts import same_content_words
+
+    assert same_content_words(old, new) and same_content_words(new, old)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("old", "new"), _SAME_NEGATION)
+async def test_one_negation_in_other_words_above_the_duplicate_gate_is_a_duplicate(
+    env: NS, old: str, new: str
+) -> None:
+    env.rows[:] = [_row(_P1, "old_key", old, dist=0.02)]
+    res = await _check(new)
+    assert (res.verdict, res.duplicate_of_id) == ("duplicate", _P1)
 
 
 def test_a_negation_on_both_sides_is_judged_by_its_words() -> None:

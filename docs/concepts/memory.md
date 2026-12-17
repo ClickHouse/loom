@@ -332,9 +332,9 @@ A searchable `memory.set` runs these checks in order:
      different object → `refines`: the peer is retired, unless its `valid_at` is later
      than the new row's, which answers `conflict`;
    - cosine at or above the duplicate threshold with the same content words, no
-     differing value (a number, time, amount or unit; "27:10" / "26:30") and no
-     negation word on one side only ("supports resumable uploads" / "does not support
-     resumable uploads") → `duplicate`;
+     differing value (a number, time, amount or unit; "27:10" / "26:30") and the same
+     negations ("supports resumable uploads" / "does not support resumable uploads"
+     differ; "doesn't" and "does not" are one word) → `duplicate`;
    - cosine at or above the conflict threshold but different → `conflict`, both rows
      `conflicted`;
    - no close peer → `clear`.

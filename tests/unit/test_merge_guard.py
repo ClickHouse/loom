@@ -3,6 +3,8 @@ negation one source carried is refused; a merge that keeps them all passes."""
 
 from __future__ import annotations
 
+from collections import Counter
+
 import pytest
 
 from server.memory.domain.merge_guard import distinguishing_values, merge_preserves, negations
@@ -17,8 +19,6 @@ def test_values_are_extracted_by_kind() -> None:
     assert "512 mb" in v["quantities"]
     assert "#117959" in v["identifiers"] and "v2.3.1" in v["identifiers"]
     assert "caroline" in v["names"] and "paris" in v["names"]
-    assert v["negation"] == {"not"}
-    assert distinguishing_values("she likes tea")["negation"] == set()
 
 
 def test_merge_that_keeps_every_value_passes() -> None:
@@ -108,6 +108,40 @@ def test_a_word_that_reads_as_a_negation_does_not_hide_a_dropped_one(
 
 
 @pytest.mark.parametrize(
+    ("sources", "merged"),
+    [
+        (["The bot doesn't merge it."], "The bot never merges it."),
+        (["The bot doesn't merge it."], "The bot does not merge it."),
+        (
+            ["The worker does not retry uploads.", "The worker never retries uploads."],
+            "The worker never retries uploads.",
+        ),
+        (["The user has no pets.", "The user doesn't own any pets."], "The user has no pets."),
+    ],
+)
+def test_one_negation_in_other_words_survives_a_merge(sources: list[str], merged: str) -> None:
+    assert merge_preserves(sources, merged).ok
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "can\u2019t",
+        "cannot",
+        "can not",
+        "dont",
+        "never",
+        "no one",
+        "no-one",
+        "no longer",
+        "no  longer",
+    ],
+)
+def test_every_negation_word_reads_as_one_not(words: str) -> None:
+    assert negations(words) == Counter({"not": 1})
+
+
+@pytest.mark.parametrize(
     "text",
     ["Stop the server.", "The Stop hook runs.", "The janitor removes stopped containers."],
 )
@@ -123,6 +157,15 @@ def test_the_same_negation_word_on_both_sides_cancels_out(text: str) -> None:
         "It is noted.",
         "The hook passes --no-verify to git.",
         "The handler is a no-op.",
+        "Each request carries a nonce.",
+        "It ran nonetheless.",
+        "It ran nevertheless.",
+        "The bench uses a stopwatch.",
+        "The worker runs nonstop.",
+        "The front page loads.",
+        "Each event is logged.",
+        "It is quite fast.",
+        "The run is normal.",
     ],
 )
 def test_words_that_only_look_negative_are_no_negation(plain: str) -> None:

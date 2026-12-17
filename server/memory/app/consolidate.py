@@ -631,7 +631,7 @@ async def _ask_merge(llm: Any, cluster: list[dict[str, Any]]) -> tuple[Any, str,
             failure_reason = f"{type(e).__name__}: {e}"
         except Exception as e:  # noqa: BLE001 — recorded, never silent
             failure_reason = error_summary(e)
-    # A merge that drops a date, quantity, identifier, name or negation one source
+    # A merge that drops a date, quantity, identifier, name or negation word one source
     # carried cannot answer every question the sources answered. Descriptive
     # similarity chose the cluster; this is the decision-side check before the sources
     # are lost.

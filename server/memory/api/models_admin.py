@@ -94,7 +94,7 @@ class MemoryConsolidateOutput(BaseModel):
     # status='failed' and its cause in `failure_reason`.
     clusters_failed: int = 0
     # Of the failed clusters, those the merge guard refused because the merged
-    # text lost a date, quantity, identifier, name or negation one source
+    # text lost a date, quantity, identifier, name or negation word one source
     # carried; the sources stay as they were.
     clusters_refused_lossy: int = 0
     # Clusters left as they are because a required regression suite covers one of their

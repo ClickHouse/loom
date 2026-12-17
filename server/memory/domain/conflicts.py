@@ -209,11 +209,11 @@ def same_content_words(a: str, b: str) -> bool:
     "saying the same thing" — the difference between a restatement and a
     one-word update, which the duplicate step must not swallow. Two values that
     differ make an update however the words around them changed ("my PB is 27:10" /
-    "beat my PB, 26:30"). Two values that state different negation words say different
-    things, though one side's words hold all of the other's ("supports X" / "does not
-    support X", "The Stop hook runs" / "The Stop hook does not run"), wherever the
-    words stand, so a restatement that adds a negated clause goes to the conflict check
-    too."""
+    "beat my PB, 26:30"). Two values whose `negations` differ say different things,
+    though one side's words hold all of the other's ("supports X" / "does not support X",
+    "The Stop hook runs" / "The Stop hook does not run"), wherever the words stand, so a
+    restatement that adds a negated clause goes to the conflict check too; one negation
+    in other words ("does not skip" / "never skips") is the same."""
     # an aside counts ("resumable (not in Safari)"), not the old value an update names
     if negations(_HISTORY_ASIDE_RE.sub("", a)) != negations(_HISTORY_ASIDE_RE.sub("", b)):
         return False
@@ -331,16 +331,17 @@ def _word_stem(word: str) -> tuple[str, bool]:
 
 def _content_word_sets(a: str, b: str) -> tuple[set[str], set[str]]:
     """The content words of `a` and of `b`, each as its `_word_stem`: canonical form,
-    function words and words under three letters dropped (a number of any length is a
-    content word: "26" vs "27"). A word ending in "e" meets the stem a cut tail left in
-    either value ("create" / "created" read "creat", "cache" / "caches" read "cach");
-    otherwise a word and the same word plus "e" stay apart ("Simon" / "Simone", "plan" /
-    "plane")."""
+    function words, negation words and words under three letters dropped (a number of
+    any length is a content word: "26" vs "27"). A word ending in "e" meets the stem a
+    cut tail left in either value ("create" / "created" read "creat", "cache" / "caches"
+    read "cach"); otherwise a word and the same word plus "e" stay apart ("Simon" /
+    "Simone", "plan" / "plane")."""
     stems = [
         [
             _word_stem(w)
             for w in canonical(t or "").split()
-            if (len(w) >= 3 or w.isdigit()) and w not in _CONTENT_STOP
+            # no negation word: same_content_words compares the negations first
+            if (len(w) >= 3 or w.isdigit()) and w not in _CONTENT_STOP and "not" not in negations(w)
         ]
         for t in (a, b)
     ]
