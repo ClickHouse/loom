@@ -989,7 +989,7 @@ class _Applying:
         self.writes.append(("marks", rows, None))
 
     async def get_state_entry(self, org: str, ns: str, key: str) -> dict[str, Any] | None:
-        from server.code.app.index.entry_lock import named_detail
+        from server.code.domain.index.compiler_tiers import named_detail
 
         if key.endswith("_applying"):
             detail = named_detail("c" * 40, None)

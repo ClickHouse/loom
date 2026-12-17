@@ -12,7 +12,13 @@ from typing import Any
 
 from clickhouse_connect.driver.binding import format_bind_value
 
-from server.code.domain.index.compiler_tiers import INDEXED_AT_TIERS, TIERS, path_watermark_key
+from server.code.domain.index.compiler_tiers import (
+    INDEXED_AT_TIERS,
+    TIERS,
+    applying_key,
+    named_since,
+    path_watermark_key,
+)
 from server.code.domain.index.state import REVISION_MARK, SCIP_STALE_PREFIX
 from server.code.domain.index.test_gate import TEST_PATH_PATTERN
 from server.code.store.index.base import CodeRepoBase
@@ -741,7 +747,11 @@ class SymbolsMixin(CodeRepoBase):
         row indexed past the build's commit with other bytes, or could not tie it to its
         commit (`scip_delta.uncovered_of`), or an uploaded batch that names the file failed
         after its apply began (`scip_apply._keep_stale`), or one that may have written its
-        rows expired before its move (`entry_lock.mark_unmoved_rows`).
+        rows expired before its move (`entry_lock.mark_unmoved_rows`), or the apply its
+        tier's `applying_key` names, whose move has not given the key up, may have written
+        a row of the file or ended its mark (`_unmoved_paths`): an apply stopped before its
+        move leaves rows of a commit the watermark does not vouch for, until the tier's
+        next claim marks the same files.
         The fast tier writes a file row when the file's bytes change, so a row newer than
         that time is content the compiler tier's build may not have seen; a deleted or unknown file
         is a tree the compiler tier's rows no longer describe; a marked file holds the rows
@@ -758,6 +768,7 @@ class SymbolsMixin(CodeRepoBase):
         if not paths:
             return set()
         asked = list(dict.fromkeys(paths))
+        unmoved = await self._unmoved_applies(org, ns, {path_watermark_key(p) for p in asked})
         fresh: set[str] = set()
         for group in _stale_read_groups(asked):
             # the group's marks under every tier: point keys, never the whole prefix
@@ -798,8 +809,77 @@ class SymbolsMixin(CodeRepoBase):
                 },
             )
             fresh |= {str(r["path"]) for r in rows}
+        for watermark, since in unmoved.items():
+            owned = [p for p in asked if p in fresh and path_watermark_key(p) == watermark]
+            fresh -= await self._unmoved_paths(org, ns, watermark, since, owned)
         # the query names the FRESH paths; every other asked path is stale
         return set(asked) - fresh
+
+    async def _unmoved_applies(self, org: str, ns: str, watermarks: set[str]) -> dict[str, int]:
+        """Each of `watermarks` whose `applying_key` names an apply, with the version its
+        rows are read from (`named_since`). The key is written before the apply's first row
+        and given up once its move has landed, or by the claim that marks its files
+        (`entry_lock._no_batch_unmoved`); one that names a batch recorded applied, whose
+        give-up failed, reads its files stale too, until the next claim gives it up."""
+        keys = {applying_key(w): w for w in sorted(watermarks)}
+        rows = await self._ch.query_all(
+            """
+            SELECT state_key, detail, version FROM loom.code_index_state FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND state_key IN {keys:Array(String)} AND state_value != ''
+            """,
+            {"org": org, "ns": ns, "keys": list(keys)},
+        )
+        return {
+            keys[str(r["state_key"])]: named_since(int(r["version"]), r["detail"]) for r in rows
+        }
+
+    async def _unmoved_paths(
+        self, org: str, ns: str, watermark: str, since: int, paths: list[str]
+    ) -> set[str]:
+        """The `paths` holding a compiler-tier row version, a symbol or an edge, live or a
+        tombstone, written at `since` or later, or whose mark of the tier `watermark` moves
+        was ended by a row written then or later: of the files `entry_lock.mark_unmoved_rows`
+        marks once a claim reads the apply its tier's `applying_key` names expired
+        (`scip_paths_written_since`, `scip_marks_written_since`), those asked. The paths
+        and their marks travel in statements that each fit one HTTP form field."""
+        tier = next(t.producer for t in TIERS if t.watermark_key == watermark)
+        prefix = f"{SCIP_STALE_PREFIX}{tier}:"
+        written: set[str] = set()
+        groups = chunks_multi(
+            paths, widths=lambda p: (rendered_width(p), rendered_width(prefix + p))
+        )
+        for group in groups:
+            rows = await self._ch.query_all(
+                """
+                SELECT DISTINCT path FROM (
+                    SELECT path FROM loom.code_symbols
+                    WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'scip'
+                      AND path IN {paths:Array(String)} AND version >= {since:UInt64}
+                    UNION ALL
+                    SELECT path FROM loom.code_edges
+                    WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'scip'
+                      AND path IN {paths:Array(String)} AND version >= {since:UInt64}
+                    UNION ALL
+                    -- `scip_stale:<tier>:<path>`; a path may hold ':' itself
+                    SELECT arrayStringConcat(arraySlice(splitByChar(':', state_key), 3), ':')
+                        AS path
+                    FROM loom.code_index_state FINAL
+                    WHERE org = {org:String} AND namespace = {ns:String}
+                      AND state_key IN {marks:Array(String)} AND state_value = ''
+                      AND version >= {since:UInt64}
+                )
+                """,
+                {
+                    "org": org,
+                    "ns": ns,
+                    "paths": group,
+                    "marks": [prefix + p for p in group],
+                    "since": max(0, since),
+                },
+            )
+            written |= {str(r["path"]) for r in rows}
+        return written
 
     async def paths_written_after(
         self,

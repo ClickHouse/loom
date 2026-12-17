@@ -554,7 +554,10 @@ async def _a_changes_after_b_uploads(
     _fast_tier_writes(ch_client, org, ns, [GO_A, GO_B], _ago(180))
     await _upload(repo, org, ns, C1, GO_A)
     await _upload(repo, org, ns, C1, GO_B)
-    await _apply_uploads(org, monkeypatch, _ago(120))
+    with monkeypatch.context() as clock:  # `1`'s rows as old as its move, past the margin
+        at = int(_ago(120).replace(tzinfo=UTC).timestamp()) * 1_000_000_000
+        clock.setattr(rows_module, "version_now", lambda: at)
+        await _apply_uploads(org, monkeypatch, _ago(120))
     _fast_tier_writes(ch_client, org, ns, [GO_B], _ago(60))
     await _upload(repo, org, ns, C2, GO_B)
     return repo, build_row("code_files", org=org, namespace=ns, path=GO_A, created_at=_ago(1))
@@ -1628,6 +1631,58 @@ async def test_a_batch_past_an_expired_one_that_only_ended_a_mark_leaves_its_fil
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("named", ["pass", "batch"])
+async def test_a_file_an_apply_wrote_before_its_move_reads_stale_while_its_key_names_it(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, named: str
+) -> None:
+    """The Python tier's `applying_key` names an apply whose move has not given it up: a
+    native pass's, or an uploaded batch's whose first part arrived half an hour before.
+    Each file of the tier with a compiler row written since the key's version less the
+    clock margin, or since the upload for a batch, reads stale, and so does one whose
+    mark of the tier was ended since; a file written before, and one of another tier,
+    read fresh. Once the key is given up, each reads by its watermark again."""
+    from server.code.domain.index.compiler_tiers import named_detail
+    from server.code.workers import scip_py_delta as py_worker
+
+    org, ns = unique_org("scip-unmoved-read"), "code-unmoved-read"
+    before, after, ended = "lib/before.py", "lib/after.py", "lib/ended.py"
+    repo = await _repo()
+    paths = [before, after, ended, TS]
+    a, b = "a" * 40, "b" * 40
+
+    async def build(path: str, minutes: int | None = None, name: str = "") -> None:
+        tier = "typescript" if path == TS else "python"
+        # a name of its own: a symbol's row is keyed by its name, not its path
+        symbols = [ScipSymbol(qualified_name=name or path, line_start=1, line_end=2)]
+        delta = ScipDelta(commit=b, files=[ScipFile(path=path, symbols=symbols)])
+        with monkeypatch.context() as clock:
+            if minutes is not None:  # written that many minutes ago
+                at = int(_ago(minutes).replace(tzinfo=UTC).timestamp()) * 1_000_000_000
+                clock.setattr(rows_module, "version_now", lambda: at)
+            await apply_delta(repo, org, ns, delta, tier=tier)
+
+    _fast_tier_writes(ch_client, org, ns, paths, _ago(180), a)
+    for path in (after, ended):  # the rows of the build the watermark vouches for
+        await build(path, 170)
+    keys = [py_worker.WATERMARK, "scip_commit_ts"]
+    await _tiers_ran(repo, org, ns, _ago(120), keys, monkeypatch, commit=a)
+    mark = f"scip_stale:python:{ended}"
+    await repo.set_states(org, ns, {mark: a})
+    await build(before, 20)  # after the batch's upload, before the key named the apply
+    uploaded = _ago(30) if named == "batch" else None
+    value = f"pass:{b}" if named == "pass" else str(uuid.uuid4())
+    applying = f"{py_worker.WATERMARK}_applying"
+    await repo.set_state(org, ns, applying, value, detail=named_detail(b, uploaded))
+    await build(after, name=f"{after}#2")  # an apply that finds them unchanged writes none
+    await build(TS)
+    await repo.set_states(org, ns, {mark: ""})
+    stale = {after, ended} | ({before} if named == "batch" else set())
+    assert await repo.scip_stale_paths(org, ns, paths) == stale
+    await repo.set_state(org, ns, applying, "")
+    assert await repo.scip_stale_paths(org, ns, paths) == set()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("next_head", ["c", "b", "a"], ids=["moved", "same-window", "back"])
 async def test_a_pass_past_an_apply_its_move_did_not_follow_leaves_its_files_stale(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, next_head: str
@@ -1689,6 +1744,9 @@ async def test_a_pass_past_an_apply_its_move_did_not_follow_leaves_its_files_sta
             await native_pass(c["b"])
     assert await repo.get_state(org, ns, key) == c["a"]
     assert await repo.get_state(org, ns, f"{key}_applying") == f"pass:{c['b']}"
+    # before any pass recovers it: `b`'s rows stand under `a`'s watermark, the branch at `a`
+    await repo.set_state(org, ns, "git_head", c["a"])
+    assert await repo.scip_stale_paths(org, ns, [PY]) == {PY}
     await native_pass(c[next_head])
     built = [] if next_head == "a" else [(c["a"], c[next_head])]
     assert builds == [(c["a"], c["b"]), *built]

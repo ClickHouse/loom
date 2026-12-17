@@ -2831,8 +2831,11 @@ its move does not follow (the file-rows fence held, a failed write, a stopped pr
 the next claim, or a batch, marks the same files at that commit and gives the key up, and
 the pass goes on: a file its own window applies is built again and its mark ended, and
 one it does not, as a change the branch reverted since, reads stale until a delta of the
-tier applies it. A file another build wrote since is marked too, and every mark stands
-under a later move until a delta that applies the file ends it. A later batch
+tier applies it. Until a claim or a batch marks them, and while an apply the key names is
+under way, the same files read stale: each file of the tier with a compiler row written or
+removed, or a mark of the tier ended, since the key named the apply, or since the batch's
+upload, from a minute before. A file another build wrote since is marked too, and every
+mark stands under a later move until a delta that applies the file ends it. A later batch
 of the tier that finds the key naming such a batch, or another batch still pending with
 every part in whose move was held, marks the same files before it names itself; the
 pending one applies again later, and its delta ends the marks of the files it lists. A

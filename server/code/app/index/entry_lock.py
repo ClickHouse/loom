@@ -61,12 +61,10 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
-import json
 import logging
 import os
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from urllib.parse import quote
@@ -322,34 +320,12 @@ class NamedBatch(NamedTuple):
     move, or once it was recorded failed with the key still naming it, as a build before
     this one records it, with no marks, or a job under the Postgres authority whose runs
     reached their cap; "" when it was recorded applied), and
-    `since`, a version no row of any of its attempts precedes: the earlier of the key
-    row's and its upload's (`named_detail`)."""
+    `since`, the version its rows are read from (`named_since`)."""
 
     batch_id: str
     commit: str
     owed: Literal["pending", "expired", ""]
     since: int = 0
-
-
-def named_detail(commit: str, uploaded: datetime | None) -> str:
-    """The detail a batch writes beside its ID under its tier's `applying_key`: the commit
-    it applies, and when its first part arrived (`created_at`, naive UTC), in nanoseconds,
-    which every row of every attempt of it follows, one that named itself again after a
-    later batch replaced the key included (`named_batch`)."""
-    at = 0 if uploaded is None else int(uploaded.replace(tzinfo=UTC).timestamp()) * 10**9
-    return json.dumps({"commit": commit, "uploaded": at}, separators=(",", ":"))
-
-
-def _detail_of(detail: object) -> tuple[str, int]:
-    """The commit and the upload's nanoseconds `named_detail` wrote; "" and 0 for a
-    detail it did not write."""
-    try:
-        held = json.loads(str(detail or ""))
-    except ValueError:
-        return "", 0
-    if not isinstance(held, dict):
-        return "", 0
-    return str(held.get("commit") or ""), int(held.get("uploaded") or 0)
 
 
 class _RowsClaim:
@@ -505,7 +481,7 @@ async def name_pass_apply(repo: CodeRepo, org: str, namespace: str, commit: str)
     an apply of the commit the watermark the pass built from holds (`built_from`), whose
     rows that watermark vouches for, as a Go pass's retire of the deletions it owes at
     its target writes them."""
-    from server.code.domain.index.compiler_tiers import PASS_APPLY, applying_key
+    from server.code.domain.index.compiler_tiers import PASS_APPLY, applying_key, named_detail
 
     claim = _claim.get()
     if claim is None or claim.named or claim.key[1:] != (org, namespace) or commit == claim.base:
@@ -556,16 +532,20 @@ async def named_batch(repo: CodeRepo, org: str, namespace: str, watermark: str) 
     with a part gone, recorded failed, or with no record left (`_batch_status`), the ID
     kept: no pass applies it again. A native pass's apply that its move did not follow
     (`name_pass_apply`) reads expired too."""
-    from server.code.domain.index.compiler_tiers import PASS_APPLY, applying_key
+    from server.code.domain.index.compiler_tiers import (
+        PASS_APPLY,
+        applying_key,
+        named_detail_of,
+        named_since,
+    )
     from server.code.store.index import pg_scip_jobs
     from server.core.ch import own_write_reads
 
     with own_write_reads():
         entry = await repo.get_state_entry(org, namespace, applying_key(watermark)) or {}
         batch_id = str(entry.get("value") or "")
-        commit, uploaded = _detail_of(entry.get("detail"))
-        version = int(entry.get("version") or 0)
-        since = min(version, uploaded) if uploaded else version
+        commit = named_detail_of(entry.get("detail"))[0]
+        since = named_since(int(entry.get("version") or 0), entry.get("detail"))
         if not batch_id:
             return NamedBatch("", "", "")
         if batch_id.startswith(PASS_APPLY):  # a native pass's apply, its move not followed
@@ -614,19 +594,17 @@ async def mark_unmoved_rows(
     tombstone included, and each whose mark of the tier was ended since
     (`scip_marks_written_since`), as an apply that finds a file's rows unchanged ends its
     mark and writes no row, `MARKS_PAGE` at a time: the files the batch may have written,
-    whose list an expired one's parts took with them. That version is on ClickHouse's
-    clock or the upload's server's and a row's on its writer's, so the read starts the
-    servers' clock margin before it, and a file another build wrote from then until the
-    batch's apply is marked too. A mark stands under any later move, until a delta of the
-    tier applies or deletes the file."""
+    whose list an expired one's parts took with them, and a file another build wrote from
+    the clock margin before the batch's apply (`named_since`). Until then the stale read
+    reads the same files stale (`CodeRepo.scip_stale_paths`). A mark stands under any
+    later move, until a delta of the tier applies or deletes the file."""
     from server.code.domain.index.compiler_tiers import SUFFIXES, TIERS
     from server.code.domain.index.state import MARKS_PAGE, SCIP_STALE_PREFIX
     from server.core.ch import own_write_reads
-    from server.core.past_time import CLOCK_MARGIN_S
 
     tier = next(t.producer for t in TIERS if t.watermark_key == watermark)
     prefix = f"{SCIP_STALE_PREFIX}{tier}:"
-    since = named.since - CLOCK_MARGIN_S * 1_000_000_000
+    since = named.since
     value = named.commit or named.batch_id  # a mark holds a value; an empty one is none
     reads: tuple[Callable[[str], Awaitable[list[str]]], ...] = (
         lambda after: repo.scip_marks_written_since(

@@ -20,6 +20,7 @@ from uuid import UUID
 import pytest
 
 from server.code.app.index import entry_lock
+from server.code.domain.index.compiler_tiers import named_detail
 from server.code.domain.index.scip_jobs import KIND, job_id
 from server.code.store.index import pg_scip_jobs
 from server.core import object_store, pg
@@ -267,7 +268,7 @@ async def test_the_batch_a_tiers_key_names_reads_its_parts_in_the_bucket(
     `applying_key` names is pending while the bucket holds every part it recorded, and
     expired once the bucket's lifecycle rule took one, as ClickHouse's TTL drops a part."""
     batch = _batch()
-    detail = entry_lock.named_detail(SHA, None)
+    detail = named_detail(SHA, None)
     bucket.ch.rows[(NS, "scip_commit_applying")] = {"value": batch, "detail": detail, "version": 1}
 
     async def owed() -> str:

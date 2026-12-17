@@ -27,6 +27,7 @@ import pytest
 from server.code.api.models_ingest import CodeScipIngestInput, CodeScipStatusInput
 from server.code.app import ingest as h
 from server.code.app.index import entry_lock, erasing, scip_delta
+from server.code.domain.index.compiler_tiers import named_detail
 from server.code.domain.index.scip_jobs import KIND, job_id
 from server.code.store import index as store_index
 from server.code.store.index import base as store_base
@@ -712,7 +713,7 @@ async def test_the_batch_a_tiers_key_names_is_read_from_its_job(ch: _ClickHouse)
     await _upload(_batch(), 0, total=2, payload=DELTA, producer="scip-python")  # incomplete
     await _upload(batch, 0, total=1, payload=DELTA)
     assert await pg_scip_jobs.waiting_producers(ORG, NS) == {""}
-    detail = entry_lock.named_detail(SHA, None)
+    detail = named_detail(SHA, None)
     ch.rows[(NS, "scip_commit_applying")] = {"value": batch, "detail": detail, "version": 1}
 
     async def owed() -> str:

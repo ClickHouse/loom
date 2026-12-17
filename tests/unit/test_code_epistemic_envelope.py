@@ -998,6 +998,8 @@ async def test_stale_paths_are_every_asked_path_the_read_does_not_prove_fresh() 
             self.params: dict[str, Any] = {}
 
         async def query_all(self, sql, params=None):
+            if "keys" in (params or {}):  # no tier's `applying_key` names an apply
+                return []
             self.params = dict(params or {})
             assert "tombstoned_at IS NULL" in sql and "created_at <=" in sql
             return [{"path": "src/fresh.py"}]

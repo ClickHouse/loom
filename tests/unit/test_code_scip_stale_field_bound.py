@@ -39,10 +39,12 @@ def _path(i: int, width: int = PATH_BYTES) -> str:
 
 class _FieldBoundCH:
     """A ClickHouse that refuses a bound parameter past its field limit, as the HTTP
-    interface does, and reports which of the paths a statement asked about are fresh."""
+    interface does, and reports which of the paths a statement asked about are fresh.
+    With `applying`, each tier's `applying_key` names an apply that wrote none of them."""
 
-    def __init__(self, fresh: set[str]) -> None:
+    def __init__(self, fresh: set[str], *, applying: bool = False) -> None:
         self.fresh = fresh
+        self.applying = applying
         self.reads: list[dict[str, Any]] = []
 
     async def query_all(
@@ -54,29 +56,48 @@ class _FieldBoundCH:
             size = len(format_bind_value(value).encode())
             if size > SERVER_FIELD_LIMIT:
                 raise RuntimeError(f"Field value too long: {name} renders {size} bytes")
+        if "keys" in params:  # the tiers' `applying_key`s
+            keys = params["keys"] if self.applying else []
+            return [{"state_key": k, "detail": "", "version": 10**18} for k in keys]
+        if "since" in params:  # what an apply wrote since its key: none of them
+            return []
         asked = {str(p) for p in params.get("paths", [])}
         return [{"path": p} for p in sorted(asked & self.fresh)]
 
 
-def _fields(ch: _FieldBoundCH) -> list[dict[str, Any]]:
-    assert ch.reads, "the read issued no statement"
-    return ch.reads
+def _fields(ch: _FieldBoundCH, *, bound: str = "paths") -> list[dict[str, Any]]:
+    """The statements that bound `bound`."""
+    reads = [params for params in ch.reads if bound in params]
+    assert reads, "the read issued no statement"
+    return reads
 
 
 @pytest.mark.asyncio
-async def test_a_round_of_long_paths_never_renders_a_field_past_the_bound() -> None:
+@pytest.mark.parametrize("applying", [False, True], ids=["moved", "apply-unmoved"])
+async def test_a_round_of_long_paths_never_renders_a_field_past_the_bound(applying: bool) -> None:
     paths = [_path(i) for i in range(ROUND)]
     assert len(set(paths)) == ROUND
     assert all(len(p.encode()) == PATH_BYTES for p in paths)
     assert {path_watermark_key(p) for p in paths} == {t.watermark_key for t in TIERS}
     fresh = set(paths[::7])
-    ch = _FieldBoundCH(fresh)
+    ch = _FieldBoundCH(fresh, applying=applying)
 
     stale = await CodeRepo(ch).scip_stale_paths("o", "n", paths)  # type: ignore[arg-type]
 
     assert stale == set(paths) - fresh, "every asked path is answered, fresh or stale"
+    rechecked: set[str] = set()
+    for params in (params for params in ch.reads if "since" in params):
+        # a fresh path is read again against what the apply of its own tier wrote
+        for name, value in params.items():
+            assert len(format_bind_value(value).encode()) <= FIELD_BUDGET, name
+        tiers = {path_watermark_key(p) for p in params["paths"]}
+        assert len(tiers) == 1
+        tier = next(t.producer for t in TIERS if t.watermark_key in tiers)
+        assert params["marks"] == [f"scip_stale:{tier}:{p}" for p in params["paths"]]
+        rechecked |= set(params["paths"])
+    assert rechecked == (fresh if applying else set())
     seen: set[str] = set()
-    for params in _fields(ch):
+    for params in _fields(ch, bound="watermarks"):
         for name, value in params.items():
             assert len(format_bind_value(value).encode()) <= FIELD_BUDGET, name
         asked = {str(p) for p in params["paths"]}

@@ -38,6 +38,7 @@ from server.code.domain.index.compiler_tiers import (
     CLOCK_MARGIN,
     INDEXED_AT_TIERS,
     applying_key,
+    named_detail,
     watermark_key_for,
 )
 from server.code.domain.index.scip_jobs import KIND
@@ -490,7 +491,7 @@ async def _apply_held(
     (`_moved`); a batch the key still names when it fails stays pending (`_named`). Each
     write phase runs in `leased()`, as `apply_delta`'s do: a run that holds a job renews
     it there, and one that lost it writes nothing more (`jobs.JobLost`)."""
-    from server.code.app.index.entry_lock import EntryLockHeld, batch_held, named_detail
+    from server.code.app.index.entry_lock import EntryLockHeld, batch_held
     from server.code.app.index.scip_delta import apply_delta, watermark_stamp
 
     org, ns = str(batch["org"]), str(batch["namespace"])

@@ -8466,26 +8466,28 @@ those tables in ClickHouse as before.
      the next N claim, or an N batch, marks the files that apply wrote or ended a mark of,
      as below, and gives the key up, and the claim's pass goes on. N-1's passes neither name
      nor mark, so a native move N-1 runs after an N pass's unmoved apply can leave such a
-     file reading current, as before. A pass whose claim finds the named batch's parts or
-     record expired marks stale each file of the tier with a row written, or a mark of the
-     tier ended, since the batch's upload, which the key holds beside the ID, then clears
-     the watermark and the key, so the next pass indexes in full; an N batch that finds the
-     key so, or naming a batch still pending with every part in, marks them before it names
-     itself, and gives the key up once it is recorded applied. Under the Postgres authority
-     the batch is a job (rule 408): N reads the named batch from it, gives the key up before
-     the job ends, keeps a job whose batch waits for the lease or its fence running, its
-     namespace's later batches of every tier behind it, until a later pass, and runs a
-     failing job the key still names again up to the job's cap, whose last run records it
-     failed, which the next claim reads as expired; no N-1 process serves beside N there. A
-     pass that finds its tier current restamps under its claim. While N-1 runs beside N, an
-     N-1 apply worker can take a batch N named and record it failed with no marks, which N's
-     next claim reads as expired, and an N-1 native pass ignores the key, so either can
-     leave such a batch's rows read current until then, as N-1's passes and batches can
-     always overlap (below). N-1 takes no such lease, so while N-1's workers run beside N's
-     (a handover) an N-1 native pass and an N batch, or an N pass and an N-1 batch, can
-     still overlap from the pass's first apply to its move, as N-1's always can: a native
-     pass that applies between a batch's apply and its move leaves its older rows, which
-     read current under the batch's watermark until an apply of the file. Once no N-1
+     file reading current, as before. While the key names an apply, N reads the same files
+     stale, from a minute before the key or the batch's upload; N-1 reads no key, so such a
+     file reads current there until a claim marks it. A pass whose claim finds the named
+     batch's parts or record expired marks stale each file of the tier with a row written,
+     or a mark of the tier ended, since the batch's upload, which the key holds beside the
+     ID, then clears the watermark and the key, so the next pass indexes in full; an N batch
+     that finds the key so, or naming a batch still pending with every part in, marks them
+     before it names itself, and gives the key up once it is recorded applied. Under the
+     Postgres authority the batch is a job (rule 408): N reads the named batch from it,
+     gives the key up before the job ends, keeps a job whose batch waits for the lease or
+     its fence running, its namespace's later batches of every tier behind it, until a later
+     pass, and runs a failing job the key still names again up to the job's cap, whose last
+     run records it failed, which the next claim reads as expired; no N-1 process serves
+     beside N there. A pass that finds its tier current restamps under its claim. While N-1
+     runs beside N, an N-1 apply worker can take a batch N named and record it failed with
+     no marks, which N's next claim reads as expired, and an N-1 native pass ignores the
+     key, so either can leave such a batch's rows read current until then, as N-1's passes
+     and batches can always overlap (below). N-1 takes no such lease, so while N-1's workers
+     run beside N's (a handover) an N-1 native pass and an N batch, or an N pass and an N-1
+     batch, can still overlap from the pass's first apply to its move, as N-1's always can:
+     a native pass that applies between a batch's apply and its move leaves its older rows,
+     which read current under the batch's watermark until an apply of the file. Once no N-1
      process applies batches or runs native passes, no pass and batch of one tier overlap. A
      rollback leaves the marks, which read stale as above until an apply of the file, the
      lease keys, which expire, and the `_applying` rows, which N-1 ignores.
