@@ -151,7 +151,8 @@ def test_every_sealed_postgres_column_is_resealed() -> None:
             r"ALTER TABLE (\S+)\s+ADD COLUMN (?:IF NOT EXISTS )?(\w+_sealed)\b", sql
         ):
             found.add((table, column))
-    assert found and found <= {(table, column) for table, _, column, *_ in PG_SEALED}
+    named = {(table, column) for table, _, column, *_ in PG_SEALED if column.endswith("_sealed")}
+    assert found == named
 
 
 async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value_read(
@@ -192,11 +193,14 @@ async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value
     monkeypatch.setattr(pg, "fetch", fetch)
     monkeypatch.setattr(pg, "transaction", transaction)
     key = "loom.org_oidc_connections.client_secret_sealed"
-    counts, unopened = await secrets.reseal_postgres(dry_run=True)
-    assert counts[key] == 1 and unopened == {key: ["beta/c-2"]}
+    counts = {
+        key: 1,
+        "loom.provider_configuration.envelope": 0,
+        "loom.provider_configuration.progress": 0,
+    }
+    assert await secrets.reseal_postgres(dry_run=True) == (counts, {key: ["beta/c-2"]})
     assert written == []
-    counts, unopened = await secrets.reseal_postgres(dry_run=False)
-    assert counts[key] == 1 and unopened == {key: ["beta/c-2"]}
+    assert await secrets.reseal_postgres(dry_run=False) == (counts, {key: ["beta/c-2"]})
     ((change,),) = written
     org, connection_id, new, read = change
     assert (org, connection_id, read) == ("acme", "c-1", old_root)

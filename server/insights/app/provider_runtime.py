@@ -5,7 +5,7 @@ import json
 import logging
 from typing import Any
 
-from server.core import deployment_config, embedding_space, pg, settings_overrides
+from server.core import deployment_config, embedding_space, settings_overrides
 from server.core.background import drain_task_sets
 from server.core.ch import get_client, set_query_tag
 from server.core.llm_provider import provider_of
@@ -22,8 +22,7 @@ from server.insights.domain.provider_setup import (
     llm_setup_settings,
     pending_configuration,
 )
-from server.insights.store import pg_provider_configuration
-from server.insights.store.provider_configuration import configurations
+from server.insights.store.provider_configuration import configurations, generation
 from server.llm import client as llm_client
 from server.settings import settings
 
@@ -380,19 +379,16 @@ async def refresh_loop() -> None:
     are applied and coordinated every pass all the same, since a setup held back or a
     drain still running is retried at the next one."""
     set_query_tag("boot.provider_configuration_refresh")
-    held: tuple[int, list[dict[str, Any]]] | None = None
+    held: tuple[int | None, list[dict[str, Any]]] | None = None
     while True:
         await asyncio.sleep(3)
         try:
-            if pg.enabled():
-                # The generation before the rows: a write between the two is read next pass.
-                generation = await pg_provider_configuration.generation()
-                if held is None or held[0] != generation:
-                    held = (generation, await configurations())
-                rows = held[1]
-            else:
-                # One read a pass: every process runs it every few seconds.
-                rows = await configurations()
+            # The generation before the rows: a write between the two is read next pass.
+            # ClickHouse-only keeps none and reads the rows every pass.
+            seen = await generation()
+            if held is None or seen is None or held[0] != seen:
+                held = (seen, await configurations())
+            rows = held[1]
             await load_active_configuration(rows)
             from server.insights.app.provider_coordinator import coordinate_once
 

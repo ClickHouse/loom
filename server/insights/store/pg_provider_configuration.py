@@ -1,13 +1,10 @@
 """The model provider configurations under the Postgres authority:
 `loom.provider_configuration` is a Postgres table (`provider_configuration` branches on
-`pg.enabled()`). The upgrade's one-time step copies the ClickHouse table of the same name
-into it, and that table stays as it was: no Postgres-mode statement reads it again.
-
-A write applies only above the stored row's version, the rule ReplacingMergeTree(version)
-keeps, and bumps the deployment's `providers` generation in the same transaction. Each
-process's refresh reads that generation first and the rows only when it moved, so a write
-that commits between the two reads is seen at the next pass, never lost. No notice is sent:
-the workers child and the CLI run no listener, and every process polls the one row.
+`pg.enabled()`). A write applies only above the stored row's version, the rule
+ReplacingMergeTree(version) keeps, and bumps the deployment's `providers` generation, which
+every process polls (why: docs/architecture/storage-layout.md#cache-generations). The
+upgrade's one-time step copies the ClickHouse table of the same name, which then stays as
+it was.
 """
 
 from __future__ import annotations
@@ -18,12 +15,10 @@ from uuid import UUID
 
 from server.core import pg, pg_generations
 
-_SELECT = (
+_ROWS = (
     "SELECT config_id, parent_id, state, envelope, progress, error_code, created_at, version "
-    "FROM loom.provider_configuration"
+    "FROM loom.provider_configuration ORDER BY version DESC"
 )
-_ROWS = f"{_SELECT} ORDER BY version DESC"
-_ROW = f"{_SELECT} WHERE config_id = $1"
 _UPSERT = (
     "INSERT INTO loom.provider_configuration AS c "
     "(config_id, parent_id, state, envelope, progress, error_code, created_at, version) "
@@ -60,11 +55,6 @@ def _values(row: dict[str, Any]) -> tuple[Any, ...]:
 async def rows() -> list[dict[str, Any]]:
     """Every configuration, newest version first, times naive UTC as ClickHouse's."""
     return await pg.fetch_rows(_ROWS)
-
-
-async def row(config_id: UUID) -> dict[str, Any] | None:
-    found = await pg.fetch_rows(_ROW, config_id)
-    return found[0] if found else None
 
 
 async def write(row: dict[str, Any]) -> None:

@@ -2,10 +2,10 @@
 (`server.insights.store.pg_provider_configuration`): a write applies only above the stored
 version and bumps the deployment's `providers` generation in its transaction, with no
 ClickHouse statement; the refresh loop reads the rows again only once that generation
-moved, and applies and coordinates the rows it holds every pass; the migration fence runs
-the upgrade's copy before its read, so a change pending in ClickHouse still refuses the
-files; the key rotation reseals the Postgres rows; and ClickHouse-only sends what it always
-sent, with no Postgres statement."""
+moved, and applies and coordinates the rows it holds every pass; until the upgrade's copy
+has passed, the migration fence admits the files on the ClickHouse rows and copies them
+only once it does; the key rotation reseals the Postgres rows, and refuses before the copy;
+and ClickHouse-only sends what it always sent, with no Postgres statement."""
 
 from __future__ import annotations
 
@@ -76,9 +76,6 @@ class _Postgres:
         return self.generations.get((args[0], args[1]))
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
-        if sql == pg_pc._ROW:
-            self.log.append(("row", args[0]))
-            return [dict(r) for r in self.rows.values() if r["config_id"] == args[0]]
         assert sql == pg_pc._ROWS
         self.log.append("rows")
         return sorted((dict(r) for r in self.rows.values()), key=lambda r: -r["version"])
@@ -167,9 +164,6 @@ async def test_the_reads_are_postgres_newest_first_with_naive_utc_times(db: _Pos
     got = await store.configurations(ch=_Refusing())
     assert [r["config_id"] for r in got] == [new["config_id"], old["config_id"]]
     assert got[0]["created_at"] == _AT and got[0]["created_at"].tzinfo is None
-    one = await store.configuration(old["config_id"], ch=_Refusing())
-    assert one is not None and one["version"] == 5
-    assert await store.configuration(uuid4()) is None
 
 
 async def test_a_rebuild_checkpoint_bumps_providers_once_and_never_config(
@@ -208,22 +202,35 @@ def test_the_postgres_table_has_the_clickhouse_columns() -> None:
     assert "config_id uuid PRIMARY KEY" in migration
 
 
+_LIVE = (
+    "SELECT config_id, parent_id, state, envelope, progress, error_code, created_at, version "
+    "FROM loom.provider_configuration FINAL ORDER BY version DESC"
+)
+
+
 class _ClickHouseTable:
-    """The ClickHouse table: the copy's page read in `config_id` order, each statement
-    logged."""
+    """The ClickHouse table: its live rows newest first (`_LIVE`) and the copy's page read
+    in `config_id` order, each statement logged."""
 
     def __init__(self, rows: list[dict[str, Any]]) -> None:
         self.rows = sorted(rows, key=lambda r: str(r["config_id"]))
         self.sent: list[str] = []
         self.reads: list[Any] = []
 
+    def settle(self, row: dict[str, Any]) -> None:
+        """A newer version of a row, as a build writing ClickHouse stores it."""
+        self.rows = [r for r in self.rows if r["config_id"] != row["config_id"]] + [row]
+        self.rows.sort(key=lambda r: str(r["config_id"]))
+
     async def query_one(self, sql: str, params: Any = None) -> dict[str, Any]:
         self.sent.append(sql)
         assert "system.tables" in sql
         return {"n": 1}
 
-    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
         self.sent.append(sql)
+        if sql == _LIVE:
+            return sorted(self.rows, key=lambda r: -r["version"])
         assert "FROM loom.provider_configuration FINAL" in sql and "ORDER BY config_id" in sql
         after = params.get("after")
         assert ("{after:UUID}" in sql) is (after is not None)
@@ -233,7 +240,8 @@ class _ClickHouseTable:
 
 
 async def _run(step: mode_steps.Step, db: _Postgres) -> int:
-    """The pages of a step as `mode_steps.run_once` runs them, each in a transaction."""
+    """The pages of a step as `mode_steps.run_once` runs them, each in a transaction, the
+    cursor through JSON, as a resumed run reads it from `loom.mode_step_passes`."""
     after, copied = None, 0
     while True:
         read = await step.page(after)
@@ -242,7 +250,7 @@ async def _run(step: mode_steps.Step, db: _Postgres) -> int:
                 copied += await read.insert(conn)
         if read.last is None:
             return copied
-        after = read.last
+        after = json.loads(json.dumps(read.last))
 
 
 async def test_the_copy_takes_every_row_page_by_page_and_bumps_providers(
@@ -261,6 +269,10 @@ async def test_the_copy_takes_every_row_page_by_page_and_bumps_providers(
     assert db.rows[ch.rows[2]["config_id"]]["created_at"].tzinfo is UTC
     # A cursor past each full page, and a bump with each page that added a row.
     assert ch.reads == [None, str(ch.rows[1]["config_id"])]
+    assert db.generations == {("", "providers"): 2}
+
+    # A page run a second time (the last one may be, after a stop) adds and bumps nothing.
+    assert await _run(store.copy_step(ch), db) == 0
     assert db.generations == {("", "providers"): 2}
 
 
@@ -369,14 +381,7 @@ async def test_clickhouse_only_reads_clickhouse_every_pass_and_no_postgres(
     ch = _CH()
     monkeypatch.setattr(store, "_default_client", lambda: ch)
     assert len(await _refresh(monkeypatch, 3)) == 3
-    assert (
-        ch.sent
-        == [
-            "SELECT config_id, parent_id, state, envelope, progress, error_code, created_at, version "
-            "FROM loom.provider_configuration FINAL ORDER BY version DESC"
-        ]
-        * 3
-    )
+    assert ch.sent == [_LIVE] * 3
 
 
 async def test_clickhouse_only_store_sends_clickhouse_and_no_postgres(
@@ -393,12 +398,10 @@ async def test_clickhouse_only_store_sends_clickhouse_and_no_postgres(
     client = AsyncMock()
     row = _row()
     await store.write_configuration(row, ch=client)
-    await store.configuration(row["config_id"], ch=client)
+    await store.configurations(ch=client)
     client.insert.assert_awaited_once_with("loom.provider_configuration", [row])
-    assert (
-        "FROM loom.provider_configuration FINAL WHERE config_id"
-        in (client.query_one.await_args.args[0])
-    )
+    client.query_all.assert_awaited_once_with(_LIVE)
+    assert await store.generation() is None
 
 
 # -- the migration fence --------------------------------------------------------------------
@@ -437,22 +440,43 @@ def _failed_change() -> tuple[dict[str, Any], dict[str, Any]]:
     return active, failed
 
 
-async def test_the_fence_copies_first_then_reads_postgres(db: _Postgres, steps: set[str]) -> None:
+async def test_the_fence_reads_clickhouse_and_copies_once_it_admits(
+    db: _Postgres, steps: set[str]
+) -> None:
     ch = _ClickHouseTable([_row()])
     assert await boot._admitted(ch, discard_failed=False) is None
-    assert db.log[:2] == [
-        ("open_steps", [boot.COPY_PROVIDERS]),
-        ("run_once", boot.COPY_PROVIDERS),
-    ]
-    assert db.log[-1] == "rows"
+    assert ch.sent[0] == _LIVE
+    assert db.log[0] == ("open_steps", [boot.COPY_PROVIDERS])
+    assert db.log[1] == ("run_once", boot.COPY_PROVIDERS)
+    assert set(db.rows) == {r["config_id"] for r in ch.rows}
+    # Once the step passed, the fence reads Postgres alone.
     db.log.clear()
+    ch.sent.clear()
     assert await boot._admitted(ch, discard_failed=False) is None
     assert db.log == [("open_steps", [boot.COPY_PROVIDERS]), "rows"]
-    # No fenced statement names the ClickHouse table but the copy's page read.
-    assert all("ORDER BY config_id LIMIT" in sql for sql in ch.sent)
+    assert ch.sent == []
 
 
-async def test_a_change_pending_in_clickhouse_refuses_the_files_on_an_empty_postgres(
+async def test_a_refused_fence_copies_nothing_and_admits_once_clickhouse_settled_the_change(
+    db: _Postgres, steps: set[str]
+) -> None:
+    """The release's first `loom migrate` under a change pending in ClickHouse: the files
+    are refused with nothing copied, the build that started the change settles it in
+    ClickHouse, and the next migrate copies the settled rows."""
+    active, failed = _failed_change()
+    ch = _ClickHouseTable([active, {**failed, "state": "rebuilding"}])
+    with pytest.raises(RuntimeError) as refused:
+        await boot._admitted(ch, discard_failed=True)
+    assert str(refused.value) == boot.MIGRATIONS_REFUSED
+    assert db.rows == {} and db.generations == {} and steps == set()
+    ch.settle({**failed, "state": "active", "progress": "{}", "version": 7})
+    assert await boot._admitted(ch, discard_failed=False) is None
+    assert db.rows[failed["config_id"]]["state"] == "active"
+    assert db.rows[failed["config_id"]]["version"] == 7
+    assert steps == {boot.COPY_PROVIDERS}
+
+
+async def test_a_failed_change_refuses_and_the_discard_flag_copies_it_for_the_discard(
     db: _Postgres, steps: set[str]
 ) -> None:
     active, failed = _failed_change()
@@ -460,13 +484,16 @@ async def test_a_change_pending_in_clickhouse_refuses_the_files_on_an_empty_post
     with pytest.raises(RuntimeError) as refused:
         await boot._admitted(ch, discard_failed=False)
     assert str(refused.value) == boot.MIGRATIONS_REFUSED + boot.DISCARDABLE
-    # `--discard-failed-model-change` lets it through, read from Postgres, to discard.
+    assert db.rows == {}
+    # `--discard-failed-model-change` lets it through and copies it, for the discard after
+    # the files to find it in Postgres.
     found = await boot._admitted(ch, discard_failed=True)
     assert found is not None and found["config_id"] == failed["config_id"]
+    assert db.rows[failed["config_id"]]["state"] == "failed"
     assert db.log.count(("run_once", boot.COPY_PROVIDERS)) == 1
 
 
-async def test_the_boot_check_copies_first_and_refuses_before_enrolling(
+async def test_the_boot_check_refuses_before_enrolling_and_copies_nothing(
     db: _Postgres, steps: set[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     enrolled: list[Any] = []
@@ -482,7 +509,25 @@ async def test_the_boot_check_copies_first_and_refuses_before_enrolling(
             ch, lambda _files: 0, enabled=True, pending=lambda: ["999_new.sql"]
         )
     assert enrolled == []
-    assert ("run_once", boot.COPY_PROVIDERS) in db.log and db.log[-1] == "rows"
+    assert ("run_once", boot.COPY_PROVIDERS) not in db.log and db.rows == {}
+
+
+async def test_clickhouse_only_fence_reads_clickhouse_and_sends_no_postgres(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def refused(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("a Postgres statement under ClickHouse-only")
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    for name in ("fetch", "fetchval", "fetchrow", "execute", "transaction"):
+        monkeypatch.setattr(pg, name, refused)
+    monkeypatch.setattr(mode_steps, "open_steps", refused)
+    monkeypatch.setattr(mode_steps, "run_once", refused)
+    active, failed = _failed_change()
+    ch = _ClickHouseTable([active, failed])
+    found = await boot._admitted(ch, discard_failed=True)
+    assert found is not None and found["config_id"] == failed["config_id"]
+    assert ch.sent == [_LIVE]
 
 
 # -- the key rotation -----------------------------------------------------------------------
@@ -533,38 +578,59 @@ async def test_the_reseal_rewrites_the_postgres_envelope_and_the_recipe_views_al
     assert unseal("provider-rebuild-views", new_views) == "[]"
 
 
+class _ResealClickHouse:
+    """The ClickHouse reads of a reseal, each logged; no row anywhere."""
+
+    def __init__(self) -> None:
+        self.sent: list[str] = []
+
+    async def query_one(self, sql: str, params: Any = None) -> None:
+        return None
+
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        self.sent.append(sql)
+        return []
+
+
 async def test_the_reseal_reads_no_clickhouse_configuration_under_postgres(
-    db: _Postgres, monkeypatch: pytest.MonkeyPatch
+    db: _Postgres, steps: set[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The ClickHouse rows are a copy nothing reads: resealing them would count values
-    that no process opens."""
+    """Once copied, the ClickHouse rows are a copy nothing reads: resealing them would
+    count values that no process opens."""
     in_postgres = {table for table, *_ in secrets.PG_SEALED}
     assert {table for table, *_ in secrets.SEALED} & in_postgres == {"loom.provider_configuration"}
-    sent: list[str] = []
+    steps.add(boot.COPY_PROVIDERS)
 
     async def skip(table: str, *args: Any, **kwargs: Any) -> tuple[int, list[str]] | None:
         return None
 
-    class _CH:
-        async def query_one(self, sql: str, params: Any = None) -> None:
-            return None
-
-        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-            sent.append(sql)
-            return []
-
     monkeypatch.setattr(secrets, "_reseal_registry", skip)
     monkeypatch.setattr(secrets, "_LEASED", {})
-    await secrets.reseal_all(_CH(), dry_run=True)
-    assert sent and not [sql for sql in sent if "provider_configuration" in sql]
-    assert db.log == ["rows"]  # the pending-change check, read from Postgres
+    ch = _ResealClickHouse()
+    await secrets.reseal_all(ch, dry_run=True)
+    assert ch.sent and not [sql for sql in ch.sent if "provider_configuration" in sql]
+    # The copy's check, then the pending-change check, read from Postgres.
+    assert db.log == [("open_steps", [boot.COPY_PROVIDERS]), "rows"]
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    sent.clear()
-    await secrets.reseal_all(_CH(), dry_run=True)
-    assert [sql for sql in sent if "loom.provider_configuration" in sql] == [
-        "SELECT config_id, parent_id, state, envelope, progress, error_code, created_at, version "
-        "FROM loom.provider_configuration FINAL ORDER BY version DESC",
+    db.log.clear()
+    ch.sent.clear()
+    await secrets.reseal_all(ch, dry_run=True)
+    assert [sql for sql in ch.sent if "loom.provider_configuration" in sql] == [
+        _LIVE,
         "SELECT * FROM loom.provider_configuration FINAL WHERE envelope != ''",
         "SELECT * FROM loom.provider_configuration FINAL WHERE progress != ''",
     ]
+    assert db.log == []
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_the_reseal_and_its_check_refuse_before_the_copy(
+    db: _Postgres, steps: set[str], dry_run: bool
+) -> None:
+    """Until the copy passed, ClickHouse holds the only rows, which the reseal skips: the
+    copy would bring them in sealed under the previous root alone."""
+    ch = _ResealClickHouse()
+    with pytest.raises(RuntimeError, match="not copied into Postgres yet"):
+        await secrets.reseal_all(ch, dry_run=dry_run)
+    assert ch.sent == [] and db.log == [("open_steps", [boot.COPY_PROVIDERS])]

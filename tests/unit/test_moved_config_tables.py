@@ -42,15 +42,15 @@ MOVED: dict[str, dict[str, str]] = {
         "server/erasure/store/org_scope.py:<module>": "classification",
     },
     "provider_configuration": {
+        "server/insights/store/provider_configuration.py:<module>": "ch_only",
         "server/insights/store/provider_configuration.py:configurations": (
             "pg:server.insights.store.pg_provider_configuration.rows"
-        ),
-        "server/insights/store/provider_configuration.py:configuration": (
-            "pg:server.insights.store.pg_provider_configuration.row"
         ),
         "server/insights/store/provider_configuration.py:write_configuration": (
             "pg:server.insights.store.pg_provider_configuration.write"
         ),
+        # The copy's source, which the migration fence admits the files on before it copies.
+        "server/insights/store/provider_configuration.py:clickhouse_configurations": "copy",
         "server/insights/store/provider_configuration.py:copy_step": "copy",
         # SEALED's entries, which `reseal_all` skips under Postgres, where PG_SEALED's are
         # resealed by `reseal_postgres`.

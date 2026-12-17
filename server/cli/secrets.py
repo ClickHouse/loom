@@ -192,9 +192,17 @@ async def reseal_all(
     value opens with neither (lost before this rotation: re-enter them). The
     last item says whether the previous root was checked against the recorded
     one; without that, a value neither root opens may mean a wrong previous root."""
-    from server.core import pg
+    from server import boot
+    from server.core import mode_steps, pg
 
     checked = await _check_previous(ch)
+    if pg.enabled() and await mode_steps.open_steps([boot.COPY_PROVIDERS]):
+        # ClickHouse holds the only rows until then, which the loop below skips: the copy
+        # would bring them in sealed under the previous root alone.
+        raise RuntimeError(
+            "the model provider configurations are not copied into Postgres yet: start the "
+            "server once, which copies them, then reseal"
+        )
     await _refuse_pending_model_change(ch)
     counts: dict[str, int] = {}
     lost: dict[str, list[str]] = {}

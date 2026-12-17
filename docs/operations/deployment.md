@@ -341,10 +341,11 @@ back.
   `loom secrets reseal --check` exits 0, since a value still sealed under the old root
   stops opening without it. Each `loom secrets reseal` refuses while a model change is
   pending: let a rebuild finish, and retry or discard a failed one in Admin › Models
-  first. The keyring commands and `loom mint-token` refuse to run
-  with any other root secret than the one recorded; `/v1/health` (`keyring_root_mismatch`,
-  `signing_keys_unsealable`) and `loom doctor` (`signing_keyring`) flag a process that
-  holds another.
+  first. Under the Postgres authority it also refuses after an upgrade until a server has
+  booted once and copied the model configurations into Postgres. The keyring commands and
+  `loom mint-token` refuse to run with any other root secret than the one recorded;
+  `/v1/health` (`keyring_root_mismatch`, `signing_keys_unsealable`) and `loom doctor`
+  (`signing_keyring`) flag a process that holds another.
 - **`LOOM_PLATFORM_ADMINS`.** Tokens and grants carry only `viewer`, `writer` or
   `admin` on namespaces. A login handle promotes that password account; an email
   promotes only an OIDC sign-in whose provider verified it (a self-signup email never

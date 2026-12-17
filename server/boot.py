@@ -552,7 +552,7 @@ def _copy_overrides(ch: Any, unfinished: Unfinished) -> Step:
 
 # The model provider configurations into their Postgres table
 # (`server.insights.store.pg_provider_configuration`); the ClickHouse table stays as it was.
-# The migration fence runs it first when it is open (`_admitted`).
+# A migration fence that admits the files runs it before them (`_admitted`).
 COPY_PROVIDERS = "table_copied:provider_configuration"
 
 
@@ -747,38 +747,32 @@ async def _provider_configuration_exists(ch: Any) -> bool:
 async def _admitted(ch: Any, *, discard_failed: bool) -> dict[str, Any] | None:
     """Refuse while a model change is pending; with `discard_failed`, a change that
     failed before publication is returned for the caller to discard instead. Under
-    Postgres the rows are read there, copied from ClickHouse first while
-    `COPY_PROVIDERS` is open: the release's first `loom migrate` runs its copies only
-    after the files, and a change pending in ClickHouse must still refuse them, or be
-    found by the discard that follows them."""
-    from server.core import pg
-    from server.core.ch import sequential_reads
+    Postgres, until `COPY_PROVIDERS` has passed, ClickHouse holds the rows: the check
+    reads them there, and only a fence that admits the files copies them, so the discard
+    that follows the files finds the change in Postgres, while a refused change stays in
+    ClickHouse for the build that started it to settle."""
+    from server.core import mode_steps, pg
+    from server.core.ch import query_tag, sequential_reads
+    from server.erasure.domain.scopes import Unfinished
     from server.insights.domain.provider_setup import pending_configuration
-    from server.insights.store.provider_configuration import configurations
+    from server.insights.store import provider_configuration
 
-    if pg.enabled():
-        await _copy_providers_first(ch)
+    uncopied = pg.enabled() and bool(await mode_steps.open_steps([COPY_PROVIDERS]))
     # In order: a replica that has not seen the pending row would let the DDL through.
     with sequential_reads():
-        pending = pending_configuration(await configurations(ch=ch))
-    if pending is None:
-        return None
-    if discard_failed and _before_publication(pending):
-        return pending
-    raise RuntimeError(MIGRATIONS_REFUSED + (DISCARDABLE if _before_publication(pending) else ""))
-
-
-async def _copy_providers_first(ch: Any) -> None:
-    """`COPY_PROVIDERS` now, unless it has passed. The Postgres migrations have created
-    its table and checked the deployment by then (`start_postgres`, or `loom migrate`'s
-    `run_postgres_migrations`)."""
-    from server.core import mode_steps
-    from server.core.ch import query_tag
-    from server.erasure.domain.scopes import Unfinished
-
-    if await mode_steps.open_steps([COPY_PROVIDERS]):
+        if uncopied:
+            rows = await provider_configuration.clickhouse_configurations(ch)
+        else:
+            rows = await provider_configuration.configurations(ch=ch)
+    pending = pending_configuration(rows)
+    if pending is not None and not (discard_failed and _before_publication(pending)):
+        raise RuntimeError(
+            MIGRATIONS_REFUSED + (DISCARDABLE if _before_publication(pending) else "")
+        )
+    if uncopied:
         with query_tag(f"boot.{COPY_PROVIDERS}"):
             await mode_steps.run_once(COPY_PROVIDERS, _copy_providers(ch, Unfinished()))
+    return pending
 
 
 @asynccontextmanager
