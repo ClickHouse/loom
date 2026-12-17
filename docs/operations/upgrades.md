@@ -907,22 +907,25 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    a step still open, as after a `--target` migrate, before it is ready, and resumes one
    stopped by its startup probe or a timeout from the last page it recorded ([how a table
    moves](../architecture/storage-layout.md#how-a-table-moves) says which steps record one).
-   If a step fails, `loom migrate`'s error names it. A router runs `loom router migrate` and
-   starts on the new build before the cells ([the org registry](#the-org-registry)). Then,
-   before any process of a cell with `LOOM_JWT_END_USER_ISSUERS_JSON` set starts, stage the
-   new build's fingerprint of its unchanged configuration, which no longer lists its
-   end-user issuers: run the new build's `loom cell update --cell <cell> --config <file>`
-   with the cell's settings and a file of `version: 1` alone
-   ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 254). Without it
-   the cell's processes stay unready, their reason naming that command. A platform end-user
-   issuer's token for an org placed nowhere now goes to the first cell, which places the org
-   on itself, where a later cell that alone listed the issuer placed it before: set every
-   platform end-user issuer on the first cell too, with the value the other cells have,
-   before its processes start, or such an org's first sign-in answers 401. If the first boot
-   fails or stalls, never start the old build to take the new one out, as step 3 of the
-   upgrade procedure does on a rolling upgrade: the old build would serve on a partly
-   migrated schema. Stop the new build as rollback step 2 does, then start it again once the
-   cause is fixed, or roll back (below).
+   If a step fails, `loom migrate`'s error names it. The step that copies the originals'
+   catalog rows and upload records ([rolling
+   upgrades](../architecture/rolling-upgrades.md#the-rules), rule 417) writes one row per
+   namespace and original and one per uploader of each, at about 25,000 rows a second. A
+   router runs `loom router migrate` and starts on the new build before the cells ([the org
+   registry](#the-org-registry)). Then, before any process of a cell with
+   `LOOM_JWT_END_USER_ISSUERS_JSON` set starts, stage the new build's fingerprint of its
+   unchanged configuration, which no longer lists its end-user issuers: run the new build's
+   `loom cell update --cell <cell> --config <file>` with the cell's settings and a file of
+   `version: 1` alone ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules),
+   rule 254). Without it the cell's processes stay unready, their reason naming that
+   command. A platform end-user issuer's token for an org placed nowhere now goes to the
+   first cell, which places the org on itself, where a later cell that alone listed the
+   issuer placed it before: set every platform end-user issuer on the first cell too, with
+   the value the other cells have, before its processes start, or such an org's first
+   sign-in answers 401. If the first boot fails or stalls, never start the old build to take
+   the new one out, as step 3 of the upgrade procedure does on a rolling upgrade: the old
+   build would serve on a partly migrated schema. Stop the new build as rollback step 2
+   does, then start it again once the cause is fixed, or roll back (below).
 
    The full stop publishes nothing: keep `LOOM_JWT_SECRET` as it is, run no
    `loom deployment publish`, and on Helm leave `mustMatchChange.publish` unchanged. Under

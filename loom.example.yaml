@@ -6712,8 +6712,8 @@ settings:
   # pg_admission_gap_rows: 200
 
   # Revisions per namespace ClickHouse may not hold yet that a memory.search scores from
-  # Postgres beside its legs; a search of a namespace with more waits for them.
-  # [restart]
+  # Postgres beside its legs; a search of a namespace with more waits for the
+  # publication of those not parked. [restart]
   # pg_search_overlay_rows: 64
 
   # Vectors of this process's recent writes kept to rule out a commit landing in another

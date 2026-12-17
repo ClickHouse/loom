@@ -6537,11 +6537,11 @@ those tables in ClickHouse as before.
      process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names twelve steps: `queue_carried:delete_version_checks`,
-     which carries the owed delete_version checks into Postgres jobs (rule 323),
-     `run_claims_copied`, which copies the run id claims (rule 343),
-     `queue_carried:knowledge_uploads`, which copies the knowledge uploads (rule 356),
-     `learnings_copied`, which copies the learnings queue (rule 370),
+     the start runs them first. N names fourteen steps:
+     `queue_carried:delete_version_checks`, which carries the owed delete_version checks
+     into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
+     (rule 343), `queue_carried:knowledge_uploads`, which copies the knowledge uploads (rule
+     356), `learnings_copied`, which copies the learnings queue (rule 370),
      `heads_copied:knowledge_schema_checks`, the schema checks' copy (rule 380),
      `state_copied:chunk_vector_state`, which copies the document vector index state (rule
      383), `table_copied:auth_attempts`, which copies the attempt counts each kind still
@@ -6551,12 +6551,14 @@ those tables in ClickHouse as before.
      (rule 402), `table_copied:signing_keys`, which copies every signing key, retirement and
      the root's record into Postgres and deletes the copied rows from ClickHouse,
      `heads_copied:working_memory`, which copies the live working-memory blocks and keeps
-     the ClickHouse table (rule 410), and `queue_carried:code_scip_batches`, which carries
-     the compiler-tier batches still to apply (rule 408). A step may be added only by a
-     release whose upgrade is a full stop: a process of the build before it would run sagas
-     while the step copies. N is the first release after 1.4, whose upgrade is a full stop,
-     so no N-1 process runs beside N's first boot. Under the ClickHouse authority N runs no
-     step and reads no record. A rollback is the full stop's restore; N-1 ignores the table.
+     the ClickHouse table (rule 410), `queue_carried:code_scip_batches`, which carries the
+     compiler-tier batches still to apply (rule 408), and `heads_copied:document_catalog`
+     and `heads_copied:document_uploaders`, the document catalog's and upload records'
+     copies (rule 417). A step may be added only by a release whose upgrade is a full stop:
+     a process of the build before it would run sagas while the step copies. N is the first
+     release after 1.4, whose upgrade is a full stop, so no N-1 process runs beside N's
+     first boot. Under the ClickHouse authority N runs no step and reads no record. A
+     rollback is the full stop's restore; N-1 ignores the table.
      `tests/unit/test_mode_steps.py` and `tests/integration/test_mode_steps_pg.py` check the
      steps and the gate; the mixed-version gate does not check this rule.
 
@@ -8091,14 +8093,56 @@ those tables in ClickHouse as before.
      and `tests/unit/test_erasure_authz_matrix.py` check N's side; the mixed-version gate
      does not check this rule.
 
-416. **A Go module the tier moved past without building** (no migration): N's
+416. **A repository file moved to a new id keeps what was set on its former document**
+     (no migration, no stored form): when an entry's id changes, N's ingest pass writes
+     each file's document under the new id with the protection, the hidden-text choice
+     and the `check` and `auto_anchors` switches of the document it wrote for the same
+     path under the former id, unless that document was under legal hold when the pass
+     read the namespace's holds, an erasure still waits on it, or the holds or the
+     waiting erasures cannot be read. An N-1 pass writes that document with none of
+     them and retires the former one, whose settings stay on its deleted version. N
+     copies nothing onto a document that is already live, so a file an N-1 pass moved
+     keeps none: the `check` and `auto_anchors` switches are set again with
+     `knowledge.update_metadata`; a protection stays on the deleted version of the
+     former document, and so does a hidden-text choice, since the op refuses a
+     protection on a repository's document and the pass's text holds no hidden passage
+     for a choice to name. Nothing is stored in a new shape, and a rollback needs no
+     step. `tests/unit/test_repo_documents.py` and
+     `tests/unit/test_knowledge_upsert_moved_from.py` check N's side; the mixed-version
+     gate does not check this rule.
+
+417. **The document catalog and upload records live in Postgres under the Postgres
+     authority** (`loom.document_catalog` and `loom.document_uploaders`, Postgres
+     migration `087_document_catalog.sql`): N keeps each original's catalog row (its size,
+     location and write time) and each user's upload record of an object in Postgres; a
+     write stores the bytes as N-1 does (an object, or with no bucket a
+     `loom.document_blobs` row whose `location` is ''), then the catalog row, and a move to
+     the bucket switches the catalog row by a compare-and-set on its write time, sending
+     ClickHouse nothing. N's sweep frees the bytes rows no catalog row holds the bytes by.
+     N's first boot runs the steps `heads_copied:document_catalog` and
+     `heads_copied:document_uploaders`, which copy each original's newest ClickHouse row
+     and each upload record's newest time into Postgres and leave the ClickHouse rows in
+     place, read by no request and still reached by the ClickHouse erasure steps. N-1
+     writes the catalog and the records to ClickHouse alone, where N does not read them: N
+     is the first release after 1.4, whose upgrade is a full stop, so no N-1 process runs
+     beside N. Under the ClickHouse authority N sends the statements N-1 sends. A rollback
+     is the full stop's restore: N-1 ignores the Postgres tables and reads the catalog from
+     ClickHouse, so an original written on N with no bucket keeps its bytes row and is
+     readable, while one N stored in the bucket, by an upload or a move, has no row there:
+     N-1 cannot read it, and N-1's bucket walk deletes its object once it is older than
+     `document_blob_min_age_seconds`.
+     `tests/unit/test_document_catalog_pg.py` and
+     `tests/integration/test_document_catalog_pg.py` check the paths; the mixed-version gate
+     does not check this rule.
+
+418. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`
      (`scip_stale:go:<path>`, value `unbuilt:` and the run's base), before it moves
      `scip_commit_go`, and a later run from that base that builds the module ends the
      mark, also for a file whose change was reverted, which no apply names, unless the
      file's fast-tier row holds bytes the run's target lacks: the mark then becomes the
-     target's revision mark (rule 417), one an unbuilt mark may have replaced. N-1 reads
+     target's revision mark (rule 419), one an unbuilt mark may have replaced. N-1 reads
      the mark as in force, as it reads any non-empty one, and empties it when it applies
      the file. A base build older than rule 150 neither reads nor empties any mark, and
      reads the file as it reads every Go file. Neither base build writes such a mark, nor
@@ -8107,7 +8151,7 @@ those tables in ClickHouse as before.
      until a delta applies it, and a module the base build moves past is not marked. N's
      `code_scip_apply` also marks, at the batch's commit, each changed Go file with
      compiler rows that an uploaded Go batch does not hold, before the batch moves
-     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 417)
+     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 419)
      before that read, then inside the fence reads the rows stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -8177,7 +8221,7 @@ those tables in ClickHouse as before.
      `tests/unit/test_run_typescript_delta_umbrella.py` the TypeScript harness's
      deletions; the mixed-version gate does not check this rule.
 
-417. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+419. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
      row, no newer than the tier's watermark, was indexed at a commit the delta's commit
      does not contain, with a blob other than the file's there, by the entry's mirror
@@ -8192,7 +8236,7 @@ those tables in ClickHouse as before.
      indexed at another commit, where N-1 reads the rows by their age. An apply that
      finds the row covered ends the mark, and so does a later N move that finds the row
      holding the bytes of the mark's commit; a Go module that does not build replaces the
-     mark with its unbuilt one (rule 416). N's fast tier stamps every live file row, and
+     mark with its unbuilt one (rule 418). N's fast tier stamps every live file row, and
      inserts it, inside the namespace's file-rows fence
      (`code_file_rows:<org>/<namespace>`, a `lease_writes` key, no migration), and each N
      move but a JVM one, which reads no row, takes and gives up that fence after it

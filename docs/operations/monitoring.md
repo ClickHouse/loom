@@ -562,32 +562,41 @@ thresholds and windows over `sli_minute`. They are the org's alone and leave out
 
 ### Pipeline SLOs
 
-Under the Postgres authority a write answers at its commit, and a publication lane then
-sends its memory row and search document to ClickHouse
-([storage authority](../architecture/storage-authority.md#publication)). A search scores
-writes not yet there from Postgres. A read at the barrier, a revision's conflict check, or
-a search of a namespace with more of them than `LOOM_PG_SEARCH_OVERLAY_ROWS`, waits for
-them. On self-managed replicas a search scores a sent write that no confirm has yet seen on
-every replica from Postgres too, and waits for its confirm only past that cap or when it
-cannot score it
+Under the Postgres authority a publication lane sends a commit's memory rows and search
+documents to ClickHouse after the commit
+([storage authority](../architecture/storage-authority.md#publication)). A write waits for
+the lanes to publish it, and answers 503 `PUBLICATION_PENDING` with `committed: true` when
+they have not by `LOOM_PG_PUBLISH_LEASE_SECONDS` after its commit started; a `memory.set`
+answers at its commit instead, unless a reader with no barrier needs its row in ClickHouse
+first, as that section lists. A search scores writes not yet there from Postgres. A read at
+the barrier, a revision's conflict check, or a search of a namespace with more of them than
+`LOOM_PG_SEARCH_OVERLAY_ROWS`, waits for the publication of those not parked. On
+self-managed replicas a search scores a sent write that no confirm has yet seen on every
+replica from Postgres too, and waits for its confirm only past that cap or when it cannot
+score it
 ([confirmed publication](../architecture/storage-authority.md#confirmed-publication)). Each
 waits up to `LOOM_PG_PROJECTION_WAIT_MS` (default 2000 ms) and answers 503
 `PROJECTION_BEHIND` past it.
 
-| Objective                                   | Target                                                                                                            | Signal                                                                              |
-| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| A read waits for earlier writes             | p99 below half `LOOM_PG_PROJECTION_WAIT_MS`, and none ending in `deadline` outside an outage (the op answers 503) | `loom.pg.search_wait_ms` by `outcome`                                               |
-| A write is in ClickHouse                    | p99 below half `LOOM_PG_PROJECTION_WAIT_MS`, so a read's wait has the other half                                  | `loom.pg.projection_lag_ms{path="flush"}`                                           |
-| Nothing waits past a stopped writer's lease | oldest pending below twice `LOOM_PG_PUBLISH_LEASE_SECONDS` plus `LOOM_PG_DELIVERY_IDLE_INTERVAL_SECONDS`          | `loom.pg.oldest_pending_age_s{source="memory"}`                                     |
-| No lag errors outside an outage             | 0                                                                                                                 | `loom.request.errors{loom.error_code="PROJECTION_BEHIND" or "PUBLICATION_PENDING"}` |
-| A task event reaches its cursors            | oldest not sent below twice the sum of `LOOM_TASK_EVENT_SEND_LEASE_SECONDS` and the insert bound                  | `loom.pg.oldest_pending_age_s{source="task_outbox"}`                                |
-| Nothing ClickHouse keeps refusing           | 0 outside a restore reconcile's hold                                                                              | `loom.pg.backlog{state="parked"}`                                                   |
+| Objective                                   | Target                                                                                                            | Signal                                                                                                                               |
+| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| A read waits for earlier writes             | p99 below half `LOOM_PG_PROJECTION_WAIT_MS`, and none ending in `deadline` outside an outage (the op answers 503) | `loom.pg.search_wait_ms` by `outcome`                                                                                                |
+| A write is in ClickHouse                    | p99 below half `LOOM_PG_PROJECTION_WAIT_MS`, so a read's wait has the other half                                  | `loom.pg.projection_lag_ms{path="flush"}` ([metric reference](../features/observability/telemetry.md#postgres-publication-pipeline)) |
+| Nothing waits past a stopped writer's lease | oldest pending below twice `LOOM_PG_PUBLISH_LEASE_SECONDS` plus `LOOM_PG_DELIVERY_IDLE_INTERVAL_SECONDS`          | `loom.pg.oldest_pending_age_s{source="memory"}`                                                                                      |
+| No lag errors outside an outage             | 0                                                                                                                 | `loom.request.errors{loom.error_code="PROJECTION_BEHIND" or "PUBLICATION_PENDING"}`                                                  |
+| A task event reaches its cursors            | oldest not sent below twice the sum of `LOOM_TASK_EVENT_SEND_LEASE_SECONDS` and the insert bound                  | `loom.pg.oldest_pending_age_s{source="task_outbox"}`                                                                                 |
+| Nothing stays parked                        | 0 outside a restore reconcile's hold                                                                              | `loom.pg.backlog{state="parked"}`                                                                                                    |
 
-A search's worst wait under a writer that stopped before publishing is its lease
-(`LOOM_PG_PUBLISH_LEASE_SECONDS`): a waiting search publishes an expired delivery itself.
-That is above the default wait, so it shows as `outcome="deadline"`, not as a latency.
-Readiness does not depend on any of these: every replica reads the same Postgres, so a
-lag-driven readiness check would take every replica out of rotation at once.
+A writer without follow-ups that stops after its commit holds up no read: its deliveries
+are unsent and due 50 ms after its commit started, and a lane, or a read waiting for them,
+sends them then. Only a writer with follow-ups (ClickHouse writes of its own under its
+commit, [publication](../architecture/storage-authority.md#publication)) holds its
+deliveries, for `LOOM_PG_PUBLISH_LEASE_SECONDS` from its commit's start, until it hands
+them over. When it stops first, nothing sends them until that lease ends; then a lane or a
+waiting read does. A read's worst wait is that lease, which is above the default wait, so
+it shows as `outcome="deadline"`, not as a latency. Readiness does not depend on any of
+these: every replica reads the same Postgres, so a lag-driven readiness check would take
+every replica out of rotation at once.
 
 Every process that runs the delivery workers exports the whole deployment's backlog, and
 several may at once, so read the backlog gauges with `max`, not `sum`. The backlog read also
@@ -602,11 +611,11 @@ Alerts:
 
 | Signal                                                      | Alert when                                                                                                                                                                | Means                                                                                                                                                                     | First step                                                                                                                             |
 | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom.pg.search_wait_ms{outcome="deadline"}` rate           | above 0 for 5 minutes ([`LoomSearchWaitDeadline`](alerts.md#loomsearchwaitdeadline))                                                                                      | a read waited out the deadline: the op answers 503 `PROJECTION_BEHIND`, a report reads on                                                                                 | ClickHouse reachability, then `loom.pg.backlog` and the `pg_delivery` worker's passes                                                  |
+| `loom.pg.search_wait_ms{outcome="deadline"}` rate           | above 0 for 5 minutes ([`LoomSearchWaitDeadline`](alerts.md#loomsearchwaitdeadline))                                                                                      | a read waited out the deadline: the op answers 503 `PROJECTION_BEHIND`, a report reads on                                                                                 | ClickHouse reachability, then `loom.pg.backlog` and the publication lanes ([`LoomPublishLaneUnheld`](alerts.md#loompublishlaneunheld)) |
 | `loom.pg.oldest_pending_age_s{source="memory"}`             | above 2 s (`deliveryOldestPendingSeconds`) for a minute ([`LoomDeliveryBehind`](alerts.md#loomdeliverybehind))                                                            | writes are not reaching ClickHouse: it refuses or does not answer the inserts, or no publication lane runs                                                                | ClickHouse's health, then `GET /v1/health?include=postgres` → `postgres.backlog`                                                       |
 | `loom.pg.oldest_pending_age_s{source="task_outbox"}`        | above 220 s (`taskEventsOldestPendingSeconds`) for 5 minutes, or no `task_outbox` reading for 3 export periods ([`LoomTaskEventsBehind`](alerts.md#loomtaskeventsbehind)) | task event cursors of its inbox and poster wait for it: ClickHouse does not answer the `task_event_send` worker, or the worker does not run or cannot read the outbox     | the `task_event_send` worker status and its `backlog not read` warning                                                                 |
 | `loom.task_events.late_commits_total` increase by instance  | above 0 over 15 minutes ([`LoomTaskEventLateCommit`](alerts.md#loomtaskeventlatecommit))                                                                                  | a task write's commit became visible past the cursor lag after its stamp, so a cursor may have passed its event                                                           | the process's `a task event became visible` warning, then the standby's replication lag                                                |
-| `loom.pg.backlog{state="parked"}`                           | above 0 for 5 minutes ([`LoomDeliveryParked`](alerts.md#loomdeliveryparked))                                                                                              | a delivery or task event ClickHouse kept refusing, or a delivery a restore reconcile holds (its `last_error` says which)                                                  | the delivery's `last_error` ([storage authority](../architecture/storage-authority.md#delivery)), a task event's in `loom.task_outbox` |
+| `loom.pg.backlog{state="parked"}`                           | above 0 for 5 minutes ([`LoomDeliveryParked`](alerts.md#loomdeliveryparked))                                                                                              | a delivery or task event ClickHouse kept refusing, a knowledge delivery a restore reconcile holds, or a delivery with nothing to send (its `last_error` says which)       | the delivery's `last_error` ([storage authority](../architecture/storage-authority.md#delivery)), a task event's in `loom.task_outbox` |
 | `loom.pg.isolated_deliveries`                               | above 100 for 5 minutes ([`LoomDeliveriesIsolated`](alerts.md#loomdeliveriesisolated))                                                                                    | owed deliveries are sent alone: ClickHouse fails some rows while others land                                                                                              | the oldest isolated deliveries' `last_error`                                                                                           |
 | `loom.pg.publish_lane_unheld_s`                             | above 20 s, twice the slot TTL ([`LoomPublishLaneUnheld`](alerts.md#loompublishlaneunheld))                                                                               | a publication lane slot has no holder: fewer lanes than `LOOM_PG_PUBLISH_LANES` publish                                                                                   | the `slots not checked` warning in the logs, then the presence and slot rows in `loom.leases`                                          |
 | `loom.pg.unconfirmed_oldest_age_s`                          | above 60 s ([`LoomUnconfirmedMarkersOld`](alerts.md#loomunconfirmedmarkersold))                                                                                           | a replica has not shown a published row for a minute: searches in its namespace wait once its marked writes pass the overlay's cap, then answer 503                       | the oldest markers in `loom.memory_unconfirmed`, then the replicas' replication queues                                                 |
