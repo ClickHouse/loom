@@ -1123,9 +1123,10 @@ for a missing row, and a copy is refused 403 `AUTH_INSUFFICIENT`. The handler of
 `blacklist.sweep` asks for the namespace of a namespace pattern once it has admitted the
 caller as a writer there, beside the gate's ask for the namespace the call names; for an
 org or a global pattern it admits the caller on no namespace and asks for none. The
-handler of `erasure.status` makes one row check for the erasure of a namespace or of a
-session, with a token and on a server that verifies none, and asks for that namespace. An
-op whose namespace
+handler of `erasure.status` checks the caller on the namespace of the erasure of a
+namespace or of a session, with a token and on a server that verifies none, and asks for
+that namespace; an org admin's read of the status of a collection's erasure is admitted on
+the org and asks for none. An op whose namespace
 only its handler checks is judged the same way, once the handler has admitted the caller.
 The handlers of `code.why`, `code.catch_up` and `code.draft_targets` ask for the code
 namespace they read, which for a call that names a repository and no branch namespace of

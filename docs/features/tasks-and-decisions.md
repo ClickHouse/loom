@@ -1814,6 +1814,8 @@ process recounts a namespace's live rows), in [configuration: auth](../reference
 - Policy evaluation is past-only: the current call is not in the trace yet, so a witness is always an earlier event.
 - A leaf reads only the rows recorded under the same agent (and user or session, by its `key`) as the call, so the
   calls a rule relates carry the same labels: a call that sends an `agent` and one that sends none are two histories.
+- A sweep is recorded under the namespace it names, so a leaf of the pattern's namespace that names `blacklist.sweep`
+  reads only the sweeps that named that namespace.
 - `$args.<field>` reads the call's own arguments. A call addressed by a row's id carries `memory_id` and no
   `memory_key`, so a rule for such an op references `$args.memory_id`. A leaf that references a field the call does
   not carry is unresolved and does not hold: a `require` rule over it denies the call and a `forbid` rule does not.
