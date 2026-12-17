@@ -8529,7 +8529,10 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      `protected history unavailable`, and a shadow rule records the reason. A call is
      judged by the build of the replica it reaches, so this holds for every call once
      every replica runs N, and while two builds serve one call can be refused by one
-     replica and served by another. Nothing is stored in a new shape, and a rollback
+     replica and served by another. A `lead` answer of `code.symbol` and `code.grep` is
+     judged by the build its call reaches too: on N under the agent, user and session
+     the call's ledger row is filed under, which its decision row carries
+     (`tests/unit/test_code_lead.py`). Nothing is stored in a new shape, and a rollback
      needs no step. `tests/unit/test_policy_breadth.py` checks N's side; the
      mixed-version gate does not check this rule.
 
