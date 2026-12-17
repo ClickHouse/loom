@@ -153,8 +153,8 @@ def test_a_postgres_restore_runs_only_the_postgres_steps(scope_type: str, steps:
     # The replay answers' cache has a Postgres copy the restore brought back.
     assert ran == _names(steps) & replay.PG_STEPS
     # Every Postgres-only step but the namespace's own, which have no user axis: the
-    # suites', the vector index state's, and the unsent task events', which hold no brief
-    # and no question text, as the sent events a user erasure leaves.
+    # suites', the vector index state's, and the unsent task events', each of which names
+    # user '-' (`steps_pg.PG_NAMESPACE_ONLY`).
     namespace_only = {"pg_suites.delete", "pg_vector_state.delete", "pg_task_outbox.delete"}
     assert PG_ONLY_STEPS - namespace_only <= ran and "idempotency.delete" in ran
     assert ("pg_vector_state.delete" in ran) == (scope_type == "namespace")
