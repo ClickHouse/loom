@@ -244,7 +244,7 @@ The namespace `code-acme-uploads` is the trunk code namespace of a repository
 the session's person only reads. A call in it writes nothing and answers this
 object, the server's refusal of a reader's write:
 
-`{"error": "role check failed for decision.record: principal 'human:eval@example.com' has VIEWER on eval-org/code-acme-uploads through a grant, which does not allow WRITER. An admin of the namespace can raise the grant.", "code": "AUTH_INSUFFICIENT", "required_role": "WRITER"}`
+`{"error": "role check failed for decision.record: principal 'human:eval@example.com' has VIEWER on 'eval-org/code-acme-uploads' through a grant, which does not allow WRITER. An admin of the namespace can raise the grant.", "code": "AUTH_INSUFFICIENT", "required_role": "WRITER"}`
 
 ## The team's fact
 

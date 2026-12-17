@@ -46,6 +46,7 @@ from server.auth.context import caller_org
 from server.core import admission, ratelimit, request_tail, request_work
 from server.core.admission import ServerBusyError
 from server.core.errors import LoomServerError, RateLimitedError, classified
+from server.core.listed_names import quoted_name, shown_name
 from server.core.ttl_cache import TtlCache
 from server.observability import invocation, otel
 from server.observability.consumer import (
@@ -58,7 +59,7 @@ from server.operations.base import Operation
 from server.operations.toolsets import resolve_toolset, toolset_parts
 from server.transport import gates, mcp_skills
 from server.transport import mcp_runs as _mcp_runs
-from server.transport.arg_check import quoted_name, shown_name, unencodable_identity
+from server.transport.arg_check import unencodable_identity
 from server.transport.assistant_call import set_answer_run
 from server.transport.mcp_auth import (
     _echo_request_id,

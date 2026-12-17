@@ -35,7 +35,7 @@ from server.knowledge.domain.transcripts import Entry, recording_turn_map
 from server.knowledge.store import discussion_turns, documents
 from server.knowledge.store.documents import DocumentRow
 from server.memory.domain.provenance import pipeline_actor
-from tests.integration._in_process import run
+from tests.integration._in_process import stores
 from tests.integration._resources import unique_org
 
 START = datetime(2026, 11, 3, 14, 0, tzinfo=UTC)
@@ -89,12 +89,13 @@ def _post(url: str, token: str, op: str, body: dict[str, Any]) -> dict[str, Any]
     return r.json()
 
 
-def test_a_recording_keeps_its_turn_map_and_knowledge_get_pages_it(
+async def test_a_recording_keeps_its_turn_map_and_knowledge_get_pages_it(
     control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
 ) -> None:
     org, ns = unique_org("turn-maps"), f"tm-{uuid.uuid4().hex[:8]}"
     f = _listed(uuid.uuid4().hex[:10])
-    doc, tm = run(lambda: _write_recording(org, ns, f))
+    async with stores():
+        doc, tm = await _write_recording(org, ns, f)
 
     [row] = ch_client.query(
         "SELECT org, namespace, agent, user_id, session_id, source_uri, revision,"
@@ -155,7 +156,7 @@ def _doc(org: str, ns: str, uri: str, user_id: str) -> DocumentRow:
     )
 
 
-def test_erasure_deletes_a_namespaces_maps_and_a_users_whole_keys(ch_client: Any) -> None:
+async def test_erasure_deletes_a_namespaces_maps_and_a_users_whole_keys(ch_client: Any) -> None:
     org, user = unique_org("turn-erase"), f"u{uuid.uuid4().hex[:6]}"
     ns, other = f"te-{uuid.uuid4().hex[:6]}", f"te-{uuid.uuid4().hex[:6]}"
     _, tm = recording_turn_map(_entries()[:4], recording_start=START, item_time=START)
@@ -181,23 +182,26 @@ def test_erasure_deletes_a_namespaces_maps_and_a_users_whole_keys(ch_client: Any
         await discussion_turns.write_turn_maps([(uploads, tm)])
         return await turn_steps.delete_by_user(org, [user]), await residue("user", user)
 
-    assert run(by_user) == (2, 0)
+    async with stores():
+        assert await by_user() == (2, 0)
     assert keys() == {(ns, "calls/team.md"), (other, "calls/team.md")}
 
     async def by_namespace() -> tuple[int, int]:
         return await turn_steps.delete_by_namespace(org, ns), await residue("namespace", ns)
 
-    assert run(by_namespace) == (1, 0)
+    async with stores():
+        assert await by_namespace() == (1, 0)
     assert keys() == {(other, "calls/team.md")}
 
 
-def test_a_postgres_authority_write_keeps_its_turn_map(ch_client: Any) -> None:
+async def test_a_postgres_authority_write_keeps_its_turn_map(ch_client: Any) -> None:
     """Under the Postgres authority the row commits there and is published to
     ClickHouse; the map follows the commit, at the revision the commit took."""
     if not pg.enabled():
         pytest.skip("runs under the Postgres authority (the integration-postgres job)")
     org, ns = unique_org("turn-maps-pg"), f"tmp-{uuid.uuid4().hex[:8]}"
-    doc, _ = run(lambda: _write_recording(org, ns, _listed(uuid.uuid4().hex[:10])))
+    async with stores():
+        doc, _ = await _write_recording(org, ns, _listed(uuid.uuid4().hex[:10]))
     [(revision,)] = ch_client.query(
         "SELECT revision FROM loom.discussion_turns FINAL"
         " WHERE org = {org:String} AND namespace = {ns:String}",
