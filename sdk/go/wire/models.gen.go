@@ -6866,10 +6866,11 @@ type ErasureExportSection struct {
 
 // ErasureListInput is the request to erasure.list.
 type ErasureListInput struct {
-	Org    string           `json:"org"`
-	Limit  *int64           `json:"limit,omitempty"`
-	Status Optional[string] `json:"status,omitempty"`
-	Cursor Optional[string] `json:"cursor,omitempty"`
+	Org         string           `json:"org"`
+	Limit       *int64           `json:"limit,omitempty"`
+	Status      Optional[string] `json:"status,omitempty"`
+	Cursor      Optional[string] `json:"cursor,omitempty"`
+	PersonEmail *string          `json:"person_email,omitempty"`
 }
 
 // ErasureListOutput is the response from erasure.list.
@@ -6900,17 +6901,23 @@ type ErasureListRow struct {
 	HeldSkipped         Optional[int64]           `json:"held_skipped,omitempty"`
 	WaitingOnHolds      Optional[[]WaitingOnHold] `json:"waiting_on_holds,omitempty"`
 	HoldsPartial        Optional[bool]            `json:"holds_partial,omitempty"`
+	Reference           *string                   `json:"reference,omitempty"`
+	DocumentsRewritten  Optional[int64]           `json:"documents_rewritten,omitempty"`
+	TurnsRemoved        Optional[int64]           `json:"turns_removed,omitempty"`
+	DecisionsPurged     Optional[int64]           `json:"decisions_purged,omitempty"`
 }
 
 // ErasureRequestInput is the request to erasure.request.
 type ErasureRequestInput struct {
-	Org        string  `json:"org"`
-	ScopeType  string  `json:"scope_type"`
-	ScopeValue string  `json:"scope_value"`
-	Requester  string  `json:"requester"`
-	Urgency    *string `json:"urgency,omitempty"`
-	Purge      *bool   `json:"purge,omitempty"`
-	External   *bool   `json:"external,omitempty"`
+	Org           string  `json:"org"`
+	ScopeType     string  `json:"scope_type"`
+	ScopeValue    string  `json:"scope_value"`
+	Requester     string  `json:"requester"`
+	Urgency       *string `json:"urgency,omitempty"`
+	Purge         *bool   `json:"purge,omitempty"`
+	External      *bool   `json:"external,omitempty"`
+	PreviewSHA256 *string `json:"preview_sha256,omitempty"`
+	Reference     *string `json:"reference,omitempty"`
 }
 
 // ErasureRequestOutput is the response from erasure.request.
@@ -6990,6 +6997,16 @@ type ErasureStatusOutput struct {
 	HeldSkipped                   Optional[int64]                 `json:"held_skipped,omitempty"`
 	WaitingOnHolds                Optional[[]WaitingOnHold]       `json:"waiting_on_holds,omitempty"`
 	HoldsPartial                  Optional[bool]                  `json:"holds_partial,omitempty"`
+	Reference                     *string                         `json:"reference,omitempty"`
+	DocumentsRewritten            Optional[int64]                 `json:"documents_rewritten,omitempty"`
+	TurnsRemoved                  Optional[int64]                 `json:"turns_removed,omitempty"`
+	TitlesRewritten               Optional[int64]                 `json:"titles_rewritten,omitempty"`
+	TitlesKept                    Optional[int64]                 `json:"titles_kept,omitempty"`
+	DecisionsPurged               Optional[int64]                 `json:"decisions_purged,omitempty"`
+	DecisionsOutsideScope         Optional[int64]                 `json:"decisions_outside_scope,omitempty"`
+	FoundAfterPreview             Optional[int64]                 `json:"found_after_preview,omitempty"`
+	NameOnlyNotErased             Optional[int64]                 `json:"name_only_not_erased,omitempty"`
+	DeletedDocumentsPurged        Optional[int64]                 `json:"deleted_documents_purged,omitempty"`
 }
 
 // ErasureStepResult is a model used by Loom operations.
@@ -6997,6 +7014,43 @@ type ErasureStepResult struct {
 	Step         string  `json:"step"`
 	RowsAffected int64   `json:"rows_affected"`
 	Notes        *string `json:"notes,omitempty"`
+}
+
+// ErasureSuppressionsListInput is the request to erasure.suppressions_list.
+type ErasureSuppressionsListInput struct {
+	Org         string           `json:"org"`
+	Namespace   string           `json:"namespace"`
+	Limit       *int64           `json:"limit,omitempty"`
+	Cursor      Optional[string] `json:"cursor,omitempty"`
+	PersonEmail *string          `json:"person_email,omitempty"`
+}
+
+// ErasureSuppressionsListOutput is the response from erasure.suppressions_list.
+type ErasureSuppressionsListOutput struct {
+	IgnoredArgs *[]string             `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string    `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                 `json:"mirrored,omitempty"`
+	Degraded    *[]string             `json:"degraded,omitempty"`
+	Entries     []SuppressionEntryOut `json:"entries"`
+	NextCursor  Optional[string]      `json:"next_cursor,omitempty"`
+}
+
+// ErasureSuppressionsRemoveInput is the request to erasure.suppressions_remove.
+type ErasureSuppressionsRemoveInput struct {
+	Org       string  `json:"org"`
+	Namespace string  `json:"namespace"`
+	EntryID   string  `json:"entry_id"`
+	Confirm   *string `json:"confirm,omitempty"`
+}
+
+// ErasureSuppressionsRemoveOutput is the response from erasure.suppressions_remove.
+type ErasureSuppressionsRemoveOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Removed     bool               `json:"removed"`
+	Returns     string             `json:"returns"`
 }
 
 // EventCoverage is a model used by Loom operations.
@@ -9630,9 +9684,10 @@ type KnowledgeMoveOutput struct {
 
 // KnowledgeMoveResult is a model used by Loom operations.
 type KnowledgeMoveResult struct {
-	SourceURI string  `json:"source_uri"`
-	Moved     *bool   `json:"moved,omitempty"`
-	Reason    *string `json:"reason,omitempty"`
+	SourceURI        string  `json:"source_uri"`
+	Moved            *bool   `json:"moved,omitempty"`
+	Reason           *string `json:"reason,omitempty"`
+	SuppressionEntry *string `json:"suppression_entry,omitempty"`
 }
 
 // KnowledgeOutlineInput is the request to knowledge.outline.
@@ -10252,6 +10307,7 @@ type KnowledgeSourceEntry struct {
 	PendingChanges       *[]PendingChange                    `json:"pending_changes,omitempty"`
 	RetentionUnreadable  *bool                               `json:"retention_unreadable,omitempty"`
 	RecordingLinks       *bool                               `json:"recording_links,omitempty"`
+	OptoutReaction       *string                             `json:"optout_reaction,omitempty"`
 	Participants         *string                             `json:"participants,omitempty"`
 	MissingScope         *string                             `json:"missing_scope,omitempty"`
 	RuleCounts           *map[string]int64                   `json:"rule_counts,omitempty"`
@@ -10342,6 +10398,7 @@ type KnowledgeSourceInspectOutput struct {
 	PendingChanges       *[]PendingChange                    `json:"pending_changes,omitempty"`
 	RetentionUnreadable  *bool                               `json:"retention_unreadable,omitempty"`
 	RecordingLinks       *bool                               `json:"recording_links,omitempty"`
+	OptoutReaction       *string                             `json:"optout_reaction,omitempty"`
 	Participants         *string                             `json:"participants,omitempty"`
 	MissingScope         *string                             `json:"missing_scope,omitempty"`
 	TimePrecisionCounts  *map[string]int64                   `json:"time_precision_counts,omitempty"`
@@ -10633,6 +10690,7 @@ type KnowledgeSourceUpdateInput struct {
 	Repo            Optional[string]                      `json:"repo,omitempty"`
 	MembersNotified Optional[bool]                        `json:"members_notified,omitempty"`
 	ReadAgain       *[]string                             `json:"read_again,omitempty"`
+	OptoutReaction  Optional[string]                      `json:"optout_reaction,omitempty"`
 	RecordingLinks  Optional[bool]                        `json:"recording_links,omitempty"`
 	Confirm         *string                               `json:"confirm,omitempty"`
 }
@@ -10657,6 +10715,7 @@ type KnowledgeSourceUpdateOutput struct {
 	CopiesDeleteAt   *string                             `json:"copies_delete_at,omitempty"`
 	Channels         *[]KnowledgeSourceChannel           `json:"channels,omitempty"`
 	Notice           *string                             `json:"notice,omitempty"`
+	OptoutReaction   Optional[string]                    `json:"optout_reaction,omitempty"`
 	RecordingLinks   *bool                               `json:"recording_links,omitempty"`
 }
 
@@ -20993,6 +21052,27 @@ type SupersedeSkipped struct {
 	Key     string `json:"key"`
 	Reason  string `json:"reason"`
 	Message string `json:"message"`
+}
+
+// SuppressionEntryOut is a model used by Loom operations.
+type SuppressionEntryOut struct {
+	EntryID          string                      `json:"entry_id"`
+	Identifiers      SuppressionIdentifierCounts `json:"identifiers"`
+	ErasureID        string                      `json:"erasure_id"`
+	Reference        string                      `json:"reference"`
+	CreatedAt        string                      `json:"created_at"`
+	Requester        *string                     `json:"requester,omitempty"`
+	TurnsDropped     int64                       `json:"turns_dropped"`
+	DocumentsDropped int64                       `json:"documents_dropped"`
+	LastDroppedAt    Optional[string]            `json:"last_dropped_at,omitempty"`
+	RetitleLater     bool                        `json:"retitle_later"`
+}
+
+// SuppressionIdentifierCounts is a model used by Loom operations.
+type SuppressionIdentifierCounts struct {
+	Emails       int64 `json:"emails"`
+	SlackUserIds int64 `json:"slack_user_ids"`
+	SpeakerNames int64 `json:"speaker_names"`
 }
 
 // SyncedFrom is a model used by Loom operations.

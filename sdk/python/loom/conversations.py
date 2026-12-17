@@ -11,6 +11,7 @@ from datetime import date
 from typing import TYPE_CHECKING, Any, Literal
 
 from loom.memory import SENTINEL
+from loom.transport import check_header_value
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -64,7 +65,9 @@ class ConversationsClient:
         Optional — `append()` works without `create()` (the thread comes
         into existence on first append). Use this for a stable named
         thread: a title, `run_id` binding, and thread-level metadata
-        rather than per-message.
+        rather than per-message. `thread_id` is sent as the call's
+        idempotency key, so it is printable ASCII text with no space at
+        either end.
         """
         payload: dict[str, Any] = self._identity(agent_id)
         payload.update(
@@ -76,6 +79,7 @@ class ConversationsClient:
                 "user_id": user_id or SENTINEL,
             }
         )
+        check_header_value("/v1/conversation.create", thread_id, "thread_id")
         return await self._agent.transport.post(
             "/v1/conversation.create",
             payload,
@@ -101,7 +105,8 @@ class ConversationsClient:
         `msg_id` is caller-provided (ULID recommended) so the server can
         dedup retries on transport errors. Use `reasoning` to attach the
         model's chain-of-thought as a first-class column distinct from
-        `content`.
+        `content`. `msg_id` is sent as the call's idempotency key, so it is
+        printable ASCII text with no space at either end.
         """
         payload: dict[str, Any] = self._identity(agent_id)
         payload.update(
@@ -117,6 +122,7 @@ class ConversationsClient:
                 "tokens": tokens,
             }
         )
+        check_header_value("/v1/conversation.append", msg_id, "msg_id")
         return await self._agent.transport.post(
             "/v1/conversation.append",
             payload,

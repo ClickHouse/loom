@@ -23,7 +23,7 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
     from bench.code_grep_replay import RECOUNT_SQL
     from server.identity.app.traffic_class_registry import REGISTRY_CLASS_SQL
     from server.identity.store import namespace_census as nc
-    from server.insights.store.admin import budget_violations_sql
+    from server.insights.store.admin import _orgs_filter, budget_violations_sql
     from server.llm.cache import read_sql
     from server.memory.app import chunk_links as cl
     from server.memory.app import sensitivity_sweep as sw
@@ -50,7 +50,8 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
         ir.HIGH_WITH_EMBEDDING_SQL,
         nc.UNREGISTERED_LIVE_SQL,
         nc.BENCH_GC_CANDIDATES_SQL,
-        budget_violations_sql("AND org IN {orgs:Array(String)}" if scoped else ""),
+        # the fragment the scoped reader sends, so the corpus holds no text of its own
+        budget_violations_sql(_orgs_filter([ORG] if scoped else None)[0]),
         cl.KEYS_SQL,
         *(
             build(

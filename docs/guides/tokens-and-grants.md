@@ -105,8 +105,8 @@ profile's session. A hint for a run given neither option names the server of
 the session stored without `--profile` when `LOOM_BASE_URL` is unset; when it
 is set, `loom login` signs in there, as the run did, and the hint names no
 server. A sign-in hint never repeats `--org`, which at `loom login` picks the
-org's cell. A message of the Python or TypeScript SDK that tells you to sign in
-names the whole command, such as
+org's cell. A message of the Python, TypeScript or Go SDK that tells you to sign
+in names the whole command, such as
 `loom login --server https://loom.example.com --profile work`: the server the
 session was at or the client was built for, and the profile the client holds.
 
@@ -319,7 +319,8 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
 - **Registering is owning.** `namespace.register` makes the caller the namespace's `admin`.
   With self-signup (`LOOM_IDENTITY_PROVIDER=trust-network`) the first principal to claim a
   name owns it; `loom claim-release --org <org> --namespace <ns>` revokes its grants,
-  clears the owner and deactivates it. The name stays reserved
+  clears the owner and deactivates it, and removes the namespace from every bot
+  registered on it. The name stays reserved
   (its memories are kept, and whoever claimed it next would own them); erasing the
   namespace removes the data but not the reservation.
 - **Restoring into a namespace needs its admin.** `namespace.restore` into an existing
@@ -639,8 +640,10 @@ covers it gets the generic "cannot access" message
 ([restricted namespaces](../architecture/security.md#restricted-namespaces)). If the
 classification cannot be read, access is denied.
 
-- Search fan-out, context packs and org-wide rollups skip the restricted namespaces the
-  caller cannot read. `admin.users` lists no grant, request or owner of a restricted
+- Search fan-out, context packs, org-wide rollups and the platform-admin diagnostics
+  that name a namespace, an agent or a request (`/v1/admin/events.tail`,
+  `budget.violations`, `consumers`, and `fleet.cost` grouped by namespace or agent) skip
+  the restricted namespaces the caller cannot read. `admin.users` lists no grant, request or owner of a restricted
   namespace the caller cannot read, and answers a call that names one as a call that
   names a namespace with no members. Every call runs the listing again, a call repeated
   with one idempotency key included, so each call that names one the caller can read
@@ -701,10 +704,11 @@ classification cannot be read, access is denied.
   live direct grant that reaches the op's role; on a restricted repository a member also
   writes its own team rows with a viewer grant
   ([restricted namespaces](../architecture/security.md#restricted-namespaces)). The bot
-  listing (`/v1/admin/bots.list`, `loom bot list`) shows a platform admin, and an operator
-  on the host, every registered role, this one included, and no grant: unlike the
-  memberships `admin.users` leaves out, a registration is the operator's configuration and
-  admits no bot there by itself.
+  listing shows every registered role of a listed bot, this one included, and no grant:
+  unlike the memberships `admin.users` leaves out, a registration is the operator's
+  configuration and admits no bot there by itself. `/v1/admin/bots.list` lists a platform
+  admin the bots of the orgs that admit it, and `loom bot list` an operator on the host
+  the bots of every org.
 - `LOOM_RESTRICTED_SERVE=false` refuses every restricted read while ingest continues.
 
 > **Warning:** `loom mint-token` signs locally and is not checked against grants. Whoever
@@ -946,7 +950,9 @@ says the subject is already revoked: the first revocation's reason and author st
 platform admin does the same from anywhere with `POST /v1/admin/revoke_subject`
 ([Deprovisioning without SCIM](../operations/sso.md#deprovisioning-without-scim)), and reads
 the revocations with `GET /v1/admin/revocations`, narrowed to one subject with
-`?subject=<subject>`.
+`?subject=<subject>`. The route leaves out a row that names an org that refuses the caller
+(an org admin removal there, or a revocation of one of its end users); `loom revoke-token
+--list` on the host lists every row.
 
 Every process that verifies tokens keeps its own copy of the set, loaded at start-up and
 refreshed every `LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS` (default 30 s), so a revocation

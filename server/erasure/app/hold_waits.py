@@ -25,7 +25,11 @@ from server.core import ch
 from server.core.errors import HoldsUnreadableError, OverloadedError
 from server.core.logging_config import log_value
 from server.erasure.domain.held_scope import ERASABLE_PAGE, FilterOverflow
-from server.erasure.domain.scopes import HOLD_WAITS_MIGRATION, parse_namespace_list
+from server.erasure.domain.scopes import (
+    HOLD_WAITS_MIGRATION,
+    parse_namespace_list,
+    speaker_fence_of,
+)
 from server.erasure.store import census, steps_held
 from server.erasure.store import hold_waits as store
 from server.erasure.store.mutations import (
@@ -89,10 +93,12 @@ async def record_waits(
     turns: Mapping[str, int] | None = None,
     source_names: Mapping[str, str] | None = None,
     reopen_done: bool = False,
+    decision_keys: Mapping[str, Collection[str]] | None = None,
 ) -> int:
     """One `waiting` row per address of `held` (address -> the holds covering it now),
     each version above the stored one. An address whose row of this erasure is `done`
-    stays done unless `reopen_done`. The rows written."""
+    stays done unless `reopen_done`. A row keeps the decision keys it holds, and gains
+    those `decision_keys` gives its address. The rows written."""
     if not held:
         return 0
     stored = await store.stored_rows(org, namespace, erasure_id, sorted(held))
@@ -118,6 +124,9 @@ async def record_waits(
                 "hold_ids": sorted(set(hold_ids)),
                 "turns": int((turns or {}).get(uri, 0)),
                 "suppression_entry": suppression_entry,
+                "decision_keys": sorted(
+                    {*_decision_keys(old), *(decision_keys or {}).get(uri, ())}
+                ),
                 "state": WAITING,
                 "created_at": old["created_at"] if old is not None else now,
                 "finished_at": None,
@@ -126,6 +135,34 @@ async def record_waits(
         )
     await store.write(rows)
     return len(rows)
+
+
+def _decision_keys(row: Mapping[str, Any] | None) -> tuple[str, ...]:
+    return tuple(row.get("decision_keys") or ()) if row is not None else ()
+
+
+async def waiting_decision_keys(
+    org: str, namespace: str, erasure_id: str, uri: str
+) -> tuple[str, ...]:
+    """The decision keys the erasure's waiting row for `uri` names: those a purge for its
+    document may have left unconfirmed; none for a done row, whose release confirmed them."""
+    row = (await store.stored_rows(org, namespace, erasure_id, [uri])).get(uri)
+    return _decision_keys(row) if row is not None and row["state"] == WAITING else ()
+
+
+async def note_decision_keys(row: dict[str, Any], keys: Collection[str]) -> None:
+    """Write a new version of a waiting row that names `keys` too: the decisions a purge
+    for its document must confirm before the row is done. Written before that purge,
+    which deletes their heads first, so no read finds an unconfirmed one again. The row
+    given takes the new keys and version in place, so the `done` version a runner's
+    caller writes from it outranks this one. Nothing is written when the row names every
+    key already."""
+    known = _decision_keys(row)
+    if set(keys) <= set(known):
+        return
+    row["decision_keys"] = sorted({*known, *keys})
+    row["version"] = max(time.time_ns(), int(row["version"]) + 1)
+    await store.write([{**row, "erasure_id": uuid.UUID(str(row["erasure_id"]))}])
 
 
 # ---- The request gate ----
@@ -200,7 +237,7 @@ async def holds_partial(
     auth = auth_context.current_auth()
     if auth is None:
         return False
-    if scope_type in ("namespace", "namespace_list"):
+    if scope_type in ("namespace", "namespace_list", "speaker"):
         return any(ns not in admitted for ns in _scope_namespaces(scope_type, scope_value))
     if scope_type != "user_id":
         return False
@@ -214,6 +251,11 @@ def _scope_namespaces(scope_type: str, scope_value: str) -> list[str]:
         return [scope_value]
     if scope_type == "namespace_list":
         return parse_namespace_list(scope_value)
+    if scope_type == "speaker":
+        try:  # the stored form, or the fence form a ledger page reads
+            return list(speaker_fence_of(scope_value).namespaces)
+        except ValueError:
+            return []
     return []
 
 
@@ -392,7 +434,8 @@ class ReleaseLeft(Exception):
 class ReleaseRunner:
     # (org, namespace, docs, *, erasure_id, rows) -> None: the scope's remaining steps for
     # exactly `docs`; ReleaseLeft(left) for unfinished ones; any other error leaves every
-    # row of the call waiting.
+    # row of the call waiting. A runner that writes a new version of a row of `rows`
+    # (`note_decision_keys`) updates that row in place.
     run: Callable[..., Awaitable[None]]
     # (org, erasure_ids) after this scope type's rows were marked done; safe to call again.
     finished: Callable[[str, Sequence[str]], Awaitable[None]] | None = None
@@ -468,7 +511,7 @@ RELEASE_RUNNERS: dict[str, ReleaseRunner] = {
     "user_id": ReleaseRunner(run=_run_user_docs),
 }
 # Modules whose import adds a runner of their own scope type to RELEASE_RUNNERS.
-RUNNER_MODULES: tuple[str, ...] = ()
+RUNNER_MODULES: tuple[str, ...] = ("server.erasure.app.speaker_saga",)
 _loaded = False
 
 

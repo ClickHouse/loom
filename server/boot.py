@@ -493,10 +493,25 @@ def _knowledge_schema_checks(ch: Any, unfinished: Unfinished) -> Step:
     return schema_checks_boot.mode_step(ch, unfinished)
 
 
+def _copy_vector_state(ch: Any, unfinished: Unfinished) -> Step:
+    from server.knowledge.app import vector_state_boot
+
+    return vector_state_boot.mode_step(ch, unfinished)
+
+
+def _copy_auth_attempts(ch: Any, unfinished: Unfinished) -> Step:
+    from server.auth import attempts
+
+    return attempts.copy_step(ch)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order a boot runs
 # them: each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, importing its plane's module itself. The CLI refuses
-# to run a saga until each has passed (`server.cli._ch.check_mode_steps`).
+# to run a saga until each has passed (`server.cli._ch.check_mode_steps`). A step named
+# `table_copied:<table>` copies the ClickHouse table <table>, which no server statement but
+# org deletion's reads or writes once the step passed (the Postgres-mode integration runs
+# check it, tests/integration/_moved_tables.py).
 MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
     "queue_carried:delete_version_checks": _carry_delete_version_checks,
     # The run-id claims Keeper holds, then the KeeperMap emptied.
@@ -505,32 +520,43 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
     # The learnings queue, whose ClickHouse rows stay.
     "learnings_copied": _learnings_copied,
     "heads_copied:knowledge_schema_checks": _knowledge_schema_checks,
+    # The document vector index state, before a worker's orphan sweep reads its method rows.
+    "state_copied:chunk_vector_state": _copy_vector_state,
+    "table_copied:auth_attempts": _copy_auth_attempts,
 }
 
 
-async def carry_moved_queues(ch: Any) -> None:
+async def carry_moved_queues(ch: Any) -> list[str]:
     """Under the Postgres authority, each step of `MODE_STEPS` that has not passed, before
-    this process or a workers child it starts serves: a step carries the rows still owed of
-    a table this build moved to Postgres, and may then empty that table or leave its rows
-    frozen. The erasure ledger's sagas not completed are read once and handed to each step,
-    which leaves their scopes' rows out unless it orders itself against erasure another way
-    or says why it copies them. Under the ClickHouse authority, nothing."""
+    this process or a workers child it starts serves, or in `loom migrate` before any
+    process serves: a step carries the rows still owed of a table this build moved to
+    Postgres, and may then empty that table or leave its rows frozen. The erasure ledger's
+    sagas not completed are read once and handed to each step, which leaves their scopes'
+    rows out unless it orders itself against erasure another way or says why it copies
+    them. The names of the steps it ran: none under the ClickHouse authority."""
     from server.core import mode_steps, pg
     from server.core.ch import query_tag
 
     if not pg.enabled() or not MODE_STEPS:
-        return
+        return []
     with query_tag("boot.mode_steps"):
         pending = await mode_steps.open_steps(list(MODE_STEPS))
         if not pending:
-            return
+            return []
         from server.erasure.domain.scopes import unfinished
         from server.erasure.store import pg_ledger
 
         left_out = unfinished(await pg_ledger.uncompleted_scopes())
     for name in pending:
         with query_tag(f"boot.{name}"):
-            await mode_steps.run_once(name, MODE_STEPS[name](ch, left_out))
+            try:
+                await mode_steps.run_once(name, MODE_STEPS[name](ch, left_out))
+            except Exception as e:
+                # A driver's error rarely names the table: the note names the step in a
+                # boot's traceback and in `loom migrate`'s error.
+                e.add_note(f"the one-time step {name}")
+                raise
+    return pending
 
 
 async def open_storage_authority() -> None:

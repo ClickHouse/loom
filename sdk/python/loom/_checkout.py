@@ -15,6 +15,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
+from loom import _invisible
 from loom._section_split import hashed_sections, text_sha256
 
 GIT_TIMEOUT_S = 1.0  # one read of local refs or config; a hung git never holds a command
@@ -27,10 +28,16 @@ LOCAL_FILE_MAX_BYTES = 1024 * 1024
 # A commit as a person or the server names one; any other text is never passed to git,
 # which would read one starting with '-' as an option.
 COMMIT = re.compile(r"[0-9a-fA-F]{7,40}")
-# The user info of a URL with a scheme: its authority up to the last `@`, after any
-# remote-helper prefixes (`<helper>::`) too. `user@host:path` has no scheme and holds an
-# SSH login name alone.
-USER_INFO = re.compile(r"^((?:[a-z0-9+.-]+::)*[a-z][a-z0-9+.-]*://)[^/?#]*@", re.IGNORECASE)
+# A URL's scheme, after any remote-helper prefixes (`<helper>::`). `user@host:path` has
+# no scheme and holds an SSH login name alone.
+SCHEME = re.compile(r"(?:[a-z0-9+.-]+::)*[a-z][a-z0-9+.-]*://", re.IGNORECASE)
+# The user info of the authority that follows: all of it up to its last `@`.
+USER = re.compile(r"[^/?#]*@")
+# A host and a `:` followed by anything but a port (a run of digits, an empty one too,
+# that ends the authority): the `:` stands inside a user info that holds a raw `/`, `?`
+# or `#`, which ends at the next `@`. A `[` that opens the authority starts a host in
+# brackets, read whole with the `:` it holds; anywhere else it is a character of the run.
+NO_PORT = re.compile(r"(?:\[[^\]/?#@]*\]|(?!\[)[^/?#@:]*):(?![0-9]*(?:[/?#]|$))[^@]*@")
 # What the checkout's copy of a section means, as tests/fixtures/checkout_compare/cases.json
 # pins it for this module and the file hook.
 Verdict = Literal["equal", "different", "predates", "changes", "still_names"]
@@ -77,12 +84,32 @@ def toplevel(cwd: str | None = None) -> str | None:
 
 
 def without_user_info(reference: str) -> str:
-    """A git remote as git prints it, or a repository reference a person typed, stripped,
-    without the user info of a URL with a scheme, which can be a credential; nothing else
-    of the value changes. An option of this package's commands that takes a repository
-    reference declares this as its `type`, so what a command sends, prints and compares
-    is the value read here."""
-    return USER_INFO.sub(r"\1", reference.strip())
+    """A git remote as git prints it, or a repository reference a person typed, as Loom
+    reads it: every character that renders as nothing removed wherever it stands, the
+    white space around the value stripped, then the user info of a URL with a scheme,
+    which can be a credential, cut after any remote-helper prefixes. The cut takes the
+    authority up to its last `@`; when the authority that remains holds no `@` and a `:`
+    followed by anything but a port, it takes the text through the next `@` (a user info
+    that holds a raw `/`, `?` or `#`); and it repeats until nothing more is cut. Such a
+    user info is kept where it reads as a host and a path: with no `:` before the `/`,
+    `?` or `#`, with digits alone or nothing between the `:` and it, or opening with a
+    `[` that does not close right before the `:`. A value is read as a URL only when it
+    starts with its scheme (after any remote-helper prefix); any other text, a
+    `user:password@host/owner/name` without a scheme included, is kept as written.
+    Nothing else of the value changes, and the value is read in one pass. The server
+    reads a reference by the same rule (`without_user_info` in
+    server/code/domain/index/remote.py). An option of this package's commands that takes
+    a repository reference declares this as its `type`, so what a command sends, prints
+    and compares is the value read here."""
+    value = _invisible.strip(reference).strip()
+    scheme = SCHEME.match(value)
+    if scheme is None:
+        return value
+    at = scheme.end()
+    # Each cut starts where the last one ended: the value is never rebuilt.
+    while cut := USER.match(value, at) or NO_PORT.match(value, at):
+        at = cut.end()
+    return value[: scheme.end()] + value[at:]
 
 
 def origin_repo(cwd: str | None = None) -> str:

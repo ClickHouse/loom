@@ -320,7 +320,27 @@ OpenAI-compatible endpoint) is no row's failure: after one call, the identity's 
 org's, with no identity header set) are held for `LOOM_INFERENCE_REFUSAL_COOLDOWN_SECONDS`
 with no attempt spent, and the pass records a failed leg naming the org, with the status and
 error code, never the provider's message, which can quote part of the key. A 403 stays each
-row's failure, stored the same short way. Every vector leg filters `embedding_dim > 0`.
+row's failure, stored the same short way. A call the provider did not answer after the
+client's own retries (no connection, a timeout, a 429 or a 5xx) is no row's failure either.
+One text can draw a 5xx or a timeout every time, so the worker then sends a probe, the one
+word `loom`. When the provider answers it, the call's texts were the cause: a batch is
+isolated like any failed batch, and a text the provider does not answer alone is held for 30
+seconds on its own with no attempt spent, while its writer's other rows go on. After an
+answered probe, four such texts send no probe of their own and the fifth does. Any answer
+counts, a refusal such as a 400 included. When the probe goes unanswered, the provider is
+down: the rows whose texts came back are written, the call's other rows are held for 30
+seconds with no attempt spent, the pass starts no other call, and it records a failed leg
+naming the org. Every vector leg filters `embedding_dim > 0`.
+
+A hold, for a refused key, a gateway's refusal or an unanswered probe, applies to the
+writer, not only to the call's rows. The next selections still take the writer's other
+rows and hold them without a call, each with the hold's retry time. The stub statement
+reads the oldest `embedding_worker_batch_size` rows of the newest
+`embedding_worker_batch_size` x 4 by version. A writer held with more newer stubs than
+those selections set aside before the hold ends, about `embedding_worker_batch_size` x (30
+seconds / `embedding_worker_interval_seconds` + 4) for an unanswered probe, 1000 with the
+defaults, keeps the other writers' older rows out of every selection for as long as its
+calls go on being held.
 
 ### Repair walks
 
@@ -2617,10 +2637,10 @@ The step also resets the index it empties
 ([the index row is written first](clickhouse.md#the-index-row-is-written-first)). For a
 user it first waits out every fill statement of the org's index builds, so a namespace
 whose build was copying the user's chunks holds their rows when the step reads which
-namespaces to drop. It then writes a `reset` row to `loom.chunk_vector_state` for each namespace before the
-drop, waits 31 s, drops the partitions and writes a second `reset`. The 31 s are for
-the searches: one that read the state before the first `reset` may still read the
-index, and none returns a chunk of the user, which `chunks.supersede` retired. The step
+namespaces to drop. It then writes a `reset` row to the index's state for each namespace
+before the drop, waits 31 s, drops the partitions and writes a second `reset`. The 31 s
+are for the searches: one that read the state before the first `reset` may still read
+the index, and none returns a chunk of the user, which `chunks.supersede` retired. The step
 does not wait for a fill again: a fill
 statement that is still running began after the erasure reached the user's chunks and
 copies none of them. The first row says the drop is

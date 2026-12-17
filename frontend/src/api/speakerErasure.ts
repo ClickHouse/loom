@@ -2,6 +2,7 @@
 // an erasure of them would change. Imported by path, so it loads with the Erasures tab and
 // not at boot. Types mirror `server/erasure/api/models_speaker.py`.
 import { post } from "../api";
+import { utcDay } from "../lib/format";
 
 export type MatchBasis = "email" | "slack_id" | "name_only";
 
@@ -135,4 +136,209 @@ export const SPEAKER_PREVIEW_MS = 90_000;
 /** Preview one person's words. Writes nothing but an audit row with the identifiers hashed. */
 export function speakerPreview(org: string, body: SpeakerPreviewBody, signal?: AbortSignal): Promise<SpeakerPreview> {
   return post("/v1/erasure.speaker_preview", { org, ...body }, signal);
+}
+
+/** What the admin chose against the answer on screen; none of it is in the preview's hash. */
+export interface SpeakerErasureChoices {
+  /** The identifiers the preview was asked with. */
+  identifiers: SpeakerIdentifiers;
+  /** `NS/ADDRESS` of the titles the erasure keeps; every other one it may rewrite is rewritten. */
+  keepTitles: string[];
+  includeNamingDecisions: boolean;
+  retitleLater: boolean;
+  /** The request's ticket id; never the person's name or email. */
+  reference: string;
+  requester: string;
+}
+
+/** The `erasure.request` body of a speaker erasure, without `org`. */
+export interface ErasureRequestBody {
+  scope_type: "speaker";
+  scope_value: string;
+  requester: string;
+  preview_sha256: string;
+  reference: string;
+}
+
+function added(values: string[], more: string[]): string[] {
+  const out: string[] = [];
+  for (const v of [...values, ...more]) if (!out.includes(v)) out.push(v);
+  return out;
+}
+
+/** The request that erases what a speaker preview answered: the rules of the Python SDK's
+ *  `speaker_request_from_preview`, kept equal by `speakerPreview.fixture.json`. The scope
+ *  names the namespaces the answer checked, each listed document with the names selected
+ *  in it, the selected documents' turn hashes, and a choice per title it may rewrite (a
+ *  Slack channel's name is never sent). Throws for a kept title the answer does not list. */
+export function speakerRequestFromPreview(answer: SpeakerPreview, choices: SpeakerErasureChoices): ErasureRequestBody {
+  const identifiers: SpeakerIdentifiers = {
+    emails: added(choices.identifiers.emails ?? [], []),
+    slack_user_ids: added(choices.identifiers.slack_user_ids ?? [], []),
+    speaker_names: added(choices.identifiers.speaker_names ?? [], []),
+  };
+  const namespaces: string[] = [];
+  const selection: PerDocument<string[]> = {};
+  const previewTurns: PerDocument<string[]> = {};
+  const titles: PerDocument<"keep" | "retitle"> = {};
+  const listed = new Set<string>();
+  for (const block of answer.namespaces) {
+    const ns = block.namespace;
+    namespaces.push(ns);
+    // Every namespace answered, documents or not: the preview's hash covers each.
+    selection[ns] = {};
+    previewTurns[ns] = {};
+    for (const r of block.resolved ?? []) {
+      identifiers.slack_user_ids = added(identifiers.slack_user_ids, r.member_ids ?? []);
+    }
+    for (const d of block.documents ?? []) {
+      const names = [...(d.selected_names ?? [])];
+      selection[ns][d.source_uri] = names;
+      if (names.length > 0) previewTurns[ns][d.source_uri] = [...(d.turn_sha256s ?? [])];
+    }
+    for (const t of block.titles_naming ?? []) {
+      const token = `${ns}/${t.source_uri}`;
+      listed.add(token);
+      if (t.can_retitle) (titles[ns] ??= {})[t.source_uri] = choices.keepTitles.includes(token) ? "keep" : "retitle";
+    }
+  }
+  for (const token of choices.keepTitles) {
+    if (!listed.has(token)) throw new Error(`keep_titles names no title of this preview: ${token}`);
+  }
+  const scope = {
+    namespaces,
+    identifiers,
+    selection,
+    preview_turns: previewTurns,
+    titles,
+    include_naming_decisions: choices.includeNamingDecisions,
+    retitle_later: choices.retitleLater,
+  };
+  return {
+    scope_type: "speaker",
+    scope_value: JSON.stringify(scope),
+    requester: choices.requester,
+    preview_sha256: answer.preview_sha256 ?? "",
+    reference: choices.reference,
+  };
+}
+
+export interface ErasureStarted {
+  erasure_id: string;
+  status: string;
+}
+
+/** Start the erasure a speaker preview answered; it runs on, and shows as in progress. */
+export function requestSpeakerErasure(org: string, body: ErasureRequestBody): Promise<ErasureStarted> {
+  return post("/v1/erasure.request", { org, ...body });
+}
+
+function count(n: number, one: string, many: string): string {
+  return `${n.toLocaleString()} ${n === 1 ? one : many}`;
+}
+
+/** A speaker scope as a line reads it: how many identifiers name the person, since the
+ *  record holds only their hashes. "a person (2 emails, 1 name)". */
+export function speakerScopeText(scopeValue: string): string {
+  try {
+    const parsed = JSON.parse(scopeValue) as { identifiers?: Record<string, unknown> };
+    return personText(parsed.identifiers ?? {});
+  } catch {
+    return "a person";
+  }
+}
+
+/** How many identifiers of each kind name a person: "a person (1 email, 1 name)". */
+export function personText(ids: Record<string, unknown>): string {
+  const n = (k: string) => (typeof ids[k] === "number" ? (ids[k] as number) : 0);
+  const parts = [
+    n("emails") ? count(n("emails"), "email", "emails") : "",
+    n("slack_user_ids") ? count(n("slack_user_ids"), "Slack ID", "Slack IDs") : "",
+    n("speaker_names") ? count(n("speaker_names"), "name", "names") : "",
+  ].filter(Boolean);
+  return parts.length ? `a person (${parts.join(", ")})` : "a person";
+}
+
+/** The namespaces a speaker scope's summary names; none for one it cannot read. */
+export function speakerScopeNamespaces(scopeValue: string): string[] {
+  try {
+    const parsed = JSON.parse(scopeValue) as { namespaces?: unknown };
+    const names = Array.isArray(parsed.namespaces) ? (parsed.namespaces as unknown[]) : [];
+    return names.filter((n): n is string => typeof n === "string");
+  } catch {
+    return [];
+  }
+}
+
+/** A speaker erasure's counts in one line: "22 documents, 312 turns, 9 decisions". */
+export function speakerCountsText(r: {
+  documents_rewritten?: number | null;
+  turns_removed?: number | null;
+  decisions_purged?: number | null;
+}): string {
+  return [
+    count(r.documents_rewritten ?? 0, "document", "documents"),
+    count(r.turns_removed ?? 0, "turn", "turns"),
+    count(r.decisions_purged ?? 0, "decision", "decisions"),
+  ].join(", ");
+}
+
+/** What a words-kept-out entry kept out: "31 turns kept out of 4 documents since Dec 3,
+ *  2026, last Dec 9, 2026". */
+export function keptOutText(e: SuppressionEntry): string {
+  const kept = `${count(e.turns_dropped, "turn", "turns")} kept out of ${count(e.documents_dropped, "document", "documents")} since ${utcDay(e.created_at)}`;
+  return e.last_dropped_at ? `${kept}, last ${utcDay(e.last_dropped_at)}` : kept;
+}
+
+/** One erased person's words kept out of a namespace's later syncs: `SuppressionEntryOut`.
+ *  It names the person by counts only, never an identifier. */
+export interface SuppressionEntry {
+  entry_id: string;
+  identifiers: { emails: number; slack_user_ids: number; speaker_names: number };
+  erasure_id: string;
+  reference: string;
+  created_at: string;
+  /** The erasure's requester for a caller who may read that erasure; "" otherwise, and
+   *  once its record is past 90 days. */
+  requester: string;
+  /** Each document counted once, at its largest drop. */
+  turns_dropped: number;
+  documents_dropped: number;
+  last_dropped_at: string | null;
+  retitle_later: boolean;
+}
+
+export interface SuppressionsPage {
+  entries: SuppressionEntry[];
+  next_cursor: string | null;
+}
+
+/** What `erasure.suppressions_remove` answers, and the dialog says before it runs. */
+export const SUPPRESSION_RETURNS =
+  "Documents already rewritten stay as they are. Later syncs of meetings and threads that Zoom, Google Drive or Slack still has, and new uploads, will include this person's turns again.";
+
+/** A page of the words kept out in `namespace`, newest first; `personEmail` lists only
+ *  that person's entry (the server matches the email's hash). */
+export function listSuppressions(
+  id: { org: string; namespace: string },
+  opts: { limit?: number; cursor?: string | null; personEmail?: string; signal?: AbortSignal } = {},
+): Promise<SuppressionsPage> {
+  const body: Record<string, unknown> = { org: id.org, namespace: id.namespace, limit: opts.limit ?? 50 };
+  if (opts.cursor) body["cursor"] = opts.cursor;
+  if (opts.personEmail) body["person_email"] = opts.personEmail;
+  return post("/v1/erasure.suppressions_list", body, opts.signal);
+}
+
+/** Let later syncs of `namespace` write this person's turns again; `confirm` is the entry id. */
+export function removeSuppression(
+  id: { org: string; namespace: string },
+  entryId: string,
+  confirm: string,
+): Promise<{ removed: boolean; returns: string }> {
+  return post("/v1/erasure.suppressions_remove", {
+    org: id.org,
+    namespace: id.namespace,
+    entry_id: entryId,
+    confirm,
+  });
 }

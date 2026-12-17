@@ -453,6 +453,7 @@ class GovernanceView:
     pending: int  # held included for an admin, left out otherwise
     pending_changes: list[PendingChange]
     recording_links: bool = False  # a recording source's switch; off when unreadable
+    optout_reaction: str = ""  # a Slack source's opt-out reaction; '' when unreadable
     rules_unreadable: bool = False  # a rule row did not decode, or the rules were unread
     rule_counts: dict[str, int] = field(default_factory=dict)
     excluded_items: dict[str, int] = field(default_factory=dict)
@@ -472,6 +473,7 @@ class GovernanceView:
             "pending_changes": self.pending_changes,
             "retention_unreadable": self.controls_unreadable,
             "recording_links": self.recording_links,
+            "optout_reaction": self.optout_reaction,
         }
 
 
@@ -614,6 +616,7 @@ def _view(
         else max(0, counts["retention_pending"] - held),
         pending_changes=pending,
         recording_links=src.kind == "recording" and controls.recording_links,
+        optout_reaction=controls.optout_reaction,
     )
 
 

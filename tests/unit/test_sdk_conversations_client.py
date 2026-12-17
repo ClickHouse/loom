@@ -1,13 +1,17 @@
 """`agent.conversations` passes the search filters and the `ref` reads through to the
-server, and every body it sends is one the server's input model accepts."""
+server, every body it sends is one the server's input model accepts, and an id it sends
+as a call's idempotency key is one a header carries."""
 
 from __future__ import annotations
 
+import logging
+import traceback
 from datetime import UTC, date, datetime
 from typing import Any
 
 import pytest
 from loom import Agent
+from loom.errors import LoomError
 from pydantic import BaseModel
 
 from server.knowledge.api.models_conversations import (
@@ -22,9 +26,12 @@ REF = "session:s-1#4"
 class _RecordingTransport:
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
+        # The `idempotency_key` each call was given, None for a call given none.
+        self.keys: list[Any] = []
 
     async def post(self, op_path: str, payload: dict[str, Any], *a: Any, **k: Any) -> Any:
         self.calls.append((op_path, dict(payload)))
+        self.keys.append(k.get("idempotency_key", a[0] if a else None))
         return {}
 
     async def close(self) -> None:
@@ -171,3 +178,66 @@ async def test_get_and_delete_take_exactly_one_of_thread_id_and_ref(
     with pytest.raises(ValueError, match="pass thread_id or ref"):
         await call(thread_id, ref=ref, **extra)
     assert agent.transport.calls == []  # type: ignore[attr-defined]
+
+
+#: Made-up ids a header cannot carry; each holds the part `word-` no refusal repeats.
+_UNSENDABLE_IDS = {
+    "a line break inside": "word-a\nword-b",
+    "a character outside ASCII": "word-a€word-b",
+    "a space at its end": "word-a ",
+}
+
+
+async def _create(agent: Agent, given: str) -> None:
+    await agent.conversations.create(given)
+
+
+async def _append(agent: Agent, given: str) -> None:
+    await agent.conversations.append("thread-0001", given, "user", "hello")
+
+
+@pytest.mark.parametrize(
+    ("send", "op", "argument"),
+    [(_create, "conversation.create", "thread_id"), (_append, "conversation.append", "msg_id")],
+    ids=["create", "append"],
+)
+@pytest.mark.parametrize("given", _UNSENDABLE_IDS.values(), ids=_UNSENDABLE_IDS.keys())
+async def test_an_id_a_header_cannot_carry_is_refused_naming_its_own_argument(
+    agent: Agent, send: Any, op: str, argument: str, given: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when `create` or `append` hands the transport an id it sends as the call's
+    idempotency key and a header cannot carry, or when the refusal names another argument
+    than the id's own, or when a text of it or a log record holds a part of the id.
+    Records are captured on the root logger at DEBUG."""
+    with caplog.at_level(logging.DEBUG), pytest.raises(LoomError) as refused:
+        await send(agent, given)
+    err = refused.value
+    assert type(err) is LoomError
+    assert str(err) == (
+        f"/v1/{op}: not sent: {argument} must be printable ASCII text with no space at either end"
+    )
+    assert (err.category, err.retryable) == ("input", False)
+    assert err.__cause__ is None and err.__context__ is None
+    assert agent.transport.calls == []  # type: ignore[attr-defined]
+    # Where a part of the id could stand: the texts of the error and the source line of
+    # each frame of its traceback, not a frame's file name.
+    lines = [frame.line or "" for frame in traceback.extract_tb(err.__traceback__)]
+    assert "word-" not in "\n".join([str(err), repr(err), repr(err.args), *lines])
+    assert [r.name for r in caplog.records if "word-" in r.getMessage() + repr(r.args)] == []
+
+
+async def test_an_id_a_header_carries_is_sent_as_the_idempotency_key_of_its_call(
+    agent: Agent,
+) -> None:
+    """Fails when `create` sends another idempotency key than its `thread_id`, or `append`
+    another than its `msg_id`, an empty one included."""
+    await agent.conversations.create("thread-0001")
+    await agent.conversations.append("thread-0001", "msg-0001", "user", "hello")
+    await agent.conversations.append("thread-0001", "", "user", "hello")
+    transport: Any = agent.transport
+    assert [path for path, _ in transport.calls] == [
+        "/v1/conversation.create",
+        "/v1/conversation.append",
+        "/v1/conversation.append",
+    ]
+    assert transport.keys == ["thread-0001", "msg-0001", ""]

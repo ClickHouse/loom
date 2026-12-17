@@ -1380,6 +1380,20 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("erasure.export", true, false, &["org"], &[]),
     ("erasure.list", true, true, &["org"], &[]),
     ("erasure.speaker_preview", true, false, &["org"], &[]),
+    (
+        "erasure.suppressions_list",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
+        "erasure.suppressions_remove",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
     ("cost.summary", true, true, &["org"], &[]),
     ("cost.budget_status", true, true, &["org"], &[]),
     (
@@ -20410,6 +20424,8 @@ pub enum CodeRepoAddInputScipProducer {
     Clang,
     #[serde(rename = "python")]
     Python,
+    #[serde(rename = "jvm")]
+    Jvm,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -33012,6 +33028,14 @@ pub struct ErasureListRow {
     pub waiting_on_holds: Option<Vec<WaitingOnHold>>,
     #[serde(default = "default_erasure_list_row_holds_partial")]
     pub holds_partial: Option<bool>,
+    #[serde(default = "default_erasure_list_row_reference")]
+    pub reference: String,
+    #[serde(default = "default_erasure_list_row_documents_rewritten")]
+    pub documents_rewritten: Option<Integer>,
+    #[serde(default = "default_erasure_list_row_turns_removed")]
+    pub turns_removed: Option<Integer>,
+    #[serde(default = "default_erasure_list_row_decisions_purged")]
+    pub decisions_purged: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -33062,6 +33086,12 @@ pub struct ErasureListInput {
         deserialize_with = "present_nullable"
     )]
     pub cursor: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub person_email: Option<String>,
 }
 impl Default for ErasureListInput {
     fn default() -> Self {
@@ -33075,6 +33105,7 @@ impl ErasureListInput {
             limit: None,
             status: None,
             cursor: None,
+            person_email: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -33099,6 +33130,10 @@ impl ErasureListInput {
     }
     pub fn cursor_null(mut self) -> Self {
         self.cursor = Some(None);
+        self
+    }
+    pub fn person_email(mut self, person_email: impl Into<String>) -> Self {
+        self.person_email = Some(person_email.into());
         self
     }
     pub async fn send(
@@ -33168,6 +33203,8 @@ pub enum ErasureRequestInputScopeType {
     NamespaceList,
     #[serde(rename = "session")]
     Session,
+    #[serde(rename = "speaker")]
+    Speaker,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -33209,6 +33246,18 @@ pub struct ErasureRequestInput {
         deserialize_with = "present_value"
     )]
     pub external: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub preview_sha256: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub reference: Option<String>,
 }
 impl ErasureRequestInput {
     pub fn new(
@@ -33224,6 +33273,8 @@ impl ErasureRequestInput {
             urgency: None,
             purge: None,
             external: None,
+            preview_sha256: None,
+            reference: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -33240,6 +33291,14 @@ impl ErasureRequestInput {
     }
     pub fn external(mut self, external: bool) -> Self {
         self.external = Some(external);
+        self
+    }
+    pub fn preview_sha256(mut self, preview_sha256: impl Into<String>) -> Self {
+        self.preview_sha256 = Some(preview_sha256.into());
+        self
+    }
+    pub fn reference(mut self, reference: impl Into<String>) -> Self {
+        self.reference = Some(reference.into());
         self
     }
     pub async fn send(
@@ -33619,6 +33678,26 @@ pub struct ErasureStatusOutput {
     pub waiting_on_holds: Option<Vec<WaitingOnHold>>,
     #[serde(default = "default_erasure_status_output_holds_partial")]
     pub holds_partial: Option<bool>,
+    #[serde(default = "default_erasure_status_output_reference")]
+    pub reference: String,
+    #[serde(default = "default_erasure_status_output_documents_rewritten")]
+    pub documents_rewritten: Option<Integer>,
+    #[serde(default = "default_erasure_status_output_turns_removed")]
+    pub turns_removed: Option<Integer>,
+    #[serde(default = "default_erasure_status_output_titles_rewritten")]
+    pub titles_rewritten: Option<Integer>,
+    #[serde(default = "default_erasure_status_output_titles_kept")]
+    pub titles_kept: Option<Integer>,
+    #[serde(default = "default_erasure_status_output_decisions_purged")]
+    pub decisions_purged: Option<Integer>,
+    #[serde(default = "default_erasure_status_output_decisions_outside_scope")]
+    pub decisions_outside_scope: Option<Integer>,
+    #[serde(default = "default_erasure_status_output_found_after_preview")]
+    pub found_after_preview: Option<Integer>,
+    #[serde(default = "default_erasure_status_output_name_only_not_erased")]
+    pub name_only_not_erased: Option<Integer>,
+    #[serde(default = "default_erasure_status_output_deleted_documents_purged")]
+    pub deleted_documents_purged: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -33638,6 +33717,185 @@ impl ErasureStatusInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<ErasureStatusOutput>, crate::CallFailure> {
         client.call("erasure.status", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SuppressionIdentifierCounts {
+    pub emails: Integer,
+    pub slack_user_ids: Integer,
+    pub speaker_names: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SuppressionEntryOut {
+    pub entry_id: String,
+    pub identifiers: SuppressionIdentifierCounts,
+    pub erasure_id: String,
+    pub reference: String,
+    pub created_at: String,
+    #[serde(default = "default_suppression_entry_out_requester")]
+    pub requester: String,
+    pub turns_dropped: Integer,
+    pub documents_dropped: Integer,
+    #[serde(default = "default_suppression_entry_out_last_dropped_at")]
+    pub last_dropped_at: Option<String>,
+    pub retitle_later: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ErasureSuppressionsListOutput {
+    pub entries: Vec<SuppressionEntryOut>,
+    #[serde(default = "default_erasure_suppressions_list_output_next_cursor")]
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ErasureSuppressionsListInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub cursor: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub person_email: Option<String>,
+}
+impl Default for ErasureSuppressionsListInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl ErasureSuppressionsListInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            limit: None,
+            cursor: None,
+            person_email: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(Some(cursor.into()));
+        self
+    }
+    pub fn cursor_null(mut self) -> Self {
+        self.cursor = Some(None);
+        self
+    }
+    pub fn person_email(mut self, person_email: impl Into<String>) -> Self {
+        self.person_email = Some(person_email.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<ErasureSuppressionsListOutput>, crate::CallFailure> {
+        client
+            .call("erasure.suppressions_list", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ErasureSuppressionsRemoveOutput {
+    pub removed: bool,
+    pub returns: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ErasureSuppressionsRemoveInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub entry_id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub confirm: Option<String>,
+}
+impl ErasureSuppressionsRemoveInput {
+    pub fn new(entry_id: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            entry_id: entry_id.into(),
+            confirm: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn confirm(mut self, confirm: impl Into<String>) -> Self {
+        self.confirm = Some(confirm.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<ErasureSuppressionsRemoveOutput>, crate::CallFailure> {
+        client
+            .call("erasure.suppressions_remove", &self, options)
+            .await
     }
 }
 
@@ -43340,6 +43598,8 @@ pub enum KnowledgeMoveResultReason {
     Busy,
     #[serde(rename = "erased")]
     Erased,
+    #[serde(rename = "suppressed")]
+    Suppressed,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -43350,6 +43610,8 @@ pub struct KnowledgeMoveResult {
     pub moved: bool,
     #[serde(default = "default_knowledge_move_result_reason")]
     pub reason: KnowledgeMoveResultReason,
+    #[serde(default = "default_knowledge_move_result_suppression_entry")]
+    pub suppression_entry: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -47500,6 +47762,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub retention_unreadable: bool,
     #[serde(default = "default_knowledge_source_inspect_output_recording_links")]
     pub recording_links: bool,
+    #[serde(default = "default_knowledge_source_inspect_output_optout_reaction")]
+    pub optout_reaction: String,
     #[serde(default = "default_knowledge_source_inspect_output_participants")]
     pub participants: KnowledgeSourceInspectOutputParticipants,
     #[serde(default = "default_knowledge_source_inspect_output_missing_scope")]
@@ -47652,6 +47916,8 @@ pub struct KnowledgeSourceEntry {
     pub retention_unreadable: bool,
     #[serde(default = "default_knowledge_source_entry_recording_links")]
     pub recording_links: bool,
+    #[serde(default = "default_knowledge_source_entry_optout_reaction")]
+    pub optout_reaction: String,
     #[serde(default = "default_knowledge_source_entry_participants")]
     pub participants: KnowledgeSourceEntryParticipants,
     #[serde(default = "default_knowledge_source_entry_missing_scope")]
@@ -48787,6 +49053,8 @@ pub struct KnowledgeSourceUpdateOutput {
     pub channels: Vec<KnowledgeSourceChannel>,
     #[serde(default = "default_knowledge_source_update_output_notice")]
     pub notice: String,
+    #[serde(default = "default_knowledge_source_update_output_optout_reaction")]
+    pub optout_reaction: Option<String>,
     #[serde(default = "default_knowledge_source_update_output_recording_links")]
     pub recording_links: bool,
 }
@@ -48878,6 +49146,12 @@ pub struct KnowledgeSourceUpdateInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub optout_reaction: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub recording_links: Option<Option<bool>>,
     #[serde(
         default,
@@ -48903,6 +49177,7 @@ impl KnowledgeSourceUpdateInput {
             repo: None,
             members_notified: None,
             read_again: None,
+            optout_reaction: None,
             recording_links: None,
             confirm: None,
         }
@@ -48987,6 +49262,14 @@ impl KnowledgeSourceUpdateInput {
     }
     pub fn read_again(mut self, read_again: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.read_again = Some(read_again.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn optout_reaction(mut self, optout_reaction: impl Into<String>) -> Self {
+        self.optout_reaction = Some(Some(optout_reaction.into()));
+        self
+    }
+    pub fn optout_reaction_null(mut self) -> Self {
+        self.optout_reaction = Some(None);
         self
     }
     pub fn recording_links(mut self, recording_links: bool) -> Self {
@@ -105271,6 +105554,18 @@ fn default_erasure_list_row_waiting_on_holds() -> Option<Vec<WaitingOnHold>> {
 fn default_erasure_list_row_holds_partial() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_erasure_list_row_reference() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_erasure_list_row_documents_rewritten() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_list_row_turns_removed() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_list_row_decisions_purged() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_erasure_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -105410,6 +105705,45 @@ fn default_erasure_status_output_waiting_on_holds() -> Option<Vec<WaitingOnHold>
     serde_json::from_str("null").expect("schema default")
 }
 fn default_erasure_status_output_holds_partial() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_reference() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_erasure_status_output_documents_rewritten() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_turns_removed() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_titles_rewritten() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_titles_kept() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_decisions_purged() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_decisions_outside_scope() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_found_after_preview() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_name_only_not_erased() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_deleted_documents_purged() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_suppression_entry_out_requester() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_suppression_entry_out_last_dropped_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_suppressions_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_extraction_policy_output_namespace() -> String {
@@ -106986,6 +107320,9 @@ fn default_knowledge_move_result_moved() -> bool {
 fn default_knowledge_move_result_reason() -> KnowledgeMoveResultReason {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_move_result_suppression_entry() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_move_output_results() -> Vec<KnowledgeMoveResult> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -107737,6 +108074,9 @@ fn default_knowledge_source_inspect_output_retention_unreadable() -> bool {
 fn default_knowledge_source_inspect_output_recording_links() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_knowledge_source_inspect_output_optout_reaction() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_participants() -> KnowledgeSourceInspectOutputParticipants
 {
     serde_json::from_str("\"\"").expect("schema default")
@@ -107903,6 +108243,9 @@ fn default_knowledge_source_entry_retention_unreadable() -> bool {
 }
 fn default_knowledge_source_entry_recording_links() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_entry_optout_reaction() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_entry_participants() -> KnowledgeSourceEntryParticipants {
     serde_json::from_str("\"\"").expect("schema default")
@@ -108149,6 +108492,9 @@ fn default_knowledge_source_update_output_channels() -> Vec<KnowledgeSourceChann
 }
 fn default_knowledge_source_update_output_notice() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_update_output_optout_reaction() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_update_output_recording_links() -> bool {
     serde_json::from_str("false").expect("schema default")

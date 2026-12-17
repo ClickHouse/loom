@@ -149,7 +149,7 @@ Revise (or start) one brief.
 | `run_id` | `str` | `''` | The run the session works under, in this namespace: the done items and dead ends this save adds to the brief join its change summary, unless run.complete sent that summary. |
 | `brief_key` | `str` | `''` | The brief's address in the namespace. |
 | `project` | `str` | `''` | Project the work belongs to; with `branch` it forms the automatic key. |
-| `repo` | `str` | `''` | Repository the work is in, stored on the brief; empty keeps the stored value. |
+| `repo` | `str` | `''` | Repository the work is in, stored on the brief, a URL read without its user info; empty keeps the stored value. |
 | `branch` | `str` | `''` | Branch the work is on; with `project` it forms the automatic key. |
 | `head_sha` | `str` | `''` | Commit the checkout was at when saving; empty keeps the stored value. |
 | `checkout` | `BriefCheckout \| None` | `None` | Local Git observations for this save. |

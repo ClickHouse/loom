@@ -15,6 +15,7 @@ from pydantic import (
     model_serializer,
 )
 
+from server.code.domain.index.remote import OptionalRepoReference, RepoReference
 from server.core.input_bounds import ClosedModel
 from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_knowledge import DocumentChecksHeld
@@ -451,6 +452,11 @@ _MISSING_SCOPE = "With participants `unavailable`: the scope the credential lack
 _RECORDING_LINKS = (
     "Recording source only: whether citations of its transcripts carry the meeting's Zoom "
     "share link with no passcode; false for other kinds."
+)
+_OPTOUT_REACTION = (
+    "slack only: the emoji name whose reaction on a thread's first message keeps the "
+    "thread out of Loom; '' when none is set, for other kinds, and when the source's "
+    "controls cannot be read."
 )
 
 
@@ -911,6 +917,7 @@ class KnowledgeSourceEntry(BaseModel):
     )
     retention_unreadable: bool = Field(False, description=_RETENTION_UNREADABLE)
     recording_links: bool = Field(default=False, description=_RECORDING_LINKS)
+    optout_reaction: str = Field(default="", description=_OPTOUT_REACTION)
     participants: _PARTICIPANTS = Field(default="", description=_SOURCE_PARTICIPANTS)
     missing_scope: str = Field(default="", description=_MISSING_SCOPE)
     rule_counts: dict[str, int] = Field(
@@ -1128,7 +1135,7 @@ class KnowledgeSourceAddInput(BaseModel):
         "documents for decisions; false writes the documents and mines none. Default true. "
         "A connected or crawl source is mirrored and never mined.",
     )
-    repo: str = Field(
+    repo: RepoReference = Field(
         "",
         max_length=256,
         description="Shared credential only: the repository the source's documents describe "
@@ -1213,8 +1220,9 @@ class KnowledgeSourceAddOutput(BaseModel):
 class KnowledgeSourceUpdateInput(BaseModel):
     """Add items to a registered document source or remove them, change a gdrive
     source's file kinds, turn a shared source's decision mining on or off
-    (`mine_decisions`), or a recording source's recording links (`recording_links`,
-    turned on with `confirm`). A namespace admin may for a shared source, and its owner, with
+    (`mine_decisions`), a recording source's recording links (`recording_links`,
+    turned on with `confirm`), or a Slack source's opt-out reaction (`optout_reaction`,
+    set with `confirm`). A namespace admin may for a shared source, and its owner, with
     writer, for a connected one. The added items are probed with the source's credential
     or its owner's connection (every one, or the 20 given last) before anything is
     stored, and a changed `include` probes the file items the source keeps; a probe that
@@ -1286,7 +1294,7 @@ class KnowledgeSourceUpdateInput(BaseModel):
         description="Worker source only: true pauses it and false resumes it; default "
         "unchanged. Sent with no other change; refused (BAD_CONFIG) for any other source.",
     )
-    repo: str | None = Field(
+    repo: OptionalRepoReference = Field(
         None,
         max_length=256,
         description="Shared source only: the repository its documents describe, as add takes "
@@ -1307,6 +1315,15 @@ class KnowledgeSourceUpdateInput(BaseModel):
         "now, each with its backfill_days before; after a channel turned private, was shared, "
         "deleted, archived or the app was removed. Needs members_notified.",
     )
+    optout_reaction: str | None = Field(
+        None,
+        max_length=100,
+        description="slack only: an emoji name; a thread whose first message carries it from "
+        "anyone is not read, and removed with its decisions if stored; an unthreaded message "
+        "that carries it is left out of its day. A new non-empty name needs confirm = the "
+        "source name. '' clears it; default unchanged. Needs the reactions:read scope. A "
+        "non-empty name is refused on MCP: a person sets it.",
+    )
     recording_links: bool | None = Field(
         default=None,
         description="Recording source only: whether citations of its transcripts carry the "
@@ -1318,7 +1335,7 @@ class KnowledgeSourceUpdateInput(BaseModel):
         default="",
         max_length=200,
         description="The source's name, to confirm a change that exposes or lets content "
-        "back in (turning recording links on).",
+        "back in (turning recording links on), or to set a Slack source's `optout_reaction`.",
     )
 
 
@@ -1359,6 +1376,11 @@ class KnowledgeSourceUpdateOutput(BaseModel):
     # Slack only: the notice to post in each channel as it reads after the update, so a
     # client can tell when it changed; '' for other kinds, and when it could not be built.
     notice: str = ""
+    optout_reaction: str | None = Field(
+        default=None,
+        description="Slack only: the opt-out reaction this call stored, '' when it cleared "
+        "one; null when the call left the reaction as it was, and for other kinds.",
+    )
     recording_links: bool = Field(
         default=False,
         description="Recording source only: whether citations of its transcripts carry the "
@@ -1586,6 +1608,7 @@ class KnowledgeSourceInspectOutput(BaseModel):
     )
     retention_unreadable: bool = Field(False, description=_RETENTION_UNREADABLE)
     recording_links: bool = Field(default=False, description=_RECORDING_LINKS)
+    optout_reaction: str = Field(default="", description=_OPTOUT_REACTION)
     participants: _PARTICIPANTS = Field(default="", description=_SOURCE_PARTICIPANTS)
     missing_scope: str = Field(default="", description=_MISSING_SCOPE)
     time_precision_counts: dict[str, int] = Field(

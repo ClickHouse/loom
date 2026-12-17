@@ -463,7 +463,7 @@ def test_a_bump_sets_the_namespaces_key() -> None:
 
 
 def test_under_postgres_a_write_sets_no_key_and_its_answer_waits_for_none(monkeypatch) -> None:
-    """The search barrier decides read-your-writes under Postgres: a memory write sends
+    """The search's gap read decides read-your-writes under Postgres: a memory write sends
     no Keeper statement and defers nothing on its answer. Its marks still wait for the
     timer's flush (precedent reuse reads them)."""
     monkeypatch.setattr(pg, "enabled", lambda: True)

@@ -37,7 +37,13 @@ _REVIEWED: dict[str, dict[str, str]] = {
     "loom.deployment_config": {
         "value": "the root-secret fingerprint and MUST_MATCH values; no secrets"
     },
-    "loom.erasure_requests": {"scope_value": "the erasure ledger naming its own scope"},
+    "loom.erasure_requests": {
+        "scope_value": "the erasure ledger naming its own scope",
+        "detail": "a speaker saga's timestamps and counts",
+    },
+    "loom.speaker_erasure_items": {
+        "value": "a document address, a revision read, a decision key or turn hash prefixes"
+    },
     "loom.erasure_reversals": {"scope_value": "the reversal ledger naming its own scope"},
     "loom.oauth_signin_state": {
         "value": "sign-in state: who signs in, for which client; dropped once it expires"

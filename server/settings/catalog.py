@@ -579,6 +579,13 @@ class AuthSettings(BaseModel):
     # caller waits up to a second, then gets 429 (an exchange 503), so a burst
     # cannot take the shared connection pool.
     auth_attempts_concurrency: int = Field(default=8, ge=1)
+    # Under the Postgres authority, the attempts of one kind (a sign-in, sign-up, OIDC
+    # start or workload exchange) that keys with no attempt in the kind's window may make,
+    # deployment-wide, per window. Past it every such attempt answers 429, even from a
+    # person who has signed in before, and /v1/health reports `auth_attempts_full`; only
+    # a key that made an attempt within the window is let in. It bounds the rows unseen
+    # keys write; ClickHouse-only has no such bound.
+    auth_attempts_new_keys_per_window: Annotated[int, LIVE] = Field(default=500000, ge=1)
     # Workload-token exchanges (RFC 8693) one trust may make in 10 minutes,
     # deployment-wide; past it /oauth/token answers 429 until older ones age out.
     workload_exchanges_per_trust: int = Field(default=50000, ge=1)
@@ -935,7 +942,8 @@ class ClickHouseSettings(BaseModel):
     # Seconds a namespace counts as just written: on ClickHouse alone, searches of it read
     # with select_sequential_consistency and a hit this recent re-reads; in both storage
     # modes, facts.traverse and identity decisions read that way. Under Postgres a search
-    # reads no window: its barrier decides from the owed deliveries and unconfirmed markers.
+    # reads no window: its gap read decides, and it reads sequentially only when an
+    # unconfirmed marker stands or it waited for a namespace past the overlay's cap.
     # 0 turns the window off; the empty-pool retry stays. See
     # docs/architecture/clickhouse.md#read-your-writes.
     ch_read_your_writes_window_s: float = 20.0
@@ -1692,8 +1700,9 @@ class CodeSettings(BaseModel):
     code_scip_go_jobs: int = 2
     # Root of the Go module caches kept across passes: one per entry beneath it
     # (<root>/<org>/<namespace>), never shared between repositories, removed with the entry.
-    # Give it its own directory, not one that holds HOME, the Loom install or Loom's data,
-    # nor one that is, holds or sits in code_scip_jvm_cache.
+    # Give it its own directory, not one that holds HOME, the Loom install or the env file,
+    # nor one that is, holds or sits in code_repos_root, code_scip_checkout_dir, a tier
+    # checkout beside it (<code_scip_checkout_dir>.<tier>) or code_scip_jvm_cache.
     code_scip_go_modcache: str = "var/gocache"
     # GOPRIVATE and GONOSUMDB for the Go delta harness: module paths fetched directly,
     # without the proxy or checksum database (a vanity import host). Empty = none.
@@ -1723,8 +1732,9 @@ class CodeSettings(BaseModel):
     # Root of the JVM build caches kept across passes: one directory per entry beneath it
     # (<root>/<org>/<namespace>), never shared between repositories, removed with the
     # entry. Typically 0.5 to 5 GB per JVM entry; give it its own directory, not one that
-    # holds HOME, the Loom install or Loom's data, nor one that is, holds or sits in
-    # code_scip_go_modcache.
+    # holds HOME, the Loom install or the env file, nor one that is, holds or sits in
+    # code_repos_root, code_scip_checkout_dir, a tier checkout beside it
+    # (<code_scip_checkout_dir>.<tier>) or code_scip_go_modcache.
     code_scip_jvm_cache: str = "var/jvmcache"
 
     # --- PR history ---
@@ -6732,6 +6742,9 @@ class StorageSettings(BaseModel):
     # Revisions committed in a write's namespace during its check that its commit
     # reads to clear them; a longer gap sends the write back to its check.
     pg_admission_gap_rows: int = Field(default=200, ge=1)
+    # Revisions per namespace ClickHouse may not hold yet that a memory.search scores
+    # from Postgres beside its legs; a search of a namespace with more waits for them.
+    pg_search_overlay_rows: int = Field(default=64, ge=1)
     # Vectors of this process's recent writes kept to rule out a commit landing
     # in another write's check without reading ClickHouse; at least 1.
     pg_admission_recent_vectors: int = Field(default=4096, ge=1)
@@ -7674,6 +7687,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # Namespace blocks four at a time under one 20 s deadline, Slack lookups before them.
     "erasure.speaker_preview": 20000,
     "erasure.status": 25,
+    # One page of entries (FINAL over the namespace's key prefix), their drops from the
+    # namespace's speaker.suppressed audit rows, one keyed ledger read for the requesters,
+    # and the view reads that decide who sees them.
+    "erasure.suppressions_list": 1000,
+    # A point read of the entry and a synchronous insert of its next version.
+    "erasure.suppressions_remove": 1000,
     # A point read, a sync insert when the scope holds a policy, the audit row, then two
     # point reads, or for scope org one point read and the org's namespace policies.
     "extraction_policy.clear": 100,

@@ -509,14 +509,16 @@ sa:fleet:<agent>` ends one agent's, and `loom claim-release` frees its
   sooner.
 
 - `loom bot list` shows them, each with every namespace and role it is
-  registered with, a restricted namespace's included;
+  registered with, a restricted namespace's included (a namespace's release
+  removes it from each bot listed, active or disabled);
   `loom bot disable --name …` refuses every later
   proof and revokes the tokens the bot holds, and `loom bot create --replace`
   (a new key, fewer roles) revokes them too. A platform admin does the same
   from anywhere with `loom call /v1/admin/bots.create --data '{…}'` (with
   `"generate_key": true` the answer carries the private key, once, and a
   `warning` to send the request again if saving it may not have finished),
-  `/v1/admin/bots.list` and `/v1/admin/bots.disable`; `/v1/admin/sso.adopt`,
+  `/v1/admin/bots.list`, which lists the bots of the orgs that admit the caller,
+  and `/v1/admin/bots.disable`; `/v1/admin/sso.adopt`,
   `sso.link`, `sso.unlink` and `sso.password_link` mirror `loom sso`. A
   `bots.create` whose name is a bot's in another org answers 403 unless the admin
   may act in that org too, even without `replace` over an active bot there, which
@@ -999,9 +1001,11 @@ the retry.
 `GET /v1/admin/revocations?subject=<subject>` lists a subject's revocations:
 its own, an operator cutoff's, SCIM's and the removals of its org admin role,
 each with the `org` it was removed in (`kind`). Without `subject` it lists
-every unexpired one, as `loom revoke-token --list` does, newest first; `since`
-(RFC 3339) keeps those written since, and `limit` (1 to 10000, default 1000)
-bounds the answer. The Python SDK passes them as
+every unexpired one, newest first. Either way it leaves out a row that names an
+org that refuses the caller (an org admin removal there, or a revocation of one
+of its end users); `loom revoke-token --list` on the host lists them all.
+`since` (RFC 3339) keeps those written since, and `limit` (1 to 10000,
+default 1000) bounds the listed rows. The Python SDK passes them as
 `agent.deployment.routes.revocations(params={"subject": ...})`. To let a person
 revoked outright back in, narrow the revocation rather than remove it: with
 `loom revoke-token --subject <it> --issued-before <now>`, tokens made from then

@@ -1602,3 +1602,15 @@ def test_the_server_cli_takes_no_rules_and_exclude_keeps_its_flags() -> None:
     flags = set(commands["exclude"]._option_string_actions)
     assert {"--name", "--id", "--remove"} <= flags
     assert not {"--confirm", "--let-back-in"} & flags
+
+
+@pytest.mark.parametrize("flag", ["--optout-reaction", "--confirm"])
+def test_update_takes_no_opt_out_reaction_and_no_confirm(
+    calls: list[Any], capsys: pytest.CaptureFixture[str], flag: str
+) -> None:
+    """The opt-out reaction is the SDK CLI's `loom sources optout-reaction`: no command
+    sets it from both packages."""
+    with pytest.raises(SystemExit) as refused:
+        _run(["update", "--namespace", "eng", "--name", "board", flag, "x"])
+    assert refused.value.code == 2 and calls == []
+    assert "unrecognized arguments" in capsys.readouterr().err

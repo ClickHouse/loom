@@ -418,12 +418,12 @@ removed within a pass or two of the worker, and their open marks close in that p
 name. `code.repos` serves the three in `documents`, and the answer echoes the stored
 values beside the `previous_*` ones.
 
-`loom workers status` lists each repository under the worker with its last pass: the
-commit checked, how far it trails the indexed head, the marks raised and cleared, how
-many anchors were measured from the head because a history rewrite removed the commit
-their section was written against, and an error or the reason it was skipped. A repository
-whose anchors trail the index longer than a pass may take is counted in the
-`document_anchors_behind` health problem. The worker is on by default
+`loom workers status` lists each repository of the orgs that admit the caller under the
+worker with its last pass: the commit checked, how far it trails the indexed head, the
+marks raised and cleared, how many anchors were measured from the head because a history
+rewrite removed the commit their section was written against, and an error or the reason
+it was skipped. A repository whose anchors trail the index longer than a pass may take is
+counted in the `document_anchors_behind` health problem. The worker is on by default
 (`LOOM_CODE_DOC_ANCHORS_ENABLED`); the
 [configuration reference](../../reference/configuration.md) lists its settings, and
 [living documents](../../architecture/living-documents.md#the-anchor-worker) how it works.
@@ -493,6 +493,15 @@ force-checks it out and cleans it, untracked and ignored files removed, on every
 it must hold nothing else. It refuses an existing tree there that it did not create,
 unless the tree sits at one of the exact paths Loom derives for the entry, and leaves the
 refused tree as it was.
+
+A self-service repository names its compiler tier with `scip_producer` on `code.repo.add`.
+The add dialog offers it as **Compiler tier** under **Advanced**, where **Detect from the
+tree** sends `""` and leaves the tier to the tree's build files (`go.mod` at any depth,
+the others at the root); an SDK or `loom call` sends the value itself. **Java / Kotlin /
+Scala (scip-java)** sends `jvm`, which a repository whose build files sit below its root
+needs, since only root build files infer the JVM tier. `java`, `kotlin` and `scala` are
+not producer names: `code.repo.add` refuses each with 422 `VALIDATION_FAILED`, and the
+error lists the values the field takes.
 
 The fast tier remains usable when compiler preflight fails. `code.index_status` and the
 Health tab expose worker errors, per-language coverage, unresolved edges, embedding
@@ -629,6 +638,36 @@ member, and the menu names the members you do not maintain.
 On a server without the group operations the section says that this server does not
 serve repository groups yet. The fields, limits and refusals, and `loom repo-group` for
 the same edits from a terminal, are in [repository groups](repository-groups.md).
+
+## How Loom reads a repository reference
+
+Every operation that takes a repository reference (`repo`, `repos`, `repo_name`,
+`document_repo`, a skill's `source.repo`), `loom decisions extract --repo` and the
+`--repo` and `--source-repo` options of the `loom` commands the Python SDK serves read
+the value by one rule. Characters that render as nothing are removed wherever they stand
+and the white space around the value is stripped. Then the user info of a URL with a
+scheme is cut, after any remote-helper prefix: the authority up to its last `@` and,
+where a `:` in the authority is followed by anything but a port, the text through the
+next `@`, so `https://user:pass/word@host/owner/name` is read as
+`https://host/owner/name`. A user info that holds a `/`, `?` or `#` with no `:` before
+it, or with digits alone or nothing between the `:` and it, reads as a host and a path
+and is kept as written, and so is one that opens with a `[` that does not close right
+before its `:`. A value is read as a URL only when it starts with its scheme (after any
+remote-helper prefix); any other text, a `user:password@host/owner/name` without a
+scheme included, is kept as written. Nothing else changes: an `owner/name`, a
+`host/owner/name`, a `repo:<id>`, a code namespace and a local path are read as written,
+and `user@host:path` keeps its login, which names an SSH account. In a URL whose port is
+not a number, an `@` after the port ends a user info: `https://host:x/owner/name@v2.git`
+is read as `https://v2.git`, which names no repository.
+
+What Loom stores, matches, answers and quotes in a refusal is the value read, and the
+repository id it derives from a remote is the id of that remote without its user info.
+A reference of more than 1,024 characters is refused. Three kinds of value are not read
+by this rule. Registering a remote is stricter: `code.repo.add` and
+`code.repo.remote_branches` refuse an HTTPS URL with a user name, and any URL with a
+password, a query or a fragment, and take the access token in its own field. A tracker
+source's `repos` and `loom tracker-feed --repo` take an allowlisted `owner/name`, and
+`repo` of `conversation.search` takes a repository id.
 
 ## Failure modes
 

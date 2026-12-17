@@ -309,12 +309,21 @@ What a client gets with and without a plugin is in
   echoes it. A session id is 1 to 1,024 visible ASCII characters (`0x21` to `0x7E`):
   a header of any other value is read as no header, on `POST /mcp` and `DELETE /mcp`,
   so no response echoes it and `initialize` assigns an id as for a client that sent
-  none. The client's `clientInfo.name` is cached against the id and becomes the
-  `agent` of later calls, slugified (`Cursor` → `cursor`; absent →
-  `claude-desktop`). A name that is blank or cannot be listed (the rule for a name
-  under [Errors](#errors)) names no client: the session writes as the agent it already
-  has, else the agent its id names, else the default agent. The cache is in-process and
-  bounded.
+  none. A client may send any id of that form, so the server reads an id together with
+  the caller that sends it: the token's org claim (`*` for an org-wide token) and its
+  subject, and one caller for every request with no verified token. The agent a
+  session's client name gave it, whether the reading rule of `loom_search` was sent, and
+  the positive check of a run `X-Loom-Run-Id` claims are kept for that caller and that
+  id together: under the same id a token of another org claim or subject has its own of
+  each, as under an id nobody used. `DELETE /mcp` drops the caller's own kept agent and
+  reading-rule mark. The session's implicit run is kept for the org the caller acts in,
+  its subject and the id (the Implicit run item below). The client's `clientInfo.name`
+  is kept for the caller's session and becomes the `agent` of later calls, slugified
+  (`Cursor` → `cursor`; absent → `claude-desktop`). A name that is blank or cannot be
+  listed (the rule for a name under [Errors](#errors)) names no client: the session
+  writes as the agent it already has, else the agent its id names, else the default
+  agent. The kept agent, the reading-rule mark and the claimed-run check are kept
+  in-process and bounded.
 - **Identity defaults.** Tool calls usually carry only the action's arguments. The
   server fills `org` from the token (an org-wide or org-less token's is the sign-up org,
   `LOOM_SELF_SIGNUP_ORG`) and `namespace` and `agent` from the caller's default
@@ -738,7 +747,12 @@ arguments."` followed by each field error, every unknown key with the field
   hides a value the caller sent, the text has one more line,
   `A "…" where you sent a value hides that value: send your own value there again.`,
   and `structuredContent` has no member for it: where the example reads `…` in
-  place of a value the caller sent, the retry sends that value. An op that
+  place of a value the caller sent, the retry sends that value. A repository
+  reference (a `repo`, `repos`, `repo_name`, `document_repo` or `source.repo`
+  an op reads as one) is shown as the op reads it, without the user info of a URL
+  ([how Loom reads a repository reference](../features/code-index/repositories.md#how-loom-reads-a-repository-reference)),
+  in the text and in `structuredContent`, and the line about a hidden value
+  is not added for it. An op that
   changes state (any op that is not read-only) given a near-miss key is refused before
   validation (`UNKNOWN_ARGUMENT`, nothing written) with `did_you_mean` and the
   op's arguments. Any op given an argument that nests more than 100 arrays and

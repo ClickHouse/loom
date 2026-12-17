@@ -213,7 +213,9 @@ async def _release(source: Any, org: str, ns: str, version: str) -> tuple[list[s
 
 
 async def _component(source: Any, org: str, ns: str, component: str) -> tuple[list[str], str]:
-    risk = (await source.component_risk_latest(org, ns, [component])).get(component)
+    risk = (await source.component_risk_latest(org, ns, [component], unknown_lacks=True)).get(
+        component
+    )
     issues = await source.open_issues_by_component(org, ns, component, limit=5)
     if not risk and not issues:
         return [], ""

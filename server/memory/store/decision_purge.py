@@ -493,3 +493,24 @@ async def residue(
                     if (key := owner.get(str(r["id"]))) is not None:
                         left[key] += int(r["n"])
     return {key: n for key, n in left.items() if n}
+
+
+# The tables a speaker erasure's census counts a purged decision's rows in, by key.
+RESIDUE_TABLES: Final = ("loom.memory", "loom.memory_versions", "loom.decision_reviews")
+
+
+async def rows_left(
+    org: str, namespace: str, keys: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """Rows of these extractor keys still in each table of `RESIDUE_TABLES`, every
+    version (no FINAL), one count() each, read with sequential consistency; a table with
+    none is absent."""
+    client = ch or _default_client()
+    params = _scope(org, namespace, keys)
+    out: dict[str, int] = {}
+    with sequential_reads():
+        for table in RESIDUE_TABLES:
+            r = await client.query_one(f"SELECT count() AS n FROM {table} WHERE {_MINE}", params)
+            if n := int((r or {}).get("n") or 0):
+                out[table] = n
+    return out

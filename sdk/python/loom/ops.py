@@ -180,6 +180,8 @@ OpName = Literal[
     "erasure.request",
     "erasure.speaker_preview",
     "erasure.status",
+    "erasure.suppressions_list",
+    "erasure.suppressions_remove",
     "extraction_policy.clear",
     "extraction_policy.get",
     "extraction_policy.set",
@@ -723,6 +725,8 @@ OP_NAMES: tuple[str, ...] = (
     "erasure.request",
     "erasure.speaker_preview",
     "erasure.status",
+    "erasure.suppressions_list",
+    "erasure.suppressions_remove",
     "extraction_policy.clear",
     "extraction_policy.get",
     "extraction_policy.set",
@@ -2767,6 +2771,30 @@ OPS: dict[str, OpSpec] = {
         25,
         False,
         True,
+    ),
+    "erasure.suppressions_list": OpSpec(
+        "erasure.suppressions_list",
+        "ErasureSuppressionsListInput",
+        "ErasureSuppressionsListBody",
+        "ErasureSuppressionsListOutput",
+        True,
+        "admin",
+        "experimental",
+        1000,
+        False,
+        False,
+    ),
+    "erasure.suppressions_remove": OpSpec(
+        "erasure.suppressions_remove",
+        "ErasureSuppressionsRemoveInput",
+        "ErasureSuppressionsRemoveBody",
+        "ErasureSuppressionsRemoveOutput",
+        True,
+        "admin",
+        "experimental",
+        1000,
+        True,
+        False,
     ),
     "extraction_policy.clear": OpSpec(
         "extraction_policy.clear",
@@ -7720,6 +7748,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "code.repo.set_pr_decisions": {"read_back": "read_back"},
     "decision.precedents": {"namespaces": ""},
     "decision.record": {"depends_on": "", "supersedes": ""},
+    "erasure.list": {"person_email": ""},
     "namespace.register": {
         "document_auto_anchors": "document_rules",
         "document_repo": "document_rules",
@@ -7740,6 +7769,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "read_again": "",
         "recording_links": "",
         "confirm": "",
+        "optout_reaction": "",
     },
     "knowledge.add": {
         "change_note": "",
@@ -11028,7 +11058,7 @@ class CodeRepoAddInput(TypedDict, total=False):
     path_prefixes: NotRequired[list[str]]
     exclude: NotRequired[list[str]]
     exclude_generated: NotRequired[bool]
-    scip_producer: NotRequired[Literal["", "go", "typescript", "clang", "python"]]
+    scip_producer: NotRequired[Literal["", "go", "typescript", "clang", "python", "jvm"]]
     branches: NotRequired[list[str]]
 
 
@@ -11045,7 +11075,7 @@ class CodeRepoAddBody(TypedDict, total=False):
     path_prefixes: NotRequired[list[str]]
     exclude: NotRequired[list[str]]
     exclude_generated: NotRequired[bool]
-    scip_producer: NotRequired[Literal["", "go", "typescript", "clang", "python"]]
+    scip_producer: NotRequired[Literal["", "go", "typescript", "clang", "python", "jvm"]]
     branches: NotRequired[list[str]]
 
 
@@ -15161,6 +15191,7 @@ class ErasureListInput(TypedDict, total=False):
     limit: NotRequired[int]
     status: NotRequired[Optional[Literal["in_progress", "completed", "failed"]]]
     cursor: NotRequired[Optional[str]]
+    person_email: NotRequired[str]
 
 
 class ErasureListBody(TypedDict, total=False):
@@ -15168,6 +15199,7 @@ class ErasureListBody(TypedDict, total=False):
     limit: NotRequired[int]
     status: NotRequired[Optional[Literal["in_progress", "completed", "failed"]]]
     cursor: NotRequired[Optional[str]]
+    person_email: NotRequired[str]
 
 
 class ErasureListOutput(TypedDict, total=False):
@@ -15192,6 +15224,10 @@ class ErasureListRow(TypedDict, total=False):
     held_skipped: NotRequired[Optional[int]]
     waiting_on_holds: NotRequired[Optional[list["WaitingOnHold"]]]
     holds_partial: NotRequired[Optional[bool]]
+    reference: NotRequired[str]
+    documents_rewritten: NotRequired[Optional[int]]
+    turns_removed: NotRequired[Optional[int]]
+    decisions_purged: NotRequired[Optional[int]]
 
 
 class WaitingOnHold(TypedDict, total=False):
@@ -15203,22 +15239,26 @@ class WaitingOnHold(TypedDict, total=False):
 
 class ErasureRequestInput(TypedDict, total=False):
     org: Required[str]
-    scope_type: Required[Literal["user_id", "namespace", "namespace_list", "session"]]
+    scope_type: Required[Literal["user_id", "namespace", "namespace_list", "session", "speaker"]]
     scope_value: Required[str]
     requester: Required[str]
     urgency: NotRequired[Literal["normal", "urgent"]]
     purge: NotRequired[bool]
     external: NotRequired[bool]
+    preview_sha256: NotRequired[str]
+    reference: NotRequired[str]
 
 
 class ErasureRequestBody(TypedDict, total=False):
     org: NotRequired[str]
-    scope_type: Required[Literal["user_id", "namespace", "namespace_list", "session"]]
+    scope_type: Required[Literal["user_id", "namespace", "namespace_list", "session", "speaker"]]
     scope_value: Required[str]
     requester: Required[str]
     urgency: NotRequired[Literal["normal", "urgent"]]
     purge: NotRequired[bool]
     external: NotRequired[bool]
+    preview_sha256: NotRequired[str]
+    reference: NotRequired[str]
 
 
 class ErasureRequestOutput(TypedDict, total=False):
@@ -15410,12 +15450,89 @@ class ErasureStatusOutput(TypedDict, total=False):
     held_skipped: NotRequired[Optional[int]]
     waiting_on_holds: NotRequired[Optional[list["WaitingOnHold"]]]
     holds_partial: NotRequired[Optional[bool]]
+    reference: NotRequired[str]
+    documents_rewritten: NotRequired[Optional[int]]
+    turns_removed: NotRequired[Optional[int]]
+    titles_rewritten: NotRequired[Optional[int]]
+    titles_kept: NotRequired[Optional[int]]
+    decisions_purged: NotRequired[Optional[int]]
+    decisions_outside_scope: NotRequired[Optional[int]]
+    found_after_preview: NotRequired[Optional[int]]
+    name_only_not_erased: NotRequired[Optional[int]]
+    deleted_documents_purged: NotRequired[Optional[int]]
 
 
 class SourceWithoutReader(TypedDict, total=False):
     namespace: Required[str]
     name: Required[str]
     kind: Required[str]
+
+
+class ErasureSuppressionsListInput(TypedDict, total=False):
+    "The words kept out after speaker erasures in one namespace: one entry per erased"
+
+    org: Required[str]
+    namespace: Required[str]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+    person_email: NotRequired[str]
+
+
+class ErasureSuppressionsListBody(TypedDict, total=False):
+    "The words kept out after speaker erasures in one namespace: one entry per erased"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+    person_email: NotRequired[str]
+
+
+class ErasureSuppressionsListOutput(TypedDict, total=False):
+    entries: Required[list["SuppressionEntryOut"]]
+    next_cursor: NotRequired[Optional[str]]
+
+
+class SuppressionEntryOut(TypedDict, total=False):
+    entry_id: Required[str]
+    identifiers: Required["SuppressionIdentifierCounts"]
+    erasure_id: Required[str]
+    reference: Required[str]
+    created_at: Required[str]  # date-time as ISO-8601 text
+    requester: NotRequired[str]
+    turns_dropped: Required[int]
+    documents_dropped: Required[int]
+    last_dropped_at: NotRequired[Optional[str]]
+    retitle_later: Required[bool]
+
+
+class SuppressionIdentifierCounts(TypedDict, total=False):
+    emails: Required[int]
+    slack_user_ids: Required[int]
+    speaker_names: Required[int]
+
+
+class ErasureSuppressionsRemoveInput(TypedDict, total=False):
+    "Stop keeping one erased person's words out of later syncs."
+
+    org: Required[str]
+    namespace: Required[str]
+    entry_id: Required[str]
+    confirm: NotRequired[str]
+
+
+class ErasureSuppressionsRemoveBody(TypedDict, total=False):
+    "Stop keeping one erased person's words out of later syncs."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    entry_id: Required[str]
+    confirm: NotRequired[str]
+
+
+class ErasureSuppressionsRemoveOutput(TypedDict, total=False):
+    removed: Required[bool]
+    returns: Required[str]
 
 
 class ExtractionPolicyClearInput(TypedDict, total=False):
@@ -19322,7 +19439,10 @@ class KnowledgeMoveOutput(TypedDict, total=False):
 class KnowledgeMoveResult(TypedDict, total=False):
     source_uri: Required[str]
     moved: NotRequired[bool]
-    reason: NotRequired[Literal["", "not_found", "exists", "synced", "busy", "erased"]]
+    reason: NotRequired[
+        Literal["", "not_found", "exists", "synced", "busy", "erased", "suppressed"]
+    ]
+    suppression_entry: NotRequired[str]
 
 
 class KnowledgeOutlineInput(TypedDict, total=False):
@@ -20653,6 +20773,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     pending_changes: NotRequired[list["PendingChange"]]
     retention_unreadable: NotRequired[bool]
     recording_links: NotRequired[bool]
+    optout_reaction: NotRequired[str]
     participants: NotRequired[Literal["", "available", "unavailable"]]
     missing_scope: NotRequired[str]
     time_precision_counts: NotRequired[dict[str, int]]
@@ -20867,6 +20988,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     pending_changes: NotRequired[list["PendingChange"]]
     retention_unreadable: NotRequired[bool]
     recording_links: NotRequired[bool]
+    optout_reaction: NotRequired[str]
     participants: NotRequired[Literal["", "available", "unavailable"]]
     missing_scope: NotRequired[str]
     rule_counts: NotRequired[dict[str, int]]
@@ -21253,6 +21375,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     repo: NotRequired[Optional[str]]
     members_notified: NotRequired[Optional[bool]]
     read_again: NotRequired[list[str]]
+    optout_reaction: NotRequired[Optional[str]]
     recording_links: NotRequired[Optional[bool]]
     confirm: NotRequired[str]
 
@@ -21274,6 +21397,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     repo: NotRequired[Optional[str]]
     members_notified: NotRequired[Optional[bool]]
     read_again: NotRequired[list[str]]
+    optout_reaction: NotRequired[Optional[str]]
     recording_links: NotRequired[Optional[bool]]
     confirm: NotRequired[str]
 
@@ -21293,6 +21417,7 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     copies_delete_at: NotRequired[str]
     channels: NotRequired[list["KnowledgeSourceChannel"]]
     notice: NotRequired[str]
+    optout_reaction: NotRequired[Optional[str]]
     recording_links: NotRequired[bool]
 
 

@@ -22,7 +22,7 @@ from typing import Any
 
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
-from server.knowledge.app import legal_holds, source_controls, source_rules
+from server.knowledge.app import legal_holds, source_controls, source_rules, suppression
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.discussion import ItemMeta
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
@@ -31,6 +31,7 @@ from server.knowledge.domain.source_controls import (
     HOLDS_UNREADABLE,
     RETENTION_UNREADABLE,
     RULES_UNREADABLE,
+    SUPPRESSION_UNREADABLE,
     Controls,
     ControlsUnreadable,
     utc_instant,
@@ -79,6 +80,9 @@ class Gate:
     checked: tuple[str, ...] = (RETENTION_UNREADABLE, HOLDS_UNREADABLE, RULES_UNREADABLE)
     rules: RuleSet | None = None  # None: no rule read (a gate built without them)
     rules_version: int = 0
+    # The namespace's speaker suppression, read at turn start; None for a gate built
+    # without it.
+    suppressor: suppression.Suppressor | None = None
     unchecked_now: dict[str, int] = field(default_factory=dict)  # rule id -> items written
     counted: set[str] = field(default_factory=set)  # item ids counted unchecked this turn
     stale_before: dict[str, str] = field(default_factory=dict)  # the stored rule_stale
@@ -249,10 +253,17 @@ async def open_gate(src: KnowledgeSource, state: Mapping[str, str]) -> Gate:
     except RulesUnreadable as e:
         log.warning("source %s: exclusion rules unread: %s", src.source_id, e)
         found.append(RULES_UNREADABLE)
-    checked = (RETENTION_UNREADABLE, HOLDS_UNREADABLE, RULES_UNREADABLE)
+    suppressor: suppression.Suppressor | None = None
+    try:
+        suppressor = await suppression.suppressor(src.org, src.namespace)
+    except suppression.SuppressionUnreadable as e:
+        log.warning("source %s: speaker suppression unread: %s", src.source_id, e)
+        found.append(SUPPRESSION_UNREADABLE)
+    checked = (RETENTION_UNREADABLE, HOLDS_UNREADABLE, RULES_UNREADABLE, SUPPRESSION_UNREADABLE)
     if found:
         raise Blocked(tuple(found), checked)
     assert controls is not None and held is not None and rules is not None  # else found
+    assert suppressor is not None  # else found
     detail = domain.json_object(state.get("detail", ""))
     known = await _known_items(src, controls, rules, state)
     return Gate(
@@ -266,6 +277,7 @@ async def open_gate(src: KnowledgeSource, state: Mapping[str, str]) -> Gate:
         checked=checked,
         rules=rules,
         rules_version=version,
+        suppressor=suppressor,
         stale_before=_stale(detail.get("rule_stale")),
     )
 

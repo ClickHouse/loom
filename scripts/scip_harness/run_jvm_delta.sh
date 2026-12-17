@@ -50,24 +50,27 @@
 #      root owning none of them is neither built nor named in a note line and the
 #      run retires nothing outside them; without it every source is kept; an
 #      upload computes the list from the entry's prefixes and denylist),
-#      JVM_BUILD_TIMEOUT (the seconds each Maven, Gradle, scip-java or sbt job
-#      may run, default 7200), JVM_JOB (job mode), JVM_M2 (the Maven local
-#      repository), JVM_GRADLE_HOME (the Gradle user home; an inherited
-#      GRADLE_USER_HOME is never used, since jvm_env.sh writes its
-#      gradle.properties), JVM_SBT_DIR (sbt's boot, global and Ivy directories)
-#      and JVM_COURSIER (the coursier cache sbt resolves into, which the builds
-#      see as COURSIER_CACHE; an inherited COURSIER_CACHE is never used), each
-#      by default one in the pass's temp dir. In job mode the builds see this
-#      script's environment, so these reach them too: MAVEN_USER_HOME (the Maven
-#      wrapper's distributions), JVM_HEAP_MB (the heap of every JVM the build
-#      starts, default 4096), JVM_OWN_HOME (HOME belongs to this pass, so
-#      jvm_env.sh may write the relay settings there). JVM_HEAP_MB in an upload
-#      or offline run gives every JVM that heap and a temporary directory in its
-#      build's own directory (sbt's only inside the sandbox, where jvm_env.sh
-#      builds SBT_OPTS), as job mode does, replacing an inherited MAVEN_OPTS: a
-#      run by hand builds within the worker's limits. JVM_LOG_DIR (upload and
-#      offline modes): each root's log, the last MiB of its build's output, is
-#      copied there as build-<n>-<root, / as _>.log when the run ends.
+#      JVM_BUILD_TIMEOUT (outside job mode: the seconds each Maven, Gradle,
+#      scip-java or sbt job may run, default 7200; in job mode the caller's job
+#      timeout bounds the builds), JVM_JOB (job mode), JVM_M2 (the Maven local
+#      repository; in an upload or offline run without JVM_HEAP_MB, an
+#      operator's -Dmaven.repo.local in MAVEN_OPTS wins), JVM_GRADLE_HOME (the
+#      Gradle user home; an inherited GRADLE_USER_HOME is never used, since
+#      jvm_env.sh writes its gradle.properties), JVM_SBT_DIR (sbt's boot, global
+#      and Ivy directories) and JVM_COURSIER (the coursier cache sbt resolves
+#      into, which the builds see as COURSIER_CACHE; an inherited COURSIER_CACHE
+#      is never used), each by default one in the pass's temp dir. In job mode
+#      the builds see this script's environment, so these reach them too:
+#      MAVEN_USER_HOME (the Maven wrapper's distributions), JVM_HEAP_MB (the heap
+#      of every JVM the build starts, default 4096), JVM_OWN_HOME (HOME belongs
+#      to this pass, so jvm_env.sh may write the relay settings there).
+#      JVM_HEAP_MB in an upload or offline run gives every JVM that heap and a
+#      temporary directory in its build's own directory (sbt's only inside the
+#      sandbox, where jvm_env.sh builds SBT_OPTS), as job mode does, replacing an
+#      inherited MAVEN_OPTS: a run by hand builds within the worker's limits.
+#      JVM_LOG_DIR (upload and offline modes): each root's log, the last MiB of
+#      its build's output, is copied there as build-<n>-<root, / as _>.log when
+#      the run ends.
 set -euo pipefail
 
 # shellcheck source=lib.sh
@@ -173,7 +176,8 @@ async def m():
     bare = os.path.abspath(cfg.git_dir or settings.code_git_dir) if cfg else ""
     producer = cfg.scip_producer if cfg else ""
     extras = tuple(cfg.scip_extra_producers) if cfg else ()
-    # only an explicit jvm opt-in, whatever the primary tier is: no build file infers it
+    # only an explicit jvm opt-in, whatever the primary tier is: an upload never infers
+    # the tier, though the worker does from a root pom.xml, Gradle file or build.sbt
     tier = "jvm" if producer == "jvm" or "jvm" in extras else ""
     keep = {}
     if cfg:
@@ -368,8 +372,10 @@ JVM_SOURCE_RE='\.(java|kt|scala)$'
 # change at all: no root would build, and without a batch the watermark never
 # reaches head — each pass would read the same window again. An upload carries
 # one empty delta (the python tier's mechanism), whose apply moves the
-# watermark; offline output writes none. The window and its exits read the two
-# commits alone: a pass that builds nothing checks nothing out.
+# watermark. The DELTA_OUT modes write none: an offline run advances nothing,
+# and in job mode the worker moves scip_commit_jvm itself. The window and its
+# exits read the two commits alone: a pass that builds nothing checks nothing
+# out.
 if [[ -n "$BASE" ]]; then
   (cd "$CHECKOUT" && window_files "$WORK" "$BASE" "$HEAD_SHA")
   "$PYTHON" "$HARNESS_DIR/jvm_roots.py" expand --roots "$WORK/roots.bin" \
@@ -473,9 +479,10 @@ record_failure() {
 # could not download after them, each in build order, so the last fixed line has the kind
 # the worker reads from the tail. Only the closing line follows it, and a fixed line is at
 # most 450 characters, so the last one stays inside the end of the output a record keeps,
-# however many roots and modules built.
+# however many roots and modules built. A log tail ends on a line break before the fixed
+# line, so no output of a build that ended mid-line joins that line or changes its kind.
 print_failures() {
-  local i marker
+  local i marker log
   local -a lines=()
   for i in "${!FAILED_DIRS[@]}"; do
     lines[i]=$(jvm_roots failure --log "${FAILED_LOGS[i]}" --dir="${FAILED_DIRS[i]}" \
@@ -484,7 +491,10 @@ print_failures() {
   for marker in ">> jvm build failed: " ">> jvm dependencies unavailable: "; do
     for i in "${!lines[@]}"; do
       if [[ "${lines[i]}" == "$marker"* ]]; then
-        tail -n 40 "${FAILED_LOGS[i]}" >&2
+        log=${FAILED_LOGS[i]}
+        tail -n 40 "$log" >&2
+        # wc -l counts 0 when the last byte is not a line break
+        if [[ -s "$log" ]] && (($(tail -c 1 "$log" | wc -l) == 0)); then echo >&2; fi
         echo "${lines[i]}" >&2
       fi
     done
@@ -644,10 +654,10 @@ pkg_token() {
 # directory outside the root's project/ (the meta-build, whose documents are named from
 # there) converts into the pass index under the root's directory, since sbt's source
 # root is the root. Its symbols take the SCIP package of the project directory that
-# wrote it, `sbt/<root>/<project>`, as a Maven module's take its coordinate, so two
-# projects that define one name keep a symbol each. The package depends on directories
-# alone, so a symbol keeps its name from pass to pass. A failure is recorded, never
-# fatal here.
+# wrote it, `sbt/` and the project's directory joined to the root's, as a Maven module's
+# take its coordinate, so two projects that define one name keep a symbol each. The
+# package depends on directories alone, so a symbol keeps its name from pass to pass. A
+# failure is recorded, never fatal here.
 build_root_sbt() {
   local dir=$1 n=$2 shown=$3 log="$WORK/build-$2.log" rc=0 rw semdir project
   local -a semdirs projects mine
@@ -701,6 +711,8 @@ build_root_sbt() {
 # before the modules' payloads convert and the pass index merges.
 "$PYTHON" "$HARNESS_DIR/jvm_roots.py" touched --roots "$WORK/roots.bin" \
   --list "$CHANGE_LIST" --out "$WORK/built.bin"
+# built.bin holds tool\0dir\0 records: BUILT alternates a root's tool and its directory;
+# BUILT_SHOWN and the build number run once per root.
 mapfile -d '' -t BUILT <"$WORK/built.bin"
 for ((i = 1; i < ${#BUILT[@]}; i += 2)); do printf '%s\0' "${BUILT[i]}"; done >"$WORK/built_dirs.bin"
 # keep_logs: each root's log, the last MiB of its build's output, into JVM_LOG_DIR as

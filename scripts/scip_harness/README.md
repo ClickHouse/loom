@@ -336,8 +336,8 @@ from the commit's `gradle.properties`, then `-Xmx<JVM_HEAP_MB>m` when that value
 `-Xmx`, `-Duser.home` and `-Djava.io.tmpdir`) and, with the sandbox's relay, its
 `systemProp.http(s).proxyHost` and `proxyPort`. `GRADLE_OPTS` carries the relay,
 `user.home` and `java.io.tmpdir` for the client JVM, which downloads the wrapper's
-distribution. Without the sandbox `jvm_env.sh` does not run and no `gradle.properties` is
-written.
+distribution. An upload or offline run without the sandbox runs no `jvm_env.sh` and writes
+no `gradle.properties`; the worker's repository job runs it either way.
 
 Each root build gets a directory of its own, `<rw>` (`mktemp -d` under the pass's
 temporary directory), which holds its targetroot, its index and, in job mode, its
@@ -413,8 +413,9 @@ long for a socket's name. A build that sets `semanticdbVersion` keeps it. Every
 (the meta-build), converts with `--prefix <dir>`, since sbt's source root is the root,
 and `--package-name sbt/<project> --package-version 0`, where `<project>` is the
 directory of the sbt project that wrote it (the payload's path before its last
-`target/`) joined to the root's, `.` for the root's own, percent-encoded (`pkg_token`):
-`a/target/…` under the root `svc` converts as `sbt/svc/a`. Each project has its own
+`target/`) joined to the root's directory, the root's directory alone for its own
+`target/` (`.` at the repository root), percent-encoded (`pkg_token`): `a/target/…`
+under the root `svc` converts as `sbt/svc/a`. Each project has its own
 package, as each Maven module has its coordinate, so two projects that define one name
 keep a symbol each; the name depends on directories alone, so it holds from pass to
 pass. The root's `project/build.properties` decides whether it builds: sbt 1.9.0 to
@@ -565,12 +566,13 @@ host without the sandbox, where `LOOM_CODE_SANDBOX_REQUIRED` is not set, runs
 the build as a plain child process of the harness's user, which sees only that
 allowlist. `JVM_BUILD_TIMEOUT` is the seconds each Maven, Gradle, scip-java or sbt
 job may run (default 7200); a job past it is stopped, and its root's log is one line
-that names the limit. Every build resolves its dependencies into `JVM_M2` when
-it is set (default: a directory under the pass's temporary directory); the worker sets
-it to the entry's `m2/`, which it keeps across passes. Maven runs with `-U`, so a
-build looks again for a dependency an earlier pass of the entry did not find and
-for a newer snapshot instead of reusing what Maven cached there. With
-`JVM_HEAP_MB` set, an upload or `DELTA_OUT` run gives every JVM that heap and a
+that names the limit. Every Maven build resolves its dependencies into `JVM_M2` when
+it is set (default: a directory under the pass's temporary directory), except that in
+these modes without `JVM_HEAP_MB` an operator's `-Dmaven.repo.local` in `MAVEN_OPTS`
+wins. The worker sets `JVM_M2` to the entry's `m2/`, which it keeps across passes.
+Maven runs with `-U`, so a build looks again for a dependency an earlier pass of the
+entry did not find and for a newer snapshot instead of reusing what Maven cached there.
+With `JVM_HEAP_MB` set, an upload or `DELTA_OUT` run gives every JVM that heap and a
 temporary directory inside its root build's own directory (sbt's only inside the
 sandbox, where `jvm_env.sh` builds `SBT_OPTS`), as job mode does (below), so a rerun by
 hand builds within the worker's limits. In these modes each root's log
@@ -580,7 +582,8 @@ is the last MiB of its build's output; `JVM_LOG_DIR` keeps each there as
 Job mode (`JVM_JOB=1`, which needs `DELTA_OUT`; without it the harness exits 2)
 is the worker's: it runs the whole harness as one repository job, and every build
 runs directly inside that job behind `jvm_env.sh`, with no build-job helper, no
-nested sandbox and no worktree. The
+nested sandbox and no worktree, so the worker's job timeout bounds the builds and
+`JVM_BUILD_TIMEOUT` does not apply. The
 tree is the tier's own checkout, which the worker moves to `<head>` with a forced
 checkout and `git clean -ffdxq` before the job; the harness exits 2 when the
 checkout is at another commit, and only reads git there, since the job cannot
