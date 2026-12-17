@@ -8,6 +8,7 @@ the directory and the account lookup are faked."""
 
 from __future__ import annotations
 
+import itertools
 import time
 from types import SimpleNamespace
 from typing import Any
@@ -18,7 +19,7 @@ from fastapi import HTTPException
 from server.auth import authz, context, delegation, revocation
 from server.auth.delegation import DEFAULT_TTL_DAYS, delegate
 from server.auth.directory import ClassificationUnavailable
-from server.auth.jwt import AuthInfo, TokenError, mint_token, verify_token
+from server.auth.jwt import AuthInfo, AuthorizationClaims, TokenError, mint_token, verify_token
 from server.core import grant_cache
 from server.operations.base import Role, grant_rank
 
@@ -987,6 +988,94 @@ async def test_a_primary_scoped_token_writes_by_its_role_map(world) -> None:
     assert await _reaches(token, "b") and not await _reaches(token, "b", Role.WRITER)
     bound = _login(**{**token.__dict__, "write_namespaces": ("b",)})
     assert not await _reaches(bound, "a", Role.WRITER)
+
+
+def _claim(**kw: Any) -> delegation.Delegated:
+    """The claims of a token about to be minted."""
+    base: dict[str, Any] = {
+        "org": ORG,
+        "namespaces": ["a", "b", "c"],
+        "roles": [],
+        "ns_roles": None,
+        "write_namespaces": None,
+        "read_scope": "",
+        "read_user_id": "",
+        "ttl_seconds": None,
+        "parents": [],
+        "parent_subjects": [],
+        "parent_iats": [],
+        "creator": "",
+        "is_service_account": True,
+    }
+    return delegation.Delegated(**{**base, **kw})
+
+
+def test_writable_namespaces_answers_the_listed_names_writes_answers() -> None:
+    """`writes` is the gate's reading of one name; `writable_namespaces` answers it for
+    every listed name, for each shape of claim."""
+    answers: set[str] = set()
+    for namespaces, roles, ns_roles, creator, write_claim in itertools.product(
+        # A list, one that names `a` twice, and one that lists `*`.
+        (["a", "b", "c"], ["a", "b", "a"], ["a", "*"]),
+        ([], ["viewer"], ["writer"], ["admin"], ["platform_admin"]),
+        (
+            None,  # flat
+            {"a": "viewer", "b": "writer", "c": "admin"},
+            # Entries that are no grant role, `c` left out, and one that names `*`.
+            {"a": " Writer ", "b": "owner"},
+            {"a": "org_admin", "b": "writer", "*": "writer"},
+        ),
+        ("", "alice"),
+        (None, ["a", "x"], ["b", "*"]),
+    ):
+        claim = _claim(
+            namespaces=namespaces,
+            roles=roles,
+            ns_roles=ns_roles,
+            creator=creator,
+            write_namespaces=write_claim,
+        )
+        expected = {ns for ns in claim.namespaces if claim.writes(ns)}
+        assert set(claim.writable_namespaces()) == expected, claim
+        listed = set(claim.namespaces)
+        answers.add("none" if not expected else "all" if expected == listed else "some")
+    # The table holds each answer: an equality between two empty sets alone proves nothing.
+    assert answers == {"none", "some", "all"}
+
+
+@pytest.mark.parametrize("scoped", [False, True], ids=["flat", "ns_roles"])
+def test_writable_namespaces_builds_one_identity_and_scans_no_claim(
+    monkeypatch: pytest.MonkeyPatch, scoped: bool
+) -> None:
+    """One identity a call, and no reader that walks a claim once for each name asked."""
+    named = [f"team-{i:02d}" for i in range(20)]
+    claim = _claim(
+        namespaces=named,
+        roles=[] if scoped else ["writer"],
+        ns_roles=dict.fromkeys(named, "writer") if scoped else None,
+        write_namespaces=named[::2],
+        creator="alice",
+    )
+    calls: list[str] = []
+
+    def record(owner: Any, name: str) -> None:
+        """Stand in for `owner.name` with a recorder that answers the real function."""
+        real = getattr(owner, name)
+
+        def stand_in(*args: Any, **kwargs: Any) -> Any:
+            calls.append(name)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(owner, name, stand_in)
+
+    record(delegation.Delegated, "as_auth")
+    record(delegation, "ceiling_role")
+    for reader in ("effective_role", "can_access", "can_write"):
+        record(AuthorizationClaims, reader)
+    assert claim.writable_namespaces() == frozenset(named[::2])
+    assert calls == ["as_auth"]
+    # The recorders are the readers `writes` asks: one name there reaches them.
+    assert claim.writes(named[0]) and len(calls) > 2
 
 
 async def test_the_dev_mode_parent_is_a_flat_writer() -> None:
