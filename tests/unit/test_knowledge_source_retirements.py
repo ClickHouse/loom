@@ -1430,7 +1430,8 @@ def test_the_page_cursor_resumes_and_wraps(world: Any, library: Any, parked: Any
     parked.cursor = json.dumps(list(at))
     assert cleanup._after() == (at, ("", "", ""))
     # A position the stored cursor has no room for starts the scan over.
-    assert cleanup._cursor(at, ("A" * 64, "n" * 600, "s")) == json.dumps(list(at))
+    wide = "n" * cleanup.pass_context.MAX_CURSOR
+    assert cleanup._cursor(at, ("A" * 64, wide, "s")) == json.dumps(list(at))
 
 
 def test_a_raised_state_read_queues_nothing(

@@ -426,6 +426,18 @@ func (s *storedSession) exchangeResponse(resp *http.Response, entry sessionEntry
 		return refreshedTokens{}, false, err
 	}
 	if resp.StatusCode != 200 {
+		if resp.StatusCode == 403 && marked && code == "access_denied" {
+			// The server refuses this before it spends the token, and refuses a new
+			// sign-in too: the token is put back and the error names no sign-in.
+			reason := code
+			var description string
+			if json.Unmarshal(fields["error_description"], &description) == nil && description != "" {
+				reason = description
+			}
+			failure := authInvalid("session renewal was refused: " + reason)
+			failure.authUnspent = true
+			return refreshedTokens{}, false, failure
+		}
 		if resp.StatusCode == 401 || resp.StatusCode == 403 {
 			return refreshedTokens{}, false, authInvalid("session was refused; run `" + s.signIn() + "`")
 		}
