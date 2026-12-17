@@ -596,6 +596,7 @@ address, which the server sets and never serves.
 | `removal_not_recorded`           | Loom has not done the document action: a live head for `excluded`, no privacy removal record for the others |
 | `speaker_erasure_unknown`        | no speaker erasure the caller reads with this id covers the namespace                                       |
 | `speaker_erasure_failed`         | the erasure failed: resume it, or start one with `report_id`                                                |
+| `evidence_misplaced`             | `request_evidence` is sent for a removal request, or its reporter adds evidence to it                       |
 
 A declined request's `resolution_action.reason` is served on every read of the request,
 list rows included, whatever the target's state, while `reason` is withheld from a
@@ -607,10 +608,13 @@ decision that cites no document, and `speaker_erasure_unknown` one message for a
 is unknown, another org's, not a speaker erasure, not readable to the caller, or does not
 cover the namespace. `release` clears the action with the assignee, so no finisher
 resolves a request that is back in the queue, and `reopen` clears it with the rest of
-the resolution.
+the resolution. A removal request takes no evidence: what an admin did settles it, and a
+request waiting for evidence would keep its action while no finisher reads it.
 
 Each finisher writes the request's next version as its assignee, under the report's
-claim:
+claim. A speaker erasure's finisher that fails to write one request, such as a write
+fence not taken in time, logs it and goes on to the next, since the erasure's hooks do
+not run again:
 
 - `document_removals` calls `removal_requests.after_removals` once it writes privacy
   records `removed`, `purged` or `cancelled` (`privacy_remove`, `set_state` and each
@@ -647,7 +651,8 @@ claim:
   its waits, or the item's removal record), so one of the two sees the other. An update
   that records an erasure completed with documents waiting stores the completion in its
   `taken` version, and one whose erasure completed held since its read records it then
-  and reads the waits again, as the saga does. A failure
+  and reads the waits again, as the saga does. One whose erasure was abandoned since its
+  read hands the request back, as the abandonment does. A failure
   of this read is logged and the update answers its `taken` version, which a finisher
   or the admin's next resolve settles.
 

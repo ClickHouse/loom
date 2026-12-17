@@ -500,12 +500,17 @@ def test_erase_sends_the_removal_request_it_answers(
     assert out.splitlines()[-1] == (
         "Erasure 3f1c for removal request rep-9 started. Follow it with: loom erasure status 3f1c"
     )
-    # Without --report, none is named.
-    erase_spy({"erasure_id": "3f1d"})
+    # Without --report, none is named: the body the call posts holds no report_id.
+    from loom.erasure import speaker_request_from_preview
+
+    unnamed = erase_spy({"erasure_id": "3f1d"})
     code, _, _ = _erase(
         capsys, "--preview-file", str(path), "--requester", "r", "--confirm", "erase"
     )
     assert code == 0
+    [call] = unnamed.calls
+    preview = call.pop("preview")
+    assert "report_id" not in speaker_request_from_preview(preview, **call)
 
 
 def test_erase_refuses_a_keep_title_the_preview_does_not_list(

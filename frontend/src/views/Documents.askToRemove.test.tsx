@@ -63,12 +63,14 @@ const discussion = {
   next_turns_cursor: null,
 };
 
-function show() {
+const VIEWER = { namespace: "team", role: "viewer", status: "active", kind: "memory" } as MyNamespaceEntry;
+
+function show(myNamespaces: MyNamespaceEntry[] = [VIEWER]) {
   useStore.setState({
     identity: { ...PLACE, agent: "loom-ui" },
     view: "knowledge",
     whoami,
-    myNamespaces: [{ namespace: "team", role: "viewer", status: "active", kind: "memory" } as MyNamespaceEntry],
+    myNamespaces,
   });
   render(<Documents />);
   return userEvent.setup();
@@ -117,6 +119,20 @@ describe("Library: Ask to remove…", () => {
     await user.click(screen.getByRole("button", { name: "Actions for Planner notes" }));
     await screen.findByRole("menuitem", { name: "Preview" });
     expect(screen.queryByRole("menuitem", { name: ITEM })).toBeNull();
+  });
+
+  // Fails when the menu offers the request to a caller with no role on the row's place,
+  // who would learn only from the server's refusal, or hides it instead of saying why.
+  it("tells a caller with no role on the row's place what the request needs", async () => {
+    const user = show([]);
+    expect(await screen.findByText(RECORDING_LINKS_OFF)).toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: "Actions for Weekly sync" }));
+    const item = await screen.findByRole("menuitem", { name: ITEM });
+    expect(item).toHaveAttribute("aria-disabled", "true");
+    expect(item).toHaveAccessibleDescription("Needs viewer on team. An admin of it can grant that.");
+    await user.click(item);
+    expect(screen.queryByRole("dialog", { name: "Ask a namespace admin to remove this" })).toBeNull();
+    expect(requestRemoval).not.toHaveBeenCalled();
   });
 
   // Fails when a mirrored copy, served with no properties, offers a request the server

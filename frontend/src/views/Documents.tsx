@@ -83,7 +83,7 @@ import { CREATE_ONLY, type WriteConflict, changedSinceListed, conflictOf, overRe
 import { IconButton } from "../components/IconButton";
 import { LeaveOutOfChecks } from "../components/LeaveOutOfChecks";
 import { ListRow, Loading, LoadingSkeleton, PageHeader, TagList, Tip, Unavailable } from "../components/ui";
-import { canWrite, needsRole, useNamespaceRoleRead } from "../lib/namespaceRole";
+import { canWrite, needsRole, roleOnNamespace, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { ROLE_LOADING, callReason, needsLine, roleReason } from "../lib/callReason";
 import { useTrunkRepository, useTrunkWriterReason } from "../lib/trunkRepository";
 import { BusyButton } from "../components/ui/BusyButton";
@@ -1698,6 +1698,13 @@ export function Documents() {
   useEffect(() => {
     if (editReason) setEditEntry(null);
   }, [editReason]);
+  // Why a row's Ask to remove… is unavailable: the op's gate on the row's place, as the
+  // preview's button reads it.
+  const askReasonFor = (r: KnowledgeEntry): string | null => {
+    const ns = r.namespace || identity.namespace;
+    const read = { ...roleRead, role: roleOnNamespace(whoami, roleRead.rows, ns) };
+    return callReason("knowledge.reports.request_removal", read, whoami, ns);
+  };
   // The preview's writes: the previewed document's place's.
   const previewReason = previewEntry ? reasonFor(previewEntry) : writeReason;
   const previewNs = previewEntry ? placeOf(previewEntry).namespace : identity.namespace;
@@ -3065,6 +3072,7 @@ export function Documents() {
               activeTags={activeTags}
               actions={rowActions}
               writeReason={reasonFor(r)}
+              askReason={askReasonFor(r)}
               reviewOnly={!!repository}
               where={across ? (whereOf.get(placeOf(r).namespace) ?? null) : null}
               draggable={besideTree}
@@ -3702,6 +3710,8 @@ interface DocRowProps {
   /** Why the row's writes are unavailable (its place's role, or still loading), or null; they
    *  stay in the menu with it, and the row has no checkbox. */
   writeReason: string | null;
+  /** Why the caller cannot ask to remove the row (its place's role), or null. */
+  askReason: string | null;
   /** A repository's trunk: the row is listed, opened and copied, and its writes are not
    *  drawn. */
   reviewOnly: boolean;
@@ -3741,6 +3751,7 @@ const DocRow = memo(function DocRow({
   activeTags,
   actions,
   writeReason,
+  askReason,
   reviewOnly,
   where,
   draggable,
@@ -3793,7 +3804,14 @@ const DocRow = memo(function DocRow({
     },
     // Any reader of the row asks; the server reads the item as the caller reads it.
     ...(noun && askRemoval
-      ? [{ label: ASK_TO_REMOVE, icon: "trash", onSelect: () => askRemoval(r, noun) } satisfies RowMenuItem]
+      ? [
+          {
+            label: ASK_TO_REMOVE,
+            icon: "trash",
+            reason: askReason,
+            onSelect: () => askRemoval(r, noun),
+          } satisfies RowMenuItem,
+        ]
       : []),
     // Only a source's copy: a delete of one is undone by the next sync, an exclusion is not.
     ...(sourceOfTags(r.tags) && !reviewOnly

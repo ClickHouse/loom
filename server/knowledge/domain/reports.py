@@ -386,6 +386,16 @@ def check_resolution_action(
         )
 
 
+def removal_takes_no_evidence() -> ReportRefused:
+    """The refusal of an evidence request on a removal request, and of evidence its
+    reporter adds: what an admin did settles the request, and nothing evidence adds."""
+    return ReportRefused(
+        "a removal request takes no evidence; an admin resolves or declines it with"
+        " resolution_action",
+        reason="evidence_misplaced",
+    )
+
+
 def resolution_action_text(
     kind: str, ref: str, reason: str, address: str = "", *, saga_completed: bool = False
 ) -> str:

@@ -1015,8 +1015,9 @@ async def _built_version(
 ) -> dict[str, Any]:
     """The report's next version after a maintainer's action, before its links, version
     and time: the rules that depend on the stored report checked, then the action's
-    columns. A removal request takes `resolution_action` and never a reference; releasing
-    one clears its action, so no finisher resolves a report back in the queue."""
+    columns. A removal request takes `resolution_action`, never a reference or an
+    evidence request; releasing one clears its action, so no finisher resolves a report
+    back in the queue."""
     from server.knowledge.app import removal_requests  # in-body: it imports this module
 
     ra = input.resolution_action
@@ -1071,7 +1072,8 @@ async def handle_knowledge_reports_evidence(
     input: KnowledgeReportsEvidenceInput,
 ) -> KnowledgeReportsEvidenceOutput:
     """The reporter adds evidence to their own report; another caller is answered not
-    found. A report waiting for evidence goes back to its maintainer, or to the queue."""
+    found, and a removal request takes none. A report waiting for evidence goes back to
+    its maintainer, or to the queue."""
     await record_writes.require_rollout(every_replica_stores_reports, "knowledge reports")
     started_s = int(time.time())
     # Resolved before the read, so a refusal never says whether the report exists.
@@ -1083,6 +1085,8 @@ async def handle_knowledge_reports_evidence(
             raise busy()
         row = await _own_report(input, person)
         try:
+            if row["kind"] == "remove":
+                raise rules.removal_takes_no_evidence()
             evidence = rules.check_evidence(list(row["evidence"]) + input.evidence)
             state = rules.after_evidence(row["state"], row["assignee"])
         except rules.ReportRefused as e:

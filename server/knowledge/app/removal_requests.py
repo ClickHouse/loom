@@ -15,7 +15,8 @@ is resolved by what an admin did (`resolution_action`), never by a revision:
   finishes: its saga completed and no document of it waits on a legal hold (`after_saga`,
   from the saga, and `after_waits_done`, from the release of a hold's waits). It then
   resolves with its note replaced. A saga abandoned for good hands its requests back to
-  their assignees (`after_abandoned`).
+  their assignees (`after_abandoned`, and `settle_taken` for a request taken as it was
+  abandoned).
 - `declined`: dismissed with a reason the requester reads.
 
 The requester never reads a hold. The stored action also holds what the server sets and
@@ -36,6 +37,7 @@ from typing import Any, Literal
 from server.core.datetimes import naive_utc_now
 from server.core.errors import AuthInsufficientError, NotFoundError, ValidationError
 from server.erasure.app import hold_waits
+from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX
 from server.knowledge.api.models_reports import (
     KnowledgeReportsRequestRemovalInput,
     KnowledgeReportsRequestRemovalOutput,
@@ -59,8 +61,9 @@ _DISCUSSION_ORIGINS = ("meeting", "chat")
 _RECORD_KINDS = ("rule_added", "deleted_for_good")
 _GONE = ("removed", "purged")
 # Where a speaker erasure stands for the requests it answers: its saga is still running,
-# it completed with documents waiting on a legal hold, or it finished.
-type ErasureProgress = Literal["running", "held", "done"]
+# failed and waits for the recovery worker to resume it, was abandoned for good, completed
+# with documents waiting on a legal hold, or finished.
+type ErasureProgress = Literal["running", "failed", "abandoned", "held", "done"]
 
 
 def _not_recorded() -> rules.ReportRefused:
@@ -256,8 +259,10 @@ async def _cited_document(row: dict[str, Any]) -> str:
 
 def check_update(input: KnowledgeReportsUpdateInput) -> None:
     """What an update of a removal request may carry, before anything is read: no
-    reference or revision, and `resolution_action` with a resolve or a dismiss, in a
-    pairing `check_resolution_action` accepts."""
+    reference or revision, no evidence request, and `resolution_action` with a resolve or
+    a dismiss, in a pairing `check_resolution_action` accepts."""
+    if input.action == "request_evidence":
+        raise rules.removal_takes_no_evidence()
     if (
         input.resolution_kind
         or input.resolution_key
@@ -288,7 +293,7 @@ async def resolved_columns(
     `taken` with the caller as assignee while what was done has not finished (a running
     or held erasure, a removal record not yet `removed`). A held erasure's action records
     that its saga completed. A speaker erasure that finished also replaces the note,
-    which may quote the person."""
+    which may quote the person; one that failed or was abandoned is refused."""
     ref = ra.ref.strip()
     if ra.kind == "declined":
         return {
@@ -296,6 +301,11 @@ async def resolved_columns(
         }
     if ra.kind == "speaker_erasure":
         progress = await erasure_progress(row["org"], row["namespace"], ref)
+        if progress in ("failed", "abandoned"):
+            raise rules.ReportRefused(
+                "this erasure did not finish; resume it, or start one with report_id",
+                reason="speaker_erasure_failed",
+            )
         state: Literal["resolved", "taken"] = "resolved" if progress == "done" else "taken"
         text = rules.resolution_action_text(ra.kind, ref, "", saga_completed=progress == "held")
     else:
@@ -313,7 +323,8 @@ async def erasure_progress(org: str, namespace: str, erasure_id: str) -> Erasure
     """Where the speaker erasure `erasure_id` stands for a request in `namespace`. The
     erasure is read as the caller reads `erasure.status`: one refusal for an id that is
     unknown, another org's, not a speaker erasure, not readable to the caller, or whose
-    scope lacks the namespace, so the answer never says whether an id exists elsewhere."""
+    scope lacks the namespace, so the answer never says whether an id exists elsewhere.
+    A failed saga is `abandoned` once the recovery worker gave up on it."""
     from server.erasure.app import handlers as erasure_handlers
 
     st = await erasure_handlers.speaker_status_as_caller(erasure_id)
@@ -323,10 +334,8 @@ async def erasure_progress(org: str, namespace: str, erasure_id: str) -> Erasure
             reason="speaker_erasure_unknown",
         )
     if st.status == "failed":
-        raise rules.ReportRefused(
-            "this erasure did not finish; resume it, or start one with report_id",
-            reason="speaker_erasure_failed",
-        )
+        abandoned = (st.failure_reason or "").startswith(ABANDONED_REASON_PREFIX)
+        return "abandoned" if abandoned else "failed"
     if st.status != "completed":
         return "running"
     return "held" if await hold_waits.erasures_waiting(org, [erasure_id]) else "done"
@@ -371,15 +380,19 @@ async def settle_taken(
     """Read again what a `taken` version waits on, once it is written: the erasure or the
     removal record may have finished between the update's read and its write, and its
     finisher found nothing taken then. A held erasure's completion is recorded on the
-    request, as `after_saga` records it, and the waits read again, as it reads them.
-    Answers the last version written, None for none."""
+    request, as `after_saga` records it, and the waits read again, as it reads them; an
+    abandoned erasure hands the request back, as `after_abandoned` does. A saga still
+    running, or failed and resumed later, settles it itself. Answers the last version
+    written, None for none."""
     if kind != "speaker_erasure":
         return await settle_removal(org, namespace, report_id)
     try:
         progress = await erasure_progress(org, namespace, ref)
     except rules.ReportRefused:
         return None
-    if progress == "running":
+    if progress == "abandoned":
+        return await _hand_back(org, namespace, report_id, ref)
+    if progress in ("running", "failed"):
         return None
     if progress == "done":
         return await finish(org, namespace, report_id, ref)
@@ -404,7 +417,8 @@ async def _write_next_version(
         "version": int(row["version"]) + 1,
         "updated_at": naive_utc_now(),
     }
-    await reports.write_version(next_row, writer, started_s, {*reports.people_named(row), writer})
+    people = {*reports.people_named(row), *reports.people_named(next_row), writer}
+    await reports.write_version(next_row, writer, started_s, people)
     return next_row
 
 
@@ -482,12 +496,24 @@ type _RequestWrite = Callable[[str, str, str, str], Awaitable[dict[str, Any] | N
 async def _each_taken_by(org: str, erasure_id: str, write: _RequestWrite) -> int:
     """Call `write` on each removal request taken by the speaker erasure `erasure_id`, a
     page at a time: a page goes on after the last request of the one before, so a request
-    `write` leaves taken is read once. Answers how many versions it wrote."""
+    `write` leaves taken is read once. A write that fails (a write fence not taken in time,
+    a user erasure running) is logged and the next request still written, since the
+    erasure's hooks do not run again. Answers how many versions it wrote."""
     written, after = 0, ("", "")
     while True:
         page = await reports_store.taken_by_erasure(org, erasure_id, after=after)
         for namespace, report_id in page:
-            if await write(org, namespace, report_id, erasure_id) is not None:
+            try:
+                version = await write(org, namespace, report_id, erasure_id)
+            except Exception as e:  # noqa: BLE001 — one request's failure leaves the others
+                log.warning(
+                    "removal request %s not changed for erasure %s: %s",
+                    report_id,
+                    erasure_id,
+                    type(e).__name__,
+                )
+                continue
+            if version is not None:
                 written += 1
         if len(page) < reports_store.TAKEN_PAGE:
             return written

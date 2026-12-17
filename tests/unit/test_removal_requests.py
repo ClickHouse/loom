@@ -26,6 +26,7 @@ from server.erasure.app import handlers as erasure_handlers
 from server.erasure.app import hold_waits, speaker_saga
 from server.erasure.store import hold_waits as hold_waits_store
 from server.knowledge.api.models_reports import (
+    KnowledgeReportsEvidenceInput,
     KnowledgeReportsRequestRemovalInput,
     KnowledgeReportsUpdateInput,
 )
@@ -43,6 +44,8 @@ THREAD = "slack://T1/C0123ABCD/1700000000.123456"
 ERASURE = "3f1c2f0e-7b0a-4c59-9d0e-2a4c8f1e5b77"
 OTHER_ERASURE = "9a9a2f0e-7b0a-4c59-9d0e-2a4c8f1e5b77"
 ANA, OLGA, BOB = "ana@acme.com", "olga@acme.com", "bob@acme.com"
+# The failure reason of a saga the recovery worker abandoned (`recovery._abandon`).
+ABANDONED = "max_attempts (5) exceeded; last: purge: TimeoutError"
 # The reads the `world` fixture answers, as the server makes them (read at import, before
 # the unit conftest stubs the report store's).
 STATUS_AS_CALLER = erasure_handlers.speaker_status_as_caller
@@ -78,6 +81,8 @@ class _World:
         self.heads: dict[str, bool] = {}
         self.cited: dict[str, str] = {}
         self.copies_asked: list[Any] = []
+        # The people each fenced write waited for, in the order written.
+        self.fenced: list[set[str]] = []
 
     # reports_store
     async def latest(self, org: str, namespace: str, report_id: str, **_: Any) -> Any:
@@ -152,9 +157,18 @@ class _World:
         self.rows[report_id] = row
         return row
 
-    def erasure(self, erasure_id: str, status: str, namespaces: list[str], org: str = ORG) -> None:
+    def erasure(
+        self,
+        erasure_id: str,
+        status: str,
+        namespaces: list[str],
+        org: str = ORG,
+        failure_reason: str | None = None,
+    ) -> None:
         scope = json.dumps({"namespaces": namespaces, "emails": 1})
-        self.erasures[erasure_id] = SimpleNamespace(org=org, scope_value=scope, status=status)
+        self.erasures[erasure_id] = SimpleNamespace(
+            org=org, scope_value=scope, status=status, failure_reason=failure_reason
+        )
 
 
 def _record(state: str, kind: str = "privacy", uri: str = ADDRESS) -> Removal:
@@ -199,6 +213,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(record_writes, "claim", claim)
 
     async def fenced(row: dict[str, Any], started_s: int, people: set[str], **kw: Any) -> None:
+        w.fenced.append(set(people))
         await kw["insert"](row)
 
     monkeypatch.setattr(record_writes, "fenced_insert", fenced)
@@ -489,6 +504,24 @@ async def test_excluded_resolves_once_the_head_is_gone_and_keeps_the_address(
     assert served is not None and "address" not in served.model_dump()
 
 
+async def test_a_removal_request_takes_no_evidence(world: _World) -> None:
+    """Fails when a removal request is moved to wait for evidence, or takes its reporter's:
+    it keeps its action while no finisher reads it, and added evidence brings it back
+    taken with nothing left to resolve it."""
+    action = rules.resolution_action_text("speaker_erasure", ERASURE, "")
+    world.report(state="taken", assignee=OLGA, resolution_action=action)
+    with pytest.raises(ValidationError) as refused:
+        await _update(action="request_evidence", reason="which part of the call?")
+    assert _refused(refused) == "evidence_misplaced"
+    body = KnowledgeReportsEvidenceInput(
+        org=ORG, namespace=NS, report_id="rep-1", evidence=["run:r-1"]
+    )
+    with pytest.raises(ValidationError) as refused:
+        await reports_app.handle_knowledge_reports_evidence(body)
+    assert _refused(refused) == "evidence_misplaced"
+    assert world.inserts == []
+
+
 async def test_reopen_clears_the_action(world: _World) -> None:
     action = rules.resolution_action_text("excluded", "", "", ADDRESS)
     world.report(state="resolved", resolution_action=action, assignee=OLGA)
@@ -612,6 +645,26 @@ async def test_a_request_the_finisher_cannot_claim_is_read_once(
     world.held = False
     assert await app.finish_by_erasure(ORG, ERASURE) == 0
     assert world.reads == 2
+
+
+async def test_a_request_whose_write_fails_leaves_the_erasures_others_to_settle(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a finisher stops at the first request whose write raises (a write fence
+    not taken in time, a user erasure running): the erasure's hooks do not run again, and
+    every request after it would read that the words are being removed for good."""
+    _taken_by_erasure(world, "rep-1")
+    _taken_by_erasure(world, "rep-2")
+    insert = world.insert_version
+
+    async def first_fails(row: dict[str, Any], **kw: Any) -> None:
+        if row["report_id"] == "rep-1":
+            raise RuntimeError("the report fence was not taken in time")
+        await insert(row, **kw)
+
+    monkeypatch.setattr(reports_store, "insert_version", first_fails)
+    assert await app.finish_by_erasure(ORG, ERASURE) == 1
+    assert (world.rows["rep-1"]["state"], world.rows["rep-2"]["state"]) == ("taken", "resolved")
 
 
 async def test_an_abandoned_saga_hands_its_requests_back(world: _World) -> None:
@@ -752,15 +805,21 @@ async def test_a_settle_that_fails_answers_the_taken_version(
     assert world.rows["rep-1"]["state"] == "taken"
 
 
-def _completes_after_the_read(world: _World, monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """The saga completes after the update's read of the erasure and before its settle's."""
+def _ends_after_the_read(
+    world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    status: str = "completed",
+    failure_reason: str | None = None,
+) -> list[str]:
+    """The saga ends in `status` after the update's read of the erasure and before its
+    settle's."""
     real = app.erasure_progress
     calls: list[str] = []
 
     async def first_running(org: str, namespace: str, erasure_id: str) -> Any:
         calls.append(erasure_id)
         if len(calls) == 2:
-            world.erasures[ERASURE].status = "completed"
+            world.erasure(ERASURE, status, [NS], failure_reason=failure_reason)
         return await real(org, namespace, erasure_id)
 
     monkeypatch.setattr(app, "erasure_progress", first_running)
@@ -772,7 +831,7 @@ async def test_an_erasure_that_completes_between_the_read_and_the_write_is_settl
 ) -> None:
     world.report(remove_what="my_words")
     world.erasure(ERASURE, "in_progress", [NS])
-    calls = _completes_after_the_read(world, monkeypatch)
+    calls = _ends_after_the_read(world, monkeypatch)
     out = await _update(
         action="resolve", resolution_action={"kind": "speaker_erasure", "ref": ERASURE}
     )
@@ -788,7 +847,7 @@ async def test_an_erasure_that_completes_held_between_the_read_and_the_write_is_
     world.report(remove_what="my_words")
     world.erasure(ERASURE, "in_progress", [NS])
     world.waiting = {ERASURE}
-    _completes_after_the_read(world, monkeypatch)
+    _ends_after_the_read(world, monkeypatch)
     out = await _update(
         action="resolve", resolution_action={"kind": "speaker_erasure", "ref": ERASURE}
     )
@@ -797,6 +856,29 @@ async def test_an_erasure_that_completes_held_between_the_read_and_the_write_is_
     world.waiting = set()
     await app.after_waits_done(ORG, [ERASURE])
     assert world.rows["rep-1"]["state"] == "resolved"
+
+
+@pytest.mark.parametrize(
+    ("failure_reason", "handed_back"), [(ABANDONED, True), ("purge: TimeoutError", False)]
+)
+async def test_an_erasure_abandoned_between_the_read_and_the_write_hands_the_request_back(
+    world: _World, monkeypatch: pytest.MonkeyPatch, failure_reason: str, handed_back: bool
+) -> None:
+    """Fails when the settle of an update that read the saga running leaves the request
+    taken by it once the recovery worker abandoned the saga: `after_abandoned` read the
+    requests before the update's write, no hook of the erasure runs again, and the
+    requester would read that their words are being removed for good. A run that failed
+    and is resumed keeps the request: its completion or abandonment settles it."""
+    world.report(remove_what="my_words")
+    world.erasure(ERASURE, "in_progress", [NS])
+    _ends_after_the_read(world, monkeypatch, "failed", failure_reason)
+    out = await _update(
+        action="resolve", resolution_action={"kind": "speaker_erasure", "ref": ERASURE}
+    )
+    stored = world.rows["rep-1"]
+    assert (out.state, stored["state"]) == ("taken", "taken")
+    assert (stored["resolution_action"] == "") is handed_back
+    assert out.version == stored["version"] == (5 if handed_back else 4)
 
 
 @pytest.mark.parametrize(
@@ -819,9 +901,10 @@ async def test_an_erasure_the_caller_may_not_name_is_one_refusal(world: _World, 
     assert world.inserts == []
 
 
-async def test_a_failed_erasure_is_refused(world: _World) -> None:
+@pytest.mark.parametrize("failure_reason", ["purge: TimeoutError", ABANDONED])
+async def test_a_failed_erasure_is_refused(world: _World, failure_reason: str) -> None:
     world.report(remove_what="my_words")
-    world.erasure(ERASURE, "failed", [NS])
+    world.erasure(ERASURE, "failed", [NS], failure_reason=failure_reason)
     with pytest.raises(ValidationError) as refused:
         await _update(
             action="resolve", resolution_action={"kind": "speaker_erasure", "ref": ERASURE}
@@ -860,6 +943,21 @@ async def test_an_erasure_takes_an_open_request_and_hands_it_back_on_failure(
     await app.release_for_erasure(report, ERASURE)
     row = world.rows["rep-1"]
     assert (row["state"], row["assignee"], row["resolution_action"]) == (state, assignee, "")
+
+
+async def test_a_hand_back_waits_for_the_erasure_of_the_admin_it_names_again(
+    world: _World,
+) -> None:
+    """Fails when the write that hands a request back to the admin who held it waits only
+    for the people the taken version names: that admin's erasure run since the take would
+    not hold it, and their name would be stored again after the scrub."""
+    world.report(state="taken", assignee=BOB)
+    world.person = OLGA
+    report = await app.report_for_erasure(ORG, [NS], "rep-1")
+    await app.take_for_erasure(report, ERASURE)
+    await app.release_for_erasure(report, ERASURE)
+    assert world.rows["rep-1"]["assignee"] == BOB
+    assert BOB in world.fenced[-1]
 
 
 async def test_a_newer_erasure_takes_over_a_request_and_resolves_it(world: _World) -> None:
