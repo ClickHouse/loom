@@ -4,7 +4,8 @@
 closes the Postgres pool a call opened on this event loop (under the Postgres authority).
 `run` awaits one call inside it on a loop of its own, for a test that is not async. A pool
 left on a loop makes the next loop's `pg.close_pool` refuse ("Another event loop still
-owns Postgres state"), so every in-process store call of a test goes through one of them.
+owns Postgres state"), so every in-process store call of a test goes through one of them,
+and the suite closes the pool a test left on the shared loop at its teardown (conftest).
 """
 
 from __future__ import annotations

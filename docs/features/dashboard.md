@@ -1723,8 +1723,8 @@ The Library (`/library`) holds knowledge documents. There a person can:
   retired or deleted for good and how many would stay because a person stood behind
   them (`knowledge.inspect` `decisions_of`; `knowledge.source.inspect` `decisions`), and
   a restore's notice counts the decisions it brought back;
-- list a namespace's or a collection's deleted documents with **Recently deleted**
-  beside the sort (`knowledge.list` `deleted_only`; on All documents it stays in view,
+- list a namespace's or a collection's deleted documents with **Recently deleted**, an
+  icon beside **Dates** (`knowledge.list` `deleted_only`; on All documents it stays in view,
   unavailable with its reason): newest first, each with why it was deleted, by whom for
   a writer, and what a restore brings back of its decisions, with a search over the
   rows read and **Load more**. **Restore** brings one back; **Restore…** first says the
@@ -2409,12 +2409,11 @@ starters without a question field. If an invalid provider or budget configuratio
 draft editable while **Ask** and **Edit** remain blocked; correcting the
 configuration lets the caller continue with that draft.
 
-With auth off, a server that has not read its token revocation list or signing keys from
-ClickHouse recently (`revocation_list_unready` or `signing_keyring_unready`) says "Chat
-can't answer yet", and the state clears once the server reads them. The panel, the
-launcher's tooltip ("token state out of date") and the Assistant row in Health say so in
-place of the configuration wording; otherwise the state behaves as an invalid
-configuration does.
+With auth off, a server that has not read its token revocation list or signing keys recently
+(`revocation_list_unready` or `signing_keyring_unready`) says "Chat can't answer yet", and
+the state clears once the server reads them. The panel, the launcher's tooltip ("token state
+out of date") and the Assistant row in Health say so in place of the configuration wording;
+otherwise the state behaves as an invalid configuration does.
 
 **Why it cannot answer** is said for the person reading it, with a link only for someone who
 can open the page it names: the assistant disabled, unconfigured or failing its configuration

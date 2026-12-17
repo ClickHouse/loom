@@ -50,6 +50,7 @@ from tests.integration._eventually import (
 )
 from tests.integration._resources import (
     decided_nothing_for_a_writer,
+    past_rate_limit,
     past_rate_limit_sync,
     unique_org,
 )
@@ -261,6 +262,7 @@ _REFUSES_A_SCOPED_TOKEN: dict[str, str] = {
     "code.repo.add": "adding a repository is closed to a token scoped to namespaces",
     "code.repo.remote_branches": "the read that prepares code.repo.add",
     "erasure.export": "names a scope, not a namespace, so the gate has none to check",
+    "erasure.speaker_preview": "names a list of namespaces, which its handler checks one by one",
 }
 # blacklist / erasure / grants: each is seeded with a canary and probed as
 # tenant B. The id-addressed ops (blacklist.remove / sweep, erasure.status)
@@ -603,6 +605,12 @@ def _synth_payload(model: type, *, seed: _Seed, namespace: str) -> dict[str, Any
     if "since" in model.model_fields and model.model_fields["since"].is_required():
         # A window that opens an hour before the call: the walk reaches an op that needs one.
         hints["since"] = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    if "identifiers" in model.model_fields:
+        # erasure.speaker_preview: one person, by email, in the namespace probed.
+        hints["namespaces"] = [namespace]
+        hints["identifiers"] = {"emails": ["canary@example.com"]}
+        # Its optional selection is the preview's own, not a worker source's resources.
+        del hints["selection"]
     out: dict[str, Any] = {}
     for fname, field in model.model_fields.items():
         literal = typing.get_args(field.annotation)
@@ -3139,7 +3147,10 @@ async def test_a_meetings_attendee_who_reads_only_the_decision_confirms_it_learn
 
         seen = (await post(ana, "memory.get_by_id", {"memory_id": memory_id})).json()
         assert (seen["origin"], seen["caller_participant"]) == ("meeting", True), seen
-        assert seen["review_actions"] == ["confirm"] and seen["review_refusals"] == {}, seen
+        assert seen["review_actions"] == ["confirm"], seen
+        # A reader is refused the edit and the mark-wrong a writer makes.
+        writer_only = {"correct": "writer_required", "reject": "writer_required"}
+        assert seen["review_refusals"] == writer_only, seen
         assert (seen["quote"]["link"], seen["quote"]["permalink"]) == ("", ""), seen["quote"]
         confirm = {"memory_id": memory_id, "action": "confirm"}
         confirm["if_match_sha256"] = seen["content_sha256"]
@@ -3148,7 +3159,7 @@ async def test_a_meetings_attendee_who_reads_only_the_decision_confirms_it_learn
         assert (out.json()["participant"], out.json()["namespace"]) == (True, ns_y), out.text
 
         other = (await post(cy, "memory.get_by_id", {"memory_id": memory_id})).json()
-        assert other["review_refusals"] == {"confirm": "not_participant"}, other
+        assert other["review_refusals"] == {"confirm": "not_participant", **writer_only}, other
         said = other["review_refusal_text"]["confirm"]
         assert cy in said and ana not in said, said  # Ana is named as the confirmer only
         refused = await post(cy, "decision.review", confirm)
@@ -12668,7 +12679,7 @@ def test_a_token_scoped_to_namespaces_reads_only_their_audit_rows(
         assert nonce not in r.text
 
 
-def test_only_the_namespace_s_admin_checks_one_of_its_documents(
+async def test_only_the_namespace_s_admin_checks_one_of_its_documents(
     control_plane_url: str, mint_test_token
 ) -> None:
     """`audit.list` with `document` answers a viewer of the namespace AUTH_INSUFFICIENT,
@@ -12678,24 +12689,30 @@ def test_only_the_namespace_s_admin_checks_one_of_its_documents(
     org, other, nonce = unique_org("leak-check-doc"), unique_org("leak-check-doc"), _canary()
     ns, uri = f"legal-{nonce}", f"docs://{nonce}.pdf"
     row = RemovedRow(org, ns, uri, "other_document", None, "retention", "")
-    _in_process.run(lambda: audit_removed([row], event_type=REMOVED, pass_id="p_1", actor="w:t"))
-    check = {"namespace": ns, "document": uri, "limit": 100}
+    async with _in_process.stores():
+        await audit_removed([row], event_type=REMOVED, pass_id="p_1", actor="w:t")
+    check = {"org": org, "namespace": ns, "document": uri, "limit": 100}
     admin = mint_test_token(org=org, namespaces=[ns], roles=["admin", "writer"], subject="ana")
-    wait_until(
-        lambda: (
-            _past_own_pace(control_plane_url, admin, "audit.list", {"org": org, **check})
-            .json()
-            .get("rows")
-        ),
-        description="the owner's admin to find the removal",
-    )
     viewer = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="val")
-    r = _past_own_pace(control_plane_url, viewer, "audit.list", {"org": org, **check})
-    assert r.status_code == 403 and r.json()["detail"]["code"] == "AUTH_INSUFFICIENT", r.text[:300]
     stranger = mint_test_token(
         org=other, namespaces=["*"], roles=["admin", "writer"], subject="eve"
     )
-    r = _past_own_pace(control_plane_url, stranger, "audit.list", {"org": org, **check})
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=30.0) as c:
+
+        async def checked(token: str) -> httpx.Response:
+            headers = {"Authorization": f"Bearer {token}"}
+            return await past_rate_limit(
+                lambda: c.post("/v1/audit.list", json=check, headers=headers)
+            )
+
+        async def admin_rows() -> list[Any]:
+            return (await checked(admin)).json().get("rows")
+
+        await eventually(admin_rows, description="the owner's admin to find the removal")
+        r = await checked(viewer)
+        assert r.status_code == 403, r.text[:300]
+        assert r.json()["detail"]["code"] == "AUTH_INSUFFICIENT", r.text[:300]
+        r = await checked(stranger)
     assert nonce not in r.text, f"another org's admin reads the check: {r.text[:300]}"
     assert r.status_code in (200, 403), r.text[:300]
     if r.status_code == 200:
@@ -13376,7 +13393,7 @@ def test_a_users_erasure_hides_a_restricted_namespaces_holds_from_an_org_admin(
     }, both
 
 
-def test_a_speaker_preview_shows_nothing_past_the_callers_reach(
+async def test_a_speaker_preview_shows_nothing_past_the_callers_reach(
     control_plane_url: str, ch_client: Any, mint_test_token: Any
 ) -> None:
     """A person's words sit in a transcript of namespace A, a decision of namespace B
@@ -13425,7 +13442,8 @@ def test_a_speaker_preview_shows_nothing_past_the_callers_reach(
         )
         return planning, key, memory_id, interview
 
-    planning, key, memory_id, interview = _in_process.run(seed)
+    async with _in_process.stores():
+        planning, key, memory_id, interview = await seed()
 
     def preview(tok: str, namespaces: list[str]) -> httpx.Response:
         return httpx.post(
@@ -13483,7 +13501,7 @@ def test_a_speaker_preview_shows_nothing_past_the_callers_reach(
     assert [t["source_uri"] for t in vault_block["titles_naming"]] == [interview]
 
 
-def test_a_speaker_saga_over_a_restricted_namespace_shows_only_to_its_readers(
+async def test_a_speaker_saga_over_a_restricted_namespace_shows_only_to_its_readers(
     control_plane_url: str, ch_client: Any, mint_test_token: Any
 ) -> None:
     """A speaker erasure over namespace A and restricted namespace R, requested by an
@@ -13519,7 +13537,8 @@ def test_a_speaker_saga_over_a_restricted_namespace_shows_only_to_its_readers(
             vault, f"Interview {tag}", [("Ana Ruiz", "I start in March.")], [ana]
         )
 
-    _in_process.run(seed)
+    async with _in_process.stores():
+        await seed()
 
     def token(subject: str, namespaces: list[str], roles: list[str]) -> str:
         return mint_test_token(
@@ -13539,13 +13558,23 @@ def test_a_speaker_saga_over_a_restricted_namespace_shows_only_to_its_readers(
         {"request": {"org": org, **request}, "answer": answer}, requester="ops@example.com"
     )
     erasure_id = ok(vera, "erasure.request", body)["erasure_id"]
-    status: dict[str, Any] = {}
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=30.0) as c:
 
-    def ended() -> bool:
-        status.update(ok(vera, "erasure.status", {"erasure_id": erasure_id}))
-        return status.get("status") in ("completed", "failed", "abandoned")
+        async def ended() -> dict[str, Any]:
+            got = await past_rate_limit(
+                lambda: c.post(
+                    "/v1/erasure.status",
+                    json={"org": org, "erasure_id": erasure_id},
+                    headers={"Authorization": f"Bearer {vera}"},
+                )
+            )
+            assert got.status_code == 200, f"erasure.status: {got.text[:500]}"
+            status: dict[str, Any] = got.json()
+            return status if status.get("status") in ("completed", "failed", "abandoned") else {}
 
-    wait_until(ended, max_wait=420, interval=2, description="the speaker saga's end")
+        status = await eventually(
+            ended, max_wait=420, interval=2, description="the speaker saga's end"
+        )
     assert status["status"] == "completed", status
 
     def sees(tok: str) -> tuple[bool, bool]:
@@ -13570,7 +13599,7 @@ def test_a_speaker_saga_over_a_restricted_namespace_shows_only_to_its_readers(
     assert sees(vera) == (True, True)
 
 
-def test_words_kept_out_answer_only_the_admins_of_their_namespace(
+async def test_words_kept_out_answer_only_the_admins_of_their_namespace(
     control_plane_url: str, mint_test_token: Any
 ) -> None:
     """A words-kept-out entry names its erasure and reference to an admin of its namespace
@@ -13608,7 +13637,8 @@ def test_words_kept_out_answer_only_the_admins_of_their_namespace(
             counts={"emails": 1, "slack_user_ids": 0, "speaker_names": 0},
         )
 
-    _in_process.run(seed)
+    async with _in_process.stores():
+        await seed()
 
     def token(name: str, namespaces: list[str], roles: list[str]) -> str:
         subject = f"{name}-{nonce[-6:]}@example.com"

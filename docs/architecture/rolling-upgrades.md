@@ -44,8 +44,10 @@ the new build's first boot copies each one's live ClickHouse rows before the pro
 or leads workers (rule 335, [how a table moves](storage-layout.md#how-a-table-moves)). The
 KeeperMap `oauth_signin_state` is read by one streamed statement cut into pages, since every
 read of it lists the whole table in Keeper, and each page's keys are dropped from Keeper
-once Postgres holds them, so a step cut short reads only the keys not yet moved.
-ClickHouse-only reads and writes those tables in ClickHouse as before.
+once Postgres holds them, so a step cut short reads only the keys not yet moved. Once the
+signing keys are copied, their ClickHouse rows are deleted, so no key sealed under a root a
+later reseal retires stays where the reseal no longer reaches. ClickHouse-only reads and
+writes those tables in ClickHouse as before.
 
 ## The rules
 
@@ -6545,7 +6547,7 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      a process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names nine steps: `queue_carried:delete_version_checks`,
+     the start runs them first. N names ten steps: `queue_carried:delete_version_checks`,
      which carries the owed delete_version checks into Postgres jobs (rule 323),
      `run_claims_copied`, which copies the run id claims (rule 343),
      `queue_carried:knowledge_uploads`, which copies the knowledge uploads (rule 356),
@@ -6555,13 +6557,14 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      383), `table_copied:auth_attempts`, which copies the attempt counts each kind still
      counts into Postgres `auth_attempts`, `table_copied:oauth_signin_state`, which copies
      the KeeperMap's unexpired sign-in keys into Postgres and drops every key from Keeper,
-     and `queue_carried:memory_extraction_queue`, which copies the deferred extraction
-     requests (rule 402). A step may be added only by a release whose upgrade is a full
-     stop: a process of the build before it would run sagas while the step copies. N is the
-     first release after 1.4, whose upgrade is a full stop, so no N-1 process runs beside
-     N's first boot.
-     Under the ClickHouse authority N runs no step and reads no record. A rollback is the
-     full stop's restore; N-1 ignores the table. `tests/unit/test_mode_steps.py` and
+     `queue_carried:memory_extraction_queue`, which copies the deferred extraction requests
+     (rule 402), and `table_copied:signing_keys`, which copies every signing key, retirement
+     and the root's record into Postgres and deletes the copied rows from ClickHouse. A step
+     may be added only by a release whose upgrade is a full stop: a process of the build
+     before it would run sagas while the step copies. N is the first release after 1.4,
+     whose upgrade is a full stop, so no N-1 process runs beside N's first boot. Under the
+     ClickHouse authority N runs no step and reads no record. A rollback is the full stop's
+     restore; N-1 ignores the table. `tests/unit/test_mode_steps.py` and
      `tests/integration/test_mode_steps_pg.py` check the steps and the gate; the
      mixed-version gate does not check this rule.
 
@@ -7882,7 +7885,30 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      no guard and no sender, as N-1. A rollback is the full stop's restore; N-1 does not
      read the table. The mixed-version gate does not check this rule.
 
-405. **A platform-admin route names no org that refuses its caller** (no migration):
+405. **A refusal of the gates names the scope a request sent as one quoted name** (no
+     migration, no stored form): N's role gate, collection gate, member claim, history
+     policy and code or tracker index refusals name the org and namespace the request
+     sent as `'<org>/<namespace>'`, between single quotes with each quote mark,
+     backslash, control character, separator and character that renders as nothing
+     written as an escape, and as `(name not shown)` when the pair cannot be listed or
+     its quoted form is past the same bound; N-1 names it bare and always. N words the
+     refusal of a claim capped at its subject's grant `the reach of this token on …`.
+     `IDENTITY_INCOMPLETE`, `RATE_LIMITED`, `UNKNOWN_BRANCH`, the refusal of branches
+     that could not be checked and the transports' own errors that quote a name the
+     caller sent read the same on both builds for a name that can be listed, holds no
+     quote mark and no character that renders as nothing, and whose quoted form is
+     within the bound; N writes a name that holds one by the same rule, and
+     `(name not shown)` for one that cannot be listed or whose quoted form is past
+     the bound. Codes, statuses and fields are the same on both builds, except for a
+     name that cannot be listed: N's index refusal has no `namespace` field and N's
+     `UNKNOWN_BRANCH` has an empty `branch`. A client reads the code and the fields,
+     never the words. The ledger row's error text is built from the text each build
+     answers, within the same 200 characters, so the same refused call can read
+     differently on the two builds. No fleet gate, and a rollback leaves nothing
+     behind. `tests/unit/test_refusal_scope_names.py` checks N's answers. The
+     mixed-version gate does not check this rule.
+
+406. **A platform-admin route names no org that refuses its caller** (no migration):
      N's `workers.status` serves the text of a worker's pass (`last_error`, `namespace`
      and the strings of `last_outcome` and `detail`) where every org of the namespace
      directory admits the caller, and each worker's state, failure class, counts and

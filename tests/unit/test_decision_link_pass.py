@@ -11,6 +11,7 @@ from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -22,6 +23,7 @@ from server.knowledge.app.mark_writes import WavePlan
 from server.knowledge.domain import marks
 from server.knowledge.domain.document_links import target_key
 from server.knowledge.store import document_links, document_marks
+from server.knowledge.workers import doc_decision_links
 from server.memory.app import decision_targets
 from server.memory.app.decision_targets import KeyState
 from server.memory.domain.upstream import (
@@ -30,7 +32,8 @@ from server.memory.domain.upstream import (
     DecisionLapses,
     LapseCursor,
 )
-from server.workers import pass_context
+from server.settings import settings
+from server.workers import pass_context, registry
 from server.workers.pass_context import MAX_CURSOR
 
 ORG = "acme"
@@ -619,6 +622,27 @@ async def test_an_evicted_target_still_bounds_the_low_water_mark(
     assert set(dlp._THROUGH) == {(ORG, "b")}
 
 
+async def test_the_bounds_and_failure_counts_keep_to_the_targets_the_probes_list(
+    world: World,
+) -> None:
+    """Fails when `_THROUGH`, `_FAILS` or `_FAILED_NOW` keeps a target the probes no
+    longer list: across many orgs and namespaces they grow with the targets read, not
+    with every target the process ever checked."""
+    orgs = [f"o{i}" for i in range(10)]
+    world.probes = {o: {f"n{j}": 1 for j in range(10)} for o in orgs}
+    world.failing = {("o0", "n0")}
+    await dlp.run()
+    assert len(dlp._THROUGH) == 99 and len(dlp._FAILS) == 100
+    assert dlp._FAILED_NOW == {("o0", "n0")}
+    _later(world)
+    world.probes = {o: {f"m{j}": 1 for j in range(3)} for o in orgs}
+    world.failing = {("o1", "m1")}
+    await dlp.run()
+    targets = {(o, f"m{j}") for o in orgs for j in range(3)}
+    assert set(dlp._THROUGH) == targets - {("o1", "m1")} and set(dlp._FAILS) == targets
+    assert dlp._FAILED_NOW == {("o1", "m1")} and dlp._FAILS[("o1", "m1")] == 1
+
+
 async def test_a_sweep_made_entry_does_not_lower_the_low_water_mark(world: World) -> None:
     t0 = _epoch(NOW) - 600
     world.cursor = json.dumps({"w": t0})
@@ -679,6 +703,34 @@ async def test_a_refused_org_is_not_checked_or_swept(world: World) -> None:
     await dlp.run()
     assert all(c[1] != (ORG, NS) for c in world.calls if c[0] == "lease")
     assert all(c[1][0] != NS for c in world.calls if c[0] == "linked_slice")
+
+
+@pytest.mark.parametrize(("interval", "checked"), [(45, 1), (60, 2)])
+async def test_the_row_runs_the_pass_at_its_interval_and_stops_by_its_deadline(
+    world: World, monkeypatch: pytest.MonkeyPatch, interval: int, checked: int
+) -> None:
+    """Fails when the `doc_decision_links` row runs another pass, runs with the document
+    anchors off, or does not take its cadence and its pass deadline (four intervals) from
+    `code_doc_decision_links_interval_seconds`: no namespace starts past 80% of it."""
+    monkeypatch.setattr(settings, "code_doc_anchors_enabled", False)
+    assert dlp.WORKER not in registry.enabled_worker_names()
+    monkeypatch.setattr(settings, "code_doc_anchors_enabled", True)
+    monkeypatch.setattr(settings, "code_doc_decision_links_interval_seconds", interval)
+    assert dlp.WORKER in registry.enabled_worker_names()
+    spec = registry.worker_spec(dlp.WORKER)
+    assert (spec.interval_seconds, spec.pass_callable) == (interval, doc_decision_links.run_pass)
+    clock = [0.0]
+    monkeypatch.setattr(dlp, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    check = dlp.check_namespace
+
+    async def slow(*a: Any, **kw: Any) -> None:
+        await check(*a, **kw)
+        clock[0] += 150  # past 80% of the 180 s deadline of 45 s, within the 240 s of 60 s
+
+    monkeypatch.setattr(dlp, "check_namespace", slow)
+    world.probes = {ORG: {"a": 1, "b": 1}}
+    out = await spec.pass_callable()
+    assert out["namespaces"] == checked
 
 
 async def test_pass_times_are_naive_utc(world: World) -> None:
