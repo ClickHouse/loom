@@ -1853,15 +1853,11 @@ async def test_a_redact_reaches_a_revision_by_its_metadata(
         {"memory_id": first["memory_id"], "version": first["version"], "reason": "leak"},
     )
     assert r.status_code == 200 and r.json()["redacted"] is True, r.text
-    marked = await pg_conn.fetchrow(
-        "SELECT redacted_at IS NOT NULL AS redacted, redaction_reason, "
-        f"coalesce(row->>'value', '') AS value FROM loom.memory_revisions {at}",
-        org,
-        ns,
-        first["version"],
+    (marked,) = await stored_rows(
+        pg_conn, "memory_revisions", at.removeprefix("WHERE "), org, ns, first["version"]
     )
-    assert marked["redacted"] and marked["redaction_reason"].startswith("leak")
-    assert "hunter2" not in marked["value"]
+    assert marked["redacted_at"] is not None and marked["redaction_reason"].startswith("leak")
+    assert "hunter2" not in str((marked["row"] or {}).get("value"))
 
 
 async def test_a_redact_scrubs_the_postgres_journal_and_the_clickhouse_history(
@@ -1876,13 +1872,8 @@ async def test_a_redact_scrubs_the_postgres_journal_and_the_clickhouse_history(
     )
     assert r.status_code == 200, r.text
     assert r.json()["redacted"] is True, r.json()
-    stored = await pg_conn.fetch(
-        "SELECT version, row->>'value' AS value FROM loom.memory_revisions "
-        "WHERE org = $1 AND namespace = $2 ORDER BY seq",
-        org,
-        ns,
-    )
-    assert [(x["version"], "hunter2" in (x["value"] or "")) for x in stored] == [
+    stored = await stored_rows(pg_conn, "memory_revisions", "org = $1 AND namespace = $2", org, ns)
+    assert [(x["version"], "hunter2" in str((x["row"] or {}).get("value"))) for x in stored] == [
         (first["version"], False),
         (stored[1]["version"], False),
     ]
@@ -4041,8 +4032,11 @@ async def test_a_redaction_scrubs_the_copies_of_its_version_on_the_key(
 ) -> None:
     """A touch and the delete copied the redacted version's text: the transaction scrubs
     them with it, in the journal and in the key's tombstoned head, and returns them, on a
-    retry too."""
+    retry too. The copies keep the first call's time and reason, which the retry hands
+    ClickHouse's scrub; the named version takes the retry's, which ClickHouse has from the
+    call, so it is not handed over."""
     from server.core import pg
+    from server.core.datetimes import to_naive_utc_second
     from server.memory.store import pg_memory
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
@@ -4063,28 +4057,36 @@ async def test_a_redaction_scrubs_the_copies_of_its_version_on_the_key(
             int(first["version"]),
         )
     ]
+    key = (org, ns, "a", "-", "-", "k")
+    first_at = datetime.now(UTC) - timedelta(minutes=1)
+    retry_at = datetime.now(UTC)
     try:
-        _, copies = await pg_memory.redact(
-            (org, ns, "a", "-", "-", "k"),
+        redacted = await pg_memory.redact(
+            key,
             first["memory_id"],
             int(first["version"]),
-            when=datetime.now(UTC),
-            reason_blob="",
+            when=first_at,
+            reason_blob="first",
             head=None,
         )
         # A retry after a ClickHouse step failed names the same copies again; they keep
         # the first call's reason, the named version takes the retry's.
-        _, again = await pg_memory.redact(
-            (org, ns, "a", "-", "-", "k"),
+        again = await pg_memory.redact(
+            key,
             first["memory_id"],
             int(first["version"]),
-            when=datetime.now(UTC),
+            when=retry_at,
             reason_blob="retry",
             head=None,
         )
     finally:
         await pg.close_pool()
-    assert copies == again == later and len(later) == 2
+    assert redacted.copies == again.copies == later and len(later) == 2
+    assert redacted.held == []  # every version it reached took its stamp
+    mid = str(uuid.UUID(first["memory_id"]))
+    assert sorted(again.held) == [
+        pg_memory.Stamp(mid, v, to_naive_utc_second(first_at), "first") for v in later
+    ]
     reasons = {
         int(r["version"]): r["reason"]
         for r in await pg_conn.fetch(
@@ -4094,7 +4096,7 @@ async def test_a_redaction_scrubs_the_copies_of_its_version_on_the_key(
             ns,
         )
     }
-    assert reasons == {int(first["version"]): "retry", **{v: "" for v in later}}
+    assert reasons == {int(first["version"]): "retry", **dict.fromkeys(later, "first")}
     texts = await stored_rows(pg_conn, "memory_revisions", "org = $1 AND namespace = $2", org, ns)
     assert all("4711" not in str((r["row"] or {}).get("value")) for r in texts)
     assert "4711" not in str((await _head_row(pg_conn, org, ns)).get("value"))
@@ -4452,7 +4454,7 @@ async def test_a_redaction_leaves_another_key_holding_the_same_id_alone(
         ns,
     )
     try:
-        _, copies = await pg_memory.redact(
+        redacted = await pg_memory.redact(
             (org, ns, "a", "-", "-", "k"),
             first["memory_id"],
             int(first["version"]),
@@ -4465,7 +4467,7 @@ async def test_a_redaction_leaves_another_key_holding_the_same_id_alone(
     finally:
         await pg.close_pool()
     assert target is not None and target["agent"] == "a"
-    assert copies == [int(tombstone)]
+    assert redacted.copies == [int(tombstone)]
     other = await stored_row(
         pg_conn, "memory_current", "org = $1 AND namespace = $2 AND agent = 'b'", org, ns
     )
@@ -5432,7 +5434,7 @@ async def test_a_redaction_reads_a_live_claims_lease_and_leaves_a_parked_one_par
     )
 
     async def _redact() -> float:
-        (left,), _ = await pg_memory.redact(
+        redacted = await pg_memory.redact(
             (org, ns, "a", "-", "-", "k"),
             first["memory_id"],
             first["version"],
@@ -5440,6 +5442,7 @@ async def test_a_redaction_reads_a_live_claims_lease_and_leaves_a_parked_one_par
             reason_blob="leak",
             head=await _live_head(pg_conn, org, ns),
         )
+        (left,) = redacted.leases
         return float(left)
 
     try:
@@ -5497,7 +5500,7 @@ async def test_a_retried_redaction_waits_out_a_copy_it_scrubbed_before(
     )
 
     async def _redact() -> list[float]:
-        leases, _ = await pg_memory.redact(
+        redacted = await pg_memory.redact(
             (org, ns, "a", "-", "-", "k"),
             first["memory_id"],
             int(first["version"]),
@@ -5505,7 +5508,7 @@ async def test_a_retried_redaction_waits_out_a_copy_it_scrubbed_before(
             reason_blob="leak",
             head=None,
         )
-        return leases
+        return redacted.leases
 
     try:
         first_wait = max(await _redact())
@@ -7067,7 +7070,7 @@ async def test_a_fenced_holder_is_waited_out_after_its_delivery_moves_on(
     )
 
     async def _redact() -> float:
-        (left,), _ = await pg_memory.redact(
+        redacted = await pg_memory.redact(
             (org, ns, "a", "-", "-", "k"),
             first["memory_id"],
             first["version"],
@@ -7075,6 +7078,7 @@ async def test_a_fenced_holder_is_waited_out_after_its_delivery_moves_on(
             reason_blob="leak",
             head=await _live_head(pg_conn, org, ns),
         )
+        (left,) = redacted.leases
         return float(left)
 
     async def _settled_since(*, lease: float, fence: float) -> None:
@@ -7628,14 +7632,15 @@ async def test_a_redaction_waits_for_a_commit_holding_its_namespace(
     )
     await holding.tx.commit()
     await asyncio.wait_for(redacting, timeout=10)
-    scrubbed = await pg_conn.fetchval(
-        "SELECT row->>'value' FROM loom.memory_revisions WHERE org = $1 AND namespace = $2 "
-        "AND version = $3",
+    scrubbed = await stored_row(
+        pg_conn,
+        "memory_revisions",
+        "org = $1 AND namespace = $2 AND version = $3",
         org,
         ns,
         first["version"],
     )
-    assert "hunter2" not in scrubbed
+    assert "hunter2" not in str(scrubbed["value"])
 
 
 async def test_erasing_a_namespace_leaves_its_restored_copy_writable(

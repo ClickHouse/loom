@@ -82,10 +82,11 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import partial
 from typing import Any, NamedTuple
 from uuid import UUID
 
-from server.core import pg
+from server.core import ch_params, pg
 from server.core.ch import sequential_reads
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import state as index_state
@@ -138,6 +139,41 @@ _SHARED_SCRUB = """ALTER TABLE loom.shared UPDATE value = '"[REDACTED]"'"""
 # an insert, never a mutation.
 _SHARED_VERSIONS_SCRUB = """ALTER TABLE loom.shared_versions UPDATE value = '"[REDACTED]"'"""
 _MARK_REDACTED = ", redacted_at = {ts:DateTime}, redaction_reason = {rb:String}"
+# The named memory, by the key, and its named version.
+_MEMORY = (
+    "namespace = {ns:String} AND agent = {agent:String} AND user_id = {u:String}"
+    " AND session_id = {sid:String} AND memory_key = {key:String} AND memory_id = {mid:UUID}"
+)
+_NAMED = _MEMORY + " AND version = {v:UInt64}"
+# A row's entry in the authority's stamps (`_held_params`), 0 for none, and the index of
+# that entry's time and reason.
+_HELD = "indexOf({held:Array(Tuple(UUID, UInt64))}, (memory_id, version))"
+_HELD_STAMP = "arrayElement({held_stamp:Array(UInt32)}, " + _HELD + ")"
+
+
+def _first_stamp(column: str, call: str, held: str) -> str:
+    """`column` of a row the scrub reaches: the call's (`call`) for the named version, its
+    own once ClickHouse redacted it, the authority's (`held`) where it holds one, else the
+    call's."""
+    return (
+        f"{column} = multiIf({_NAMED}, {call}, redacted_at IS NOT NULL, {column}, "
+        f"{_HELD} > 0, arrayElement({held}, {_HELD_STAMP}), {call})"
+    )
+
+
+# Under Postgres a copy or a profile version ClickHouse already redacted keeps its first
+# redaction time and reason, as the authority's rows do: the boot cleared the rejection
+# reason an earlier build's redaction left in them (`sealed_memory.seal_stored`), so the
+# authority does not rewrite such a version again, and ClickHouse only clears the rejection
+# reason it holds. One ClickHouse has not redacted takes the authority's stamp: a retry
+# after the authority committed and ClickHouse's step failed leaves both stores with the
+# first call's.
+_MARK_FIRST_REDACTED = (
+    ", "
+    + _first_stamp("redacted_at", "{ts:DateTime}", "{held_at:Array(DateTime)}")
+    + ", "
+    + _first_stamp("redaction_reason", "{rb:String}", "{held_reason:Array(String)}")
+)
 # The user's profile versions whose trace names the memory among those they were
 # built from (`profile.fold:<label>:<id>,<id>,...`, a move's marker after it).
 # Redacted versions count too: a retried redact must reach the same profile keys as the
@@ -150,15 +186,15 @@ _BUILT_FROM = f"""namespace = {{ns:String}} AND agent = '-' AND user_id = {{u:St
 # A version the scrub has yet to clear: not redacted, or redacted with its rejection
 # reason left, as a build one release behind leaves it.
 _UNSCRUBBED = "(redacted_at IS NULL OR rejection_reason != '')"
-# The named version and the later versions of its key that copy its text (`copies`,
-# `redaction_lineage.later_copies`), by the key; the profile versions built from the
-# memory. The named version takes the latest call's time and reason; a copy or a profile
-# version already scrubbed keeps its first.
+# The named version and the later versions of its key that copy its text, by the key; the
+# profile versions built from the memory. The copies are every version of the memory on the
+# key after the named one up to the last copy (`redaction_lineage.later_copies`), so they
+# bind as that range: a key touched thousands of times has thousands of copies, more than a
+# form field holds. The named version takes the latest call's time and reason; a copy or a
+# profile version already scrubbed keeps its first.
 _REDACTED_ROWS = (
-    "org = {org:String}\n"
-    "  AND ((namespace = {ns:String} AND agent = {agent:String} AND user_id = {u:String}"
-    " AND session_id = {sid:String} AND memory_key = {key:String} AND memory_id = {mid:UUID}"
-    " AND (version = {v:UInt64} OR (version IN {copies:Array(UInt64)} AND " + _UNSCRUBBED + ")))"
+    "org = {org:String}\n  AND ((" + _MEMORY + " AND (version = {v:UInt64}"
+    " OR (version > {v:UInt64} AND version <= {last:UInt64} AND " + _UNSCRUBBED + ")))"
     " OR (" + _UNSCRUBBED + " AND " + _BUILT_FROM + "))"
 )
 
@@ -298,20 +334,25 @@ async def redact_versions(
     ch: _CHClient | None = None,
 ) -> list[int]:
     """Scrub the named (memory_id, version) of `key`, the later versions of the key that
-    copy its text and the user's profile versions built from the memory, in two mutations
-    on loom.memory and memory_versions. Under Postgres its rows are scrubbed first, only
-    while the key's live head is still `head`. Returns the later copies scrubbed."""
+    copy its text and the user's profile versions built from the memory, in one mutation on
+    each of loom.memory and memory_versions. Under Postgres its rows are scrubbed first,
+    only while the key's live head is still `head`, and ClickHouse's rows take the time and
+    reason the authority holds for them, with one more mutation on each table for every
+    set of those stamps but the last that holds a row in it ClickHouse has yet to scrub
+    (`_held_params`). Returns the later copies scrubbed."""
     ch = ch or _default_client()
     org, namespace, agent, user_id, session_id, memory_key = key
     if pg.enabled():
-        leases, copies = await pg_memory.redact(
+        redacted = await pg_memory.redact(
             key, memory_id, version, when=when, reason_blob=reason_blob, head=head
         )
         # A publisher of the old text still in flight lands before ClickHouse is scrubbed.
-        await pg.wait_out(leases)
+        await pg.wait_out(redacted.leases)
+        copies, mark, parts = redacted.copies, _MARK_FIRST_REDACTED, _held_params(redacted.held)
     else:
         live = head[1] if head and UUID(str(head[0])) == UUID(str(memory_id)) else None
         copies = await _later_copies(key, memory_id, version, live=live, ch=ch)
+        mark, parts = _MARK_REDACTED, [{}]
     params = {
         "org": org,
         "ns": namespace,
@@ -321,16 +362,64 @@ async def redact_versions(
         "key": memory_key,
         "mid": memory_id,
         "v": version,
-        "copies": copies,
+        "last": max(copies, default=version),
         "ts": when,
         "rb": reason_blob,
     }
-    for update in (_MEMORY_SCRUB, _VERSIONS_SCRUB):
-        await ch.execute(
-            f"{update}{_MARK_REDACTED}\nWHERE {_REDACTED_ROWS}\nSETTINGS mutations_sync = 2",
-            params=params,
-        )
+    # Each set of stamps but the last scrubs only its own rows, and is skipped when
+    # ClickHouse holds none of them unscrubbed, as when they are profile versions an earlier
+    # redaction of this memory or of another the profile was built from scrubbed there. The
+    # count reads sequentially, so a row another replica just wrote counts. The last set
+    # scrubs the rest.
+    *earlier, rest = parts
+    own = f"({_REDACTED_ROWS}) AND {_HELD} > 0"
+    for table, update in (
+        ("loom.memory", _MEMORY_SCRUB),
+        ("loom.memory_versions", _VERSIONS_SCRUB),
+    ):
+        with sequential_reads():
+            await run_scrubs(
+                [Scrub(table, update + mark, own, {**params, **part}) for part in earlier],
+                apply=True,
+                ch=ch,
+            )
+        scrub = Scrub(table, update + mark, _REDACTED_ROWS, {**params, **rest})
+        await ch.execute(scrub.update_sql(), params=scrub.params)
     return copies
+
+
+def _held_params(held: Sequence[pg_memory.Stamp]) -> list[dict[str, Any]]:
+    """The authority's stamps as parameter sets whose every field fits a form field
+    (`ch_params.FIELD_BYTES`): the distinct times and reasons once each, and the rows
+    (memory_id, version) with the index of each one's stamp among them: a redaction reaches
+    every profile version built from the memory, thousands of rows that share a few stamps.
+    One empty set when the authority holds none."""
+    parts: list[dict[str, Any]] = []
+    distinct = sorted({(s.at, s.reason) for s in held})
+    for stamps in ch_params.chunks_multi(distinct, widths=_stamp_widths):
+        index = {stamp: i for i, stamp in enumerate(stamps, 1)}
+        rows = [s for s in held if (s.at, s.reason) in index]
+        for part in ch_params.chunks_multi(rows, widths=partial(_row_widths, index)):
+            parts.append(
+                {
+                    "held": [(s.memory_id, s.version) for s in part],
+                    "held_stamp": [index[s.at, s.reason] for s in part],
+                    "held_at": [at for at, _ in stamps],
+                    "held_reason": [reason for _, reason in stamps],
+                }
+            )
+    return parts or [{"held": [], "held_stamp": [], "held_at": [], "held_reason": []}]
+
+
+def _stamp_widths(stamp: tuple[datetime, str]) -> tuple[int, int]:
+    return ch_params.rendered_width(stamp[0]), ch_params.rendered_width(stamp[1])
+
+
+def _row_widths(index: dict[tuple[datetime, str], int], s: pg_memory.Stamp) -> tuple[int, int]:
+    return (
+        ch_params.rendered_width((s.memory_id, s.version)),
+        ch_params.rendered_width(index[s.at, s.reason]),
+    )
 
 
 async def _later_copies(
