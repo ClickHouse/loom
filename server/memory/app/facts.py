@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
@@ -604,9 +605,9 @@ def reset_traverse_cache() -> None:
 
 
 def _traverse_key(input: FactsTraverseInput) -> tuple[Any, ...]:
-    return (
-        input.org,
-        input.namespace,
+    """The org, the namespace and a digest of the walk's seed and arguments: a key's size
+    does not follow the text a request sent."""
+    walk = (
         input.seed_entity.strip().lower(),
         int(input.max_hops),
         int(input.top_k_per_hop),
@@ -620,6 +621,8 @@ def _traverse_key(input: FactsTraverseInput) -> tuple[Any, ...]:
         _hub_policy_for(input),
         _rank_by_for(input),
     )
+    digest = hashlib.blake2b(repr(walk).encode("utf-8", "surrogatepass"), digest_size=16)
+    return (input.org, input.namespace, digest.hexdigest())
 
 
 async def handle_facts_traverse(input: FactsTraverseInput) -> FactsTraverseOutput:

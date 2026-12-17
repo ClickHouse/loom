@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
@@ -203,7 +204,8 @@ def _record_read_exposure(operation: str, input: Any, keys: list[str]) -> None:
 
 # A listing's (total, today) counts, keyed by its filters and the namespace version they
 # were read at: a write moves the version, so an entry is never stale and only the bound
-# drops it.
+# drops it. The filters are one digest in the key, so a key's size does not follow the
+# text a request sent.
 _list_counts_cache: TtlCache[tuple[Any, ...], tuple[int, int]] = TtlCache(
     math.inf, name="memory.list_counts", maxsize=2048
 )
@@ -539,10 +541,7 @@ async def _list_counts(
     import server.memory.store as memory_repo
 
     _today_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
-    count_key = (
-        scope,
-        input.org,
-        input.namespace,
+    filters = (
         input.agent,
         input.user_id,
         input.session_id,
@@ -558,6 +557,12 @@ async def _list_counts(
         tuple(sorted(_served.items())),
         ids["id_prefix"],
         ids["applies"],
+    )
+    count_key = (
+        scope,
+        input.org,
+        input.namespace,
+        hashlib.blake2b(repr(filters).encode("utf-8", "surrogatepass"), digest_size=16).hexdigest(),
         namespace_version,
         _today_start.date().isoformat(),
     )
