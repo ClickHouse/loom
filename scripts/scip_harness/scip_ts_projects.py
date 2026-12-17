@@ -83,6 +83,9 @@ _CONFIG_DIR = "${configdir}"
 # `exclude` of its own — and a generated config that sets one replaces it.
 DEFAULT_EXCLUDE = ("node_modules", "bower_components", "jspm_packages")
 _GLOB_CHARS = re.compile(r"[*?]")
+# TypeScript's default-include wildcard: any path under a directory that is
+# neither dot-prefixed nor named node_modules.
+_WILDCARD = r"(?:(?!\.)(?!node_modules(?:/|$))[^/]+/)*(?!\.)[^/]*$"
 
 
 def strip_jsonc(text: str) -> str:
@@ -309,10 +312,13 @@ def _glob_to_regex(pattern: str) -> re.Pattern[str]:
     completing the entry to `**/*` would let one star span directories and
     drop the extension."""
     pattern = posix_path(pattern)
-    if pattern in ("", "."):
-        # `posix_path` strips a `./` prefix, so `./` arrives empty: both it
-        # and a bare `.` name the config's own directory — the whole tree.
-        return re.compile(r"(?:[^/]+/)*[^/]+$")
+    if pattern in ("", ".", "**", "**/*"):
+        # `posix_path` strips a `./` prefix, so `./` arrives empty: it, a
+        # bare `.` and the wildcard `**/*` all name the config's whole tree.
+        # TypeScript reads that wildcard as its default include: never a
+        # dot-prefixed or node_modules directory, though an entry naming
+        # one (`**/.github/*`, `.hidden/*`) reaches it.
+        return re.compile(_WILDCARD)
     _, star, _ = pattern.partition("*")
     if not star and "?" not in pattern:
         tail = "(?:.*)?$" if pattern.endswith("/") else "(?:/.*)?$"
@@ -378,6 +384,16 @@ def _excludes(
     match."""
     if any(matcher.match(rel) for matcher in excluded):
         return True
+    # TypeScript prunes a directory an exclude matches: an entry naming an
+    # ancestor (`**/x` for `a/x`, `gen*` for `generated`) removes the whole
+    # subtree, whatever files the member below it holds.
+    parts = rel.split("/")
+    if any(
+        matcher.match("/".join(parts[:depth]))
+        for depth in range(1, len(parts))
+        for matcher in excluded
+    ):
+        return True
     kept = [name for name in files if not any(m.match(name) for m in excluded)]
     if len(kept) == len(files):
         # Nothing of the member is excluded: it survives as an unexcluded
@@ -437,7 +453,7 @@ def _member_dirs(data: dict[str, Any]) -> list[re.Pattern[str]]:
     `**/*` applies only when the config names neither `files` nor `include`,
     so a `files: []` root reaches no directory and keeps only its references."""
     if "files" not in data and "include" not in data:
-        return [re.compile(r"(?:[^/]+/)*[^/]+$")]
+        return [re.compile(_WILDCARD)]
     return _matchers(data, "include")
 
 
@@ -515,7 +531,9 @@ def _discover(
         _glob_to_regex(posix_path(entry[len(_CONFIG_DIR) :].lstrip("/")))
         if entry.lower().startswith(_CONFIG_DIR)
         else _glob_to_regex(entry)
+        # an empty entry names no path and is ignored, as _matchers reads it
         for entry in entries
+        if entry
     ]
     for directory in _tsconfig_dirs(tracked, checkout):
         if directory == ".":

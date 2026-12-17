@@ -960,6 +960,86 @@ def test_a_shared_base_last_in_a_diamond_extends_names_the_exclude(
         ], order
 
 
+def test_an_exclude_glob_matching_an_ancestor_directory_prunes_its_subtree(
+    tmp_path: Path,
+) -> None:
+    """`exclude: ["${configDir}/**/x"]` names the directory `a/x`, and
+    TypeScript prunes everything under a directory an exclude matches:
+    the member `a/x/deep` under it is not a member, whatever files it
+    holds — the pattern matches none of them by name."""
+    _write(tmp_path, "configs/base.json", json.dumps({"exclude": ["${configDir}/**/x"]}))
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"extends": "./configs/base.json", "include": ["**/*"]}),
+    )
+    _write(tmp_path, "main.ts", "export const m = 1;\n")
+    _write(tmp_path, "other/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "other/a.ts", "export const a = 1;\n")
+    _write(tmp_path, "a/x/deep/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "a/x/deep/d.ts", "export const d = 1;\n")
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["other", "."]
+
+
+def test_an_inherited_glob_exclude_prunes_a_matching_ancestor(tmp_path: Path) -> None:
+    """The same pruning through an inherited entry: `configs/base.json`
+    excluding `../gen*` matches the root's `generated` directory, so the
+    member `generated/nested` beneath it drops, while the untouched
+    sibling stays."""
+    _write(tmp_path, "configs/base.json", json.dumps({"exclude": ["../gen*"]}))
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"extends": "./configs/base.json", "include": ["**/*"]}),
+    )
+    _write(tmp_path, "main.ts", "export const m = 1;\n")
+    _write(tmp_path, "generated/nested/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "generated/nested/a.ts", "export const a = 1;\n")
+    _write(tmp_path, "other/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "other/a.ts", "export const a = 1;\n")
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["other", "."]
+
+
+def test_a_wildcard_exclude_skips_a_hidden_directory(tmp_path: Path) -> None:
+    """TypeScript's wildcard never descends into a dot-prefixed directory
+    the pattern does not name: `include: ["**/*"]` leaves `.hidden` out,
+    while an entry that names it reaches it as any explicit directory
+    does."""
+    for include, expected in ((["**/*"], ["app", "."]), ([".hidden"], [".hidden", "."])):
+        _write(tmp_path, "tsconfig.json", json.dumps({"include": include}))
+        _write(tmp_path, "app/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+        _write(tmp_path, "app/a.ts", "export const a = 1;\n")
+        _write(tmp_path, ".hidden/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+        _write(tmp_path, ".hidden/a.ts", "export const a = 1;\n")
+        _commit(tmp_path)
+        assert discover_umbrella_projects(tmp_path) == expected, include
+
+
+def test_a_cleared_exclude_keeps_wildcard_default_directories_out(tmp_path: Path) -> None:
+    """`exclude: []` clears the inherited exclusions, yet TypeScript's
+    wildcard still never descends into `node_modules`: the member below
+    it is not selected by `include: ["**/*"]`."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["**/*"], "exclude": []}))
+    _write(tmp_path, "app/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "app/a.ts", "export const a = 1;\n")
+    _write(tmp_path, "node_modules/dep/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "node_modules/dep/a.ts", "export const a = 1;\n")
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["app", "."]
+
+
+def test_an_empty_exclude_entry_is_ignored(tmp_path: Path) -> None:
+    """`exclude: [""]` names no path: TypeScript ignores the empty entry,
+    so it must not compile to the whole tree and drop every member."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["**/*"], "exclude": [""]}))
+    _write(tmp_path, "app/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "app/a.ts", "export const a = 1;\n")
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["app", "."]
+
+
 def test_an_inherited_config_dir_exclude_keeps_its_template(tmp_path: Path) -> None:
     """A base in `configs/` excludes `${configDir}/generated`: TypeScript
     substitutes the template with the compiling config's directory, so the
