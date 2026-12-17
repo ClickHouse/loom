@@ -91,8 +91,9 @@ export function sharedHealth(): Promise<Record<string, unknown> | null> {
     const headers = ownsToken(storedToken()) ? authHeader() : {};
     const r = await fetch("/v1/health", { headers, signal: boundedSignal() });
     // `ok` is absent on some hand-rolled responses (tests); only an explicit
-    // failure status is a miss.
-    if (typeof r.ok === "boolean" && !r.ok) return null;
+    // failure status is a miss. A 503 says only that ClickHouse does not answer: its body
+    // carries every other field.
+    if (typeof r.ok === "boolean" && !r.ok && r.status !== 503) return null;
     const body: unknown = await r.json();
     return isRecord(body) ? body : null;
   });

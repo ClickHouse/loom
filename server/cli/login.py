@@ -56,9 +56,9 @@ SDK_COMMANDS = {
     "memory": "Preview one change over a set of memories and apply a plan file; preview the "
     "merges of an agent's near-duplicates and merge the clusters named by hash; make a "
     "memory kept for one session, branch or person apply everywhere; list, dismiss and "
-    "undecline user corrections (`loom memory --help`).",
+    "undecline user corrections; copy a memory into another namespace (`loom memory --help`).",
     "namespace": "List the namespaces you reach, show and set a namespace's settings, list "
-    "and apply its tune drafts, and take a namespace up (`loom namespace --help`).",
+    "and apply its tune drafts, take a namespace up and join one (`loom namespace --help`).",
     "instructions": "Render one instruction file into the files other coding agents read, "
     "and check the copies for drift (`loom instructions --help`).",
     "repo-group": "List, set and delete the repository groups of an org: named sets of code "

@@ -167,6 +167,33 @@ describe("ProposeToNamespaceDialog", () => {
       new ApiError({ status: 409, code: "PRECONDITION_FAILED", message: "if_match_sha256 does not match" }),
       "ops already holds a memory under deploy/freeze that is not live: a proposal, a rejected one or a retired one. Open deploy/freeze in ops to see which.",
     ],
+    [
+      new ApiError({
+        status: 409,
+        code: "PINNED_CONFLICT",
+        message: "memory.set: 'deploy/freeze' is pinned; Change it with memory.update (keeps the pin)",
+        detail: { code: "PINNED_CONFLICT", pinned_blocker_id: "m1", memory_key: "deploy/freeze" },
+      }),
+      "ops holds a pinned memory this proposal would replace, and a proposal never replaces a pinned memory. Edit that memory in ops instead, or unpin it there first.",
+    ],
+    [
+      new ApiError({
+        status: 423,
+        code: "LOCKED",
+        message: "memory.set refused: memory 'deploy/freeze' is locked read_only (audit) by ana@acme.com",
+        detail: { code: "LOCKED", lock_mode: "read_only", locked_by: "ana@acme.com" },
+      }),
+      "deploy/freeze is locked in ops by ana@acme.com, and a proposal cannot change it. An administrator of ops can unlock it; then propose again.",
+    ],
+    [
+      new ApiError({
+        status: 423,
+        code: "LOCKED",
+        message: "memory.set refused: memory 'deploy/freeze' is locked read_only (no reason recorded)",
+        detail: { code: "LOCKED", lock_mode: "read_only", locked_by: "" },
+      }),
+      "deploy/freeze is locked in ops, and a proposal cannot change it. An administrator of ops can unlock it; then propose again.",
+    ],
   ])("words a refusal of the key in the dialog (%s)", async (refusal, line) => {
     vi.mocked(proposeMemoryTo).mockRejectedValueOnce(refusal);
     const onClose = open();

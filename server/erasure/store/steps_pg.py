@@ -63,7 +63,7 @@ import contextvars
 import json
 import logging
 import time
-from collections.abc import AsyncIterator, Iterator, Sequence
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -72,6 +72,7 @@ from server.core import (
     content_deliveries,
     jobs,
     lease_writes,
+    object_store,
     org_quota,
     pg,
     pg_cursors,
@@ -101,6 +102,7 @@ from server.memory.domain.pg_followers import (
     lock_markers_sql,
 )
 from server.settings import settings
+from server.tasks.domain import outbox
 from server.tasks.domain.questions import QUESTION_KIND
 from server.tasks.domain.reminders import REMINDER_KIND
 
@@ -957,11 +959,37 @@ async def _erase_cell_jobs(org: str, namespaces: list[str] | None, user_id: str 
     return finished + removed
 
 
+# The namespaces' upload jobs whose parts sit under a bucket prefix (`parts_at`, drawn when
+# each was created) other than `<org>/<namespace>/<placement>/` below the configured bucket
+# and parts root ($3): a former root may sit below the configured one.
+_PARTS_ELSEWHERE = """
+SELECT count(*) FROM loom.jobs WHERE org = $1 AND namespace = ANY($2::text[])
+  AND payload->>'parts_in' = 'bucket' AND NOT (
+    starts_with(payload->>'parts_at', $3::text)
+    AND substr(payload->>'parts_at', length($3::text) + 1) ~ '^[^/]+/[^/]+/[0-9a-f]{32}/$')
+"""
+
+
 async def delete_pg_cell_jobs_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
-    names = _storable(namespace)
+    names = sorted(set(_storable(namespace)))
     if pg.unstorable(org) or not names:
         return 0
-    return await _erase_cell_jobs(org, sorted(set(names)), None)
+    await _refuse_parts_elsewhere(org, names)
+    return await _erase_cell_jobs(org, names, None)
+
+
+async def _refuse_parts_elsewhere(org: str, namespaces: list[str]) -> None:
+    """Fail the step closed, as the originals' step does, while a job of the scope keeps
+    upload parts outside the configured bucket and prefix: its row is the only record of
+    where they are, and `code_index.purge` lists only the configured root. A job made after
+    this read stores no part, since its upload asks the erasure ledger again first."""
+    root = object_store.Location(settings.document_s3_bucket, object_store.scip_root()).uri()
+    elsewhere = await pg.fetchval(_PARTS_ELSEWHERE, org, namespaces, root)
+    if elsewhere:
+        raise RuntimeError(
+            f"{elsewhere} compiler-tier upload job(s) of this scope keep parts outside "
+            "LOOM_DOCUMENT_S3_BUCKET and LOOM_DOCUMENT_S3_PREFIX"
+        )
 
 
 async def delete_pg_cell_jobs_by_user(org: str, user_id: str) -> int:
@@ -1873,24 +1901,32 @@ def _brief_value(brief: str, key: str) -> Any:
         return None
 
 
-def _names_the_user(row: Any, spellings: frozenset[str], actors: frozenset[str]) -> bool:
-    if row["kind"] == REMINDER_KIND:
-        accounts = _brief_value(row["brief"], "accounts")
-        return isinstance(accounts, list) and any(
-            a in spellings for a in accounts if isinstance(a, str)
-        )
-    if row["from_subject"].lower() in spellings:
-        return True
-    addressed = _brief_value(row["brief"], "addressed_to")
-    return isinstance(addressed, str) and addressed in actors
+def names_the_user(spellings: Sequence[str]) -> Callable[[Mapping[str, Any]], bool]:
+    """Whether a reminder or question task (its `kind`, `brief` and `from_subject`) names
+    the user under one of their lower-cased `spellings`: a reminder whose brief names one of
+    their accounts, a question addressed to them or posted by their token."""
+    wanted, actors = frozenset(spellings), frozenset(label_actors(spellings))
+
+    def names(row: Mapping[str, Any]) -> bool:
+        if row["kind"] == REMINDER_KIND:
+            accounts = _brief_value(row["brief"], "accounts")
+            return isinstance(accounts, list) and any(
+                a in wanted for a in accounts if isinstance(a, str)
+            )
+        if row["from_subject"].lower() in wanted:
+            return True
+        addressed = _brief_value(row["brief"], "addressed_to")
+        return isinstance(addressed, str) and addressed in actors
+
+    return names
 
 
 async def _person_tasks(conn: Any, org: str, spellings: Sequence[str]) -> list[UUID]:
     """The ids of the org's tasks that name one of the user's `spellings`."""
-    wanted, actors = frozenset(spellings), frozenset(label_actors(spellings))
+    names = names_the_user(spellings)
     found: list[UUID] = []
     async for page in _task_pages(conn, _PERSON_PAGE, _PERSON_NEXT_PAGE, org):
-        found += [r["task_id"] for r in page if _names_the_user(r, wanted, actors)]
+        found += [r["task_id"] for r in page if names(r)]
     return found
 
 
@@ -1948,60 +1984,37 @@ async def delete_pg_tasks_by_user(org: str, spellings: Sequence[str]) -> int:
 
 
 # The task events the send pass has not sent (server/tasks/store/pg_task_outbox.py), a
-# namespace's found through outbox_inbox's org prefix. A send of a row starts before its
-# lease's end, or before the fence parking kept (`_SENDS_UNTIL`, NULL for a row never
-# claimed), and lands within the insert bound. A row goes once that is past; the step
-# waits out the latest time left and deletes again, so it keeps nothing between its
-# statements, and one cut off runs again and still waits for each send.
-_SENDS_UNTIL = "GREATEST(NULLIF(lease_until, 'infinity'), fenced_until)"
-_DELETE_UNSENT = (
-    "WITH gone AS (DELETE FROM loom.task_outbox WHERE org = $1 AND namespace = ANY($2::text[]) "
-    f"AND COALESCE({_SENDS_UNTIL}, '-infinity') <= now() - make_interval(secs => $3) "
-    "RETURNING 1) SELECT count(*) FROM gone"
-)
-_LEFT = (
-    f"SELECT count(*) AS n, extract(epoch FROM max({_SENDS_UNTIL}) - now()) AS left_s "
-    "FROM loom.task_outbox WHERE org = $1 AND namespace = ANY($2::text[])"
-)
-# Waits for rows a pass holds before the step fails and the saga runs it again: a pass that
-# takes them again after each wait is one whose sends ClickHouse does not answer.
-_OUTBOX_WAITS = 3  # not a setting: the saga's next run of the step is the next try
+# namespace's, deleted once no send of them can land (`server.tasks.domain.outbox`).
+_DELETE_UNSENT = outbox.delete_unsent(outbox.NAMESPACES)
+_LEFT = outbox.left(outbox.NAMESPACES)
 
 
 async def delete_pg_task_outbox_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
     """The namespaces' task events not yet sent, each once no send of it can land, before
     the ClickHouse step deletes the events that landed. `pg_tasks.delete` ran first, so no
-    transition of their tasks commits another."""
+    transition of their tasks commits another. The step marks itself once no row is left,
+    and fails for the saga to run it again while a send pass keeps rows."""
     names = sorted(set(_storable(namespace)))
     if pg.unstorable(org) or not names:
         return 0
-    removed = 0
-    for waits in range(_OUTBOX_WAITS + 1):
-        async with pg.transaction() as conn:
-            await pg.bound_lock_waits(conn)
-            removed += int(await conn.fetchval(_DELETE_UNSENT, org, names, pg.insert_bound_s()))
-            left = await conn.fetchrow(_LEFT, org, names)
-            if not left["n"]:
-                await _mark_step(conn, org)
-        if not left["n"]:
-            return removed
-        if waits == _OUTBOX_WAITS:
-            break
-        # A send of a row left starts before that time and lands within the bound. A row
-        # left with no send committed after the delete's snapshot; the next delete takes it.
-        await pg.wait_out([] if left["left_s"] is None else [float(left["left_s"])])
-    raise RuntimeError("the task event send pass still holds this namespace's events; retry")
+
+    async def mark(conn: Any) -> None:
+        await _mark_step(conn, org)
+
+    return await pg.delete_unsent(_DELETE_UNSENT, _LEFT, (org, names), on_empty=mark)
 
 
-# A session erasure's fence: the session's extraction jobs (the one kind whose `session_id`
-# names a session, whose raw turns its request holds; `jobs_by_session`) locked in id order
-# and cancelled, each with the seconds a run of it may still send. One whose turn came under
-# its run's token (`turn`, `pg_extraction_jobs.take_turn`) may be calling a model until its
-# lease ends, as may one an earlier fence cancelled after its turn came, and a finished one
-# sent until its end. A ready job, or a claimed one still waiting its turn in its pass,
-# which its turn finds fenced, has only its last failed run's `fenced_until`, if any. The
-# cancel copies `jobs._CANCEL_SET` and the delete below `jobs._DELETE_IDS` with its kind
-# written in: keep them in step.
+# A session erasure's fence: the session's extraction jobs (whose requests hold its raw
+# turns; `jobs_by_session`) locked in id order and cancelled, each with the seconds a run of
+# it may still send. One whose turn came under its run's token (`turn`,
+# `pg_extraction_jobs.take_turn`) may be calling a model until its lease ends, as may one an
+# earlier fence cancelled after its turn came, and a finished one sent until its end. A
+# ready job, or a claimed one still waiting its turn in its pass, which its turn finds
+# fenced, has only its last failed run's `fenced_until`, if any. A projection_repair job
+# names its writer's session too and is left to the user and namespace scopes on purpose, as
+# a session erasure leaves the ClickHouse authority's projection failures. The cancel copies
+# `jobs._CANCEL_SET` and the delete below `jobs._DELETE_IDS` with its kind written in: keep
+# them in step.
 _FENCE_SESSION = """
 WITH locked AS (
     SELECT j.id, extract(epoch FROM CASE
@@ -2146,7 +2159,8 @@ PG_NAMESPACE_ONLY = frozenset(
     "pg:" + t for t in (*_PG_WORKER_METADATA, *_PG_SUITES, "loom.task_outbox", _CATALOG)
 )
 # The substrates of PG_CENSUS a session scope counts: its thread head and its extraction
-# jobs, since its other rows are ClickHouse's under either authority.
+# jobs, since its other rows are ClickHouse's under either authority, and its
+# projection_repair jobs are the user and namespace scopes' (`_FENCE_SESSION`).
 PG_SESSION = frozenset({"pg:loom.conversation_threads", "pg:loom.jobs"})
 
 
@@ -2383,8 +2397,9 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "go with it, after its tasks."
     ),
     "loom.job_part_hashes": (
-        "the hash and size of each part an upload job recorded; no content, the bytes stay "
-        "in loom.code_scip_parts; deleted with its job (ON DELETE CASCADE), which "
+        "the hash and size of each part an upload job recorded, and the put that stored it "
+        "in the document bucket; no content, the bytes are objects in the bucket or rows of "
+        "loom.code_scip_parts; deleted with its job (ON DELETE CASCADE), which "
         "`pg_cell_jobs.delete` deletes with the namespace's jobs."
     ),
 }

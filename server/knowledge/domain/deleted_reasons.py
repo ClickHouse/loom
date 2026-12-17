@@ -1,10 +1,10 @@
 """Why a deleted document was deleted, as `knowledge.list deleted_only` names it
 (docs/features/knowledge.md, "Restoring a deleted document"). Pure: no I/O.
 
-Each reason comes from what the page reads: the address's newest delete or move row, the
-active sources and their exclusion lists as they stand, the restorable record of the
-document's id, and the source retirement rows, which name a source and a time but no
-address."""
+Each reason comes from what the page reads: the address's move row, else its newest
+delete row, the active sources and their exclusion lists as they stand, the restorable
+record of the document's id, and the source retirement rows, which name a source and a
+time but no address."""
 
 from __future__ import annotations
 
@@ -20,7 +20,10 @@ DeletedReason = Literal[
     "", "person", "moved", "excluded", "source_retired", "store_retired", "copy_expired"
 ]
 DELETED_REASONS: Final[tuple[DeletedReason, ...]] = get_args(DeletedReason)
-# not a setting: retire_listed writes its audit row right after the page's tombstones
+# not a setting: how far a removal's audit row and its tombstone may be apart in every
+# removal-event window: retire_listed writes its row right after the page's tombstones,
+# and a delete row counts for a tombstone from this long before it
+# (`deletions.removal_events`)
 RETIREMENT_MATCH: Final = timedelta(seconds=60)
 # `subject.reason` of a source retirement's knowledge.delete row -> deleted_reason
 # (server/knowledge/store/source_retirements.py REMOVED, EXPIRED, REVOKED;

@@ -105,7 +105,13 @@ async def test_semantic_conflict_flags_both_rows(
             memory_type="semantic",
         )
         result = await a.conflicts.list()
+        counted = await a.transport.post(
+            "/v1/conflicts.list",
+            {"org": ORG, "namespace": ns, "count_only": True, "fresh": True},
+        )
     assert len(result["rows"]) == 2, result
+    # Two rows that name each other are one conflict for the person who decides it.
+    assert (counted["total"], counted["open_conflicts"]) == (2, 1), counted
     # Each row's conflict_with points at the other
     keys_to_peers = {r["memory_key"]: set(r["conflict_with"]) for r in result["rows"]}
     keys_to_ids = {r["memory_key"]: r["memory_id"] for r in result["rows"]}
@@ -284,6 +290,7 @@ async def test_resolve_revise_supersedes_peers(
             reason="v2 is the complete statement",
         )
         assert resolved["resolved"] is True
+        assert (resolved["total"], resolved["open_conflicts"]) == (0, 0), resolved
         # No remaining conflicts
         post = await a.conflicts.list()
         assert len(post["rows"]) == 0

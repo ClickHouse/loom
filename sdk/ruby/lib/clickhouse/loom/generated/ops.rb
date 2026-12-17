@@ -302,6 +302,7 @@ module ClickHouse
         "memory.brief" => OpSpec.new("memory.brief", "memory", "brief", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id query top_k tags].freeze, %w[org namespace agent query].freeze),
         "memory.bulk_get" => OpSpec.new("memory.bulk_get", "memory", "bulk_get", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id memory_keys fields known_as_of as_of stated_dates_only].freeze, %w[org namespace agent memory_keys].freeze),
         "memory.bulk_set" => OpSpec.new("memory.bulk_set", "memory", "bulk_set", true, false, "writer", "stable", %w[org namespace agent user_id session_id run_id entries contextualize detect_updates].freeze, %w[org namespace agent entries].freeze),
+        "memory.chain" => OpSpec.new("memory.chain", "memory", "chain", true, true, "viewer", "experimental", %w[org namespace memory_key direction depth].freeze, %w[org namespace memory_key].freeze),
         "memory.changes" => OpSpec.new("memory.changes", "memory", "changes", true, true, "viewer", "experimental", %w[org namespace since until agent user_id session_id kinds limit cursor].freeze, %w[org namespace since].freeze),
         "memory.clear" => OpSpec.new("memory.clear", "memory", "clear", true, false, "admin", "stable", %w[org namespace user_id agent confirm_subject].freeze, %w[org namespace confirm_subject].freeze),
         "memory.consolidate" => OpSpec.new("memory.consolidate", "memory", "consolidate", false, false, "writer", "stable", %w[org namespace agent user_id session_id run_id limit similarity_threshold min_age_seconds dry_run].freeze, %w[org namespace agent].freeze),
@@ -329,7 +330,7 @@ module ClickHouse
         "memory.extraction_status" => OpSpec.new("memory.extraction_status", "memory", "extraction_status", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id queue_id status limit].freeze, %w[org namespace].freeze),
         "memory.extraction_status_mine" => OpSpec.new("memory.extraction_status_mine", "memory", "extraction_status_mine", true, true, "viewer", "experimental", %w[org namespace queue_ids].freeze, %w[org namespace queue_ids].freeze),
         "memory.for_file" => OpSpec.new("memory.for_file", "memory", "for_file", true, true, "viewer", "stable", %w[org namespace path tags top_k token_budget include_conflicted extra_namespaces include_taken_up include_documents document_token_budget session_document_tokens].freeze, %w[org namespace path].freeze),
-        "memory.get" => OpSpec.new("memory.get", "memory", "get", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id memory_key if_version include_recall_breakdown known_as_of as_of version stated_dates_only fields follow include_reviews].freeze, %w[org namespace agent memory_key].freeze),
+        "memory.get" => OpSpec.new("memory.get", "memory", "get", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id memory_key if_version include_recall_breakdown known_as_of as_of version stated_dates_only fields follow include_reviews].freeze, %w[org namespace memory_key].freeze),
         "memory.get_by_id" => OpSpec.new("memory.get_by_id", "memory", "get_by_id", true, true, "viewer", "stable", %w[org memory_id known_as_of as_of stated_dates_only omit_high_value include_reviews].freeze, %w[org memory_id].freeze),
         "memory.health" => OpSpec.new("memory.health", "memory", "health", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id silent_after_days top_k events_only correction_weeks].freeze, %w[org namespace].freeze),
         "memory.history" => OpSpec.new("memory.history", "memory", "history", true, true, "viewer", "experimental", %w[org namespace agent user_id session_id run_id memory_key limit since until cursor].freeze, %w[org namespace agent memory_key].freeze),
@@ -2626,6 +2627,13 @@ module ClickHouse
           call_op("memory.bulk_set", body, fields, request_options)
         end
 
+        # `memory.chain` (viewer, read-only, experimental).
+        # The rows a memory rests on and the evidence about it, or the rows resting on it.
+        # Required: org, namespace, memory_key.
+        def chain(body = nil, request_options: nil, **fields)
+          call_op("memory.chain", body, fields, request_options)
+        end
+
         # `memory.changes` (viewer, read-only, experimental).
         # List the keys of a namespace that changed between two record times, how each
         # Required: org, namespace, since.
@@ -2810,7 +2818,7 @@ module ClickHouse
         end
 
         # `memory.get` (viewer, read-only).
-        # Required: org, namespace, agent, memory_key.
+        # Required: org, namespace, memory_key.
         def get(body = nil, request_options: nil, **fields)
           call_op("memory.get", body, fields, request_options)
         end
@@ -3050,7 +3058,7 @@ module ClickHouse
         end
 
         # `memory.search` (viewer, read-only).
-        # Semantic search over the agent's own memory.
+        # Search the namespace's memories.
         # Required: org, namespace, query.
         def search(body = nil, request_options: nil, **fields)
           call_op("memory.search", body, fields, request_options)

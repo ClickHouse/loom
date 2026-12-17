@@ -33,6 +33,7 @@ const row = (namespace: string, kind = "memory") => ({
 });
 
 let mine: { ok: boolean; rows: ReturnType<typeof row>[] } = { ok: true, rows: [] };
+let health: Record<string, unknown> = {};
 const asked: { path: string; body: Record<string, unknown>; auth: string | null }[] = [];
 
 describe("boot with auth off", () => {
@@ -41,7 +42,15 @@ describe("boot with auth off", () => {
     invalidateShared();
     asked.length = 0;
     mine = { ok: true, rows: [row("local"), row("my-app"), row("code-loom", "code")] };
-    useStore.setState({ authed: false, whoami: null, myNamespaces: null, identity: null, view: "memories" });
+    health = {};
+    useStore.setState({
+      authed: false,
+      whoami: null,
+      myNamespaces: null,
+      identity: null,
+      view: "memories",
+      policiesOn: false,
+    });
     Element.prototype.scrollTo = vi.fn();
     vi.stubGlobal(
       "fetch",
@@ -50,6 +59,7 @@ describe("boot with auth off", () => {
         const auth = new Headers(init?.headers).get("Authorization");
         const sent = typeof init?.body === "string" ? JSON.parse(init.body) : {};
         asked.push({ path, body: sent, auth });
+        if (path === "/v1/health") return new Response(JSON.stringify(health), { status: 200 });
         if (path === "/v1/namespace.list_mine")
           return mine.ok
             ? new Response(JSON.stringify({ rows: mine.rows }), { status: 200 })
@@ -80,6 +90,16 @@ describe("boot with auth off", () => {
   // A token left from a sign-in while auth was on would make every call act as its owner,
   // not as the single user the page names: boot signs it out before any call, and its
   // owner's chats go with the session, as at Sign out. The single user's stay.
+  // Fails if the sign-in's health read stops writing the policy mode the drawer lists
+  // Policies by. On a code namespace the sidebar polls no badge, so that read is the only one.
+  it("reads the deployment's policy mode at sign-in", async () => {
+    health = { policy_mode: "enforce" };
+    localStorage.setItem("loom_namespace_v1", "code-loom");
+    render(<App />);
+    await booted();
+    await waitFor(() => expect(useStore.getState().policiesOn).toBe(true));
+  });
+
   it("forgets a token left from a sign-in before any call, and keeps the single user's chats", async () => {
     const b64 = (o: object) => btoa(JSON.stringify(o)).replace(/=+$/, "");
     localStorage.setItem("loom_token_v1", `${b64({ alg: "HS256" })}.${b64({ sub: "ada", org: "acme" })}.sig`);

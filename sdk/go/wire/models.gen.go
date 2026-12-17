@@ -902,6 +902,24 @@ type CategoryHit struct {
 	Similarity     float64 `json:"similarity"`
 }
 
+// ChainEdge is a model used by Loom operations.
+type ChainEdge struct {
+	FromKey  string  `json:"from_key"`
+	ToKey    string  `json:"to_key"`
+	Relation string  `json:"relation"`
+	Author   *string `json:"author,omitempty"`
+	At       string  `json:"at"`
+	Sentence string  `json:"sentence"`
+}
+
+// ChainNode is a model used by Loom operations.
+type ChainNode struct {
+	MemoryKey string     `json:"memory_key"`
+	Hop       int64      `json:"hop"`
+	Direction string     `json:"direction"`
+	Rows      []ChainRow `json:"rows"`
+}
+
 // ChainNodeRow is a model used by Loom operations.
 type ChainNodeRow struct {
 	MemoryKey string                `json:"memory_key"`
@@ -910,6 +928,35 @@ type ChainNodeRow struct {
 	Direction string                `json:"direction"`
 	Via       string                `json:"via"`
 	Decision  Optional[DecisionRow] `json:"decision,omitempty"`
+}
+
+// ChainRow is a model used by Loom operations.
+type ChainRow struct {
+	KindState   Optional[KindState] `json:"kind_state,omitempty"`
+	MemoryID    string              `json:"memory_id"`
+	Agent       string              `json:"agent"`
+	UserID      string              `json:"user_id"`
+	SessionID   string              `json:"session_id"`
+	MemoryType  string              `json:"memory_type"`
+	Label       *string             `json:"label,omitempty"`
+	Excerpt     *string             `json:"excerpt,omitempty"`
+	WrittenBy   *string             `json:"written_by,omitempty"`
+	WrittenAt   Optional[string]    `json:"written_at,omitempty"`
+	StateBy     *string             `json:"state_by,omitempty"`
+	StateAt     Optional[string]    `json:"state_at,omitempty"`
+	Assessments *[]KindAssessment   `json:"assessments,omitempty"`
+}
+
+// ChainSuggestion is a model used by Loom operations.
+type ChainSuggestion struct {
+	SuggestionID  string  `json:"suggestion_id"`
+	What          string  `json:"what"`
+	FromKey       string  `json:"from_key"`
+	ToKey         *string `json:"to_key,omitempty"`
+	Relation      *string `json:"relation,omitempty"`
+	SuggestedKind *string `json:"suggested_kind,omitempty"`
+	SaidBy        string  `json:"said_by"`
+	Sentence      string  `json:"sentence"`
 }
 
 // ChangedFile is a model used by Loom operations.
@@ -4316,6 +4363,7 @@ type ConflictsListOutput struct {
 	Rows              []ConflictRow             `json:"rows"`
 	NextBeforeVersion Optional[uint64]          `json:"next_before_version,omitempty"`
 	Total             Optional[int64]           `json:"total,omitempty"`
+	OpenConflicts     Optional[int64]           `json:"open_conflicts,omitempty"`
 	Proposals         Optional[int64]           `json:"proposals,omitempty"`
 	Backlog           Optional[ConflictBacklog] `json:"backlog,omitempty"`
 	Keys              Optional[[]string]        `json:"keys,omitempty"`
@@ -4365,6 +4413,7 @@ type ConflictsResolveOutput struct {
 	AffectedMemoryIds []string           `json:"affected_memory_ids"`
 	ResolvedAt        Optional[string]   `json:"resolved_at,omitempty"`
 	Total             Optional[int64]    `json:"total,omitempty"`
+	OpenConflicts     Optional[int64]    `json:"open_conflicts,omitempty"`
 }
 
 // ConflictsResolverAcceptItem is a model used by Loom operations.
@@ -8678,6 +8727,16 @@ type KeptOldEdge struct {
 	OtherSuccessors *[]string `json:"other_successors,omitempty"`
 }
 
+// KindAssessment is a model used by Loom operations.
+type KindAssessment struct {
+	Source    string  `json:"source"`
+	MemoryKey *string `json:"memory_key,omitempty"`
+	Relation  *string `json:"relation,omitempty"`
+	Outcome   string  `json:"outcome"`
+	By        *string `json:"by,omitempty"`
+	At        string  `json:"at"`
+}
+
 // KindCoverage is a model used by Loom operations.
 type KindCoverage struct {
 	Kind         string           `json:"kind"`
@@ -9637,6 +9696,7 @@ type KnowledgeListEntry struct {
 	DeletedReason            *string                     `json:"deleted_reason,omitempty"`
 	DeletedSource            *string                     `json:"deleted_source,omitempty"`
 	DeletedBy                *string                     `json:"deleted_by,omitempty"`
+	MovedTo                  *string                     `json:"moved_to,omitempty"`
 	DecisionsRetired         *int64                      `json:"decisions_retired,omitempty"`
 	DecisionsRestorable      *int64                      `json:"decisions_restorable,omitempty"`
 	DecisionsRestorableUntil Optional[string]            `json:"decisions_restorable_until,omitempty"`
@@ -10101,6 +10161,7 @@ type KnowledgeRestoreOutput struct {
 	Degraded             *[]string             `json:"degraded,omitempty"`
 	Restored             bool                  `json:"restored"`
 	Reason               *string               `json:"reason,omitempty"`
+	MovedTo              *string               `json:"moved_to,omitempty"`
 	PurgeCause           *string               `json:"purge_cause,omitempty"`
 	PurgedAt             Optional[string]      `json:"purged_at,omitempty"`
 	DocID                *string               `json:"doc_id,omitempty"`
@@ -12187,6 +12248,30 @@ type MemoryBulkSetOutput struct {
 	StageMs               *map[string]float64 `json:"stage_ms,omitempty"`
 }
 
+// MemoryChainInput is the request to memory.chain.
+type MemoryChainInput struct {
+	Org       string  `json:"org"`
+	Namespace string  `json:"namespace"`
+	MemoryKey string  `json:"memory_key"`
+	Direction *string `json:"direction,omitempty"`
+	Depth     *int64  `json:"depth,omitempty"`
+}
+
+// MemoryChainOutput is the response from memory.chain.
+type MemoryChainOutput struct {
+	IgnoredArgs  *[]string             `json:"ignored_args,omitempty"`
+	DidYouMean   *map[string]string    `json:"did_you_mean,omitempty"`
+	Mirrored     *bool                 `json:"mirrored,omitempty"`
+	Degraded     *[]string             `json:"degraded,omitempty"`
+	Seed         string                `json:"seed"`
+	SeedDecision Optional[DecisionRow] `json:"seed_decision,omitempty"`
+	Nodes        []ChainNode           `json:"nodes"`
+	Edges        []ChainEdge           `json:"edges"`
+	Suggested    *[]ChainSuggestion    `json:"suggested,omitempty"`
+	NotShown     *int64                `json:"not_shown,omitempty"`
+	Cut          *bool                 `json:"cut,omitempty"`
+}
+
 // MemoryChange is a model used by Loom operations.
 type MemoryChange struct {
 	Agent             string           `json:"agent"`
@@ -12591,6 +12676,7 @@ type MemoryDeleteOutput struct {
 	Tombstoned           bool               `json:"tombstoned"`
 	Version              int64              `json:"version"`
 	Found                *bool              `json:"found,omitempty"`
+	Next                 *string            `json:"next,omitempty"`
 	DependentsTombstoned *int64             `json:"dependents_tombstoned,omitempty"`
 	DependentsDowngraded *int64             `json:"dependents_downgraded,omitempty"`
 }
@@ -13014,7 +13100,7 @@ type MemoryGetByIDOutput struct {
 type MemoryGetInput struct {
 	Org                    string           `json:"org"`
 	Namespace              string           `json:"namespace"`
-	Agent                  string           `json:"agent"`
+	Agent                  *string          `json:"agent,omitempty"`
 	UserID                 *string          `json:"user_id,omitempty"`
 	SessionID              *string          `json:"session_id,omitempty"`
 	RunID                  *string          `json:"run_id,omitempty"`
@@ -13051,6 +13137,7 @@ type MemoryGetOutput struct {
 	RedactionReason     Optional[string]            `json:"redaction_reason,omitempty"`
 	Withheld            Optional[string]            `json:"withheld,omitempty"`
 	Found               *bool                       `json:"found,omitempty"`
+	Next                *string                     `json:"next,omitempty"`
 	Coverage            Optional[Coverage]          `json:"coverage,omitempty"`
 	Unchanged           *bool                       `json:"unchanged,omitempty"`
 	MemoryID            *string                     `json:"memory_id,omitempty"`
@@ -15353,6 +15440,7 @@ type Message struct {
 type MineEntry struct {
 	Namespace          string           `json:"namespace"`
 	Role               string           `json:"role"`
+	TokenRole          Optional[string] `json:"token_role,omitempty"`
 	Status             *string          `json:"status,omitempty"`
 	PendingRole        Optional[string] `json:"pending_role,omitempty"`
 	PendingSince       Optional[string] `json:"pending_since,omitempty"`
@@ -15401,6 +15489,7 @@ type ModelMemoryGetOutput struct {
 	RedactionReason     Optional[string]            `json:"redaction_reason,omitempty"`
 	Withheld            Optional[string]            `json:"withheld,omitempty"`
 	Found               *bool                       `json:"found,omitempty"`
+	Next                *string                     `json:"next,omitempty"`
 	Coverage            Optional[Coverage]          `json:"coverage,omitempty"`
 	Unchanged           *bool                       `json:"unchanged,omitempty"`
 	MemoryID            *string                     `json:"memory_id,omitempty"`

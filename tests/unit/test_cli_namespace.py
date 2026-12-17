@@ -1,5 +1,5 @@
-"""`loom namespace` (the Python SDK's command): `list`, `show`, `set`, `tune` and
-`take-up`, each over the operation's own wire models.
+"""`loom namespace` (the Python SDK's command): `list`, `show`, `set`, `tune`, `take-up`
+and `join`, each over the operation's own wire models.
 
 These tests fail when `list` says anything but the served `in_sessions`, prints a waiting
 request as a role the caller holds or names no command that takes a namespace up; when
@@ -8,8 +8,9 @@ when `set` sends a field the row already holds, loses the stored owner, tags or 
 of a stored object, sends a null or a `tag_registry` the operation would not store as
 printed, sends a prefix change from a shell with no terminal, or exits 0 for a field the
 server did not apply; when `tune` sends a draft's text, a draft the operation does not
-apply or the drafts of another namespace; and when `--json` prints anything but what the
-server answered.
+apply or the drafts of another namespace; when `join` asks for another role than the one
+named, viewer by default, or prints a waiting request as a role held; and when `--json`
+prints anything but what the server answered.
 """
 
 from __future__ import annotations
@@ -34,6 +35,8 @@ from server.cli.login import SDK_COMMANDS
 from server.identity.api.models import (
     NamespaceGetInput,
     NamespaceGetOutput,
+    NamespaceJoinInput,
+    NamespaceJoinOutput,
     NamespaceListMineInput,
     NamespaceListMineOutput,
     NamespaceMarkSeenInput,
@@ -64,6 +67,7 @@ SUPPORT = {"org": "acme", "namespace": "support"}
 GET, REGISTER = cli_namespace.GET_OP, cli_namespace.REGISTER_OP
 TUNE, TUNE_APPLY = cli_namespace.TUNE_OP, cli_namespace.TUNE_APPLY_OP
 MARK_SEEN, LIST = cli_namespace.MARK_SEEN_OP, cli_namespace.OP
+JOIN = cli_namespace.JOIN_OP
 MANUAL = {"mode": "manual", "min_passes": 2, "max_fails": 0, "reject_after_fails": 0}
 # A registered namespace, as the fields of the `namespace.get` answer.
 STORED: dict[str, Any] = {
@@ -194,11 +198,12 @@ class _Wire:
 
 
 class _Server:
-    """A deployment's six namespace operations. Each body is read through the operation's
+    """A deployment's seven namespace operations. Each body is read through the operation's
     input model and kept without what the session stamps on it, and each answer is its
     output model's. `row` holds the fields of the `namespace.get` answer, `registered`
     those of a register's, `drafts` and `skipped` what `namespace.tune` answers,
-    `results` what `namespace.tune_apply` did and `rows` the caller's namespaces.
+    `results` what `namespace.tune_apply` did, `rows` the caller's namespaces and `joined`
+    the fields of a join's answer beside its namespace.
     `refusals` refuses one operation, `extra` lays keys over one operation's answer and
     `without` takes keys out of it."""
 
@@ -209,6 +214,7 @@ class _Server:
         self.skipped: list[str] = ["chunking: no live document"]
         self.results: list[dict[str, Any]] = []
         self.rows: list[dict[str, Any]] = []
+        self.joined: dict[str, Any] = {"joined": True, "status": "active"}
         self.refusals: dict[str, tuple[int, dict[str, Any]]] = {}
         self.extra: dict[str, dict[str, Any]] = {}
         self.without: dict[str, tuple[str, ...]] = {}
@@ -241,6 +247,10 @@ class _Server:
         if op == MARK_SEEN:
             seen = NamespaceMarkSeenInput.model_validate(body)
             return NamespaceMarkSeenOutput(namespace=seen.namespace, seen_at=SEEN_AT)
+        if op == JOIN:
+            asked = NamespaceJoinInput.model_validate(body)
+            fields = {"role": asked.role, **self.joined}
+            return NamespaceJoinOutput(namespace=asked.namespace, joined_at=SEEN_AT, **fields)
         assert op == LIST, op
         NamespaceListMineInput.model_validate(body)
         return NamespaceListMineOutput(rows=self.rows)
@@ -307,7 +317,14 @@ def _shown(name: str, value: str) -> str:
 def test_the_command_is_in_both_command_lists() -> None:
     assert "namespace" in cli.COMMANDS and "namespace" in SDK_COMMANDS
     parser = cli.build_parser("loom")
-    for action in ("list", "show support", "set support", "tune support", "take-up support"):
+    for action in (
+        "list",
+        "show support",
+        "set support",
+        "tune support",
+        "take-up support",
+        "join support",
+    ):
         parsed = parser.parse_args(["namespace", *action.split()])
         assert parsed.action == action.split()[0]
     said = SDK_COMMANDS["namespace"]
@@ -452,6 +469,28 @@ def test_a_waiting_request_is_not_printed_as_a_held_role(
         f"team       {held}  memory  yes",
         f"notes      {'viewer'.ljust(len(held))}  memory  yes",
         "team: the request waits for an admin: ann@example.com, bob@example.com",
+        "",
+    ]
+
+
+def test_a_claim_only_row_prints_the_role_the_token_holds(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A namespace the token names with no grant behind it is served as `jwt`: the cell
+    prints the role the token holds there, or `token` when the server names none, never
+    the marker."""
+    server.rows = [
+        _row("team", True, role="jwt", token_role="writer"),
+        _row("notes", True),
+        _row("ops", True, role="jwt", token_role=None),
+    ]
+    code, out, err = _list(capsys)
+    assert (code, err) == (0, "")
+    assert out == [
+        "NAMESPACE  ROLE            KIND    IN YOUR SESSIONS",
+        "team       writer (token)  memory  yes",
+        "notes      viewer          memory  yes",
+        "ops        token           memory  yes",
         "",
     ]
 
@@ -1078,6 +1117,68 @@ def test_take_up_records_the_visit(server: _Server, capsys: pytest.CaptureFixtur
     assert server.calls == [(MARK_SEEN, SUPPORT)]
     code, out, err = _run(capsys, "take-up", "support", "--json")
     assert (code, err) == (0, "") and json.loads(out) == server.answers[-1]
+
+
+def test_join_asks_for_viewer_unless_role_names_another(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, out, err = _run(capsys, "join", "support")
+    assert (code, out, err) == (0, "Joined support as viewer.\n", "")
+    code, out, err = _run(capsys, "join", "support", "--role", "admin", "--json")
+    assert (code, err) == (0, "") and json.loads(out) == server.answers[-1]
+    assert server.calls == [
+        (JOIN, {**SUPPORT, "role": "viewer"}),
+        (JOIN, {**SUPPORT, "role": "admin"}),
+    ]
+
+
+def test_a_join_that_waits_is_printed_as_a_request_not_a_role(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a request that waits for an admin reads as a role the caller holds."""
+    waiting = {"status": "pending", "requested_role": "writer"}
+    server.joined = {**waiting, "joined": False, "pending_admins": ["alice@example.com"]}
+    code, out, err = _run(capsys, "join", "support", "--role", "writer")
+    assert (code, err) == (0, "")
+    assert out.split("\n") == [
+        "No access to support yet.",
+        "Your request for writer waits for an admin's approval: alice@example.com.",
+        "",
+    ]
+    # A member keeps its role while its request for more waits, on the org's admins here:
+    # filed by this call (`joined` true) or by an earlier one (`joined` false).
+    held = [
+        "You hold viewer on support.",
+        "Your request for writer waits for an admin's approval: the org's admins.",
+        "",
+    ]
+    for joined in (True, False):
+        server.joined = {**waiting, "joined": joined, "role": "viewer", "pending_admins": []}
+        code, out, _ = _run(capsys, "join", "support", "--role", "writer")
+        assert (code, out.split("\n")) == (0, held), joined
+    # Nothing changed for a role already held.
+    server.joined = {"joined": False, "status": "active"}
+    code, out, _ = _run(capsys, "join", "support")
+    assert (code, out) == (0, "You already hold viewer on support.\n")
+    # An open namespace grants viewer at once while an earlier request for writer waits:
+    # granted by this call (`joined` true) or held before it (`joined` false).
+    asked = {"status": "active", "requested_role": "writer", "pending_admins": ["alice@x.io"]}
+    still = "Your request for writer waits for an admin's approval: alice@x.io."
+    for joined, role in (
+        (True, "Joined support as viewer."),
+        (False, "You already hold viewer on support."),
+    ):
+        server.joined = {**asked, "joined": joined}
+        code, out, _ = _run(capsys, "join", "support")
+        assert (code, out.split("\n")) == (0, [role, still, ""]), joined
+
+
+def test_a_refused_join_exits_1(server: _Server, capsys: pytest.CaptureFixture[str]) -> None:
+    refusal = {"code": "AUTH_INSUFFICIENT", "message": "support takes no join"}
+    server.refusals = {JOIN: (403, refusal)}
+    code, out, err = _run(capsys, "join", "support")
+    assert (code, out) == (1, "")
+    assert err == "loom namespace: [AUTH_INSUFFICIENT] support takes no join\n"
 
 
 def test_the_commands_the_output_prints_parse(

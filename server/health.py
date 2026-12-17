@@ -74,6 +74,7 @@ def _health_provider_fields(
     ch_ok: bool,
     otel_metrics_unindexed: tuple[str, ...] | None = None,
     *,
+    ch_error: str | None = None,
     platform_admin: bool = False,
 ) -> dict[str, object]:
     """The provider block of `/v1/health` plus the shared problem list and the
@@ -121,6 +122,8 @@ def _health_provider_fields(
     problems = collect_problems(
         settings,
         HealthState(
+            ch_ok=ch_ok,
+            ch_error=ch_error or "",
             probed_dim=probed_dim,
             width_mismatches=width_mismatches,
             provider_status=provider_status,
@@ -433,7 +436,10 @@ async def health(
     admin = await _platform_admin(request)
     platform_admin = admin is not None
     prov = _health_provider_fields(
-        ch_ok, await _otel_unindexed_for_health(ch_ok), platform_admin=platform_admin
+        ch_ok,
+        await _otel_unindexed_for_health(ch_ok),
+        ch_error=ch_error,
+        platform_admin=platform_admin,
     )
     if platform_admin:
         # the answer names entries a caller without the token may not read
@@ -465,6 +471,9 @@ async def health(
         # Who sees a run's presence outside its namespace (`maintainers`, `readers`,
         # `off`), for a coding plugin's notice; a plugin reads a missing key as `off`.
         "run_presence_scope": settings.run_presence_scope,
+        # Whether history policies are checked (`off`, `shadow`, `enforce`): the dashboard
+        # lists its Policies page only while they are; a missing key (an older server) is off.
+        "policy_mode": str(settings.policy_mode),
         **prov,
     }
     if pg.enabled():

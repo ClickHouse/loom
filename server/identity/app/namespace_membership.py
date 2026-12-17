@@ -870,12 +870,14 @@ async def handle_namespace_list_mine(
             # token's claim would masquerade as a memory namespace and the header
             # picker would happily default to it.
             meta = await _namespace_meta(ch, input.org, jwt_only) if jwt_only else {}
+            held = await _held_roles(auth, input.org, jwt_only)
             for ns in jwt_only:
                 m = meta.get(ns) or {}
                 out_rows.append(
                     _MineEntry(
                         namespace=ns,
                         role="jwt",
+                        token_role=held.get(ns),
                         visibility=m.get("visibility") or "private",  # type: ignore[arg-type]
                         kind=_kind(configured, ns, m.get("kind")),
                         title=m.get("title") or "",
@@ -906,6 +908,33 @@ async def handle_namespace_list_mine(
         if input.include_review_counts:
             await _say_review_counts(input.org, out_rows)
         return NamespaceListMineOutput(rows=out_rows)
+
+
+async def _held_roles(auth: Any, org: str, namespaces: list[str]) -> dict[str, str]:
+    """For each of `namespaces` the gate admits the token at, the highest of admin, writer
+    and viewer it admits; a namespace it admits at none (a restricted one, a collection no
+    grant reaches) is left out. {} when the gate could not answer, noted: the list answers
+    without."""
+    from server.auth.authz import CachedGate
+    from server.auth.directory import repositories_read_once
+
+    gate = CachedGate(auth, org)
+    held: dict[str, str] = {}
+    try:
+        # one registry read answers a platform admin's checks of the rows no grant covers
+        with repositories_read_once(namespaces):
+            for ns in namespaces:
+                for role in (Role.ADMIN, Role.WRITER, Role.VIEWER):
+                    if await gate.admits(ns, role):
+                        held[ns] = role.name.lower()
+                        break
+    except Exception as e:  # noqa: BLE001 — the list answers without the token roles
+        logging.getLogger(__name__).warning(
+            "namespace.list_mine: token roles unread (%s); none served", e
+        )
+        degradations.partial("namespace.list_mine", "token_roles_unread", e)
+        return {}
+    return held
 
 
 async def _say_review_counts(org: str, rows: list[_MineEntry]) -> None:

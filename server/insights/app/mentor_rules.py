@@ -983,7 +983,8 @@ def _rule_set_issue_reference(
 def _rule_get_miss(
     op: str, args: dict[str, Any], res: dict[str, Any], facts: dict[str, Any], st: dict[str, Any]
 ) -> _Call:
-    if op != "memory.get" or not _get_missed(res):
+    # A miss whose `next` names the user the key is live under says how to read it.
+    if op != "memory.get" or not _get_missed(res) or res.get("next"):
         return None
     return (
         "get_miss",
