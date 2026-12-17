@@ -536,7 +536,9 @@ sa:fleet:<agent>` ends one agent's, and `loom claim-release` frees its
   refuses the admin as it answers a name nobody holds: `bots.disable` answers
   `disabled: false`, `bots.provision_agent` the 422 of an unknown bot, and
   `sso.adopt`, `sso.unlink` and `sso.password_link` naming no org act on the accounts
-  of the orgs that admit the admin; `sso.unlink` and `sso.password_link` answer as if
+  of the orgs that admit the admin (an `sso.adopt` that applies without `keep_tokens`
+  is refused when any org refuses the admin, see [Accounts](#accounts));
+  `sso.unlink` and `sso.password_link` answer as if
   the others held none. The plan of `sso.adopt` lists the accounts of those orgs and
   reads its skip reasons over them together; the reason that an address already signs
   in with SSO is read across the deployment and names no org. A
