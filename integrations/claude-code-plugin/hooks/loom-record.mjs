@@ -495,7 +495,7 @@ async function replay(event, jobPath) {
   }
   if (raw !== null) {
     const payload = parsePayload(raw);
-    await run(raw, recordersFor(event, offView(payload).off));
+    await run(raw, recordersFor(event, offView(payload).off), payload, undefined, { detached: true });
   }
   removeFile(jobPath);
 }

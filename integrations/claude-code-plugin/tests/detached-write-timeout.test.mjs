@@ -1,0 +1,112 @@
+import "./temp-home.mjs";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { hostEnv } from "./host-env.mjs";
+
+const client = new URL("../lib/loom-client.mjs", import.meta.url).href;
+
+async function exercise({ detached, explicit, replyAfter, read = false, exitMs } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-write-timeout-"));
+  const sockets = new Set();
+  const timers = new Set();
+  let writeClosed;
+  const server = http.createServer((req, res) => {
+    if (req.url === "/v1/write") {
+      res.on("close", () => {
+        writeClosed = Date.now();
+      });
+      if (replyAfter !== undefined) {
+        const timer = setTimeout(() => {
+          timers.delete(timer);
+          res.end("{}");
+        }, replyAfter);
+        timers.add(timer);
+      }
+    }
+  });
+  server.on("connection", (socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const hook = path.join(dir, "hook.mjs");
+  const driver = path.join(dir, "driver.mjs");
+  fs.writeFileSync(
+    hook,
+    `import { runHookMain, postFireAndForget, postBoundedResult } from ${JSON.stringify(client)};
+    runHookMain(async () => {
+      postFireAndForget("write", {}, { token: "test", serverUrl: ${JSON.stringify(url)}, timeoutMs: ${JSON.stringify(explicit)} });
+      ${read ? `const r = await postBoundedResult("read", {}, { token: "test", serverUrl: ${JSON.stringify(url)} }); console.log(r.status);` : ""}
+    });\n`,
+  );
+  fs.writeFileSync(
+    driver,
+    `import { runHooksTogether } from ${JSON.stringify(client)};
+    await runHooksTogether("{}", [${JSON.stringify(pathToFileURL(hook).href)}], undefined, undefined, { detached: ${!!detached} });\n`,
+  );
+  const started = Date.now();
+  try {
+    const child = spawn(process.execPath, [driver], {
+      timeout: 22000,
+      env: hostEnv({
+        PATH: process.env.PATH,
+        HOME: dir,
+        TMPDIR: dir,
+        LOOM_HOOK_TIMEOUT_MS: "250",
+        ...(exitMs ? { LOOM_HOOK_EXIT_MS: String(exitMs) } : {}),
+      }),
+    });
+    let out = "";
+    let err = "";
+    child.stdout.on("data", (data) => {
+      out += data;
+    });
+    child.stderr.on("data", (data) => {
+      err += data;
+    });
+    const code = await new Promise((resolve, reject) => {
+      child.on("error", reject);
+      child.on("close", resolve);
+    });
+    const elapsed = Date.now() - started;
+    // The server can observe the socket closing after the child has exited.
+    const closeDeadline = Date.now() + 1000;
+    while (!writeClosed && Date.now() < closeDeadline) await new Promise((resolve) => setTimeout(resolve, 10));
+    return { code, out, err, elapsed, writeClosed: writeClosed && writeClosed - started };
+  } finally {
+    for (const timer of timers) clearTimeout(timer);
+    for (const socket of sockets) socket.destroy();
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("detached writes outlive the read timeout without extending reads", async () => {
+  const result = await exercise({ detached: true, read: true, replyAfter: 1000 });
+  assert.equal(result.code, 0);
+  assert.equal(result.out.trim(), "0");
+  assert.equal(result.err, "");
+  assert.ok(result.writeClosed >= 900, JSON.stringify(result));
+});
+
+test("foreground writes and explicit per-call bounds stay short", async () => {
+  for (const options of [{ detached: false }, { detached: true, explicit: 250 }, { detached: true, exitMs: 250 }]) {
+    const result = await exercise(options);
+    assert.equal(result.code, 0);
+    assert.ok(result.elapsed < 2000, JSON.stringify(result));
+    assert.ok(result.writeClosed >= 100, JSON.stringify(result));
+  }
+});
+
+test("a hung detached write exits within its 15 second allowance", async () => {
+  const result = await exercise({ detached: true });
+  assert.equal(result.code, 0);
+  assert.ok(result.elapsed >= 14000 && result.elapsed < 19000, JSON.stringify(result));
+});

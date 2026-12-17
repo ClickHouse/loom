@@ -48,6 +48,10 @@ import { typedText } from "./session-switches.mjs";
 import { noteHookRan, notePromptUnrecorded, noteToolRan } from "./hook-trust.mjs";
 
 let _rttCache;
+// A detached recorder outlives its hook, so waiting for a slow write costs the
+// session nothing; 15 s is the bound the detached flusher gives its requests.
+let detachedWrites = false;
+const DETACHED_WRITE_MS = 15000;
 /** The cached round trip to the hooks' server; null without one, also for an
  *  invalid endpoint, whose hooks still need a bound to exit by (a request
  *  there throws in `opUrl`). */
@@ -1326,14 +1330,16 @@ function opUrl(opName, serverUrl) {
 
 /**
  * POST a wire op and RETURN IMMEDIATELY: the request is detached, bounded by
- * requestTimeoutMs() (or a tighter `timeoutMs`), and its outcome ignored. A
+ * requestTimeoutMs() or, in a detached recorder, at least 15 seconds (or a
+ * tighter `timeoutMs`); its outcome is ignored. A
  * capture hook never awaits it; its unref'd exit timer (scheduleExit) keeps
  * a slow socket from holding the host.
  */
 export function postFireAndForget(opName, body, { token, serverUrl, timeoutMs } = {}) {
   const bearer = token || resolveToken();
   if (!bearer) return; // no credential: do nothing
-  const bound = Math.min(Number(timeoutMs) > 0 ? Number(timeoutMs) : requestTimeoutMs(), requestTimeoutMs());
+  const limit = detachedWrites ? Math.max(DETACHED_WRITE_MS, requestTimeoutMs()) : requestTimeoutMs();
+  const bound = Math.min(Number(timeoutMs) > 0 ? Number(timeoutMs) : limit, limit);
   void requestJson(opUrl(opName, serverUrl), {
     body,
     token: bearer,
@@ -1610,10 +1616,20 @@ let shared = null;
  * caps every wait, for a host that kills a hook past its own timeout;
  * `alongside`, a promise that never rejects, is work the caller runs beside
  * the scripts, awaited before the exit grace starts, which would cut it.
+ * `detached` gives recording writes their own longer bound and exit grace.
  */
-export async function runHooksTogether(raw, urls, payload, waits, { alongside = null, waitCapMs = Infinity } = {}) {
+export async function runHooksTogether(
+  raw,
+  urls,
+  payload,
+  waits,
+  { alongside = null, waitCapMs = Infinity, detached = false } = {},
+) {
+  detachedWrites = detached;
+  // Leave a detached write its full bound even when a main starts it late.
+  const writeMs = detached ? Math.max(DETACHED_WRITE_MS, requestTimeoutMs()) : 0;
   // Past any one hook's own bound: a settle of at most five seconds, then two requests.
-  const exitMs = 2 * requestTimeoutMs() + 10000;
+  const exitMs = 2 * requestTimeoutMs() + 10000 + writeMs;
   scheduleExit(0, exitMs);
   _hookCall = NO_CALL;
   _hookLines.clear();
@@ -1652,7 +1668,8 @@ export async function runHooksTogether(raw, urls, payload, waits, { alongside = 
   const answers = await Promise.all(shared.mains.map(run));
   shared = null;
   await alongside;
-  scheduleExit(0); // the grace each hook gives its last fire-and-forget post
+  const grace = detached && !process.env.LOOM_HOOK_EXIT_MS ? Math.max(exitGraceMs(), writeMs) : exitGraceMs();
+  scheduleExit(0, grace); // the grace each hook gives its last fire-and-forget post
   return answers;
 }
 

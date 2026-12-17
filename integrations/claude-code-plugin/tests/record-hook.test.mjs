@@ -91,6 +91,9 @@ async function heldLoom({ replies = {}, now = [], refuse = () => null } = {}) {
     ops,
     bodies,
     notes,
+    connected(op) {
+      return held.some(([res, name]) => name === op && !res.destroyed);
+    },
     release() {
       open = true;
       for (const [res, op] of held.splice(0)) answer(res, op);
@@ -295,6 +298,25 @@ test("a shell call that runs the listing script posts no observation; the next t
     assert.equal(observed.length, 1);
     assert.match(observed[0], /npm test/);
     assert.ok(!loom.bodies.some((b) => b.raw.includes("loom-runs.mjs") || b.raw.includes("Your active Loom runs")));
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("detached observations remain connected beyond the read deadline", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  try {
+    const started = Date.now();
+    const result = await runHook("PostToolUse", box, loom.url);
+    assert.deepEqual(result, { code: 0, stdout: "", stderr: "" });
+    assert.ok(Date.now() - started < 3000);
+    await arrived(loom, ["observe.record"]);
+    await new Promise((resolve) => setTimeout(resolve, 4200));
+    assert.ok(loom.connected("observe.record"), "write was cut off at the read deadline");
+    loom.release();
+    assert.ok(await quiet(box));
   } finally {
     await loom.close();
     await removeSandbox(box);

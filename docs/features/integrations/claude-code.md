@@ -1575,7 +1575,7 @@ that arrives later replaces that close
   brief) go to a detached flusher (`hooks/loom-flush.mjs`), and the code hook's events to
   their own (`hooks/loom-code-events-flush.mjs`).
 - Every request aborts after 5 × the `/v1/health` round trip, clamped to 3–8 s and cached
-  six hours per server. `LOOM_HOOK_TIMEOUT_MS` and `LOOM_HOOK_EXIT_MS` override it.
+  six hours per server. `LOOM_HOOK_TIMEOUT_MS` and `LOOM_HOOK_EXIT_MS` override it. Detached fire-and-forget recording writes allow at least 15 seconds, or the request override if longer; an explicit exit override can shorten their grace.
 - Errors are swallowed. Only the primer waits for a body; if it fails, the session starts
   without it. With no token or no server, every hook exits 0.
 
