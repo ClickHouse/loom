@@ -570,13 +570,13 @@ async def named_batch(repo: CodeRepo, org: str, namespace: str, watermark: str) 
             return NamedBatch("", "", "")
         if batch_id.startswith(PASS_APPLY):  # a native pass's apply, its move not followed
             return NamedBatch(batch_id, commit, "expired", since)
-        status, total, job = await _batch_status(repo, org, namespace, batch_id)
+        status, total, payload = await _batch_status(repo, org, namespace, batch_id)
         if status in ("", "failed"):
             return NamedBatch(batch_id, commit, "expired", since)
         if status != "pending":
             return NamedBatch(batch_id, commit, "", since)
-        if job is not None and job.get("parts_in") == "bucket":
-            received = await pg_scip_jobs.parts_kept(org, namespace, batch_id, job)
+        if payload is not None and payload.get("parts_in") == "bucket":
+            received = await pg_scip_jobs.parts_kept(org, namespace, batch_id, payload)
         else:
             received = await repo.scip_parts_received(org, namespace, batch_id)
     complete = received and received >= total

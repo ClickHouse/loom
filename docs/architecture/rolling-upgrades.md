@@ -8293,51 +8293,47 @@ those tables in ClickHouse as before.
      before the full run that clears it. N-1 neither writes nor reads the key, so a full
      run N-1 makes from the cleared watermark leaves them until N's next pass. N's
      harness builds a module whose own `go.mod` or `go.sum` a window changed and applies
-     every file its index holds; N-1's skips the module when no Go file changed, so its files keep
-     the edges of the module's last build, as they do on N-1 alone. N's pass also marks
-     a changed Go file with compiler rows that its module's build leaves out of the index,
-     any such file of a module whose own `go.mod` or `go.sum` the window changed, and in a
-     full run each Go file with rows that a module it builds does not index, as its
-     delta's skipped document (`scip_stale:go:<path>`, value the target commit), keeping
-     the rows, or retires them when the branch head no longer holds the file; it
-     tombstones, as a deletion does, the compiler rows of each Go file of a window that no
-     module holds once the window removed the `go.mod` above it (in a full run, of each
-     such file with rows), and N's harness applies the files a removed module hands to
-     the module above it, which N runs in full when it retries that module from a base
-     before the window and the base's run would not apply them, or retire those the
-     window deleted with the removed module (N-1 runs it from that base, so a module
-     added and removed since leaves its rows of a file it handed on reading as current on
-     both builds, and those of a file deleted with it in place, reading stale, until N's
-     next run of the module that applies or retires the file). N-1
-     reads such a mark as in force and empties it when it applies the file. A window N-1
-     runs writes none of these: it leaves those rows unmarked, reading as current on
-     both builds, as they do on N-1 alone, until N's next full run or a window N runs
-     that changes the file again. N's TypeScript harness likewise lists as deleted, in a
-     window whose config change rebuilds projects, each tracked file that
-     no project left out of the rebuild owns and that the rebuilt index holds no document
-     for, in any other window that runs the indexer each such file it changed (under an
-     umbrella root, one no member owns only beside a changed file a member owns), and
-     rebuilds every member for a change to an umbrella tsconfig the member list is read
-     from, a nested one included, or to a link to one or on the way to one, and for a
-     change to a config that was an umbrella at the window's base or to a link the base
-     held that a hub's path can pass through; a window N-1
-     runs keeps those rows, which then read as current on both builds, as they do on N-1
-     alone, until N's next full run, a window N runs that changes the file and runs the
-     indexer, or one that rebuilds the file's project for a config change (any such
-     window, for a file no member owns). N reads a nested umbrella once per path a
-     reference reaches it by, as tsc 5.9.3 does, where N-1 reads it once per real
-     directory and drops the members a second path's `../` names; N fails a pass whose
-     discovery reads one umbrella config from more than 10,000 paths, which N-1 indexes.
-     When N's
-     one indexer process, with no member list, skipped a project whose config does not
-     load, N's harness lists each tracked file the index lacks as failed instead, so it
-     keeps its rows, marked stale (`scip_stale:typescript:<path>`, the commit), where
-     N-1 keeps them unmarked in a window and retires them in a first run. A rollback
-     leaves the marks, which read stale as above.
-     `tests/integration/test_code_scip_tier_watermark.py` checks N's writes and ends of
-     the marks, `tests/unit/test_code_scip_go_delta_worker.py` the deleted-since key, and
-     `tests/unit/test_run_typescript_delta_umbrella.py` the TypeScript harness's
-     deletions; the mixed-version gate does not check this rule.
+     every file its index holds; N-1's skips the module when no Go file changed, so its
+     files keep the edges of the module's last build, as they do on N-1 alone. N's pass also
+     marks a changed Go file with compiler rows that its module's build leaves out of the
+     index, any such file of a module whose own `go.mod` or `go.sum` the window changed, and
+     in a full run each Go file with rows that a module it builds does not index, as its
+     delta's skipped document (`scip_stale:go:<path>`, value the target commit), keeping the
+     rows, or retires them when the branch head no longer holds the file; it tombstones, as
+     a deletion does, the compiler rows of each Go file of a window that no module holds
+     once the window removed the `go.mod` above it (in a full run, of each such file with
+     rows), and N's harness applies the files a removed module hands to the module above it,
+     which N runs in full when it retries that module from a base before the window and the
+     base's run would not apply them, or retire those the window deleted with the removed
+     module (N-1 runs it from that base, so a module added and removed since leaves its rows
+     of a file it handed on reading as current on both builds, and those of a file deleted
+     with it in place, reading stale, until N's next run of the module that applies or
+     retires the file). N-1 reads such a mark as in force and empties it when it applies the
+     file. A window N-1 runs writes none of these: it leaves those rows unmarked, reading as
+     current on both builds, as they do on N-1 alone, until N's next full run or a window N
+     runs that changes the file again. N's TypeScript harness likewise lists as deleted, in
+     a window whose config change rebuilds projects, each tracked file that no project left
+     out of the rebuild owns and that the rebuilt index holds no document for, in any other
+     window that runs the indexer each such file it changed (under an umbrella root, one no
+     member owns only beside a changed file a member owns), and rebuilds every member for a
+     change to an umbrella tsconfig the member list is read from, a nested one included, or
+     to a link to one or on the way to one, and for a change to a config that was an
+     umbrella at the window's base or to a link the base held that a hub's path can pass
+     through; a window N-1 runs keeps those rows, which then read as current on both builds,
+     as they do on N-1 alone, until N's next full run, a window N runs that changes the file
+     and runs the indexer, or one that rebuilds the file's project for a config change (any
+     such window, for a file no member owns). N reads a nested umbrella once per path a
+     reference reaches it by, as tsc 5.9.3 does, where N-1 reads it once per real directory
+     and drops the members a second path's `../` names; N fails a pass whose discovery reads
+     one umbrella config from more than 10,000 paths, which N-1 indexes. When N's one
+     indexer process, with no member list, skipped a project whose config does not load, N's
+     harness lists each tracked file the index lacks as failed instead, so it keeps its
+     rows, marked stale (`scip_stale:typescript:<path>`, the commit), where N-1 keeps them
+     unmarked in a window and retires them in a first run. A rollback leaves the marks,
+     which read stale as above. `tests/integration/test_code_scip_tier_watermark.py` checks
+     N's writes and ends of the marks, `tests/unit/test_code_scip_go_delta_worker.py` the
+     deleted-since key, and `tests/unit/test_run_typescript_delta_umbrella.py` the
+     TypeScript harness's deletions; the mixed-version gate does not check this rule.
 
 424. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
