@@ -1748,6 +1748,9 @@ def test_the_copy_s_head_loses_the_typed_records_the_store_s_redaction_deleted(
     ((op, _),) = copy.audits
     assert op == "memory.redact"
     applied.append({"mid": entry["memory_id"], "version": 4, "last": NOW})
+    # The dry run counts no cache: it lists the head as the apply would issue it.
+    assert _run(path, apply=False, ch=copy.ch) == 0
+    assert f"{line}would issue, {kept}\n" in capsys.readouterr().out
     assert _run(path, apply=True, ch=copy.ch) == 0
     skipped = "skipped: the copy's head, whose text the store's head still serves"
     assert f"{line}{skipped}\n" in capsys.readouterr().out

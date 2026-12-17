@@ -2021,8 +2021,8 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     with its derived rows, unless the store's head still serves its text, which a
     redaction leaves: then only what the redaction cleared beside the value that the
     store's head does not hold the same of, the version's typed records it deleted, and
-    the key's cached answers and precedents, which it deleted whatever it cleared
-    (`_scrub_beside`), unless an apply of the record did since the export."""
+    the key's cached answers and precedents, which it deleted whatever it cleared, on
+    every apply (`_scrub_beside`)."""
     import server.memory.store as memory_repo
     from server.memory.app.curation import redact_version_with_copies
 
@@ -2049,8 +2049,9 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
         if head is None:
             return "skipped: the copy does not hold the version"
         records = await _records_dropped(run, e, head)
-        cleared = _Beside(quotes=quotes, terms=terms, records=records, applied=held["applied"])
-        return await _scrub_beside(run, e, head, cleared)
+        return await _scrub_beside(
+            run, e, head, quotes=quotes, terms=terms, records=records, applied=held["applied"]
+        )
     if not run.apply:
         run.redactions.add(_call(e))
         return WOULD
@@ -2083,22 +2084,16 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     return ISSUED
 
 
-@dataclass(frozen=True)
-class _Beside:
-    """What `_scrub_beside` clears of a copy's head: its quotes, its terms, the typed
-    records of the version the store's redaction deleted, and whether an apply of the
-    record wrote the version's row since the export (`_versions`)."""
-
-    quotes: bool
-    terms: bool
-    records: list[str]
-    applied: bool
-
-    def any(self) -> bool:
-        return self.quotes or self.terms or bool(self.records)
-
-
-async def _scrub_beside(run: _Apply, e: dict[str, Any], target: HistoryTarget, b: _Beside) -> str:
+async def _scrub_beside(
+    run: _Apply,
+    e: dict[str, Any],
+    target: HistoryTarget,
+    *,
+    quotes: bool,
+    terms: bool,
+    records: list[str],
+    applied: bool,
+) -> str:
     """The copy's head, a version the store redacted while its own head serves the same
     value: the value stays, and of what the redaction cleared beside it, its quotes
     (evidence and rejection reason) and its terms, which equal values need not share, the
@@ -2108,15 +2103,16 @@ async def _scrub_beside(run: _Apply, e: dict[str, Any], target: HistoryTarget, b
     holds those of its backup. The version's `memory.redact` row is written before the
     head's rows, which a run again reads: a repeated row is harmless, a missing one is not,
     and a later export carries the head by it (`_KEPT_HEADS`). A run after an apply of the
-    record wrote that row, which left nothing to clear and found no cache to delete, issues
-    nothing: a restore of the cache tables alone brings back caches it deletes again."""
+    record wrote that row (`applied`), which leaves nothing to clear and finds no cache to
+    delete, issues nothing: a restore of the cache tables alone brings back caches it
+    deletes again. The dry run counts no cache, so it lists such a head as it would issue
+    it."""
     import server.memory.store as memory_repo
     from server.core import namespace_write_marks
     from server.memory.app.curation import record_schemas
 
-    kept = "skipped: the copy's head, whose text the store's head still serves"
     if not run.apply:
-        return kept if b.applied and not b.any() else f"{WOULD}, {_VALUE_KEPT}"
+        return f"{WOULD}, {_VALUE_KEPT}"
     org, memory_id, version = str(e["org"]), str(e["memory_id"]), int(e["version"])
     key = _target_key(org, target)
     deletes = (
@@ -2125,18 +2121,18 @@ async def _scrub_beside(run: _Apply, e: dict[str, Any], target: HistoryTarget, b
         memory_repo.delete_ask_precedents_by_key,
     )
     removed = [await delete(org, target.memory_key, ch=run.ch) for delete in deletes]
-    if b.applied and not b.any() and not any(removed):
-        return kept
+    if applied and not (quotes or terms or records) and not any(removed):
+        return "skipped: the copy's head, whose text the store's head still serves"
     await _redacted(e)
-    if b.records:
+    if records:
         schemas = record_schemas(target)
         await memory_repo.purge_kind_records(
-            org, target.namespace, target.memory_key, b.records, schemas, ch=run.ch
+            org, target.namespace, target.memory_key, records, schemas, ch=run.ch
         )
         await namespace_write_marks.bump(org, target.namespace, "record", ch=run.ch)
-    if b.quotes or b.terms:
+    if quotes or terms:
         await memory_repo.scrub_beside_value(
-            key, memory_id, version, quotes=b.quotes, terms=b.terms, ch=run.ch
+            key, memory_id, version, quotes=quotes, terms=terms, ch=run.ch
         )
     return f"{ISSUED}, {_VALUE_KEPT}"
 
