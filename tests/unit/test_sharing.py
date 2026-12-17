@@ -1510,7 +1510,7 @@ def test_a_scoped_token_creates_a_collection_only_by_a_name_its_map_writes(
         with (
             pytest.raises(_PastTheToken)
             if creates
-            else pytest.raises(AuthInsufficientError, match=f"may not write {ORG}/col-x: {bound}")
+            else pytest.raises(AuthInsufficientError, match=f"may not write '{ORG}/col-x': {bound}")
         ):
             asyncio.run(named)
         if not creates:

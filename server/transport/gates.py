@@ -648,8 +648,9 @@ async def policy(
     the role gate authorized: the org, the namespace the role gate checked the caller's
     role on, and the agent, user and session the call's ledger row is filed under
     (`ledger_identity`), which a rule's leaves over the event trace read and its decision
-    row carries. A `breadth_within` leaf is bound to the validated input's agent, user
-    and session instead: the labels a read's exposure rows carry. Raises
+    row carries. A `breadth_within` leaf counts under the validated input's agent, user
+    and session, the labels a read's exposure rows carry, and reads the marked calls
+    recorded under those and under the ledger row's. Raises
     PolicyForbiddenError when an enforcing rule denies; a no-op with no rule. Its reads
     are a wait the op's budget does not price (`request_work.gate_wait`).
 

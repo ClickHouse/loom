@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from server.core.datetimes import naive_utc_now
+from server.core.listed_names import quoted_name, quoted_scope
 from server.identity.app.policy_gate import gate_row
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_lifecycle import (
@@ -264,7 +265,8 @@ async def handle_memory_cross_promote(
             input.from_org, ns, _Role.ADMIN, files_row=ns == input.to_namespace
         ):
             raise await scope_refusal(
-                f"{caller!r} is not an admin of {input.from_org}/{ns}; cannot cross-promote",
+                f"{quoted_name(caller)} is not an admin of "
+                f"{quoted_scope(input.from_org, ns)}; cannot cross-promote",
                 _Role.ADMIN,
                 input.from_org,
                 ns,
@@ -380,15 +382,16 @@ async def handle_memory_copy_to(
     # check: a scoped token's ns_roles entry is its ceiling there.
     if not await row_in_scope(input.from_org, input.from_namespace, _Role.VIEWER):
         raise await scope_refusal(
-            f"{caller!r} cannot read {input.from_org}/{input.from_namespace}; cannot copy from it",
+            f"{quoted_name(caller)} cannot read "
+            f"{quoted_scope(input.from_org, input.from_namespace)}; cannot copy from it",
             _Role.VIEWER,
             input.from_org,
             input.from_namespace,
         )
     if not await row_in_scope(input.from_org, input.to_namespace, _Role.WRITER, files_row=True):
         raise await scope_refusal(
-            f"{caller!r} is not a writer of "
-            f"{input.from_org}/{input.to_namespace}; cannot copy into it",
+            f"{quoted_name(caller)} is not a writer of "
+            f"{quoted_scope(input.from_org, input.to_namespace)}; cannot copy into it",
             _Role.WRITER,
             input.from_org,
             input.to_namespace,

@@ -1310,7 +1310,12 @@ A `breadth_within` rule, over `loom.memory_exposures`, caps how much of a namesp
 credential is shown per window. A read files its exposure row under the agent, user and
 session of its validated input (`*` for a search that names no agent), so a leaf keyed by
 one of them is bound, before the handler, to the three of the judged call's validated
-input, and in a handler's ask to the ones the call's ledger row is filed under. See
+input, and in a handler's ask to the ones the call's ledger row is filed under. A marked
+call files no exposure row, so the leaf's statement also reads whether the trace holds a
+marked call in the window under either label, the validated input's or the ledger row's,
+and in a handler's ask under the ledger row's alone; where it does the leaf is unknown, and
+an enforcing rule refuses the call, a read included
+([the mirror](document-sources.md#the-mirror)). See
 [tokens and grants](../guides/tokens-and-grants.md).
 
 ## Identity modes
