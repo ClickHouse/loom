@@ -993,7 +993,7 @@ reaches, so the extra cancellation stays.
 
 | Op                            | Role                             | Does                                                                                                                                                                                                                                                                                                                                                        |
 | ----------------------------- | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `erasure.request`             | writer (admin on the target)     | Run the saga for one scope. `urgency` `normal` or `urgent`; `external`; `reference`, the request's ticket id. A `speaker` scope also takes the preview's `preview_sha256` ([below](#erasing-a-persons-words)). A `purge` field is accepted, unused and named in `ignored_args`.                                                                             |
+| `erasure.request`             | writer (admin on the target)     | Run the saga for one scope. `urgency` `normal` or `urgent`; `external`; `reference`, the request's ticket id. A `speaker` scope also takes the preview's `preview_sha256` and the removal request it answers, `report_id` ([below](#erasing-a-persons-words)). A `purge` field is accepted, unused and named in `ignored_args`.                             |
 | `erasure.status`              | viewer                           | One request's state, current step, failure reason and census. A user's erasure answers only an org admin or platform admin of its org, and names the org's [sources left without a reader](#sources-left-without-a-reader). Not listed in the MCP toolsets.                                                                                                 |
 | `erasure.list`                | viewer                           | Recent requests (filter by `status`), with `steps_completed_count`, `reversals_count`, `residue_count`, `reference` and a speaker erasure's counts. `person_email` finds the speaker erasures of one person (admins; Loom matches the email's hash).                                                                                                        |
 | `erasure.export`              | admin                            | A subject's data as JSON: `memory`, `knowledge`, `conversations` (transcript turns and saved messages), `conversation_threads`, `agent_events`, `audit_log`, each capped by `section_limit` (default 10,000; `truncated` when over), and `conversations` also by `LOOM_ERASURE_EXPORT_CONVERSATION_MAX_BYTES` of text. Includes tombstoned rows by default. |
@@ -1135,6 +1135,19 @@ only their hashes. An org admin can preview again from any erasure. A namespace 
 only from an erasure of the namespace they are on: the record tells them to switch to its
 namespace, or, for an erasure of several namespaces, that an org admin can preview them
 again.
+
+**Started from a removal request.** A participant who asked to remove their words with
+`knowledge.reports.request_removal`
+([asking to remove](../knowledge.md#asking-to-remove-a-meeting-a-thread-or-your-words))
+is answered by a speaker erasure that names the request: `report_id` on
+`erasure.request`, `report_id=` on `request_speaker_from_preview`, `--report ID` on
+`loom erasure speaker erase`. The request reads taken until the erasure completes with
+nothing waiting on a legal hold, then resolved, and the participant reads that their
+words are being removed, then that they were, never why it waits. A resolved or dismissed
+request, or one in another namespace, is refused with `reason` `report_not_open`. In the
+dashboard, the request's **Start a speaker preview** opens this page with the
+requester's email filled in, and the erasure it starts names the request. An erasure
+started without one is recorded on the request with **Done by a speaker erasure…**.
 
 A `document` exclusion rule's note that names the person is retitled as its document is.
 

@@ -7639,7 +7639,30 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_scope_ended.py` checks N's side; the mixed-version gate does not
      check this rule.
 
-394. **The names an org-wide listing leaves out are bound in as many parameters as they
+394. **Removal requests** (migration 262: the `resolution_action` and `remove_what`
+     columns of `loom.knowledge_reports`): rules 2 and 3. A report's row is replaced whole
+     and each build names the columns it writes, and N-1's `ReportKindWire` does not list
+     `remove`. N files a removal request, stores a `resolution_action` and takes a
+     request with a speaker erasure only once every live replica runs migration 262
+     (`reports.require_fleet(REMOVAL_REQUEST_MIGRATION)`); until then
+     `knowledge.reports.request_removal`, `knowledge.reports.update` with
+     `resolution_action` and `erasure.request` with `report_id` answer 503 `OVERLOADED`
+     with `retry_after_s` 30, and write nothing. N-1 has no
+     `knowledge.reports.request_removal`. It refuses `resolution_action` on
+     `knowledge.reports.update` with 422 `UNKNOWN_ARGUMENT` and writes nothing, so the
+     same call succeeds once it reaches an N replica. It ignores `report_id` on
+     `erasure.request` and names it in `ignored_args`: the erasure runs, the request
+     stays as it was, and an admin records the erasure on it with **Done by a speaker
+     erasure…** or `loom reports resolve --removal speaker_erasure --removal-ref <id>`.
+     N-1 serves no `remove_what`, `resolution_action`, `requester_email` or
+     `cited_document`, and the Ask to remove… control is N's. After a rollback N-1 answers
+     500 on a list or a read that holds a removal request, and its next write of one
+     drops both columns; before a rollback the operator deletes the rows of kind
+     `remove`. `tests/unit/test_knowledge_reports.py` and
+     `tests/unit/test_removal_requests.py` check the gate and the N-1 refusal; the
+     mixed-version gate does not check this rule.
+
+395. **The names an org-wide listing leaves out are bound in as many parameters as they
      need** (no migration): N's `namespace.list`, `namespace.browse` with `query`,
      `admin.users`, `erasure.list`, `erasure.export`, the `sources_without_reader` of
      `erasure.status`, the rollups scoped to every namespace of an org and the

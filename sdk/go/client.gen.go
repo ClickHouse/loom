@@ -2420,6 +2420,12 @@ type KnowledgeReportsListInput = wire.KnowledgeReportsListInput
 // KnowledgeReportsListOutput is the response from knowledge.reports.list.
 type KnowledgeReportsListOutput = wire.KnowledgeReportsListOutput
 
+// KnowledgeReportsRequestRemovalInput is the request to knowledge.reports.request_removal.
+type KnowledgeReportsRequestRemovalInput = wire.KnowledgeReportsRequestRemovalInput
+
+// KnowledgeReportsRequestRemovalOutput is the response from knowledge.reports.request_removal.
+type KnowledgeReportsRequestRemovalOutput = wire.KnowledgeReportsRequestRemovalOutput
+
 // KnowledgeReportsSubmitInput is the request to knowledge.reports.submit.
 type KnowledgeReportsSubmitInput = wire.KnowledgeReportsSubmitInput
 
@@ -4505,6 +4511,9 @@ type RelatedGrepEvidence = wire.RelatedGrepEvidence
 // RemovalEffect is a model used by Loom operations.
 type RemovalEffect = wire.RemovalEffect
 
+// RemovalTarget is a model used by Loom operations.
+type RemovalTarget = wire.RemovalTarget
+
 // RenameCandidate is a model used by Loom operations.
 type RenameCandidate = wire.RenameCandidate
 
@@ -4555,6 +4564,9 @@ type RequirementRecordOutput = wire.RequirementRecordOutput
 
 // RequirementView is a model used by Loom operations.
 type RequirementView = wire.RequirementView
+
+// ResolutionActionWire is a model used by Loom operations.
+type ResolutionActionWire = wire.ResolutionActionWire
 
 // ResourceIdentity is a model used by Loom operations.
 type ResourceIdentity = wire.ResourceIdentity
@@ -9026,6 +9038,17 @@ func (s KnowledgeService) ReportsList(ctx context.Context, opts ...Option[Knowle
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeReportsListOutput](s.client, ctx, "knowledge.reports.list", in)
+}
+
+// ReportsRequestRemoval calls knowledge.reports.request_removal.
+func (s KnowledgeService) ReportsRequestRemoval(ctx context.Context, in KnowledgeReportsRequestRemovalInput) (*KnowledgeReportsRequestRemovalOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeReportsRequestRemovalOutput](s.client, ctx, "knowledge.reports.request_removal", in)
 }
 
 // ReportsSubmit calls knowledge.reports.submit.
@@ -13603,6 +13626,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.reports.evidence":             {idempotent: false, readOnly: false},
 	"knowledge.reports.get":                  {idempotent: true, readOnly: true},
 	"knowledge.reports.list":                 {idempotent: true, readOnly: true},
+	"knowledge.reports.request_removal":      {idempotent: true, readOnly: false},
 	"knowledge.reports.submit":               {idempotent: true, readOnly: false},
 	"knowledge.reports.update":               {idempotent: false, readOnly: false},
 	"knowledge.restore":                      {idempotent: true, readOnly: false},

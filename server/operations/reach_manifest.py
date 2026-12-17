@@ -768,6 +768,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "knowledge.reports.request_removal": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.reports.submit": (
         "sdk_method",
         "sdk_example",

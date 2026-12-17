@@ -407,6 +407,16 @@ async def waiting_on_holds(
     return list(fields.waiting_on_holds or []) if fields else []
 
 
+async def erasures_waiting(org: str, erasure_ids: Sequence[str]) -> set[str]:
+    """The ids among `erasure_ids` with a document still waiting on a hold, in any
+    namespace and whoever asks: what decides whether an erasure has finished its work.
+    Read with sequential consistency: the decision follows a write of the saga's
+    completed row or of its last waits done, on any replica."""
+    with ch.sequential_reads():
+        rows = await store.hold_counts(org, erasure_ids)
+    return {str(r["erasure_id"]) for r in rows if r["state"] == WAITING}
+
+
 async def held_skipped(org: str, erasure_id: str, scope_type: str, scope_value: str) -> int | None:
     """The erasure's rows, any state, in namespaces whose holds the caller reads."""
     fields = (await hold_fields(org, [(erasure_id, scope_type, scope_value)])).get(erasure_id)

@@ -346,6 +346,7 @@ EXEMPT: dict[str, str] = {
             "knowledge.corrections.open",
             "knowledge.query_history.add",
             "knowledge.reports.evidence",
+            "knowledge.reports.request_removal",
             "knowledge.reports.submit",
             "knowledge.reports.update",
             "knowledge.schema_checks.run",
