@@ -964,7 +964,7 @@ def test_the_stamp_the_label_and_the_close_of_a_pinned_token_name_one_run(
         asyncio.run(_run())
 
 
-def test_a_run_id_without_a_pin_is_hashed_as_before() -> None:
+def test_a_run_id_without_a_pin_hashes_the_org_subject_and_session_alone() -> None:
     """A token with no pin, and a request with no token, have the run id the org, the
     subject and the session id alone hash to: the two ids below are fixed values, not
     computed here. A pinned token's id keeps the form every reader of a session run id
@@ -984,6 +984,14 @@ def test_a_run_id_without_a_pin_is_hashed_as_before() -> None:
         *(session_run_id("o", "alice", session) for session in forged),
     ]
     assert pinned not in others and len(set(others)) == len(others)
+
+
+def test_a_pinned_run_id_hashes_the_pin_as_its_last_part() -> None:
+    """A pinned token's run id hashes the pin after the org, the subject and the session
+    id, as a part of its own: the id below is a fixed value, not computed here. A pin
+    hashed at another place, or joined to the session id, fails it."""
+    pinned = session_run_id("o", "alice", "s", "u1")
+    assert pinned == "mcp-196cd2c890f60cd1a93b6277378668baa6022622"
 
 
 def test_a_failed_check_keeps_the_run_and_tries_again(ledger: _Ledger, monkeypatch) -> None:

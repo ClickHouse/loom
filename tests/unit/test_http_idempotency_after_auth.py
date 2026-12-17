@@ -143,7 +143,7 @@ def test_scoped_keys_differ_by_every_part() -> None:
     assert k == idempotency.scoped_key("c", org="o", subject="s", operation="op", pinned_user="")
 
 
-def test_a_key_without_a_pin_is_hashed_as_before() -> None:
+def test_a_key_without_a_pin_hashes_its_other_parts_alone() -> None:
     """A token with no pin, and a call with no token, have the key the org, the subject,
     the op and the client key alone hash to: the two keys below are fixed values, not
     computed here."""
@@ -153,6 +153,16 @@ def test_a_key_without_a_pin_is_hashed_as_before() -> None:
     assert idempotency.scoped_key("k", org="acme", subject="", operation="memory.set") == (
         "b11533145ccf052d7b6419119a37649706690de08cafdbbd0558500cb0eddf00"
     )
+
+
+def test_a_pinned_key_hashes_the_pin_as_its_last_part() -> None:
+    """A pinned token's key hashes the pin after the parts a key with no pin hashes, as a
+    part of its own: the key below is a fixed value, not computed here. A pin hashed at
+    another place, or joined to another part, fails it."""
+    pinned = idempotency.scoped_key(
+        "k", org="acme", subject="alice", operation="memory.set", pinned_user="u1"
+    )
+    assert pinned == "ff7690a9d4690fa38e83196f83a380af143a278d6841898bdc92f34a8a3a1e68"
 
 
 def test_no_client_key_stands_in_for_a_pin() -> None:

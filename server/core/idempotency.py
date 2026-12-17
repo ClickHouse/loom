@@ -131,19 +131,19 @@ def scoped_key(
 @dataclass(frozen=True)
 class Scope:
     """One request's replay row: its key, and the owner the row is stamped
-    with. The key is a hash, which holds the end user the caller's token is
-    pinned to, so erasure finds an org's or a principal's cached answers by
-    `org` and `subject`."""
+    with. The key is a hash of the caller's org, subject and pinned end user,
+    the op and the client's key. The row carries `org` and `subject`, by which
+    erasure finds an org's or a principal's cached answers."""
 
     key: str
     org: str
     subject: str
 
 
-def scope(
-    client_key: str, *, org: str, subject: str, operation: str, pinned_user: str = ""
-) -> Scope:
-    """The replay row of a request by (org, subject, `pinned_user`) to `operation`."""
+def scope(client_key: str, *, org: str, subject: str, operation: str, pinned_user: str) -> Scope:
+    """The replay row of a request by (org, subject, `pinned_user`) to `operation`.
+    `pinned_user` is "" for a caller with no pin and has no default, so a call site
+    that leaves it out fails the type check."""
     key = scoped_key(
         client_key, org=org, subject=subject, operation=operation, pinned_user=pinned_user
     )

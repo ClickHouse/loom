@@ -100,9 +100,10 @@ def _alice(**claims: str) -> AuthInfo:
     )
 
 
-# What org `acme`, subject `alice`, the probe op and the client key `k` alone hash to: a
-# fixed value, not computed here.
+# What org `acme`, subject `alice`, the probe op and the client key `k` alone hash to, and
+# what they hash to with the pin `u1` after them: fixed values, not computed here.
 _ALICE_KEY = "3670ba31d9a203cde882404f20e025e451e17765c795217fc777a51768aa6f12"
+_ALICE_U1_KEY = "3200188decde728c6084c4ccb1b0d97f4d5a627e4d3128996fc1de238b6cf6c7"
 
 
 def _keys_of_alice(decided: list[str]) -> None:
@@ -115,6 +116,7 @@ def _keys_of_alice(decided: list[str]) -> None:
     assert no_pin == idempotency.scoped_key(
         "k", org="acme", subject="alice", operation="memory.test_idem_probe"
     )
+    assert u1 == _ALICE_U1_KEY
     assert len({no_pin, u1, u2}) == 3
     assert (blank, padded) == (no_pin, u1)
 

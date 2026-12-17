@@ -649,13 +649,18 @@ def test_no_token_builds_the_key_of_a_request_with_no_verified_token() -> None:
     assert mcp_runs.caller_session(no_org, "s") != mcp_runs.caller_session(dash_org, "s")
 
 
+_RUN_ID_CALLS = ("session_run_id", "session_label", "close_session")
+
+
 class _RunIds(ast.NodeVisitor):
     """The functions of a module that call `session_run_id`, `session_label` or
     `close_session`, each with whether the call passes a pin that is not a constant, by
-    position or by name."""
+    position or by name. A call is found by the name it is made under, so an import of one
+    of the three under another name is listed in `renamed`."""
 
     def __init__(self) -> None:
         self.scope, self.hashed, self.named = ["<module>"], list[Any](), list[Any]()
+        self.renamed: list[str] = []
 
     def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         self.scope.append(node.name)
@@ -664,9 +669,16 @@ class _RunIds(ast.NodeVisitor):
 
     visit_AsyncFunctionDef = visit_FunctionDef
 
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        self.renamed.extend(
+            f"{alias.name} as {alias.asname}"
+            for alias in node.names
+            if alias.name in _RUN_ID_CALLS and alias.asname not in (None, alias.name)
+        )
+
     def visit_Call(self, node: ast.Call) -> None:
         called = ast.unparse(node.func).split(".")[-1]
-        if called in ("session_run_id", "session_label", "close_session"):
+        if called in _RUN_ID_CALLS:
             by_name = [keyword.value for keyword in node.keywords if keyword.arg == "pinned_user"]
             pin = (node.args[3:4] or by_name or [None])[0]
             found = (self.scope[-1], pin is not None and not isinstance(pin, ast.Constant))
@@ -682,8 +694,13 @@ def _run_ids_of(source: str) -> _RunIds:
 
 def test_a_run_id_call_is_found_with_whether_it_passes_a_pin() -> None:
     """A pin passed by position or by name is found, and a call that passes a constant or
-    nothing as the pin is told apart from one that passes the request's."""
+    nothing as the pin is told apart from one that passes the request's. A call through a
+    module, whatever the module is named, is found by its last name; an import of one of
+    the three functions under another name is listed, since no call would be found by it."""
     run_ids = _run_ids_of(
+        "import server.tasks.domain.session_runs as session_runs\n"
+        "from server.tasks.domain.session_runs import session_run_id as rid\n"
+        "from server.transport.mcp_runs import close_session, session_label as session_label\n"
         "def one(o, s, i, pin):\n    return session_run_id(o, s, i, pin)\n"
         "def two(o, s, i):\n    return session_runs.session_run_id(o, s, i)\n"
         "def three(i, d, s, auth):\n    return session_label(i, d, s, pinned_user(auth))\n"
@@ -693,23 +710,28 @@ def test_a_run_id_call_is_found_with_whether_it_passes_a_pin() -> None:
     )
     assert run_ids.hashed == [("one", True), ("two", False)]
     assert run_ids.named == [("three", True), ("four", False), ("five", True), ("six", False)]
+    assert run_ids.renamed == ["session_run_id as rid"]
 
 
 def test_one_function_hashes_a_sessions_run_id() -> None:
     """Under `server/` a session's run id is hashed in `transport/mcp_runs.py` alone, by
     `session_label` and `close_session`, and each passes the pin on. Every call of those two
     passes the pin of its request, never a constant: the stamp of a write, the label of a
-    read and the close of a session name one id for one caller."""
+    read and the close of a session name one id for one caller. No module imports one of
+    the three under another name, so every call is among those found."""
     hashed: list[tuple[str, str, bool]] = []
     named: list[tuple[str, str, bool]] = []
+    renamed: list[tuple[str, str]] = []
     server = _TRANSPORT.parent
     for path in sorted(server.rglob("*.py")):
         source = path.read_text(encoding="utf-8")
-        if not any(n in source for n in ("session_run_id", "session_label", "close_session")):
+        if not any(n in source for n in _RUN_ID_CALLS):
             continue
         run_ids, module = _run_ids_of(source), path.relative_to(server).as_posix()
         hashed.extend((module, *found) for found in run_ids.hashed)
         named.extend((module, *found) for found in run_ids.named)
+        renamed.extend((module, name) for name in run_ids.renamed)
+    assert not renamed, f"imported under another name, so its calls are not found: {renamed}"
     assert sorted(hashed) == [
         ("transport/mcp_runs.py", "close_session", True),
         ("transport/mcp_runs.py", "session_label", True),
