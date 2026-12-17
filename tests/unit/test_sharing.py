@@ -561,6 +561,29 @@ def test_a_trusted_caller_cannot_become_a_grant_principal(monkeypatch: pytest.Mo
     assert gateway.effective_auth(proxy, "bob@acme.io").subject == "bob@acme.io"
 
 
+def test_a_trusted_caller_cannot_act_for_the_sentinel_subject(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a trusted caller that names `-` is acted for under it, or served as
+    itself: `-` stands for no caller, so the header is refused with the subject rule's
+    reason. A name that only holds a hyphen is acted for, and a blank header names no one."""
+    from server.core.principals import RESERVED_SUBJECT
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "trusted_callers", "sa:proxy")
+    proxy = _person(subject="sa:proxy", namespaces=("*",), roles=(Role.WRITER,))
+    for header in ("-", " - "):
+        with pytest.raises(PermissionError, match="which stands for no caller$"):
+            gateway.effective_auth(proxy, header)
+    for header in ("--", "a-b"):
+        acted = gateway.effective_auth(proxy, header)
+        assert (acted.subject, acted.impersonated_by) == (header, "sa:proxy")
+    assert gateway.effective_auth(proxy, "  ") is proxy
+    with pytest.raises(PermissionError) as principal:
+        gateway.effective_auth(proxy, "user:u-1")
+    assert str(principal.value).endswith(RESERVED_SUBJECT)
+
+
 def test_an_end_user_gets_no_directory_self_service() -> None:
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport import gates

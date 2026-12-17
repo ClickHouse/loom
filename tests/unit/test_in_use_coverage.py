@@ -231,6 +231,10 @@ PG_EXEMPT: dict[str, str] = {
     "loom.idempotency": _STORED_ANSWER,
     "loom.machine_identities": "a bot's roles, written only for a registered name, whose row stays",
     "loom.service_accounts": "its authority on a name is its creator's or its own live grant",
+    "loom.code_coverage_watches": (
+        "an inbox's wait for a commit of the name's code index; no content, and the "
+        "namespace's erasure deletes it (`pg_cell_jobs.delete`)"
+    ),
 }
 
 

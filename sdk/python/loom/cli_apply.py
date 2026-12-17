@@ -21,7 +21,8 @@ def add_apply_flags(
 ) -> None:
     """`--apply` (which `sends`) and `--dry-run` (the default, which does what `dry_run`
     says), mutually exclusive. `asks_for`: what a run with neither flag shows and asks
-    about at a terminal instead of a dry run, for a command that asks."""
+    about at a terminal instead of a dry run, for a command that asks; its `args.dry_run`
+    is then None with neither flag, so a named `--dry-run` never asks."""
     pair = p.add_mutually_exclusive_group()
     there = f"; at a terminal, {asks_for} is shown and asked about" if asks_for else ""
     pair.add_argument(
@@ -33,4 +34,4 @@ def add_apply_flags(
         action="store_true",
         help=f"{dry_run} (the default{f', but for {asks_for} at a terminal' if asks_for else ''})",
     )
-    p.set_defaults(dry_run=True)
+    p.set_defaults(dry_run=None if asks_for else True)

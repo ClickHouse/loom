@@ -366,8 +366,9 @@ def same_user(row: Any, identity: Any) -> bool:
     """Whether a row an any-agent (`agent="*"`) lookup returned belongs to the caller's
     user. That lookup drops the identity filters in the repository, and only the scope it
     is given (`user_scope`) narrows it to one user: the check keeps `user_id`'s partition
-    (tests/integration/test_memory_get.py::test_per_user_isolation) under any scope. The
-    agent does not partition memory."""
+    (tests/integration/test_memory_get.py::test_per_user_isolation) under any scope. After
+    a read under `user_scope` it cannot fail; it stays as the fail-closed backstop for a
+    lookup whose scope is widened. The agent does not partition memory."""
     return str(getattr(row, "user_id", "") or "") == str(getattr(identity, "user_id", "") or "")
 
 
@@ -849,19 +850,19 @@ async def handle_memory_unpin(input: MemoryUnpinInput) -> MemoryUnpinOutput:
         user_id=input.user_id,
         session_id=input.session_id,
     )
+    # The caller's user's rows only, as memory.delete reads them: another user's newer
+    # row of the key neither hides the caller's own nor is unpinned in its place.
+    scope = user_scope(input.user_id)
     existing = await memory_repo.get_by_key(
-        identity, input.memory_key, fresh=True, strong=True, scope=request_scope()
+        identity, input.memory_key, fresh=True, strong=True, scope=scope
     )
     if existing is None and identity.agent != "*":
-        wide = memory_repo.Identity(
-            org=input.org,
-            namespace=input.namespace,
-            agent="*",
-            user_id=input.user_id,
-            session_id=input.session_id,
-        )
         existing = await memory_repo.get_by_key(
-            wide, input.memory_key, fresh=True, strong=True, scope=request_scope()
+            identity.model_copy(update={"agent": "*"}),
+            input.memory_key,
+            fresh=True,
+            strong=True,
+            scope=scope,
         )
         if existing is not None and not same_user(existing, identity):
             existing = None
@@ -1845,11 +1846,12 @@ async def handle_memory_touch(
         user_id=input.user_id,
         session_id=input.session_id,
     )
+    # The caller's user's rows only, as memory.delete reads them: under `*` another user's
+    # newer row of a key does not take the new expiry.
+    scope = user_scope(input.user_id)
     if input.memory_keys:
         wanted = list(dict.fromkeys(k for k in input.memory_keys if k))
-        rows = await memory_repo.get_many_by_keys(
-            ident, wanted, ch=ch, strong=True, scope=request_scope()
-        )
+        rows = await memory_repo.get_many_by_keys(ident, wanted, ch=ch, strong=True, scope=scope)
     else:
         wanted = [input.memory_key]
         one = await memory_repo.get_by_key(
@@ -1857,7 +1859,7 @@ async def handle_memory_touch(
             input.memory_key,
             fresh=True,  # touch follows set
             strong=True,  # the head feeds a write
-            scope=request_scope(),
+            scope=scope,
         )
         if expected_version is not None:
             assert_head_at(one, expected_version)

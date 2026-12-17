@@ -28,6 +28,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -55,6 +56,22 @@ public final class LoomClient {
 
   /** The {@link LoomException#code()} of an answer for another time that carries no coverage. */
   public static final String PAST_TIME_NOT_ANSWERED = "PAST_TIME_NOT_ANSWERED";
+
+  /**
+   * The reads whose {@code agent} defaults to every agent's rows ({@code OpFacts.every_agent} on
+   * the server): sent with {@code "*"} there unless the call names an agent.
+   */
+  private static final Set<String> EVERY_AGENT_OPS =
+      Set.of(
+          "conversation.threads",
+          "decision.precedents",
+          "memory.ask",
+          "memory.demonstrate",
+          "memory.extraction_status",
+          "memory.search",
+          "memory.search_trace",
+          "procedure.list",
+          "procedure.match");
 
   /**
    * Each op whose answer carries the coverage block, with the request fields that ask it for
@@ -253,7 +270,7 @@ public final class LoomClient {
    * user_id}, …), named as docs/reference/operations/memory.md names them.
    */
   public SetResult set(String memoryKey, Object value, Map<String, ?> extra) {
-    ObjectNode body = body(extra);
+    ObjectNode body = body("memory.set", extra);
     body.put("memory_key", Objects.requireNonNull(memoryKey, "memoryKey"));
     body.set("value", JSON.valueToTree(Objects.requireNonNull(value, "value")));
     return SetResult.of(call("memory.set", body));
@@ -265,7 +282,7 @@ public final class LoomClient {
   }
 
   public GetResult get(String memoryKey, Map<String, ?> extra) {
-    ObjectNode body = body(extra);
+    ObjectNode body = body("memory.get", extra);
     body.put("memory_key", Objects.requireNonNull(memoryKey, "memoryKey"));
     return GetResult.of(call("memory.get", body));
   }
@@ -302,16 +319,20 @@ public final class LoomClient {
    *     it is 1 to 64 characters of printable ASCII
    */
   public JsonNode call(String op, Map<String, ?> input) {
-    return call(Objects.requireNonNull(op, "op"), body(Objects.requireNonNull(input, "input")));
+    Objects.requireNonNull(op, "op");
+    return call(op, body(op, Objects.requireNonNull(input, "input")));
   }
 
-  /** Semantic search over the namespace's memories; at most {@code topK} hits. */
+  /**
+   * Semantic search over every agent's memories in the namespace, or one agent's when {@code
+   * extra} names an {@code agent}; at most {@code topK} hits.
+   */
   public SearchResult search(String query, int topK) {
     return search(query, topK, Map.of());
   }
 
   public SearchResult search(String query, int topK, Map<String, ?> extra) {
-    ObjectNode body = body(extra);
+    ObjectNode body = body("memory.search", extra);
     body.put("query", Objects.requireNonNull(query, "query"));
     body.put("top_k", topK);
     return SearchResult.of(call("memory.search", body));
@@ -323,7 +344,7 @@ public final class LoomClient {
   }
 
   public DeleteResult delete(String memoryKey, Map<String, ?> extra) {
-    ObjectNode body = body(extra);
+    ObjectNode body = body("memory.delete", extra);
     body.put("memory_key", Objects.requireNonNull(memoryKey, "memoryKey"));
     return DeleteResult.of(call("memory.delete", body));
   }
@@ -341,7 +362,7 @@ public final class LoomClient {
    */
   public ConversationAppendResult conversationAppend(
       String threadId, String role, String content, Map<String, ?> extra) {
-    ObjectNode body = body(extra);
+    ObjectNode body = body("conversation.append", extra);
     body.put("thread_id", Objects.requireNonNull(threadId, "threadId"));
     body.put("role", Objects.requireNonNull(role, "role"));
     body.put("content", Objects.requireNonNull(content, "content"));
@@ -364,7 +385,7 @@ public final class LoomClient {
 
   /** {@code conversation.get} with more input fields ({@code include_messages}, {@code order}, …). */
   public ConversationGetResult conversationGet(String threadId, Map<String, ?> extra) {
-    ObjectNode body = body(extra);
+    ObjectNode body = body("conversation.get", extra);
     body.put("thread_id", Objects.requireNonNull(threadId, "threadId"));
     return ConversationGetResult.of(call("conversation.get", body));
   }
@@ -379,7 +400,7 @@ public final class LoomClient {
    * run_id}, {@code user_id}).
    */
   public ConversationCreateResult conversationCreate(String threadId, Map<String, ?> extra) {
-    ObjectNode body = body(extra);
+    ObjectNode body = body("conversation.create", extra);
     body.put("thread_id", Objects.requireNonNull(threadId, "threadId"));
     return ConversationCreateResult.of(call("conversation.create", body));
   }
@@ -395,7 +416,7 @@ public final class LoomClient {
   }
 
   public ConversationDeleteResult conversationDelete(String threadId, Map<String, ?> extra) {
-    ObjectNode body = body(extra);
+    ObjectNode body = body("conversation.delete", extra);
     body.put("thread_id", Objects.requireNonNull(threadId, "threadId"));
     body.put("confirm_thread_id", threadId);
     return ConversationDeleteResult.of(call("conversation.delete", body));
@@ -407,12 +428,16 @@ public final class LoomClient {
    */
   public ConversationThreadsResult conversationThreads(int windowDays, int limit, int offset) {
     return conversationThreads(
-        Map.of("window_days", windowDays, "limit", limit, "offset", offset));
+        Map.of("window_days", windowDays, "limit", limit, "offset", offset, "agent", agent));
   }
 
-  /** {@code conversation.threads} with its input fields. */
+  /**
+   * {@code conversation.threads} with its input fields: every agent's threads unless they name
+   * an {@code agent}.
+   */
   public ConversationThreadsResult conversationThreads(Map<String, ?> extra) {
-    return ConversationThreadsResult.of(call("conversation.threads", body(extra)));
+    return ConversationThreadsResult.of(
+        call("conversation.threads", body("conversation.threads", extra)));
   }
 
   /**
@@ -428,11 +453,15 @@ public final class LoomClient {
     return call("conversation.set_logging", body).path("enabled").asBoolean(false);
   }
 
-  private ObjectNode body(Map<String, ?> extra) {
+  /**
+   * The bound identity and {@code extra}. A read of {@code EVERY_AGENT_OPS} sends {@code "*"} as
+   * its agent, the op's own default: the bound agent would narrow it to that agent's rows.
+   */
+  private ObjectNode body(String op, Map<String, ?> extra) {
     ObjectNode body = JSON.createObjectNode();
     body.put("org", org);
     body.put("namespace", namespace);
-    body.put("agent", agent);
+    body.put("agent", EVERY_AGENT_OPS.contains(op) ? "*" : agent);
     for (Map.Entry<String, ?> e : extra.entrySet()) {
       body.set(e.getKey(), JSON.valueToTree(e.getValue()));
     }

@@ -30,6 +30,8 @@ export const CORRECTIONS_ABSENT = "Corrections are not available on this deploym
 export const CLOSED = "Closed";
 /** The chip of the report the list is filtered to: the head of its id. */
 export const reportChip = (reportId: string) => `Report ${reportId.slice(0, 12)}`;
+/** A correction opened on no report, named the same way: the head of its id. */
+export const correctionChip = (correctionId: string) => `Correction ${correctionId.slice(0, 12)}`;
 export const REMOVE_REPORT_FILTER = "Remove the report filter";
 
 // The rows of an opened correction's facts.

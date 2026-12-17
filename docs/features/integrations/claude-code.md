@@ -1634,7 +1634,9 @@ serves the other namespaces' section on top of it, loses only the section's size
 primer still past 10,000 bytes of UTF-8 (Claude Code shows 10,000 characters whole, and
 Codex keeps about as many bytes inline) loses whole lines from the end of the memory
 primer the same way, and one line after the memory primer says that `loom_search`
-reaches the rest. A primer whose other lines alone pass that is printed uncut.
+reaches the rest. A primer whose other lines alone pass that is printed uncut. The bytes
+are those of the text as printed, with the
+[escapes of characters that are not drawn](#recalled-content-and-local-data).
 
 | Line                                                                                                                                  | When                                                                                                                                                       | How often                                                                                    |
 | ------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
@@ -2028,6 +2030,15 @@ rewrites the tag name inside the text, including common lookalike spellings, to
 `[loom tag removed]`. Only procedures the caller wrote are injected (a teammate's still
 answers an explicit `procedure.match`). Loom cannot control what an agent then does:
 keeping tool authority independent of retrieved text is the client's job.
+
+Every text a hook hands its host, inside such a block or outside one, shows each
+character that is not drawn as the escape JSON writes for it, `\uXXXX` for each of its
+UTF-16 units: a character that renders as nothing (a zero-width or formatting character,
+a bidirectional control, a tag, a variation selector), a control character other than a
+tab, a line feed or a carriage return before a line feed, and a line or paragraph
+separator, which are the characters the MCP transport writes as escapes in a tool
+result. Tabs, line feeds, a carriage return before a line feed and every other character
+stay, and the tool input a hook replaces is written as given.
 
 The hooks' temp files (turn journal, cursors, stashes, flush jobs, and the code hook's
 event spool, call claims and denial counts) are created `0600`, never written through
@@ -3360,7 +3371,8 @@ and "To run the original anyway, repeat the identical call once." The identical 
 within ten minutes runs (`repeat_allowed`), and so does a whole read of a file, or a grep
 for a symbol, that another call was just answered for. Every call the answer names
 carries `namespace="<ns>"` with each value quoted as in JSON, and the text stays under
-9,000 characters: a long declaration list ends with the `code.outline` call for the rest.
+9,000 characters, counted before the escapes of characters that are not drawn: a long
+declaration list ends with the `code.outline` call for the rest.
 
 ### A rename plan's changed files
 

@@ -564,11 +564,16 @@ async def read_agent_trusts(ch: Any) -> None:
         (str(t["org"]), str(t["name"]), int(t["max_agents"]))
         for t in await pg_machines.agent_trusts()
     ]
+    _agent_trusts = (_agent_trust_series(trusts, await _agent_marks(ch)), time.monotonic())
+
+
+async def _agent_marks(ch: Any) -> dict[tuple[str, str], tuple[int, int]]:
+    """The live namespaces (made, recent) each (org, mark) tags, recent within the surge
+    window as it is set at this read."""
     rows = await ch.query_all(
         _AGENT_MARKS_SQL, params={"window": settings.otel_trust_surge_window_s}
     )
-    marks = {(str(r["org"]), str(r["mark"])): (int(r["made"]), int(r["recent"])) for r in rows}
-    _agent_trusts = (_agent_trust_series(trusts, marks), time.monotonic())
+    return {(str(r["org"]), str(r["mark"])): (int(r["made"]), int(r["recent"])) for r in rows}
 
 
 def _agent_trusts_fresh() -> bool:
