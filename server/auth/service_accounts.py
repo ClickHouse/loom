@@ -11,7 +11,7 @@ Under ClickHouse-only a revoke writes a new version of the row (`revoked_row`), 
 token's own revoke and for the passes of `revoke_created_by`.
 
 Under the Postgres authority the rows are the Postgres table's
-(`server.auth.pg_service_accounts`, schemas/pg_migrations/089_service_accounts.sql),
+(`server.auth.pg_service_accounts`, schemas/pg_migrations/090_service_accounts.sql),
 updated in place, a revoke too, and copied from ClickHouse at the upgrade's boot
 (`copy_step`); ClickHouse-only keeps the ClickHouse table.
 """
