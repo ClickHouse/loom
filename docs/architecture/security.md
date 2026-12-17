@@ -976,8 +976,8 @@ caller there, and so do the calls it lists whose namespace only their handler ch
 call answered as for an id no namespace holds writes none. A call by a row's id answered
 from a stored idempotent result writes it for the namespace that result records, once the
 caller is admitted there, and so does `memory.verify` by key answered from a stored
-result. A stored result of an op whose namespace only its handler checks and that is not
-addressed by a row's id runs no handler and writes none.
+result. A stored result of any other op runs no handler and writes none from a handler's
+check.
 Code search traces keep only the query digest. Neither the audit row nor the digest-only
 trace can be switched off.
 
