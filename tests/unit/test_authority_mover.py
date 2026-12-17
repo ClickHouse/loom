@@ -1990,8 +1990,8 @@ async def test_the_pre_copy_checks_everything_before_it_binds_or_marks(
         "read-back), 800 rows sent in 12.0 s (200 rows/s copied), "
         "3 refusals new to Postgres; estimated size 2.50 GB\n"
         "not copied: 10 deleted document heads an erasure reached; rows Postgres cannot "
-        "store: memory 9; orgs whose name Postgres cannot store, whose refusals are "
-        "skipped: 7\n"
+        "store or may not index: memory 9; orgs whose name Postgres cannot store, whose "
+        "refusals are skipped: 7\n"
         "copied with '-': 11 refusals read with text Postgres cannot store in a column no "
         "match reads, that column stored as '-' where new\n"
     )
@@ -2017,7 +2017,9 @@ async def test_the_pre_copy_checks_everything_before_it_binds_or_marks(
     report.skipped["memory"] = 0  # every row stored: the line says so
     assert await authority_migrate._precopy(None, args) == 0
     assert calls == [c for c in order if c != "mark"][:-3] + ["precopy", "record_pass"]
-    assert "; rows Postgres cannot store: none; orgs whose" in capsys.readouterr().out
+    assert (
+        "; rows Postgres cannot store or may not index: none; orgs whose" in capsys.readouterr().out
+    )
     # Another first pass marked its own copy at the same time: this one copies nothing.
     marked[0], landed = None, authority_copy.Marker("d", "other")
     calls.clear()

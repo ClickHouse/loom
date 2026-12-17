@@ -1393,11 +1393,11 @@ async def _insert(
 ) -> int:
     """Insert a page of the scope's document heads or catalog rows; the sum of their
     `digest`s. A key longer than a Postgres index entry holds refuses the pass, naming the
-    scope and the rows that can be it: under the Postgres authority every write of that key
-    fails, a delete included, and every pass would fail on it. A delete under the ClickHouse
-    authority clears it, and so does a move for a long address: either forgets the catalog
-    rows of the version it retires, and the copy leaves out the deleted head
-    (`storable_document`)."""
+    scope and the rows that can be it: under the Postgres authority every write of a head's
+    key fails, a delete included, as does a catalog row's next version (an approval or an
+    edit), and every pass would fail on it. A delete under the ClickHouse authority clears
+    it: it forgets the catalog rows of the version it retires, and the copy leaves out the
+    deleted head (`storable_document`)."""
     import asyncpg
 
     try:
@@ -1405,8 +1405,8 @@ async def _insert(
     except asyncpg.exceptions.ProgramLimitExceededError as e:
         where = f"scope {scope[0]}/{scope[1]}"
         then = (
-            "delete the document under the ClickHouse authority, or, for a long address, move it "
-            "to a shorter one"
+            "delete the document under the ClickHouse authority (to keep it, write it at a "
+            "shorter address first, `replaces` naming this one)"
         )
         raise _too_long(where, e, "a document's key", overlong(scope, rows), then) from None
     return sum(digest(r) for r in rows)

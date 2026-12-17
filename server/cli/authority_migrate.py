@@ -170,8 +170,8 @@ async def _precopy(ch: Any, args: argparse.Namespace) -> int:
     skipped = ", ".join(f"{t} {n}" for t, n in report.skipped.items() if n) or "none"
     print(
         f"not copied: {report.left_out} deleted document heads an erasure reached; rows "
-        f"Postgres cannot store: {skipped}; orgs whose name Postgres cannot store, whose "
-        f"refusals are skipped: {report.unstorable_orgs}"
+        f"Postgres cannot store or may not index: {skipped}; orgs whose name Postgres "
+        f"cannot store, whose refusals are skipped: {report.unstorable_orgs}"
     )
     print(
         f"copied with '-': {report.replaced} refusals read with text Postgres cannot store "

@@ -467,10 +467,12 @@ scope and each row whose text is over that bound, with the text and its bytes. S
 not skipped, as the Postgres authority could not write its key again: every write of a
 document head's key fails, a delete included, so its writer could no longer remove it, and
 so does a catalog row's next version (an approval or an edit). Deleting the document under
-the ClickHouse authority clears the refusal, and so does moving it to a shorter address for
-a long one: either forgets the catalog rows of the version it retires, and the copy skips a
-deleted head whose text is over the bound, as the Postgres authority serves a source with no
-head from ClickHouse, where it is deleted too.
+the ClickHouse authority clears the refusal (to keep it, its writer writes it at a shorter
+address first, `replaces` naming this one): the delete forgets the catalog rows of the
+version it retires, and the copy skips a deleted head whose text is over the bound and
+counts it. The Postgres authority serves such a source as ClickHouse serves it, a source
+with no head, deleted, and, as for a head a ledger request may cover, `loom reconcile` does
+not reassert its delete after a restore of a ClickHouse backup older than the delete.
 
 ### Refusals: an org unit, only added
 
@@ -622,7 +624,7 @@ serving are served no more ([document heads](#document-heads)).
 changed-unit count per table (scopes, or orgs for the refusals), the last pass's rate and
 the predicted window. A `--precopy` pass prints the scopes and orgs it copied and the scopes
 and orgs left for the next pass, the deleted document heads it left out, the rows Postgres
-cannot store, the orgs whose name Postgres cannot store (whose refusals it skips) and the
-refusals it read with such text in a column no match reads (that column stored as `'-'`
-where new), and records an `authority.migrate.precopy` event in `loom.agent_events` with
-those counts, whose copy rate `--status` reads.
+cannot store or may not index, the orgs whose name Postgres cannot store (whose refusals it
+skips) and the refusals it read with such text in a column no match reads (that column
+stored as `'-'` where new), and records an `authority.migrate.precopy` event in
+`loom.agent_events` with those counts, whose copy rate `--status` reads.

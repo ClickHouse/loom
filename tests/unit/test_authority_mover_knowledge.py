@@ -249,8 +249,8 @@ async def test_a_key_too_long_for_an_index_refuses_naming_the_rows_that_can_be_i
         f"{rows[-1]['source_uri'][:100]!r} (its user id, 2,601 bytes of index text)",
     ]
     assert mover.overlong(("o", "n"), rows) == named
-    then = "delete the document under the ClickHouse authority, or, for a long address, move it"
-    assert f"; it is among {', '.join(named[:5])} and 1 more; {then} to a shorter one" in text
+    then = "delete the document under the ClickHouse authority (to keep it, write it at a"
+    assert f"; it is among {', '.join(named[:5])} and 1 more; {then} shorter address" in text
     assert not [t for t in ("DETAIL", "tuple", "HINT", "1/3") if t in text], text
 
     def among(n: int) -> str:
@@ -646,9 +646,9 @@ async def test_a_refusal_key_too_long_for_an_index_refuses_naming_the_org_and_th
     """Fails when Postgres's refusal of a refusal's index entry, which names no row, reaches
     the operator without the org and the key, names a key whose text fits an entry
     uncompressed, or names a scope and user twice or with other than its longest key's
-    bytes. With the org's text, the first key is one byte over the bound, the second, of a
-    longer kind, five, and the last is at it: a skipped refusal would let a write it refuses
-    through."""
+    bytes. With the org's text, a value's keys are read by kind: its `anchor` key is three
+    bytes over the bound, its `anchored` key five and its `text` key one, and another user's
+    key is at it: a skipped refusal would let a write it refuses through."""
 
     @asynccontextmanager
     async def dedicated(**_: Any) -> Any:
@@ -660,10 +660,12 @@ async def test_a_refusal_key_too_long_for_an_index_refuses_naming_the_org_and_th
 
     monkeypatch.setattr(pg, "dedicated", dedicated)
     over = _refusal(scope_value="s" * 1_262, user_id="u" * 1_262)
-    # Another kind of the same value's refusal, named with it once.
+    # Other kinds of the same value's refusal, named with it once: the longest is read
+    # neither first nor last.
+    first = over | {"kind": "anchor", "digest": "ef" * 32}
     again = over | {"kind": "anchored", "digest": "cd" * 32}
     at = _refusal(scope_value="s" * 1_262, user_id="u" * 1_261)
-    rows = _insert("memory_refusals", over, again, at)
+    rows = _insert("memory_refusals", over, first, again, at)
     ch = LocalCH("USE loom", ddl("memory_refusals"), rows)
     with pytest.raises(mover.Refused) as refused:
         await mover.copy_refusals(ch, "o", {}, 1, mover.ServerPin())
