@@ -504,7 +504,19 @@ def _discover(
         for member in _reference_members(checkout, root, rel, tracked, seen):
             add(member)
     reached = _member_dirs(data)
-    excluded = _matchers(data, "exclude")
+    # TypeScript's program omits the chain's exclusions, not just the
+    # root's own: a member the inherited `exclude` removes must not be
+    # selected and run separately. `${configDir}` in an inherited entry
+    # substitutes the directory of the config that runs — here the root.
+    entries = _effective_exclude(root)
+    if entries is None:
+        entries = list(DEFAULT_EXCLUDE)
+    excluded = [
+        _glob_to_regex(posix_path(entry[len(_CONFIG_DIR) :].lstrip("/")))
+        if entry.lower().startswith(_CONFIG_DIR)
+        else _glob_to_regex(entry)
+        for entry in entries
+    ]
     for directory in _tsconfig_dirs(tracked, checkout):
         if directory == ".":
             continue
@@ -796,6 +808,21 @@ def _write_without_references(config: Path) -> Path:
     return _write_generated(config, NO_REFERENCES_PREFIX, {"extends": f"./{config.name}"})
 
 
+def _relocate_exclude(entry: str, base_dir: Path, config_dir: Path) -> str:
+    """An inherited `exclude` entry against the directory of the config that
+    runs it. A plain entry is relative to the file declaring it, so it is
+    rewritten against that directory; a `${configDir}` entry is the
+    template TypeScript substitutes with the COMPILING config's directory,
+    and the generated member sits beside the config that runs it, so the
+    template already means the right tree — joining it with the base's
+    directory would exclude a path beside the base instead."""
+    if entry.lower().startswith(_CONFIG_DIR):
+        return posix_path(entry)
+    return posix_path(
+        os.path.normpath(os.path.relpath(os.path.join(str(base_dir), entry), config_dir))
+    )
+
+
 def _effective_exclude(
     config: Path,
     stack: set[Path] | None = None,
@@ -855,14 +882,7 @@ def _effective_exclude(
                 entries = _effective_exclude(base, stack, memo)
                 if entries is None:
                     continue
-                inherited = [
-                    posix_path(
-                        os.path.normpath(
-                            os.path.relpath(os.path.join(str(base.parent), e), config.parent)
-                        )
-                    )
-                    for e in entries
-                ]
+                inherited = [_relocate_exclude(e, base.parent, config.parent) for e in entries]
             answer = inherited if inherited is not None or not top else list(DEFAULT_EXCLUDE)
     stack.discard(config)
     memo[config] = answer

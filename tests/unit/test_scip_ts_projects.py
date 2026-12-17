@@ -960,6 +960,47 @@ def test_a_shared_base_last_in_a_diamond_extends_names_the_exclude(
         ], order
 
 
+def test_an_inherited_config_dir_exclude_keeps_its_template(tmp_path: Path) -> None:
+    """A base in `configs/` excludes `${configDir}/generated`: TypeScript
+    substitutes the template with the compiling config's directory, so the
+    entry means the tree's `generated` wherever the chain is flattened —
+    joining it with the base's directory would exclude
+    `configs/generated` beside the root instead."""
+    _write(tmp_path, "configs/base.json", json.dumps({"exclude": ["${configDir}/generated"]}))
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"extends": "./configs/base.json", "include": ["packages/**/*"]}),
+    )
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
+    records = write_plan(tmp_path, ["packages/app", "."], ["packages/app", "."])
+    configs = [Path(r[1]) for r in records if r[0] == "config"]
+    assert len(configs) == 1
+    assert json.loads(configs[0].read_text())["exclude"] == [
+        "${configDir}/generated",
+        "./packages/app",
+    ]
+
+
+def test_an_inherited_exclude_drops_a_member_during_discovery(tmp_path: Path) -> None:
+    """The root includes `**/*` and extends `configs/base.json`, which
+    excludes `../pkg`: TypeScript's program omits `pkg/a.ts`, so discovery
+    must not select `pkg` and run the excluded member separately — the
+    exclusion set it tests is the chain's, as when writing the root
+    config. With the only member excluded, the root runs as itself."""
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"include": ["**/*"], "extends": "./configs/base.json"}),
+    )
+    _write(tmp_path, "configs/base.json", json.dumps({"exclude": ["../pkg"]}))
+    _write(tmp_path, "main.ts", "export const m = 1;\n")
+    _write(tmp_path, "pkg/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "pkg/a.ts", "export const a = 1;\n")
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == []
+
+
 def test_the_same_base_named_twice_in_one_extends_list(tmp_path: Path) -> None:
     """`extends: ["./c.json", "./n.json", "./c.json"]` names `c` first and
     last: the middle base that names none must not stop the search, and
