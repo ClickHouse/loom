@@ -381,8 +381,8 @@ async def test_a_reseal_clears_a_removed_rows_token_and_seals_an_active_rows_aga
     org: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """No build reads a removed row's token, so where an older build's removal left one,
-    `loom secrets reseal` writes it empty instead of sealing it again: once the previous
-    root is dropped, no root opens it. An active row's token is sealed again."""
+    `loom secrets reseal` writes it empty instead of sealing it again under the new root.
+    An active row's token is sealed again."""
     from server.cli import secrets
 
     monkeypatch.setattr(settings, "jwt_secret", "old-root-secret")

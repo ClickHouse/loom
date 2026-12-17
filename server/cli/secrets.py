@@ -1,6 +1,7 @@
 """`loom secrets reseal`: after a root-secret rotation, seal every stored
 credential and signing key again under the new LOOM_JWT_SECRET, so
-LOOM_JWT_SECRET_PREVIOUS can be removed.
+LOOM_JWT_SECRET_PREVIOUS can be removed. A removed repository's leftover fetch
+token is written empty instead, and never listed as one to enter again.
 """
 
 from __future__ import annotations
@@ -84,12 +85,6 @@ _KEYS = {
     "loom.analysis_secrets": ("id",),
     "loom.assistant_service": ("id",),
 }
-# A table whose retired rows' sealed values no build reads, by the column that marks a row
-# live. A retired row's value that only the previous root opens is written empty, not sealed
-# again, so no root opens it once the previous one is dropped; one neither root opens is not
-# reported, as nobody enters it again. (An older build's removal copies the repository's
-# token into the retired row.)
-_LIVE = {"loom.code_repos": "active"}
 
 
 def _analysis_lease(ch: Any) -> Any:
@@ -225,10 +220,11 @@ async def reseal_all(
             )
             out = []
             unopened: list[str] = []
-            live = _LIVE.get(table)
             for row in rows:
                 new, opens = _resealed_value(str(row[column]), path, purpose)
-                retired = live is not None and not row[live]
+                # No build reads a removed repository's token (an N-1 removal still copies
+                # it): clear it, never ask for it again.
+                retired = table == "loom.code_repos" and not row["active"]
                 if not opens and not retired:
                     unopened.append("/".join(str(row[k]) for k in _KEYS[table]))
                 if new is not None:
