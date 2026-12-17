@@ -455,12 +455,34 @@ no configured id is visible the check fails: "Zoom no longer shows this source's
 to its credential." Only a missing verdict writes a candidate record
 (`document_removals`, cause `store_deleted`); the check itself never deletes.
 
-Whether Zoom answers 404 for a recording in its trash has not been confirmed on a live
-account. If it does, the check counts a trashed recording as missing and Loom removes its
-copy while the owner could still restore the recording for up to 30 days: moving a
-recording to the trash is how its owner deletes it, and Zoom deletes it for good with no
-further step. If it answers with the files instead, a trashed recording reads present
-until Zoom deletes it for good, and Loom's copy goes then.
+#### A recording in Zoom's trash
+
+Moving a recording to the trash is how its owner deletes it: Zoom deletes it for good 30
+days later with no further step, and the owner can restore it until then. What "get
+meeting recordings" answers for a trashed recording has not been checked on a live
+account. Either answer follows the store's deletion; only the timing differs:
+
+- 404 (code 3301): the check and the follow sweeps count the recording missing once it is
+  in the trash, so Loom removes its copy while the owner could still restore the
+  recording.
+- 200 with the files: the recording reads present while it is in the trash, so Loom
+  removes its copy only after Zoom deletes it for good, up to 30 days after it was
+  trashed.
+
+An operator with a Zoom account finds out which applies:
+
+1. Record a test meeting to the cloud with the audio transcript on, wait until its
+   transcript is ready, and take the instance's `uuid` from Zoom's recording list
+   (`GET https://api.zoom.us/v2/users/{userId}/recordings`).
+2. Take a token of a server-to-server app with the recording read scope: a `POST` to
+   `https://zoom.us/oauth/token` with `grant_type=account_credentials` and the app's
+   `account_id`, its client id and secret as Basic auth.
+3. Call `GET https://api.zoom.us/v2/meetings/{uuid}/recordings`, the uuid URL-encoded
+   twice when it starts with `/` or holds `//`. It answers 200 with a `TRANSCRIPT` file.
+4. Move the recording to the trash in the Zoom web portal and call the same URL again. A
+   404 with code 3301, or a 200 with no completed `TRANSCRIPT` file, is the first case; a
+   200 with that file is the second.
+5. Delete the test recording from the trash.
 
 ### The store check and its states
 
