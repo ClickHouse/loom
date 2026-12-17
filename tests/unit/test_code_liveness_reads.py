@@ -41,6 +41,7 @@ def test_code_repo_liveness_reads_use_the_null_safe_idiom() -> None:
     # `live_callers_of_symbols`, `member_edges_at_locations`, `symbols_named`
     # (the live keys its per-name bound counts), `test_files_calling` and
     # `call_edges_among` (the review brief's reading order).
+    # `callee_site_counts` also filters the latest edges by confidence.
     src = "".join(p.read_text(encoding="utf-8") for p in _CODE_REPO)
-    assert src.count("argMax(tombstoned_at IS NULL, version) AS is_live") == 24
-    assert src.count("HAVING is_live = 1") == 23
+    assert src.count("argMax(tombstoned_at IS NULL, version) AS is_live") == 25
+    assert src.count("HAVING is_live = 1") == 24
