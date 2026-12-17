@@ -357,6 +357,8 @@ main() {
     mv "$tmp_dir/env.updated" "$INSTALL_DIR/.env"
   }
 
+  # A new install, until its memory check passes (below).
+  pending="$INSTALL_DIR/.memory-check-pending"
   # .env holds the JWT secret and any ClickHouse password, so it is never
   # world-readable, not even between a write and the chmod.
   saved_umask=$(umask)
@@ -373,7 +375,7 @@ main() {
       "$bundle/env.example" >"$INSTALL_DIR/.env"
     printf 'Created %s/.env\n' "$INSTALL_DIR"
     # A new install gets the memory check once it is up (below); an upgrade does not.
-    : >"$INSTALL_DIR/.memory-check-pending"
+    : >"$pending"
   else
     printf 'Preserved existing %s/.env\n' "$INSTALL_DIR"
     had_env=1
@@ -479,18 +481,15 @@ main() {
   umask "$saved_umask"
 
   # Adoption telemetry is on unless .env turns it off: said on every run while it is
-  # on, before the server starts. The memory check's marker (below) goes once a server
-  # of this install answered it, so without the marker that server has reported. With
-  # it, this start may be the first (a new install, or after a files-only run or one
-  # that stopped before the start) or not (a start by hand, a failed check), so the
-  # notice says which case its Ctrl-C step is for. Ctrl-C works until `compose up`, which
-  # comes after the image pull: minutes on a new machine, seconds where the images are.
+  # on, before the server starts. The memory check's marker cannot tell a first start
+  # from one after a start by hand or a failed check, so while it is there the notice
+  # states the condition its Ctrl-C step is for.
   if [ "$(bool_of "$(get_env LOOM_ADOPTION_TELEMETRY_ENABLED)")" != false ]; then
     printf '\nAdoption telemetry is on. The server sends ClickHouse a usage report every 12 hours and an activity snapshot every 30 minutes: an installation UUID, versions, request and active-user counts, and the email domains of namespace contact addresses with their activity, which the public adoption page lists (https://loom.clickhouse.com/adoption). No full email address, name, content or credential is sent.\n'
-    if [ ! -f "$INSTALL_DIR/.memory-check-pending" ] && [ "$SKIP_START" = 1 ]; then
+    if [ ! -f "$pending" ] && [ "$SKIP_START" = 1 ]; then
       # A rerun that starts nothing would leave the running server as it is.
       printf 'The server reports while it runs. To turn it off, set LOOM_ADOPTION_TELEMETRY_ENABLED=false in %s/.env and recreate the server.' "$INSTALL_DIR"
-    elif [ ! -f "$INSTALL_DIR/.memory-check-pending" ]; then
+    elif [ ! -f "$pending" ]; then
       printf 'The server reports while it runs. To turn it off, run the install command again with LOOM_ADOPTION_TELEMETRY_ENABLED=false in front of `sh loom-install.sh`.'
     elif [ "$SKIP_START" = 1 ]; then
       printf 'If the server of this install has not run before, no report has gone out: to turn it off before it starts, run the install command again with LOOM_ADOPTION_TELEMETRY_ENABLED=false in front of `sh loom-install.sh`.'
@@ -618,7 +617,6 @@ main() {
   found() {
     grep -q '"found"[[:space:]]*:[[:space:]]*true' "$tmp_dir/api.out"
   }
-  pending="$INSTALL_DIR/.memory-check-pending"
   # A new install, until its check passes: also a rerun after a run that stopped
   # before this point (a taken port, a failed pull) or whose check failed.
   first_up=

@@ -30,7 +30,9 @@ curl -fsSL https://github.com/ClickHouse/loom/releases/latest/download/install.s
 
 The command saves and runs `loom-install.sh` in your current directory. In a shared
 directory, another user could replace the file before it runs. If the installer fails,
-fix the error it reports and run the command again. The installer downloads
+fix the error it reports and run the command again. Before the server starts it says
+[adoption telemetry](#adoption-telemetry) is on; `LOOM_ADOPTION_TELEMETRY_ENABLED=false` in
+front of `sh loom-install.sh` installs with it off. The installer downloads
 `loom-stack.tar.gz` from the latest GitHub Release, verifies its SHA-256, installs the
 Compose and ClickHouse configuration under `~/.loom`, pulls the matching
 `ghcr.io/clickhouse/loom:X.Y.Z` and `ghcr.io/clickhouse/loom-extractor:X.Y.Z` (the

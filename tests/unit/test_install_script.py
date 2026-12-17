@@ -379,6 +379,9 @@ def test_ctrl_c_stops_the_agent_cli_and_cleans_up(
     assert list(tmp.iterdir()) == []
 
 
+TELEMETRY_NOTICE = "\nAdoption telemetry is on. The server sends ClickHouse a usage report"
+
+
 def test_ctrl_c_while_the_images_download_stops_the_run_before_the_server_starts(
     installer_env: dict[str, str],
 ) -> None:
@@ -445,9 +448,6 @@ def test_the_port_and_image_given_to_a_run_stay_in_env(install) -> None:
     # not fall back to port 7777 or the public image.
     assert run().returncode == 0
     assert {k: _env(target)[k] for k in given} == given
-
-
-TELEMETRY_NOTICE = "\nAdoption telemetry is on. The server sends ClickHouse a usage report"
 
 
 def test_the_install_says_adoption_telemetry_is_on_and_keeps_the_opt_out(install) -> None:
@@ -582,7 +582,9 @@ def test_a_setting_env_cannot_keep_is_refused(install, key: str, value: str) -> 
     assert not (target / ".env").exists()
 
 
-@pytest.mark.parametrize("value", ["nope", "2", "no thanks", "false!"])
+# Words the server refuses as booleans, spelled as .env cannot keep them: the server
+# comparison covers words .env can keep.
+@pytest.mark.parametrize("value", ["no thanks", "false!"])
 def test_a_telemetry_switch_that_is_not_a_boolean_is_refused_as_one(install, value: str) -> None:
     run, target = install
     result = run(LOOM_ADOPTION_TELEMETRY_ENABLED=value)
