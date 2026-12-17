@@ -111,6 +111,17 @@ class _Repo:
             expect_detail=expect_detail,
         )
 
+    async def next_state_version(self, org: str, ns: str, key: str) -> int:
+        """The version a conditional write of `key` would take: what `set_state` gives."""
+        return 1 + max(
+            (
+                int(r.get("version") or 0)
+                for r in self.state.get(ns, {}).values()
+                if isinstance(r, dict)
+            ),
+            default=0,
+        )
+
     async def set_state_if(
         self,
         org: str,
@@ -121,9 +132,12 @@ class _Repo:
         detail: str = "",
         expect_version: int | None = None,
         expect_detail: str | None = None,
+        at_version: int | None = None,
     ) -> bool:
         """The conditional write: the row moves only while it still reads `expect`
-        (and, when pinned, still carries the version and detail the caller read)."""
+        (and, when pinned, still carries the version and detail the caller read). With
+        `at_version` the write names its own version and refuses once a newer row has
+        landed above it."""
         row = self.state.get(ns, {}).get(key) or {}
         if str(row.get("value") or "") != expect:
             return False
@@ -131,6 +145,24 @@ class _Repo:
             return False
         if expect_detail is not None and str(row.get("detail") or "") != expect_detail:
             return False
+        if at_version is not None:
+            newest = max(
+                (
+                    int(r.get("version") or 0)
+                    for r in self.state.get(ns, {}).values()
+                    if isinstance(r, dict)
+                ),
+                default=0,
+            )
+            if at_version <= newest:
+                return False
+            self.written.append((ns, key, value, detail))
+            self.state.setdefault(ns, {})[key] = {
+                "value": value,
+                "detail": detail,
+                "version": at_version,
+            }
+            return True
         await self.set_state(org, ns, key, value, detail)
         return True
 
@@ -412,7 +444,7 @@ async def test_a_rewind_during_the_finish_clears_its_watermark(
         await repo_.set_state(org, ns, "git_head", h1, detail="seeded")
         await seed_state.advance(org, ns, seed.HEAL, expect=(seed.FINISH,), head=h2)
         await repo_.set_state(org, ns, "git_head", "")
-        return "indexing"
+        return ("indexing", 0)
 
     monkeypatch.setattr(bootstrap, "finish_first_index", rewinding_finish)
     with pytest.raises(seed_state.SeedMoved, match="ended before it could complete"):
@@ -477,7 +509,7 @@ async def test_a_delayed_finish_does_not_publish_over_a_completed_build(
         if hold := kw.get("hold_ownership"):
             await hold()
         await repo_.set_state(org, ns, "git_head", head, detail="seeded")
-        return "ready"
+        return ("ready", 0)
 
     monkeypatch.setattr(bootstrap, "finish_first_index", delayed_finish)
     with pytest.raises(seed_state.SeedMoved, match="rewound before it published"):
@@ -505,11 +537,12 @@ async def test_a_finish_after_the_watermark_refuses_another_finishs_done(
         if hold := kw.get("hold_ownership"):
             await hold()
         await repo_.set_state(org, ns, "git_head", head, detail="seeded")
+        _, head_version = await repo_.get_state_row(org, ns, "git_head")
         # the completion pauses; another pass rewinds, finishes in full and completes
         await seed_state.advance(org, ns, seed.HEAL, expect=(seed.FINISH,), head=h2)
         await seed_state.advance(org, ns, seed.FINISH, expect=(seed.HEAL,), head=h2)
         await seed_state.complete(org, ns, built_from="code-main")
-        return "ready"
+        return ("ready", head_version)
 
     monkeypatch.setattr(bootstrap, "finish_first_index", late_finish)
     with pytest.raises(seed_state.SeedMoved, match="ended before it could complete"):
@@ -677,7 +710,7 @@ async def test_a_finish_undo_undoes_only_its_own_head_value(
     async def rewinding_finish(repo_: Any, org: str, ns: str, head: str, *_a: Any, **_k: Any):
         await repo_.set_state(org, ns, "git_head", h1, detail="seeded")
         await seed_state.advance(org, ns, seed.HEAL, expect=(seed.FINISH,), head=h1)
-        return "indexing"
+        return ("indexing", 0)
 
     async def second_pass() -> None:
         if state["second"]:
@@ -992,6 +1025,100 @@ async def test_a_finish_blanks_only_the_cursor_it_read() -> None:
     assert await repo.get_state(_ORG, "code-feat", "git_head") == "", "the rewind stands"
 
 
+async def test_a_leftover_discard_is_bounded_too() -> None:
+    """QA R18 defect A: the CHOOSE-leftover give-up has no `copy_mark`, so the bound
+    `copy_mark or None` discarded UNBOUNDED — a resumed give-up and a full build
+    published between two tables still had its rows tombstoned by the old poller
+    (thread 4955603083 survived for this arm). The leftover discard is bounded to the
+    newest row that existed under the ownership recheck, never to None."""
+    _hold(seed.CHOOSE, base="code-main")
+    repo = _StateRepo({"code-feat": {"git_head": {"value": "c" * 40, "detail": "seeded"}}})
+    await seed._give_up(repo, _cfg(), "the base left rows behind", leftover=True)
+    assert repo.discarded_marks and repo.discarded_marks[0] is not None, (
+        "a leftover give-up has no copy mark, but its discard still has a ceiling:"
+        " the newest row that existed when ownership was last checked"
+    )
+
+
+async def test_a_finish_refuses_a_foreign_observed_document() -> None:
+    """QA R18 defect B: the finish's first read is itself a pause window. H1 suspended
+    inside `seed_state.read` returns H2's DEPENDENTS document (the rewind kept the
+    epoch, the rev is newer); the generation pin matches that read's own generation and
+    accepts it, and H1 replaces H2's build. The observed document must be provably this
+    finish's own: its phase and head, not only its generation."""
+    h1, h2 = "c" * 40, "e" * 40
+    _hold(seed.DEPENDENTS, base="code-main", chunk_id_seed="code-main", head=h1)
+    repo = _StateRepo({"code-feat": {}})
+    state = {"second": True}
+
+    async def second_pass() -> None:
+        if not state["second"]:
+            return
+        state["second"] = False
+        await seed_state.advance(_ORG, "code-feat", seed.HEAL, expect=(seed.DEPENDENTS,), head=h2)
+        await seed_state.advance(_ORG, "code-feat", seed.EDGES, expect=(seed.HEAL,), head=h2)
+        await seed_state.advance(_ORG, "code-feat", seed.DEPENDENTS, expect=(seed.EDGES,), head=h2)
+
+    original = seed_state.read
+
+    async def pausing_read(org: str, ns: str) -> Any:
+        # the read itself pauses: it returns the document another build left standing
+        await second_pass()
+        return await original(org, ns)
+
+    seed_state.read = pausing_read  # type: ignore[assignment]
+    try:
+        with pytest.raises(seed_state.SeedMoved, match="another build"):
+            await seed._finish(repo, _cfg(), h1, "code-main")
+    finally:
+        seed_state.read = original  # type: ignore[assignment]
+    doc = _doc()
+    assert doc["phase"] == seed.DEPENDENTS and doc["head"] == h2, (
+        "H2's reservation stands; the foreign finish published nothing over it"
+    )
+
+
+async def test_a_finish_undo_clears_no_same_detail_republish(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """QA R18 defect C: the undo pins the version the PUBLICATION returned — the version
+    its own conditional write used — not a read after the publication returned. A
+    same-head, SAME-detail `seeded` republish inside the pause before the completion
+    lands a newer row: `expect_detail="seeded"` alone refuses only the `bootstrap`
+    republish, so the pin must be the finish's own write version."""
+    from server.code.app.index import bootstrap
+
+    h1, h2 = "c" * 40, "d" * 40
+    _hold(seed.FINISH, base="code-main", chunk_id_seed="code-main", head=h1)
+    repo = _StateRepo({"code-feat": {}})
+    state = {"second": False}
+
+    async def publishing_finish(
+        repo_: Any, org: str, ns: str, head: str, *_a: Any, **_k: Any
+    ) -> tuple[str, int]:
+        # the publication's own conditional write lands; then this pass pauses INSIDE
+        # the publication, before any read of the row — the window defect C names
+        await repo_.set_state_if(org, ns, "git_head", "", head, detail="seeded")
+        landed, head_version = await repo_.get_state_row(org, ns, "git_head")
+        if not state["second"]:
+            state["second"] = True
+            # a rewind clears the head, a full build finishes and republishes H1
+            # itself, under the SAME `seeded` detail (the same-detail variant)
+            await seed_state.advance(_ORG, "code-feat", seed.HEAL, expect=(seed.FINISH,), head=h2)
+            await seed_state.settle(_ORG, "code-feat", full="a full build is under way")
+            await repo.clear_state_if(_ORG, "code-feat", "git_head", h1)
+            await repo.set_state(_ORG, "code-feat", "git_head", h1, detail="seeded")
+        return ("indexing", head_version)
+
+    monkeypatch.setattr(bootstrap, "finish_first_index", publishing_finish)
+    with pytest.raises(seed_state.SeedMoved, match="ended before it could complete"):
+        await seed._finish(repo, _cfg(), h1, "code-main")
+    assert await repo.get_state(_ORG, "code-feat", "git_head") == h1, (
+        "the republish landed above the version this finish's write used: it stands"
+    )
+    assert _doc()["phase"] == seed_state.DONE
+
+
 async def test_a_seed_discard_tombstones_only_rows_the_copy_copied() -> None:
     """Thread 4955603083: pause the discard between two tables. A refresh resumes the
     give-up, settles it and publishes a full build; the poller then selects every live
@@ -1085,7 +1212,7 @@ async def test_a_finish_undo_clears_no_later_publication_of_its_own_head(
             await seed_state.settle(_ORG, "code-feat", full="a full build is under way")
             await repo_.clear_state_if(_ORG, "code-feat", "git_head", h1)
             await repo_.set_state(_ORG, "code-feat", "git_head", h1, detail="bootstrap")
-        return "indexing"
+        return ("indexing", 0)
 
     monkeypatch.setattr(bootstrap, "finish_first_index", rewinding_finish)
     with pytest.raises(seed_state.SeedMoved, match="ended before it could complete"):
@@ -1372,11 +1499,11 @@ async def test_a_lost_publication_cas_blanks_no_another_builds_cursor() -> None:
     original = repo.set_state_if
 
     async def pausing_write(
-        org: str, ns: str, key: str, expect: str, value: str, detail: str = ""
+        org: str, ns: str, key: str, expect: str, value: str, detail: str = "", **kw: Any
     ) -> bool:
         if key == "git_head":
             await second_pass()
-        return await original(org, ns, key, expect, value, detail)
+        return await original(org, ns, key, expect, value, detail, **kw)
 
     repo.set_state_if = pausing_write  # type: ignore[method-assign]
     with pytest.raises(seed_state.SeedMoved, match="published over this finish"):
@@ -1405,7 +1532,7 @@ async def test_a_finish_publishes_over_a_cleared_watermark() -> None:
         return None
 
     repo = _Publishing({"code-feat": {}})  # the rewind cleared `git_head`: no row at all
-    stage = await bootstrap.finish_first_index(
+    stage, _head_version = await bootstrap.finish_first_index(
         repo, _ORG, "code-feat", head, 4, seeded=True, hold_ownership=holding
     )
     assert stage == "ready"
@@ -1449,11 +1576,11 @@ async def test_a_finish_head_write_lands_only_over_the_head_it_read() -> None:
         original = repo.set_state_if
 
         async def pausing_write(
-            org: str, ns: str, key: str, expect: str, value: str, detail: str = ""
+            org: str, ns: str, key: str, expect: str, value: str, detail: str = "", **kw: Any
         ) -> bool:
             if key == "git_head":
                 await second_pass()  # the newer head lands while this write is in flight
-            return await original(org, ns, key, expect, value, detail)
+            return await original(org, ns, key, expect, value, detail, **kw)
 
         repo.set_state_if = pausing_write  # type: ignore[method-assign]
     else:  # the unconditional write: the pause lands before it applies
@@ -1495,7 +1622,7 @@ async def test_a_finish_undo_keeps_a_head_published_after_its_read(
         # the watermark of this finish lands, then a rewind takes the document
         await repo_.set_state(org, ns, "git_head", h1, detail="seeded")
         await seed_state.advance(org, ns, seed.HEAL, expect=(seed.FINISH,), head=h2)
-        return "indexing"
+        return ("indexing", 0)
 
     async def second_pass() -> None:
         if state["second"]:
@@ -3174,7 +3301,13 @@ async def test_a_finish_that_stops_keeps_the_carried_marker_for_a_give_up(
 
     def world() -> _Stopping:
         rows = {k: {"value": v, "detail": d} for k, (v, d) in _INHERITED.items()}
-        _hold(seed.DEPENDENTS, base="code-main", carried_from="code-main")
+        _hold(
+            seed.DEPENDENTS,
+            base="code-main",
+            carried_from="code-main",
+            head="c" * 40,
+            chunk_id_seed="code-main",
+        )
         return _Stopping({"code-feat": rows})
 
     whole = world()
@@ -3613,7 +3746,7 @@ async def test_a_moved_head_rewinds_the_stored_phase_before_healing(
         return SimpleNamespace(remaining=0, files=0)
 
     async def finish_first(*_a: Any, **_kw: Any) -> str:
-        return "ready"
+        return ("ready", 0)
 
     async def scope(cfg: Any, head: str) -> Any:
         return lambda path: True

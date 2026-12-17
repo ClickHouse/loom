@@ -715,6 +715,35 @@ async def test_set_state_if_is_one_conditional_insert_whose_filter_pins_the_valu
 
 
 @pytest.mark.asyncio
+async def test_a_conditional_write_names_its_detail_in_the_filter() -> None:
+    """QA R19 gap: the conditional write and the conditional clear pin the row's DETAIL
+    in their own filter — the SQL carries the detail predicate and the params name the
+    caller's detail, on the version+detail clear."""
+
+    class _CH:
+        def __init__(self) -> None:
+            self.executed: list[tuple[str, Any]] = []
+
+        async def query_one(self, sql: str, params: Any = None, **_: Any) -> Any:
+            self.executed.append((" ".join(sql.split()), params))
+            return {"v": 1}
+
+        async def execute(self, sql: str, params: Any = None, **_: Any) -> None:
+            self.executed.append((" ".join(sql.split()), params))
+
+    ch = _CH()
+    repo = CodeRepoBase(ch)  # type: ignore[arg-type]
+    await repo.clear_state_if(
+        "o", "code-a", "git_head", "h", expect_version=3, expect_detail="seeded"
+    )
+    insert = next(s for s, _ in ch.executed if s.startswith("INSERT INTO loom.code_index_state"))
+    params = next(p for s, p in ch.executed if s.startswith("INSERT INTO loom.code_index_state"))
+    assert "ifNull((SELECT detail FROM loom.code_index_state FINAL" in insert
+    assert "{expect_detail:String}" in insert
+    assert params["expect_detail"] == "seeded" and params["expect_version"] == 3
+
+
+@pytest.mark.asyncio
 async def test_the_read_back_of_a_refused_pinned_write_reads_no_another_lagging_row() -> None:
     """The read-back reports THIS write's row: it matches the version this write computed
     for itself. A lagging same-value, same-detail row that lands after the version filter

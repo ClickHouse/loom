@@ -477,15 +477,18 @@ async def _give_up(
             # The watermark read and its clear were two awaits: a second pass that
             # published a full build between them must not have its rows discarded
             # either — the whole discard is serialized with publication.
-            await _hold()
-            # The discard is bounded to the copy's own rows: the version the copy
-            # landed at, recorded in the document the ownership recheck just confirmed
-            # — a constant of that generation, not a live read with a window of its
-            # own. A poller paused between two tables returns to a full build a second
-            # pass published meanwhile; those rows landed above the mark, so the
-            # delete's own filter never selects them, table by table.
+            # The discard is bounded, always: the copy's rows are the version the copy
+            # landed at, a constant of the document the ownership recheck confirms; a
+            # leftover give-up has no copy mark, so the ceiling is the newest row that
+            # existed when ownership was last checked, read BEFORE the recheck — rows a
+            # second pass published after that read land above the ceiling (and a
+            # published build moves the document, so the recheck itself stops the
+            # discard). Either way the ceiling is an integer: `0` selects nothing,
+            # `None` would select every live row of the next table, new build included.
             copy_mark = int(have.get("copy_mark") or 0)
-            await repo.seed_discard(cfg.org, cfg.namespace, max_version=copy_mark or None)
+            mark = copy_mark or max([0, *await repo.seed_write_mark(cfg.org, cfg.namespace)])
+            await _hold()
+            await repo.seed_discard(cfg.org, cfg.namespace, max_version=mark)
     await _drop_carried(repo, cfg, hold_ownership=_hold)
     # The document ends with the seed, the copy's mark and the carried marker gone: the
     # rows they named are, and the next copy writes its own mark before the edge pass reads
@@ -1339,10 +1342,20 @@ async def _finish(repo: Any, cfg: Any, head: str, base_ns: str) -> dict[str, Any
     from server.code.app.index.bootstrap import finish_first_index
 
     # The document as this finish found it, read before any await of the publication:
-    # a pass paused inside `file_identities` returns to a document another build
-    # rewound and walked back to this phase, and that document is not its to take.
+    # a pass paused inside the read itself, or inside `file_identities`, returns to a
+    # document another build rewound and walked back to this phase. The generation
+    # alone does not prove the read is this build's own — a rewind keeps the epoch, and
+    # the pin compares the read's own generation — so the document must also be this
+    # finish's own: a phase it may resume from, at the head it is publishing.
     observed = await seed_state.read(cfg.org, cfg.namespace)
-    reserved_observed = seed_state.generation(observed) if observed is not None else ("", -1)
+    observed_body = observed.body if observed is not None else {}
+    if (
+        observed is None
+        or str(observed_body.get("phase") or "") not in (DEPENDENTS, FINISH)
+        or str(observed_body.get("head") or "") != head
+    ):
+        raise seed_state.SeedMoved(f"{cfg.namespace}: another build's document was observed")
+    reserved_observed = seed_state.generation(observed)
     files = len(await repo.file_identities(cfg.org, cfg.namespace))
     # The head is written next by `finish_first_index(..., seeded=True)`, which records
     # `git_head` with detail `seeded`; `id_seed.refresh` completes the `finish` document
@@ -1390,15 +1403,13 @@ async def _finish(repo: Any, cfg: Any, head: str, base_ns: str) -> dict[str, Any
                 f"{cfg.namespace}: the finish was rewound before it published"
             )
 
-    stage = await finish_first_index(
+    # The publication returns the version its own conditional write used: the undo
+    # pins THAT version, not a read after the publication returned — a same-head,
+    # same-detail republish landing in the pause before such a read would otherwise be
+    # pinned as this finish's own version and cleared by the undo.
+    stage, head_version = await finish_first_index(
         repo, cfg.org, cfg.namespace, head, files, seeded=True, hold_ownership=_hold_publication
     )
-    # The version and detail this finish's watermark write landed at: the undo's clear
-    # pins both, so a rewind and a later publication of the SAME head — a row this
-    # finish never wrote, at a newer version and under the full build's own detail —
-    # survives the delayed undo. A pause inside the publication itself (after its
-    # watermark write, before this read) would otherwise pin the REPUBLISH's version.
-    _, head_version = await repo.get_state_row(cfg.org, cfg.namespace, "git_head")
     try:
         await seed_state.complete(
             cfg.org, cfg.namespace, expect_generation=reserved, built_from=base_ns

@@ -32,6 +32,39 @@ async def test_an_offer_makes_the_document_and_a_second_offer_replaces_it(
     assert _body(seed_control) == {}
 
 
+async def test_a_direct_advance_refuses_a_document_it_never_observed(
+    seed_control: Any,
+) -> None:
+    """QA R19 gap: `advance(expect_generation=)` is the contract every owned write
+    leans on — a direct, dedicated refusal: a document at a revision the caller never
+    observed takes nothing, and the document stands untouched; the matching generation
+    takes it."""
+    seed_control.seed(ORG, NS, phase="dependents", head="c" * 40)
+    doc = await seed_state.read(ORG, NS)
+    assert doc is not None
+    epoch = str(doc.body.get("epoch") or "")
+    with pytest.raises(seed_state.SeedMoved):
+        await seed_state.advance(
+            ORG,
+            NS,
+            "finish",
+            expect=("dependents", "finish"),
+            head="c" * 40,
+            expect_generation=(epoch, doc.rev + 5),
+        )
+    now = await seed_state.read(ORG, NS)
+    assert now is not None and now.rev == doc.rev, "the refused advance wrote nothing"
+    rev = await seed_state.advance(
+        ORG,
+        NS,
+        "finish",
+        expect=("dependents", "finish"),
+        head="c" * 40,
+        expect_generation=(epoch, doc.rev),
+    )
+    assert rev == doc.rev + 1
+
+
 async def test_a_step_moves_the_document_only_from_a_running_phase(seed_control: Any) -> None:
     seed_control.seed(ORG, NS, phase="heal", base="code-main", chunk_id_seed="code-main")
     rev = await seed_state.advance(ORG, NS, "edges", expect=seed_state.RUNNING, through="a")
