@@ -533,18 +533,7 @@ def test_the_callers_own_mint_routes_refuse_a_role_in_another_spelling(
         assert settings.auth_actually_required()
         headers = _alice()
     if route.startswith("personal_tokens"):
-        path = "/v1/me/personal_tokens.create"
-        session = mint_token(
-            subject="alice",
-            org="acme",
-            namespaces=["home"],
-            roles=["writer"],
-            ttl_seconds=300,
-            is_service_account=False,
-            session_id="s1",
-            first_party=True,
-        )
-        headers = {"Authorization": f"Bearer {session}"}
+        path, headers = "/v1/me/personal_tokens.create", _alice_session()
     body: dict[str, Any] = {"name": "agent", "namespaces": ["home"], "role": role}
     message = "role must be viewer | writer | admin"
     if per_entry:
