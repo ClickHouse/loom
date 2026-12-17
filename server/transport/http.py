@@ -95,7 +95,7 @@ from server.transport._common import (
     validation_note,
 )
 from server.transport.arg_check import header_value as arg_header_value
-from server.transport.arg_check import named_argument_error, unencodable_identity
+from server.transport.arg_check import named_argument_error, unservable_name
 from server.transport.arg_check import response_body as arg_response_body
 from server.transport.post_rows import post_handler_rows
 
@@ -321,9 +321,10 @@ async def _parse_body(op: Operation, request: Request, request_id: str) -> Any:
 
 def _checked_body(op: Operation, request_id: str, parsed: Any) -> dict[str, Any]:
     """The parsed body as a JSON object: JSON that is not an object is the op's
-    validation 422, an identity field UTF-8 cannot encode is a 422 that names the field,
-    ledgered with an empty body before any gate after the early charge reads the identity,
-    and a field removed from the wire is a named 422. A call whose unread argument names
+    validation 422, an identity field UTF-8 cannot encode and an org or a namespace name
+    past its bound (`unservable_name`) is a 422 that names the field, ledgered with an
+    empty body before any gate after the early charge reads the identity, and a field
+    removed from the wire is a named 422. A call whose unread argument names
     cannot all be listed is a 422 that names no key (`named_argument_error`), ledgered
     with an empty body by an op that retains no payload."""
     if not isinstance(parsed, dict):
@@ -332,10 +333,10 @@ def _checked_body(op: Operation, request_id: str, parsed: Any) -> dict[str, Any]
         _validate_payload(op, request_id, parsed)
     raw_body: dict[str, Any] = parsed
 
-    unencodable = unencodable_identity(raw_body)
-    if unencodable is not None:
-        _emit_event(op, request_id, {}, 0, success=False, error_code=unencodable.code)
-        raise HTTPException(status_code=422, detail=unencodable.to_detail())
+    unservable = unservable_name(raw_body)
+    if unservable is not None:
+        _emit_event(op, request_id, {}, 0, success=False, error_code=unservable.code)
+        raise HTTPException(status_code=422, detail=unservable.to_detail())
     set_current_consumer(explicit_consumer(raw_body))
     # A write's misspelled argument is refused by name, not dropped.
     refused = named_argument_error(op, raw_body)

@@ -3067,6 +3067,16 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   it; in the scope of `erasure.request` and `erasure.export` before a saga is registered
   or a row is read; and in any parameter before its statement is sent. Text that encodes
   is served, and content that reaches no parameter is not refused.
+- A namespace a call names is at most 128 characters and an org at most 2,048 UTF-8
+  bytes. Both transports refuse a longer one in `namespace`, `from_namespace`, `to_namespace` or `target_namespace`,
+  `org` or `from_org` with 422 `VALIDATION_FAILED` at the same place, so no limiter
+  bucket, cache entry, statement, log line or ledger row holds it. The claims check
+  (`authz.check_authorized`) refuses the same bounds with auth on and off, before
+  tenancy, a grant or the restricted set is read: a route outside the op registry
+  answers its 403, and a read by id of a row stored under such a name answers as for a
+  missing row. The provisioning check refuses the org bound before its first read, the
+  admin reads under `/v1/admin/` and `POST /v1/me/set-default-namespace` answer 422. The
+  refusal gives the size sent and the bound, never the name, and judges no alphabet.
 
 ## Source entry points
 

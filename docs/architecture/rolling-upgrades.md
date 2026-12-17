@@ -8602,6 +8602,17 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      `tests/integration/test_erasure_legal_holds.py` check N's side; the mixed-version
      gate does not check this rule.
 
+437. **A call names a namespace of at most 128 characters and an org of at most 2,048
+     bytes** (no migration, no stored form): while both builds serve, an N-1 server
+     admits a call that names a longer one and stores rows under it; N refuses the call
+     (422 `VALIDATION_FAILED`), serves no call that names such a namespace or org, and
+     answers a read by id of a row stored under one as for a missing row. Nothing is
+     migrated or deleted: the rows stay until an erasure names them, which an org admin
+     or a platform admin requests with the name in `scope_value` on either build. A
+     rollback needs no step. `tests/unit/test_sent_names_bounded.py` and
+     `tests/integration/test_sent_names_bounded.py` check N's side; the mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

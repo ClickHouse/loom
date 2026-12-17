@@ -255,12 +255,13 @@ def test_an_ordinary_refusal_reads_as_it_is_documented(env: dict[str, Any]) -> N
 
 
 @pytest.mark.parametrize(
-    "org", ["b" * 100_000, ["b" * 100_000]], ids=["a-long-string", "a-list-holding-one"]
+    "org", ["b" * 2_048, ["b" * 100_000]], ids=["the-longest-sent", "a-list-holding-one"]
 )
 def test_the_org_refusal_does_not_repeat_an_org_that_cannot_be_listed(
     env: dict[str, Any], org: Any
 ) -> None:
-    """Fails when the refusal of another org repeats a name past the listing bound."""
+    """Fails when the refusal of another org repeats a name past the listing bound: the
+    longest org a call may send (2,048 bytes), or one that is no string."""
     op = env["ops"]["memory.get"]
     answer = env["wired"].frames(op, {**IDENT, "org": org, "memory_key": "k"}, batch=False)
     assert answer.status_code == 200

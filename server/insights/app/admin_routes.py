@@ -21,9 +21,14 @@ from server.auth import authz
 from server.auth.authz import unwielded_note
 from server.core import pg
 from server.core.ch import set_query_tag
-from server.core.errors import AuthInsufficientError, BackendUnavailableError, LoomServerError
+from server.core.errors import (
+    AuthInsufficientError,
+    BackendUnavailableError,
+    LoomServerError,
+    ValidationError,
+)
 from server.core.logging_config import log_value
-from server.core.naming import RESERVED_REFUSED, is_reserved_name
+from server.core.naming import RESERVED_REFUSED, is_reserved_name, sent_name_refusal
 from server.core.paths import MIGRATIONS_DIR
 from server.erasure.app.backends import ErasureBackendError, LangfuseBackend
 from server.insights.app.admin_models import (
@@ -334,11 +339,14 @@ async def admin_workers_status(
 # ============================================================
 
 
-def _refuse_reserved(namespace: str | None) -> None:
+def _refuse_unserved(namespace: str | None) -> None:
     """These reads run outside the gate (with auth off, for anyone), so they refuse a
-    mirror's or a code store's name themselves; their statements leave both out besides."""
+    mirror's or a code store's name themselves, whose rows their statements leave out
+    besides, and a name past the bound a call may send (422), before a statement holds it."""
     if namespace and is_reserved_name(namespace):
         raise AuthInsufficientError(RESERVED_REFUSED)
+    if namespace and (reason := sent_name_refusal("namespace", namespace)):
+        raise ValidationError(f"`namespace`: {reason}", field="namespace")
 
 
 @admin_router.post("/v1/admin/audit.summary")
@@ -353,7 +361,7 @@ async def admin_audit_summary(
     of an org's rows of it where it is restricted and the caller may not read it, as for
     a namespace with no audit rows, and answers 503 when the restricted set of an org it
     counts cannot be read."""
-    _refuse_reserved(input.namespace)
+    _refuse_unserved(input.namespace)
     if input.org:
         await admit_org(auth, input.org, "read the audit of")
     rows = await admin_repo.audit_summary(
@@ -410,7 +418,7 @@ async def admin_events_tail(
     The rows of a restricted namespace the caller may not read are left out before
     `limit` is applied, so a call that names one answers as for a namespace with no
     events. A restricted set that cannot be read in an org the call reads answers 503."""
-    _refuse_reserved(input.namespace)
+    _refuse_unserved(input.namespace)
     orgs = await _orgs_to_read(
         auth, input.org, "read the events of", lambda: admin_repo.event_orgs(input.since_seconds)
     )
@@ -1319,10 +1327,13 @@ async def admit_org(info: AuthInfo | None, org: str, action: str) -> None:
     the token acts for is checked in that org first (`tenancy.acted_for_and_held`), so one
     the gate refuses there learns nothing of where the org is placed, nor records it. The
     403 names the org the body named. An org a route finds from a row instead, by a name
-    its body gave, is decided by `admits_found_row`."""
+    its body gave, is decided by `admits_found_row`. An org name past the bound a call
+    may send is a 422 for every caller, before any check reads the name."""
     from server.auth import tenancy
     from server.core.naming import named
 
+    if reason := sent_name_refusal("org", org):
+        raise ValidationError(f"`org`: {reason}", field="org")
     refuse_foreign_org(info, org, action)
     refused = await _refused_in(info, org)
     if refused is not None:

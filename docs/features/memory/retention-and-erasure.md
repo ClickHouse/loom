@@ -1022,6 +1022,13 @@ reaches, so the extra cancellation stays.
 or namespaces, never one session. Field lists:
 [operations reference](../../reference/operations.md#erasure).
 
+A namespace whose name is longer than 128 characters is one no call can name
+([limits](../namespaces-and-sharing.md#limits)). `erasure.request` takes it in
+`scope_value` from an org admin, a platform admin and any caller of a deployment with
+auth off; an admin of that namespace alone is refused. `erasure.status` answers that
+erasure to the same callers and to nobody whose only reach is the namespace.
+`erasure.export` of such a namespace is refused to every token.
+
 ### Example
 
 ```python

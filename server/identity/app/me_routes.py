@@ -31,14 +31,16 @@ async def me_set_default_namespace(
 
     The MCP transport reads `loom.user_state` to resolve the caller's
     default workspace, so the dashboard's selection becomes the default for MCP
-    clients too — single source of truth across surfaces. The name is stored as
-    given: the read (`caller_home._gate_view`) counts it only where the token making
-    the call reaches it by its claims and the caller's grants, never by platform
-    reach, which also covers a grant revoked later.
+    clients too — single source of truth across surfaces. A name within the bound a
+    call may send (`sent_name_refusal`) is stored as given: the read
+    (`caller_home._gate_view`) counts it only where the token making the call reaches
+    it by its claims and the caller's grants, never by platform reach, which also
+    covers a grant revoked later.
     """
     import time as _time
 
     from server.core.ch import get_client
+    from server.core.naming import sent_name_refusal
 
     subject, org = await me_callers.caller_identity(request)
 
@@ -47,6 +49,15 @@ async def me_set_default_namespace(
         raise HTTPException(
             status_code=422,
             detail={"code": "VALIDATION_FAILED", "message": "namespace required"},
+        )
+    if reason := sent_name_refusal("namespace", namespace):
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "VALIDATION_FAILED",
+                "message": f"`namespace`: {reason}",
+                "field": "namespace",
+            },
         )
 
     now = naive_utc_now_seconds()

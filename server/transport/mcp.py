@@ -59,7 +59,7 @@ from server.operations.base import Operation
 from server.operations.toolsets import resolve_toolset, toolset_parts
 from server.transport import gates, mcp_skills
 from server.transport import mcp_runs as _mcp_runs
-from server.transport.arg_check import unencodable_identity
+from server.transport.arg_check import unservable_name
 from server.transport.assistant_call import set_answer_run
 from server.transport.mcp_auth import (
     _echo_request_id,
@@ -597,7 +597,7 @@ def _early_refused(
     req: dict[str, Any], op: Operation | None, auth: Any, error: LoomServerError
 ) -> dict[str, Any]:
     """A `tools/call` refused at its early rate charge, for its org's in-flight slots, or
-    for an identity field UTF-8 cannot encode: a tool result at once, with no server-side
+    for a name no gate may read (`unservable_name`): a tool result at once, with no server-side
     wait (the entry holds a process slot, and sleeping refusals would fill the pool),
     ledgered with the token's identity and no body."""
     emit_token_refusal(_tool_name(req, op), auth, error_code=error.code)
@@ -622,8 +622,9 @@ async def _charged_call(
 ) -> dict[str, Any] | None:
     """A `tools/call` takes its early rate charge and its org's slot before the routing
     and the screen read or write anything (a refusal row, a grant read, a branch lookup).
-    Charged and holding its slot, a call whose identity field UTF-8 cannot encode is
-    refused before either reads the field."""
+    Charged and holding its slot, a call whose identity field UTF-8 cannot encode, or whose
+    org or namespace name is past its bound (`unservable_name`), is refused before either
+    reads the field."""
     op, args = op_of(req)
     charge = gates.charge_call(op.name if op is not None else "", auth, args)
     if charge.refused:
@@ -637,9 +638,9 @@ async def _charged_call(
                 slots.enter_context(gates.tenant_slot(auth, None))
             except RateLimitedError as e:
                 return _early_refused(req, op, auth, e)
-        unencodable = unencodable_identity(args)
-        if unencodable is not None:
-            return _early_refused(req, op, auth, unencodable)
+        unservable = unservable_name(args)
+        if unservable is not None:
+            return _early_refused(req, op, auth, unservable)
         return await routed()
 
 

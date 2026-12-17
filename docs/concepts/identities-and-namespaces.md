@@ -788,6 +788,10 @@ token reaches one (only a platform admin's erasure names one), so `namespace.reg
 and `namespace.restore` refuse the form. A namespace named `crs-` and 24 hex digits is
 reserved the same way, for code stores.
 
+A call names a namespace in at most 128 characters and an org in at most 2,048 UTF-8
+bytes. A longer name is refused 422 `VALIDATION_FAILED` before any check reads it
+([limits](../features/namespaces-and-sharing.md#limits)).
+
 When `LOOM_IDENTITY_PROVIDER` is empty the server infers the mode: auth off gives
 `single-user`, auth on with `LOOM_SELF_SIGNUP=open` gives `trust-network`, auth on
 otherwise gives `gateway`. A non-loopback bind with sign-up open also needs `trust-network`

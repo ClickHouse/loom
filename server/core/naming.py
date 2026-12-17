@@ -1,9 +1,11 @@
 """Shared namespace-name validation, and `named()`: how an identity filter reads
 the "-" sentinel the SDKs stamp.
 
-One rule set for every place that accepts a namespace name — the
-`LOOM_DEFAULT_NAMESPACE` setting, `namespace.register`, and the SPA's
-create dialog — so they cannot drift apart.
+One rule set for the places that make a namespace name themselves (the
+`LOOM_DEFAULT_NAMESPACE` setting, sign-up, mail, document links, front matter,
+collections and the CLI), so they cannot drift apart. `namespace.register` and a
+first write take a name of any alphabet: of the rule they keep the length alone,
+which every call that names a namespace or an org keeps (`sent_name_refusal`).
 
 The shape: 1–128 chars of lowercase `[a-z0-9-]`, starting with a letter
 or digit (a trailing hyphen is legal). Callers with *extra* rules (e.g.
@@ -16,9 +18,28 @@ from __future__ import annotations
 
 import re
 import secrets
-from typing import Any
+from typing import Any, Literal
 
 NAMESPACE_MAX_LEN = 128
+
+
+def sent_name_refusal(kind: Literal["org", "namespace"], value: str) -> str:
+    """Why a call may not send `value` as an org or as a namespace ('' when it fits): a
+    namespace name is at most `NAMESPACE_MAX_LEN` characters and an org name at most
+    `cell.ORG_MAX_BYTES` UTF-8 bytes, each measured as sent. It judges no alphabet, names
+    two sizes and nothing of the value, and never raises: a lone surrogate counts the
+    bytes of its code point."""
+    if kind == "org":
+        from server.core.cell import ORG_MAX_BYTES, org_size_refusal
+
+        # A character is four bytes at most, so a name this short is not encoded.
+        if len(value) * 4 <= ORG_MAX_BYTES:
+            return ""
+        return org_size_refusal(len(value.encode(errors="surrogatepass")))
+    if len(value) <= NAMESPACE_MAX_LEN:
+        return ""
+    return f"namespace name is {len(value)} characters; the maximum is {NAMESPACE_MAX_LEN}"
+
 
 # The value of an absent optional identity field (user_id, session_id, run_id)
 # on the wire and in every row.
@@ -173,10 +194,8 @@ def validate_namespace_name(value: str) -> str:
     v = (value or "").strip()
     if not v:
         raise ValueError("namespace name is empty")
-    if len(v) > NAMESPACE_MAX_LEN:
-        raise ValueError(
-            f"namespace name is {len(v)} characters; the maximum is {NAMESPACE_MAX_LEN}"
-        )
+    if reason := sent_name_refusal("namespace", v):
+        raise ValueError(reason)
     if not _NAMESPACE_RE.fullmatch(v):
         raise ValueError(
             f"{v!r} is not a valid namespace name. Use lowercase letters, "

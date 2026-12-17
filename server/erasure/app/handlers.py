@@ -25,7 +25,7 @@ from server.core.ch_params import has_one_of, one_of
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.errors import AuthInsufficientError, OverloadedError, ValidationError
 from server.core.hashing import valid_unicode
-from server.core.naming import RESERVED_REFUSED, is_reserved_name
+from server.core.naming import RESERVED_REFUSED, is_reserved_name, sent_name_refusal
 from server.core.principals import COLLECTION_PREFIX, personal_name
 from server.erasure.api.erasure import (
     ErasureExportInput,
@@ -607,6 +607,16 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
     )
 
 
+def _reads_unnamed(auth: AuthInfo | None, row_org: str, namespace: str) -> bool | None:
+    """Who reads the status of an erasure of a namespace no call may name, one past the
+    bound a call may send (`sent_name_refusal`), which the row check opens to nobody:
+    whoever may still request that erasure, which is every caller with auth off and an
+    org-wide admin of the saga's org. None for a namespace within the bound."""
+    if not sent_name_refusal("namespace", namespace):
+        return None
+    return auth is None or authz.org_wide_admin(auth, row_org)
+
+
 async def _authorize_status_read(row: RequestStatusRow) -> bool:
     """Whether the current principal may read this saga's status.
 
@@ -625,7 +635,8 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
     saga goes through the same row check, which admits a call with no principal and
     notes the saga's namespace, so that namespace's history rules judge the read; any
     other saga is True, but one whose scope names mirrors and code stores only, which
-    only a platform admin's token reads.
+    only a platform admin's token reads. A namespace or a session saga of a namespace
+    past the bound a call may send is read by who may request it (`_reads_unnamed`).
     """
     auth = auth_context.current_auth()
     if only_reserved(str(row["scope_type"]), str(row["scope_value"])):
@@ -633,6 +644,8 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
     row_org = str(row["org"])
     if str(row["scope_type"]) == "namespace":
         namespace = str(row["scope_value"])
+        if (verdict := _reads_unnamed(auth, row_org, namespace)) is not None:
+            return verdict
         # An org admin may erase a collection its grants do not open (a deleted
         # one's documents go no other way), so it sees that erasure's status.
         if (
@@ -644,6 +657,8 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
         return await authz.row_in_scope(row_org, namespace, Role.VIEWER, files_row=True)
     if str(row["scope_type"]) == "session":
         namespace = parse_session_scope(str(row["scope_value"])).namespace
+        if (verdict := _reads_unnamed(auth, row_org, namespace)) is not None:
+            return verdict
         # With no principal the row check admits at either role: the viewer's is asked.
         if auth is None or str(row["requester"]) == session_owner():
             return await authz.row_in_scope(row_org, namespace, Role.VIEWER, files_row=True)

@@ -416,6 +416,9 @@ What a client gets with and without a plugin is in
   refused on the name as given. Over HTTP a namespace is taken as given, but for a branch spelled
   `<repository or namespace>@<branch>`, which a code call resolves on both transports
   (`UNKNOWN_BRANCH` for a branch the caller cannot read, with the branches it can).
+  A repository or a `<repository>@<branch>` spelled in `namespace` is at most 128
+  characters, as every namespace a call names is; a call past that sends the namespace
+  or the repository's short name.
 - **Implicit run.** One run per (org, token subject, pinned end user, session), begun in the
   run ledger by the session's first run-scoped tool call and filed in the
   caller's default namespace; writes carry its `run_id` (except `run.*`, which
@@ -785,12 +788,17 @@ arguments."` followed by each field error, every unknown key with the field
   `NAMESPACE_NOT_ACCESSIBLE`. On a code or tracker namespace, or a shared
   collection (not someone else's personal one), the refusal says how to get access.
   A mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) takes no grant,
-  so its refusal gives the reason HTTP gives and no way in. A `namespace` argument
-  too long to be listed (past the bound of a name under Transport errors) is refused
-  `NAMESPACE_NOT_ACCESSIBLE` on every tool but `loom_search`, which drops the argument,
-  before any grant is read, as `namespace (name not shown) is not in your accessible list.`
-  with no `namespace` field and no `next` step: a namespace is named by its name, at most
-  128 characters.
+  so its refusal gives the reason HTTP gives and no way in. A
+  `namespace`, `from_namespace`, `to_namespace` or `target_namespace` argument longer than
+  128 characters, or an `org` or `from_org` longer than 2,048 UTF-8 bytes, is refused
+  `VALIDATION_FAILED` on every tool, `loom_search` and `loom_op` included, before the
+  routing and the screen: `field` names the argument and the message gives the size sent
+  and the bound, never the name. A `namespace` argument that is not a string and whose
+  text is too long to be listed (past the bound of a name under Transport errors) is
+  refused `NAMESPACE_NOT_ACCESSIBLE` on every tool but `loom_search`, which drops the
+  argument, before any grant is read, as
+  `namespace (name not shown) is not in your accessible list.` with no `namespace` field
+  and no `next` step: a namespace is named by its name, at most 128 characters.
 - **Transport errors** stay JSON-RPC errors: parse error `-32700`, invalid
   request `-32600` (an auth refusal carries its HTTP status; a malformed request or a
   batch outside 1 to 64 answers 200), method not found `-32601`, unsupported

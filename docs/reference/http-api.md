@@ -66,6 +66,10 @@ a plain URL rather than a JSON body. Neither is a registry op.
 
 See [Task inbox](../features/tasks-and-decisions.md) for the watch stream.
 
+`GET /v1/knowledge.download` and `POST /v1/knowledge.upload` answer
+`403 AUTH_INSUFFICIENT` for a `namespace` longer than 128 characters or an `org` longer
+than 2,048 UTF-8 bytes, with a message that gives the size sent and the bound.
+
 ### MCP, sign-in and OAuth
 
 | Method and path                                                                                                                 | Auth   | What it is                                                                                                                                                               |
@@ -287,6 +291,11 @@ flowchart LR
 MCP `tools/call` runs the same sequence, but for the single-user fill, which is HTTP's
 (MCP fills a call's identity from its own defaults). Consequences worth knowing:
 
+- A `namespace`, `from_namespace`, `to_namespace` or `target_namespace` longer
+  than 128 characters, or an `org` or `from_org` longer than 2,048 UTF-8 bytes, answers
+  `422 VALIDATION_FAILED` with `field` naming it, after the early rate charge and before
+  every later gate, with auth on and off. The message gives the size sent and the bound,
+  never the name. A name within the bound is taken whatever its characters.
 - A deployment that requires a token answers an anonymous request 401 whatever
   its body holds, and the anonymous check runs before the rate limiter, so an
   unauthenticated caller can never drain a tenant's bucket.
