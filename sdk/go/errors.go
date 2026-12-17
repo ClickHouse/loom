@@ -4,12 +4,23 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 )
+
+var errResponseTooLarge = errors.New("response exceeds the size limit")
+
+func readResponseWithLimit(body io.Reader, limit int64) ([]byte, error) {
+	raw, err := io.ReadAll(io.LimitReader(body, limit+1))
+	if int64(len(raw)) > limit {
+		return nil, errResponseTooLarge
+	}
+	return raw, err
+}
 
 // Category says whose move an error is.
 type Category string

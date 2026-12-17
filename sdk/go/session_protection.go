@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 )
 
@@ -82,30 +83,35 @@ const sessionWalkPadding = "\x00\t\n\v\f\r\x1c\x1d\x1e\x1f \u0085\u00a0\u1680" +
 type sessionProtection struct {
 	store   SessionProtectionStore
 	mu      sync.Mutex
-	tainted bool
+	tainted atomic.Bool
 }
 
 // protected reports whether an automatic send is refused. A store that cannot be read,
 // or that reads anything but clean, latches; the store is not read again after that.
 func (p *sessionProtection) protected() bool {
+	if p.tainted.Load() {
+		return true
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.tainted {
+	if p.tainted.Load() {
 		return true
 	}
 	if state, err := p.store.Read(); err != nil || state != SessionClean {
-		p.tainted = true
+		p.latch()
 	}
-	return p.tainted
+	return p.tainted.Load()
 }
+
+func (p *sessionProtection) latch() { p.tainted.Store(true) }
 
 // mark latches first, so no automatic send starts while the store is written, then
 // asks the store to confirm. Every marked answer asks again: nothing is remembered as
 // confirmed. The store's own error is not passed on.
 func (p *sessionProtection) mark() error {
+	p.latch()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.tainted = true
 	if err := p.store.Mark(); err != nil {
 		return ErrSessionProtectionUnavailable
 	}
