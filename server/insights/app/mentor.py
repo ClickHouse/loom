@@ -72,9 +72,11 @@ from server.insights.app.mentor_rules import (
     HUGE_VALUE_CHARS,
     LARGE_VALUE_CHARS,
     PACKS,
+    READS,
     RECORDS_MIN_SAME_PREFIX,
     SEARCHES,
     SETS,
+    UNNAMED_AGENTS,
     Hint,
     MentorProfile,
     clip_keeping_note,
@@ -303,7 +305,7 @@ class _Read:
     filled and the steps that failed."""
 
     def __init__(self, org: str, namespace: str, agent: str, window_seconds: int) -> None:
-        self.org, self.namespace = org, namespace
+        self.org, self.namespace, self.agent = org, namespace, agent
         self.store = _profile_reads(org, namespace, agent, window_seconds)
         self.usage: dict[str, int] = {}
         self.sessions = 0
@@ -320,7 +322,15 @@ class _Read:
     # -- the agent's own calls ------------------------------------------------
 
     async def usage_by_op(self) -> None:
-        self.usage = await self.store.op_counts()
+        """The agent's calls by operation, its reads of every agent among them: such a
+        read is filed under `*` or `-`, outside the agent's rows. When that read fails the
+        agent has no usage, as when its own calls are not read, so no rule fires on part
+        of it."""
+        usage = await self.store.op_counts()
+        if self.agent not in UNNAMED_AGENTS:
+            for op, n in (await self.store.every_agent_reads(READS)).items():
+                usage[op] = usage.get(op, 0) + n
+        self.usage = usage
         self.sessions = await self.store.named_sessions()
 
     async def shown_hints(self) -> None:

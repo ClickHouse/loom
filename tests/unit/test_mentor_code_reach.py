@@ -67,6 +67,7 @@ M_FOLLOWED = "max(ts) AS last_ts"
 # One agent's read, in order, then the statements of the token that asked.
 _AGENT_READ = [
     tm.M_USAGE,
+    tm.M_EVERY_AGENT_READS,
     tm.M_SESS,
     tm.M_FIRST,
     tm.M_OUT,
@@ -141,9 +142,9 @@ class _Ledger(tm._CH):
         return [p for sql, p in zip(self.sqls, self.params, strict=True) if marker in sql]
 
     def statements(self) -> list[str]:
-        """The marker of each statement sent, in order; the calls statement first, since
-        it ends as the usage read does."""
-        markers = [tm.M_CODE_CALLS, M_MUTED, *_AGENT_READ]
+        """The marker of each statement sent, in order; the calls statement and the read
+        of every agent first, since they end as the usage read does."""
+        markers = [tm.M_CODE_CALLS, tm.M_EVERY_AGENT_READS, M_MUTED, *_AGENT_READ]
         return [next((mk for mk in markers if mk in sql), sql) for sql in self.sqls]
 
 

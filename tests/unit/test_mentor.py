@@ -98,6 +98,8 @@ M_RELY = "AS credited_keys"
 M_MISS = "AS keys_asked"
 # The `code.*` calls of the agent's subjects in the caller's readable code namespaces.
 M_CODE_CALLS = "startsWith(operation, 'code.')"
+# The reads the agent's subjects filed under every agent (`*`, `-`).
+M_EVERY_AGENT_READS = "agent IN ('', '-', '*')"
 
 
 def _usage(**ops: int) -> list[dict[str, Any]]:
@@ -134,6 +136,7 @@ def _store(usage: list[dict[str, Any]], sessions: int, **facts: Any) -> dict[str
         "episodic_blobs": 0,
         "hot_key_chars": 0,
         "code_calls": [],
+        "every_agent_reads": [],
         "credited_keys": 0,
         "credited_chunk_keys": 0,
         "credited_unresolvable": 0,
@@ -142,8 +145,9 @@ def _store(usage: list[dict[str, Any]], sessions: int, **facts: Any) -> dict[str
     }
     f.update(facts)
     return {
-        # First: the code-call read ends as the usage read does.
+        # First: the code-call read and the read of every agent end as the usage read does.
         M_CODE_CALLS: f["code_calls"],
+        M_EVERY_AGENT_READS: f["every_agent_reads"],
         M_USAGE: usage,
         M_SESS: [{"sessions": sessions}],
         M_FIRST: [{"sessions": sessions, "pack_first": f["pack_first"]}],
@@ -602,6 +606,86 @@ def test_a_hooks_reads_of_its_rows_are_not_among_the_agents_exact_key_reads() ->
     usage, facts, codes = profile(hook_keys="no/such/key")
     assert usage["memory.get"] == 55 and facts == {"keys_asked": 60, "keys_missed": 53}
     assert {"recall_by_key_only", "reads_miss"} <= codes
+
+
+def _calls(n: int, agent: str, subject: str, operation: str, namespace: str = "ns") -> str:
+    """`n` calls `subject` made under `agent` in four named sessions, as one insert."""
+    return (
+        "INSERT INTO loom.agent_events (org, namespace, agent, subject, session_id, operation, "
+        f"kind, success, request_id, ts) SELECT 'o', '{namespace}', '{agent}', '{subject}', "
+        f"concat('s', toString(number % 4)), '{operation}', 'request', 1, generateUUIDv4(), "
+        f"now() FROM numbers({n})"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_an_agents_reads_of_every_agent_count_as_its_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A client bound to an agent that searches with `agent: "*"` (the SDKs' `Agent`, MCP's
+    cross-agent reads) files each search under `*`. Run by clickhouse-local, the agent's
+    usage counts the searches its subject made there; another subject's do not, nor do
+    writes under `*`, another agent's reads or reads in another namespace."""
+
+    class _Local:
+        def __init__(self, rows: tuple[str, ...]) -> None:
+            self.rows = rows
+
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+            return run([ddl("agent_events"), ddl("agent_events_private"), *self.rows], sql, params)
+
+        async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+            found = await self.query_all(sql, params)
+            return found[0] if found else None
+
+    def profile(*rows: str) -> tuple[dict[str, int], set[str]]:
+        monkeypatch.setattr("server.core.ch.get_client", lambda: _Local(rows))
+        read = m._Read("o", "ns", "a", 7 * 86400)
+        asyncio.run(read.usage_by_op())
+        hints = mentor_rules.evaluate_rules(read.usage, read.sessions, {}, agent="a")
+        return read.usage, {h.code for h in hints}
+
+    writes = _calls(40, "a", "user:ana", "memory.set")
+    noise = (
+        _calls(5, "*", "user:ana", "memory.set"),
+        _calls(5, "b", "user:ana", "memory.search"),
+        _calls(5, "*", "user:ana", "memory.search", namespace="other"),
+    )
+    usage, codes = profile(writes, *noise, _calls(10, "*", "user:ana", "memory.search"))
+    assert usage == {"memory.set": 40, "memory.search": 10}
+    assert "writes_never_read" not in codes
+    usage, codes = profile(writes, *noise, _calls(10, "*", "user:bo", "memory.search"))
+    assert usage == {"memory.set": 40} and "writes_never_read" in codes
+    # With authentication off no subject is recorded: the reads that carry none count.
+    usage, codes = profile(_calls(40, "a", "", "memory.set"), _calls(10, "-", "", "memory.get"))
+    assert usage == {"memory.set": 40, "memory.get": 10} and "writes_never_read" not in codes
+
+
+def test_a_named_agents_profile_adds_its_reads_of_every_agent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The reads the agent's subjects filed under `*` or `-` join its usage. The agent `-`
+    holds them as its own rows and sends no such read. When the read fails the profile has
+    no usage, so no rule fires on part of it, and `skipped` names it."""
+    searches = [{"operation": "memory.search", "n": 10}]
+    ch = _wire(monkeypatch, _store(_usage(memory__set=40), 4, every_agent_reads=searches))
+    p = _profile()
+    assert p is not None and p.usage == {"memory.set": 40, "memory.search": 10}
+    assert "writes_never_read" not in _codes(p)
+    sql = next(s for s in ch.sqls if M_EVERY_AGENT_READS in s)
+    params = ch.params[ch.sqls.index(sql)]
+    assert "subject IN (SELECT DISTINCT subject FROM " in sql and "ORDER BY subject LIMIT 8)" in sql
+    assert params["reads"] == list(mentor_rules.READS) and params["agent"] == "a"
+    m.reset_cache()
+    ch = _wire(monkeypatch, _store(_usage(memory__set=40), 4, every_agent_reads=searches))
+    p = _profile(agent="-")
+    assert p is not None and p.usage == {"memory.set": 40}
+    assert not any(M_EVERY_AGENT_READS in s for s in ch.sqls)
+    m.reset_cache()
+    _wire(monkeypatch, _store(_usage(memory__set=40), 4, every_agent_reads=OSError("down")))
+    p = _profile()
+    assert p is not None and p.usage == {} and "writes_never_read" not in _codes(p)
+    assert "usage_by_op: OSError" in p.skipped
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

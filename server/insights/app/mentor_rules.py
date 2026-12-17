@@ -88,6 +88,8 @@ SETS = (
     "memory.set_from_messages",
 )
 PACKS = ("context.pack", "loom_activate", "memory.stack", "memory.brief")
+# Every read `writes_never_read` weighs against the writes.
+READS = (*RECALLS, *GETS, *PACKS)
 HISTORY_OPS = ("code.blame_range", "code.history", "code.symbol_history")
 
 # The plane an op belongs to, for `mentor.brief`'s planes table and the
@@ -432,9 +434,8 @@ def _rules_identity(c: _Ctx) -> None:
             "agent_unnamed",
             "info",
             f"{c.sets} writes under the anonymous agent name {_quoted(c.agent or '-')}: name "
-            "the agent (SDK agent=, MCP clientInfo.name, the X-Loom-Agent of a bot) so the "
-            "mentor, the cost views and provenance can tell this caller from every other "
-            "unnamed one.",
+            "the agent (SDK agent=, MCP clientInfo.name) so the mentor, the cost views and "
+            "provenance can tell this caller from every other unnamed one.",
             ("memory.set",),
             sets=c.sets,
         )
@@ -453,7 +454,7 @@ def _rules_reading(c: _Ctx) -> None:
             gets=gets,
             recalls=recalls,
         )
-    reads = recalls + gets + packs
+    reads = _count(c.usage, READS)
     if (
         sets >= WRITES_NEVER_READ_MIN_SETS
         and c.sessions >= 2

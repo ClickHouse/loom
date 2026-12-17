@@ -21,6 +21,8 @@ from tests.unit.test_mentor import gate_lists
 CODE = "code_index_unused"
 # The `code.*` calls made in the caller's readable code namespaces: none here.
 M_CODE_CALLS = "startsWith(operation, 'code.')"
+# The reads the agent's subjects filed under every agent: none here.
+M_EVERY_AGENT_READS = "agent IN ('', '-', '*')"
 M_USAGE = "GROUP BY operation ORDER BY n DESC LIMIT 400"
 M_SESS = "uniqExact(session_id) AS sessions"
 M_SHOWN = "min(ts) AS first_ts"
@@ -66,8 +68,9 @@ def _wire(monkeypatch: pytest.MonkeyPatch, *, shown: int, followed: tuple[str, .
     op afterwards."""
     ch = _CH(
         {
-            # First: the code-call read ends as the usage read does.
+            # First: the code-call read and the read of every agent end as the usage read does.
             M_CODE_CALLS: [],
+            M_EVERY_AGENT_READS: [],
             M_USAGE: [{"operation": "memory.set", "n": 1159}],
             M_SESS: [{"sessions": 43}],
             M_SHOWN: [
