@@ -316,7 +316,7 @@ class Agent:
         # An op whose `agent` defaults to every agent's rows (memory.search, memory.ask)
         # reads them all, as the server's default does: this Agent's own name there would
         # narrow it to the rows this Agent wrote.
-        if agent_id is None and s is not None and s.every_agent:
+        if not agent_id and s is not None and s.every_agent:
             agent_id = "*"
         payload: dict[str, Any] = {
             **self.identity(

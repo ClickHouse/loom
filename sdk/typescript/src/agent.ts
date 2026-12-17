@@ -183,7 +183,7 @@ export class Agent {
     if (name !== "mentor.brief") this.startMentorBrief();
     // An op whose `agent` defaults to every agent's rows (memory.search, memory.ask) reads
     // them all, as the server's default does: this Agent's own name would narrow it.
-    const ids = OP_BY_NAME[name]?.everyAgent && scope.agentId === undefined ? { ...scope, agentId: "*" } : scope;
+    const ids = OP_BY_NAME[name]?.everyAgent && !scope.agentId ? { ...scope, agentId: "*" } : scope;
     const input = { ...this.identity(ids), ...(body as object) } as OpInput<K>;
     const runId = opts?.runId ?? scope.runId;
     return this.client.call(name, input, runId === undefined ? opts : { ...opts, runId });

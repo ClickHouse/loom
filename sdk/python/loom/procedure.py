@@ -246,10 +246,9 @@ class ProcedureClient:
         limit: int = 50,
         agent_id: str | None = None,
     ) -> dict[str, Any]:
-        """Enumerate registered procedures in the namespace (`agent_id` narrows to one
-        agent's). Inventory
-        surface — for "which procedure do I run now," call `.match()`
-        instead.
+        """Enumerate registered procedures in the namespace, every agent's unless
+        `agent_id` names one. Inventory surface — for "which procedure do I run now,"
+        call `.match()` instead.
 
         Returns `{"procedures": [{name, situation, tags, memory_key,
         created_at}]}`.

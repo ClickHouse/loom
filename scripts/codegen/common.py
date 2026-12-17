@@ -60,7 +60,7 @@ class OpFacts:
 
     @classmethod
     def of(cls, op: Operation) -> OpFacts:
-        fields = op.input_model.model_fields if op.input_model else {}
+        fields = op.input_model.model_fields
         agent = fields.get("agent")
         return cls(
             name=op.name,
@@ -76,7 +76,6 @@ class OpFacts:
             every_agent=op.read_only
             and "memory_key" not in fields
             and agent is not None
-            and not agent.is_required()
             and agent.default == "*",
         )
 

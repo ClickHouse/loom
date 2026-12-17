@@ -2647,7 +2647,8 @@ class MemoryClient:
         """Lifecycle of deferred `set_from_messages(defer=True)` batches in
         scope: `batches: [{queue_id, status, attempts, written, last_error,
         ...}]`, `pending`, `failed`. `status` filters to one of
-        pending | running | done | failed; `queue_id` to one batch."""
+        pending | running | done | failed; `queue_id` to one batch. Every
+        agent's batches unless `agent_id` names one."""
         identity = self._identity(user_id, session_id, agent_id=agent_id or "*")
         payload: dict[str, object] = dict(identity)
         if queue_id:
