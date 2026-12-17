@@ -41,7 +41,9 @@ A source ends with its namespace: `code.repo.remove`, `namespace.delete`,
 `collection.delete` and a namespace erasure each retire the namespace's sources under
 its source lease, clearing their credentials, as `code.repo.remove` does today, so no
 source outlives its namespace with a sealed credential or writes back what an erasure
-took. A worker source registration goes inactive with its config and items unchanged,
+took. `code.repo.remove` also writes the repository's own `loom.code_repos` row inactive
+with its fetch token cleared, so a removed repository keeps no sealed token either.
+A worker source registration goes inactive with its config and items unchanged,
 its credentials cleared, as are a crawl row's selected addresses, approval and
 registrant, and its copies queued for retirement like a mirrored source's: they carry
 the sync worker's actor and the source's `source-id` tag, which mirror retirement finds

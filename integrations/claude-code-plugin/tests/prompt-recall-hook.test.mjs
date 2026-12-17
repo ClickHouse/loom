@@ -96,6 +96,26 @@ test("first-prompt recall emits an accepted answer once", async (t) => {
   assert.equal(requests.length, 1);
 });
 
+test("the recall reads the namespaces the user took up and adds a team row where the home namespace abstains", async (t) => {
+  const team = '- [memory:team/deploy-window by=ann date=2026-11-02] "Deploys freeze on Fridays."';
+  const { requests, run } = await fixture(t, {
+    section_meta: { memories: { abstain: true }, taken_up_memories: { citations: ["memory:team/deploy-window"] } },
+    blocks: [
+      {
+        section: "taken_up_memories",
+        label: "recall.taken_up_memories",
+        rendered: team,
+        citations: ["memory:team/deploy-window"],
+      },
+    ],
+  });
+  const first = await run("why did this test fail?");
+  assert.equal(first.err, "");
+  assert.equal(requests[0].body.namespace_scope, "taken_up");
+  assert.equal(requests[0].body.namespace, "n");
+  assert.ok(JSON.parse(first.out).hookSpecificOutput.additionalContext.includes(team));
+});
+
 test("a record of code before a commit in the checkout's history is not recalled", async (t) => {
   const response = {
     section_meta: { memories: { abstain: false, retrieval_confidence: 0.8, session_changes: {} } },

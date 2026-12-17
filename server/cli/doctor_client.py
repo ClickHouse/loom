@@ -128,13 +128,16 @@ def _init_agent(server: Sequence[str]) -> str:
 
 def intended_namespace(home: Path, env: dict[str, str], claims: dict[str, Any]) -> str:
     """The namespace the hooks will write to: LOOM_NAMESPACE, the config
-    file (never for an agent), the token's first non-wildcard claim, else
-    `coding` (resolveScope)."""
+    file (never for an agent), the token's `saves_to` claim, its first
+    non-wildcard namespace, else `coding` (resolveScope)."""
     if env.get("LOOM_NAMESPACE", "").strip():
         return env["LOOM_NAMESPACE"].strip()
     cfg = "" if agent_mode(env) else str(loom_config(home, env).get("namespace") or "").strip()
     if cfg:
         return cfg
+    saves_to = claims.get("saves_to")
+    if isinstance(saves_to, str) and saves_to.strip():
+        return saves_to.strip()
     ns = claims.get("namespaces") or []
     if isinstance(ns, list):
         for n in ns:
