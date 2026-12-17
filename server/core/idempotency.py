@@ -11,11 +11,11 @@ ops bypass it.
 
 A stored answer belongs to whoever caused it: the row key
 is `scoped_key` over the caller's org, subject, the end user its token is
-pinned to, the operation and the client's key, the row carries that org and
-subject for erasure, and both transports consult the cache only after the
-token, authorization and policy gates have admitted the call. A replay therefore
-never reaches an anonymous caller, another tenant, another end user of the
-same subject or another operation.
+pinned to, the operation and the client's key, the row carries the org the call
+acted in and that subject for erasure, and both transports consult the cache only
+after the token, authorization and policy gates have admitted the call. A replay
+therefore never reaches an anonymous caller, another tenant, another end user of
+the same subject or another operation.
 
 The row of a call to an op addressed by a row's id also records, in `row_namespace`,
 the namespace its handler's check admitted the caller on as the one that holds that
@@ -145,24 +145,34 @@ def scoped_key(
 
 @dataclass(frozen=True)
 class Scope:
-    """One request's replay row: its key, and the owner the row is stamped
+    """One request's replay row: its key, and the org and subject the row is stamped
     with. The key is a hash of the caller's org, subject and pinned end user,
-    the op and the client's key. The row carries `org` and `subject`, by which
-    erasure finds an org's or a principal's cached answers."""
+    the op and the client's key. `org` is the org the row is filed under, the one
+    the call acted in, and `subject` the caller's: erasure finds an org's or a
+    principal's cached answers by them."""
 
     key: str
     org: str
     subject: str
 
 
-def scope(client_key: str, *, org: str, subject: str, operation: str, pinned_user: str) -> Scope:
+def scope(
+    client_key: str,
+    *,
+    org: str,
+    subject: str,
+    operation: str,
+    pinned_user: str,
+    filed_under: str,
+) -> Scope:
     """The replay row of a request by (org, subject, `pinned_user`) to `operation`.
     `pinned_user` is "" for a caller with no pin and has no default, so a call site
-    that leaves it out fails the type check."""
+    that leaves it out fails the type check. `filed_under` is the org the call acted
+    in, which the row carries; the key is hashed over `org`, the caller's own."""
     key = scoped_key(
         client_key, org=org, subject=subject, operation=operation, pinned_user=pinned_user
     )
-    return Scope(key=key, org=org, subject=subject)
+    return Scope(key=key, org=filed_under, subject=subject)
 
 
 def _to_str(v: Any) -> str:
@@ -292,12 +302,12 @@ async def store(
 ) -> None:
     """Best-effort cache write after a successful handler. Never raises:
     a failed insert just means the next retry re-executes the handler.
-    `org` and `subject` are the admitted caller's (the `Scope` the key was
-    made from), so erasure can delete the row. `row_namespace`: for an op addressed by
-    a row's id, the namespace its handler's check admitted the caller on as the one that
-    holds the row, or "-" for none; "" records nothing. `handler_checks`: each other
-    namespace the call's handler was admitted on, with the name of the highest role it
-    was admitted at; {} records none."""
+    `org` is the org the call acted in and `subject` the admitted caller's (the
+    `Scope` the key was made from), so erasure can delete the row. `row_namespace`:
+    for an op addressed by a row's id, the namespace its handler's check admitted the
+    caller on as the one that holds the row, or "-" for none; "" records nothing.
+    `handler_checks`: each other namespace the call's handler was admitted on, with the
+    name of the highest role it was admitted at; {} records none."""
     if pg.enabled():
         await _pg_store(
             org,

@@ -2,7 +2,8 @@
 op's role on the namespace that held the row when the answer was stored. Any other repeat
 of the key runs as a call with no key: its handler answers, as for an id no namespace
 holds where the caller does not reach the row. An op that names its namespace is decided
-by the role gate, before the stored answer is read.
+by the role gate, before the stored answer is read, and then on the checks its answer
+records (`tests/unit/test_replay_handler_checks.py`).
 
 The cases run on the transports of `tests.unit.test_restricted_access_row_by_id`: probe
 ops behind the real router and MCP dispatch, the real role gate, `gates.admitted`,
@@ -581,7 +582,7 @@ def test_a_note_of_another_org_stores_no_answer(monkeypatch: pytest.MonkeyPatch)
 
 
 @_TRANSPORTS
-def test_an_op_that_names_its_namespace_records_nothing_its_handler_noted(
+def test_an_op_that_names_its_namespace_records_its_handlers_check_and_no_row_namespace(
     served: _Served, monkeypatch: pytest.MonkeyPatch, transport: str
 ) -> None:
     """Fails when the stored answer of an op that names its namespace, which the role gate

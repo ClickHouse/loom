@@ -591,7 +591,8 @@ Ops the registry marks idempotent (`GET /v1/operations` says which) accept an
 
 - The first successful response is stored in `loom.idempotency` for 24 hours,
   keyed by the caller's org, its subject and the end user its token is pinned to
-  (`read_user_id`), the op and the key.
+  (`read_user_id`), the op and the key. It is filed under the org the call acted in,
+  and an erasure in that org removes it.
 - A retry with the same key and the same body gets the stored body with
   `X-Idempotent-Replay: true`. The same key with a different body is
   `409 IDEMPOTENT_CONFLICT`.

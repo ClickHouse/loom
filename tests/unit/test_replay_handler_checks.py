@@ -570,6 +570,41 @@ def test_a_key_in_use_is_answered_before_the_recorded_checks(
     assert served.env.wired.stored == stored
 
 
+@_TRANSPORTS
+@pytest.mark.parametrize(
+    ("token_org", "role"),
+    [("o", Role.VIEWER), ("*", Role.VIEWER), ("another", Role.PLATFORM_ADMIN)],
+)
+def test_a_stored_answer_is_filed_under_the_org_the_call_acted_in(
+    served: _Served, monkeypatch: pytest.MonkeyPatch, token_org: str, role: Role, transport: str
+) -> None:
+    """Fails when the stored answer of a call made in org `o` by a token of `o`, a token
+    of every org or a platform admin of another org is filed under another org than `o`,
+    when its key is hashed over another org than the token's, or when the repeat, whose
+    key is hashed the same way, is not served it."""
+    filed: list[str] = []
+    hashed: list[str] = []
+    store, scoped_key = idempotency.store, idempotency.scoped_key
+
+    async def _store(*args: Any, **kw: Any) -> None:
+        filed.append(kw["org"])
+        await store(*args, **kw)
+
+    def _scoped_key(client_key: str, **kw: Any) -> str:
+        hashed.append(kw["org"])
+        return scoped_key(client_key, **kw)
+
+    monkeypatch.setattr(idempotency, "store", _store)
+    monkeypatch.setattr(idempotency, "scoped_key", _scoped_key)
+    _sign_in(served.env, monkeypatch, dataclasses.replace(_token(), org=token_org, roles=(role,)))
+    key = f"key-{transport}"
+    body = {"org": "o", "namespace": "home"}
+    assert _answer(served, served.env.by_key, body, transport, key) == (_FOUND, False)
+    assert (filed, hashed) == (["o"], [token_org])
+    assert _answer(served, served.env.by_key, body, transport, key) == (_FOUND, True)
+    assert (filed, hashed) == (["o"], [token_org, token_org])
+
+
 # The names of `authz.__all__` that answer for a principal and keep no check, with why.
 _NOTES_NOTHING = {
     "restricted_allows": "the listing filter built on it would keep every restricted name",
@@ -594,15 +629,21 @@ _NOTES_NOTHING = {
     "GRANT_ROLES": "a constant",
     "Role": "the role type",
 }
-# The handlers that decide with one of the functions above that judges the caller on a
-# namespace, by file and function. A new one notes its check (`authz.note_admitted`),
-# sets `replays=False` on its op, or is listed here with why its repeat needs no check.
+# The functions above that judge a principal on a namespace or read its grant there. A
+# handler that decides with one notes its check (`authz.note_admitted`), sets
+# `replays=False` on its op, or is listed in `_UNNOTED_CALLERS`, by file and function,
+# with why its repeat needs no check.
 _DECIDES_UNNOTED = {
     "restricted_allows",
     "restricted_refusal",
     "restricted_verdict",
     "claims_reach",
     "platform_reach",
+    "grant_role_for",
+    "read_grant_role",
+    "claim_cap",
+    "live_claims",
+    "names_namespace",
 }
 
 
@@ -679,6 +720,35 @@ _UNNOTED_CALLERS = {
     ),
     ("server/identity/app/grants.py", "_claim_names"): (
         "scopes a listing's statement by the token's own claim"
+    ),
+    ("server/tracker/app/sources.py", "_holds_admin"): "its verdict is noted by `_admits`",
+    ("server/tracker/app/sources.py", "_administers_restricted"): (
+        "its verdict is noted by `_admits`"
+    ),
+    ("server/identity/app/registration.py", "namespace_claimable"): (
+        "reads the grant only with auth off; with auth on it asks `row_reach` at admin"
+    ),
+    ("server/knowledge/app/connected_accounts.py", "owner_writes"): (
+        "judges a source's owner; where that is the caller, `row_in_scope` is asked at writer first"
+    ),
+    ("server/knowledge/app/connected_accounts.py", "team_owner_standing"): (
+        "judges a source's owner, not the caller"
+    ),
+    ("server/identity/app/namespace_membership.py", "_inherited_role"): (
+        "reads the role a join would replace, which an inheriting account holds through "
+        "its creator; the answer is the caller's own standing"
+    ),
+    ("server/identity/app/namespace_membership.py", "handle_namespace_list_mine"): (
+        "lists the namespaces the token names, for a read-only op, which stores no answer"
+    ),
+    ("server/identity/app/namespace_membership.py", "taken_up"): (
+        "narrows a list its callers' own gates decide to what the token names"
+    ),
+    ("server/code/app/repos.py", "_unreadable_reason"): (
+        "words why a row of a read-only listing is not readable, which stores no answer"
+    ),
+    ("server/knowledge/app/originals.py", "deletes_namespace"): (
+        "calls the erasure scope's function of the same name, which judges no caller"
     ),
 }
 

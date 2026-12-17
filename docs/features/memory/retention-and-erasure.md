@@ -646,7 +646,8 @@ flowchart TD
   is kept first as a row with no identity (`agent`, `user_id` and `session_id` `'-'`,
   `actor` empty), so that job stays cancelled.
 - **Org-wide caches.** `loom.idempotency` (replayed responses) and `loom.embedding_cache`
-  (query vectors, never their text) carry the org but no end user. A stored answer names
+  (query vectors, never their text) carry the org but no end user. A stored answer is
+  filed under the org its call acted in, whichever org its caller's token is of. It names
   namespaces only in what it records for its replay: the namespace that held the row,
   for a call addressed by a row's id, and each namespace its handler checked the
   caller's role on, with the role. An erasure at either scope deletes all of the org's

@@ -8253,7 +8253,7 @@ those tables in ClickHouse as before.
      and `tests/unit/test_mcp_session_runs.py` check N's side. The mixed-version gate
      does not check this rule.
 
-423. **The checks a stored answer records** (migrations
+423. **The checks a stored answer records, and the org it is filed under** (migrations
      `265_idempotency_handler_checks.sql` and, under the Postgres authority,
      `089_idempotency_handler_checks.sql`: one `handler_checks` column on
      `loom.idempotency` in each store, the empty map or null for none): N stores, with
@@ -8268,8 +8268,21 @@ those tables in ClickHouse as before.
      the key nor the request hash, so N-1 serves an answer N stored without asking its
      checks while N-1 runs. A call is answered by the build of the replica it reaches,
      so this holds for every call once every replica runs N. The column stays on a
-     rollback, which needs no step. `tests/unit/test_replay_handler_checks.py` checks
-     N's side; the mixed-version gate does not check this rule.
+     rollback, which needs no step.
+
+     N files a stored answer under the org its call acted in, and under the token's org
+     where the call acts in none; the key is hashed over the token's org on both builds.
+     The two orgs differ only for a token of every org and for a platform admin acting
+     outside its own org. Under the ClickHouse authority a key is found by its hash,
+     whichever build stored it, and a row N-1 stored for such a caller leaves after its
+     24 hours. Under the Postgres authority a row is found under the org it is filed
+     under, so a repeat of such a caller's key that reaches the other build finds
+     neither the stored answer nor the claim of a request that still runs, and runs. On
+     N under that authority one key such a caller sends in two orgs is a row in each,
+     so the call runs in each. No row is moved, and a rollback needs no step.
+     `tests/unit/test_replay_handler_checks.py` checks N's side of both, and
+     `tests/integration/test_pg_authority.py` the row's org under the Postgres
+     authority; the mixed-version gate does not check this rule.
 
 ## What checks them
 
