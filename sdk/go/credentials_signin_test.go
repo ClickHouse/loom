@@ -347,18 +347,6 @@ func TestARenewalRefusedWithAccessDeniedGivesTheReasonAndKeepsTheSession(t *test
 			defer server.Close()
 			// The stored access token has expired, so the call renews the session first.
 			saveTestSession(t, path, server.URL, -60)
-			if !tc.marked {
-				raw, err := os.ReadFile(path)
-				var file map[string]any
-				if err != nil || json.Unmarshal(raw, &file) != nil {
-					t.Fatalf("the credentials file: %v: %s", err, raw)
-				}
-				file["profiles"].(map[string]any)["work"].(map[string]any)["marked"] = false
-				if raw, err = json.Marshal(file); err != nil {
-					t.Fatal(err)
-				}
-				writeCredentials(t, path, string(raw))
-			}
 			stored := func() map[string]any {
 				t.Helper()
 				raw, err := os.ReadFile(path)
@@ -367,6 +355,15 @@ func TestARenewalRefusedWithAccessDeniedGivesTheReasonAndKeepsTheSession(t *test
 					t.Fatalf("the credentials file: %v: %s", err, raw)
 				}
 				return file
+			}
+			if !tc.marked {
+				file := stored()
+				file["profiles"].(map[string]any)["work"].(map[string]any)["marked"] = false
+				raw, err := json.Marshal(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeCredentials(t, path, string(raw))
 			}
 			before := stored()
 			client := signInClient(Config{Profile: "work"}, directHTTPClient(t))
