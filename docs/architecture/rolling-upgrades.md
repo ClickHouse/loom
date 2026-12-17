@@ -6574,7 +6574,7 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      Postgres, revoked and disabled ones too, `table_copied:namespace_invites`, which copies
      the invitations the ClickHouse TTL still keeps, `head_copied:namespaces`, which copies
      the namespace registry into its Postgres head and keeps the ClickHouse table as the
-     head's mirror (rule 429), `heads_copied:conflict_allowlist`, which copies the live
+     head's mirror (rule 445), `heads_copied:conflict_allowlist`, which copies the live
      conflict allowlist pairs and keeps the ClickHouse table (rule 440),
      `heads_copied:document_catalog` and `heads_copied:document_uploaders`, the document
      catalog's and upload records' copies (rule 417),
@@ -8457,19 +8457,6 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/integration/test_tasks_pg.py` and `tests/integration/test_task_handlers_pg.py`
      the statements, the handlers and the copy on a live Postgres; the mixed-version gate
      does not check this rule.
-429. **The namespace registry's Postgres head** (`loom.namespaces`, Postgres migration
-     `091_namespaces.sql`): under the Postgres authority N writes every registry row to the
-     head and owes its ClickHouse row to the mirror sender (rule 404), refuses any other
-     ClickHouse write to `loom.namespaces`, and answers an explicit registry write 503
-     `PUBLICATION_PENDING` with `committed: true` once the call's other steps ran and its
-     row has waited `LOOM_PG_MIRROR_WAIT_S` for the sender (an autoregistration does not
-     wait). The first boot of N copies ClickHouse's rows into the head once
-     (`server/core/mode_steps.py`), and reads behind the mirror's barrier from then on. N-1
-     writes `loom.namespaces` in ClickHouse directly, which N's guard and sender would
-     overwrite; N is part of the full stop after 1.4, so no N-1 process serves beside it.
-     Under the ClickHouse authority N reads and writes the table as N-1. A rollback is the
-     full stop's restore; N-1 does not read the head. The mixed-version gate does not check
-     this rule.
 
 429. **An author decides their own work where the review rule is off, and a skill
      decision can be judged before it is made** (`skill.decide`'s `dry_run`; no
@@ -8953,6 +8940,20 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_source_worker_ops.py` and
      `tests/unit/test_capacity_observations.py` check N's side. The mixed-version
      gate does not check this rule.
+
+445. **The namespace registry's Postgres head** (`loom.namespaces`, Postgres migration
+     `092_namespaces.sql`): under the Postgres authority N writes every registry row to the
+     head and owes its ClickHouse row to the mirror sender (rule 404), refuses any other
+     ClickHouse write to `loom.namespaces`, and answers an explicit registry write 503
+     `PUBLICATION_PENDING` with `committed: true` once the call's other steps ran and its
+     row has waited `LOOM_PG_MIRROR_WAIT_S` for the sender (an autoregistration does not
+     wait). The first boot of N copies ClickHouse's rows into the head once
+     (`server/core/mode_steps.py`), and reads behind the mirror's barrier from then on. N-1
+     writes `loom.namespaces` in ClickHouse directly, which N's guard and sender would
+     overwrite; N is part of the full stop after 1.4, so no N-1 process serves beside it.
+     Under the ClickHouse authority N reads and writes the table as N-1. A rollback is the
+     full stop's restore; N-1 does not read the head. The mixed-version gate does not check
+     this rule.
 
 ## What checks them
 
