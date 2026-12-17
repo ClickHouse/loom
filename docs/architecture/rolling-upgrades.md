@@ -6553,7 +6553,7 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names these twenty-two steps:
+     the start runs them first. N names these twenty-three steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `tasks_copied`, which copies the live tasks and empties the lease KeeperMap
@@ -6572,10 +6572,12 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      compiler-tier batches still to apply (rule 408), `table_copied:service_accounts` and
      `table_copied:machine_identities`, which copy every service-account token and bot into
      Postgres, revoked and disabled ones too, `table_copied:namespace_invites`, which copies
-     the invitations the ClickHouse TTL still keeps, `heads_copied:conflict_allowlist`,
-     which copies the live conflict allowlist pairs and keeps the ClickHouse table (rule
-     440), `heads_copied:document_catalog` and `heads_copied:document_uploaders`, the
-     document catalog's and upload records' copies (rule 417),
+     the invitations the ClickHouse TTL still keeps, `head_copied:namespaces`, which copies
+     the namespace registry into its Postgres head and keeps the ClickHouse table as the
+     head's mirror (rule 429), `heads_copied:conflict_allowlist`, which copies the live
+     conflict allowlist pairs and keeps the ClickHouse table (rule 440),
+     `heads_copied:document_catalog` and `heads_copied:document_uploaders`, the document
+     catalog's and upload records' copies (rule 417),
      `queue_carried:memory_projection_failures`, which copies the active and abandoned
      projection failures (rule 423), `queue_carried:memory_webhook_outbox`, which copies the
      webhook events of the last 3 days not yet delivered (rule 432), and
