@@ -34,6 +34,8 @@ ANA = "ana@acme.com"
 CY = "cy@acme.com"
 # A token whose only spelling is the name a meeting listed: Loom finds no email of hers.
 CY_BY_NAME = "Cy Lee"
+# A reader is refused the edit and the mark-wrong a writer makes (`decision.review`).
+WRITER_ONLY = {"correct": "writer_required", "reject": "writer_required"}
 
 
 @pytest.fixture
@@ -97,7 +99,8 @@ async def test_a_participant_confirms_and_a_person_not_on_the_list_is_told_why(
     seen = await people.call(ANA, "memory.get_by_id", memory_id=memory_id)
     assert seen["origin"] == "meeting", seen
     assert (seen["review_actions"], seen["caller_participant"]) == (["confirm"], True)
-    assert seen["review_refusals"] == {} and seen["review_refusal_text"] == {}
+    assert seen["review_refusals"] == WRITER_ONLY
+    assert set(seen["review_refusal_text"]) == set(WRITER_ONLY)
     assert ANA not in str(seen)  # the list is matched, never served
 
     out = await people.call(
@@ -114,7 +117,7 @@ async def test_a_participant_confirms_and_a_person_not_on_the_list_is_told_why(
 
     other = await people.call(CY, "memory.get_by_id", memory_id=memory_id)
     assert (other["review_actions"], other["caller_participant"]) == ([], False)
-    assert other["review_refusals"] == {"confirm": "not_participant"}
+    assert other["review_refusals"] == {"confirm": "not_participant", **WRITER_ONLY}
     said = other["review_refusal_text"]["confirm"]
     assert CY in said and ANA not in said, said
     refused = await people.post(
@@ -142,7 +145,7 @@ async def test_a_meeting_that_recorded_no_emails_leaves_confirming_to_writers(
     people = _Viewers(control_plane_url, org, ns, mint_test_token)
 
     seen = await people.call(ANA, "memory.get_by_id", memory_id=memory_id)
-    assert seen["review_refusals"] == {"confirm": "no_participant_emails"}, seen
+    assert seen["review_refusals"] == {"confirm": "no_participant_emails", **WRITER_ONLY}, seen
     assert seen["review_actions"] == [] and seen["caller_participant"] is False
     refused = await people.post(
         ANA,
@@ -173,14 +176,14 @@ async def test_a_name_on_the_attendee_list_never_matches(
     people = _Viewers(control_plane_url, org, ns, mint_test_token)
 
     by_name = await people.call(CY_BY_NAME, "memory.get_by_id", memory_id=memory_id)
-    assert by_name["review_refusals"] == {"confirm": "not_participant"}, by_name
+    assert by_name["review_refusals"] == {"confirm": "not_participant", **WRITER_ONLY}, by_name
     assert by_name["caller_participant"] is False and by_name["review_actions"] == []
     assert by_name["review_refusal_text"]["confirm"].startswith(
         "You have no verified email in Loom, so Loom can't find you on this meeting's"
         " attendee list."
     ), by_name["review_refusal_text"]
     by_email = await people.call(CY, "memory.get_by_id", memory_id=memory_id)
-    assert by_email["review_refusals"] == {"confirm": "not_participant"}, by_email
+    assert by_email["review_refusals"] == {"confirm": "not_participant", **WRITER_ONLY}, by_email
     said = by_email["review_refusal_text"]["confirm"]
     assert said.startswith(f"You aren't on this meeting's attendee list as {CY}."), said
     assert ANA not in json.dumps(by_name) + json.dumps(by_email)
@@ -222,8 +225,10 @@ async def test_a_slack_threads_participant_confirms_and_others_read_the_chat_wor
 
     other = await people.call(CY, "memory.get_by_id", memory_id=memory_id)
     nameless = await people.call(CY, "memory.get_by_id", memory_id=nameless_id)
-    assert other["review_refusals"] == {"confirm": "not_participant"}, other
-    assert nameless["review_refusals"] == {"confirm": "no_participant_emails"}, nameless
+    assert other["review_refusals"] == {"confirm": "not_participant", **WRITER_ONLY}, other
+    assert nameless["review_refusals"] == {"confirm": "no_participant_emails", **WRITER_ONLY}, (
+        nameless
+    )
     assert other["review_refusal_text"]["confirm"].startswith(
         f"You aren't among the people of this Slack conversation as {CY}."
     ), other["review_refusal_text"]

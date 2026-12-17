@@ -39,7 +39,7 @@ flowchart LR
   `kind = 'collection'` from its directory row; a `col-` name with no row takes
   `collection`, or `personal` for `col-me-…`, from its reserved prefix, so it still reads
   as a collection. Each `list_mine` row also carries the directory's `title`. A refusal
-  on a collection says "cannot access the collection org/name", chosen by the prefix
+  on a collection says "cannot access the collection 'org/name'", chosen by the prefix
   alone, so it reads the same whether or not the collection exists. The dashboard never
   shows a collection as a namespace: the Library lists them, the token form and Flow give
   them a Collections heading of their own, and admin Users tags each grant on one inline
