@@ -37,7 +37,7 @@ Run the deployment's self-checks (schema contracts, embedding stubs, ClickHouse 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
-| `namespace` | `str \| None` | `None` | The namespace the op reads or writes. |
+| `namespace` | `str \| None` | `None` | The namespace the counts (embedding stubs, op mix, procedure plane) are read for, where the gate admits the caller at viewer; none counts the whole org, restricted namespaces and repositories included, naming none of them. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

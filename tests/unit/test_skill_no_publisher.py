@@ -353,8 +353,8 @@ async def test_an_unread_role_still_leaves_the_caller_out_of_the_publishers(
     store: Skills, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a caller whose admin role could not be read is named among the others
-    who may publish their draft, or a sole administrator is not told that no other
-    administrator holds a grant."""
+    who may publish their draft, or is told that it waits for another administrator: a
+    sole administrator may publish it themselves."""
     from server.auth import authz
     from server.core.errors import OverloadedError
     from server.operations.base import Role
@@ -370,7 +370,7 @@ async def test_an_unread_role_still_leaves_the_caller_out_of_the_publishers(
     store.admins = ["ada@example.com"]
     out = await _save(ADA)
     assert out.written
-    assert (out.no_publisher, out.self_publish, out.publishers) == (NO_OTHER_ADMIN, False, [])
+    assert (out.no_publisher, out.self_publish, out.publishers) == ("", False, [])
     assert store.admins_asked[-1][0] == ("ada@example.com",)
 
 

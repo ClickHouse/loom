@@ -184,10 +184,16 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
         allowed = authz.org_wide_admin(auth, input.org) or await _admin_of_scope_namespace(input)
         if not allowed:
             # A platform admin erases any scope (`authz.org_wide_admin`): the role alone decides.
+            target = (
+                f"admin on the target {input.scope_value!r}, "
+                if input.scope_type in ("namespace", "session")
+                else ""
+            )
             raise AuthInsufficientError(
                 authz.unwielded_note(
-                    f"erasure on scope_type={input.scope_type!r} requires admin on the target "
-                    f"{input.scope_value!r}; principal {auth.subject!r} doesn't have it",
+                    f"erasure on scope_type={input.scope_type!r} requires {target}an org admin "
+                    f"signed in itself, or a platform admin; principal {auth.subject!r} "
+                    "doesn't have it",
                     authz.wielding_admits(auth),
                     auth,
                 )

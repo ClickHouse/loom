@@ -11,6 +11,9 @@ from server.insights.domain.objectives import BurnState, ObjectiveName
 
 class OpsHealthInput(BaseModel):
     org: str
+    # The namespace the counts (embedding stubs, op mix, procedure plane) are read for,
+    # where the gate admits the caller at viewer; none counts the whole org, restricted
+    # namespaces and repositories included, naming none of them.
     namespace: str | None = None
 
 
@@ -310,7 +313,8 @@ class OpsIncidentsOutput(BaseModel):
     # `not_permitted` when the call names no single org or the caller does not read the
     # org whole (a member, a narrowed, pinned or delegated token, a restricted namespace
     # or a repository hidden from it); `unread` when the counts, the restricted set, a
-    # restricted namespace's grant or the repository registry could not be read.
+    # restricted namespace's grant or the repository registry could not be read, or a
+    # platform admin's tenancy check refused.
     requests: OrgRead
     # The org's document sources whose last sync failed, for its admin to fix; by
     # default none, unread (`{failing: 0, sample: [], read: "unread"}`).

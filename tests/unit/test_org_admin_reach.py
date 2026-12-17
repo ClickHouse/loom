@@ -206,6 +206,23 @@ async def test_who_administers_the_org_changes_only_by_its_admin_signed_in_itsel
             await op.handler(body)
 
 
+@pytest.mark.parametrize("authority", ["scoped", "third-party session"])
+async def test_an_erasure_of_a_user_refuses_an_org_admin_not_signed_in_itself_saying_so(
+    monkeypatch, authority
+):
+    from server.core.errors import AuthInsufficientError
+    from server.erasure.api.erasure import ErasureRequestInput
+    from server.erasure.app.handlers import handle_erasure_request
+    from tests.unit.principals import acting_as
+
+    body = ErasureRequestInput(
+        org=ORG, scope_type="user_id", scope_value="u-1", requester="human:admin"
+    )
+    with acting_as(_not_own(_org_admin(), authority, monkeypatch)):
+        with pytest.raises(AuthInsufficientError, match="an org admin signed in itself"):
+            await handle_erasure_request(body)
+
+
 def test_an_org_admin_signed_in_itself_or_a_platform_admin_has_the_authority():
     from server.core.errors import AuthInsufficientError
     from server.identity.app.org_admin import own_authority

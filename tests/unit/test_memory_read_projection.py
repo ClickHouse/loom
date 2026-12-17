@@ -111,8 +111,9 @@ def _get_out(**kw: Any) -> MemoryGetOutput:
 def test_get_payload_without_fields_is_unchanged() -> None:
     plain = _get_out().model_dump(mode="json")
     # every declared field is on the wire, except `canonical_key` (only on a
-    # duplicate row), `resolved_from` (only on a followed read) and the fields
-    # of an answer for another time (only with a time field)
+    # duplicate row), `resolved_from` (only on a followed read), `next` (only on
+    # a miss of a get that named no user) and the fields of an answer for another
+    # time (only with a time field)
     assert set(plain) == set(MemoryGetOutput.model_fields) - _NOT_ON_A_PLAIN_READ
     assert "_projection" not in plain
 

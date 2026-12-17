@@ -521,7 +521,10 @@ and speaker sagas `erasure.status` and `erasure.list` show. Its org-wide erasure
 `erasure.request` of a user reaches every namespace that holds the user's rows,
 repositories included, and a speaker erasure's own check admits a repository it names
 (`speaker_authz.org_wide_view` with `erasing`), since deleting a person's rows reads none
-of them and an erasure must be complete.
+of them and an erasure must be complete. The view also admits an erasure of a namespace
+that is such a repository, or of a speaker in one, and then hides the saga it started:
+`erasure.status` answers as for an unknown id and `erasure.list` leaves it out, while a
+platform admin reads it, and a reader of the repository reads a namespace saga.
 
 **Who may change who administers an org** (`org_admin.own_authority` in
 `server/identity/app/org_admin.py`). Every op that changes who is or becomes an org admin,

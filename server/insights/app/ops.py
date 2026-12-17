@@ -494,7 +494,9 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
     """Run the deployment's self-checks (schema contracts, embedding stubs, ClickHouse parts,
     op mix, procedure plane, workers) and report each as ok, warn or fail. With a
     `namespace`, its counts are that namespace's: read only where the gate admits the
-    caller there, so a restricted namespace or a repository needs its own grant."""
+    caller there, so a restricted namespace or a repository needs its own grant. With
+    none, they are the whole org's: counts that name no namespace, so an org admin reads
+    them past what its reach covers."""
     import asyncio
 
     from server.auth.authz import check_authorized
