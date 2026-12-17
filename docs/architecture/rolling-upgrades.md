@@ -8504,11 +8504,13 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      status and confidence and empties `memories_used` and `used_versions`; a client
      close sent again to N-1 credits its memories again. After a rollback, every later
      close replaces the record. N-1 also keeps a `closed_by` a client sends, which N
-     reads as a client's close whatever its shape, and drops the server's when it cuts
-     oversize metadata, so N can read such a close as the client's. No fleet gate: the
-     differences last as long as the rollout, and a rollback changes no stored data.
-     `tests/unit/test_run_ledger.py` checks N's close and fold, and the mixed-version
-     gate does not check this rule.
+     reads as a client's close whatever its shape, except a value the server writes
+     (`idle`, `mcp_idle`, `mcp_session_end`), which N reads as the server's, so the
+     client's next close replaces that run; and N-1 drops the server's `closed_by` when
+     it cuts oversize metadata, so N reads such a close as the client's. No fleet gate:
+     the differences last as long as the rollout, and a rollback changes no stored data.
+     `tests/unit/test_run_ledger.py` checks N's close, its reading of a stored
+     `closed_by` and the fold, and the mixed-version gate does not check this rule.
 
 432. **Memory webhook events are jobs under the Postgres authority** (no migration): N
      announces each (event, webhook) as a job of kind `webhook` in `loom.jobs` at its event
