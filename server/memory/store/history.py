@@ -12,6 +12,7 @@ from typing import Any
 from server.core import pg
 from server.core.ch import sequential_reads
 from server.core.hashing import hash_text
+from server.core.naming import named
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
 from server.memory.store import pg_memory
@@ -213,7 +214,7 @@ async def list_history(
             ("user_id", "u", identity.user_id),
             ("session_id", "s", identity.session_id),
         ):
-            if value not in ("-", "*"):
+            if named(value, wildcard=True):
                 ident_where += f" AND {column} = {{{param}:String}}"
     else:
         ident_where = """org = {org:String} AND namespace = {ns:String}

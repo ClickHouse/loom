@@ -56,6 +56,7 @@ from server.core.errors import (
     PastTimeUnsupportedError,
     ValidationError,
 )
+from server.core.naming import named
 from server.core.past_time import (
     KIND_LEVELS,
     Coverage,
@@ -836,7 +837,7 @@ async def _content(
         return await store.versions_at(org, namespace, list(held), record_ns, scope=scope)
 
     if agent == "*":
-        user, session = (None if v in ("-", "*") else v for v in (user_id, session_id))
+        user, session = (named(v, wildcard=True) for v in (user_id, session_id))
         ids |= await store.holders_at(
             org, namespace, list(ids), record_ns, user_id=user, session_id=session, scope=scope
         )

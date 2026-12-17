@@ -14,17 +14,24 @@ import pytest
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core import pg
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.core.errors import ValidationError
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory import store as memory_repo
-from server.memory.api.models_crud import MemoryGetInput, MemoryTouchInput, MemoryUnpinInput
+from server.memory.api.models_crud import (
+    MemoryGetInput,
+    MemoryRestoreInput,
+    MemoryTouchInput,
+    MemoryUnpinInput,
+)
 from server.memory.api.models_lifecycle import (
     MemoryCopyToInput,
     MemoryEvidenceInput,
     MemoryPromoteInput,
     MemoryProvenanceInput,
 )
+from server.memory.api.models_move import MemoryMoveInput
 from server.memory.api.models_temporal import MemoryOutcomeInput
-from server.memory.app import copy_ops, evidence_reads, handlers, ops, promote
+from server.memory.app import copy_ops, evidence_reads, handlers, move, ops, promote, restore
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS
 from server.memory.store import Identity, MemoryRow, history, pg_memory, reads
 from server.operations.base import Role
@@ -267,30 +274,140 @@ async def test_the_evidence_fallback_under_any_agent_keeps_a_named_user_and_sess
     assert (hit["user_id"] if hit is not None else None) == holder
 
 
+class _Versions:
+    """loom.memory_versions for a history listing: every version equal to each bound
+    `column = {param:String}` of the statement, newest first."""
+
+    def __init__(self, store: MemoryStore) -> None:
+        self.store = store
+
+    async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
+        binds = set(re.findall(r"(\w+) = \{(\w+):String\}", sql))
+        rows = [r for r in self.store.versions if all(r[c] == params[p] for c, p in binds)]
+        return sorted(rows, key=lambda r: -int(r["version"]))
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("user_id", "session_id", "bound"),
+    ("user_id", "session_id", "writers"),
     [
-        ("alice", "-", ["user_id = {u:String}"]),
-        ("-", "s1", ["session_id = {s:String}"]),
-        ("alice", "s1", ["user_id = {u:String}", "session_id = {s:String}"]),
-        ("-", "-", []),
-        ("*", "*", []),
+        ("alice", "-", ["alice"]),
+        ("-", "s2", ["bob"]),
+        ("alice", "s2", []),
+        ("-", "-", ["bob", "alice"]),
+        ("*", "*", ["bob", "alice"]),
     ],
 )
-async def test_a_history_under_any_agent_keeps_a_named_user_and_session(
-    user_id: str, session_id: str, bound: list[str]
+async def test_a_history_under_any_agent_lists_the_named_users_revisions(
+    table: MemoryStore, user_id: str, session_id: str, writers: list[str]
 ) -> None:
     """memory.history under `*` lists the revisions of the user and the session it names,
     the rows a read of the key at another time serves."""
-    sent: list[str] = []
-
-    class _Listing:
-        async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
-            sent.append(sql)
-            return []
-
     wild = Identity(org="o", namespace="A", agent="*", user_id=user_id, session_id=session_id)
-    await history.list_history(wild, "k", scope=WHOLE_NAMESPACE, ch=_Listing())
-    (sql,) = sent
-    assert [b for b in ("user_id = {u:String}", "session_id = {s:String}") if b in sql] == bound
+    listed = await history.list_history(wild, "k", scope=WHOLE_NAMESPACE, ch=_Versions(table))
+    assert [v.user_id for v in listed] == writers
+
+
+@pytest.mark.asyncio
+async def test_an_evidence_read_under_any_agent_lists_the_named_users_links(
+    monkeypatch: pytest.MonkeyPatch, table: MemoryStore
+) -> None:
+    """The key's belief-source links are keyed on the key, which bob's row shares: a read
+    of alice's row lists the links of her row alone."""
+    mine = str(table.head(memory_key="k", user_id="alice")["memory_id"])
+    theirs = str(table.head(memory_key="k", user_id="bob")["memory_id"])
+
+    class _Links:
+        async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
+            if "memory_belief_sources" not in sql:
+                return []
+            links = [
+                {"eid": "e-alice", "memory_id": mine, "support_type": "extracted_from"},
+                {"eid": "e-bob", "memory_id": theirs, "support_type": "extracted_from"},
+            ]
+            return [x for x in links if x["memory_id"] == params.get("mid", x["memory_id"])]
+
+    async def _get(identity: Identity, memory_key: str, **kw: Any) -> MemoryRow | None:
+        return await table.get_by_key(identity, memory_key, scope=kw["scope"])
+
+    monkeypatch.setattr(memory_repo, "get_by_key", _get)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _Links())
+    out = await evidence_reads.handle_memory_evidence(MemoryEvidenceInput(**_ALICE, memory_key="k"))
+    assert out.memory_id == mine and [it.evidence_id for it in out.items] == ["e-alice"]
+
+
+@pytest.mark.asyncio
+async def test_provenance_reads_the_source_resource_of_the_row_it_resolved(
+    monkeypatch: pytest.MonkeyPatch, table: MemoryStore
+) -> None:
+    """The source resource lives on the embedding rows, keyed on the identity: a token
+    kept to alice reads her row's, not bob's newer one."""
+    embeddings = [
+        {"agent": "a", "user_id": "alice", "session_id": "s1", "id": "res-alice", "version": 1},
+        {"agent": "b", "user_id": "bob", "session_id": "s2", "id": "res-bob", "version": 2},
+    ]
+
+    class _Embeddings:
+        async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
+            return []  # no authored edges
+
+        async def query_one(self, sql: str, params: dict[str, Any], **_: Any) -> Any:
+            assert "memory_embeddings" in sql
+            binds = set(re.findall(r"(\w+) = \{(\w+):String\}", sql)) - {
+                ("org", "o"),
+                ("namespace", "n"),
+                ("memory_key", "k"),
+            }
+            hits = [e for e in embeddings if all(e[c] == params[p] for c, p in binds)]
+            newest = max(hits, key=lambda e: e["version"], default=None)
+            return None if newest is None else {"source_resource_id": newest["id"]}
+
+    async def _get(identity: Identity, memory_key: str, **kw: Any) -> MemoryRow | None:
+        return await table.get_by_key(identity, memory_key, scope=kw["scope"])
+
+    alice_only = ReadFilters(scope="own_user", user_id="alice", session_id=None)
+    monkeypatch.setattr(evidence_reads, "request_scope", lambda: alice_only)
+    monkeypatch.setattr(memory_repo, "get_by_key", _get)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _Embeddings())
+    out = await evidence_reads.handle_memory_provenance(
+        MemoryProvenanceInput(**_ALICE, memory_key="k")
+    )
+    assert out.found and out.source_resource_id == "res-alice"
+
+
+@pytest.mark.asyncio
+async def test_a_no_user_get_from_another_session_is_told_which_user_holds_the_key(
+    monkeypatch: pytest.MonkeyPatch, table: MemoryStore
+) -> None:
+    """The lookup that names the user a key is live under reads any session: a caller in
+    another session that named no user is still told."""
+
+    async def _get(identity: Identity, memory_key: str, **kw: Any) -> MemoryRow | None:
+        return await table.get_by_key(identity, memory_key, scope=kw["scope"])
+
+    monkeypatch.setattr(memory_repo, "get_by_key", _get)
+    caller = Identity(org="o", namespace="A", agent="c", user_id="-", session_id="s9")
+    assert await handlers._held_by_another_user(caller, "k") == "bob"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("op", "call"),
+    [
+        (
+            "memory.restore",
+            lambda: restore.handle_memory_restore(MemoryRestoreInput(**_ALICE, memory_key="k")),
+        ),
+        (
+            "memory.move",
+            lambda: move.handle_memory_move(MemoryMoveInput(**_ALICE, from_key="k", to_key="k2")),
+        ),
+    ],
+    ids=["memory.restore", "memory.move"],
+)
+async def test_a_restore_or_move_under_any_agent_is_refused(
+    op: str, call: Callable[[], Awaitable[Any]]
+) -> None:
+    """Both write under the row they read, whoever wrote it: each names one agent."""
+    with pytest.raises(ValidationError, match=re.escape(f"{op} needs a concrete agent, not '*'")):
+        await call()

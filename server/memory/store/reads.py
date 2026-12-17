@@ -15,6 +15,7 @@ from uuid import UUID
 from server.core import pg, usage_counters
 from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.hashing import hash_text, served_content_sha256
+from server.core.naming import named
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.retention_stamps import STAMP_COLUMNS
 from server.core.tag_sql import TagFilter, tag_where
@@ -171,7 +172,7 @@ async def get_by_key(
                 ("user_id", "uid", identity.user_id),
                 ("session_id", "sid", identity.session_id),
             )
-            if value not in ("-", "*")
+            if named(value, wildcard=True)
         )
         order_clause = "ORDER BY version DESC, created_at DESC"
     else:

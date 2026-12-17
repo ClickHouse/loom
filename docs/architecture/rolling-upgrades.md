@@ -8664,21 +8664,20 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      gate does not check this rule.
 
 439. **A read of one key under the `*` agent keeps a named user and session** (no
-     migration): N's `memory_repo.get_by_key` and `pg_memory.head_by_key` filter a
-     `user_id` or `session_id` other than `-` and `*` under the `*` agent, as the bulk read
-     does. So do memory.history's listing (`list_history`) and memory.evidence's read of
-     the key's head when its first read misses, and N's read of a key at another time
-     passes the session to `holders_at`. On N, an op under `*` with a named user reads
-     that user's row: memory.get, memory.provenance, memory.evidence and memory.history,
-     and the ops that write after the read, memory.copy_to, memory.promote,
-     memory.outcome, memory.touch of one key, memory.unpin's first read, memory.restore,
-     memory.move, memory.lock and memory.unlock. `loom history get KEY --session-id s1`
-     reads that session's. N-1 drops both, so such a call that N-1 answers, a copy by
-     `loom memory copy --user-id` without `--agent` included, reads another user's newest
-     row of the key, and the writing ops write over it or copy it, until the rollout ends.
-     A call that sends the defaults reads the same row on both. No fleet gate: no stored
-     data changes, and a rollback brings back N-1's reads.
-     `tests/unit/test_wildcard_agent_keeps_user.py`,
+     migration): under the `*` agent, N's reads of one key (`memory_repo.get_by_key`,
+     `pg_memory.head_by_key`, `list_history`, `holders_at` and memory.evidence's read of
+     the key's head when its first read misses) filter a `user_id` or `session_id` other
+     than `-` and `*`, as the bulk read does, and the ops built on those reads follow.
+     N-1 drops both and reads another user's newest row of the key, so an op that an N-1
+     server answers under `*` with a named user reads that row, and an op that writes
+     after its read writes over it or copies it, until the rollout ends. A call that sends
+     the defaults reads the same row on both. N refuses `*` in memory.restore and
+     memory.move (422, "needs a concrete agent"), which write under the identity of the
+     row they read; N-1 serves both. This release's `loom memory copy` sends
+     `from_user_id` under `--user-id` without a concrete `--agent`, which an N-1 server
+     accepts and drops from its read, so this CLI talking to an N-1 server can copy
+     another user's row. No fleet gate: no stored data changes, and a rollback brings back
+     N-1's reads. `tests/unit/test_wildcard_agent_keeps_user.py`,
      `tests/unit/test_pg_memory_reads.py`, `tests/unit/test_past_time_read.py` and
      `tests/integration/test_memory_get.py` check N's side, and the mixed-version gate does
      not check this rule.

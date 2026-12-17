@@ -57,6 +57,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import hash_text, served_row_value
+from server.core.naming import named
 from server.core.numbers import FLOAT32_MAX, float32
 from server.core.pg_lease import lease_deadline
 from server.identity.domain.read_scope import ReadFilters, pg_scope_and
@@ -3074,7 +3075,7 @@ async def head_by_key(
         where += " AND agent = $4 AND user_id = $5 AND session_id = $6"
     else:
         for column, value in (("user_id", uid), ("session_id", sid)):
-            if value not in ("-", "*"):
+            if named(value, wildcard=True):
                 args.append(value)
                 where += f" AND {column} = ${len(args)}"
     where += pg_scope_and(scope, args) + _live_sql(include_tombstoned, include_expired)

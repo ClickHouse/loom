@@ -1933,7 +1933,7 @@ export function MemoryInspector({
                 )}
                 {renaming && (
                   <RenameForm
-                    identity={identity}
+                    identity={rowIdentity(identity, detail)}
                     fromKey={memoryKey}
                     mustRedirect={deleteLocked}
                     onCancel={() => setRenaming(false)}

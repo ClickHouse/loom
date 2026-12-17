@@ -10,6 +10,7 @@ from datetime import datetime
 from typing import Any
 
 from server.core import pg
+from server.core.naming import named
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.knowledge.app import thread_heads
@@ -81,22 +82,23 @@ def evidence_scope(support_type: str, char_start: int, char_end: int, n_links: i
 async def _belief_links(
     ch: Any, input: MemoryEvidenceInput, memory_id: str, scope: ReadFilters
 ) -> list[dict[str, Any]]:
-    """The key's belief-source links. Versioned, not FINAL: one row per link,
-    latest wins. Keyed on the key, so another user's row under the same key
-    shares them: a bounded read keeps only the links of the row it resolved."""
-    params: dict[str, Any] = {"o": input.org, "n": input.namespace, "k": input.memory_key}
-    own_row = ""
-    if scope.narrowed:
-        own_row = "AND memory_id = {mid:UUID} "
-        params["mid"] = memory_id
+    """The belief-source links of the row the read resolved. Versioned, not FINAL: one
+    row per link, latest wins. Keyed on the key, which another user's row can share, so
+    the read keeps the links of `memory_id` alone."""
+    params: dict[str, Any] = {
+        "o": input.org,
+        "n": input.namespace,
+        "k": input.memory_key,
+        "mid": memory_id,
+    }
     links: list[dict[str, Any]] = await ch.query_all(
         "SELECT toString(evidence_id) AS eid, argMax(support_type, created_at) AS support_type, "
         "argMax(char_start, created_at) AS char_start, argMax(char_end, created_at) AS char_end, "
         "min(created_at) AS first_seen, argMax(tombstoned_at, created_at) AS tomb_latest "
         "FROM loom.memory_belief_sources "
         "WHERE org = {o:String} AND namespace = {n:String} AND memory_key = {k:String} "
-        + own_row
-        + "GROUP BY evidence_id HAVING tomb_latest IS NULL "
+        "AND memory_id = {mid:UUID} "
+        "GROUP BY evidence_id HAVING tomb_latest IS NULL "
         "ORDER BY first_seen, evidence_id LIMIT 1000",
         params,
     )
@@ -119,22 +121,28 @@ async def _audit_sensitive_read(input: MemoryEvidenceInput, memory_id: str) -> N
 async def _key_head(
     ch: Any, input: MemoryEvidenceInput, scope: ReadFilters
 ) -> dict[str, Any] | None:
-    """The live row of the key under a wildcard identity, as memory.list accepts: the row
-    is resolved by key under any agent, of a named user and session ('-' and '*' name
-    none). Extracted memories carry the extraction's session_id, which a caller auditing a
-    namespace does not know. Still inside the read scope."""
+    """The live row of the key under a wildcard identity, as memory.list accepts, with the
+    axes `get_by_key` keeps: under the `*` agent a named user or session, under a concrete
+    agent every axis but a `*` one, '-' matched as written. Extracted memories carry the
+    extraction's session_id, which a caller auditing a namespace does not know. Still
+    inside the read scope."""
     params: dict[str, Any] = {"o": input.org, "n": input.namespace, "k": input.memory_key}
-    named = ""
-    for column, value in (("user_id", input.user_id), ("session_id", input.session_id)):
-        if value not in ("-", "*"):
-            named += f" AND {column} = {{{column}:String}}"
+    axes = ""
+    wildcard = input.agent == "*"
+    for column, value in (
+        ("agent", input.agent),
+        ("user_id", input.user_id),
+        ("session_id", input.session_id),
+    ):
+        if named(value, wildcard=True) if wildcard else value != "*":
+            axes += f" AND {column} = {{{column}:String}}"
             params[column] = value
     hit = await ch.query_all(
         "SELECT toString(memory_id) AS mid, value, sensitivity, memory_type, agent, user_id, "
         "session_id, source_resource_id FROM loom.memory FINAL "
         "WHERE org = {o:String} AND namespace = {n:String} AND memory_key = {k:String} "
         "AND tombstoned_at IS NULL"
-        + named
+        + axes
         + scope_and(scope, params)
         + " ORDER BY status = 'active' DESC, version DESC LIMIT 1",
         params,
@@ -327,6 +335,14 @@ async def handle_memory_provenance(
 
     # The thread check and the two key reads are independent: read side by side.
     ch2 = _get_client()
+    emb_params: dict[str, Any] = {
+        "o": input.org,
+        "n": input.namespace,
+        "a": row.agent,
+        "u": row.user_id,
+        "s": row.session_id,
+        "k": input.memory_key,
+    }
     (thread_exists, thread_title), edge_rows, emb = await asyncio.gather(
         _live_thread(input, thread_id, scope),
         # Authored derivation edges (memory.link → loom.operator_edges), both ways.
@@ -340,13 +356,15 @@ async def handle_memory_provenance(
             {"o": input.org, "n": input.namespace, "k": input.memory_key},
         ),
         # source_resource_id lives on the embedding row (bloom-indexed), not on
-        # loom.memory — read the latest non-empty one for the key.
+        # loom.memory: the latest non-empty one of the row read, inside the read scope.
         ch2.query_one(
             "SELECT source_resource_id FROM loom.memory_embeddings FINAL "
-            "WHERE org = {o:String} AND namespace = {n:String} "
+            "WHERE org = {o:String} AND namespace = {n:String} AND agent = {a:String} "
+            "AND user_id = {u:String} AND session_id = {s:String} "
             "AND memory_key = {k:String} AND source_resource_id != '' "
-            "AND tombstoned_at IS NULL ORDER BY version DESC LIMIT 1",
-            {"o": input.org, "n": input.namespace, "k": input.memory_key},
+            "AND tombstoned_at IS NULL" + scope_and(scope, emb_params) + " "
+            "ORDER BY version DESC LIMIT 1",
+            emb_params,
         ),
     )
     links = [

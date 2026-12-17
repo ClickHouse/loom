@@ -176,6 +176,8 @@ describe("MemoryInspector rename with redirect", () => {
     await userEvent.click(within(form).getByRole("button", { name: "Preview" }));
 
     await waitFor(() => expect(moveMemory).toHaveBeenCalledTimes(1));
+    // The row's own writer, not the identity the inspector was opened under (`*` from a list).
+    expect(vi.mocked(moveMemory).mock.calls[0][0]).toMatchObject({ agent: "claude-desktop" });
     expect(vi.mocked(moveMemory).mock.calls[0].slice(1)).toEqual([
       "coffee_pref",
       "prefs/coffee",
