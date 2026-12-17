@@ -8,6 +8,8 @@ import ast
 import asyncio
 import base64
 import hashlib
+import importlib
+from pathlib import Path
 
 import pytest
 from cryptography.fernet import Fernet
@@ -114,37 +116,56 @@ def _purpose(module: object, arg: ast.expr) -> object:
     return None
 
 
+def _purposes_passed(path: Path, function: str) -> dict[str, object]:
+    """The first argument of each `function(...)` call in the module at `path`, as
+    written and as the module holds it (`_purpose`)."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    args = [
+        n.args[0]
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and getattr(n.func, "id", "") == function
+    ]
+    if not args:
+        return {}
+    module = importlib.import_module(".".join(path.with_suffix("").parts))
+    return {ast.unparse(arg): _purpose(module, arg) for arg in args}
+
+
+def _variable_purposes() -> dict[tuple[str, str], set[object]]:
+    """The `seal()` calls whose purpose argument names no string its module holds, by
+    file and argument, each with the purposes it can take, read from the code."""
+    from server.tracker.app import github_feed
+
+    sources = Path("server/knowledge/app/sources.py")
+    return {
+        # `_sealed` seals under the purpose its caller passes.
+        (sources.as_posix(), "purpose"): set(_purposes_passed(sources, "_sealed").values()),
+        # A feed seals under its provider's purpose.
+        ("server/tracker/app/github_feed.py", "spec.purpose"): {
+            spec.purpose for spec in github_feed._PROVIDERS.values()
+        },
+    }
+
+
 def test_every_sealing_purpose_is_resealed() -> None:
     """Every purpose the server seals under is in `loom secrets reseal`, or a
     rotation leaves those values opening only with the previous root. The
     purposes are read from the code: each `seal(...)` call's first argument, as
     its module holds it, or for an argument that names no such string, the
-    purposes VARIABLE_PURPOSES lists for it."""
-    import importlib
-    from pathlib import Path
-
+    purposes `_variable_purposes` reads for it."""
     from server.cli.secrets import PG_SEALED, SEALED
 
-    found: set[str] = set()
+    found: set[object] = set()
     variable: set[tuple[str, str]] = set()
     for path in sorted(Path("server").rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        calls = [
-            n
-            for n in ast.walk(tree)
-            if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "seal"
-        ]
-        if not calls:
-            continue
-        module = importlib.import_module(".".join(path.with_suffix("").parts))
-        for call in calls:
-            purpose = _purpose(module, call.args[0])
+        for arg, purpose in _purposes_passed(path, "seal").items():
             if isinstance(purpose, str):
                 found.add(purpose)
             else:
-                variable.add((path.as_posix(), ast.unparse(call.args[0])))
-    assert variable == set(VARIABLE_PURPOSES), "list each in VARIABLE_PURPOSES"
-    found |= {purpose for purposes in VARIABLE_PURPOSES.values() for purpose in purposes}
+                variable.add((path.as_posix(), arg))
+    purposes = _variable_purposes()
+    assert variable == set(purposes), "read each in _variable_purposes"
+    found |= set().union(*purposes.values())
     listed = {purpose for *_, purpose, _ in SEALED} | {purpose for *_, purpose, _ in PG_SEALED}
     unlisted = found - listed - set(SHORT_LIVED) - set(UNREACHED)
     assert found and not unlisted, unlisted
@@ -155,7 +176,6 @@ def test_every_sealed_postgres_column_is_resealed() -> None:
     `loom secrets reseal` lists it, or a rotation leaves it opening only with the
     previous root."""
     import re
-    from pathlib import Path
 
     from server.cli.secrets import PG_SEALED
 
@@ -275,16 +295,6 @@ SHORT_LIVED: dict[str, str] = {
 }
 
 
-# `seal()` calls whose purpose argument names no string its module holds, by file and
-# argument: the purposes each can take.
-VARIABLE_PURPOSES: dict[tuple[str, str], frozenset[str]] = {
-    ("server/knowledge/app/sources.py", "purpose"): frozenset(
-        {"knowledge_sources.credential", "knowledge_sources.secret"}
-    ),
-    ("server/tracker/app/github_feed.py", "spec.purpose"): frozenset(
-        {"tracker-github-feed", "tracker-linear-feed"}
-    ),
-}
 # Purposes sealed into a store `loom secrets reseal` cannot reach, each with what seals
 # its values again instead.
 UNREACHED: dict[str, str] = {
@@ -737,18 +747,20 @@ async def test_reseal_refuses_while_a_model_change_is_pending_read_in_order(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("dry_run", [True, False])
-async def test_reseal_reaches_query_history_passwords_and_leaves_an_erased_namespace(
+async def test_reseal_reaches_query_history_passwords_and_stops_at_an_erased_namespace(
     monkeypatch: pytest.MonkeyPatch, dry_run: bool
 ) -> None:
     """A namespace erasure deletes its query-history registrations, so each is resealed
     from a re-read under the namespace's lease and written under the org's writer fence
-    only while no erasure has reached the namespace: a row removed since the scan, or in a
-    namespace an erasure reached, is not written back."""
+    only while no erasure has reached the namespace: a row removed since the scan is not
+    written back, and a namespace an erasure reached stops the reseal with ERASURE_RUNNING
+    naming it, while a dry run counts its row."""
     from contextlib import asynccontextmanager
     from datetime import datetime
 
     from server.cli import secrets as cli
     from server.core import lease_writes, leases
+    from server.core.errors import ErasureRunningError
     from server.knowledge.app import query_history_sources as sources
 
     purpose = "query_history_sources.password"
@@ -788,7 +800,7 @@ async def test_reseal_reaches_query_history_passwords_and_leaves_an_erased_names
         ("docs", "lost"): registration("docs", "lost", "gAAAA-not-a-token"),
         ("erased", "gone"): registration("erased", "gone", stale),
     }
-    scanned = [*current, ("docs", "removed")]
+    scanned = sorted([*current, ("docs", "removed")])  # the scan's ORDER BY
     held: list[str] = []
     fenced: list[str] = []
     inserted: list[tuple[str, dict]] = []
@@ -833,12 +845,13 @@ async def test_reseal_reaches_query_history_passwords_and_leaves_an_erased_names
     monkeypatch.setattr(leases, "holding", lease)
     monkeypatch.setattr(lease_writes, "fenced", fence)
     monkeypatch.setattr(sources, "erasure_since", erasure_since)
-    counts, lost, _ = await cli.reseal_all(Ch(), dry_run=dry_run)
-    key = "loom.query_history_sources.password_enc"
-    assert counts[key] == (2 if dry_run else 1) and lost == {key: ["acme/docs/lost"]}
     if dry_run:
-        assert inserted == []
+        counts, lost, _ = await cli.reseal_all(Ch(), dry_run=True)
+        key = "loom.query_history_sources.password_enc"
+        assert counts[key] == 2 and lost == {key: ["acme/docs/lost"]} and inserted == []
         return
+    with pytest.raises(ErasureRunningError, match="acme/erased"):
+        await cli.reseal_all(Ch(), dry_run=False)
     [(table, written)] = inserted
     assert table == "loom.query_history_sources"
     assert written == {**kept, "password_enc": written["password_enc"], "version": 8}

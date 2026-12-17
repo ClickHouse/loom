@@ -177,7 +177,8 @@ credential, so it is classified under that step without a memory-content census 
 After a root-secret rotation, `loom secrets reseal` seals each credential again from a
 re-read under the namespace's registration lease, and writes it under the org's writer
 fence only while no erasure has reached the namespace, so a registration an erasure
-deleted is not written back.
+deleted is not written back. Such an erasure stops the reseal with an error that names
+the namespace: run it again once the erasure finishes.
 Candidates follow the learnings queue's erasure coverage. A historical definition redact
 also scrubs matching private candidates by canonical text hash or the redacted version's
 candidate tags, across every candidate version. It uses the review lease, refuses later

@@ -22,7 +22,7 @@ from server.core import lease_writes, leases
 from server.core.ch import get_client
 from server.core.ch_errors import error_code
 from server.core.datetimes import naive_utc_now_seconds
-from server.core.errors import OverloadedError, ValidationError
+from server.core.errors import ErasureRunningError, OverloadedError, ValidationError
 from server.core.schema.preflight import AUTH_FAILED
 from server.core.secrets_at_rest import resealed, seal, unseal
 from server.knowledge.api.models_query_history import (
@@ -246,9 +246,10 @@ async def reseal_registry(*, dry_run: bool, ch: Any) -> tuple[int, list[str]]:
     """`loom secrets reseal` of the registered passwords. A namespace erasure deletes the
     namespace's rows, so each row is sealed again from a re-read under its namespace's
     lease and written only while no erasure has reached the namespace since: a row erased
-    since the scan is not written back. A lease held past its wait answers OVERLOADED and
-    stops the reseal; run it again. How many were resealed (with `dry_run`, would be), and
-    the keys of those neither root opens."""
+    since the scan is not written back. Such an erasure stops the reseal with
+    ERASURE_RUNNING naming the namespace, and a lease held past its wait with OVERLOADED;
+    either way, run it again. How many were resealed (with `dry_run`, would be), and the
+    keys of those neither root opens."""
     count = 0
     lost: list[str] = []
     for seen in await repo.sealed_keys(ch=ch):
@@ -265,8 +266,13 @@ async def reseal_registry(*, dry_run: bool, ch: Any) -> tuple[int, list[str]]:
                 continue
             # The lease orders this write after every other write of the row.
             row = {**row, "password_enc": new, "version": int(row["version"]) + 1}
-            if dry_run or await _write(row, started, ch=ch):
-                count += 1
+            if not (dry_run or await _write(row, started, ch=ch)):
+                # `--check` counts the row until the erasure deletes it.
+                raise ErasureRunningError(
+                    f"an erasure of {org}/{namespace} may still run, or the erasure ledger "
+                    "could not be read; reseal again once it finishes"
+                )
+            count += 1
     return count, lost
 
 
