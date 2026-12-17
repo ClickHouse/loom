@@ -201,6 +201,19 @@ async def test_a_round_takes_every_publisher_and_rounds_repeat_until_none_claims
     ]
 
 
+async def test_a_batch_is_inserted_in_pages_of_the_insert_rows_setting(
+    monkeypatch: pytest.MonkeyPatch, ended: dict[str, list[Any]], inserts: list[Any]
+) -> None:
+    """Fails when a batch's rows are not sent `pg_publish_insert_rows` at a time."""
+    monkeypatch.setattr(settings, "pg_delivery_batch_rows", 10)
+    monkeypatch.setattr(settings, "pg_publish_insert_rows", 2)
+    queue = _Queue({"a": [_job(ids=[1, 2, 3]), _job(ids=[4, 5])]})
+    monkeypatch.setattr(jobs, "claim_spread", queue.claim_spread)
+    await loop.run([_publisher("a")], until=FAR)
+    assert [[r["id"] for r in rows] for _, rows in inserts] == [[1, 2], [3, 4], [5]]
+    assert [len(batch) for batch in ended["completed"]] == [2]
+
+
 async def test_a_claim_takes_again_while_its_batch_has_room(
     monkeypatch: pytest.MonkeyPatch, ended: dict[str, list[Any]], inserts: list[Any]
 ) -> None:
@@ -470,3 +483,76 @@ async def test_a_pass_that_claimed_nothing_is_idle(
     monkeypatch.setattr(loop, "run", run)
     assert (await pg_delivery.run_pass()).claimed_jobs == 0
     assert quiet_pass["idle"]
+
+
+# -- what each kind gets from its publisher ------------------------------------------------
+
+
+async def test_a_kind_s_backlog_counts_its_due_jobs_and_parks_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def backlog(kind: str, cap: int) -> tuple[int, float | None]:
+        assert (kind, cap) == ("things.publish", 5)
+        return 6, 9.0
+
+    monkeypatch.setattr(jobs, "backlog", backlog)
+    publisher = loop.Publisher("things.publish", "loom.things", _no_rows)
+    assert publisher.source == "things"
+    reading = await loop.backlog(publisher, 5)
+    assert (reading.pending, reading.parked, reading.oldest_age_s) == (5, 0, 9.0)
+    assert reading.capped
+
+
+async def test_a_kind_s_sweep_deletes_its_done_and_cancelled_jobs_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A failed job has not delivered, so its row stays.
+    calls: list[tuple[Any, ...]] = []
+
+    async def sweep(kind: str, keep_s: float, **kw: Any) -> tuple[int, None]:
+        calls.append(("sweep", kind, keep_s, kw))
+        return 3, None
+
+    async def finished_age(kind: str, keep_s: float, **kw: Any) -> float:
+        calls.append(("age", kind, keep_s, kw))
+        return 2.0
+
+    monkeypatch.setattr(jobs, "sweep", sweep)
+    monkeypatch.setattr(jobs, "finished_age", finished_age)
+    s = loop.sweep(loop.Publisher("things.publish", "loom.things", _no_rows))
+    assert (s.name, s.table) == ("swept_things_jobs", "jobs")
+    assert await s.delete(100, None) == (3, None)
+    assert await s.due_age(None) == 2.0
+    states = ("done", "cancelled")
+    assert calls == [
+        ("sweep", "things.publish", 0, {"limit": 100, "after": None, "states": states}),
+        ("age", "things.publish", 0, {"after": None, "states": states}),
+    ]
+
+
+async def test_the_delivery_and_retention_workers_cover_every_publish_kind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.store import pg_memory
+    from server.memory.workers import pg_retention_sweep
+    from server.observability import pg_pipeline
+
+    async def reading(cap: int) -> pg_pipeline.Backlog:
+        return pg_pipeline.Backlog(0, 0, None, False)
+
+    async def pending(kind: str, cap: int) -> tuple[int, float | None]:
+        return 4, 9.0
+
+    set_to: dict[str, Any] = {}
+    monkeypatch.setattr(pg_memory, "backlog", reading)
+    monkeypatch.setattr(pg_memory, "outbox_backlog", reading)
+    monkeypatch.setattr(jobs, "backlog", pending)
+    monkeypatch.setattr(pg_pipeline, "set_backlog", lambda name, b: set_to.update({name: b}))
+    await pg_delivery._read_backlog()
+    sources = [p.source for p in pg_delivery.PUBLISHERS]
+    assert sources and list(set_to) == ["memory", "audit_outbox", *sources]
+    assert all(set_to[source].pending == 4 for source in sources)
+    # The delete_version check sweeps share the table.
+    swept = {s.name for s in pg_retention_sweep.sweeps() if s.table == "jobs"}
+    assert {f"swept_{source}_jobs" for source in sources} <= swept
+    assert "jobs" in pg_retention_sweep.TABLES

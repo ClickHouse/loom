@@ -322,6 +322,7 @@ def test_the_journal_files() -> None:
         "259_code_pr_decision_reads.sql",
         "260_knowledge_source_rules.sql",
         "261_speaker_suppressions.sql",
+        "262_report_resolution_action.sql",
     ]
 
 

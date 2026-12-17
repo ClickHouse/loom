@@ -505,7 +505,8 @@ def test_the_doctor_leaves_the_state_table_out_under_postgres_alone(
     assert "chunk_vector_state" in doctor._SEQUENTIAL_TABLES
     assert asked == [
         list(doctor._SEQUENTIAL_TABLES),
-        [t for t in doctor._SEQUENTIAL_TABLES if t not in ("auth_attempts", "chunk_vector_state")],
+        [t for t in doctor._SEQUENTIAL_TABLES if t not in ("auth_attempts", "chunk_vector_state")]
+        + list(doctor._SEQUENTIAL_TABLES_PG),
     ]
 
 

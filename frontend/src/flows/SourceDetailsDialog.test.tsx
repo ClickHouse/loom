@@ -1757,6 +1757,85 @@ describe("Excluded: exclusion rules beside the restorable exclusions", () => {
   });
 });
 
+describe("Excluded: a Slack source's opt-out reaction", () => {
+  const ADMIN: SourceCaller = { ...READER, subject: "ada", admin: true, writer: true };
+  const SLACK: KnowledgeSourceDetail = {
+    ...DETAIL,
+    name: "eng-chat",
+    kind: "slack",
+    sync: { ...DETAIL.sync, status: "ok", error: "" },
+    documents: [],
+    exclusions: [],
+    rule_counts: {},
+    rules: [],
+    channels: [{ id: "C0123ABCD", name: "design", status: "ok", read_from: "2026-12-01T00:00:00Z" }],
+    notice: "Loom now reads the public messages of this channel.",
+    optout_reaction: "no_entry_sign",
+  };
+  function open(detail: KnowledgeSourceDetail, caller: SourceCaller = ADMIN) {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValue(detail);
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="eng"
+        name={detail.name}
+        noun="namespace"
+        caller={caller}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    return userEvent.setup();
+  }
+  const excluded = async () =>
+    (await screen.findByRole("heading", { name: "Excluded" })).closest("section") as HTMLElement;
+
+  // Fails when the reaction is missing from Excluded, counted as nothing, offered to a
+  // viewer as a setting, or shown anywhere else in Source details.
+  it("lists the reaction last, with Open the setting for an admin only", async () => {
+    open(SLACK);
+    const list = await excluded();
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows.map((r) => r.textContent)).toEqual(["Threads with the :no_entry_sign: reactionOpen the setting"]);
+    expect(list).toHaveTextContent("1 excluded");
+    expect(list).not.toHaveTextContent("No document is excluded.");
+    expect(screen.queryByText(/Opt-out reaction/)).toBeNull();
+    cleanup();
+
+    open({ ...SLACK, rules: null }, READER);
+    const viewer = await excluded();
+    expect(viewer).toHaveTextContent("Threads with the :no_entry_sign: reaction");
+    expect(within(viewer).queryByRole("button", { name: /^Open the setting/ })).toBeNull();
+    cleanup();
+
+    open({ ...SLACK, optout_reaction: "" });
+    const none = await excluded();
+    expect(none).toHaveTextContent("No document is excluded.");
+    expect(none).not.toHaveTextContent("reaction");
+  });
+
+  // Fails when Open the setting opens anything but Privacy and retention… with the
+  // reaction field focused.
+  it("Open the setting opens Privacy and retention… at the reaction field", async () => {
+    const user = open(SLACK);
+    await user.click(
+      within(await excluded()).getByRole("button", {
+        name: "Open the setting: Threads with the :no_entry_sign: reaction",
+      }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Privacy and retention" });
+    const field = await within(dialog).findByRole("textbox", { name: "Opt-out reaction (emoji name)" });
+    await waitFor(() => expect(field).toHaveFocus());
+  });
+
+  // Fails when the opt-out row leaves a control unnamed or breaks an axe rule.
+  it("has no axe violations with the opt-out row", async () => {
+    open(SLACK);
+    await excluded();
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+});
+
 describe("SourceDetailsDialog: Privacy and retention", () => {
   const ADMIN: SourceCaller = { ...READER, subject: "ada", admin: true, writer: true };
   const PENDING = {

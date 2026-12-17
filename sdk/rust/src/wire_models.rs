@@ -1026,6 +1026,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     (
+        "knowledge.reports.request_removal",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
         "knowledge.corrections.open",
         true,
         false,
@@ -30280,6 +30287,8 @@ pub struct CuratorReports {
     pub incorrect: Integer,
     #[serde(default = "default_curator_reports_outdated")]
     pub outdated: Integer,
+    #[serde(default = "default_curator_reports_remove")]
+    pub remove: Integer,
     #[serde(default = "default_curator_reports_oldest_at")]
     pub oldest_at: Option<String>,
     #[serde(default = "default_curator_reports_documents")]
@@ -33258,6 +33267,12 @@ pub struct ErasureRequestInput {
         deserialize_with = "present_value"
     )]
     pub reference: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub report_id: Option<String>,
 }
 impl ErasureRequestInput {
     pub fn new(
@@ -33275,6 +33290,7 @@ impl ErasureRequestInput {
             external: None,
             preview_sha256: None,
             reference: None,
+            report_id: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -33299,6 +33315,10 @@ impl ErasureRequestInput {
     }
     pub fn reference(mut self, reference: impl Into<String>) -> Self {
         self.reference = Some(reference.into());
+        self
+    }
+    pub fn report_id(mut self, report_id: impl Into<String>) -> Self {
+        self.report_id = Some(report_id.into());
         self
     }
     pub async fn send(
@@ -44896,6 +44916,8 @@ pub enum KnowledgeReportDetailKind {
     Incorrect,
     #[serde(rename = "outdated")]
     Outdated,
+    #[serde(rename = "remove")]
+    Remove,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44922,6 +44944,31 @@ pub enum KnowledgeReportDetailTargetKind {
     Memory,
     #[serde(rename = "document")]
     Document,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ResolutionActionWireKind {
+    #[serde(rename = "excluded")]
+    Excluded,
+    #[serde(rename = "deleted_for_good")]
+    DeletedForGood,
+    #[serde(rename = "rule_added")]
+    RuleAdded,
+    #[serde(rename = "speaker_erasure")]
+    SpeakerErasure,
+    #[serde(rename = "declined")]
+    Declined,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ResolutionActionWire {
+    pub kind: ResolutionActionWireKind,
+    #[serde(rename = "ref", default = "default_resolution_action_wire_ref")]
+    pub r#ref: String,
+    #[serde(default = "default_resolution_action_wire_reason")]
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44989,6 +45036,10 @@ pub struct KnowledgeReportDetail {
     pub assignee: String,
     pub created_at: String,
     pub updated_at: String,
+    #[serde(default = "default_knowledge_report_detail_remove_what")]
+    pub remove_what: String,
+    #[serde(default = "default_knowledge_report_detail_resolution_action")]
+    pub resolution_action: Option<ResolutionActionWire>,
     #[serde(default = "default_knowledge_report_detail_target_changed")]
     pub target_changed: bool,
     pub problem: String,
@@ -45022,6 +45073,10 @@ pub struct KnowledgeReportDetail {
     pub target_session_id: String,
     #[serde(default = "default_knowledge_report_detail_search")]
     pub search: Option<KnowledgeReportSearchServed>,
+    #[serde(default = "default_knowledge_report_detail_requester_email")]
+    pub requester_email: String,
+    #[serde(default = "default_knowledge_report_detail_cited_document")]
+    pub cited_document: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -45083,6 +45138,8 @@ pub enum KnowledgeReportKind {
     Incorrect,
     #[serde(rename = "outdated")]
     Outdated,
+    #[serde(rename = "remove")]
+    Remove,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45131,6 +45188,10 @@ pub struct KnowledgeReport {
     pub assignee: String,
     pub created_at: String,
     pub updated_at: String,
+    #[serde(default = "default_knowledge_report_remove_what")]
+    pub remove_what: String,
+    #[serde(default = "default_knowledge_report_resolution_action")]
+    pub resolution_action: Option<ResolutionActionWire>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45199,6 +45260,8 @@ pub enum KnowledgeReportsListInputKindsItem {
     Incorrect,
     #[serde(rename = "outdated")]
     Outdated,
+    #[serde(rename = "remove")]
+    Remove,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45410,6 +45473,135 @@ impl KnowledgeReportsListInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<KnowledgeReportsListOutput>, crate::CallFailure> {
         client.call("knowledge.reports.list", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeReportsRequestRemovalOutputState {
+    #[serde(rename = "open")]
+    Open,
+    #[serde(rename = "taken")]
+    Taken,
+    #[serde(rename = "needs_evidence")]
+    NeedsEvidence,
+    #[serde(rename = "resolved")]
+    Resolved,
+    #[serde(rename = "dismissed")]
+    Dismissed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeReportsRequestRemovalOutput {
+    pub report_id: String,
+    pub state: KnowledgeReportsRequestRemovalOutputState,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RemovalTarget {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub source_uri: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub memory_id: Option<String>,
+}
+impl Default for RemovalTarget {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl RemovalTarget {
+    pub fn new() -> Self {
+        Self {
+            source_uri: None,
+            memory_id: None,
+        }
+    }
+    pub fn source_uri(mut self, source_uri: impl Into<String>) -> Self {
+        self.source_uri = Some(source_uri.into());
+        self
+    }
+    pub fn memory_id(mut self, memory_id: impl Into<String>) -> Self {
+        self.memory_id = Some(memory_id.into());
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeReportsRequestRemovalInputRemoveWhat {
+    #[serde(rename = "item")]
+    Item,
+    #[serde(rename = "my_words")]
+    MyWords,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeReportsRequestRemovalInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub target: RemovalTarget,
+    pub remove_what: KnowledgeReportsRequestRemovalInputRemoveWhat,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub note: Option<String>,
+}
+impl KnowledgeReportsRequestRemovalInput {
+    pub fn new(
+        target: RemovalTarget,
+        remove_what: KnowledgeReportsRequestRemovalInputRemoveWhat,
+    ) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            target,
+            remove_what,
+            note: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn note(mut self, note: impl Into<String>) -> Self {
+        self.note = Some(note.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<KnowledgeReportsRequestRemovalOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.reports.request_removal", &self, options)
+            .await
     }
 }
 
@@ -45865,6 +46057,57 @@ pub enum KnowledgeReportsUpdateInputResolutionKind {
     Document,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeReportsUpdateInputResolutionActionWireKind {
+    #[serde(rename = "excluded")]
+    Excluded,
+    #[serde(rename = "deleted_for_good")]
+    DeletedForGood,
+    #[serde(rename = "rule_added")]
+    RuleAdded,
+    #[serde(rename = "speaker_erasure")]
+    SpeakerErasure,
+    #[serde(rename = "declined")]
+    Declined,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeReportsUpdateInputResolutionActionWire {
+    pub kind: KnowledgeReportsUpdateInputResolutionActionWireKind,
+    #[serde(
+        rename = "ref",
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub r#ref: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub reason: Option<String>,
+}
+impl KnowledgeReportsUpdateInputResolutionActionWire {
+    pub fn new(kind: KnowledgeReportsUpdateInputResolutionActionWireKind) -> Self {
+        Self {
+            kind,
+            r#ref: None,
+            reason: None,
+        }
+    }
+    pub fn r#ref(mut self, r#ref: impl Into<String>) -> Self {
+        self.r#ref = Some(r#ref.into());
+        self
+    }
+    pub fn reason(mut self, reason: impl Into<String>) -> Self {
+        self.reason = Some(reason.into());
+        self
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeReportsUpdateInput {
@@ -45920,6 +46163,12 @@ pub struct KnowledgeReportsUpdateInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub resolution_action: Option<Option<KnowledgeReportsUpdateInputResolutionActionWire>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub related: Option<Vec<String>>,
@@ -45942,6 +46191,7 @@ impl KnowledgeReportsUpdateInput {
             resolution_kind: None,
             resolution_key: None,
             resolution_agent: None,
+            resolution_action: None,
             related: None,
             expected_version: None,
         }
@@ -45983,6 +46233,17 @@ impl KnowledgeReportsUpdateInput {
     }
     pub fn resolution_agent(mut self, resolution_agent: impl Into<String>) -> Self {
         self.resolution_agent = Some(resolution_agent.into());
+        self
+    }
+    pub fn resolution_action(
+        mut self,
+        resolution_action: KnowledgeReportsUpdateInputResolutionActionWire,
+    ) -> Self {
+        self.resolution_action = Some(Some(resolution_action));
+        self
+    }
+    pub fn resolution_action_null(mut self) -> Self {
+        self.resolution_action = Some(None);
         self
     }
     pub fn related(mut self, related: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -47762,6 +48023,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub retention_unreadable: bool,
     #[serde(default = "default_knowledge_source_inspect_output_recording_links")]
     pub recording_links: bool,
+    #[serde(default = "default_knowledge_source_inspect_output_optout_reaction")]
+    pub optout_reaction: String,
     #[serde(default = "default_knowledge_source_inspect_output_participants")]
     pub participants: KnowledgeSourceInspectOutputParticipants,
     #[serde(default = "default_knowledge_source_inspect_output_missing_scope")]
@@ -47914,6 +48177,8 @@ pub struct KnowledgeSourceEntry {
     pub retention_unreadable: bool,
     #[serde(default = "default_knowledge_source_entry_recording_links")]
     pub recording_links: bool,
+    #[serde(default = "default_knowledge_source_entry_optout_reaction")]
+    pub optout_reaction: String,
     #[serde(default = "default_knowledge_source_entry_participants")]
     pub participants: KnowledgeSourceEntryParticipants,
     #[serde(default = "default_knowledge_source_entry_missing_scope")]
@@ -49049,6 +49314,8 @@ pub struct KnowledgeSourceUpdateOutput {
     pub channels: Vec<KnowledgeSourceChannel>,
     #[serde(default = "default_knowledge_source_update_output_notice")]
     pub notice: String,
+    #[serde(default = "default_knowledge_source_update_output_optout_reaction")]
+    pub optout_reaction: Option<String>,
     #[serde(default = "default_knowledge_source_update_output_recording_links")]
     pub recording_links: bool,
 }
@@ -49140,6 +49407,12 @@ pub struct KnowledgeSourceUpdateInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub optout_reaction: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub recording_links: Option<Option<bool>>,
     #[serde(
         default,
@@ -49165,6 +49438,7 @@ impl KnowledgeSourceUpdateInput {
             repo: None,
             members_notified: None,
             read_again: None,
+            optout_reaction: None,
             recording_links: None,
             confirm: None,
         }
@@ -49249,6 +49523,14 @@ impl KnowledgeSourceUpdateInput {
     }
     pub fn read_again(mut self, read_again: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.read_again = Some(read_again.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn optout_reaction(mut self, optout_reaction: impl Into<String>) -> Self {
+        self.optout_reaction = Some(Some(optout_reaction.into()));
+        self
+    }
+    pub fn optout_reaction_null(mut self) -> Self {
+        self.optout_reaction = Some(None);
         self
     }
     pub fn recording_links(mut self, recording_links: bool) -> Self {
@@ -104861,6 +105143,9 @@ fn default_curator_reports_incorrect() -> Integer {
 fn default_curator_reports_outdated() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_curator_reports_remove() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_curator_reports_oldest_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -107404,6 +107689,18 @@ fn default_knowledge_report_detail_target_version_text() -> String {
 fn default_knowledge_report_detail_assignee() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_report_detail_remove_what() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_resolution_action_wire_ref() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_resolution_action_wire_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_report_detail_resolution_action() -> Option<ResolutionActionWire> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_report_detail_target_changed() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -107479,6 +107776,12 @@ fn default_knowledge_report_search_served_hits() -> Vec<KnowledgeReportSearchHit
 fn default_knowledge_report_detail_search() -> Option<KnowledgeReportSearchServed> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_report_detail_requester_email() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_report_detail_cited_document() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_reports_get_output_report() -> Option<KnowledgeReportDetail> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -107496,6 +107799,12 @@ fn default_knowledge_report_target_version_text() -> String {
 }
 fn default_knowledge_report_assignee() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_report_remove_what() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_report_resolution_action() -> Option<ResolutionActionWire> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_reports_list_output_reports() -> Vec<KnowledgeReport> {
     serde_json::from_str("[]").expect("schema default")
@@ -108053,6 +108362,9 @@ fn default_knowledge_source_inspect_output_retention_unreadable() -> bool {
 fn default_knowledge_source_inspect_output_recording_links() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_knowledge_source_inspect_output_optout_reaction() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_participants() -> KnowledgeSourceInspectOutputParticipants
 {
     serde_json::from_str("\"\"").expect("schema default")
@@ -108219,6 +108531,9 @@ fn default_knowledge_source_entry_retention_unreadable() -> bool {
 }
 fn default_knowledge_source_entry_recording_links() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_entry_optout_reaction() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_entry_participants() -> KnowledgeSourceEntryParticipants {
     serde_json::from_str("\"\"").expect("schema default")
@@ -108465,6 +108780,9 @@ fn default_knowledge_source_update_output_channels() -> Vec<KnowledgeSourceChann
 }
 fn default_knowledge_source_update_output_notice() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_update_output_optout_reaction() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_update_output_recording_links() -> bool {
     serde_json::from_str("false").expect("schema default")

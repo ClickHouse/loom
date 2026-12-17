@@ -54,7 +54,8 @@ ITEM_TIME_SQL = (
 )
 ITEM_TYPE_SQL = (
     "multiIf(JSONExtractString(metadata, 'source_item_type') IN "
-    "('meeting_transcript', 'slack_thread', 'slack_channel_day', 'other_document'), "
+    "('meeting_transcript', 'slack_thread', 'slack_channel_day', "
+    "'other_document', 'pr_description'), "
     "JSONExtractString(metadata, 'source_item_type'), "
     "JSONExtractString(metadata, 'ingested_format') = 'transcript', 'meeting_transcript', "
     "'other_document')"

@@ -39,6 +39,7 @@ COMPUTED_TARGETS = {
     ("server/core/ch.py", "_fenced_statement"): "ch.insert's own statement, rows stamped",
     ("server/core/chdb.py", "_command_with"): "the embedded client under ch.insert",
     ("server/core/chdb.py", "_fenced_insert"): "the embedded client under ch.insert",
+    ("server/core/instances.py", "<module>"): "Postgres cell heartbeats",
     ("server/core/leases.py", "<module>"): "the lease table",
     ("server/core/namespace_write_marks.py", "<module>"): "the write-mark keys",
     ("server/core/schema/pg_migrate.py", "_record_online"): "the Postgres migration ledger",
@@ -65,6 +66,9 @@ COMPUTED_TARGETS = {
     ("server/knowledge/store/blobs.py", "copy_held"): "document blobs",
     ("server/knowledge/store/chunks.py", "_record_supersessions"): "chunk supersessions",
     ("server/knowledge/store/datasets.py", "copy_snapshot"): "dataset rows",
+    ("server/knowledge/store/discussion_turns.py", "<module>"): (
+        "a recording link change copies the turn map in the same namespace"
+    ),
     ("server/knowledge/store/pg_schema_checks.py", "<module>"): (
         "the Postgres schema check definitions"
     ),
@@ -78,6 +82,13 @@ COMPUTED_TARGETS = {
     ),
     ("server/memory/store/graph_projections.py", "<module>"): "graph projections",
     ("server/memory/store/pg_memory.py", "_mark_sql"): "the Postgres unconfirmed markers",
+    ("server/memory/store/restore_backlog.py", "insert"): (
+        "a reconcile's scratch table, outside namespace retention and dropped when it ends"
+    ),
+    ("server/memory/store/restore_backlog.py", "_insert"): (
+        "a reconcile's bulk republication: each row of a stamped target joins its "
+        "namespace's stamps (`retention_stamps.stamp_rows`), the audit rows carry none"
+    ),
     ("server/memory/store/webhooks.py", "mark_dead"): "webhook attempts",
 }
 

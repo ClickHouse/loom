@@ -1,4 +1,5 @@
-import type { ReportKind, ReportRow, ReportState } from "../api/reports";
+import type { ReportDetail, ReportKind, ReportRow, ReportState } from "../api/reports";
+import { utcDate } from "./format";
 
 // The words for a problem report's kind and state, in one module for every surface that
 // shows a report.
@@ -7,6 +8,7 @@ export const KIND_LABEL: Record<ReportKind, string> = {
   missing: "Missing",
   incorrect: "Incorrect",
   outdated: "Outdated",
+  remove: "Removal request",
 };
 
 export const STATE_LABEL: Record<ReportState, string> = {
@@ -92,3 +94,82 @@ export function noItemWords(report: Pick<ReportRow, "target_kind" | "target_key"
   if (report.target_kind === "document" && !report.target_key) return "A document that is not shown to you";
   return null;
 }
+
+// A removal request: a participant asks the namespace's admins to remove a meeting or a
+// thread, or their words in it.
+
+/** Whether a removal request's item is a Slack thread or a meeting: by its address, or by
+ *  the document a decision cites, which only its admins are served. A decision whose
+ *  document the caller is not served names neither. */
+export function removalNoun(report: Pick<ReportDetail, "target_kind" | "target_key" | "cited_document">): string {
+  const address = report.target_kind === "document" ? report.target_key : report.cited_document;
+  if (!address) return "meeting or thread";
+  return address.startsWith("slack://") ? "thread" : "meeting";
+}
+
+/** What a removal request asks, as its row says it: "remove my words", "remove this meeting". */
+export function removalAsk(
+  report: Pick<ReportDetail, "remove_what" | "target_kind" | "target_key" | "cited_document">,
+) {
+  return report.remove_what === "my_words" ? "remove my words" : `remove this ${removalNoun(report)}`;
+}
+
+/** What the requester reads of a removal request: what was done and when, or why it was
+ *  declined; null while nothing was, and for a request whose removal was cancelled. A
+ *  being-removed line is dated by the version that took it, a done line by the one that
+ *  resolved it. "Removed" is said only once Loom removed the item, which is when the
+ *  server resolves the request; an exclusion is out of search and agents, not removed. No
+ *  line names a legal hold. */
+export function requesterOutcome(
+  report: Pick<
+    ReportDetail,
+    "kind" | "state" | "resolution_action" | "updated_at" | "target_kind" | "target_key" | "cited_document"
+  >,
+): string | null {
+  const action = report.resolution_action;
+  if (report.kind !== "remove" || !action) return null;
+  const date = utcDate(report.updated_at);
+  const noun = removalNoun(report);
+  if (report.state === "dismissed") return action.kind === "declined" ? `Declined: ${action.reason ?? ""}` : null;
+  if (report.state === "taken") {
+    if (action.kind === "speaker_erasure") return `Your words are being removed (started ${date}).`;
+    if (action.kind === "rule_added" || action.kind === "deleted_for_good")
+      return `This ${noun} is being removed from Loom (started ${date}).`;
+    return null;
+  }
+  if (report.state !== "resolved") return null;
+  if (action.kind === "speaker_erasure") return "Your words were removed from Loom.";
+  if (action.kind === "deleted_for_good") return `Done: this ${noun} was removed from Loom on ${date}.`;
+  if (action.kind === "rule_added")
+    return `Done: this ${noun} was removed from Loom and won't be read again (${date}).`;
+  if (action.kind === "excluded") return `Done: this ${noun} is out of Loom's search and agents (${date}).`;
+  return null;
+}
+
+// The Ask to remove dialog.
+export const ASK_TO_REMOVE = "Ask to remove…";
+export const ASK_TO_REMOVE_TITLE = "Ask a namespace admin to remove this";
+export const keepOutChoice = (noun: string) => `Keep this ${noun} out of Loom`;
+export const REMOVE_MY_WORDS = "Remove my words from Loom";
+export const REQUEST_NOTE = "Note (optional)";
+export const REQUEST_GOES_TO = "Your request goes to this namespace's admins with your name and email.";
+export const SEND_REQUEST = "Send request";
+export const REQUEST_SENT = "Request sent. You'll see what happens under Reports you filed.";
+export const OPEN_REPORTS_FILED = "Open Reports you filed";
+
+// What an admin does about a removal request on the opened report.
+export const START_SPEAKER_PREVIEW = "Start a speaker preview";
+export const NO_VERIFIED_EMAIL =
+  "This person has no verified email in Loom. Add their email or Slack member ID in the preview.";
+export const DECLINE = "Decline…";
+export const DECLINE_REASON = "Why is this declined?";
+export const DECLINE_HINT = "Shown to the person who asked.";
+export const SEND_DECLINE = "Decline request";
+export const DONE_BY_ERASURE = "Done by a speaker erasure…";
+export const PICK_ERASURE = "Speaker erasure";
+export const NO_SPEAKER_ERASURE = "No speaker erasure covers this namespace.";
+/** The search for the namespace's speaker erasures stopped after the org's `read` newest. */
+export const olderErasuresUnread = (read: number) =>
+  `Only the organization's ${read.toLocaleString("en-US")} newest erasures were read; an older one is not listed.`;
+export const takenUntilRemoved = (noun: string) => `Taken: it resolves when Loom has removed the ${noun}.`;
+export const TAKEN_BY_ERASURE = "Taken by the erasure: it resolves when the erasure finishes";

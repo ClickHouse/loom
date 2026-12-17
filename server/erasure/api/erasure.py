@@ -90,8 +90,13 @@ class ErasureRequestInput(BaseModel):
     reference: str = Field(
         default="",
         max_length=100,
-        description="The request's ticket id, shown in erasure.list and erasure.status; "
-        "never a name or an email.",
+        description="The request's ticket id, shown in erasure.list; never a name or an email.",
+    )
+    report_id: str = Field(
+        default="",
+        max_length=64,
+        description="For scope_type speaker: the removal request this erasure answers; it "
+        "reads taken until the erasure finishes. Refused for every other scope.",
     )
 
     @model_validator(mode="after")
@@ -102,6 +107,8 @@ class ErasureRequestInput(BaseModel):
                 raise ValueError("scope_type speaker needs the preview_sha256 its preview answered")
         elif self.preview_sha256:
             raise ValueError("preview_sha256 is only sent with scope_type speaker")
+        elif self.report_id:
+            raise ValueError("report_id is only sent with scope_type speaker")
         if any(c in self.reference for c in "@\n\r") or not self.reference.isprintable():
             raise ValueError("reference is a ticket id: printable, one line, no email")
         return self

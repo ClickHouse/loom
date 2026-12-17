@@ -5851,6 +5851,11 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:recording_links"
     );
     assert_eq!(
+        encoded["optout_reaction"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.inspect:optout_reaction"
+    );
+    assert_eq!(
         encoded["participants"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.inspect:participants"
@@ -6033,6 +6038,11 @@ fn knowledge_source_update() {
         encoded["notice"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.update:notice"
+    );
+    assert_eq!(
+        encoded["optout_reaction"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.update:optout_reaction"
     );
     assert_eq!(
         encoded["recording_links"],
@@ -7083,6 +7093,19 @@ fn knowledge_reports_evidence() {
     let value: clickhouse_loom::KnowledgeReportsEvidenceOutput =
         serde_json::from_str("{\"report_id\":\"sample\",\"state\":\"open\",\"version\":1}")
             .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn knowledge_reports_request_removal() {
+    let value: clickhouse_loom::KnowledgeReportsRequestRemovalInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"target\":{},\"remove_what\":\"item\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeReportsRequestRemovalOutput =
+        serde_json::from_str("{\"report_id\":\"sample\",\"state\":\"open\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
 }

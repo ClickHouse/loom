@@ -12,6 +12,11 @@ Registered at import for the release leg of `knowledge_source_governance`
   (its `read_from` later than the entry's `stopped_at`): the Read again probe answers
   only for a public, unshared channel whose members were told again, so the document is
   kept and the next walk rewrites it. Without that proof it is removed: consent first.
+- `optout`: a thread whose first message carried the opt-out reaction, or a channel-day
+  whose every message was dropped (the first for the reaction), whose removal a hold
+  deferred, is removed unless the source is still active and has since cleared the
+  reaction; a removed source removes it (removing a source is no privacy removal, and an
+  opted-out thread must not stay readable).
 """
 
 from __future__ import annotations
@@ -21,10 +26,11 @@ from collections.abc import Sequence
 from typing import Any
 
 from server.core.ch import sequential_reads
-from server.knowledge.app import document_state, hold_release
+from server.knowledge.app import document_state, hold_release, source_controls
 from server.knowledge.app.hold_release import Verdict
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.removals import Removal
+from server.knowledge.domain.source_controls import ControlsUnreadable
 from server.knowledge.domain.sources import KnowledgeSource, json_object
 from server.knowledge.store import sources as sources_store
 
@@ -101,8 +107,23 @@ async def _heads_checked(
     return verdicts
 
 
+async def optout(src: KnowledgeSource | None, removals: Sequence[Removal]) -> dict[str, Verdict]:
+    """Remove each record unless an active Slack source has since cleared its opt-out
+    reaction (`cancel`: the next listing removes again once one is set); `keep` (asked
+    next pass) when the controls cannot be read. No Slack request."""
+    if src is None or not src.active or src.kind != "slack":
+        return {r.removal_id: "remove" for r in removals}
+    try:
+        controls = await source_controls.controls_of(src)
+    except ControlsUnreadable:
+        return {r.removal_id: "keep" for r in removals}
+    verdict: Verdict = "remove" if controls.optout_reaction else "cancel"
+    return {r.removal_id: verdict for r in removals}
+
+
 hold_release.register("slack", "store_deleted", store_deleted)
 hold_release.register("slack", "channel_change", channel_change)
+hold_release.register("slack", "optout", optout)
 
 
-__all__ = ["channel_change", "store_deleted"]
+__all__ = ["channel_change", "optout", "store_deleted"]

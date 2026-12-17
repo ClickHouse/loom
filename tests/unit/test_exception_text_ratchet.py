@@ -43,6 +43,10 @@ BASELINE = {
     "server/clients/_http_errors.py": 1,
     "server/clients/github.py": 1,
     "server/code/app/blame.py": 1,
+    # normalize_path's ValueError: Loom-written, it quotes none of the path it refuses.
+    "server/code/app/draft_doc.py": 1,
+    # normalize_path's ValueError: Loom-written, it quotes none of the path it refuses.
+    "server/code/app/draft_targets.py": 1,
     "server/code/app/grep.py": 1,
     "server/code/app/index/compaction.py": 1,
     "server/code/app/index/compiler_tier.py": 1,

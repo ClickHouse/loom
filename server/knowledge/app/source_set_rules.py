@@ -50,6 +50,7 @@ from server.knowledge.app.source_controls import (
     require_governable,
 )
 from server.knowledge.app.source_rules import StoredMatches
+from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.source_controls import (
@@ -129,8 +130,14 @@ async def handle_knowledge_source_set_rules(
     added, duplicates = _without_duplicates(parsed, ruleset, input.remove)
     if len(ruleset.rules) + len(bad) - len(removed) + len(added) > MAX_RULES:
         raise BadConfigError(_LIMIT, reason="rule_limit")
+    # A stored credential that no longer opens refuses as such: rotate it.
     if src.kind == "recording" and any(a.kind == "participant" for a in added):
-        await source_rules.require_participants_readable(source_ops.credential_of(src))
+        await source_rules.require_participants_readable(source_ops._stored_credential(src))
+    if src.kind == "slack" and slack_domain.rule_scopes(added):  # none for Slack-id rules
+        # At call time: no Slack client at this module's load.
+        from server.knowledge.app import slack_sources
+
+        await slack_sources.require_rule_scopes(source_ops._stored_credential(src), added)
     docs = [a for a in added if a.kind == "document"]
     copies = await _require_live_copies(src, docs)
     held = await source_controls._held(src)
@@ -278,6 +285,7 @@ async def _require_live_copies(src: KnowledgeSource, docs: Sequence[Rule]) -> di
     """Each `document` rule's live copy of this source: one read. A resolved address that
     is no live copy (a tombstone in its restore window, another writer's document) has
     nothing to delete."""
+    # not served: the copies are read without their content
     if not docs:
         return {}
     addresses = [str(d.value["address"]) for d in docs]
@@ -450,6 +458,7 @@ async def _refusal_on_rules(
 ) -> Exception:
     """The refusal of a confirm whose rules or changes moved after its plan: an unreadable
     change, else `preview_stale` with the counts of the rules as they read now."""
+    # not served: the refusal answers counts only
     if not fresh.changes_readable:
         return source_controls._change_unreadable(fresh)
     ruleset, _ = source_rules.decoded(src, await _rule_rows(src))

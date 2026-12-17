@@ -728,3 +728,12 @@ def test_a_meeting_source_prints_its_turn_times_and_each_document_s(
     )
     # A source with no meeting or chat answers {} and prints no block.
     assert "time_precision_counts:" not in _shown(monkeypatch, capsys, _plain())
+
+
+def test_a_slack_source_prints_its_opt_out_reaction(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    shown = _shown(monkeypatch, capsys, _plain(kind="slack", optout_reaction="no_entry_sign"))
+    assert "optout_reaction: no_entry_sign" in shown
+    unset = _shown(monkeypatch, capsys, _plain(kind="slack"))
+    assert not any(line.startswith("optout_reaction") for line in unset)

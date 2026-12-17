@@ -87,6 +87,23 @@ async def run_once(name: str, step: Step) -> int:
     return copied
 
 
+class StepOpen(RuntimeError):
+    """A table a one-time step moves to Postgres was reached before the step passed."""
+
+    def __init__(self, step: str) -> None:
+        super().__init__(
+            f"the first Postgres-mode boot has not passed its one-time step {step}: start a "
+            "server of this build or run `loom migrate`, then try again"
+        )
+
+
+async def require_passed(step: str) -> None:
+    """Raise StepOpen until `step` has passed, for code a command runs on the table the step
+    copies: one record read."""
+    if await open_steps([step]):
+        raise StepOpen(step)
+
+
 async def open_steps(steps: Sequence[str]) -> list[str]:
     """The steps of `steps` with no passed record, in their order: every one while
     `loom.mode_step_passes` is not migrated yet."""

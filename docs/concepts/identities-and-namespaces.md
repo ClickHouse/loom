@@ -368,6 +368,20 @@ than `namespace`:
   narrowed scope. It reports a coverage gap only when a memory inside the scope names
   the repository's PRs or issues, or when no memory can be checked yet (the org indexes
   no repository, or the link worker is off).
+- The memory rows a `context.pack` section holds are read inside the scope, and so are
+  the memory heads behind a hit's code-link state (`code_state`) in the pack,
+  `memory.search` and `memory.ask`. A memory `out_of_date` lists is left out of the
+  pack's other sections by its id, so another memory stored under the same key stays in
+  its section; a search hit that holds no id of a stored memory row (its head was not
+  read or holds another revision, or it is a shared copy) is left out by its key.
+- Whether a session memory has ended (`fact_scope_ended` on `memory.search`,
+  `memory.list` and `loom_search` with `include_scoped`, the `(session ended)` label of
+  a search hit, `memory.list`'s `applies: "ended"`, and the `scoped_ended` count of a
+  session-start `context.pack`) is judged from the runs inside the scope: the scope's
+  user's runs in the memory's session lineage, under `own_session` that user's runs in
+  the request's session alone. A lineage with no run inside the scope has not ended, and
+  a session id two users write under is one lineage for each of them and one lineage for
+  a caller that reads the whole namespace.
 - `namespace.inventory` counts memories and runs, and the agents, authors and subjects on
   its memory rows, inside the scope; documents and members namespace-wide (as `knowledge.*`
   and `grants.list` read them), and lists records (one per key, whoever wrote it last)
@@ -400,7 +414,9 @@ than `namespace`:
   The agent-use ops (`code.agent_use`, `code.agent_sessions`,
   `code.session_timeline` and the hook's `code.hook_events`) are refused: their rows
   belong to a principal, not to one user. So are `code.repo.remove` and
-  `code.repo.remove_all`: retiring an index erases every user's rows in its namespace.
+  `code.repo.remove_all`: retiring an index erases every user's rows in its namespace,
+  and `code.draft_doc`, whose draft lists the trunk's team decisions to every reader of
+  the namespace.
   Namespace-wide rules (`policy.set`, `policy.delete`,
   `memory_schema.register` / `propose` / `approve`, `blacklist.*`) need a
   namespace-scoped token, and so does `policy.check`, which evaluates the caller's

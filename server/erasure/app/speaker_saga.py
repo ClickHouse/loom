@@ -73,6 +73,7 @@ from server.erasure.store.speaker_items import (
 from server.knowledge.app import (
     document_state,
     legal_holds,
+    removal_requests,
     source_claims,
     source_rules,
     speaker_documents,
@@ -91,9 +92,10 @@ from server.knowledge.domain.discussion import (
 from server.knowledge.domain.legal_holds import HeldSet
 from server.memory.app import speaker_decisions
 from server.memory.domain.lineage import MemoryKey
-from server.observability import audit
+from server.observability import audit, degradations
 from server.operations.base import Role
 from server.settings import settings
+from server.workers import pass_context
 
 log = logging.getLogger(__name__)
 
@@ -347,12 +349,16 @@ def _stored_requester(org: str, requester: str, scope: SpeakerScope) -> str:
 
 
 async def prepare(
-    input: ErasureRequestInput, *, decisions_reach: DecisionReach
+    input: ErasureRequestInput,
+    *,
+    decisions_reach: DecisionReach,
+    report: tuple[str, str] = ("", ""),
 ) -> ErasureRequestInput:
     """The request with its scope checked against the preview and stored hashed: the
     preview's hash must be this selection's and these turns', each selected document must
     still hold the person's turns the preview showed, and no namespace may already keep
-    MAX_ACTIVE_ENTRIES people out."""
+    MAX_ACTIVE_ENTRIES people out. `report`: the (namespace, report id) of the removal
+    request the erasure answers, kept in the stored scope."""
     scope = parse_speaker_scope(input.scope_value)
     if scope.hashed:
         raise ValidationError("send the scope erasure.speaker_preview took, not a stored one")
@@ -391,6 +397,7 @@ async def prepare(
                 preview_sha256=input.preview_sha256,
                 narrowed=narrowed,
                 decisions_reach=decisions_reach,
+                report=report,
             ),
             "requester": _stored_requester(input.org, input.requester, scope),
             "preview_sha256": "",
@@ -1662,4 +1669,38 @@ async def document_residue(
     return out
 
 
-hold_waits.RELEASE_RUNNERS["speaker"] = hold_waits.ReleaseRunner(run=erase_released)
+# ============================================================
+# Removal requests an erasure answers
+# ============================================================
+
+
+async def after_saga(org: str, erasure_id: str) -> None:
+    """A completed speaker saga, its completed row written, resolves the removal requests
+    taken for it, or records on them that it completed while documents wait on a legal
+    hold (`removal_requests.after_saga`). The saga stays completed whatever this does."""
+    try:
+        await removal_requests.after_saga(org, erasure_id)
+    except Exception as e:  # noqa: BLE001 — a completed erasure never fails on its request
+        log.warning("erasure %s: removal requests not finished: %s", erasure_id, type(e).__name__)
+        degradations.partial("erasure", "removal_request_unfinished", e)
+
+
+async def after_abandoned(org: str, erasure_id: str) -> None:
+    """A speaker saga the recovery worker abandoned hands the removal requests taken for
+    it back to their assignees (`removal_requests.after_abandoned`). The abandonment
+    stands whatever this does."""
+    try:
+        handed = await removal_requests.after_abandoned(org, erasure_id)
+    except Exception as e:  # noqa: BLE001 — the abandonment is recorded whatever its requests do
+        log.warning(
+            "erasure %s: removal requests not handed back: %s", erasure_id, type(e).__name__
+        )
+        pass_context.note_failure(e, "erasure.removal_requests")
+        return
+    if handed:
+        log.info("erasure %s abandoned: %d removal requests handed back", erasure_id, handed)
+
+
+hold_waits.RELEASE_RUNNERS["speaker"] = hold_waits.ReleaseRunner(
+    run=erase_released, finished=removal_requests.after_waits_done
+)

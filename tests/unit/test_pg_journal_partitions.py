@@ -14,6 +14,7 @@ import asyncpg
 import pytest
 
 from server.core import election_fence, pg
+from server.memory.domain import pg_followers
 from server.memory.store import pg_journal
 from server.memory.workers import pg_journal_partitions
 from server.observability import pg_pipeline
@@ -115,7 +116,7 @@ class _Journal:
         self.names.add(pg_journal.partition_name(hour))
         return True
 
-    async def drop_past(self, names: Sequence[str]) -> tuple[int, str]:
+    async def drop_past(self, names: Sequence[str], keep: timedelta) -> tuple[int, str]:
         self.dropping.append(list(names))
         dropped = 0
         for name in names:
@@ -449,6 +450,9 @@ _LOCK = pg_journal._LOCK_POINTING
 _LOCK_MARKED = pg_journal._lock_marked(_NAME)
 _CARRY = pg_journal._carry_forward(_NAME)
 _MARKED = pg_journal._marked(_NAME)
+_LOCK_LATE = pg_journal._lock_late(_NAME)
+_LATE = pg_journal._carry_late(_NAME)
+_KEEP = timedelta(hours=26)
 _POINTED = (
     "SELECT EXISTS (SELECT 1 FROM loom.memory_deliveries d "
     f"WHERE d.committed_at >= $1 AND d.committed_at < $2) OR EXISTS ({_MARKED})"
@@ -462,13 +466,15 @@ async def test_a_past_partition_is_carried_forward_floored_detached_then_dropped
 ) -> None:
     conn = _Conn(state="attached")
     _pool(monkeypatch, conn)
-    assert await pg_journal.drop_past([_NAME]) == (1, "")
+    assert await pg_journal.drop_past([_NAME], _KEEP) == (1, "")
     assert conn.sql[0] == "SET lock_timeout = '100ms'"
     assert conn.sql[conn.sql.index(_LOCK) - 1 :] == [
         "BEGIN",
         _LOCK,
         _LOCK_MARKED,
         _CARRY,
+        _LOCK_LATE,
+        _LATE,
         "COMMIT",
         _POINTED,
         _FLOOR,
@@ -479,8 +485,11 @@ async def test_a_past_partition_is_carried_forward_floored_detached_then_dropped
         f"DROP TABLE loom.{_NAME}",
         "COMMIT",
     ]
-    # The carry-forward and the checks read the partition's hour.
+    # The carry-forward and the checks read the partition's hour, the late carry the
+    # horizon and the hour's end, and the floor the hour's end and the horizon.
     assert conn.args[_LOCK] == conn.args[_CARRY] == _HOUR
+    assert conn.args[_LOCK_LATE] == conn.args[_LATE] == (_KEEP, _HOUR[1])
+    assert conn.args[_FLOOR] == (_HOUR[1], _KEEP)
 
 
 def test_the_carry_forward_copies_the_pointed_rows_into_the_current_hour() -> None:
@@ -499,6 +508,7 @@ def test_the_carry_forward_copies_the_pointed_rows_into_the_current_hour() -> No
         "copied AS (INSERT INTO loom.memory_journal (org, namespace, seq, committed_at, "
     )
     assert "SELECT j.org, j.namespace, j.seq, now(), j.user_id" in _CARRY
+    assert "j.payload, j.delivered_at FROM" in _CARRY
     assert f"FROM loom.{_NAME} j JOIN owed o" in _CARRY
     # And the marked revisions the partition alone holds.
     assert " UNION ALL SELECT j.org, j.namespace, j.seq, now(), " in _CARRY
@@ -524,10 +534,42 @@ def test_the_carry_forward_copies_the_pointed_rows_into_the_current_hour() -> No
         "AND x.committed_at >= $2) ORDER BY j.org, j.namespace, j.seq, j.committed_at DESC"
     )
     assert _FLOOR == (
-        "INSERT INTO loom.memory_journal_floor AS f (org, namespace, through_seq) "
-        f"SELECT org, namespace, max(seq) FROM loom.{_NAME} GROUP BY org, namespace "
+        "INSERT INTO loom.memory_journal_floor AS f (org, namespace, through_seq, through_at) "
+        "SELECT org, namespace, max(seq), GREATEST($1, now() - $2::interval) "
+        f"FROM loom.{_NAME} GROUP BY org, namespace "
         "ON CONFLICT (org, namespace) DO UPDATE "
-        "SET through_seq = GREATEST(f.through_seq, EXCLUDED.through_seq)"
+        "SET through_seq = GREATEST(f.through_seq, EXCLUDED.through_seq), "
+        "through_at = GREATEST(f.through_at, EXCLUDED.through_at)"
+    )
+
+
+def test_the_late_carry_copies_the_rows_stamped_within_the_horizon_with_their_stamps() -> None:
+    """A row delivered late is found after a ClickHouse restore by its stamp, which the copy
+    keeps: the drop of its commit's hour does not lose it while the stamp is within the
+    horizon. A row with a copy in a later hour is not copied again. The rows are locked
+    first, shared and in key order, by a statement of their own, as a redaction or an
+    erasure locks the stamped rows it scrubs."""
+    late = (
+        f"FROM loom.{_NAME} j WHERE j.delivered_at >= now() - $1::interval "
+        "AND NOT EXISTS (SELECT 1 FROM loom.memory_journal c WHERE c.org = j.org "
+        "AND c.namespace = j.namespace AND c.seq = j.seq AND c.committed_at >= $2)"
+    )
+    assert _LOCK_LATE == (
+        f"SELECT 1 {late} ORDER BY j.org, j.namespace, j.seq, j.committed_at FOR SHARE OF j"
+    )
+    assert _LATE == (
+        "INSERT INTO loom.memory_journal (org, namespace, seq, committed_at, user_id, agent, "
+        "session_id, memory_key, memory_id, version, content_sha256, actor, source_class, "
+        "request_id, payload, delivered_at) SELECT j.org, j.namespace, j.seq, now(), "
+        "j.user_id, j.agent, j.session_id, j.memory_key, j.memory_id, j.version, "
+        "j.content_sha256, j.actor, j.source_class, j.request_id, j.payload, j.delivered_at "
+        f"{late} ON CONFLICT DO NOTHING"
+    )
+    # The scrubbers' side: every journal row of theirs that carries a stamp, exclusive, in
+    # the same key order.
+    assert pg_followers.lock_late_sql("r.org = $1") == (
+        "SELECT 1 FROM loom.memory_journal r WHERE r.delivered_at IS NOT NULL AND "
+        "(r.org = $1) ORDER BY r.org, r.namespace, r.seq, r.committed_at FOR UPDATE OF r"
     )
 
 
@@ -538,7 +580,7 @@ async def test_a_partition_a_delivery_still_points_at_after_its_carry_forward_is
     next pass carries forward and checks again."""
     conn = _Conn(state="attached", pointed=True)
     _pool(monkeypatch, conn)
-    assert await pg_journal.drop_past([_NAME]) == (0, "")
+    assert await pg_journal.drop_past([_NAME], _KEEP) == (0, "")
     assert conn.sql.index(_CARRY) < conn.sql.index(_POINTED)
     assert not any("DETACH" in s or "DROP" in s for s in conn.sql)
     assert _FLOOR not in conn.sql
@@ -549,7 +591,7 @@ async def test_a_partition_pointed_at_during_its_detach_is_attached_again(
 ) -> None:
     conn = _Conn(state="attached", pointed=[False, True])
     _pool(monkeypatch, conn)
-    assert await pg_journal.drop_past([_NAME]) == (0, "")
+    assert await pg_journal.drop_past([_NAME], _KEEP) == (0, "")
     assert conn.sql[-3:] == [_POINTED, _ATTACH, "COMMIT"]
     assert not any("DROP" in s for s in conn.sql)
 
@@ -559,7 +601,7 @@ async def test_a_detach_left_pending_is_finished_then_dropped(
 ) -> None:
     conn = _Conn(state="pending")
     _pool(monkeypatch, conn)
-    assert await pg_journal.drop_past([_NAME]) == (1, "")
+    assert await pg_journal.drop_past([_NAME], _KEEP) == (1, "")
     statements = [s for s in conn.sql if not s.startswith("SELECT")]
     assert statements[1:] == [
         "BEGIN",
@@ -580,7 +622,7 @@ async def test_a_detach_left_pending_is_finished_before_any_other_begins(
     state = {older: "attached", _NAME: "pending"}
     conn = _Conn(state=state, pending=_NAME)
     _pool(monkeypatch, conn)
-    assert await pg_journal.drop_past([older, _NAME]) == (2, "")
+    assert await pg_journal.drop_past([older, _NAME], _KEEP) == (2, "")
     assert [s for s in conn.sql if "DETACH" in s] == [
         f"{_DETACH} FINALIZE",
         f"ALTER TABLE loom.memory_journal DETACH PARTITION loom.{older} CONCURRENTLY",
@@ -588,19 +630,19 @@ async def test_a_detach_left_pending_is_finished_before_any_other_begins(
     # Left out of the names another pass read on an earlier clock, it still goes first.
     conn = _Conn(state=state, pending=_NAME)
     _pool(monkeypatch, conn)
-    assert await pg_journal.drop_past([older]) == (2, "")
+    assert await pg_journal.drop_past([older], _KEEP) == (2, "")
     assert f"{_DETACH} FINALIZE" in conn.sql
     # An older snapshot still open: the finish times out and ends the step.
     conn = _Conn(state=state, pending=_NAME, refuse_at="FINALIZE")
     _pool(monkeypatch, conn)
-    assert await pg_journal.drop_past([older, _NAME]) == (0, _NAME)
+    assert await pg_journal.drop_past([older, _NAME], _KEEP) == (0, _NAME)
     assert not any("CONCURRENTLY" in s or "DROP" in s for s in conn.sql)
 
 
 async def test_a_refused_detach_ends_the_step(monkeypatch: pytest.MonkeyPatch) -> None:
     conn = _Conn(state="attached", refuse_at="CONCURRENTLY")
     _pool(monkeypatch, conn)
-    assert await pg_journal.drop_past([_NAME, "memory_journal_2030030406"]) == (0, _NAME)
+    assert await pg_journal.drop_past([_NAME, "memory_journal_2030030406"], _KEEP) == (0, _NAME)
     assert not any("DROP" in s for s in conn.sql)
 
 
@@ -610,7 +652,7 @@ async def test_drops_wait_for_none_while_another_session_holds_them(
     conn = _Conn(state="attached", locked=True)
     _pool(monkeypatch, conn)
     # Skipped, not refused: no lock timed out, and the other session's pass drops them.
-    assert await pg_journal.drop_past([_NAME]) == (0, "")
+    assert await pg_journal.drop_past([_NAME], _KEEP) == (0, "")
     assert not any("DETACH" in s or "EXISTS" in s or "INSERT" in s for s in conn.sql)
 
 

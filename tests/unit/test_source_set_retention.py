@@ -345,15 +345,10 @@ def test_a_mirrored_source_takes_no_retention(world: World) -> None:
     assert e.value.extra["reason"] == "not_governable"
 
 
-def test_slack_takes_no_retention_yet_and_zero_is_accepted(world: World) -> None:
+def test_a_slack_source_takes_retention(world: World) -> None:
     world.src = KnowledgeSource(org=ORG, namespace=NS, name=NAME, kind="slack", source_id=SID)
-    with pytest.raises(BadConfigError) as e:
-        call(retention_days=30)
-    assert e.value.extra["reason"] == "kind_not_ready"
-    assert str(e.value) == (
-        "This Loom version does not apply retention or exclusion rules to Slack sources yet."
-    )
-    assert call(retention_days=0).retention_days == 0
+    assert call(retention_days=30, dry_run=True).retention_days == 0
+    assert call(retention_days=30).retention_days == 30
 
 
 def test_an_unreadable_controls_row_is_rewritten_by_a_call_that_deletes_nothing(

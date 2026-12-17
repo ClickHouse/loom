@@ -308,6 +308,9 @@ export interface KnowledgeSource {
   channels?: KnowledgeSourceChannel[];
   backfill_days?: number | null;
   notice?: string;
+  /** A slack source's opt-out reaction, the emoji name without colons; "" when none and on
+   *  any other kind, absent from an older server. */
+  optout_reaction?: string;
   created_by: string;
   created_at: string;
   sync: KnowledgeSourceSync;
@@ -979,7 +982,7 @@ export function isRuleChange(change: Pick<PendingChange, "cause">): boolean {
 /** The kinds whose sync checks every listed item against retention before it is fetched,
  *  as the server's `source_controls.RETENTION_KINDS` says (tests/unit/test_source_retention_words.py
  *  keeps the two equal): the server refuses retention on another kind (`kind_not_ready`). */
-export const RETENTION_KINDS: readonly string[] = ["recording", "gdrive", "notion", "linear"];
+export const RETENTION_KINDS: readonly string[] = ["recording", "gdrive", "notion", "linear", "slack"];
 
 /** Each kind by its product's name, as the server's refusals name it. */
 const PRODUCT_NAMES: Record<string, string> = {
@@ -1215,6 +1218,58 @@ export const PRIVACY_WORDS = {
   noUnreadable: "Loom found no unreadable change of this source.",
   linksUnsupported: "Not changed: the server that answered does not support recording links yet. Try again.",
 } as const;
+
+/** A Slack source's opt-out reaction, the last field of Privacy and retention…'s Exclusion
+ *  rules section. */
+export const OPTOUT_WORDS = {
+  label: "Opt-out reaction (emoji name)",
+  placeholder: "no_entry_sign",
+  help: "A thread whose first message carries this reaction, and any unthreaded message that carries it, is not read, and is removed if Loom holds it. Needs the reactions:read scope.",
+  save: "Save reaction",
+  set: "Set reaction",
+  cleared:
+    "Loom stops removing threads for the reaction. Removals waiting on a legal hold are cancelled when the hold ends; removed threads come back at their channel's next read.",
+  scope: "This token lacks reactions:read. Add the scope to the app, reinstall it, then rotate the credential.",
+  notApplied:
+    "The server that answered did not apply optout_reaction: a Loom process runs an older build; retry once the rollout is done.",
+} as const;
+
+/** A reaction as the server stores it (`slack.optout_name`): colons and spaces stripped,
+ *  lower-cased; "" for none. */
+export function optoutName(raw: string): string {
+  return raw.replace(/^[ :]+|[ :]+$/g, "").toLowerCase();
+}
+
+/** The typed-name step's title: "Set :no_entry_sign: as the opt-out reaction?" */
+export function optoutConfirmTitle(reaction: string): string {
+  return `Set :${reaction}: as the opt-out reaction?`;
+}
+
+/** The typed-name step's body, with the documents the source holds as the server counted
+ *  them: Loom cannot count the threads with the reaction before it reads Slack. */
+export function optoutConfirmBody(reaction: string, documents: number): string {
+  return `Loom removes every stored thread whose first message carries :${reaction}:, and every unthreaded message that carries it, the next time it reads the channel (within a day). This source holds ${documents.toLocaleString("en-US")} ${documents === 1 ? "document" : "documents"}; Loom cannot count the ones with the reaction before it reads Slack.`;
+}
+
+/** The line above a notice a change rewrote: "The notice changed. Post the new text in
+ *  #design and #eng:" */
+export function noticeChangedLead(names: readonly string[]): string {
+  const where = channelPhrase(names);
+  return `The notice changed. Post the new text in ${where || "each channel"}:`;
+}
+
+/** The ok channels of a slack source by name, as a notice's lead names them. */
+export function okChannelNames(channels: readonly KnowledgeSourceChannel[] | undefined): string[] {
+  return (channels ?? []).filter((c) => !c.status || c.status === "ok").map((c) => c.name || c.id);
+}
+
+/** A Slack source's opt-out row in Source details' Excluded list. */
+export function optoutRow(reaction: string): string {
+  return `Threads with the :${reaction}: reaction`;
+}
+
+/** The button on the opt-out row: it opens Privacy and retention… at the reaction field. */
+export const OPEN_THE_SETTING = "Open the setting";
 
 /** The toast after turning retention off. */
 export function retentionOffToast(name: string): string {

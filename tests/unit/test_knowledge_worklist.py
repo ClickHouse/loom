@@ -88,7 +88,9 @@ class _Reads:
         if self.count_error is not None:
             raise self.count_error
         kinds = [r["kind"] for r in self.rows]
-        counts = {kind: kinds.count(kind) for kind in ("missing", "incorrect", "outdated")}
+        counts = {
+            kind: kinds.count(kind) for kind in ("missing", "incorrect", "outdated", "remove")
+        }
         return {**counts, "oldest_at": min((r["created_at"] for r in self.rows), default=None)}
 
     async def _list_reports(self, org: str, namespace: str, **kw: Any) -> list[dict[str, Any]]:
