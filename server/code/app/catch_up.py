@@ -120,7 +120,7 @@ async def handle_code_catch_up(input: CodeCatchUpInput) -> CodeCatchUpOutput:
         # caller cannot read answer alike.
         return out
     await gate_row("code.catch_up")
-    # After the repository answers: an unknown or unreadable one answers alike, scope or none.
+    # The scope is checked after the repository answers, so it never changes that answer.
     kind, scope = _scope(input)
     out.repo, out.namespace = target.repository.name, target.namespace
     out.trace_run_id = new_trace_run_id()

@@ -43,7 +43,7 @@ from typing import Any
 import httpx
 import pytest
 
-from server.erasure.api.models_speaker import SpeakerIdentifiersInput
+from server.erasure.api.models_speaker import ErasureSpeakerPreviewInput, SpeakerIdentifiersInput
 from server.identity.api.models import NamespaceSnapshotOutput
 from server.knowledge.api.models_reports import RemovalTarget
 from server.knowledge.api.models_suites import SuiteCaseDraft
@@ -144,7 +144,8 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     "target": {ApplyTarget: {"keys": ["canary"]}, RemovalTarget: {"source_uri": "doc://canary"}},
     # knowledge.legal_hold.place: one document held.
     "targets": {list: [{"kind": "document", "value": "doc://canary"}]},
-    # code.repo.remove_all: the namespaces named (erasure.speaker_preview names V's, below).
+    # code.repo.remove_all: the namespaces named (erasure.speaker_preview names the seeded one,
+    # below).
     "namespaces": {list: ["canary"]},
     # erasure.speaker_preview: one person, by email.
     "identifiers": {SpeakerIdentifiersInput: {"emails": ["canary@example.com"]}},
@@ -537,8 +538,8 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
             out.pop(name, None)
         else:
             out[name] = value
-    if "identifiers" in fields:
-        out["namespaces"] = [seed.ns]  # erasure.speaker_preview: a gate that let W in answers 200
+    if model is ErasureSpeakerPreviewInput:
+        out["namespaces"] = [seed.ns]  # a gate that let U's narrowed token in answers 200
     return out
 
 

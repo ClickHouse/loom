@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -149,7 +149,7 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         noted=[],
         note_answer=(True, ""),
         traces=[],
-        commits={COMMIT: int((NOW - timedelta(days=3)).timestamp())},
+        commits={COMMIT: int((NOW - timedelta(days=3)).replace(tzinfo=UTC).timestamp())},
         mirror="/mirror",
         symbols=[],
     )
