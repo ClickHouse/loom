@@ -164,6 +164,23 @@ def test_evicted_counts_each_live_entry_the_bound_drops(clock: list[float]) -> N
     assert c.evicted == 2
 
 
+def test_evict_drops_a_key_and_counts_it_as_the_bound_does(clock: list[float]) -> None:
+    """A drop for a bound the cache's owner keeps under the cap counts when the cap's
+    would: for a live entry used within its freshness, not for an absent, stale or
+    expired one."""
+    c: TtlCache[str, str] = TtlCache(math.inf, name="test", fresh_s=1.0, weigh=len)
+    c.put("live", "v")
+    c.put("stale", "v")
+    c.put("short", "v", ttl_s=1.5, fresh_s=60.0)
+    c.evict("live")
+    c.evict("absent")
+    assert (c.evicted, len(c), c.weight) == (1, 2, 2) and "live" not in c
+    clock[0] += 2
+    c.evict("stale")  # unused for 2 s
+    c.evict("short")  # expired
+    assert (c.evicted, len(c), c.weight) == (1, 0, 0)
+
+
 def test_expired_entries_leave_at_a_put_and_are_not_counted(clock: list[float]) -> None:
     """A cache whose keys over time exceed its cap holds and counts only live ones."""
     c: TtlCache[int, int] = TtlCache(10.0, name="test", maxsize=3)

@@ -80,7 +80,7 @@ def _remember_client_for_session(session: CallerSession, client_name: str | None
         lambda kept: _caller_of(kept) == caller and kept != session
     )
     for kept in others[: max(0, len(others) - (share - 1))]:
-        _MCP_AGENT_BY_SESSION.pop(kept, None)
+        _MCP_AGENT_BY_SESSION.evict(kept)  # counted, as a drop for the cap is
     _MCP_AGENT_BY_SESSION.put(session, agent)
 
 

@@ -574,16 +574,19 @@ def test_a_callers_sixty_fifth_session_drops_its_own_least_recently_used(
 ) -> None:
     """A caller at its share keeps its next session's agent in place of its least recently
     used one: a session used since is kept, and a handshake under an id already kept drops
-    none. The dropped session writes as the agent its id names, else the default agent."""
+    none. The dropped session writes as the agent its id names, else the default agent,
+    and its drop is counted as a drop for the cap is (`loom.cache.evictions`)."""
     used = sessions.initialize("alice", _CLIENT, "used-since")
     idle = _started(sessions, "alice", assigned)
     rest = [sessions.initialize("alice", _CLIENT, f"session-{i}") for i in range(62)]
     assert sessions.write("alice", used) == (_AGENT, _RESULT)
+    counted = mcp_identity._MCP_AGENT_BY_SESSION.evicted
 
     assert sessions.initialize("alice", _CLIENT, rest[0]) == rest[0]
-    assert _kept() == 64
+    assert (_kept(), mcp_identity._MCP_AGENT_BY_SESSION.evicted) == (64, counted)
     last = sessions.initialize("alice", _CLIENT, "one-more")
 
+    assert mcp_identity._MCP_AGENT_BY_SESSION.evicted == counted + 1
     assert _kept() == 64 and _kept_agent("alice", idle) is None
     unnamed = _AGENT if assigned else _DEFAULT_MCP_AGENT
     assert sessions.write("alice", idle) == (unnamed, _RESULT)
