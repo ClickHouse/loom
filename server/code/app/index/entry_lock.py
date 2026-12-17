@@ -61,10 +61,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import json
 import logging
 import os
 import time
 from collections.abc import AsyncIterator, Iterator, Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, NamedTuple
 from urllib.parse import quote
@@ -317,13 +319,36 @@ class NamedBatch(NamedTuple):
     """The batch a tier's `applying_key` names (`named_batch`): its ID, "" for none, the
     commit it applies, `owed`, whether its move is still owed ("pending" while it is
     pending with every part in, "expired" once a part or its record expired before its
-    move, "" when it was recorded applied or failed), and the version of the key's row,
-    which the batch wrote before its first row and an attempt after its first keeps."""
+    move, or once it was recorded failed with the key still naming it, as only a build
+    before this one records it, with no marks; "" when it was recorded applied), and
+    `since`, a version no row of any of its attempts precedes: the earlier of the key
+    row's and its upload's (`named_detail`)."""
 
     batch_id: str
     commit: str
     owed: Literal["pending", "expired", ""]
-    version: int = 0
+    since: int = 0
+
+
+def named_detail(commit: str, uploaded: datetime | None) -> str:
+    """The detail a batch writes beside its ID under its tier's `applying_key`: the commit
+    it applies, and when its first part arrived (`created_at`, naive UTC), in nanoseconds,
+    which every row of every attempt of it follows, one that named itself again after a
+    later batch replaced the key included (`named_batch`)."""
+    at = 0 if uploaded is None else int(uploaded.replace(tzinfo=UTC).timestamp()) * 10**9
+    return json.dumps({"commit": commit, "uploaded": at}, separators=(",", ":"))
+
+
+def _detail_of(detail: object) -> tuple[str, int]:
+    """The commit and the upload's nanoseconds `named_detail` wrote; "" and 0 for a
+    detail it did not write."""
+    try:
+        held = json.loads(str(detail or ""))
+    except ValueError:
+        return "", 0
+    if not isinstance(held, dict):
+        return "", 0
+    return str(held.get("commit") or ""), int(held.get("uploaded") or 0)
 
 
 class _RowsClaim:
@@ -432,6 +457,11 @@ async def _no_batch_unmoved(repo: CodeRepo, claim: _RowsClaim) -> None:
         raise BatchPending(
             f"{watermark} waits for the move of batch {named.batch_id}, whose apply began"
         )
+    if named.batch_id and not named.owed:
+        # recorded applied, its key not given up (`scip_apply._give_key_up`): given up
+        # here, or its record's expiry would read it expired
+        check_held()
+        await repo.set_state(org, namespace, applying_key(watermark), "")
     if named.owed != "expired":
         return
     check_held()
@@ -449,24 +479,27 @@ async def named_batch(repo: CodeRepo, org: str, namespace: str, watermark: str) 
     """The batch the `applying_key` of the tier `watermark` names, with the commit the key
     holds beside it, and whether its move is owed (`NamedBatch`): pending with every part
     in, as the apply worker takes a batch (`pending_scip_batches`), or expired, pending
-    with a part gone or with no record left, the ID kept: no pass applies it again."""
+    with a part gone, recorded failed, or with no record left, the ID kept: no pass
+    applies it again."""
     from server.code.domain.index.compiler_tiers import applying_key
     from server.core.ch import own_write_reads
 
     with own_write_reads():
         entry = await repo.get_state_entry(org, namespace, applying_key(watermark)) or {}
-        batch_id, commit = str(entry.get("value") or ""), str(entry.get("detail") or "")
+        batch_id = str(entry.get("value") or "")
+        commit, uploaded = _detail_of(entry.get("detail"))
         version = int(entry.get("version") or 0)
+        since = min(version, uploaded) if uploaded else version
         if not batch_id:
             return NamedBatch("", "", "")
         batch = await repo.get_scip_batch(org, namespace, batch_id)
-        if batch is None:
-            return NamedBatch(batch_id, commit, "expired", version)
+        if batch is None or str(batch.get("status")) == "failed":
+            return NamedBatch(batch_id, commit, "expired", since)
         if str(batch.get("status")) != "pending":
-            return NamedBatch(batch_id, commit, "", version)
+            return NamedBatch(batch_id, commit, "", since)
         received = await repo.scip_parts_received(org, namespace, batch_id)
     complete = received and received >= int(batch.get("total_parts") or 0)
-    return NamedBatch(batch_id, commit, "pending" if complete else "expired", version)
+    return NamedBatch(batch_id, commit, "pending" if complete else "expired", since)
 
 
 async def mark_unmoved_rows(
@@ -474,12 +507,13 @@ async def mark_unmoved_rows(
 ) -> None:
     """Mark stale, at the commit of `named`, a batch the tier's `applying_key` names whose
     move is owed (`named_batch`), each file of the tier `watermark` moves with a compiler
-    row version written since the key named it (`scip_paths_written_since`), a tombstone
-    included, `MARKS_PAGE` at a time: the files the batch may have written, whose list an
-    expired one's parts took with them. The key's version is on ClickHouse's clock and a
-    row's on its writer's, so the read starts the servers' clock margin before it, and a
-    file another build wrote in that minute is marked too. A mark stands under any later
-    move, until a delta of the tier applies or deletes the file."""
+    row version written since the batch's `since` (`scip_paths_written_since`), a
+    tombstone included, `MARKS_PAGE` at a time: the files the batch may have written,
+    whose list an expired one's parts took with them. That version is on ClickHouse's
+    clock or the upload's server's and a row's on its writer's, so the read starts the
+    servers' clock margin before it, and a file another build wrote from then until the
+    batch's apply is marked too. A mark stands under any later move, until a delta of the
+    tier applies or deletes the file."""
     from server.code.domain.index.compiler_tiers import SUFFIXES, TIERS
     from server.code.domain.index.state import MARKS_PAGE, SCIP_STALE_PREFIX
     from server.core.ch import own_write_reads
@@ -487,7 +521,7 @@ async def mark_unmoved_rows(
 
     tier = next(t.producer for t in TIERS if t.watermark_key == watermark)
     prefix, after = f"{SCIP_STALE_PREFIX}{tier}:", ""
-    since = named.version - CLOCK_MARGIN_S * 1_000_000_000
+    since = named.since - CLOCK_MARGIN_S * 1_000_000_000
     value = named.commit or named.batch_id  # a mark holds a value; an empty one is none
     while True:
         with own_write_reads():

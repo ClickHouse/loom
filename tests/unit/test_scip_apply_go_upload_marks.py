@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import json
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
@@ -30,6 +31,7 @@ pytestmark = pytest.mark.revision_marks
 
 C = "c" * 40
 FOUND_AT = datetime(2026, 1, 1)  # the stamp of the watermark a pass finds
+_TEN_MINUTES = 600 * 10**9
 _WRITTEN = ["a/x.go", "a/new.go", "b/y.go", "b/gone.go", "b/bad.go", "web/app.ts"]
 
 
@@ -73,7 +75,9 @@ class _Uploads:
         self.applying: dict[str, str] = {}
         self.applying_at: dict[str, str] = {}
         self.named_at: dict[str, int] = {}  # the version of each key's row
-        self.clock = 10**18  # the versions the key rows and the rows of `rows_at` take
+        # the versions the key rows take, ten minutes apart, as the rows of `rows_at` do
+        self.clock = 10**18
+        self.uploaded: dict[str, datetime] = {}  # a batch's `created_at`, where a test sets one
         self.rows_at: dict[str, int] = {}  # the version of a file's newest compiler row
         self.gone: set[str] = set()  # the batches whose record expired
 
@@ -95,7 +99,7 @@ class _Uploads:
         producers = self.producers or [self.producer] * len(self.payloads)
         return [
             {**row, "batch_id": b, "commit_sha": self.commits[b], "producer": producer}
-            | {"created_at": None}
+            | {"created_at": self.uploaded.get(b)}
             for b, producer in zip(self.payloads, producers, strict=True)
         ]
 
@@ -216,13 +220,18 @@ class _Uploads:
     ) -> None:
         if key.endswith("_applying"):
             self.applying[key], self.applying_at[key] = value, detail
-            self.clock += 1
+            self.clock += _TEN_MINUTES
             self.named_at[key] = self.clock
             return
         self.calls.append((key, self.fenced))
         self.writes.append((key, value))
         self.stamps.append(updated_at)
         self.written = []  # no row is newer than the watermark just written
+
+
+def _commit_named(repo: _Uploads, tier: str) -> str:
+    """The commit the tier's `applying_key` holds beside the batch it names."""
+    return str(json.loads(repo.applying_at[f"scip_commit_{tier}_applying"])["commit"])
 
 
 async def _run(monkeypatch: pytest.MonkeyPatch, repo: _Uploads) -> scip_apply.CodeScipApplyResult:
@@ -569,7 +578,7 @@ async def test_a_later_batch_marks_the_rows_of_an_expired_one_the_key_names_befo
         first = await _run(monkeypatch, repo)
         assert (first.batches_held, first.batches_applied, repo.statuses) == (1, 0, [])
     named_at = repo.named_at["scip_commit_ts_applying"]
-    assert (repo.applying_at, named_at) == ({"scip_commit_ts_applying": OLDER}, 10**18 + 1)
+    assert (_commit_named(repo, "ts"), named_at) == (OLDER, 10**18 + _TEN_MINUTES)
     minute = 60 * 10**9
     repo.rows_at = {"a.ts": named_at + 5, "near.ts": named_at - minute, "old.ts": 1}
     del repo.payloads["b0"]  # the next poll finds the later batch alone
@@ -611,6 +620,39 @@ async def test_a_batch_ahead_of_the_one_the_key_names_marks_its_rows_and_both_ap
     assert repo.writes[0] == ("marks", {"scip_stale:typescript:c.ts": C})
     assert repo.marks == {"scip_stale:typescript:c.ts": ""}  # `b1`'s apply ended it
     assert repo.applying == {"scip_commit_ts_applying": ""}
+
+
+@pytest.mark.asyncio
+async def test_a_batch_that_names_itself_again_after_a_later_one_dates_its_rows_from_its_upload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`b1`, from an older commit, applies `a.ts`, and a held fence stops its move. `b0`,
+    uploaded first and complete only now, comes first in the poll: it marks `a.ts`, moves
+    and gives the key up. `b1` then names itself again, ten minutes on: its apply writes
+    no new row for `a.ts`, whose rows are its own, ends the mark, and a held fence stops
+    its move again. Once its parts expired the next upload marks the files with rows
+    written since `b1` was uploaded, which the key holds beside its ID, so `a.ts` stays
+    stale though its rows precede the key's latest version."""
+    ahead = ScipDelta(commit=C, files=[ScipFile(path="b.ts")])
+    late = ScipDelta(commit=OLDER, files=[ScipFile(path="a.ts")])
+    repo = _Uploads([ahead, late], "typescript", rows={"a.ts", "b.ts"}, written=[])
+    repo.uploaded = {"b1": datetime(2001, 9, 9, 1, 46, 40)}  # 10**18 ns, before its key
+    parts = repo.payloads.pop("b0")  # its last part has not arrived
+    busy = FenceUnavailableError("still settling", kind="busy")
+    repo.refusals = [busy, None, busy]
+    await _run(monkeypatch, repo)
+    first = repo.named_at["scip_commit_ts_applying"]
+    repo.rows_at = {"a.ts": first + 1}
+    repo.payloads = {"b0": parts, **repo.payloads}
+    second = await _run(monkeypatch, repo)
+    assert (second.batches_applied, second.batches_held, repo.statuses) == (1, 1, ["b0 applied"])
+    assert repo.applying == {"scip_commit_ts_applying": "b1"}
+    assert repo.named_at["scip_commit_ts_applying"] - first > 60 * 10**9  # past the margin
+    assert repo.marks == {"scip_stale:typescript:a.ts": ""}  # its own apply ended it
+    repo.payloads = {"b2": ScipDelta(commit=C, files=[ScipFile(path="b.ts")]).model_dump_json()}
+    repo.commits["b2"] = C
+    assert (await _run(monkeypatch, repo)).batches_applied == 1
+    assert repo.marks["scip_stale:typescript:a.ts"] == OLDER
 
 
 @pytest.mark.asyncio

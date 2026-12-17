@@ -213,9 +213,10 @@ async def _apply_held(
     before the batch is recorded applied, or the move is held. Before its first row the
     batch names itself under `applying_key`: a native pass that claims the rows while it
     is still pending, its apply cut or its move held, builds nothing past its rows
-    (`entry_lock.BatchPending`); the key holds its commit beside its ID, and its row's
-    version, which a later attempt of the batch keeps, dates its rows, both outliving its
-    parts and its record (`entry_lock.named_batch`). Before it replaces another batch's
+    (`entry_lock.BatchPending`); the key holds its commit and its upload's time beside
+    its ID, which, with the key row's version that a later attempt of the batch keeps,
+    dates its rows, all outliving its parts and its record (`entry_lock.named_batch`,
+    `named_detail`). Before it replaces another batch's
     key whose move is owed, it marks that batch's files stale (`_named_before`), and it
     gives its own up once it is recorded applied (`_give_key_up`). One whose apply or
     move fails marks its files stale and gives the key up before it is recorded failed
@@ -226,6 +227,7 @@ async def _apply_held(
         EntryLockLost,
         EntryLockUnavailable,
         batch_held,
+        named_detail,
     )
     from server.code.app.index.scip_delta import apply_delta, watermark_stamp
 
@@ -237,7 +239,8 @@ async def _apply_held(
             if named.batch_id != str(batch["batch_id"]):
                 key = applying_key(watermark_key_for(tier))
                 commit = _fixed_str(batch.get("commit_sha"))
-                await repo.set_state(org, ns, key, str(batch["batch_id"]), detail=commit)
+                detail = named_detail(commit, batch.get("created_at"))
+                await repo.set_state(org, ns, key, str(batch["batch_id"]), detail=detail)
             # the move reads the rows from this stamp, though a pass moves it before the
             # move (`watermark_stamp`); a tier dated by indexed_at reads none
             held_to = (

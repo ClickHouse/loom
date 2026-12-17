@@ -2785,16 +2785,18 @@ watermark and `waits for an uploaded batch's move`, and the next pass builds fro
 watermark the batch moves. When the named batch's parts expired first (after seven days),
 or its record (after 30 days), no pass can apply it again, and the list of its files went
 with its parts: the claim marks stale, at the batch's commit, which the key holds beside
-its ID, each file of the tier with a compiler row written or removed since the batch named
-itself there (from a minute before, the servers' clock margin), then clears the watermark
+its ID with the time of its upload, each file of the tier with a compiler row written or
+removed since that upload (from a minute before, the servers' clock margin), as it does
+for a batch the key names that a previous build recorded failed, then clears the watermark
 and the key, and the pass logs a warning and notes `cleared: an uploaded batch's parts or
 record expired before its move; the next pass indexes in full` in its skipped list; the
-next pass indexes in full. A file another build wrote in that minute is marked too, and
+next pass indexes in full. A file another build wrote since is marked too, and
 every mark stands under a later move until a delta that applies the file ends it. A later batch
 of the tier that finds the key naming such a batch, or another batch still pending with
 every part in whose move was held, marks the same files before it names itself; the
 pending one applies again later, and its delta ends the marks of the files it lists. A
-batch gives the key up once it is recorded applied.
+batch gives the key up once it is recorded applied, and a pass's claim gives up a key that
+names a batch recorded applied.
 A batch whose apply or move fails marks each file its delta names stale at its commit
 and gives the key up before it is recorded failed, so a later native move does not read
 those rows current; a later delta that applies a file ends its mark. While the key still

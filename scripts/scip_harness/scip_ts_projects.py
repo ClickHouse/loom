@@ -67,7 +67,7 @@ _GLOB_CHARS = re.compile(r"[*?]")
 # The `exports` conditions TypeScript resolves an `extends` entry's package under, a
 # CommonJS lookup with types. A `types@<range>` key applies when TypeScript's version is in
 # the range, which the harness does not test: its target counts, and the config a project
-# extends is unknown while it could come first (`_extended_config`).
+# extends is unknown while it could come first (`_extended_place`).
 _CONFIG_CONDITIONS = frozenset({"require", "types", "node", "default"})
 # The targets a config lookup reads the `.json` file beside, in place of the target.
 _CONFIG_BESIDE = (".d.ts", ".ts", ".js")
@@ -889,25 +889,18 @@ def _package_config(package: Path) -> tuple[Path, list[Path]] | None:
     return path, [*as_file, path / "tsconfig.json"]
 
 
-def _extended_config(config: Path, spec: str) -> Path | None:
-    """The file an `extends` entry names, found as TypeScript finds a relative
-    path or a config under node_modules; None otherwise, and when a config that a range of
-    TypeScript versions picks, which this does not test, would come first: one an `exports`
-    key for the range names (`types@`), or one a `typesVersions` range before `*` maps the
-    entry to, or the path itself, which such a range that maps nothing reads
-    (`_extended_place`)."""
-    found = _extended_place(config, spec)
-    return None if found is None else found[0]
-
-
 def _extended_place(config: Path, spec: str) -> tuple[Path, int] | None:
-    """The file `_extended_config` names, and how many of the entry's candidates
+    """The file an `extends` entry names, found as TypeScript finds a relative path or a
+    config under node_modules, and how many of the entry's candidates
     (`_extends_candidates`) count for it: those through the place of the first that
-    exists without a range. A range's target can be that file too, ahead of a range that
-    names another between them (`types@>=6.0` and `default` the one, `types@>=5.0` the
-    other): the candidates without a range are placed among all of them as late as they
-    fit, so the one read is the fallback's own, and every file before it that exists,
-    other than it, could come first."""
+    exists without a range. None otherwise, and when a config that a range of TypeScript
+    versions picks, which this does not test, would come first: one an `exports` key for
+    the range names (`types@`), or one a `typesVersions` range before `*` maps the entry
+    to, or the path itself, which such a range that maps nothing reads. A range's target
+    can be that file too, ahead of a range that names another between them (`types@>=6.0`
+    and `default` the one, `types@>=5.0` the other): the candidates without a range are
+    placed among all of them as late as they fit, so the one read is the fallback's own,
+    and every file before it that exists, other than it, could come first."""
     candidates, _ = _extends_candidates(config, spec)
     unranged, _ = _extends_candidates(config, spec, ranged=False)
     places: list[int] = []
@@ -959,7 +952,7 @@ def _files_stay_in(config: Path, directory: Path, seen: set[Path] | None = None)
 
 
 def _read_extended(config: Path, spec: str) -> Path | None:
-    """Where TypeScript reads the config an `extends` entry names (`_extended_config`,
+    """Where TypeScript reads the config an `extends` entry names (`_extended_place`,
     `_read_at`); None when it is unknown, as it is when the entry can resolve through a
     target the walk does not follow (`_unfollowed`)."""
     if (found := _extended_place(config, spec)) is None or _unfollowed(config, spec):
@@ -1348,11 +1341,14 @@ def _reported_names(path: Path, checkout: Path, root: Path) -> set[str]:
     in a link's target leaves the directory the names before it resolve to, so a link
     those pass counts. A commit that only retargets a link changes the link's name alone;
     one that deletes a link or a directory on the way changes the name of the first one
-    the target lacks. Names outside the checkout add nothing."""
-    try:
-        rest = list(Path(os.path.abspath(path)).relative_to(os.path.abspath(checkout)).parts)
-    except ValueError:
-        return set()
+    the target lacks. A path under the checkout's real path (`root`), as a config found
+    under node_modules is read at its real path (`_read_at`), walks from there. Names
+    outside the checkout add nothing."""
+    rest: list[str] = []
+    for base in (Path(os.path.abspath(checkout)), root):
+        with contextlib.suppress(ValueError):
+            rest = list(Path(os.path.abspath(path)).relative_to(base).parts)
+            break
     names: set[str] = set()
 
     def count(name: Path) -> None:
@@ -1382,7 +1378,7 @@ def _reported_names(path: Path, checkout: Path, root: Path) -> set[str]:
             break
         at = step
     # Not `Path.resolve`: before Python 3.13 it raises on a link loop, a name TypeScript
-    # passes over for the next (`_extended_config`). A NUL in the name, which no file
+    # passes over for the next (`_extended_place`). A NUL in the name, which no file
     # holds, raises here too.
     with contextlib.suppress(ValueError):
         if (resolved := Path(os.path.realpath(path))).is_relative_to(root):

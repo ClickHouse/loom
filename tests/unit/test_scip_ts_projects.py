@@ -30,6 +30,12 @@ def _write(root: Path, rel: str, text: str) -> None:
     path.write_text(text)
 
 
+def _extended_config(config: Path, spec: str) -> Path | None:
+    """The file `_extended_place` finds for an `extends` entry, None when it finds none."""
+    found = _MOD._extended_place(config, spec)
+    return None if found is None else found[0]
+
+
 def test_solution_style_root_is_an_umbrella() -> None:
     assert is_umbrella_tsconfig({"files": [], "references": [{"path": "packages/app"}]})
     assert is_umbrella_tsconfig({"files": [], "include": [], "references": [{"path": "a"}]})
@@ -1311,7 +1317,7 @@ def test_a_config_an_exports_key_for_a_typescript_range_names_counts_but_is_neve
     names = {"old.json", "new.json"}
     assert {name for name in names if f"packages/config/{name}" in extended.names} == counted
     config = tmp_path / "apps/web/tsconfig.json"
-    got = _MOD._extended_config(config, "@org/config")
+    got = _extended_config(config, "@org/config")
     assert got == (None if picked is None else tmp_path / "node_modules/@org/config" / picked)
 
 
@@ -1332,12 +1338,37 @@ def test_a_missing_target_of_a_range_between_two_of_the_fallback_counts(
     _git(tmp_path, "init", "-q")
     _git(tmp_path, "add", "-A")
     config = tmp_path / "apps/web/tsconfig.json"
-    assert _MOD._extended_config(config, "@org/config") == (
+    assert _extended_config(config, "@org/config") == (
         tmp_path / "node_modules/@org/config/new.json"
     )
     projects = ["apps/web", "apps/admin"]
     extended = _MOD.extended_configs(tmp_path)
     assert select_projects_for_delta(projects, ["packages/config/old.json"], extended) == projects
+
+
+def test_a_checkout_reached_through_a_link_counts_the_extends_chain_of_a_linked_package(
+    tmp_path: Path,
+) -> None:
+    """The checkout's path passes a link (`link` to `real`), and a workspace package linked
+    under node_modules extends `./base.json`: TypeScript reads the package's config at its
+    real path, under the checkout's real path, and follows its `extends` from there. A
+    window that edits only `base.json` rebuilds every member."""
+    real = tmp_path / "real"
+    _write(real, ".gitignore", "node_modules/\n")
+    _write(real, "apps/web/tsconfig.json", json.dumps({"extends": "@org/config/strict.json"}))
+    _write(real, "packages/config/package.json", json.dumps({"name": "@org/config"}))
+    _write(real, "packages/config/strict.json", json.dumps({"extends": "./base.json"}))
+    _write(real, "packages/config/base.json", "{}")
+    (real / "node_modules/@org").mkdir(parents=True)
+    (real / "node_modules/@org/config").symlink_to("../../packages/config")
+    _git(real, "init", "-q")
+    _git(real, "add", "-A")
+    (tmp_path / "link").symlink_to("real")
+    extended = _MOD.extended_configs(tmp_path / "link")
+    assert "packages/config/base.json" in extended.names
+    projects = ["apps/web", "apps/admin"]
+    changed = ["packages/config/base.json"]
+    assert select_projects_for_delta(projects, changed, extended) == projects
 
 
 def test_a_link_whose_target_leaves_another_link_counts_that_link(tmp_path: Path) -> None:
@@ -1419,7 +1450,7 @@ def test_a_nearer_package_whose_exports_name_no_config_gives_way_to_an_ancestor_
     (tmp_path / "node_modules/@org/config").symlink_to("../../packages/config")
     _git(tmp_path, "init", "-q")
     _git(tmp_path, "add", "-A")
-    got = _MOD._extended_config(tmp_path / "apps/web/tsconfig.json", spec)
+    got = _extended_config(tmp_path / "apps/web/tsconfig.json", spec)
     assert got == tmp_path / "node_modules/@org/config" / read
     extended = _MOD.extended_configs(tmp_path)
     projects = ["apps/web", "apps/admin"]
@@ -1459,7 +1490,7 @@ def test_an_exports_target_names_a_config_only_by_a_json_js_ts_or_d_ts_ending(
         _write(tmp_path, f"node_modules/@org/cfg/{name}", "{}")
     _git(tmp_path, "init", "-q")
     _git(tmp_path, "add", "-A")
-    assert _MOD._extended_config(tmp_path / "tsconfig.json", spec) is None
+    assert _extended_config(tmp_path / "tsconfig.json", spec) is None
     extended = _MOD.extended_configs(tmp_path)
     projects = ["apps/web", "apps/admin"]
     for name in beside:
@@ -1642,7 +1673,7 @@ def test_a_package_extends_counts_the_config_its_types_versions_maps_it_to(
     assert changed == [f"packages/config/{read}"]
     extended = _MOD.extended_configs(tmp_path)
     config = tmp_path / "apps/web/tsconfig.json"
-    assert _MOD._extended_config(config, spec) == tmp_path / "node_modules/@org/config" / read
+    assert _extended_config(config, spec) == tmp_path / "node_modules/@org/config" / read
     projects = ["apps/web", "apps/admin"]
     for name, rebuilt in ((read, projects), (unread, [])):
         assert select_projects_for_delta(projects, [f"packages/config/{name}"], extended) == (
@@ -1697,7 +1728,7 @@ def test_a_config_a_types_versions_range_maps_counts_but_is_never_picked(
     extended = _MOD.extended_configs(tmp_path)
     assert {name for name in names if f"packages/config/{name}" in extended.names} == counted
     config = tmp_path / "apps/web/tsconfig.json"
-    got = _MOD._extended_config(config, "@org/config/base.json")
+    got = _extended_config(config, "@org/config/base.json")
     assert got == (None if picked is None else tmp_path / "node_modules/@org/config" / picked)
 
 
@@ -1731,7 +1762,7 @@ def test_a_subpath_s_own_manifest_is_read_only_where_the_package_has_no_exports_
     assert f"packages/config/{read}" in extended.names
     assert f"packages/config/{unread}" not in extended.names
     config = tmp_path / "apps/web/tsconfig.json"
-    got = _MOD._extended_config(config, "@org/config/sub")
+    got = _extended_config(config, "@org/config/sub")
     assert got == tmp_path / "node_modules/@org/config" / read
 
 
@@ -1754,7 +1785,7 @@ def test_a_package_entry_reads_the_json_config_typescript_finds_for_it(
     _git(tmp_path, "add", "-A")
     extended = _MOD.extended_configs(tmp_path)
     config = tmp_path / "apps/web/tsconfig.json"
-    assert _MOD._extended_config(config, spec) == tmp_path / "node_modules/@org/config/base.json"
+    assert _extended_config(config, spec) == tmp_path / "node_modules/@org/config/base.json"
     projects = ["apps/web", "apps/admin"]
     for name, rebuilt in (("base.json", projects), (unread, [])):
         assert select_projects_for_delta(projects, [f"packages/config/{name}"], extended) == (
@@ -1797,9 +1828,7 @@ def test_a_package_tsconfig_field_reads_the_json_config_typescript_finds_for_it(
     changed = [p for p in _git(tmp_path, "diff", "--name-only", "HEAD~1", "HEAD").split("\n") if p]
     assert changed == [f"packages/config/{read}"]
     config = tmp_path / "apps/web/tsconfig.json"
-    assert (
-        _MOD._extended_config(config, "@org/config") == tmp_path / "node_modules/@org/config" / read
-    )
+    assert _extended_config(config, "@org/config") == tmp_path / "node_modules/@org/config" / read
     extended = _MOD.extended_configs(tmp_path)
     projects = ["apps/web", "apps/admin"]
     for name, rebuilt in ((read, projects), (unread, [])):
@@ -1865,7 +1894,7 @@ def test_a_package_lookup_that_reaches_the_root_tries_what_typescript_tries_ther
     root = Path("/")
     candidates, _ = _MOD._extends_candidates(config, spec)
     assert [path for path in candidates if path.parent == root] == [Path(p) for p in tried]
-    got = _MOD._extended_config(config, spec)
+    got = _extended_config(config, spec)
     assert got == (None if read is None else tmp_path / "node_modules/@org/config" / read)
     listed = tmp_path / "changed.txt"
     listed.write_bytes(f"packages/config/{read}\0".encode() if read else b"src/a.ts\0")
@@ -1887,7 +1916,7 @@ def test_a_relative_extends_that_reaches_the_root_names_no_config(tmp_path: Path
     _git(tmp_path, "add", "-A")
     config = tmp_path / "tsconfig.json"
     assert _MOD._extends_candidates(config, _PAST_THE_ROOT) == ([Path("/"), Path("/.json")], 2)
-    assert _MOD._extended_config(config, _PAST_THE_ROOT) is None
+    assert _extended_config(config, _PAST_THE_ROOT) is None
     assert _MOD.extended_configs(tmp_path).names == set()
     listed = tmp_path / "changed.txt"
     listed.write_bytes(b"src/a.ts\0")
@@ -1933,7 +1962,7 @@ def test_an_extends_entry_is_a_path_only_when_it_starts_with_dot_slash_or_dot_do
         _write(tmp_path, name, "{}")
     _git(tmp_path, "init", "-q")
     _git(tmp_path, "add", "-A")
-    assert _MOD._extended_config(tmp_path / config, spec) == tmp_path / read
+    assert _extended_config(tmp_path / config, spec) == tmp_path / read
     extended = _MOD.extended_configs(tmp_path)
     projects = ["packages/a", "packages/b"]
     for name, rebuilt in ((read, projects), (unread, [])):
@@ -1952,7 +1981,7 @@ def test_a_package_subpath_with_dot_dot_is_resolved_by_name_not_through_the_link
     _git(tmp_path, "init", "-q")
     _git(tmp_path, "add", "-A")
     config = tmp_path / "apps/web/tsconfig.json"
-    assert _MOD._extended_config(config, "@org/config/../other/base.json") is None
+    assert _extended_config(config, "@org/config/../other/base.json") is None
     assert "packages/other/base.json" not in _MOD.extended_configs(tmp_path).names
 
 
@@ -2002,7 +2031,7 @@ def test_an_extends_entry_with_its_own_package_s_name_reads_that_package_s_expor
     _git(tmp_path, "init", "-q")
     _git(tmp_path, "add", "-A")
     config = tmp_path / "packages/config/tsconfig.json"
-    assert _MOD._extended_config(config, "@org/config/base.json") == tmp_path / read
+    assert _extended_config(config, "@org/config/base.json") == tmp_path / read
     extended = _MOD.extended_configs(tmp_path)
     projects = ["apps/web", "apps/admin"]
     for changed, rebuilt in ((read, projects), (unread, [])):
@@ -2042,7 +2071,7 @@ def test_an_entry_its_own_package_exports_reads_the_json_beside_a_js_ts_or_d_ts_
     _write(tmp_path, project, json.dumps({"extends": "app/cfg"}))
     _git(tmp_path, "init", "-q")
     _git(tmp_path, "add", "-A")
-    assert _MOD._extended_config(tmp_path / project, "app/cfg") == tmp_path / read
+    assert _extended_config(tmp_path / project, "app/cfg") == tmp_path / read
     extended = _MOD.extended_configs(tmp_path)
     projects = ["apps/web", "apps/admin"]
     for changed, rebuilt in ((read, projects), (unread, [])):
@@ -2204,7 +2233,7 @@ def test_an_extends_entry_that_starts_with_a_hash_reads_its_package_s_imports_fi
     _git(tmp_path, "init", "-q")
     _git(tmp_path, "add", "-A")
     config = tmp_path / "packages/app/tsconfig.json"
-    assert _MOD._extended_config(config, spec) == tmp_path / "packages/app" / read
+    assert _extended_config(config, spec) == tmp_path / "packages/app" / read
     extended = _MOD.extended_configs(tmp_path)
     projects = ["apps/web", "apps/admin"]
     for name, rebuilt in ((read, projects), (unread, []), ("package.json", projects)):
@@ -2228,7 +2257,7 @@ def test_an_extends_entry_that_starts_with_a_hash_reads_the_nearest_package_json
     _git(tmp_path, "init", "-q")
     _git(tmp_path, "add", "-A")
     config = tmp_path / "packages/app/tsconfig.json"
-    assert _MOD._extended_config(config, "#preset") is None
+    assert _extended_config(config, "#preset") is None
     manifests = _MOD._manifests_read(config, "#preset")
     assert manifests[0] == tmp_path / "packages/app/package.json"
     assert tmp_path / "package.json" not in manifests
@@ -2304,7 +2333,7 @@ def test_a_package_json_an_extends_entry_looks_for_counts_created_edited_or_dele
     else:
         _write(tmp_path, path, json.dumps(content))
     config = tmp_path / "services/web/tsconfig.json"
-    assert _MOD._extended_config(config, spec) == tmp_path / read
+    assert _extended_config(config, spec) == tmp_path / read
     projects = ["apps/web", "apps/admin"]
     listed_as = "--deleted-file-list" if content is None else "--changed-file-list"
     out = _run("filter", tmp_path, path, "--", *projects, listed_as=listed_as)
@@ -2386,7 +2415,7 @@ def test_a_backslash_in_a_package_s_config_field_is_a_slash(
         _write(tmp_path, f"packages/config/{name}", "{}")
     _git(tmp_path, "init", "-q")
     _git(tmp_path, "add", "-A")
-    got = _MOD._extended_config(tmp_path / "apps/web/tsconfig.json", spec)
+    got = _extended_config(tmp_path / "apps/web/tsconfig.json", spec)
     assert got == (None if read is None else tmp_path / "node_modules/@org/config" / read)
 
 
@@ -2413,7 +2442,7 @@ def test_a_package_entry_that_ends_in_a_slash_tries_the_file_dot_json_in_it(
         _write(tmp_path, name, "{}")
     _git(tmp_path, "init", "-q")
     _git(tmp_path, "add", "-A")
-    assert _MOD._extended_config(tmp_path / "apps/web/tsconfig.json", spec) == tmp_path / read
+    assert _extended_config(tmp_path / "apps/web/tsconfig.json", spec) == tmp_path / read
 
 
 def test_an_extends_entry_with_a_nul_fails_only_its_own_project(tmp_path: Path) -> None:
@@ -2481,7 +2510,7 @@ def test_an_extends_name_typescript_cannot_stat_counts_and_the_next_one_is_read(
     (tmp_path / "base").symlink_to(link)
     _git(tmp_path, "init", "-q")
     _git(tmp_path, "add", "-A")
-    assert _MOD._extended_config(tmp_path / "tsconfig.json", "./base") == tmp_path / "base.json"
+    assert _extended_config(tmp_path / "tsconfig.json", "./base") == tmp_path / "base.json"
     assert _MOD.extended_configs(tmp_path).names == names
     listed = tmp_path / "changed.txt"
     listed.write_bytes(b"base.json\0")
@@ -2505,7 +2534,7 @@ def test_a_package_subpath_too_long_to_stat_reads_the_config_types_versions_maps
     _git(tmp_path, "init", "-q")
     _git(tmp_path, "add", "-A")
     config = tmp_path / "apps/web/tsconfig.json"
-    assert _MOD._extended_config(config, spec) == tmp_path / "node_modules/@org/config/real.json"
+    assert _extended_config(config, spec) == tmp_path / "node_modules/@org/config/real.json"
     assert {"packages/config/package.json", "packages/config/real.json"} <= (
         _MOD.extended_configs(tmp_path).names
     )

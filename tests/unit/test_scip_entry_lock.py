@@ -986,8 +986,11 @@ class _Applying:
         self.writes.append(("marks", rows, None))
 
     async def get_state_entry(self, org: str, ns: str, key: str) -> dict[str, Any] | None:
+        from server.code.app.index.entry_lock import named_detail
+
         if key.endswith("_applying"):
-            named = {"value": self.batch, "detail": "c" * 40, "version": _NAMED_AT}
+            detail = named_detail("c" * 40, None)
+            named = {"value": self.batch, "detail": detail, "version": _NAMED_AT}
             return named if key == self.key else None
         return {"value": "b" * 40, "version": 5}
 
@@ -1017,11 +1020,12 @@ class _Applying:
         ("scip_commit_ts_applying", "pending", 1, True),
         ("scip_commit_ts_applying", "pending", 0, True),
         ("scip_commit_ts_applying", None, 0, True),
+        ("scip_commit_ts_applying", "failed", 2, True),
         ("scip_commit_ts_applying", "applied", 2, False),
         ("scip_commit_py_applying", "pending", 2, False),
         ("", "", 0, False),
     ],
-    ids=["pending", "a-part-expired", "parts-expired", "record-expired", "applied"]
+    ids=["pending", "a-part-expired", "parts-expired", "record-expired", "failed", "applied"]
     + ["another-tier", "none"],
 )
 async def test_a_pass_builds_nothing_past_a_batch_of_its_tier_whose_apply_began(
@@ -1030,20 +1034,22 @@ async def test_a_pass_builds_nothing_past_a_batch_of_its_tier_whose_apply_began(
     """The batch its tier's `applying_key` names began its apply. While that batch is
     pending with every part in, its rows may stand under a watermark that does not vouch
     for them, and the pass's claim gives the build up. Once its parts or its record
-    expired no apply pass takes it again: the claim marks stale, at the commit the key
-    holds beside the ID, each file of the tier with a row written since the key named it,
-    from the servers' clock margin before, which a later batch's move leaves in force,
-    clears the watermark, one version past the row the pass built from, and the
-    key, so the next pass indexes in full, and gives the build up. Once it is applied, and
-    for another tier's batch or none, the claim goes on. The claim holds to the end of the
-    run either way."""
+    expired no apply pass takes it again, nor once it was recorded failed with the key
+    naming it still, as only a build before this one records it, with no marks: the claim
+    marks stale, at the commit the key holds beside the ID, each file of the tier with a
+    row written since the key named it, from the servers' clock margin before, which a
+    later batch's move leaves in force, clears the watermark, one version past the row
+    the pass built from, and the key, so the next pass indexes in full, and gives the
+    build up. Once it is applied the claim gives the key up, which the batch did not, and
+    goes on, as it does for another tier's batch or none. The claim holds to the end of
+    the run either way."""
     from server.code.app.index import entry_lock as el
 
     repo = _Applying(key, "b1" if key else "", status, parts, total=2)
     cfg = repo_config(org="o", namespace="n")
     async with el.tier_rows("scip_commit_ts", "o", "n"):
         await compiler_tier.read_watermark(repo, cfg, "scip_commit_ts")  # type: ignore[arg-type]
-        expired = held and parts < 2
+        expired = held and (parts < 2 or status == "failed")
         raised = el.BatchExpired if expired else el.BatchPending
         with pytest.raises(raised) if held else contextlib.nullcontext():
             await el.claim_tier_rows(repo, "o", "n")  # type: ignore[arg-type]
@@ -1051,8 +1057,9 @@ async def test_a_pass_builds_nothing_past_a_batch_of_its_tier_whose_apply_began(
             async with el.batch_held("typescript", "o", "n"):
                 pass
     marks = {"scip_stale:typescript:a.ts": "c" * 40, "scip_stale:typescript:b.ts": "c" * 40}
-    cleared = [("marks", marks, None), ("scip_commit_ts", "", 5)]
-    assert repo.writes == ([*cleared, ("scip_commit_ts_applying", "", None)] if expired else [])
+    given_up = [("scip_commit_ts_applying", "", None)]
+    cleared = [("marks", marks, None), ("scip_commit_ts", "", 5), *given_up]
+    assert repo.writes == (cleared if expired else given_up if status == "applied" else [])
 
 
 class _Restamping(_Applying):
