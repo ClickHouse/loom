@@ -13,6 +13,7 @@ import copy
 import json
 import logging
 import string
+import sys
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
@@ -836,11 +837,8 @@ _OTHER_NAMESPACE_PINS = 5  # not a setting: the section's token budget is the ca
 _OTHER_NAMESPACES_READ = 9  # not a setting: bounds the guide and pin reads at eighteen statements
 # The namespaces the section's last line names of those it does not serve.
 _OTHER_NAMESPACES_NAMED = 5  # not a setting: keeps one line of the section short
-# The characters every guide the section serves shares, each head line and the newline
-# after each included (`_other_guide_items`): a team's guide of a few sections, its last
-# one (often its gotchas) too, when it is the only one. The guides are served beside the
-# pins' share, so a section with no guide is no longer for them, and the session primer the
-# section opens stays within what a hook's text shows whole.
+# The characters the section's guides share, head lines and joining newlines included
+# (`_other_guide_items`): a team's guide of a few sections whole when it is the only one.
 _OTHER_GUIDES_CHARS = 2_000  # not a setting: bounds the section at its budget plus this
 
 
@@ -906,21 +904,26 @@ async def _other_namespaces_to_serve(
 
 
 def _other_guide_items(served: list[_OtherNamespace]) -> list[str]:
-    """Each served namespace's guide item ('' for none), from the one allowance the guides
-    share (`_OTHER_GUIDES_CHARS`), split evenly between the guides left: a guide that fits
-    its share is served whole, what it leaves goes to the guides after it, and one past its
-    share is cut with the call that reads it whole."""
-    left = _OTHER_GUIDES_CHARS
-    guides = sum(1 for other in served if other.guide.found)
-    items: list[str] = []
-    for other in served:
-        if not other.guide.found:
-            items.append("")
-            continue
+    """Each served namespace's guide item ('' for none), in served order, from the one
+    allowance the guides share (`_OTHER_GUIDES_CHARS`), split evenly between the guides
+    left from the shortest up: a guide that fits its share is served whole, what it leaves
+    goes to the longer ones, and one past its share is cut with the call that reads it
+    whole."""
+    whole = {
+        i: _other_guide_item(other.namespace, other.guide, sys.maxsize)
+        for i, other in enumerate(served)
+        if other.guide.found
+    }
+    items = [""] * len(served)
+    left, guides = _OTHER_GUIDES_CHARS, len(whole)
+    for i in sorted(whole, key=lambda i: len(whole[i])):
         # A share ends with the newline that joins the item to the next part.
-        item = _other_guide_item(other.namespace, other.guide, left // guides - 1)
-        items.append(item)
-        left -= len(item) + 1 if item else 0
+        room = left // guides - 1
+        cut = len(whole[i]) > room
+        items[i] = (
+            _other_guide_item(served[i].namespace, served[i].guide, room) if cut else whole[i]
+        )
+        left -= len(items[i]) + 1 if items[i] else 0
         guides -= 1
     return items
 

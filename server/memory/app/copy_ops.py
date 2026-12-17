@@ -169,7 +169,10 @@ async def _write_copy(row: dict[str, Any], value: Any, *, ch: Any) -> bool:
 
     document = await _search_document(row, value)
     if document is None:
-        await memory_repo.insert_memory_versions([row], ch=ch)
+        try:
+            await memory_repo.insert_memory_versions([row], ch=ch)
+        except pg_lease.PublicationPending:
+            return False
         return True
     published = await memory_repo.insert_documented_versions([row], [document], ch=ch)
     # Its version was drawn before the embedding call: a slow one indexes its own BM25

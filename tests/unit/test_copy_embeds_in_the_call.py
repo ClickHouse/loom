@@ -69,7 +69,8 @@ class _Writes:
     audited: list[str] = field(default_factory=list)
     indexed: list[dict[str, Any]] = field(default_factory=list)
     source: MemoryRow = field(default_factory=lambda: _row("A"))
-    # What `insert_documented_versions` answers: False while the publication is pending.
+    # False while the publication is pending: `insert_documented_versions` answers it, and
+    # `insert_memory_versions` raises PublicationPending, as commit_and_publish does.
     published: bool = True
 
     def rows(self) -> list[dict[str, Any]]:
@@ -82,6 +83,8 @@ def writes(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Writes]:
 
     async def _plain(rows: list[dict[str, Any]], **_: Any) -> int:
         seen.plain.extend(rows)
+        if not seen.published:
+            raise pg_lease.PublicationPending()
         return len(rows)
 
     async def _documented(
@@ -216,20 +219,24 @@ async def test_a_copy_whose_embedding_fails_writes_nothing(
     assert writes.rows() == [] and writes.queued == []
 
 
+@pytest.mark.parametrize("high", [False, True], ids=["documented", "high"])
 @pytest.mark.parametrize("copy", COPIES, ids=["copy_to", "cross_promote"])
 @pytest.mark.asyncio
 async def test_a_copy_whose_publication_is_pending_answers_503_after_its_audit(
-    writes: _Writes, copy: Any, monkeypatch: pytest.MonkeyPatch
+    writes: _Writes, copy: Any, high: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Under the Postgres authority a committed copy whose ClickHouse rows the lanes still
-    owe answers PUBLICATION_PENDING, as memory.set does, once its audit row is filed; the
-    lane that publishes it folds it into the BM25 statistics."""
+    owe answers PUBLICATION_PENDING, as memory.set does, once its audit row is filed, with
+    or without a search document; the lane that publishes it folds it into the BM25
+    statistics."""
     monkeypatch.setattr("server.core.pg.enabled", lambda: True)
     writes.published = False
+    if high:
+        writes.source = _row("A", sensitivity="high")
     with pytest.raises(pg_lease.PublicationPending):
         await copy()
-    assert len(writes.documented) == 1 and len(writes.audited) == 1
-    assert writes.indexed == []
+    assert (len(writes.plain), len(writes.documented)) == ((1, 0) if high else (0, 1))
+    assert len(writes.audited) == 1 and writes.indexed == []
 
 
 @pytest.mark.parametrize("copy", COPIES, ids=["copy_to", "cross_promote"])

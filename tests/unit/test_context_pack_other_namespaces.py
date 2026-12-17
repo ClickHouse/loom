@@ -653,9 +653,23 @@ def test_a_short_guide_passes_what_it_leaves_to_the_next(world: _World) -> None:
     assert len(first) + len(second) + 2 <= GUIDE_CHARS
 
 
+def test_a_long_guide_served_before_a_short_one_is_served_whole(world: _World) -> None:
+    """Fails when the shares are handed out in the order served: the long guide, first,
+    is cut to half of the allowance although both fit it whole."""
+    world.take_up("team-a", guide=_team_guide(5), rows=[_row("team-a", "rule", "Rule a.")])
+    world.take_up("team-b", guide=_team_guide(1), rows=[_row("team-b", "rule", "Rule b.")])
+    out = world.pack()
+    body = out.sections["other_namespaces"]
+    first, second = _guides(body)
+    assert first.startswith("- [guide:team-a/") and second.startswith("- [guide:team-b/")
+    assert len(first) > GUIDE_CHARS // 2
+    assert body.count("Never write to prod-shared from a sandbox.") == 2
+    assert "namespace.guide_get" not in body
+
+
 def test_three_guides_at_the_limit_share_the_allowance(world: _World) -> None:
     """Fails when each of three long guides is served up to the whole allowance, which
-    takes the section, and the session primer it opens, about 4,000 characters past it."""
+    takes the section about 4,000 characters past its bound."""
     for name in ("team-a", "team-b", "team-c"):
         world.take_up(name, guide="A long guide line.\n" * 120, rows=[_row(name, "r", "R.")])
     out = world.pack()
