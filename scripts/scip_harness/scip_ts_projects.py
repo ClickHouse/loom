@@ -427,13 +427,18 @@ def _outside_entries(
             pattern = pattern.replace("//", "/")
         if pattern in ("", "."):
             pattern = ""
+        tail = re.split(r"[/\\]", entry.rstrip("/" + os.sep + chr(92)))[-1]
         if (
             _GLOB_CHARS.search(entry)
-            and entry.endswith(("/", os.sep, chr(92)))
             and pattern not in ("", ".")
+            and (entry.endswith(("/", os.sep, chr(92))) or "." not in tail)
         ):
-            # a glob entry ending in a separator names directories: the files
-            # under every directory it matches are included, at any depth
+            # a glob entry ending in a separator, or whose last component
+            # carries no extension, names directories: TypeScript (like a
+            # plain `src` entry) includes the files under every directory it
+            # matches, at any depth — `../shared/*/src` lists
+            # `shared/foo/src/a.ts` under `tsc --showConfig`, as does the
+            # trailing-slash spelling
             pattern = f"{pattern.rstrip('/')}/**/*"
         if pattern not in out:
             out.append(pattern)

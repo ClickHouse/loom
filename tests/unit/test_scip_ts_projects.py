@@ -518,6 +518,37 @@ def test_delta_matches_a_trailing_slash_single_star_directory_glob(tmp_path: Pat
     assert _MOD._entry_matches("shared/a\nb/x.ts", "shared/**/*.ts")
 
 
+def test_delta_matches_an_extensionless_directory_glob_in_both_spellings(
+    tmp_path: Path,
+) -> None:
+    """`../shared/*/src` (no trailing slash, no extension) is a directory glob:
+    tsc --showConfig lists `shared/foo/src/a.ts` for it, so the entry must own
+    the files under every directory its star matches — as the trailing-slash
+    spelling already does."""
+    projects = ["app", "other"]
+    for entry in ("../shared/*/src", "../shared/*/src/"):
+        _write(tmp_path, "app/tsconfig.json", json.dumps({"include": ["src", entry]}))
+        _write(tmp_path, "other/tsconfig.json", json.dumps({"include": ["src"]}))
+        assert select_projects_for_delta(projects, ["shared/foo/src/a.ts"], checkout=tmp_path) == [
+            "app"
+        ], entry
+        assert select_projects_for_delta(
+            projects, ["shared/foo/src/deep/a.ts"], checkout=tmp_path
+        ) == ["app"], entry
+        # the last component names a directory, not a file beside the star
+        assert (
+            select_projects_for_delta(projects, ["shared/foo/src.ts"], checkout=tmp_path) == []
+        ), entry
+        assert select_projects_for_delta(projects, ["shared/foo.ts"], checkout=tmp_path) == [], (
+            entry
+        )
+        # the failed-member ownership path reads the same entries
+        entries = _MOD._outside_entries_for_project(tmp_path, "app")
+        assert entries is not None and any(
+            _MOD._entry_matches("shared/foo/src/a.ts", e) for e in entries
+        ), entry
+
+
 def test_delta_does_not_select_a_member_whose_directory_has_no_tsconfig(
     tmp_path: Path,
 ) -> None:
