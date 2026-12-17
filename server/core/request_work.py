@@ -311,8 +311,8 @@ def note_row_namespace(org: str, namespace: str) -> None:
     """Note the (org, namespace) a handler's check just admitted the caller on as the
     namespace of the row this call acts on. Called only where that check passed
     (`authz.row_in_scope`, `id_namespace.namespace_for_id`, the past-time lookup of
-    `memory.get_by_id` and the writer check of `code.draft_doc`); a later note replaces
-    an earlier one."""
+    `memory.get_by_id`, the writer check of `code.draft_doc` and the admin check of an
+    update in `namespace.register`); a later note replaces an earlier one."""
     bag = _current.get()
     if bag is not None:
         bag.row_namespace = (org, namespace)

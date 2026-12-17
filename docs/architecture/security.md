@@ -2103,7 +2103,8 @@ optionally added to for a namespace (`extraction_policy.set`, audited, `org_admi
 that org only; an end-user token holds `viewer` and cannot set, clear or read one).
 
 Reading follows who answers for the scope. `extraction_policy.get` is decided by its
-handler (`extraction_policy.reads_rules`): the org's admin reads the org's rules, the
+handler (`extraction_policy.handle_extraction_policy_get`): the org's admin reads the
+org's rules, the
 list of namespaces that hold a policy, and any namespace's; an admin of a namespace reads
 the rules that namespace runs under (the org's text, what was added for the namespace
 and both in force) and nothing of another namespace. The admin check on the namespace

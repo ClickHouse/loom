@@ -7642,8 +7642,10 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      included, and files the row of `code.draft_doc` in the namespace it writes to once
      its handler has admitted the caller as a writer there. N's row that no check placed
      in a namespace keeps none of its answer's names. N leaves the
-     `namespace.restricted_access` row of a restricted namespace for `code.draft_doc`
-     and for a call a rule refuses in its handler. A call is judged and filed by the
+     `namespace.restricted_access` row of a restricted namespace for `code.draft_doc`,
+     for an admin's `namespace.register` of it and for a call a rule refuses in its
+     handler, and its row of a namespace admin's `extraction_policy.get` carries the
+     transport that served the call. A call is judged and filed by the
      build of the replica it reaches, so this holds for every call once every replica
      runs N. The ledger rows, decision rows and audit rows are ordinary ones: a rollback
      needs no step. `tests/unit/test_unchecked_namespace_admission.py` checks N's side,
