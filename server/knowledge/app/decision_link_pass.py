@@ -150,9 +150,11 @@ class _Seen:
 
 
 _SEEN: OrderedDict[Target, _Seen] = OrderedDict()  # least recently checked first
+# _THROUGH and _FAILS keep to the targets the probes list (an org whose probe failed keeps
+# its last), pruned at each pass's end (`_prune`): they grow with the targets read.
 _THROUGH: dict[Target, int] = {}  # each target's last `through`, kept past an eviction
 _FAILS: dict[Target, int] = {}  # each target's passes in a row with a failed step
-_FAILED_NOW: set[Target] = set()  # the targets counted in _FAILS this pass
+_FAILED_NOW: set[Target] = set()  # the targets counted in _FAILS this pass, emptied at its start
 _LAST_CURSOR: dict[str, Any] | None = None  # the cursor this process last wrote
 _ORGS: tuple[float, list[str]] | None = None  # (monotonic read time, orgs with rests_on edges)
 _CURSOR_WARNED = False
