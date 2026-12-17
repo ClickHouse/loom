@@ -327,14 +327,26 @@ flowchart LR
    which is never taken as brought over: a pass the budget cut is then repeated even
    when the remote is set back. Such a pass, and one under a row that names no id, sends
    that keyset statement once more before its writes, when it has files to write, and
-   reads the namespace's legal holds once for each page that holds an address of such a
-   file. A file with a document of the pass under another id that no hold covers is
-   written inside `org_quota.retiring(1)`, so the commit's count check admits it at the
-   org's documents limit, and that document is retired right after the write, before
-   the next file; the statement after the writes then finds only what these pairs left.
-   Once one of these retirements kept its document, the pass reads the holds again
-   before each later file that has such a document, so a file whose former document is
-   held by then is written as a new document.
+   reads the namespace's legal holds, and the erasures that wait on those addresses
+   (`loom.erasure_hold_waits`), once for each page that holds an address of such a
+   file. A file with a document of the pass under another id that no hold covers and no
+   erasure waits on is written inside `org_quota.retiring(1)`, so the commit's count
+   check admits it at the org's documents limit, and that document is retired right
+   after the write, before the next file; the statement after the writes then finds
+   only what these pairs left.
+   The read before such a file's write names the file's addresses under the other ids
+   beside its own, in the one statement it already sends, and at an address that holds
+   no live document the write copies the sticky columns
+   (`knowledge/store/documents.py`, `STICKY_COLUMNS`) of the pass's own document read
+   under the other ids, the protected one or else the one written last, and names it
+   as the document the row is built from. The write reads that document again under
+   its claim, in one statement, and copies what it then holds: nothing when it is no
+   longer the pass's live document. A live document at the address keeps its own, and
+   a document that was under legal hold when the pass read the namespace's holds, or
+   that an erasure still waits on, is not read and gives none.
+   Once one of these retirements kept its document, the pass reads the holds and the
+   waiting erasures again before each later file that has such a document, so a file
+   whose former document is held by then is written as a new document.
    A pass under a row that names the entry's id sends neither read. Each retirement
    names the revision it read to `knowledge.delete`'s handler (`expected_revision`): a
    document at another revision is kept and not counted, and a later comparison retires
