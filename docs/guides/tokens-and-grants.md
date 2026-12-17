@@ -432,7 +432,8 @@ token, once, with the setup of every supported MCP client (`clients`) and where 
   default: a call names where it saves (with no write role it only reads). So a token
   can search a shared namespace first and save to another; the coding-agent plugins'
   hooks save their captures there too, unless `LOOM_NAMESPACE` or `~/.loom/config.json`
-  names another namespace. Switching namespace on the
+  names another namespace or `LOOM_PROJECT_SCOPE=namespace` saves each project in a
+  namespace of its name. Switching namespace on the
   dashboard never moves it. If the token may no longer write there, a call lands in the
   first memory namespace of its list it may write (never a collection), then, to read,
   in the recorded one or the first namespace of its list it may read, a collection only
