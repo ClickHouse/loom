@@ -916,6 +916,12 @@ describe("Conversations: one search box, a phrase in quotes, and Only mine", () 
     );
 
     searchConversations.mockResolvedValueOnce({ hits: [] });
+    search("\u201eretry budget");
+    await waitFor(() =>
+      expect(screen.getByText(/No conversations match/).textContent).toBe("No conversations match \u201eretry budget"),
+    );
+
+    searchConversations.mockResolvedValueOnce({ hits: [] });
     search("retry budget");
     await waitFor(() =>
       expect(screen.getByText(/No conversations match/).textContent).toBe('No conversations match "retry budget"'),
@@ -933,6 +939,8 @@ describe("Conversations: one search box, a phrase in quotes, and Only mine", () 
     expect(phrase).toHaveLength(194);
     expect(phrase.endsWith(" word28")).toBe(true);
     expect(words.startsWith(`${phrase} word29`)).toBe(true);
+    // The text past the cut is ranked by as words.
+    expect(lastSearch().query).toBe(words.slice(195));
 
     // With no space in reach, a cut would end inside a token no turn holds: the text is
     // searched as words.
@@ -952,6 +960,17 @@ describe("Conversations: one search box, a phrase in quotes, and Only mine", () 
     search(`"${emoji}"`);
     await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(4));
     expect(lastSearch().opts.phrase).toBe(emoji.slice(0, 197));
+
+    // A space just past the limit keeps all 200 characters.
+    const exact = `${"ab ".repeat(66)}ab tail`;
+    search(`"${exact}"`);
+    await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(5));
+    expect(lastSearch()).toEqual({ query: "tail", opts: expect.objectContaining({ phrase: exact.slice(0, 200) }) });
+
+    // A short start keeps the long rest searched: the phrase filters, the rest ranks.
+    search(`"see ${url}"`);
+    await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(6));
+    expect(lastSearch()).toEqual({ query: url, opts: expect.objectContaining({ phrase: "see" }) });
   });
 
   // Fails when a previous build's answer is shown: it ignores the phrase and Only mine, so its
