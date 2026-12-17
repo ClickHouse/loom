@@ -1105,19 +1105,32 @@ async def _late_read_receipts_left(
     return left
 
 
-def _session_resume_from(row: Mapping[str, Any]) -> datetime | None:
+# When the saga's last `erasure.failed` audit row was written: the export closes a failed
+# run's start by that row's time (`restore_carry._SESSIONS_OPEN`).
+_LAST_FAILED_AUDIT = (
+    "SELECT max(ts) AS at FROM loom.audit_log WHERE org = {org:String} "
+    "AND event_type = 'erasure.failed' AND JSONExtractString(subject, 'erasure_id') = {id:String}"
+)
+
+
+async def _session_resume_from(ch: Any, row: Mapping[str, Any]) -> datetime | None:
     """When a resume of the failed session saga `row` may start, or None when it may now.
-    The failed run's failed row follows the row's checkpoint, and the export closes that
-    run's start only once a receipt's census is later than the failed row by more than the
-    erasure ledger's clock bound (`restore_carry._SESSIONS_OPEN`). This process takes the
-    resume's census, so its clock is read against the checkpoint, stored to the second:
-    the end of that second."""
+    The export closes the failed run's start only once a receipt's census is later than
+    the run's `erasure.failed` audit row by more than the erasure ledger's clock bound
+    (`restore_carry._SESSIONS_OPEN`). The saga writes that row after its failed ledger row,
+    in that second or a later one, so the wait runs from the later of the two: the row's
+    checkpoint, stored to the second and read as its end, and the audit row's time. This
+    process takes the resume's census, so its clock is read against both."""
     from server.erasure.app.ledger_reads import CENSUS_AFTER_START_S
 
     if row["scope_type"] != "session":
         return None
-    checkpointed = end_of_second(as_aware_utc(row["last_checkpoint_at"]))
-    at = checkpointed + timedelta(seconds=CENSUS_AFTER_START_S)
+    after = end_of_second(as_aware_utc(row["last_checkpoint_at"]))
+    params = {"org": str(row["org"]), "id": str(row["id"])}
+    failed = await ch.query_one(_LAST_FAILED_AUDIT, params=params) or {}
+    if (failed_at := as_aware_utc(failed.get("at"))) is not None:
+        after = max(after, failed_at)
+    at = after + timedelta(seconds=CENSUS_AFTER_START_S)
     return at if at > datetime.now(UTC) else None
 
 
@@ -1252,7 +1265,7 @@ async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
                 print(f"    not resumed: {e}", file=sys.stderr)
                 rc = 1
                 continue
-            if (resume_from := _session_resume_from(row)) is not None:
+            if (resume_from := await _session_resume_from(ch, row)) is not None:
                 print(
                     "    not resumed: the export reads a failed session run as finished only "
                     "by a census more than a minute after it (`loom restore-carry export`): "
