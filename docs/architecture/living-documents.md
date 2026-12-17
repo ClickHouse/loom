@@ -2389,7 +2389,10 @@ low-water mark `w` is the least `through` of the targets: what every target has 
 holds for retry, leaving out the targets of refused orgs and a target whose check failed
 for `FAILING_PASSES` (30) passes in a row. A namespace lease another process holds is no
 failure: the target stays in `w`, since a cold start after that process stops reads from
-`w`. A rolling sweep (`sweep_step`) reads the reverse table in key order
+`w`. An org whose probe fails is left out of the pass's checks but not of `w`: a failed
+probe shows no namespace gone, so the org's targets keep their bounds, the namespaces the
+process holds nothing for keep `w` at no more than the previous mark, and each counts
+toward `FAILING_PASSES`. A rolling sweep (`sweep_step`) reads the reverse table in key order
 (`document_links.linked_slice`, `SWEEP_KEYS` a pass) once a day and plans what the deltas
 missed: a version that reached ClickHouse more than ten minutes after its stamp waits for
 it. The worker's cursor is one compact JSON value

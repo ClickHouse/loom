@@ -95,6 +95,7 @@ class World:
     slices: list[tuple[list[str], int | None]] = field(default_factory=list)
     lease_busy: set[tuple[str, str]] = field(default_factory=set)
     failing: set[tuple[str, str]] = field(default_factory=set)
+    probe_failing: set[str] = field(default_factory=set)  # orgs whose `link_probes` raises
     cursor: str = ""
     calls: list[tuple[str, Any]] = field(default_factory=list)
 
@@ -127,6 +128,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
 
     async def link_probes(org: str) -> dict[str, int]:
         w.calls.append(("link_probes", org))
+        if org in w.probe_failing:
+            raise RuntimeError("store down")
         return dict(w.probes.get(org, {}))
 
     async def raised_marks(org: str, namespaces: list[str], *, planes: Any = ()) -> dict:
@@ -562,6 +565,42 @@ async def test_a_target_another_process_holds_stays_in_the_low_water_mark(world:
         out = await dlp.run()
         assert out["targets_failing"] == 0 and _cursor(world)["w"] <= held
     assert dlp._FAILS.get((ORG, "b"), 0) == 0
+
+
+async def test_an_org_whose_probe_fails_stays_in_the_low_water_mark(world: World) -> None:
+    """Fails when a failed org probe drops the org's targets: their bounds are pruned as
+    if the namespaces were gone, and `w` passes changes they have not planned, which a
+    cold start then skips until the daily sweep."""
+    world.probes = {ORG: {NS: 1}, "other": {"x": 1}}
+    await dlp.run()
+    held = dlp._THROUGH[("other", "x")] // 10**9
+    world.probe_failing = {"other"}
+    for _ in range(dlp.FAILING_PASSES - 1):
+        _later(world)
+        world.marks = {ORG: {NS: world.now}}
+        out = await dlp.run()
+        assert out["targets_failing"] == 0 and _cursor(world)["w"] <= held
+    assert ("other", "x") in dlp._THROUGH
+    _later(world)
+    world.marks = {ORG: {NS: world.now}}
+    out = await dlp.run()
+    assert out["targets_failing"] == 2 and _cursor(world)["w"] > held  # x and the unlisted
+    world.probe_failing = set()
+    _later(world)
+    out = await dlp.run()
+    assert out["targets_failing"] == 0 and set(dlp._FAILS) == {(ORG, NS), ("other", "x")}
+
+
+async def test_an_org_whose_probe_fails_holds_a_fresh_process_mark(world: World) -> None:
+    """Fails when a fresh process, which holds no target of the org, lets `w` follow the
+    targets it read: the org's changes since the mark are left to no cold start."""
+    t0 = _epoch(NOW) - 600
+    world.cursor = json.dumps({"w": t0})
+    world.probes = {ORG: {NS: 1}, "other": {"x": 1}}
+    world.probe_failing = {"other"}
+    await dlp.run()
+    assert _seen().backfill is None and dlp._THROUGH[(ORG, NS)] // 10**9 > t0
+    assert _cursor(world)["w"] == t0 and dlp._FAILS[("other", "")] == 1
 
 
 async def test_an_evicted_target_still_bounds_the_low_water_mark(

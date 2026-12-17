@@ -99,6 +99,9 @@ PUBLIC: Final = frozenset(
 
 Target = tuple[str, str]  # (org, target namespace)
 DocKey = tuple[str, str]  # (namespace, source_uri)
+# the namespace of the target that stands for what a failed org probe could not list; no
+# namespace is named ''
+_UNLISTED: Final = ""
 _EPOCH: Final = datetime(1970, 1, 1)
 _KEY_HEX: Final = re.compile(r"[0-9a-f]{16}")  # a target key in the sweep's cursor
 
@@ -187,6 +190,19 @@ def _failed(target: Target) -> None:
     if target not in _FAILED_NOW:
         _FAILED_NOW.add(target)
         _FAILS[target] = _FAILS.get(target, 0) + 1
+
+
+def _unread(orgs: Collection[str]) -> list[Target]:
+    """The targets of `orgs`, whose probes failed this pass, each counted as failing: the
+    ones `_THROUGH` or `_FAILS` holds, and `(org, _UNLISTED)` for any they hold nothing
+    for, which keeps `w` at no more than the previous mark, as a target not checked yet
+    does. A failed probe shows no namespace gone, so they stay in the low-water mark."""
+    unread = sorted(
+        {t for t in (*_THROUGH, *_FAILS) if t[0] in orgs} | {(org, _UNLISTED) for org in orgs}
+    )
+    for t in unread:
+        _failed(t)
+    return unread
 
 
 def _oldest(m: Mapping[str, int], n: int) -> list[tuple[str, int]]:
@@ -279,6 +295,15 @@ def _write_cursor(cursor: Mapping[str, Any]) -> str:
     return text
 
 
+def _prune(counted: Collection[Target]) -> None:
+    """Drop the bounds and failure counts of the targets out of `counted`: the namespaces
+    a probe read shows gone, and the orgs no longer listed or now refused."""
+    keep = set(counted)
+    for kept in (_THROUGH, _FAILS):
+        for t in [t for t in kept if t not in keep]:
+            del kept[t]
+
+
 def _low_water(
     targets: Sequence[Target], low_water: int | None, refused: Collection[str] | None
 ) -> tuple[int | None, int]:
@@ -359,11 +384,9 @@ async def run(worker: str = WORKER) -> dict[str, Any]:
             await sweep_step(
                 targets, cursor.setdefault("s", {}), counts, refused, until=stop_at, save=save
             )
-        current = set(targets)
-        for kept in (_THROUGH, _FAILS):
-            for t in [t for t in kept if t not in current]:
-                del kept[t]
-        new_w, counts["targets_failing"] = _low_water(targets, low_water, refused)
+        counted = [*targets, *_unread({org for org in orgs if org not in probes})]
+        _prune(counted)
+        new_w, counts["targets_failing"] = _low_water(counted, low_water, refused)
         if new_w is None:
             cursor.pop("w", None)
         else:
@@ -407,7 +430,7 @@ async def _probes(
     orgs: Sequence[str],
 ) -> tuple[dict[str, dict[str, int]], dict[str, dict[str, datetime]]]:
     """Each org's link probes and the write marks of their namespaces, a few orgs at a
-    time; an org whose reads fail is noted and left out of this pass."""
+    time; an org whose reads fail is noted and left out of this pass's checks."""
     probes: dict[str, dict[str, int]] = {}
     write_marks: dict[str, dict[str, datetime]] = {}
 
