@@ -53,6 +53,8 @@ async def stores(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
         await pg.close_pool()  # one an earlier test opened points at the shared database
         monkeypatch.setattr(settings, "storage_authority", "postgres")
         monkeypatch.setattr(settings, "pg_dsn", dsn)
+        # The boot runs this step alone: the other steps read ClickHouse in tests of their own.
+        monkeypatch.setattr(boot, "MODE_STEPS", {scip_boot.STEP: boot.MODE_STEPS[scip_boot.STEP]})
         await get_client().connect()
         try:
             yield unique_org("scipcarry")
