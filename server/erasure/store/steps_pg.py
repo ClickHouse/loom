@@ -1836,6 +1836,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "including optional verified sign-in email metadata; swept past its expiry, no "
         "memory content."
     ),
+    "loom.signing_keys": (
+        "token signing keys sealed with the root secret, and the root secret's own record; "
+        "no tenant data."
+    ),
     "loom.tenancy": (
         "the orgs this cell holds, by name and since when; no memory content, and kept "
         "after an erasure so an org's name never comes free for another cell."
@@ -1890,6 +1894,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.cache_generations": (
         "a change counter per (org, kind) the process caches listen for; an org, a kind and "
         "a number, no content."
+    ),
+    "loom.mirror_deliveries": (
+        "what ClickHouse is owed of the security mirrors: an org, a table name, the owed "
+        "row's key values, lease times and a bounded error text; no content. Deleted once "
+        "the row lands, and with the org."
     ),
     "loom.graph_inflight": (
         "a random token and a start time per graph projection in flight; no content; "

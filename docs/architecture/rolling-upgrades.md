@@ -44,8 +44,10 @@ the new build's first boot copies each one's live ClickHouse rows before the pro
 or leads workers (rule 335, [how a table moves](storage-layout.md#how-a-table-moves)). The
 KeeperMap `oauth_signin_state` is read by one streamed statement cut into pages, since every
 read of it lists the whole table in Keeper, and each page's keys are dropped from Keeper
-once Postgres holds them, so a step cut short reads only the keys not yet moved.
-ClickHouse-only reads and writes those tables in ClickHouse as before.
+once Postgres holds them, so a step cut short reads only the keys not yet moved. Once the
+signing keys are copied, their ClickHouse rows are deleted, so no key sealed under a root a
+later reseal retires stays where the reseal no longer reaches. ClickHouse-only reads and
+writes those tables in ClickHouse as before.
 
 ## The rules
 
@@ -6545,7 +6547,7 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      a process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names nine steps: `queue_carried:delete_version_checks`,
+     the start runs them first. N names ten steps: `queue_carried:delete_version_checks`,
      which carries the owed delete_version checks into Postgres jobs (rule 323),
      `run_claims_copied`, which copies the run id claims (rule 343),
      `queue_carried:knowledge_uploads`, which copies the knowledge uploads (rule 356),
@@ -6555,13 +6557,14 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      383), `table_copied:auth_attempts`, which copies the attempt counts each kind still
      counts into Postgres `auth_attempts`, `table_copied:oauth_signin_state`, which copies
      the KeeperMap's unexpired sign-in keys into Postgres and drops every key from Keeper,
-     and `queue_carried:memory_extraction_queue`, which copies the deferred extraction
-     requests (rule 402). A step may be added only by a release whose upgrade is a full
-     stop: a process of the build before it would run sagas while the step copies. N is the
-     first release after 1.4, whose upgrade is a full stop, so no N-1 process runs beside
-     N's first boot.
-     Under the ClickHouse authority N runs no step and reads no record. A rollback is the
-     full stop's restore; N-1 ignores the table. `tests/unit/test_mode_steps.py` and
+     `queue_carried:memory_extraction_queue`, which copies the deferred extraction requests
+     (rule 402), and `table_copied:signing_keys`, which copies every signing key, retirement
+     and the root's record into Postgres and deletes the copied rows from ClickHouse. A step
+     may be added only by a release whose upgrade is a full stop: a process of the build
+     before it would run sagas while the step copies. N is the first release after 1.4,
+     whose upgrade is a full stop, so no N-1 process runs beside N's first boot. Under the
+     ClickHouse authority N runs no step and reads no record. A rollback is the full stop's
+     restore; N-1 ignores the table. `tests/unit/test_mode_steps.py` and
      `tests/integration/test_mode_steps_pg.py` check the steps and the gate; the
      mixed-version gate does not check this rule.
 
@@ -7852,7 +7855,37 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_extraction_jobs.py` and `tests/integration/test_extraction_jobs_pg.py`
      check the paths; the mixed-version gate does not check this rule.
 
-403. **A namespace's release keeps a bot's claim until its save of that bot has landed
+403. **A repository file moved to a new id replaces its former document** (no
+     migration, no stored form): when an entry's id changes, N's ingest pass writes each
+     file that has a document of the pass under another id, under no legal hold, as a
+     write that retires one document, retires that document right after, and names the
+     revision it read in each retirement, so a document at another revision is kept. A
+     file whose former document is held, or that has none, is a new document and needs
+     room. An N-1 pass counts each moved file as a new document and retires the former
+     ones only once every file is written: under the Postgres authority, with a
+     documents limit and no room for the files under both ids, it is refused with
+     `QUOTA_EXCEEDED` and retires nothing, and the next pass of N for that entry
+     completes the move except for a file that needs room. Under the Postgres authority
+     a pass runs under its entry's lease, so N and N-1 never bring one entry over
+     together; under the ClickHouse authority, where no limit is checked, a
+     `code.refresh` pass can run beside the `code_ingest` worker's, and each file still
+     ends with one document. A rollback needs no step and leaves nothing behind.
+     `tests/unit/test_repo_documents.py` checks N's side, and the mixed-version gate
+     does not check this rule.
+
+404. **Security mirror deliveries** (`loom.mirror_deliveries`, Postgres migration
+     `079_mirror_deliveries.sql`, the 503 code `MIRROR_BEHIND`): under the Postgres
+     authority N sends a security mirror's rows from its Postgres head through this table,
+     with one sender per table in the cell, and refuses a ClickHouse write to a mirror outside
+     that sender. N registers no mirror table yet, so N writes no row, reads nothing behind
+     the barrier and answers no `MIRROR_BEHIND`; the first build that registers one is part
+     of the same full stop after 1.4, so no N-1 process writes a mirror beside it. The table
+     starts empty and nothing is copied. An SDK that predates `MIRROR_BEHIND` maps the 503
+     by its status to its retryable unavailable error. Under the ClickHouse authority N runs
+     no guard and no sender, as N-1. A rollback is the full stop's restore; N-1 does not
+     read the table. The mixed-version gate does not check this rule.
+
+405. **A namespace's release keeps a bot's claim until its save of that bot has landed
      or stopped** (no migration, no stored form): N's release holds the claim of each
      bot it saves, and the namespace's, until that save has answered, also when the
      release is stopped while the save is in flight (its request cancelled, its process

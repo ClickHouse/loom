@@ -1616,6 +1616,7 @@ jobs:
           tests/integration/test_content_deliveries.py
           tests/integration/test_auth_attempts_pg.py
           tests/integration/test_oauth_signin_state_pg.py
+          tests/integration/test_signing_keys_pg.py
           tests/integration/test_audit_verifier.py
           tests/integration/test_bench_drain_rate.py
           tests/integration/test_pg_lanes.py
@@ -1795,6 +1796,7 @@ jobs:
           tests/integration/test_supervisor_election_pg.py
           tests/integration/test_election_fence_pg.py
           tests/integration/test_cache_generations_pg.py
+          tests/integration/test_pg_mirrors_pg.py
           tests/integration/test_jobs_pg.py
           tests/integration/test_delete_version_jobs_pg.py
           tests/integration/test_pg_publish_jobs.py

@@ -3281,9 +3281,11 @@ def _draft_statements() -> tuple[Any, Any]:
     sequential: list[bool] = []
 
     class _Reads(RecordingCH):
-        def _read(self, kind: str, sql: str, params: dict[str, Any] | None) -> Any:
+        def _read(
+            self, kind: str, sql: str, params: dict[str, Any] | None, external_data: Any = None
+        ) -> Any:
             sequential.append(sequential_reads_var.get())
-            return ch._read(kind, sql, params)
+            return ch._read(kind, sql, params, external_data)
 
     reads = _Reads()
     asyncio.run(DRAFT_COUNT("o", "n", limit=1001, ch=reads))
