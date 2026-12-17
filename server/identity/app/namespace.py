@@ -27,6 +27,7 @@ from server.auth.grant_claims import account_change, retention_clauses_change
 from server.auth.sharing import PERSONAL_ALIAS, is_collection, is_personal
 from server.core import grant_cache, request_work
 from server.core.ch import CHClient, get_client
+from server.core.ch_params import none_of
 from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import (
@@ -934,9 +935,11 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
     # A collection shows only to whom its grants reach, org admins included;
     # a platform admin sees every one.
     collections_where, params = await collection_clause(input.org)
-    # Always bound, the empty list included, so the hidden list adds no second statement text.
-    where = ["org = {org:String}" + collections_where, "namespace NOT IN {ns_hidden:Array(String)}"]
-    params.update({"org": input.org, "lim": input.limit + 1, "ns_hidden": hidden})
+    # Always bound, the empty list included, so a list that fits one parameter adds no
+    # second statement text.
+    not_hidden, bound = none_of("namespace", hidden, "ns_hidden")
+    where = ["org = {org:String}" + collections_where, not_hidden]
+    params.update({"org": input.org, "lim": input.limit + 1, **bound})
     scope = ("namespace.list", input.org, str(input.active_only), *input.tags)
     if input.cursor:
         where.append("namespace > {after:String}")
@@ -1443,12 +1446,13 @@ async def handle_namespace_browse(
             # LIMIT: whether a row (or a page's other rows) comes back must not spell out
             # a summary the caller may not see. Unknown restrictions match none.
             if hidden is not None:
+                not_hidden, bound = none_of("n.namespace", sorted(hidden), "hidden")
                 match.append(
                     "(toString(n.visibility) = 'public' "
-                    "AND n.namespace NOT IN {hidden:Array(String)} "
+                    f"AND {not_hidden} "
                     f"AND n.namespace IN ({namespace_guides.SUMMARY_MATCH_SQL}))"
                 )
-                params["hidden"] = sorted(hidden)
+                params.update(bound)
             where.append("(" + " OR ".join(match) + ")")
             params["q"] = input.query
         if input.kinds:
