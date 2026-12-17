@@ -183,6 +183,8 @@ def test_a_pinned_token_reaches_only_ops_that_honour_its_scope(op: Any) -> None:
         "erasure.status",
         "erasure.list",
         "erasure.speaker_preview",  # a speaker's words in every user's meetings and chats
+        "erasure.suppressions_list",  # an entry keeps a person out of every user's writes
+        "erasure.suppressions_remove",
         "audit.list",
         "cost.agent_summary",
         "agents.connected",
@@ -392,6 +394,7 @@ def _readers() -> list[Any]:
         event_refs,
         history,
         reads,
+        scope_ended,
         session_briefs,
         worklist,
     )
@@ -422,6 +425,9 @@ def _readers() -> list[Any]:
         session_briefs.listing,
         curation.fetch_timeline,
         profile_search.search_profile,
+        scope_ended.session_runs,
+        scope_ended.scoped_lines,
+        scope_ended.own_scoped_rows,
     ]
 
 
@@ -1018,7 +1024,7 @@ def test_code_ops_under_an_unresolved_scope_are_admitted_and_their_memory_reads_
 ) -> None:
     """A code-index op has a user field and no session field, so under an own_session
     ceiling its scope never resolves; it is admitted (it reaches no user's rows) and a
-    memory read inside it raises the bound refusal."""
+    memory read inside it raises the bound refusal or is not made."""
     token = _auth(read_scope="own_session", read_user_id="u1")
     gates.read_scope(OPERATIONS_BY_NAME[name], token, SimpleNamespace(user_id="u1"))
     with pytest.raises(IdentityIncompleteError):

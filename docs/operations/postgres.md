@@ -26,10 +26,10 @@ ClickHouse.
   in another failure domain, so an acknowledged write survives the loss of the primary.
 - `wal_level = logical` if the database will also feed a replication tool; Loom itself
   does not need it.
-- A lock table with room for 4 × P + 200 locks for each connection Loom holds at once, where
+- A lock table with room for 5 × P + 200 locks for each connection Loom holds at once, where
   P is the memory journal's partition count, about 100 with the default settings: a
   statement on the journal that does not prune its hourly partitions locks each one with its
-  three indexes, and the content keys' 64 partitions with theirs, and its transaction holds
+  four indexes, and the content keys' 64 partitions with theirs, and its transaction holds
   them until it ends
   ([the journal](../architecture/storage-authority.md#the-journal-and-the-vector-stage)).
   Postgres sizes the table as `max_locks_per_transaction` times `max_connections`, so
@@ -462,8 +462,8 @@ running it.
 `GET /v1/health` reports `storage_authority` and, under Postgres, `pg_ok`; with
 `?include=postgres` also a `postgres` block of `standby`, `parked_deliveries`,
 `parked_audits`, `parked_knowledge_deliveries` and `backlog` (each source's pending
-and parked deliveries counted up to `LOOM_PG_BACKLOG_COUNT_CAP`, `capped` past it, the
-oldest one's age and the reading's,
+and parked deliveries, `task_outbox`'s task events among them, counted up to
+`LOOM_PG_BACKLOG_COUNT_CAP`, `capped` past it, the oldest one's age and the reading's,
 [pipeline SLOs](monitoring.md#pipeline-slos)), statements the default answer leaves
 out of a liveness probe. `pg_ok` is false when a query on the request pool got no answer
 within two seconds, every pooled connection busy included. `/v1/health/ready` does not
@@ -479,33 +479,30 @@ and `knowledge.ingest_cancel` answer 503 too, as each reads or commits its job t
 (`loom.knowledge_jobs`); a run stopped by an outage counts that attempt and runs again
 once Postgres answers.
 
-`parked_deliveries` counts every memory delivery with an endless lease: revisions
-committed in Postgres that ClickHouse refused `LOOM_PG_DELIVERY_MAX_ATTEMPTS` times, the
-superseded versions whose cleared payload left nothing to send (below), and the
-deliveries `loom reconcile` holds (`last_error` `held by loom reconcile`) until it
-releases them. One whose `targets` holds none of 1, 2 and 4 has its memory row in
-ClickHouse (its search document too when it gets one), its audit row there or in
-`loom.audit_outbox`, and owes only retirements: 8, its deleted decision's record, which
-`decision.chain` still serves until it is retired; 16, the vectors of the version it
-replaced, which search still finds until they are retired (for a `high` row, its fence
-hides the served model's vectors meanwhile). One out of attempts is not retried; its
-`last_error` in `loom.memory_deliveries` holds the error's type and its ClickHouse code,
-HTTP status or Postgres SQLSTATE, never its text, which may quote the memory. Until it is
-retried or released, one that still owes its memory row (`targets` holds 1) and has a
-payload to send starts every `graph_relink` sweep no later than its commit, so each sweep
-reads every row written since then
+`parked_deliveries` counts every memory delivery with an endless lease: revisions committed
+in Postgres that ClickHouse refused `LOOM_PG_DELIVERY_MAX_ATTEMPTS` times, and the
+superseded versions whose cleared payload left nothing to send (below). One whose `targets`
+holds none of 1, 2 and 4 has its memory row in ClickHouse (its search document too when it
+gets one), its audit row there or in `loom.audit_outbox`, and owes only retirements: 8, its
+deleted decision's record, which `decision.chain` still serves until it is retired; 16, the
+vectors of the version it replaced, which search still finds until they are retired (for a
+`high` row, its fence hides the served model's vectors meanwhile). One out of attempts is
+not retried; its `last_error` in `loom.memory_deliveries` holds the error's type and its
+ClickHouse code, HTTP status or Postgres SQLSTATE, never its text, which may quote the
+memory. Until it is retried or released, one that still owes its memory row (`targets`
+holds 1) and has a payload to send starts every `graph_relink` sweep no later than its
+commit, so each sweep reads every row written since then
 ([delivery](../architecture/storage-authority.md#delivery)). While one owes its memory row
 or search document (`targets` holds 1 or 2), a `memory.search` of its namespace scores it
 from Postgres. While its revision is its key's live head, the search answers with
 `memory.search: writes_parked` in `degraded` when it cannot score it: past the gap's cap
-(`LOOM_PG_SEARCH_OVERLAY_ROWS`), or when the revision has no staged vectors (a reconcile's
-hold has none) or has them under another model. A search with a time field does so for any
-revision that owes its memory row (`targets` holds 1) and whose payload is not cleared
+(`LOOM_PG_SEARCH_OVERLAY_ROWS`), or when the revision has no staged vectors or has them
+under another model. A search with a time field does so for any revision that owes its
+memory row (`targets` holds 1) and whose payload is not cleared
 ([search](../architecture/storage-authority.md#search)). Once what refused them is fixed,
-`loom deliveries release --apply` makes the parked deliveries due again with their
-attempts at 0 (`--org`, and `--namespace` with it, narrow it; without `--apply` it counts
-them). It leaves out the deliveries `loom reconcile` holds, which it releases itself, and
-those whose payload was cleared (below).
+`loom deliveries release --apply` makes the parked deliveries due again with their attempts
+at 0 (`--org`, and `--namespace` with it, narrow it; without `--apply` it counts them). It
+leaves out those whose payload was cleared (below).
 
 A publish that ends its process (out of memory on a huge value) counts as an attempt when a
 lane takes its claim over (`last_error` `stopped mid-publish`): at the limit the revision is
@@ -569,6 +566,26 @@ An audit row retried by the `loom.memory_deliveries` or the `loom.audit_outbox` 
 keeps the time of its first commit, in a window the audit verifier may have passed: its
 publisher queues that window to be verified again
 ([verifier](../features/observability/audit.md#the-verifier-worker)).
+
+### Parked task events
+
+A task event reaches `loom.task_events` through `loom.task_outbox`, sent by the
+`task_event_send` worker ([deliveries](../architecture/storage-layout.md#deliveries)).
+`backlog.task_outbox` counts the events waiting and those parked: refused by ClickHouse
+`LOOM_PG_DELIVERY_MAX_ATTEMPTS` times, each time sent alone. An insert ClickHouse did not
+answer counts no attempt. A parked event holds no cursor: a webhook, `task.updates` or
+`task.watch` cursor of its inbox or poster passes it, and the worker logs it with its org,
+inbox, task and seq. Its `last_error` in `loom.task_outbox` holds the error's type and
+code. This statement retries one:
+
+```sql
+UPDATE loom.task_outbox SET attempts = 0, lease_until = NULL WHERE …
+```
+
+The row keeps `fenced_until`, the time its last send started by, since that send may still
+land: the worker claims the row once the insert bound has passed since then, and an erasure
+waits for it. A retried event lands below the cursors that passed it: `task.history` serves
+it, and those cursors do not.
 
 ## A ClickHouse replica that does not answer
 

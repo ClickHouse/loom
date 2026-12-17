@@ -4609,6 +4609,7 @@ export interface CuratorReports {
   missing?: number;
   incorrect?: number;
   outdated?: number;
+  remove?: number;
   oldest_at?: string | null;
   documents?: CuratorReportedDocument[];
   not_listed?: number;
@@ -5327,6 +5328,8 @@ export interface ErasureRequestInput {
   preview_sha256?: string;
   /** The request's ticket id, shown in erasure.list and erasure.status; never a name or an email. */
   reference?: string;
+  /** For scope_type speaker: the removal request this erasure answers; it reads taken until the erasure finishes. Refused for every other scope. */
+  report_id?: string;
 }
 
 export interface ErasureStepResult {
@@ -5514,6 +5517,55 @@ export interface ErasureStatusOutput {
   found_after_preview?: number | null;
   name_only_not_erased?: number | null;
   deleted_documents_purged?: number | null;
+}
+
+export interface ErasureSuppressionsListInput {
+  org: string;
+  namespace: string;
+  /** Entries per page, 1 to 200; default 50. */
+  limit?: number;
+  /** next_cursor of the previous page. */
+  cursor?: string | null;
+  /** List only the entry of the person with this email; Loom matches the email's hash and stores no email. */
+  person_email?: string;
+}
+
+export interface SuppressionEntryOut {
+  entry_id: string;
+  identifiers: SuppressionIdentifierCounts;
+  erasure_id: string;
+  reference: string;
+  created_at: string; // date-time
+  requester?: string;
+  turns_dropped: number;
+  documents_dropped: number;
+  last_dropped_at?: string | null;
+  retitle_later: boolean;
+}
+
+export interface SuppressionIdentifierCounts {
+  emails: number;
+  slack_user_ids: number;
+  speaker_names: number;
+}
+
+export interface ErasureSuppressionsListOutput {
+  entries: SuppressionEntryOut[];
+  next_cursor?: string | null;
+}
+
+export interface ErasureSuppressionsRemoveInput {
+  org: string;
+  namespace: string;
+  /** The entry id from erasure.suppressions_list. */
+  entry_id: string;
+  /** The entry id again; required. */
+  confirm?: string;
+}
+
+export interface ErasureSuppressionsRemoveOutput {
+  removed: boolean;
+  returns: string;
 }
 
 export interface ExtractionPolicyClearInput {
@@ -8677,7 +8729,7 @@ export interface KnowledgeReportsGetInput {
 export interface KnowledgeReportDetail {
   report_id: string;
   version: number;
-  kind: "missing" | "incorrect" | "outdated";
+  kind: "missing" | "incorrect" | "outdated" | "remove";
   state: "open" | "taken" | "needs_evidence" | "resolved" | "dismissed";
   target_kind?: "" | "memory" | "document";
   target_key?: string;
@@ -8687,6 +8739,10 @@ export interface KnowledgeReportDetail {
   assignee?: string;
   created_at: string; // date-time
   updated_at: string; // date-time
+  /** For a removal request: item (the meeting or thread) or my_words. */
+  remove_what?: string;
+  /** For a removal request: what was done, or why it was declined; none while nothing was. */
+  resolution_action?: ResolutionActionWire | null;
   target_changed?: boolean;
   problem: string;
   suggested_correction?: string;
@@ -8713,6 +8769,19 @@ export interface KnowledgeReportDetail {
   target_session_id?: string;
   /** For a report with no target: the search its reporter named; none when they named none. */
   search?: KnowledgeReportSearchServed | null;
+  /** To the namespace's admins, for a removal request: the reporter's verified email; empty when they have none. */
+  requester_email?: string;
+  /** To the namespace's admins, for a removal request about a decision: the address of the meeting or thread it cites; empty when it cites none. */
+  cited_document?: string;
+}
+
+export interface ResolutionActionWire {
+  /** excluded (out of Loom's reads, restorable), deleted_for_good (a document rule), rule_added (a meeting or thread rule), speaker_erasure, or declined. */
+  kind: "excluded" | "deleted_for_good" | "rule_added" | "speaker_erasure" | "declined";
+  /** The rule id (r_<n>) for rule_added and, optionally, deleted_for_good; the erasure id for speaker_erasure; empty otherwise. */
+  ref?: string;
+  /** For declined: why, shown to the requester. */
+  reason?: string;
 }
 
 export interface KnowledgeReportSearchServed {
@@ -8746,7 +8815,7 @@ export interface KnowledgeReportsListInput {
   org: string;
   namespace: string;
   states?: Array<"open" | "taken" | "needs_evidence" | "resolved" | "dismissed">;
-  kinds?: Array<"missing" | "incorrect" | "outdated">;
+  kinds?: Array<"missing" | "incorrect" | "outdated" | "remove">;
   target_kind?: "" | "memory" | "document";
   target_key?: string;
   assignee?: string;
@@ -8765,7 +8834,7 @@ export interface KnowledgeReportsListInput {
 export interface KnowledgeReport {
   report_id: string;
   version: number;
-  kind: "missing" | "incorrect" | "outdated";
+  kind: "missing" | "incorrect" | "outdated" | "remove";
   state: "open" | "taken" | "needs_evidence" | "resolved" | "dismissed";
   target_kind?: "" | "memory" | "document";
   target_key?: string;
@@ -8775,6 +8844,10 @@ export interface KnowledgeReport {
   assignee?: string;
   created_at: string; // date-time
   updated_at: string; // date-time
+  /** For a removal request: item (the meeting or thread) or my_words. */
+  remove_what?: string;
+  /** For a removal request: what was done, or why it was declined; none while nothing was. */
+  resolution_action?: ResolutionActionWire | null;
 }
 
 export interface KnowledgeReportTarget {
@@ -8802,6 +8875,28 @@ export interface KnowledgeReportsListOutput {
   targets?: KnowledgeReportTarget[];
   /** True when more reports, or with `group_by` more reported revisions, match than `limit`; narrow the filters to see the rest. */
   truncated?: boolean;
+}
+
+export interface RemovalTarget {
+  /** A transcript's or thread's address, or a Slack or Drive link to it. */
+  source_uri?: string;
+  /** A discussion decision's memory id. */
+  memory_id?: string;
+}
+
+export interface KnowledgeReportsRequestRemovalInput {
+  org: string;
+  namespace: string;
+  target: RemovalTarget;
+  /** item keeps the meeting or thread out of Loom; my_words removes your words from it. */
+  remove_what: "item" | "my_words";
+  /** An optional note for the admins. */
+  note?: string;
+}
+
+export interface KnowledgeReportsRequestRemovalOutput {
+  report_id: string;
+  state: "open" | "taken" | "needs_evidence" | "resolved" | "dismissed";
 }
 
 export interface KnowledgeReportSearch {
@@ -8879,6 +8974,8 @@ export interface KnowledgeReportsUpdateInput {
   resolution_key?: string;
   /** With resolution_kind memory: the agent the row is stored under. */
   resolution_agent?: string;
+  /** For a removal request: what was done; resolves it with no revision. Kind declined goes with action dismiss. */
+  resolution_action?: ResolutionActionWire | null;
   /** Report ids to link. */
   related?: string[];
   /** Refuse when the report changed since this version. */
@@ -9617,6 +9714,8 @@ export interface KnowledgeSourceInspectOutput {
   retention_unreadable?: boolean;
   /** Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; false for other kinds. */
   recording_links?: boolean;
+  /** slack only: the emoji name whose reaction on a thread's first message keeps the thread out of Loom; '' when none is set, for other kinds, and when the source's  */
+  optout_reaction?: string;
   /** Recording source: whether the credential reads meeting participants, as its last sync pass found; `unavailable` names the missing scope; '' for other kinds and  */
   participants?: "" | "available" | "unavailable";
   /** With participants `unavailable`: the scope the credential lacks; '' otherwise. */
@@ -9688,6 +9787,8 @@ export interface KnowledgeSourceEntry {
   retention_unreadable?: boolean;
   /** Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; false for other kinds. */
   recording_links?: boolean;
+  /** slack only: the emoji name whose reaction on a thread's first message keeps the thread out of Loom; '' when none is set, for other kinds, and when the source's  */
+  optout_reaction?: string;
   /** Recording source: whether the credential reads meeting participants, as its last sync pass found; `unavailable` names the missing scope; '' for other kinds and  */
   participants?: "" | "available" | "unavailable";
   /** With participants `unavailable`: the scope the credential lacks; '' otherwise. */
@@ -10082,9 +10183,11 @@ export interface KnowledgeSourceUpdateInput {
   members_notified?: boolean | null;
   /** slack only: channel ids the source holds to check and read again from now, each with its backfill_days before; after a channel turned private, was shared, delet */
   read_again?: string[];
+  /** slack only: an emoji name; a thread whose first message carries it from anyone is not read, and removed with its decisions if stored; an unthreaded message that */
+  optout_reaction?: string | null;
   /** Recording source only: whether citations of its transcripts carry the recording's Zoom share link with no passcode; default unchanged. Turning it on needs confi */
   recording_links?: boolean | null;
-  /** The source's name, to confirm a change that exposes or lets content back in (turning recording links on). */
+  /** The source's name, to confirm a change that exposes or lets content back in (turning recording links on), or to set a Slack source's `optout_reaction`. */
   confirm?: string;
 }
 
@@ -10106,6 +10209,8 @@ export interface KnowledgeSourceUpdateOutput {
   copies_delete_at?: string;
   channels?: KnowledgeSourceChannel[];
   notice?: string;
+  /** Slack only: the opt-out reaction this call stored, '' when it cleared one; null when the call left the reaction as it was, and for other kinds. */
+  optout_reaction?: string | null;
   /** Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode, as in force after the call; false for other ki */
   recording_links?: boolean;
 }
@@ -20399,6 +20504,8 @@ export type OpName =
   | "erasure.request"
   | "erasure.speaker_preview"
   | "erasure.status"
+  | "erasure.suppressions_list"
+  | "erasure.suppressions_remove"
   | "extraction_policy.clear"
   | "extraction_policy.get"
   | "extraction_policy.set"
@@ -20479,6 +20586,7 @@ export type OpName =
   | "knowledge.reports.evidence"
   | "knowledge.reports.get"
   | "knowledge.reports.list"
+  | "knowledge.reports.request_removal"
   | "knowledge.reports.submit"
   | "knowledge.reports.update"
   | "knowledge.restore"
@@ -20942,6 +21050,8 @@ export interface OpMap {
   "erasure.request": { input: ErasureRequestInput; output: ErasureRequestOutput };
   "erasure.speaker_preview": { input: ErasureSpeakerPreviewInput; output: ErasureSpeakerPreviewOutput };
   "erasure.status": { input: ErasureStatusInput; output: ErasureStatusOutput };
+  "erasure.suppressions_list": { input: ErasureSuppressionsListInput; output: ErasureSuppressionsListOutput };
+  "erasure.suppressions_remove": { input: ErasureSuppressionsRemoveInput; output: ErasureSuppressionsRemoveOutput };
   "extraction_policy.clear": { input: ExtractionPolicyClearInput; output: ExtractionPolicyOutput };
   "extraction_policy.get": { input: ExtractionPolicyGetInput; output: ExtractionPolicyOutput };
   "extraction_policy.set": { input: ExtractionPolicySetInput; output: ExtractionPolicyOutput };
@@ -21022,6 +21132,7 @@ export interface OpMap {
   "knowledge.reports.evidence": { input: KnowledgeReportsEvidenceInput; output: KnowledgeReportsEvidenceOutput };
   "knowledge.reports.get": { input: KnowledgeReportsGetInput; output: KnowledgeReportsGetOutput };
   "knowledge.reports.list": { input: KnowledgeReportsListInput; output: KnowledgeReportsListOutput };
+  "knowledge.reports.request_removal": { input: KnowledgeReportsRequestRemovalInput; output: KnowledgeReportsRequestRemovalOutput };
   "knowledge.reports.submit": { input: KnowledgeReportsSubmitInput; output: KnowledgeReportsSubmitOutput };
   "knowledge.reports.update": { input: KnowledgeReportsUpdateInput; output: KnowledgeReportsUpdateOutput };
   "knowledge.restore": { input: KnowledgeRestoreInput; output: KnowledgeRestoreOutput };
@@ -21485,6 +21596,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "erasure.request", group: "erasure", method: "request", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "erasure.speaker_preview", group: "erasure", method: "speakerPreview", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 20000, audit: true, readOnly: false, clientTimeoutMs: 60000 },
   { name: "erasure.status", group: "erasure", method: "status", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 25, audit: false, readOnly: true },
+  { name: "erasure.suppressions_list", group: "erasure", method: "suppressionsList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false },
+  { name: "erasure.suppressions_remove", group: "erasure", method: "suppressionsRemove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "extraction_policy.clear", group: "extraction_policy", method: "clear", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
   { name: "extraction_policy.get", group: "extraction_policy", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true },
   { name: "extraction_policy.set", group: "extraction_policy", method: "set", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
@@ -21565,6 +21678,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.reports.evidence", group: "knowledge", method: "reportsEvidence", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "knowledge.reports.get", group: "knowledge", method: "reportsGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: true },
   { name: "knowledge.reports.list", group: "knowledge", method: "reportsList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
+  { name: "knowledge.reports.request_removal", group: "knowledge", method: "reportsRequestRemoval", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.reports.submit", group: "knowledge", method: "reportsSubmit", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.reports.update", group: "knowledge", method: "reportsUpdate", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "knowledge.restore", group: "knowledge", method: "restore", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false, clientTimeoutMs: 300000 },
@@ -21588,7 +21702,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.set_retention", group: "knowledge", method: "sourceSetRetention", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.set_rules", group: "knowledge", method: "sourceSetRules", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.sync_now", group: "knowledge", method: "sourceSyncNow", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
-  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "read_again": "", "recording_links": "", "confirm": ""} },
+  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "read_again": "", "recording_links": "", "confirm": "", "optout_reaction": ""} },
   { name: "knowledge.source.worker.claim", group: "knowledge", method: "sourceWorkerClaim", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false },
   { name: "knowledge.source.worker.commit", group: "knowledge", method: "sourceWorkerCommit", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.source.worker.put", group: "knowledge", method: "sourceWorkerPut", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false },

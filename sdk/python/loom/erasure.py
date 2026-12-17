@@ -43,6 +43,7 @@ def speaker_request_from_preview(
     include_naming_decisions: bool = False,
     retitle_later: bool = True,
     reference: str = "",
+    report_id: str = "",
 ) -> dict[str, Any]:
     """The erasure.request body (without `org`) that erases what a speaker preview
     answered. `preview` is {"request": <the speaker_preview body>, "answer": <its answer>},
@@ -51,8 +52,9 @@ def speaker_request_from_preview(
     the erasure keeps; every other title it may rewrite is rewritten (a Slack channel's
     name is never sent: Slack owns it). The scope names the namespaces the answer
     checked, never those it left unchecked, and each listed document with the names
-    selected in it ([] leaves it out). ValueError for a token that names no title of the
-    preview, before anything is sent."""
+    selected in it ([] leaves it out). `report_id` names the removal request the erasure
+    answers: the erasure takes it and resolves it when it finishes. ValueError for a token
+    that names no title of the preview, before anything is sent."""
     request = preview.get("request") or {}
     answer = preview.get("answer") or {}
     given = request.get("identifiers") or {}
@@ -94,7 +96,7 @@ def speaker_request_from_preview(
         "include_naming_decisions": include_naming_decisions,
         "retitle_later": retitle_later,
     }
-    return {
+    body = {
         "scope_type": "speaker",
         # Compact, in this key order, as the dashboard's builder writes it.
         "scope_value": json.dumps(scope, separators=(",", ":"), ensure_ascii=False),
@@ -102,6 +104,7 @@ def speaker_request_from_preview(
         "preview_sha256": str(answer.get("preview_sha256") or ""),
         "reference": reference,
     }
+    return {**body, "report_id": report_id} if report_id else body
 
 
 class ErasureClient:
@@ -140,6 +143,7 @@ class ErasureClient:
         include_naming_decisions: bool = False,
         retitle_later: bool = True,
         reference: str = "",
+        report_id: str = "",
     ) -> dict[str, Any]:
         """Erase the words a speaker preview answered: posts
         `speaker_request_from_preview(...)`. The answer is `in_progress`; follow it with
@@ -152,6 +156,7 @@ class ErasureClient:
             include_naming_decisions=include_naming_decisions,
             retitle_later=retitle_later,
             reference=reference,
+            report_id=report_id,
         )
         return await self._agent.transport.post(
             "/v1/erasure.request", {"org": self._agent.org, **body}
@@ -268,6 +273,42 @@ class ErasureClient:
             if value:
                 payload[key] = {ns: dict(by_uri) for ns, by_uri in value.items()}
         return await self._agent.transport.post("/v1/erasure.speaker_preview", payload)
+
+    async def suppressions_list(
+        self,
+        *,
+        namespace: str,
+        person_email: str = "",
+        limit: int = 50,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
+        """The words speaker erasures keep out of `namespace`'s later syncs: one entry per
+        erased person, newest first, with its erasure, date, reference and counts, never
+        an identifier. `person_email` lists only that person's entry (Loom matches the
+        email's hash). Pass the answer's `next_cursor` as `cursor` for the next page."""
+        payload: dict[str, Any] = {"org": self._agent.org, "namespace": namespace, "limit": limit}
+        if person_email:
+            payload["person_email"] = person_email
+        if cursor:
+            payload["cursor"] = cursor
+        return await self._agent.transport.post("/v1/erasure.suppressions_list", payload)
+
+    async def suppressions_remove(
+        self, *, namespace: str, entry_id: str, confirm: str
+    ) -> dict[str, Any]:
+        """Stop keeping one erased person's words out of `namespace`'s later syncs.
+        `confirm` is the entry id again. Documents already rewritten stay as they are;
+        the answer's `returns` says what comes back. `removed` is False for an entry
+        already removed."""
+        return await self._agent.transport.post(
+            "/v1/erasure.suppressions_remove",
+            {
+                "org": self._agent.org,
+                "namespace": namespace,
+                "entry_id": entry_id,
+                "confirm": confirm,
+            },
+        )
 
     # Last in the class: below it `list` names this method in annotations.
     async def list(

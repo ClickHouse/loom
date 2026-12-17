@@ -2787,6 +2787,24 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeReportsEvidenceOutput>, crate::CallFailure> {
         self.call("knowledge.reports.evidence", &request, options)
     }
+    /// Call `knowledge.reports.request_removal`.
+    pub fn knowledge_reports_request_removal(
+        &self,
+        request: crate::KnowledgeReportsRequestRemovalInput,
+    ) -> Result<crate::KnowledgeReportsRequestRemovalOutput, crate::Error> {
+        self.knowledge_reports_request_removal_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.reports.request_removal` with per-request options and metadata.
+    pub fn knowledge_reports_request_removal_with_options(
+        &self,
+        request: crate::KnowledgeReportsRequestRemovalInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeReportsRequestRemovalOutput>, crate::CallFailure>
+    {
+        self.call("knowledge.reports.request_removal", &request, options)
+    }
     /// Call `knowledge.corrections.open`.
     pub fn knowledge_corrections_open(
         &self,
@@ -3912,6 +3930,40 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::ErasureSpeakerPreviewOutput>, crate::CallFailure> {
         self.call("erasure.speaker_preview", &request, options)
+    }
+    /// Call `erasure.suppressions_list`.
+    pub fn erasure_suppressions_list(
+        &self,
+        request: crate::ErasureSuppressionsListInput,
+    ) -> Result<crate::ErasureSuppressionsListOutput, crate::Error> {
+        self.erasure_suppressions_list_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `erasure.suppressions_list` with per-request options and metadata.
+    pub fn erasure_suppressions_list_with_options(
+        &self,
+        request: crate::ErasureSuppressionsListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::ErasureSuppressionsListOutput>, crate::CallFailure> {
+        self.call("erasure.suppressions_list", &request, options)
+    }
+    /// Call `erasure.suppressions_remove`.
+    pub fn erasure_suppressions_remove(
+        &self,
+        request: crate::ErasureSuppressionsRemoveInput,
+    ) -> Result<crate::ErasureSuppressionsRemoveOutput, crate::Error> {
+        self.erasure_suppressions_remove_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `erasure.suppressions_remove` with per-request options and metadata.
+    pub fn erasure_suppressions_remove_with_options(
+        &self,
+        request: crate::ErasureSuppressionsRemoveInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::ErasureSuppressionsRemoveOutput>, crate::CallFailure> {
+        self.call("erasure.suppressions_remove", &request, options)
     }
     /// Call `cost.summary`.
     pub fn cost_summary(

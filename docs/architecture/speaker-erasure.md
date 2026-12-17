@@ -303,8 +303,49 @@ written on the document's wait row first. A key that purge leaves unconfirmed fa
 mining try: each later try purges the keys the row names with those it finds, and so
 does the release.
 
-Entries stay until a namespace erasure or the org's deletion removes them
-(`speaker_suppressions.delete`); no TTL, since a re-sync would bring the person back.
+Entries stay until an admin removes one ([words kept out](#words-kept-out)), or a
+namespace erasure or the org's deletion removes them (`speaker_suppressions.delete`); no
+TTL, since a re-sync would bring the person back.
+
+## Words kept out
+
+An entry (`loom.speaker_suppressions`, one per erasure and namespace, id
+`sx_<12 hex>`) holds the erasure id, the reference, the person's identifiers as
+`person_hash` values, the narrowed and retitled documents' hashes, the decision reach,
+the identifier counts and its state, `active` or `removed`. It holds no identifier in
+clear and no requester: it has no TTL, and the ledger row that names the requester
+leaves at 90 days.
+
+`erasure.suppressions_list` (`server/erasure/app/suppressions.py`) pages a namespace's
+active entries newest first, by `(created_at, entry_id)`, under a cursor bound to the
+namespace and to the hash of `person_email`, so a cursor pages no other list. Find by
+email filters on `has(email_sha256, person_hash(org, 'email', email))`; the email is
+neither stored nor logged. Per page it reads:
+
+| Read                                  | From                                                    | What                                                                                                                                                                                 |
+| ------------------------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `speaker_suppressions.page`           | the entries, `FINAL`, `state = 'active'`                | the page, one row more than the limit                                                                                                                                                |
+| `speaker_suppressions.dropped_counts` | `loom.audit_log`, prefix `(org, namespace, event_type)` | per entry, the turns and documents of its `speaker.suppressed` rows, each document once at its largest drop (a Slack thread written again writes a row each time), and the last drop |
+| `ledger.speaker_requesters`           | `loom.erasure_requests` by `id`, live rows only         | each erasure's requester and scope namespaces                                                                                                                                        |
+
+There is no counter table: the audit rows are the record, and an entry's rows sit under
+one prefix. A mirrored source's drops are filed under its mirror, so they count for no
+entry, as no other figure counts a mirror. The requester is served only where
+`speaker_authz.saga_visible` admits the caller to that erasure, its rule applied to the
+page's scopes at once (`visible_scopes`: one view read, at most one `row_in_scope` per
+namespace): every namespace admin reads an entry's erasure id and reference, but the
+requester belongs to the saga's record, which `erasure.status` serves by that rule.
+
+`erasure.suppressions_remove` takes `confirm` equal to the entry id (`CONFIRM_REQUIRED`
+otherwise) and writes the entry's next version with every column copied, `state`
+`removed`, `removed_by` and `removed_at`; an entry already removed answers
+`removed: false`. Every suppressor read takes `state = 'active'`, so the next discussion
+write whose gate opens stores the person's turns. A document already rewritten stays
+rewritten: Loom keeps no copy of the turns it removed, and only the source can send them
+again. The release of a legal hold reads an entry in any state (`speaker_suppressions.entry`),
+so a document that waits for the erasure is still erased on release. A removed entry no
+longer counts toward `MAX_ACTIVE_ENTRIES`. The op is audited with the entry id, and is
+hidden from MCP: a namespace admin removes an entry on the dashboard or the CLI.
 
 ## Legal holds and release
 
@@ -340,3 +381,7 @@ runs migration 261 (`machines.fleet_at`); until then `erasure.request` answers 5
 speaker saga as an unknown scope: memory intake in the org waits until it abandons the
 saga, and N-1 applies no suppression entry
 ([rolling upgrades](rolling-upgrades.md), rule 386).
+
+`erasure.suppressions_list` and `erasure.suppressions_remove` need no migration. A build
+N-1 answers both as an unknown operation; it reads only `state = 'active'` entries, so a
+removal applies on both builds ([rolling upgrades](rolling-upgrades.md), rule 390).

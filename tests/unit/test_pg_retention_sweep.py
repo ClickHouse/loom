@@ -22,7 +22,7 @@ import pytest
 from pydantic import ValidationError
 
 from server.auth import pg_attempts
-from server.core import content_deliveries, election_fence, idempotency, pg
+from server.core import content_deliveries, election_fence, idempotency, jobs, pg
 from server.knowledge.store import pg_documents, pg_jobs, pg_uploads
 from server.memory.store import pg_delete_checks, pg_memory
 from server.observability import pg_pipeline
@@ -519,7 +519,9 @@ def test_each_workers_cursor_at_its_widest_fits_max_cursor(worker: str) -> None:
     import importlib
 
     mod = importlib.import_module(worker)
-    widest = 253402300799  # 9999-12-31T23:59:59Z
+    # A sweep deletes only rows whose key has passed, so its cursor and its rescan times are
+    # past wall times: at their widest, 16 digits of microseconds and 10 of seconds.
+    widest = 9_999_999_999  # 2286-11-20T17:46:39Z
     states = {
         s.name: pg_sweep._State(widest * 10**6 + 999999, widest, widest) for s in mod.sweeps()
     }
@@ -570,6 +572,17 @@ def _fake_worker_stores(monkeypatch: pytest.MonkeyPatch, rows: int) -> dict[str,
         d, a = fake(f"{module.__name__}.{delete}", rows)
         monkeypatch.setattr(module, delete, d)
         monkeypatch.setattr(module, age, a)
+    # The publish kinds' sweeps, which name their kind.
+    jobs_delete, jobs_age = fake("server.core.jobs.sweep", rows)
+
+    async def sweep_jobs(kind: str, keep_s: float, *, limit: int, after: Any, states: Any) -> Any:
+        return await jobs_delete(limit, after)
+
+    async def finished_age(kind: str, keep_s: float, *, after: Any, states: Any) -> float:
+        return await jobs_age(after)
+
+    monkeypatch.setattr(jobs, "sweep", sweep_jobs)
+    monkeypatch.setattr(jobs, "finished_age", finished_age)
 
     async def no_stats(*_: Any, **__: Any) -> Any:
         calls.setdefault("stats", []).append(1)
@@ -593,6 +606,7 @@ def _fake_worker_stores(monkeypatch: pytest.MonkeyPatch, rows: int) -> dict[str,
                 "swept_content",
                 "swept_delete_checks",
                 "expired_delete_checks",
+                "swept_conversation_threads_jobs",
             ],
         ),
         (
@@ -621,6 +635,7 @@ async def test_a_worker_pass_reports_its_outcome_and_idles_once_caught_up(
 
 
 async def test_the_delivery_passes_issue_no_sweep(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.core import org_registry
     from server.knowledge.app import pg_delivery as knowledge_publish
     from server.knowledge.workers import pg_delivery as knowledge_delivery
     from server.memory.app import pg_delivery as memory_publish
@@ -638,6 +653,11 @@ async def test_the_delivery_passes_issue_no_sweep(monkeypatch: pytest.MonkeyPatc
     async def nothing_due(_limit: int) -> tuple[int, int, int]:
         return 0, 0, 0
 
+    async def no_jobs(*_: Any, **__: Any) -> tuple[None, list[jobs.Job]]:
+        return None, []
+
+    monkeypatch.setattr(org_registry, "work_refused", none)
+    monkeypatch.setattr(jobs, "claim_spread", no_jobs)
     monkeypatch.setattr(memory_delivery, "_read_backlog", none)
     monkeypatch.setattr(knowledge_delivery, "_read_backlog", none)
     monkeypatch.setattr(pg_memory, "claim_due", none)

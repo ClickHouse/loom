@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -27,12 +28,16 @@ from server.core.errors import (
 )
 from server.knowledge.api.models_sources import KnowledgeSourceSetRulesInput
 from server.knowledge.app import document_removals, source_controls, source_rules
+from server.knowledge.app import source_governance as gov
 from server.knowledge.app import source_set_rules as op
 from server.knowledge.app import sources as source_ops
-from server.knowledge.domain.discussion import ItemMeta
+from server.knowledge.domain import slack as slack_domain
+from server.knowledge.domain.discussion import ItemMeta, TurnMap
 from server.knowledge.domain.legal_holds import HeldSet
+from server.knowledge.domain.slack import Person
 from server.knowledge.domain.sources import KnowledgeSource
 from server.memory.app import decision_lineage
+from server.workers import pass_context
 from tests.unit.source_governance_fake import NOW, ORG, GovWorld
 
 ADMIN = "human:ana@acme.com"
@@ -280,11 +285,196 @@ def test_a_title_rule_on_parts_past_the_read_head_is_unchecked(
 # ---- refusals ----
 
 
-def test_a_slack_source_takes_no_rule_yet(w: GovWorld) -> None:
+def _slack_scopes(monkeypatch: pytest.MonkeyPatch, scopes: str) -> list[str]:
+    """auth.test answering `scopes` for the stored token; each token it was asked for."""
+    from server.clients import slack
+
+    asked: list[str] = []
+
+    async def auth_test(token: str) -> slack.SlackAuth:
+        asked.append(token)
+        return slack.SlackAuth("T0123ABCD", "https://acme.slack.com/", frozenset(scopes.split(",")))
+
+    monkeypatch.setattr(slack, "auth_test", auth_test)
+    monkeypatch.setattr(slack, "parse_credential", lambda credential: credential)
+    return asked
+
+
+def test_a_slack_source_takes_thread_and_slack_id_rules_with_no_scope_check(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = _slack_scopes(monkeypatch, "channels:history,channels:read")
     w.source(NAME, kind="slack")
+    thread = {
+        "kind": "thread",
+        "value": {"channel_id": "C0123ABCD", "thread_ts": "1733234567.000100"},
+    }
+    person = {"kind": "participant", "value": {"slack_user_id": "U0000ANA1"}}
+    out = call(add=[thread, person])
+    assert sorted(r.kind for r in out.rules) == ["participant", "thread"]
+    assert asked == []
     with pytest.raises(BadConfigError) as e:
-        call(add=[_title("salary")], dry_run=True)
-    assert e.value.to_detail()["reason"] == "kind_not_ready"
+        call(add=[{"kind": "meeting", "value": {"meeting_id": "12345678901"}}], dry_run=True)
+    assert e.value.to_detail()["reason"] == "rule_kind"
+
+
+@pytest.mark.parametrize(
+    ("value", "scopes", "missing", "by"),
+    [
+        (
+            {"email": "ana@acme.com"},
+            "channels:history,channels:read,users:read",
+            "users:read.email",
+            "email address",
+        ),
+        (
+            {"email": "ana@acme.com"},
+            "channels:history,channels:read",
+            "users:read",
+            "email address",
+        ),
+        ({"speaker_name": "Ana"}, "channels:history,channels:read", "users:read", "name"),
+    ],
+)
+def test_a_slack_rule_by_email_or_name_needs_the_scope_that_reads_it(
+    w: GovWorld,
+    monkeypatch: pytest.MonkeyPatch,
+    value: dict[str, str],
+    scopes: str,
+    missing: str,
+    by: str,
+) -> None:
+    asked = _slack_scopes(monkeypatch, scopes)
+    w.source(NAME, kind="slack")
+    with pytest.raises(RuleUncheckableError) as e:
+        call(add=[{"kind": "participant", "value": value}], dry_run=True)
+    assert e.value.to_detail()["missing_scope"] == missing
+    assert f"cannot check people by {by}" in e.value.message
+    assert asked == ["zoom-credential"]  # the stored credential
+    _slack_scopes(monkeypatch, "channels:history,channels:read,users:read,users:read.email")
+    assert call(add=[{"kind": "participant", "value": value}]).rules
+
+
+def test_a_token_slack_refuses_at_the_scope_check_is_credential_refused(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.clients import slack
+
+    async def auth_test(token: str) -> slack.SlackAuth:
+        raise slack.CredentialRefused("auth.test: http_401", status=401)
+
+    monkeypatch.setattr(slack, "auth_test", auth_test)
+    monkeypatch.setattr(slack, "parse_credential", lambda credential: credential)
+    w.source(NAME, kind="slack")
+    with pytest.raises(ValidationError) as e:
+        call(add=[{"kind": "participant", "value": {"email": "ana@acme.com"}}], dry_run=True)
+    assert e.value.extra["code"] == "CREDENTIAL_REFUSED"
+    assert w.rules == []
+
+
+@pytest.mark.parametrize("kind", ["slack", "recording"])
+def test_a_stored_credential_that_no_longer_opens_says_rotate_it(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Fails when an undecryptable credential reaches the vendor as '' and is answered
+    as the vendor's refusal, or when a rule that reads nothing with it is refused."""
+    asked = _slack_scopes(monkeypatch, "channels:history,channels:read,users:read")
+    monkeypatch.setattr(source_ops, "credential_of", lambda src, **_: "")
+    w.source(NAME, kind=kind)
+    person = {"kind": "participant", "value": {"email": "ana@acme.com"}}
+    with pytest.raises(ValidationError) as e:
+        call(add=[person], dry_run=True)
+    assert e.value.extra["code"] == "CREDENTIAL_REFUSED"
+    assert "rotate it first" in e.value.message and asked == []
+    if kind == "slack":
+        by_id = {"kind": "participant", "value": {"slack_user_id": "U0000ANA1"}}
+        assert [r.kind for r in call(add=[by_id]).rules] == ["participant"]
+
+
+# ---- stored Slack days, judged message by message ----
+
+TEAM, CID = "T0123ABCD", "C0123ABCD"
+ANA_ID, BEN_ID = "U0123ABCD", "U0123ABCE"
+PEOPLE = {
+    ANA_ID: Person(ANA_ID, "Ana Lima", "ana@acme.com"),
+    BEN_ID: Person(BEN_ID, "Ben Ode", "ben@acme.com"),
+}
+DAY_AT = NOW - timedelta(days=3)
+
+
+def _slack_day(w: GovWorld, src: KnowledgeSource, day: int, *authors: str) -> tuple[str, TurnMap]:
+    """A stored channel-day of `authors`' messages, as the turn writes it; its turn map."""
+    at = DAY_AT + timedelta(days=day)
+    messages = [
+        {"type": "message", "ts": slack_domain.ts_of(at + timedelta(minutes=n)), "user": who}
+        | {"text": f"message {n}"}
+        for n, who in enumerate(authors)
+    ]
+    rendered = slack_domain.render(
+        messages,
+        item_type="slack_channel_day",
+        channel_id=CID,
+        channel_name="design",
+        team_url="https://acme.slack.com/",
+        thread_ts="",
+        people=PEOPLE,
+    )
+    assert rendered is not None
+    uri = slack_domain.day_address(TEAM, CID, at.date())
+    metadata = {
+        "source_team_id": TEAM,
+        "source_channel_id": CID,
+        "source_channel_name": "design",
+        "source_modified_at": at.isoformat(),
+    }
+    w.doc(src, uri, 3 - day, item_type="slack_channel_day", title=uri, metadata=metadata)
+    return uri, rendered.turn_map
+
+
+def _slack_maps(monkeypatch: pytest.MonkeyPatch, maps: dict[str, TurnMap]) -> None:
+    """The turn maps the store holds, by address; none for an address not in `maps`."""
+    from server.knowledge.store import discussion_turns
+
+    async def turn_maps_many(org: str, keys: Any, **_: Any) -> dict[Any, TurnMap]:
+        return {k: maps[k[1]] for k in keys if k[1] in maps}
+
+    monkeypatch.setattr(discussion_turns, "turn_maps_many", turn_maps_many)
+
+
+def test_stored_slack_days_are_judged_by_their_messages_and_the_sweep_removes_a_whole_one(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a day some of whose messages match is removed whole, when a day with no
+    turn map counts as a match, or when the dry run's hash does not move as a day's
+    messages do."""
+    _slack_scopes(monkeypatch, "channels:history,channels:read,users:read,users:read.email")
+    src = w.source(NAME, kind="slack")
+    a, a_map = _slack_day(w, src, 0, ANA_ID, ANA_ID, BEN_ID)
+    b, b_map = _slack_day(w, src, 1, ANA_ID, ANA_ID)
+    c, _ = _slack_day(w, src, 2, ANA_ID)  # no turn map stored
+    maps = {a: a_map, b: b_map}
+    _slack_maps(monkeypatch, maps)
+    ana = {"kind": "participant", "value": {"email": "ana@acme.com"}}
+    dry = call(add=[ana], dry_run=True)
+    (preview,) = dry.previews
+    assert (preview.matches, preview.partial) == (1, 1)
+    assert (preview.unchecked.count, preview.unchecked.reason) == (1, "no_participant_data")
+    assert {s.title for s in preview.sample} == {a, b}
+    assert dry.would_delete.documents == 1
+    digest = dry.would_delete.preview_sha256
+    _, maps[a] = _slack_day(w, src, 0, ANA_ID, ANA_ID, ANA_ID)  # day A now hers alone
+    again = call(add=[ana], dry_run=True).would_delete
+    assert again.documents == 2 and again.preview_sha256 != digest
+    maps[a] = a_map
+    rule_id = w.rule(src, "participant", ana["value"])
+    w.change(src, "pc_1", cause="rule", next_={"rule_id": rule_id})
+    w.changes[-1]["rule_id"] = rule_id
+    pass_context.begin(gov.WORKER)
+    try:
+        asyncio.run(gov.run_once(stop_at=time.monotonic() + 300))
+    finally:
+        pass_context.clear()
+    assert w.removed() == [b] and w.live(src) == sorted([a, c])
 
 
 def test_a_short_title_names_its_entry(w: GovWorld) -> None:

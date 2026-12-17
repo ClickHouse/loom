@@ -368,6 +368,14 @@ than `namespace`:
   narrowed scope. It reports a coverage gap only when a memory inside the scope names
   the repository's PRs or issues, or when no memory can be checked yet (the org indexes
   no repository, or the link worker is off).
+- Whether a session memory has ended (`fact_scope_ended` on `memory.search`,
+  `memory.list` and `loom_search` with `include_scoped`, the `(session ended)` label of
+  a search hit, `memory.list`'s `applies: "ended"`, and the `scoped_ended` count of a
+  session-start `context.pack`) is judged from the runs inside the scope: the scope's
+  user's runs in the memory's session lineage, under `own_session` that user's runs in
+  the request's session alone. A lineage with no run inside the scope has not ended, and
+  a session id two users write under is one lineage for each of them and one lineage for
+  a caller that reads the whole namespace.
 - `namespace.inventory` counts memories and runs, and the agents, authors and subjects on
   its memory rows, inside the scope; documents and members namespace-wide (as `knowledge.*`
   and `grants.list` read them), and lists records (one per key, whoever wrote it last)
@@ -394,7 +402,10 @@ than `namespace`:
   rather than run as user `-`. Under `own_session`, ops with no session field
   (`cost.summary`, `memory.outcome`) are therefore always refused. The code-index ops
   (`code.*`) carry a user for attribution only and are admitted; a memory read inside
-  them is refused. The agent-use ops (`code.agent_use`, `code.agent_sessions`,
+  them is refused or not made: `code.history` and `code.review_brief` list no linked
+  run, and the `rationale` of `code.review_brief` reads no decision or constraint row
+  ([runs linked to a PR](../features/code-index/history-and-prs.md#runs-linked-to-a-pr)).
+  The agent-use ops (`code.agent_use`, `code.agent_sessions`,
   `code.session_timeline` and the hook's `code.hook_events`) are refused: their rows
   belong to a principal, not to one user. So are `code.repo.remove` and
   `code.repo.remove_all`: retiring an index erases every user's rows in its namespace.

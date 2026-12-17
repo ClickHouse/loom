@@ -320,7 +320,27 @@ OpenAI-compatible endpoint) is no row's failure: after one call, the identity's 
 org's, with no identity header set) are held for `LOOM_INFERENCE_REFUSAL_COOLDOWN_SECONDS`
 with no attempt spent, and the pass records a failed leg naming the org, with the status and
 error code, never the provider's message, which can quote part of the key. A 403 stays each
-row's failure, stored the same short way. Every vector leg filters `embedding_dim > 0`.
+row's failure, stored the same short way. A call the provider did not answer after the
+client's own retries (no connection, a timeout, a 429 or a 5xx) is no row's failure either.
+One text can draw a 5xx or a timeout every time, so the worker then sends a probe, the one
+word `loom`. When the provider answers it, the call's texts were the cause: a batch is
+isolated like any failed batch, and a text the provider does not answer alone is held for 30
+seconds on its own with no attempt spent, while its writer's other rows go on. After an
+answered probe, four such texts send no probe of their own and the fifth does. Any answer
+counts, a refusal such as a 400 included. When the probe goes unanswered, the provider is
+down: the rows whose texts came back are written, the call's other rows are held for 30
+seconds with no attempt spent, the pass starts no other call, and it records a failed leg
+naming the org. Every vector leg filters `embedding_dim > 0`.
+
+A hold, for a refused key, a gateway's refusal or an unanswered probe, applies to the
+writer, not only to the call's rows. The next selections still take the writer's other
+rows and hold them without a call, each with the hold's retry time. The stub statement
+reads the oldest `embedding_worker_batch_size` rows of the newest
+`embedding_worker_batch_size` x 4 by version. A writer held with more newer stubs than
+those selections set aside before the hold ends, about `embedding_worker_batch_size` x (30
+seconds / `embedding_worker_interval_seconds` + 4) for an unanswered probe, 1000 with the
+defaults, keeps the other writers' older rows out of every selection for as long as its
+calls go on being held.
 
 ### Repair walks
 
@@ -3081,9 +3101,12 @@ person. Tags match as stored, case-sensitively.
 - **Ending.** A session row ends once its lineage has had no run open for
   `memory_session_scope_idle_seconds` (default a day): its runs in `loom.agent_runs`,
   those of the lineage's own id and of each session of the lineage that wrote a row
-  read, exist, none is active, and the last ended that long ago. A run opened again in
-  the lineage reopens them. A row written with no session (`-`) and no `lineage:` tag
-  names no lineage and never ends: the runs with no session are every SDK call's. A
+  read, exist, none is active, and the last ended that long ago. The runs read carries
+  the request's read scope: for a request narrowed to one user only that user's runs
+  count, and under `own_session` only that user's runs in the request's session. A run
+  opened again in the lineage reopens them. A row written with no session (`-`) and no
+  `lineage:` tag names no lineage and never ends: the runs with no session are every SDK
+  call's. A
   branch row ends when a pull request from its branch merged at or after the row was
   written, as the code namespace's `code_pr_history` records it, the head branch matched
   in any case (`memory_links.branch_states`, the read the out-of-date marks use):
@@ -3105,9 +3128,9 @@ person. Tags match as stored, case-sensitively.
   a branch, sets `fact_scope_ended` and, on a search hit, the label
   `(session ended)` or `(branch <b> merged)` (the `memory.search` op renders its
   `reader_block` again when a label changed); a session that has not ended reads
-  `(applies to: session of 12 Dec, "<goal>")`, the goal of its newest run, cleaned and cut
-  to 40 characters, only when that run is on the record and its user is in the caller's
-  read scope. `memory.list`'s `applies: "ended"` resolves the namespace's ended lineages
+  `(applies to: session of 12 Dec, "<goal>")`, the goal of its newest run inside the
+  request's read scope, cleaned and cut to 40 characters, only when that run is on the
+  record. `memory.list`'s `applies: "ended"` resolves the namespace's ended lineages
   and merged branches first, from the lines of its newest 1000 scoped rows inside the
   caller's read scope (a full read notes the answer as partial), binds them to its list
   and count reads, and marks every entry it lists ended. What has ended moves with time,
@@ -3120,7 +3143,8 @@ person. Tags match as stored, case-sensitively.
   deadline that cuts it leaves the pack whole and answers no count. Runs are read through
   `agent_runs`' `session_id` bloom index, a thousand sessions a statement, each session
   under the id its rows store and lowercased; each read is cached a minute per session
-  or branch, and a read that fails ends nothing, answers no weekly count and notes
+  and read scope, or per branch, and a read that fails ends nothing, answers no weekly
+  count and notes
   `fact_scope_unverified` as partial. `context.pack`, prompt recall, `memory.for_file`,
   the default `loom_search` and `memory.ask` read no run and no pull request for it
   beyond the cached merge of the request's own branch.

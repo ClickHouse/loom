@@ -642,6 +642,18 @@ One that nothing keeps waits on its detach, which waits for every snapshot older
 the oldest snapshot's holder (LoomSnapshotHeld, the oldest `xact_start` in
 `pg_stat_activity`), or a lock on the journal as for LoomJournalPartitionRefused.
 
+## LoomTaskEventLateCommit
+
+Under the Postgres authority a task write's COMMIT returned more than `LAG_SECONDS` (3 s)
+after the stamp of an event it wrote, so a cursor reading 3 s behind the clock may have
+passed the event's seq before the event became visible, and skipped it. The write checks
+its oldest stamp before its COMMIT, so the time went to the COMMIT itself, most often a
+synchronous standby's acknowledgement.
+
+First step: the process's `a task event became visible` warning, which names the org,
+inbox, task and seq of each such event, then the standby's replication lag
+(`pg_stat_replication`).
+
 ## LoomSearchWaitDeadline
 
 Reads that found earlier writes not yet in ClickHouse waited past
@@ -670,14 +682,32 @@ First step: ClickHouse's health and its errors for `loom.memory` inserts, then `
 /v1/health?include=postgres` (`postgres.backlog`) and LoomPublishLaneUnheld. Once ClickHouse
 takes inserts again the lanes publish the backlog with no other step.
 
+## LoomTaskEventsBehind
+
+The oldest task event not yet in ClickHouse has been older than
+`taskEventsOldestPendingSeconds` for 5 minutes, or no process has read the task outbox for
+`backlogNotReadSeconds` while the release exports its telemetry. Under the Postgres
+authority a task event cursor (a webhook, `task.updates`, `task.watch`) stops before its
+inbox's or poster's oldest event not sent, so those cursors stop until it lands: ClickHouse
+does not answer the `task_event_send` worker's inserts, or the worker does not run or cannot
+read the outbox. Only that worker reads it, so the alert has a `source` label when no
+reading came.
+
+First step: the `task_event_send` worker's status and log (its `backlog not read` warning),
+then ClickHouse reachability. In `GET /v1/health?include=postgres`,
+`postgres.backlog.task_outbox` counts the events waiting.
+
 ## LoomDeliveryParked
 
-A delivery is parked for 5 minutes: ClickHouse kept refusing it, or a restore reconcile
-holds it.
+A delivery or a task event is parked for 5 minutes: ClickHouse kept refusing it, or a
+restore reconcile holds a delivery.
 
 First step: the delivery's `last_error`, which says which
 ([storage authority](../architecture/storage-authority.md#delivery)), and
-`parked_deliveries` in `GET /v1/health?include=postgres`.
+`parked_deliveries` in `GET /v1/health?include=postgres`. With `source="task_outbox"` it
+is a task event, logged by the `task_event_send` worker with its org, inbox, task and seq;
+its row in `loom.task_outbox` carries the `last_error`, and a cursor of its scope may
+have passed it ([parked task events](postgres.md#parked-task-events)).
 
 ## LoomDeliveriesIsolated
 
@@ -731,8 +761,8 @@ No process has exported a delivery backlog reading for `backlogNotReadSeconds`, 
 export periods, while the release exports its telemetry: the backlog read fails, no
 delivery pass starts, or two passes start further apart than two export periods.
 
-First step: the `backlog not read` warning in the `pg_delivery` and
-`knowledge_pg_delivery` workers' logs.
+First step: the `backlog not read` warning in the `pg_delivery`, `knowledge_pg_delivery`
+and `task_event_send` workers' logs.
 
 ## LoomMeterUnlanded
 

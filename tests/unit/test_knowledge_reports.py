@@ -55,7 +55,7 @@ from server.memory.store import shared as shared_repo
 from server.operations.base import Role, grant_rank
 
 _EVERY_REPLICA = reports_app.every_replica_stores_reports
-_REQUIRE_FLEET = reports_app._require_fleet
+_REQUIRE_FLEET = reports_app.require_fleet
 
 ORG, NS = "o", "ns"
 
@@ -135,7 +135,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     for name in ("latest", "latest_many", "insert_version", "list_reports", "copies_at"):
         monkeypatch.setattr(reports_store, name, getattr(s, name))
     monkeypatch.setattr(reports_app, "every_replica_stores_reports", AsyncMock(return_value=True))
-    monkeypatch.setattr(reports_app, "_require_fleet", AsyncMock())
+    monkeypatch.setattr(reports_app, "require_fleet", AsyncMock())
     monkeypatch.setattr(shared_repo, "fetch_shared", s.fetch_shared)
 
     @asynccontextmanager
@@ -2291,9 +2291,21 @@ def test_a_build_without_the_reference_fields_does_not_refuse_them() -> None:
     from server.transport import arg_check
 
     new = ("resolution_kind", "resolution_key", "resolution_agent")
-    older = sorted(f for f in KnowledgeReportsUpdateInput.model_fields if f not in new)
+    # That build had no `resolution_action` either: it came later.
+    later = ("resolution_action",)
+    older = sorted(f for f in KnowledgeReportsUpdateInput.model_fields if f not in new + later)
     assert "resolution_revision" in older
     assert [arg_check.closest_field(name, older) for name in new] == [None, None, None]
+
+
+def test_a_build_without_resolution_action_refuses_it_and_writes_nothing() -> None:
+    """A replica one release behind has no `resolution_action`. The name is close to
+    `resolution_kind`, so that replica answers `UNKNOWN_ARGUMENT` and writes nothing: a
+    removal request is never resolved there without the action it records."""
+    from server.transport import arg_check
+
+    older = sorted(f for f in KnowledgeReportsUpdateInput.model_fields if f != "resolution_action")
+    assert arg_check.closest_field("resolution_action", older) == "resolution_kind"
 
 
 @pytest.mark.parametrize("kind", ["memory", "shared", "document"])
@@ -2413,7 +2425,7 @@ def test_a_malformed_reference_is_refused_before_the_gate_and_any_read(
     store: _Store, readers: _Readers, monkeypatch: pytest.MonkeyPatch, sent: dict[str, str]
 ) -> None:
     rid = _missing(monkeypatch)
-    monkeypatch.setattr(reports_app, "_require_fleet", _unread)
+    monkeypatch.setattr(reports_app, "require_fleet", _unread)
     _refused_reference("reference_incomplete", report_id=rid, action="resolve", **sent)
     assert (store.rows[rid]["state"], len(store.inserts)) == ("open", 1)
     assert (readers.memory, readers.documents, store.shared_reads) == ([], [], [])
@@ -2675,7 +2687,7 @@ def test_a_closed_report_refuses_a_reference_for_its_state(
     """The state is checked before the gate and the item read, during a rollout too."""
     rid = _missing(monkeypatch)
     _update(report_id=rid, action="dismiss", reason="Out of scope.")
-    monkeypatch.setattr(reports_app, "_require_fleet", _unread)
+    monkeypatch.setattr(reports_app, "require_fleet", _unread)
     with pytest.raises(ValidationError, match="only by reopen") as refused:
         _update(
             report_id=rid,
@@ -2697,7 +2709,7 @@ def test_an_older_replica_blocks_a_reference(
     at = reports_app.REFERENCE_MIGRATION
     fleet = _Fleet([{"deployment": 0, "schema_version": v} for v in (at - 1, at)])
     monkeypatch.setattr(ch, "get_client", lambda: fleet)
-    monkeypatch.setattr(reports_app, "_require_fleet", _REQUIRE_FLEET)
+    monkeypatch.setattr(reports_app, "require_fleet", _REQUIRE_FLEET)
     rid = _missing(monkeypatch)
     store.shared["policy/refunds"] = _shared_copy(CORRECTED, version=12)
     named = {
@@ -3057,7 +3069,7 @@ def test_a_repeated_filing_keeps_the_first_search(
     gate a first filing with a reference waits for."""
     first = _filed(monkeypatch, hits=[_hit("memory", "policy/refunds")])
     held = store.rows[first]["search"]
-    monkeypatch.setattr(reports_app, "_require_fleet", _unread)
+    monkeypatch.setattr(reports_app, "require_fleet", _unread)
     record.failure = AssertionError("a repeat read the read record")
     other = _search(request_id="another-request", op="search.query", hits=[_hit("memory", "k2")])
     for search in (other, None):
@@ -3162,7 +3174,7 @@ def test_an_older_replica_blocks_a_search_reference(
     at = reports_app.SEARCH_MIGRATION
     fleet = _Fleet([{"deployment": 0, "schema_version": v} for v in (at - 1, at)])
     monkeypatch.setattr(ch, "get_client", lambda: fleet)
-    monkeypatch.setattr(reports_app, "_require_fleet", _REQUIRE_FLEET)
+    monkeypatch.setattr(reports_app, "require_fleet", _REQUIRE_FLEET)
     _as(monkeypatch, "alice")
     filing = {**MISSING, "problem": "No refund policy."}
     sent = _search(hits=[_hit("memory", "policy/refunds")])
@@ -3185,3 +3197,99 @@ def test_an_older_replica_blocks_a_search_reference(
     # enough for it to answer UNKNOWN_ARGUMENT.
     fields = sorted(f for f in KnowledgeReportsSubmitInput.model_fields if f != "search")
     assert arg_check.closest_field("search", fields) is None
+
+
+# ---- removal requests: the domain rule ----------------------------------------------
+
+ERASURE_ID = "3f1c2f0e-7b0a-4c59-9d0e-2a4c8f1e5b77"
+
+
+def test_the_removal_request_migration_constant_names_its_file() -> None:
+    migrations = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
+    name = f"{rules.REMOVAL_REQUEST_MIGRATION:03d}_report_resolution_action.sql"
+    assert [p.name for p in migrations.glob("*_report_resolution_action.sql")] == [name]
+
+
+@pytest.mark.parametrize(
+    ("action", "kind", "ref", "reason"),
+    [
+        ("resolve", "excluded", "", ""),
+        ("resolve", "deleted_for_good", "", ""),
+        ("resolve", "deleted_for_good", "r_7", ""),
+        ("resolve", "rule_added", "r_1", ""),
+        ("resolve", "rule_added", "r_4294967295", ""),
+        ("resolve", "speaker_erasure", ERASURE_ID, ""),
+        ("dismiss", "declined", "", "kept for the audit"),
+        ("dismiss", "declined", "", "x" * rules.DECLINE_REASON_CHARS),
+    ],
+)
+def test_each_resolution_action_that_fits_is_accepted(
+    action: str, kind: str, ref: str, reason: str
+) -> None:
+    rules.check_resolution_action(action, resolution_kind=kind, ref=ref, reason=reason)
+
+
+@pytest.mark.parametrize(
+    ("action", "kind", "ref", "reason"),
+    [
+        # A rule id is r_<n>, n a UInt32 above 0.
+        ("resolve", "rule_added", "r_abc123", ""),
+        ("resolve", "rule_added", "r_0", ""),
+        ("resolve", "rule_added", "r_", ""),
+        ("resolve", "rule_added", "r_4294967296", ""),
+        ("resolve", "rule_added", "", ""),
+        ("resolve", "excluded", "r_1", ""),
+        ("resolve", "excluded", "anything", ""),
+        ("resolve", "deleted_for_good", ERASURE_ID, ""),
+        ("resolve", "speaker_erasure", "r_1", ""),
+        ("resolve", "speaker_erasure", "", ""),
+        ("dismiss", "declined", "", ""),
+        ("dismiss", "declined", "", "   "),
+        ("dismiss", "declined", "r_1", "why"),
+        # The wrong action for the kind.
+        ("dismiss", "excluded", "", ""),
+        ("resolve", "declined", "", "why"),
+        ("take", "excluded", "", ""),
+        # A reason goes with declined alone.
+        ("resolve", "excluded", "", "a note"),
+    ],
+)
+def test_a_resolution_action_that_does_not_fit_is_refused(
+    action: str, kind: str, ref: str, reason: str
+) -> None:
+    with pytest.raises(rules.ReportRefused) as refused:
+        rules.check_resolution_action(action, resolution_kind=kind, ref=ref, reason=reason)
+    assert refused.value.reason == "resolution_action_mismatch"
+
+
+def test_a_stored_action_keeps_its_address_and_reads_without_it() -> None:
+    stored = rules.resolution_action_text("deleted_for_good", "r_7", "", "zoom://acme/abc")
+    assert json.loads(stored) == {
+        "kind": "deleted_for_good",
+        "ref": "r_7",
+        "reason": "",
+        "address": "zoom://acme/abc",
+    }
+    assert rules.parse_resolution_action(stored) == {
+        "kind": "deleted_for_good",
+        "ref": "r_7",
+        "reason": "",
+        "address": "zoom://acme/abc",
+        "saga": "",
+    }
+    assert rules.parse_resolution_action("") is None
+    assert rules.parse_resolution_action("not json") is None
+    served = reports_app.served_action(stored)
+    assert served is not None and served.model_dump() == {
+        "kind": "deleted_for_good",
+        "ref": "r_7",
+        "reason": "",
+    }
+
+
+def test_submit_files_no_removal_request() -> None:
+    """`knowledge.reports.submit` keeps the writer's three kinds: a removal request is
+    asked with `knowledge.reports.request_removal`, a viewer's op."""
+    body = {"org": ORG, "namespace": NS, "kind": "remove", "problem": "Take it out."}
+    with pytest.raises(PydanticValidationError, match="kind"):
+        KnowledgeReportsSubmitInput(**body)

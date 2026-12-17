@@ -2,6 +2,7 @@
 // an erasure of them would change. Imported by path, so it loads with the Erasures tab and
 // not at boot. Types mirror `server/erasure/api/models_speaker.py`.
 import { post } from "../api";
+import { utcDay } from "../lib/format";
 
 export type MatchBasis = "email" | "slack_id" | "name_only";
 
@@ -148,6 +149,9 @@ export interface SpeakerErasureChoices {
   /** The request's ticket id; never the person's name or email. */
   reference: string;
   requester: string;
+  /** The removal request the erasure answers: it takes the request, and resolves it when it
+   *  finishes. */
+  reportId?: string;
 }
 
 /** The `erasure.request` body of a speaker erasure, without `org`. */
@@ -157,6 +161,7 @@ export interface ErasureRequestBody {
   requester: string;
   preview_sha256: string;
   reference: string;
+  report_id?: string;
 }
 
 function added(values: string[], more: string[]): string[] {
@@ -219,6 +224,8 @@ export function speakerRequestFromPreview(answer: SpeakerPreview, choices: Speak
     requester: choices.requester,
     preview_sha256: answer.preview_sha256 ?? "",
     reference: choices.reference,
+    // Only when one is named, as the Python SDK sends it.
+    ...(choices.reportId ? { report_id: choices.reportId } : {}),
   };
 }
 
@@ -239,13 +246,16 @@ function count(n: number, one: string, many: string): string {
 /** A speaker scope as a line reads it: how many identifiers name the person, since the
  *  record holds only their hashes. "a person (2 emails, 1 name)". */
 export function speakerScopeText(scopeValue: string): string {
-  let ids: Record<string, unknown> = {};
   try {
     const parsed = JSON.parse(scopeValue) as { identifiers?: Record<string, unknown> };
-    ids = parsed.identifiers ?? {};
+    return personText(parsed.identifiers ?? {});
   } catch {
     return "a person";
   }
+}
+
+/** How many identifiers of each kind name a person: "a person (1 email, 1 name)". */
+export function personText(ids: Record<string, unknown>): string {
   const n = (k: string) => (typeof ids[k] === "number" ? (ids[k] as number) : 0);
   const parts = [
     n("emails") ? count(n("emails"), "email", "emails") : "",
@@ -266,12 +276,6 @@ export function speakerScopeNamespaces(scopeValue: string): string[] {
   }
 }
 
-/** An erasure requester as a line names it: the erased person's own request is stored
- *  hashed (`person:<hash>`). */
-export function requesterText(requester: string): string {
-  return requester.startsWith("person:") ? "The person (hashed)" : requester;
-}
-
 /** A speaker erasure's counts in one line: "22 documents, 312 turns, 9 decisions". */
 export function speakerCountsText(r: {
   documents_rewritten?: number | null;
@@ -283,4 +287,64 @@ export function speakerCountsText(r: {
     count(r.turns_removed ?? 0, "turn", "turns"),
     count(r.decisions_purged ?? 0, "decision", "decisions"),
   ].join(", ");
+}
+
+/** What a words-kept-out entry kept out: "31 turns kept out of 4 documents since Dec 3,
+ *  2026, last Dec 9, 2026". */
+export function keptOutText(e: SuppressionEntry): string {
+  const kept = `${count(e.turns_dropped, "turn", "turns")} kept out of ${count(e.documents_dropped, "document", "documents")} since ${utcDay(e.created_at)}`;
+  return e.last_dropped_at ? `${kept}, last ${utcDay(e.last_dropped_at)}` : kept;
+}
+
+/** One erased person's words kept out of a namespace's later syncs: `SuppressionEntryOut`.
+ *  It names the person by counts only, never an identifier. */
+export interface SuppressionEntry {
+  entry_id: string;
+  identifiers: { emails: number; slack_user_ids: number; speaker_names: number };
+  erasure_id: string;
+  reference: string;
+  created_at: string;
+  /** The erasure's requester for a caller who may read that erasure; "" otherwise, and
+   *  once its record is past 90 days. */
+  requester: string;
+  /** Each document counted once, at its largest drop. */
+  turns_dropped: number;
+  documents_dropped: number;
+  last_dropped_at: string | null;
+  retitle_later: boolean;
+}
+
+export interface SuppressionsPage {
+  entries: SuppressionEntry[];
+  next_cursor: string | null;
+}
+
+/** What `erasure.suppressions_remove` answers, and the dialog says before it runs. */
+export const SUPPRESSION_RETURNS =
+  "Documents already rewritten stay as they are. Later syncs of meetings and threads that Zoom, Google Drive or Slack still has, and new uploads, will include this person's turns again.";
+
+/** A page of the words kept out in `namespace`, newest first; `personEmail` lists only
+ *  that person's entry (the server matches the email's hash). */
+export function listSuppressions(
+  id: { org: string; namespace: string },
+  opts: { limit?: number; cursor?: string | null; personEmail?: string; signal?: AbortSignal } = {},
+): Promise<SuppressionsPage> {
+  const body: Record<string, unknown> = { org: id.org, namespace: id.namespace, limit: opts.limit ?? 50 };
+  if (opts.cursor) body["cursor"] = opts.cursor;
+  if (opts.personEmail) body["person_email"] = opts.personEmail;
+  return post("/v1/erasure.suppressions_list", body, opts.signal);
+}
+
+/** Let later syncs of `namespace` write this person's turns again; `confirm` is the entry id. */
+export function removeSuppression(
+  id: { org: string; namespace: string },
+  entryId: string,
+  confirm: string,
+): Promise<{ removed: boolean; returns: string }> {
+  return post("/v1/erasure.suppressions_remove", {
+    org: id.org,
+    namespace: id.namespace,
+    entry_id: entryId,
+    confirm,
+  });
 }
