@@ -49,15 +49,6 @@ class Publishing(NamedTuple):
     more: bool = False
 
 
-async def _caller(org: str, namespace: str) -> tuple[str, bool]:
-    """The caller's subject ('' for no person) and whether they are a person who
-    administers the namespace."""
-    auth = reviewers.person()
-    if auth is None:
-        return "", False
-    return auth.subject, await CachedGate(auth, org).admits(namespace, Role.ADMIN)
-
-
 async def publishing_of(org: str, namespace: str, contributors: Sequence[str]) -> Publishing:
     """Who may publish a draft of `namespace` that `contributors` saved, for the caller.
 
@@ -78,11 +69,15 @@ async def publishing_of(org: str, namespace: str, contributors: Sequence[str]) -
         if single_user and reachable_only_locally():
             return Publishing(self_publish=bool(single_user_person()))
         return Publishing(no_publisher(False, 0))
+    # The subject comes from the token, so a role that cannot be read still leaves the
+    # caller out of the publishers named.
+    auth = reviewers.person()
+    subject = auth.subject if auth is not None else ""
     try:
-        subject, admin = await _caller(org, namespace)
+        admin = auth is not None and await CachedGate(auth, org).admits(namespace, Role.ADMIN)
     except Exception as e:  # noqa: BLE001 — a hint must not fail a read or a save that is already written
         log.warning("skill: the role of the caller on %s/%s was not read: %r", org, namespace, e)
-        subject, admin = "", False
+        admin = False
     try:
         rule_on = await review_routes.rule_on(org, namespace)
     except Exception as e:  # noqa: BLE001 — a hint must not fail a read or a save that is already written

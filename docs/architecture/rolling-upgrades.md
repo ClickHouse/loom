@@ -8319,6 +8319,11 @@ those tables in ClickHouse as before.
        `moved`, which its refusal texts do not name; a reload loads N's bundle.
      - A client built from a closed enum of reasons reads `moved` once regenerated; an
        older Rust client fails to parse the restore answer that carries it.
+     - N-1 writes a move's own row once per call, when all its documents have moved; N
+       counts that row for a document only up to a minute after the document's
+       tombstone. A document moved more than a minute before its N-1 call ended reads on
+       N as deleted with no reason: a restore at the source brings it back beside its
+       copy, as on N-1.
 
      A rollback leaves nothing behind. `tests/unit/test_knowledge_restore.py` and
      `tests/unit/test_removal_events_sql.py` check N's side. The mixed-version gate does

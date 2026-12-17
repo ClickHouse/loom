@@ -1114,16 +1114,17 @@ after that (a cancel as the claims are given up, or during the cleanup). A failu
 not one source's (a store that does not answer) is raised once every source of the call has
 answered, after the audit row of those that moved.
 
-A restore where it was answers `moved` from the move's own audit row, written once the
-call's documents have moved. That row counts from the address's tombstone, which the same
-process wrote first (a second earlier, for the clocks' rounding), however late it lands,
-and it outranks every delete row, which counts from a minute before the tombstone. A later
-delete call that found the document already gone, as one from a list read before the move,
-writes a delete row too, and does not hide the move; a move undone before a later delete
-is older than that delete's tombstone, and does not count. A restore finds a plain delete,
-and restores the document, which then stands in both places as after a cut-off move, when
-it runs before the move's row lands or after an audit write that failed (audit writes fail
-open).
+A restore where it was answers `moved` from the move's own audit row, written for each
+document right after its tombstone, under the document's claims, and never again. That
+row counts from the address's tombstone (a second earlier, for the clocks' rounding) until
+a minute after it, and it outranks every delete row, which counts from a minute before the
+tombstone. A later delete call that found the document already gone, as one from a list
+read before the move, writes a delete row too, and does not hide the move; a move undone
+before a later delete is older than that delete's tombstone, and does not count. When the
+row's write fails (audit writes fail open), the move reads as a plain delete: a restore
+where it was brings the document back, and it stands live in both places, as after a
+cut-off move, until a move back or a delete of either copy settles it. A restore that runs
+before the row lands does the same.
 
 The erasure ledger is read for each document twice, as `knowledge.restore` reads it
 (`unfinished_reaching` for the document's namespace and writer, filtered with `may_cover`):

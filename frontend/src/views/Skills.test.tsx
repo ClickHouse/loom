@@ -1484,7 +1484,8 @@ describe("Skills", () => {
     });
     render(<Skills />);
     expect(await screen.findByText("No skills yet")).toBeInTheDocument();
-    const line = "This server runs without sign-in, so skills saved here stay drafts.";
+    const line =
+      "This server runs without sign-in, so a skill saved here stays a draft until an administrator publishes it with a token.";
     expect(screen.getByText(new RegExp(`${line.replace(/\./g, "\\.")}$`))).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "New skill" }));
     const dialog = await screen.findByRole("dialog", { name: "New skill" });

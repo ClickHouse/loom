@@ -153,6 +153,42 @@ async def test_an_admin_keeps_its_own_capture_on_its_own_call_reading_no_rule(
     assert _audited(desk) == [("memory.proposal_accept", "k", True)]
 
 
+async def test_an_unread_rule_refuses_a_batch_that_holds_an_admins_own_proposal(
+    desk: _Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a batch holding an administrator's own capture beside a proposal they
+    made that is no capture passes on a review rule that could not be read, or writes
+    either row; or when the capture decided alone then reads the rule or is not kept."""
+    from server.core.errors import OverloadedError
+    from server.memory.app import review_routes
+    from tests.unit.principals import over_http
+
+    asked: list[str] = []
+
+    async def unread(org: str, namespace: str) -> bool:
+        asked.append(namespace)
+        raise OverloadedError("the namespace's review rule could not be read")
+
+    monkeypatch.setattr(review_routes, "rule_on", unread)
+    own_namespace(monkeypatch, True)
+    said, proposed = "a fact I said", "a fact I proposed"
+    await _seed(
+        desk,
+        _row(1, "said", said, actor="human:alice"),
+        _row(2, "proposed", proposed, actor="human:alice", capture=False),
+    )
+    with over_http(), pytest.raises(OverloadedError):
+        await _decide(ALICE, "accept", {"said": said, "proposed": proposed}, desk)
+    heads = await _heads(desk)
+    assert {key: head["status"] for key, head in heads.items()} == {
+        "said": "proposed",
+        "proposed": "proposed",
+    }
+    with over_http():
+        [kept] = await _decide(ALICE, "accept", {"said": said}, desk)
+    assert (kept.decided, kept.status, asked) == (True, "active", ["n"])
+
+
 async def test_a_writer_keeps_drops_and_reopens_its_captures(
     desk: _Bench, monkeypatch: pytest.MonkeyPatch
 ) -> None:

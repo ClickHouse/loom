@@ -1083,8 +1083,8 @@ def test_saved_line_names_cause_and_remedy(
     assert "Nobody can publish" not in reason and WAITS not in reason
     off = cli_skill.render_saved(_saved(no_publisher="sign_in_off"), 0).splitlines()[1]
     assert off == (
-        "Nobody can publish this draft: the server runs without sign-in, so no caller is a "
-        "person. Turn sign-in on."
+        "Nobody can publish this draft without a token: the server runs without sign-in, so "
+        "a call without one is no person."
     )
 
 
