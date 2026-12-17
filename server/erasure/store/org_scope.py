@@ -33,6 +33,7 @@ from server.erasure.store.mutations import (
     run_lightweight_delete,
     run_mutation,
 )
+from server.memory.domain.pg_followers import lock_late_sql
 from server.settings import settings
 
 # The org-keyed ClickHouse tables whose rows the deletion keeps, and why.
@@ -462,6 +463,17 @@ async def part_residue(org: str) -> int:
     return sum(1 for o in page.objects if object_store.in_scip_scope(o.key, org))
 
 
+def _next_keys(batch: Batch, after: Sequence[str] | None) -> str:
+    """The query of the keys of the next rows of one org ($1, at most $2) in `batch`'s
+    table, past the key `after` ($3...), in key order."""
+    cols = ", ".join(k for k, _ in batch.keys)
+    past = ""
+    if after is not None:
+        casts = ", ".join(f"${n + 3}::text::{t}" for n, (_, t) in enumerate(batch.keys))
+        past = f" AND ({cols}) > ({casts})"
+    return f"SELECT {cols} FROM {batch.table} WHERE org = $1{past} ORDER BY org, {cols} LIMIT $2"
+
+
 def _batch_sql(batch: Batch, after: Sequence[str] | None) -> str:
     """The statement that deletes the next rows of one org ($1, at most $2) in `batch`'s
     table, past the key `after` ($3...), and answers how many, the largest lease left of a
@@ -474,19 +486,11 @@ def _batch_sql(batch: Batch, after: Sequence[str] | None) -> str:
             f"WITH gone AS (DELETE FROM {batch.table} WHERE org = $1 AND $2 > 0 RETURNING 1) "
             "SELECT count(*) AS n, NULL::float8 AS left_s, NULL::text[] AS last FROM gone"
         )
-    cols = ", ".join(keys)
-    past = ""
-    if after is not None:
-        casts = ", ".join(f"${n + 3}::text::{t}" for n, (_, t) in enumerate(batch.keys))
-        past = f" AND ({cols}) > ({casts})"
     last = (
         f"(SELECT ARRAY[{', '.join(f'{k}::text' for k in keys)}] FROM batch "
         f"ORDER BY {', '.join(f'{k} DESC' for k in keys)} LIMIT 1)"
     )
-    pick = (
-        f"batch AS (SELECT {cols} FROM {batch.table} WHERE org = $1{past} "
-        f"ORDER BY org, {cols} LIMIT $2)"
-    )
+    pick = f"batch AS ({_next_keys(batch, after)})"
     joined = " AND ".join(f"d.{k} = b.{k}" for k in keys)
     if batch.table == "loom.memory_deliveries":
         bound = f"${len(keys) + 3 if after is not None else 3}"
@@ -529,6 +533,14 @@ async def delete_pg_batch(
     lease a removed delivery had left (None for none), and the last key deleted, the next
     batch's `after` (None once none was)."""
     args: list[Any] = [org, limit, *(after or [])]
+    if batch.table == "loom.memory_journal":
+        # A partition drop copies a late-stamped row of any org forward under a share lock
+        # on it (`pg_journal._lock_late`). The batch locks its stamped rows first, as an
+        # erasure page does: a copy under way commits before the delete reads, so it is in
+        # this batch or past it, and a later one waits for this commit and copies nothing.
+        keys = ", ".join(f"r.{k}" for k, _ in batch.keys)
+        rows = f"r.org = $1 AND ({keys}) IN ({_next_keys(batch, after)})"
+        await conn.execute(lock_late_sql(rows), *args)
     if batch.table == "loom.memory_deliveries":
         args.append(pg.insert_bound_s())
     row = await conn.fetchrow(_batch_sql(batch, after), *args)

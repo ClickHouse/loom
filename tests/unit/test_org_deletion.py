@@ -148,6 +148,41 @@ def test_a_deliveries_batch_moves_the_audit_row_of_the_journal_row_each_points_a
     assert "audit_outbox" not in org_scope._batch_sql(revisions, ["ns", "7"])
 
 
+async def test_a_journal_batch_locks_its_late_rows_before_it_deletes_them() -> None:
+    """A partition drop copies a late-stamped journal row of any org forward under a share
+    lock on it: the journal's batch locks the stamped rows of the batch it deletes first,
+    as an erasure page does, so no copy lands behind the walk. No other batch locks them."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    class _Conn:
+        async def execute(self, sql: str, *args: Any) -> None:
+            sent.append((sql, args))
+
+        async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any]:
+            sent.append((sql, args))
+            return {"n": 0, "left_s": None, "last": None}
+
+    journal = next(b for b in org_scope.PG_ORG_BATCHES if b.table == "loom.memory_journal")
+    after = ["ns", "7", "2030-01-01 00:00:00+00"]
+    await org_scope.delete_pg_batch(_Conn(), "o", journal, after, 10)
+    [(lock, lock_args), (delete, delete_args)] = sent
+    assert lock.startswith("SELECT 1 FROM loom.memory_journal r WHERE r.delivered_at IS NOT")
+    assert lock.endswith("FOR UPDATE OF r")
+    assert (
+        "r.org = $1 AND (r.namespace, r.seq, r.committed_at) IN (SELECT namespace, seq, "
+        "committed_at FROM loom.memory_journal WHERE org = $1 AND (namespace, seq, "
+        "committed_at) > ($3::text::text, $4::text::bigint, $5::text::timestamptz) "
+        "ORDER BY org, namespace, seq, committed_at LIMIT $2)"
+    ) in lock
+    assert delete == org_scope._batch_sql(journal, after)
+    assert lock_args == delete_args == ("o", 10, *after)
+    sent.clear()
+    for batch in org_scope.PG_ORG_BATCHES:
+        if batch.table != "loom.memory_journal":
+            await org_scope.delete_pg_batch(_Conn(), "o", batch, None, 10)
+    assert not any("FOR UPDATE OF r" in sql for sql, _ in sent)
+
+
 def test_the_batch_moves_audit_rows_by_the_deliveries_audit_bit() -> None:
     from server.memory.store import pg_memory
 

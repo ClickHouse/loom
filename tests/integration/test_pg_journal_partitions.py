@@ -5,10 +5,10 @@ while the journal's lock is held and added by the next pass, a table left out of
 attached again, the partitions past the horizon dropped beside an open read with each
 namespace's floor raised, a delivery's row carried forward before its partition is dropped,
 a marked revision and a row delivered late carried forward, each beside a redaction or a
-purge of it, the late row with its stamp, the boot's pointing of an older build's delivery
-beside a redaction, the lost-version rule across a key's memories, a reconcile that cannot
-count a write a drop took, a pending detach finished before an older partition's, and two
-passes at once."""
+purge of it, the late row also beside an org's deletion and with its stamp, the boot's
+pointing of an older build's delivery beside a redaction, the lost-version rule across a
+key's memories, a reconcile that cannot count a write a drop took, a pending detach finished
+before an older partition's, and two passes at once."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ from typing import Any
 import pytest
 
 from server.core import pg, settings_overrides
+from server.erasure.store import org_scope
 from server.memory.store import pg_journal
 from server.memory.workers import pg_journal_partitions
 from server.settings import settings
@@ -715,6 +716,39 @@ async def test_a_purge_behind_a_late_carry_deletes_the_copy(
         await purging
     finally:
         await carry.close()
+    assert await conn.fetchval("SELECT count(*) FROM loom.memory_journal") == 0
+
+
+async def _walk_journal(org: str, limit: int) -> None:
+    """An org deletion's walk of the journal, one transaction a batch, as the job runs it."""
+    [batch] = [b for b in org_scope.PG_ORG_BATCHES if b.table == "loom.memory_journal"]
+    after = None
+    while True:
+        async with pg.transaction() as c:
+            n, _, after = await org_scope.delete_pg_batch(c, org, batch, after, limit)
+        if n < limit or after is None:
+            return
+
+
+async def test_an_org_deletion_behind_a_late_carry_deletes_the_copy(conn: Any) -> None:
+    """An org deletion's journal batch waits for the row delivered late that a late carry
+    holds, then deletes the row and its copy: no copy lands behind the walk, so its count
+    finds no journal row and the org needs no second round."""
+    import asyncpg
+
+    assert (await pg_journal_partitions.run_pass())["added"] == 49
+    name, at = await _past(conn, 3)
+    await _late_secret(conn, at)
+    carry = await asyncpg.connect(settings.pg_dsn)
+    try:
+        await _carry_late(carry, name)
+        walking = asyncio.create_task(_walk_journal("o", 10))
+        await _waits(conn, walking, "%loom.memory_journal%")
+        await carry.execute("COMMIT")
+        await walking
+    finally:
+        await carry.close()
+    assert "pg:loom.memory_journal" not in await org_scope.pg_counts("o")
     assert await conn.fetchval("SELECT count(*) FROM loom.memory_journal") == 0
 
 
