@@ -1693,9 +1693,14 @@ def _config_relative_files(checkout: Path, config: Path, names: tuple[str, ...])
 def _write_root_member(config: Path, files: tuple[str, ...]) -> Path:
     """Create the covered umbrella's own member beside `config`: it extends
     the umbrella (no references) and lists exactly the files no member covers,
-    so the run reads the same compiler options over only those files."""
+    so the run reads the same compiler options over only those files. The
+    empty `include` is what makes that true: `extends` inherits the
+    umbrella's `include`, which a `files` list alone would only be unioned
+    with, and the run would compile the child-covered files too."""
     return _write_generated(
-        config, ROOT_MEMBER_PREFIX, {"extends": f"./{config.name}", "files": list(files)}
+        config,
+        ROOT_MEMBER_PREFIX,
+        {"extends": f"./{config.name}", "files": list(files), "include": []},
     )
 
 

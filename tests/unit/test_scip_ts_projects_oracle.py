@@ -1005,3 +1005,59 @@ def test_the_oracle_reads_the_compiler_from_a_probe_dir_that_lacks_it(tmp_path: 
         payload = _oracle(tmp_path, str(probe), "tsconfig.json")
     assert payload["fallback"] is None
     assert payload["typescript"]
+
+
+def test_a_generated_residual_config_compiles_only_its_residual_files(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """The residual member reads the umbrella's options over only its own
+    files: the generated config clears the include inherited through
+    `extends`, or tsc compiles the child-covered files in it too."""
+    typescript = _node_and_typescript()
+    if typescript is None:
+        pytest.skip("node or the typescript package is absent")
+    _write(tmp_path, "tsconfig.json", json.dumps({"files": [], "references": [{"path": "hub"}]}))
+    _write(tmp_path, "hub/tsconfig.json", json.dumps({"include": ["child", "residual"]}))
+    _write(tmp_path, "hub/child/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "hub/child/a.ts", "export const a = 1;\n")
+    _write(tmp_path, "hub/residual/r.ts", "export const r = 1;\n")
+    _init_repo(tmp_path)
+    _stub_oracle(
+        monkeypatch,
+        [
+            _entry("tsconfig.json", [], refs=["hub"]),
+            _entry("hub/tsconfig.json", ["hub/child/a.ts", "hub/residual/r.ts"], declares=True),
+            _entry("hub/child/tsconfig.json", ["hub/child/a.ts"], declares=True),
+        ],
+    )
+    members = discover_umbrella_projects(tmp_path)
+    assert members == ["hub/child", "hub"]
+    records = write_plan(tmp_path, members, members)
+    generated = [record[1] for record in records if record[0] == "config"]
+    assert len(generated) == 1
+    config_path = Path(generated[0])
+    config = json.loads(config_path.read_text())
+    assert config["files"] == ["residual/r.ts"]
+    assert config["include"] == []
+    node = shutil.which("node")
+    assert node
+    proc = subprocess.run(
+        [
+            node,
+            str(Path(typescript, "typescript", "bin", "tsc")),
+            "-p",
+            str(config_path),
+            "--listFilesOnly",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+    listed = [
+        Path(line).relative_to(tmp_path).as_posix()
+        for line in proc.stdout.splitlines()
+        if line.startswith(f"{tmp_path}/")
+    ]
+    # the parsed set is exactly the residual files: no child file leaks in
+    assert listed == ["hub/residual/r.ts"]
+    config_path.unlink()
