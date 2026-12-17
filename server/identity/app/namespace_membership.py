@@ -895,7 +895,8 @@ async def _held_roles(auth: Any, org: str, namespaces: list[str]) -> dict[str, s
     from server.auth.authz import CachedGate
     from server.auth.directory import repositories_read_once
 
-    gate, held = CachedGate(auth, org), dict[str, str]()
+    gate = CachedGate(auth, org)
+    held: dict[str, str] = {}
     try:
         # one registry read answers a platform admin's checks of the rows no grant covers
         with repositories_read_once(namespaces):

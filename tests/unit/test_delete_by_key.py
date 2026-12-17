@@ -483,7 +483,7 @@ def test_get_without_a_user_names_the_user_that_holds_the_key(held) -> None:
     out = _get(agent="some-agent")
     assert out.found is False
     assert out.next == (
-        "No row of this key without a user_id; it is live under user_id 'alice': send "
+        "No row of this key without a user_id; it is live under user_id 'alice'. Send "
         "that user_id to read it."
     )
     assert out.model_dump()["next"] == out.next
@@ -535,8 +535,7 @@ def test_delete_of_a_missing_key_says_why_nothing_was_deleted(held, world) -> No
     out = _delete()
     assert (out.tombstoned, out.found) == (False, False)
     assert out.next == (
-        "Nothing deleted. No row of this key without a user_id; it is live under user_id "
-        "'alice': send that user_id to delete it."
+        "Nothing deleted. No row of this key without a user_id; it is live under user_id 'alice'."
     )
     # A delete that named a user is told nothing of another user's row.
     out = _delete(user_id="bob")

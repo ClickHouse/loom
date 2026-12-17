@@ -138,7 +138,8 @@ A join request that is not approved yet gives no access: its role cell reads
 `<role> requested, waiting`. A request for a higher role on a namespace you already
 reach reads `<role> (<higher role> requested, waiting)`. Where the server names the
 admins who can approve, a line under the table lists them. A namespace your token names
-with no grant behind it reads `<role> (token)`, the role the token holds there.
+with no grant behind it reads `<role> (token)`, the role the token holds there, or
+`token` when the server names no role.
 
 The last column is `yes`, `no`, or `-` where the server states nothing: nothing reads
 the row's take-up (a repository, a tracker, or a collection or personal namespace whose

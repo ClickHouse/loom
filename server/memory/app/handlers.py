@@ -392,13 +392,7 @@ async def _held_by_another_user(identity: Any, memory_key: str) -> str:
 
     if identity.user_id != SENTINEL:
         return ""
-    wide = memory_repo.Identity(
-        org=identity.org,
-        namespace=identity.namespace,
-        agent="*",
-        user_id=identity.user_id,
-        session_id=identity.session_id,
-    )
+    wide = identity.model_copy(update={"agent": "*"})
     with traced("ch.query.memory", op="held_by_another_user", memory_key=memory_key):
         row = await memory_repo.get_by_key(
             wide, memory_key, fresh=True, include_expired=False, scope=request_scope()
@@ -407,18 +401,16 @@ async def _held_by_another_user(identity: Any, memory_key: str) -> str:
     return held if held and held != identity.user_id else ""
 
 
-def _held_elsewhere(user_id: str, verb: str) -> str:
-    return (
-        f"No row of this key without a user_id; it is live under user_id {user_id!r}: "
-        f"send that user_id to {verb} it."
-    )
+def _held_elsewhere(user_id: str) -> str:
+    return f"No row of this key without a user_id; it is live under user_id {user_id!r}."
 
 
 async def _get_miss(identity: Any, memory_key: str) -> MemoryGetOutput:
     """memory.get's answer for a key the caller's user holds no row of. A get under the
     `*` agent already read the key across users, so nothing is asked again."""
     held = "" if identity.agent == "*" else await _held_by_another_user(identity, memory_key)
-    return MemoryGetOutput(found=False, next=_held_elsewhere(held, "read") if held else "")
+    why = f"{_held_elsewhere(held)} Send that user_id to read it." if held else ""
+    return MemoryGetOutput(found=False, next=why)
 
 
 def _nothing_deleted(user_id: str, held: str = "") -> MemoryDeleteOutput:
@@ -426,7 +418,7 @@ def _nothing_deleted(user_id: str, held: str = "") -> MemoryDeleteOutput:
     for a call that named no user, the user_id `held` the key is live under."""
     whose = "without a user_id" if user_id == SENTINEL else f"for user_id {user_id!r}"
     why = (
-        _held_elsewhere(held, "delete")
+        _held_elsewhere(held)
         if held
         else f"No live row of this key {whose}, under any agent or session "
         "(deleted already, or never written)."
