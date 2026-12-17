@@ -1,13 +1,19 @@
-"""The platform-admin listings that name no org keep to the orgs that admit the caller.
+"""The platform-admin routes that name no org tell their caller nothing of an org that refuses it.
 
 `bots.list` lists the bots of each org in which the acted-for decision does not refuse
-the caller, each whole. `revocations` leaves out each row that names an org that refuses
-the caller (an org admin removal there, a row whose subject is an end user of that org)
-in its statement, so `limit` counts listed rows, and lists every row that names no org.
-`workers.status` lists under `code_doc_anchors.repositories` the repositories of the orgs
-that admit the caller, and its cap counts listed rows. A decision that cannot be read in
-one org answers 503 for `bots.list` and `revocations`, and leaves `repositories` absent
-from a `workers.status` that still answers. With auth off nothing is left out."""
+the caller, each whole. `revocations` leaves out, in its statement, each row that names
+an org that refuses the caller (an org admin removal there, a row whose subject is an
+end user of that org) and each row of a bot registered there or of one of its agents, so
+`limit` counts listed rows; it lists every other row, an `sa:` subject that is no
+registered bot's among them. `workers.status` lists under
+`code_doc_anchors.repositories` the repositories of the orgs that admit the caller, its
+cap counting listed rows, and serves the text a pass wrote only where every org of the
+namespace directory admits the caller. `ratelimit.set` sets a namespace's limit, which
+applies to that name in every org, only for such a caller. A decision that cannot be
+read in one org answers 503 for `bots.list`, `revocations` and the namespace limit, and
+leaves `repositories` and the pass text out of a `workers.status` that still answers. A
+read that names no org keeps the rows of a suspended org that admits the caller. With
+auth off nothing is left out."""
 
 from __future__ import annotations
 
@@ -920,6 +926,21 @@ def test_the_cut_form_keeps_no_text_a_pass_wrote(
             if _ENTRY_KEYS.get(key, "kept") == "kept":
                 assert shown[key] == value, (name, key)
     assert json.loads(_workers(cut)["knowledge_gaps"]["detail"]) == {"count": 3, "flag": True}
+
+
+def test_a_detail_that_is_no_json_object_is_cut_to_the_empty_text(
+    monkeypatch: pytest.MonkeyPatch, registry: Any
+) -> None:
+    """A detail cut at its bound is no JSON object and still holds a pass's strings.
+    Fails when the cut form serves any of it."""
+    stored = _stored_pass(monkeypatch, "knowledge_gaps", _marked_pass)
+    cut_short = {**stored, "detail": stored["detail"][:-1]}
+    assert _MARK in cut_short["detail"]
+    _passes(monkeypatch, {}, stored=(cut_short,))
+    _refusing(monkeypatch, "globex")
+    answer = _client().get("/v1/admin/workers.status", headers=_as_admin())
+    assert _workers(answer)["knowledge_gaps"]["detail"] == ""
+    assert _MARK not in answer.text
 
 
 # ---- ratelimit.set: a namespace's limit ------------------------------------------

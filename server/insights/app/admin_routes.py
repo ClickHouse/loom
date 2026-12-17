@@ -1344,8 +1344,6 @@ async def admits_found_row(info: AuthInfo | None, org: str) -> bool:
     before it writes. What the cell refuses in an org that admits the subject (a
     suspended org, another cell's, one with no row) and a decision that cannot be read
     raise as they do in `admit_org`."""
-    if info is not None and org != info.org and not info.has_role(Role.PLATFORM_ADMIN):
-        return False  # as `refuse_foreign_org`
     return await _refused_in(info, org) is None
 
 

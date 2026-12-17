@@ -1330,16 +1330,16 @@ read-only scope, lists any tenancy row the directory does not place.
   repository. The text of a worker's pass on `workers.status`, and a namespace's rate
   limit, name no org and hold for every org: the text is served, and the limit set, only
   where every org of the namespace directory admits the subject
-  (`admin_routes.every_org_admits`). Such a read is a call in no one org, so it keeps
-  the rows of a suspended org that admits the subject, and the same read naming that
-  org answers 403 `ORG_SUSPENDED`. Only those with no verified principal (a sign-up, an agent
-  claim, a signed push, a provider's redirect) check the cell alone, and the census
-  lists them. An op whose org field is named otherwise (`from_org`) reaches the same
-  check through `check_authorized`, and a census test lists every such field. A
-  refusal written before the check (malformed JSON, an unknown argument, a validation
-  failure) names no org the cell does not hold in its telemetry or code trace. A unit
-  test lists every route of the app and fails unless it is marked tenancy-checked or
-  org-free.
+  (`admin_routes.every_org_admits`). A platform-admin read that names no org is a call
+  in no one org, so it keeps the rows of a suspended org that admits the subject, and
+  the same read naming that org answers 403 `ORG_SUSPENDED`. Only those with no verified
+  principal (a sign-up, an agent claim, a signed push, a provider's redirect) check the
+  cell alone, and the census lists them. An op whose org field is named otherwise
+  (`from_org`) reaches the same check through `check_authorized`, and a census test
+  lists every such field. A refusal written before the check (malformed JSON, an unknown
+  argument, a validation failure) names no org the cell does not hold in its telemetry
+  or code trace. A unit test lists every route of the app and fails unless it is marked
+  tenancy-checked or org-free.
 - **The CLI declares its orgs.** Every CLI command that connects goes through
   `run_connected`, `connect_checked` or `connect_declared` (`server/cli/_ch.py`), which take
   the orgs the command writes, or why it writes for none. A command that declares an org

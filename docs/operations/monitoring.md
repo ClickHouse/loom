@@ -280,10 +280,10 @@ extracting a deferred batch, indexing a commit.
 - A pass runs for every org, so the text it wrote can name any of them. The route serves
   `last_error`, `namespace` and the strings of `last_outcome` and `detail` with auth off,
   and to a caller that every org of the namespace directory admits. Any other caller
-  (a platform admin on an org's host, or one a cell that requires SCIM provisioning does
-  not hold in every org), and every caller while the orgs or one org's decision cannot
-  be read, gets each row without `last_error` and `namespace`, its outcome and detail cut
-  to their numbers and flags; the state, `last_error_kind` and the counts are served to
+  (a platform admin who is not provisioned in every org of a cell that requires SCIM
+  provisioning), and every caller while the orgs or one org's decision cannot be read,
+  gets each row without `last_error` and `namespace`, its outcome and detail cut to
+  their numbers and flags; the state, `last_error_kind` and the counts are served to
   everyone. The text is then in the server log alone: the supervisor logs each failed
   pass under the worker's name.
 - `/v1/health?include=workers` → `workers_leader.reason` says whether this process holds the
