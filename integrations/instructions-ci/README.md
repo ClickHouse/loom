@@ -11,8 +11,6 @@ Code plugin's `bin/loom-instructions.mjs` with `--ci`, the script the
 `loom-promote` skill runs on a developer's machine
 ([repository instruction files](../../docs/features/memory/repo-instructions.md)).
 
-> **Not a supported ClickHouse product.** Loom should be used at your own risk. [Details](https://github.com/ClickHouse/loom/blob/main/README.md#support)
-
 `memory.instructions_plan` and `memory.instructions_sync`, the ops it calls,
 are experimental. `tests/unit/test_instructions_ci.py` runs each job's script
 against a local git origin, with a stub gh that prints gh 2.87's JSON fields

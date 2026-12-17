@@ -6,8 +6,6 @@ package. Cargo includes these examples in the distributable crate.
 The three basic examples below write, read and delete their own memory keys and knowledge URIs. Installation
 and client configuration are covered in the [SDK README](../README.md#install).
 
-> **Not a supported ClickHouse product.** Loom should be used at your own risk. [Details](https://github.com/ClickHouse/loom/blob/main/README.md#support)
-
 | Example                        | Client   | Demonstrates                                                                           |
 | ------------------------------ | -------- | -------------------------------------------------------------------------------------- |
 | [memory.rs](memory.rs)         | Async    | Memory save, key lookup, lexical search, deletion and absence check                    |

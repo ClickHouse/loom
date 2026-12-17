@@ -4,8 +4,6 @@ Requires an existing indexed code namespace and a token with read access. This e
 dispatches an explicit tool call through `AgentTools` without an agent model. Semantic
 search uses the server's embedding provider. It creates no namespace or memory.
 
-> **Not a supported ClickHouse product.** Loom should be used at your own risk. [Details](https://github.com/ClickHouse/loom/blob/main/README.md#support)
-
 With `@clickhouse/loom` installed:
 
 ```bash

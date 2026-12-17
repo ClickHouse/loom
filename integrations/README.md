@@ -8,8 +8,6 @@ Zed), `loom install --client <name>` writes the config; see
 covers the server-side integrations (Langfuse, ClickStack, framework
 adapters).
 
-> **Not a supported ClickHouse product.** Loom should be used at your own risk. [Details](https://github.com/ClickHouse/loom/blob/main/README.md#support)
-
 ## Supported integrations
 
 | Host                                       | Path                                                                                                 | Lifecycle events                                                                                          | Install                                                                                                                                                      | Runtime                                     | Auth                                                                                           | Tests                                                                                        |

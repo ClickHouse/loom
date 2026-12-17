@@ -5,8 +5,6 @@ by calling the same op again. It writes one question task to the run namespace's
 inbox; a person answers it on the Tasks page or with `loom questions answer`
 ([questions](https://loom.clickhouse.com/docs/features/tasks-and-decisions/#questions)).
 
-> **Not a supported ClickHouse product.** Loom should be used at your own risk. [Details](https://github.com/ClickHouse/loom/blob/main/README.md#support)
-
 With `@clickhouse/loom` installed and an active run (a run id `run.begin` answered):
 
 ```bash

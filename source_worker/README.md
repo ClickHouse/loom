@@ -9,8 +9,6 @@ descriptions, and it acquires and refreshes a token only through
 Resources and operator-approved
 tool mappings use the same size, request, schema and deadline bounds.
 
-> **Not a supported ClickHouse product.** Loom should be used at your own risk. [Details](https://github.com/ClickHouse/loom/blob/main/README.md#support)
-
 The worker package contains no Loom server, database client or indexing code.
 Loom integration, refresh and publication are separate from this package.
 

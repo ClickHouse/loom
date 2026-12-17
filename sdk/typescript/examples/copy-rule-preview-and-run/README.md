@@ -5,8 +5,6 @@ the revision the preview answered. It creates nothing and deletes nothing: the r
 a person saved in the namespace
 ([copy rules](https://loom.clickhouse.com/docs/features/namespaces-and-sharing/#copy-rules)).
 
-> **Not a supported ClickHouse product.** Loom should be used at your own risk. [Details](https://github.com/ClickHouse/loom/blob/main/README.md#support)
-
 With `@clickhouse/loom` installed:
 
 ```bash

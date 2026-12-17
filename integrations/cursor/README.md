@@ -8,8 +8,6 @@ or the MCP config (`loom install --client cursor`, see
 [docs/features/integrations/mcp-clients.md](../../docs/features/integrations/mcp-clients.md));
 the hook is independent of both.
 
-> **Not a supported ClickHouse product.** Loom should be used at your own risk. [Details](https://github.com/ClickHouse/loom/blob/main/README.md#support)
-
 ## Install
 
 `loom install --client cursor --record-sessions` (or a yes to its "Keep full session

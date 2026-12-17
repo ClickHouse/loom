@@ -3,8 +3,6 @@
 The Go client for [ClickHouse Loom](https://loom.clickhouse.com/docs) uses
 `github.com/google/uuid` to generate request IDs and idempotency keys.
 
-> **Not a supported ClickHouse product.** Loom should be used at your own risk. [Details](https://github.com/ClickHouse/loom/blob/main/README.md#support)
-
 This README describes the SDK in this source checkout. The module selected by
 `go get` can have fewer methods and retry options.
 

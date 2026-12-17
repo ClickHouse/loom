@@ -10,8 +10,6 @@ src/Processors/Executors/PipelineExecutor.cpp:298:      ... max_threads ...   âŸ
 loom: 2/2 hits scoped to their enclosing function via code.enclosing, index at c7a9fe7c9f, 180 ms
 ```
 
-> **Not a supported ClickHouse product.** Loom should be used at your own risk. [Details](https://github.com/ClickHouse/loom/blob/main/README.md#support)
-
 ## Why this exists
 
 Some agents cannot be moved off shell grep: prompts do not change the habit,

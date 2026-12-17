@@ -6,8 +6,6 @@ hook scripts and eleven skills, byte for byte (kept in sync by
 `python scripts/codegen/agent_plugin_sync.py`, checked in CI), driven by Codex's
 lifecycle hooks instead of Claude Code's.
 
-> **Not a supported ClickHouse product.** Loom should be used at your own risk. [Details](https://github.com/ClickHouse/loom/blob/main/README.md#support)
-
 What you get once it is installed:
 
 - **A memory primer at session start** — `context.pack`, budgeted (~1,200

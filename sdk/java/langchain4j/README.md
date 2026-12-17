@@ -5,8 +5,6 @@
 the memory id, so the turns a chat memory keeps are also in Loom's transcript and
 `conversation.search`.
 
-> **Not a supported ClickHouse product.** Loom should be used at your own risk. [Details](https://github.com/ClickHouse/loom/blob/main/README.md#support)
-
 Requires Java 17+ and LangChain4j 1.x (built against `langchain4j-core` 1.24.0).
 
 ## Example

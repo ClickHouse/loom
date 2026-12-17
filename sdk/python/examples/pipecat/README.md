@@ -4,8 +4,6 @@
 pipeline. This integration is part of Loom's Python SDK.
 Memory stays in your Loom deployment; the adapter has no local memory store.
 
-> **Not a supported ClickHouse product.** Loom should be used at your own risk. [Details](https://github.com/ClickHouse/loom/blob/main/README.md#support)
-
 The [single-file example](../pipecat_text_memory.py) uses a fixed reply. Recall
 runs before that reply, and capture receives the completed assistant turn after
 it. Pipecat needs no audio or model provider for this example. Loom can still
@@ -54,6 +52,7 @@ from loom import Agent
 from loom.integrations.pipecat import LoomMemoryService
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat_text_memory import CannedReply
+
 
 def memory_pipeline(agent: Agent, user_id: str, conversation_id: str) -> Pipeline:
     memory = LoomMemoryService(agent, user_id=user_id, session_id=conversation_id, defer=False)

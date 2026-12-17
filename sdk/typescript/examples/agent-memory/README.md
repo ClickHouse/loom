@@ -2,8 +2,6 @@
 
 An agent that remembers what a user said, recalls it by meaning, answers with citations (or abstains), and tells loom which memories it used. One file, no framework.
 
-> **Not a supported ClickHouse product.** Loom should be used at your own risk. [Details](https://github.com/ClickHouse/loom/blob/main/README.md#support)
-
 ```bash
 LOOM_BASE_URL=https://loom.example LOOM_API_KEY=… LOOM_ORG=acme node index.mjs
 ```

@@ -6,8 +6,6 @@ the release creates one Deployment, a ClusterIP Service on TCP 8443, a
 NetworkPolicy, a ServiceAccount with no RBAC grants or token mount, and an
 immutable ConfigMap for the proxy. It creates no Ingress or credential objects.
 
-> **Not a supported ClickHouse product.** Loom should be used at your own risk. [Details](https://github.com/ClickHouse/loom/blob/main/README.md#support)
-
 Use Helm 3.16.2 or later and Kubernetes 1.30 or later. Run the chart in a
 dedicated namespace with the Restricted Pod Security Standard enforced and a
 CNI that enforces ingress and egress NetworkPolicy. Both container images are

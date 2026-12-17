@@ -5,7 +5,7 @@ long-term memory, document search and a code index for AI agents, with the dashb
 the HTTP API and the MCP endpoint. It runs on an embedded ClickHouse engine (chDB): no
 Docker, no database to run, and no API key needed to start.
 
-> **Not a supported ClickHouse product.** Loom should be used at your own risk. [Details](https://github.com/ClickHouse/loom/blob/main/README.md#support)
+> **This is not an officially supported ClickHouse product.** Loom should be used at your own risk. [Details](https://github.com/ClickHouse/loom/blob/main/README.md#support)
 
 ## Run it
 

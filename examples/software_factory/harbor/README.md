@@ -4,8 +4,6 @@ Every live study exports reports before its first attempt, after each finalized
 attempt, and at completion. Export reads recorded results and copies artifacts;
 it makes no model requests. Qualification jobs remain separate.
 
-> **Not a supported ClickHouse product.** Loom should be used at your own risk. [Details](https://github.com/ClickHouse/loom/blob/main/README.md#support)
-
 Setup reapplies the pinned SCIP snapshot after parser reconciliation. The final
 audit checks compiler calls against the completed parser declaration spans.
 

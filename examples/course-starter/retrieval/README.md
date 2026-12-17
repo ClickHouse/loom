@@ -4,8 +4,6 @@ Practice passage retrieval and answerability decisions with a synthetic document
 labeled questions. This extends [Lab 2](../README.md#the-labs) on the same local stack,
 without generated answers or a model API key.
 
-> **Not a supported ClickHouse product.** Loom should be used at your own risk. [Details](https://github.com/ClickHouse/loom/blob/main/README.md#support)
-
 ## Prepare the exercise
 
 Complete the existing Lab 2 ingest and search TODOs first. Preserve any work in

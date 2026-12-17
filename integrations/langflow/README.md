@@ -4,7 +4,7 @@ Save and search Loom memory and search knowledge documents through the Python SD
 The component adds no data store. Its namespace and user inputs scope memory calls;
 knowledge search reads documents shared within the configured namespace.
 
-> **Not a supported ClickHouse product.** Loom should be used at your own risk. [Details](https://github.com/ClickHouse/loom/blob/main/README.md#support)
+> **This is not an officially supported ClickHouse product.** Loom should be used at your own risk. [Details](https://github.com/ClickHouse/loom/blob/main/README.md#support)
 
 ## Build an extension wheel
 

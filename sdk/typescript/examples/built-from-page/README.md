@@ -9,8 +9,6 @@ address. It then revises one source, prints the page's `derived_from` states, an
 rebuilds the page over the revision it read, naming the new source revision, which
 clears the mark. It deletes every document it wrote before it exits.
 
-> **Not a supported ClickHouse product.** Loom should be used at your own risk. [Details](https://github.com/ClickHouse/loom/blob/main/README.md#support)
-
 With `@clickhouse/loom` installed, against a Loom with a model provider:
 
 ```bash

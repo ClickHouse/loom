@@ -6,8 +6,6 @@ Python programs and a SQL query against it. Each lab's text, exercises and backg
 are in [the course guide](https://github.com/ClickHouse/loom/blob/main/docs/guides/teaching.md).
 The labs need no model API key. The local laptop route needs no hosted service.
 
-> **Not a supported ClickHouse product.** Loom should be used at your own risk. [Details](https://github.com/ClickHouse/loom/blob/main/README.md#support)
-
 ## Start Loom
 
 **On a laptop with Docker:** install Loom with the

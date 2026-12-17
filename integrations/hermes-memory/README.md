@@ -4,8 +4,6 @@ This experimental native provider gives Hermes three tools for cross-session
 memory in ClickHouse Loom. It uses Hermes's `MemoryProvider` API rather than an
 MCP sidecar. It adds no Python dependencies.
 
-> **Not a supported ClickHouse product.** Loom should be used at your own risk. [Details](https://github.com/ClickHouse/loom/blob/main/README.md#support)
-
 The implementation targets the public provider and credential APIs in Hermes
 0.23.2 and the HTTP memory API in Loom 1.2.0. Offline contract checks use doubles
 for Hermes and HTTP. Native manifest admission, isolated registration and normal

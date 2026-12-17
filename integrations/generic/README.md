@@ -6,8 +6,6 @@ tool that can export a chat to a file (Aider, Continue, OpenCode, JetBrains AI),
 after the session or from that tool's own hook. Continue is no longer actively
 maintained.
 
-> **Not a supported ClickHouse product.** Loom should be used at your own risk. [Details](https://github.com/ClickHouse/loom/blob/main/README.md#support)
-
 ```bash
 LOOM_NAMESPACE=my-namespace integrations/generic/ingest.sh --dry-run session.md
 LOOM_NAMESPACE=my-namespace integrations/generic/ingest.sh session.md

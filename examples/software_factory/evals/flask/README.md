@@ -5,8 +5,6 @@ arms: no Loom, Tree-sitter, tree-sitter with historical memory, SCIP, and SCIP w
 Claude chooses every Loom call. Source revisions, issue text, model, ordinary
 source tools, resource limits and independent tests match across the arms.
 
-> **Not a supported ClickHouse product.** Loom should be used at your own risk. [Details](https://github.com/ClickHouse/loom/blob/main/README.md#support)
-
 These harder issues (4074, 4230, 4642, the suite lock's `primary_tasks`) were
 selected before measuring their solver outcomes. The suite lock holds five more
 (4045, 4575, 4935, 4992, 5014) that only the [corrections study](#conventions)'s
