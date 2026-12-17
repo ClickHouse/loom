@@ -8361,6 +8361,41 @@ those tables in ClickHouse as before.
      the statements, the handlers and the copy on a live Postgres; the mixed-version gate
      does not check this rule.
 
+429. **A delegated token's default asks the gate about a candidate when its pick reaches
+     it** (no migration): for a token with a creator, N-1 asks the gate about every
+     candidate of the default (the token's named claims and, under `*`, each namespace
+     its creator holds a live grant on) at viewer, and about each one it reads at writer,
+     before the pick starts. N asks about a candidate when a step reaches it
+     (`caller_home._among`): the pick, which stops at the first candidate the gate admits
+     for the write, else for the read, and, with no default, the list of the claims the
+     token may read. Both builds pick the same default and list the same names when both
+     answer. They differ while a read the gate makes for a candidate that no step of N
+     reaches cannot be made. For a shared collection among the candidates the gate reads
+     the collection tree, the subject's groups and the grant maps of those groups, of
+     everyone and of the token's agent principal if any (`sharing.roles`). The write steps
+     of such a token's pick ask about no collection, so a token the gate lets write a
+     memory namespace among its candidates is never asked about a collection its claim
+     lists or, under `*`, one its creator holds a grant on: N-1 needs those reads for
+     each default of that token and N needs none of them.
+
+     When one of those reads answers a retry (a 503 or a 504, as the gate raises it), N-1
+     answers the retry to every tool call of the token, whether or not the call names a
+     namespace and `code.*` included, as the transport reads the defaults before it looks
+     at the call's namespace (`mcp_call._bind_caller_identity`), and to `loom_activate`,
+     the `loom` prompt and the `loom://primer` resource. Its `initialize` and
+     `server/discover` answer without their instructions, and an assistant answer that
+     names no namespace answers the retry too. N answers each of them as its pick does:
+     with the default, or with no default and the names the token may read. A service
+     account or personal token minted meanwhile is handed over on both builds: with
+     `saves_to: null` on N-1, and with the default as `saves_to` on N. A failure of the
+     collection tree or the groups read that is no retry refuses the collection on both
+     builds (`sharing.check`), so both pick the same default.
+
+     Nothing is stored, so a rollback needs no step, and on N-1 the retries come back.
+     `tests/unit/test_mcp_default_namespace.py` and
+     `tests/unit/test_default_namespace_gate_property.py` check N's side; the
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
