@@ -9,7 +9,13 @@ import { memoryReadLimits } from "../lib/readScope";
 import { countDocumentDrafts } from "../api/documentDraftCount";
 import { runsBadgeLabel } from "../api/runsNeedYou";
 import { readSession, useAfterPaint, writeSession } from "../lib/afterPaint";
-import { sharedBudgetStatus, sharedReviewCount, sharedSkillDraftCount, sharedUpstreamProbe } from "../lib/sharedReads";
+import {
+  sharedBudgetStatus,
+  sharedHealth,
+  sharedReviewCount,
+  sharedSkillDraftCount,
+  sharedUpstreamProbe,
+} from "../lib/sharedReads";
 import { canAdministerOrgs, hasOrgAdminClaim, hasPlatformAdminClaim, isNamespaceAdmin } from "../lib/role";
 import { useNamespaceRoleRead, type NamespaceRoleRead } from "../lib/namespaceRole";
 import { canCall } from "../lib/canCall";
@@ -411,8 +417,8 @@ export function Sidebar() {
             }),
         );
       }
-      // The two reads below are an admin's, as its drawer is: a viewer's token reaches
-      // them too, and a viewer has no entry that would show their answers.
+      // The reads below are an admin's, as its drawer is: a viewer's token reaches them
+      // too, and a viewer has no entry that would show their answers.
       const drawer = roleHere === "admin";
       if (drawer && canCall("cost.budget_status", roleHere, whoami)) {
         tasks.push(
@@ -422,6 +428,20 @@ export function Sidebar() {
             })
             .catch(() => {
               /* hide */
+            }),
+        );
+      }
+      // The deployment's policy mode, which lists Policies in the drawer: the health answer
+      // is shared and kept a minute, so this asks nothing a page has not already asked.
+      // No answer keeps the mode as it was.
+      if (drawer) {
+        tasks.push(
+          sharedHealth()
+            .then((h) => {
+              if (h && !cancelled) useStore.setState({ policiesOn: policiesChecked(h) });
+            })
+            .catch(() => {
+              /* keep */
             }),
         );
       }

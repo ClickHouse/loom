@@ -1325,7 +1325,7 @@ numbers restart in each namespace, so a hold is addressed by its namespace and i
 | Python     | `agent.client.knowledge.legal_hold_place(...)`, `legal_hold_list`, `legal_hold_get` | `legal_hold_update`, `legal_hold_release`          |
 | TypeScript | `client.call("knowledge.legal_hold.place", ...)`                                    | `client.call("knowledge.legal_hold.release", ...)` |
 | CLI        | `loom holds place`, `loom holds list`, `loom holds show`                            | `loom holds update`, `loom holds release`          |
-| Dashboard  | Admin, Legal holds                                                                  | the hold's panel, **Release…**                     |
+| Dashboard  | Admin, Holds and erasures, Legal holds                                              | the hold's panel, **Release…**                     |
 
 **What waits on a hold.** A background deletion that meets a held document (a sync's
 retirement of a document gone from its store, a removed source's documents, an assigned

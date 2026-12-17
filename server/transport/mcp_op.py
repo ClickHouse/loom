@@ -335,8 +335,9 @@ _INSTEAD: dict[str, str] = {
         "the user, and read the counts with knowledge.source.inspect"
     ),
     "erasure.suppressions_remove": (
-        "a namespace admin removes a words-kept-out entry on the Erasures page, under Words "
-        "kept out after erasures, or with `loom erasure suppressions remove`: tell the user"
+        "a namespace admin removes a words-kept-out entry on the Erasures tab of Holds and "
+        "erasures, under Words kept out after erasures, or with `loom erasure suppressions "
+        "remove`: tell the user"
     ),
     "memory.search": "call loom_search (memory, profile, knowledge and conversations in one call)",
     "memory.recall": "call conversation.search with phrase or thread_id, or loom_search",

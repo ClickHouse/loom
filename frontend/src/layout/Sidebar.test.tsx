@@ -1,4 +1,4 @@
-import { act, render, screen, within } from "../test/rtl";
+import { act, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 
 /** The badge reads leave after paint + idle. This wait goes through the same `afterPaint`,
@@ -247,6 +247,50 @@ describe("Sidebar admin drawer", () => {
     expect(countReview).not.toHaveBeenCalled();
     expect(getBudgetStatus).not.toHaveBeenCalled();
     expect(countNewAgents).not.toHaveBeenCalled();
+  });
+
+  // Fails if the poll stops reading the deployment's policy mode: Policies would keep the
+  // listing the sign-in read gave it after an operator turns policies on or off.
+  it("lists Policies by the policy mode each poll reads, and keeps it when no answer comes", async () => {
+    let mode = "shadow";
+    let up = true;
+    let reads = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (!String(url).endsWith("/v1/health")) return new Response("{}", { status: 500 });
+        reads += 1;
+        return up
+          ? new Response(JSON.stringify({ policy_mode: mode }), { status: 200 })
+          : new Response("{}", { status: 500 });
+      }),
+    );
+    try {
+      seed({ ...viewer, roles: ["WRITER"] }, [row("team-a", "admin")]);
+      useStore.setState({ view: "admin:health", policiesOn: false });
+      render(<Sidebar />);
+      await painted();
+      await waitFor(() => expect(screen.getByRole("link", { name: "Policies" })).toBeInTheDocument());
+      // The next poll after the shared minute reads the mode again.
+      mode = "off";
+      invalidateShared("health");
+      act(() => useStore.setState({ whoami: { ...viewer, roles: ["WRITER"] } }));
+      await painted();
+      await waitFor(() => expect(screen.queryByRole("link", { name: "Policies" })).toBeNull());
+      // A failed read keeps the mode as it was.
+      up = false;
+      mode = "enforce";
+      useStore.setState({ policiesOn: true });
+      invalidateShared("health");
+      act(() => useStore.setState({ whoami: { ...viewer, roles: ["WRITER"] } }));
+      await painted();
+      await waitFor(() => expect(reads).toBe(3));
+      await act(async () => {});
+      expect(useStore.getState().policiesOn).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+      useStore.setState({ policiesOn: false });
+    }
   });
 
   it("an admin claim polls even when list_mine failed", async () => {

@@ -2542,12 +2542,13 @@ shows the same namespace.
   take-back, one a revoked grant caps) is neither landed on nor offered in the picker; the
   token's claims stand in for the list only when it could not be read.
 - **With no namespace selected**, the memory pages and Skills, Graph, the Review queue,
-  Policies, Legal holds and Regression suites, which read only the namespace in use, say so instead of
+  Policies and Regression suites, which read only the namespace in use, say so instead of
   reading, and a `?memory=` link opens no memory. The Library opens the person's own files.
   The header's search lists no documents, profile or memories, only the namespaces under
   **Jump to**, and New and an agent's **Forget its memories** are unavailable, with the
-  reason. Guardrails, Health, the Audit log, Settings and Usage keep what they show of the
-  org and say why their namespace's parts are empty. For an org admin, Health's projection
+  reason. Guardrails, Health, Holds and erasures, the Audit log, Settings and Usage keep
+  what they show of the org and say why their namespace's parts are empty: Holds and
+  erasures opens, and only its Legal holds tab says so. For an org admin, Health's projection
   failures and Usage's breakdown by namespace then cover the org's namespaces they can
   read, with each row's namespace named, and Retry says it reaches across the org.
 - **When the membership read fails**, a link to the saved pick still opens, since the server

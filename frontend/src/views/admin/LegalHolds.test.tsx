@@ -149,13 +149,15 @@ describe("the page's tabs", () => {
     expect(new URLSearchParams(window.location.search).get("tab")).toBe("erasures");
   });
 
-  it("opens the Erasures tab the address names, reading no hold", async () => {
+  // Fails if the header names the namespace over the org's erasures.
+  it("opens the Erasures tab the address names, reading no hold, under the org's badge", async () => {
     seed();
     window.history.replaceState(null, "", "/admin/legal-holds?tab=erasures");
     page();
     expect(screen.getByRole("tab", { name: "Erasures" })).toHaveAttribute("aria-selected", "true");
     expect(await screen.findByText("No erasures yet")).toBeInTheDocument();
     expect(listLegalHolds).not.toHaveBeenCalled();
+    expect(screen.getByText("organization")).toHaveTextContent("organization acme");
   });
 
   it("drops a tab another page left in the address as it opens", async () => {

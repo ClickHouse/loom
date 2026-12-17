@@ -102,7 +102,7 @@ function actionOf(outcome: ExcludeOutcome): ResolutionAction {
  * What an admin does about a removal request while it waits: start a speaker preview of
  * the requester's words, exclude the meeting or thread from its source (or delete it for
  * good, or never read its series), decline it with a reason the requester reads, or record
- * a speaker erasure started from the Erasures page. Each records what was done as the
+ * a speaker erasure started from the Erasures tab of Holds and erasures. Each records what was done as the
  * request's `resolution_action`; the server answers `taken` until Loom has removed the item
  * or the erasure finished, and resolves the request then.
  */

@@ -335,7 +335,7 @@ export function Policies() {
               <EmptyState
                 icon="secure"
                 title="No rules"
-                description="Add a rule to forbid or require an action based on the caller's recent history. Rules take effect once an operator sets the policy mode to shadow or enforce."
+                description="Add a rule to forbid or require an action based on the caller's recent history."
               />
             )}
             {rules !== null && !error && rules.length > 0 && (
@@ -842,10 +842,7 @@ function DecisionsPanel({ version }: { version: number }) {
         />
       }
     >
-      <div className="text-xs text-text-muted mb-3">
-        The ledger of evaluated calls in shadow and enforce mode, newest first. Nothing is written while the mode is
-        off.
-      </div>
+      <div className="text-xs text-text-muted mb-3">The ledger of evaluated calls, newest first.</div>
       {rows === null && !error && (
         <LoadingSkeleton label="Loading decisions">
           <div className="space-y-3">

@@ -108,7 +108,9 @@ export function LegalHolds() {
   // in its namespace, and the holds tab says why it lists none without one.
   const holdNamespace = holdNs || identity.namespace;
   if (hold && holdNamespace) return <HoldPanel holdId={hold} namespace={holdNamespace} all={all} />;
-  const wide = all && hasOrgAdminClaim(whoami) && tab === "holds";
+  // The erasures are the org's; the holds are the namespace's, or every namespace's for an
+  // org admin who asked for all.
+  const wide = tab === "erasures" || (all && hasOrgAdminClaim(whoami));
   return (
     <PageContainer>
       <PageHeader

@@ -396,20 +396,8 @@ async def _drain() -> None:
 def test_health_says_the_policy_mode(monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
     """The dashboard lists Policies only while the deployment checks rules: it reads the
     mode from `GET /v1/health`, which every signed-in page already asks for."""
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
-
-    from server import boot
-    from server.health import health_router
     from server.settings import settings
+    from tests.unit._health_client import health_client
 
-    class _Answering:
-        async def query_one(self, sql: str, params: Any = None) -> dict[str, Any]:
-            return {"one": 1}
-
-    monkeypatch.setattr("server.core.ch.get_client", lambda: _Answering())
-    monkeypatch.setattr(boot, "SKIPPED_PENDING_MIGRATIONS", ())
     monkeypatch.setattr(settings, "policy_mode", mode)
-    app = FastAPI()
-    app.include_router(health_router)
-    assert TestClient(app).get("/v1/health").json()["policy_mode"] == mode
+    assert health_client(monkeypatch).get("/v1/health").json()["policy_mode"] == mode
