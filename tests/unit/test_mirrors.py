@@ -623,6 +623,40 @@ async def test_the_sweep_keeps_every_tier_checkout_an_explicit_entry_does_not_ex
 
 
 @pytest.mark.asyncio
+async def test_the_sweep_keeps_an_entry_s_own_checkout_when_it_excludes_the_tier_that_works_there(
+    monkeypatch, tmp_path
+) -> None:
+    """An entry naming no producer keeps its checkout for clang (`checkout_for`). It
+    excludes clang, so no tier it runs works there, yet the entry configures that checkout:
+    the sweep keeps it and the file in it, and each runnable tier's sibling."""
+    from server.code.store import index as store
+
+    root = tmp_path / "self"
+    monkeypatch.setattr(settings, "code_repos_root", str(root))
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    names = ("checkout-code-cfg", "checkout-code-cfg.python", "checkout-code-cfg.go")
+    for name in names:
+        _old(root / name)
+    kept_file = root / "checkout-code-cfg" / "CMakeCache.txt"
+    kept_file.write_text("")
+    t = time.time() - 2 * mirrors._SWEEP_MIN_AGE_S
+    os.utime(root / "checkout-code-cfg", (t, t))
+
+    class _Repo:
+        async def registry_rows(self) -> list[dict[str, Any]]:
+            return []
+
+    cfg = _Cfg(str(root / "o__cfg.git"), "code-cfg")
+    cfg.scip_checkout_dir = str(root / "checkout-code-cfg")
+    cfg.scip_excluded_producers = ("clang",)
+    monkeypatch.setattr(store, "CodeRepo", _Repo)
+    _repos(monkeypatch, [cfg])
+    assert await mirrors.sweep() == []
+    assert sorted(p.name for p in root.iterdir() if p.is_dir()) == sorted(names)
+    assert kept_file.exists()
+
+
+@pytest.mark.asyncio
 async def test_a_mirror_named_like_a_temp_dir_is_swept_as_a_mirror(monkeypatch, tmp_path) -> None:
     """A self-service name never holds a dot, so such a mirror is no entry's; it
     goes under its own clone lock, and its clone's temp dir under the same."""

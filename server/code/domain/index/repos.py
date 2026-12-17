@@ -248,13 +248,19 @@ def _scalar_repo(config: Settings) -> RepoConfig:
     )
 
 
+def entry_checkout(cfg: RepoConfig) -> str:
+    """The checkout the entry configures: its `scip_checkout_dir`, else the scalar one. The
+    tier it names works there (scip-clang for an entry that names none)."""
+    return cfg.scip_checkout_dir or settings.code_scip_checkout_dir
+
+
 def checkout_for(cfg: RepoConfig, producer: str) -> str:
     """The working tree `producer` indexes for this entry: the entry's checkout for the
     producer it names, a sibling `<checkout>.<producer>` for any other, so two tiers
     never move one tree. An entry that names none keeps its checkout for scip-clang,
     which needs it to be a configured build tree. The dot keeps a sibling from being
     another entry's `checkout-<namespace>`: an entry's namespace has no dots."""
-    base = cfg.scip_checkout_dir or settings.code_scip_checkout_dir
+    base = entry_checkout(cfg)
     if producer == (cfg.scip_producer or "clang"):
         return base
     return sibling_checkout(base, producer)
