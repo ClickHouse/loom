@@ -863,7 +863,7 @@ describe("Conversations: one search box, a phrase in quotes, and Only mine", () 
     await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(6));
     expect(lastSearch()).toEqual({ query: "", opts: expect.objectContaining({ phrase: "retry budget" }) });
 
-    // A closing curly mark opens a part too, as some writing systems quote.
+    // A closing curly mark opens a part too, as some quoting conventions do.
     search("\u201dretry budget\u201d");
     await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(7));
     expect(lastSearch()).toEqual({ query: "", opts: expect.objectContaining({ phrase: "retry budget" }) });
@@ -872,6 +872,17 @@ describe("Conversations: one search box, a phrase in quotes, and Only mine", () 
     search('"retry budget');
     await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(8));
     expect(lastSearch().query).toBe("retry budget");
+    expect(lastSearch().opts.phrase).toBeUndefined();
+
+    // A low mark opens a part, closed by a curly one.
+    search("\u201eretry budget\u201c");
+    await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(9));
+    expect(lastSearch()).toEqual({ query: "", opts: expect.objectContaining({ phrase: "retry budget" }) });
+
+    // A box of marks alone is sent as typed: an empty query would be refused.
+    search('"');
+    await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(10));
+    expect(lastSearch().query).toBe('"');
     expect(lastSearch().opts.phrase).toBeUndefined();
   });
 
@@ -907,7 +918,7 @@ describe("Conversations: one search box, a phrase in quotes, and Only mine", () 
     );
   });
 
-  it("cuts a quoted phrase longer than the server takes after its last whole word", async () => {
+  it("cuts a quoted phrase longer than the server takes at its last word boundary", async () => {
     render(<Conversations />);
     // 269 characters; the 200th falls inside "word30".
     const words = Array.from({ length: 40 }, (_, i) => `word${i}`).join(" ");
@@ -917,6 +928,21 @@ describe("Conversations: one search box, a phrase in quotes, and Only mine", () 
     expect(phrase).toHaveLength(199);
     expect(phrase.endsWith(" word29")).toBe(true);
     expect(words.startsWith(`${phrase} word30`)).toBe(true);
+
+    // With no space in reach, the cut backs up to a word boundary: the 200th character falls
+    // inside "segment18", so the phrase ends after the "/" before it.
+    const url = `https://logs.example.com/${Array.from({ length: 30 }, (_, i) => `segment${i}`).join("/")}`;
+    search(`"${url}"`);
+    await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(2));
+    expect(lastSearch().opts.phrase).toBe(url.slice(0, 195));
+    expect(url.slice(0, 195).endsWith("/segment17/")).toBe(true);
+
+    // A start with no boundary in it is no phrase; the text is searched as words.
+    const token = "x".repeat(250);
+    search(`"${token}"`);
+    await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(3));
+    expect(lastSearch().query).toBe(token);
+    expect(lastSearch().opts.phrase).toBeUndefined();
   });
 
   // Fails when a previous build's answer is shown: it ignores the phrase and Only mine, so its

@@ -80,23 +80,25 @@ const SEARCH_NOT_SERVED = "This server does not support this search yet; try aga
 const PHRASE_MAX_CHARS = 200;
 
 /** The box's text as a phrase the server takes. A longer one, such as a pasted error line,
- *  is cut after its last whole word within the limit: every turn that holds the whole text
- *  holds that start of it too. */
+ *  is cut at its last word boundary within the limit: every turn that holds the whole text
+ *  holds that start of it too. A start with no boundary in it is no phrase. */
 function phraseOf(text: string): string {
   const phrase = text.trim();
   if (phrase.length <= PHRASE_MAX_CHARS) return phrase;
-  // One character past the limit tells a cut at a word's end from a cut through a word.
-  return phrase
-    .slice(0, PHRASE_MAX_CHARS + 1)
-    .replace(/\s+\S*$/, "")
-    .slice(0, PHRASE_MAX_CHARS);
+  // One character past the limit tells a cut between words from a cut through a word; the
+  // server's phrase match needs a word boundary at each end, as ASCII \w counts words.
+  const head = phrase.slice(0, PHRASE_MAX_CHARS + 1);
+  let cut = PHRASE_MAX_CHARS;
+  while (cut > 0 && /\w/.test(head[cut - 1]) && /\w/.test(head[cut])) cut--;
+  return head.slice(0, cut).trimEnd();
 }
 
-// Straight and curly quote marks; either curly mark opens or closes a part, as writing
-// systems differ in which comes first.
-const QUOTE_MARKS = /["\u201c\u201d]/g;
+// Straight, curly and low quote marks; any of them opens or closes a part, as quoting
+// conventions differ in which comes first.
+const MARKS = '"\u201c\u201d\u201e';
+const QUOTE_MARKS = new RegExp(`[${MARKS}]`, "g");
 // A part in quotes that holds more than spaces.
-const QUOTED = /["\u201c\u201d]\s*([^"\u201c\u201d\s][^"\u201c\u201d]*)["\u201c\u201d]/;
+const QUOTED = new RegExp(`[${MARKS}]\\s*([^${MARKS}\\s][^${MARKS}]*)[${MARKS}]`);
 
 /** What the search sends for the box's text: its first part in quotes as the phrase every hit
  *  holds, the rest as the words to rank by, under the server's default mode, which fuses the
@@ -105,9 +107,10 @@ const QUOTED = /["\u201c\u201d]\s*([^"\u201c\u201d\s][^"\u201c\u201d]*)["\u201c\
 // ponytail: the server takes one phrase; a second quoted part is searched as words.
 function searchArgs(text: string): { query: string; phrase?: string } {
   const quoted = QUOTED.exec(text);
-  const rest = (quoted ? text.replace(quoted[0], " ") : text).replace(QUOTE_MARKS, " ").replace(/\s+/g, " ").trim();
-  if (!quoted) return { query: rest || text };
-  return { query: rest, phrase: phraseOf(quoted[1]) };
+  const phrase = quoted ? phraseOf(quoted[1]) : "";
+  const words = quoted && phrase ? text.replace(quoted[0], " ") : text;
+  const rest = words.replace(QUOTE_MARKS, " ").replace(/\s+/g, " ").trim();
+  return phrase ? { query: rest, phrase } : { query: rest || text };
 }
 
 /** A listed thread's name: its title, else the user's message the list carries (its last
