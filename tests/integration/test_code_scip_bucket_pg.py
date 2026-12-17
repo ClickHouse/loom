@@ -2,10 +2,10 @@
 authority with `document_object_store=s3`, on a database of the test's own (LOOM_PG_DSN),
 an in-memory bucket (FakeS3 of tests/unit/test_document_object_store.py) and the
 ClickHouse side in memory: each part an object of the prefix its job recorded, named by
-its put, the put sent too late or landing past its bound, the apply's reads, the
-retention sweep, the namespace erasure with its census, a job placed under former
-settings, and the org deletion (server/code/store/index/scip_objects.py,
-server/core/object_store.py)."""
+its put, the put sent too late or landing past its bound, the apply's reads, the batch a
+tier's `applying_key` names read from the parts its bucket keeps, the retention sweep, the
+namespace erasure with its census, a job placed under former settings, and the org
+deletion (server/code/store/index/scip_objects.py, server/core/object_store.py)."""
 
 from __future__ import annotations
 
