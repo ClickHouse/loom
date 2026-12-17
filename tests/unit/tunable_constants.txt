@@ -554,7 +554,6 @@ server/workers/registry.py::FIRST_PASS_DUE_TIMEOUT_SECONDS
 server/workers/registry.py::_TIER_HEADROOM_S
 server/workers/status_store.py::FLUSH_INTERVAL_S
 server/workers/status_store.py::FLUSH_ROWS
-server/workers/status_store.py::_CURSOR_LIMIT
 server/workers/status_store.py::_DETAIL_LIMIT
 server/workers/status_store.py::_ERROR_LIMIT
 server/workers/status_store.py::_NAMESPACE_LIMIT
