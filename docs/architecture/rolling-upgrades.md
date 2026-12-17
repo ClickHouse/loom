@@ -7913,15 +7913,17 @@ writes those tables in ClickHouse as before.
      to, judged before its handler or in it, the `formerly`, `count_within` and
      `not_since` leaves are bound to the agent, user and session the call's ledger row is
      filed under, and the decision row carries the same three: the ones the call sent,
-     whether or not the op's input declares the field, `-` for one it did not send, and
-     the user a token is pinned to. N binds a `breadth_within` leaf keyed by agent, user
-     or session to the three of the judged call's validated input, which the exposure
-     rows it counts carry, and in a handler's ask to the ones the call's ledger row is
-     filed under. A call is judged by the build of the replica it reaches, so this holds
-     for every call once every replica runs N. `loom.policy_decisions` keeps its columns
-     and a row either build wrote is read by both, so a rollback needs no step.
-     `tests/unit/test_policy_row_namespace.py` and `tests/unit/test_policy_breadth.py`
-     check N's side; the mixed-version gate does not check this rule.
+     an empty one as it is, whether or not the op's input declares the field, `-` for
+     one it did not send, and the user a token is pinned to. N-1 judges a call whose
+     ledger row is filed under an empty agent, user or session on the `-` slice. N binds
+     a `breadth_within` leaf keyed by agent, user or session to the three of the judged
+     call's validated input, which the exposure rows it counts carry, and in a handler's
+     ask to the ones the call's ledger row is filed under. A call is judged by the build
+     of the replica it reaches, so this holds for every call once every replica runs N.
+     `loom.policy_decisions` keeps its columns and a row either build wrote is read by
+     both, so a rollback needs no step. `tests/unit/test_policy_row_namespace.py` and
+     `tests/unit/test_policy_breadth.py` check N's side; the mixed-version gate does not
+     check this rule.
 
 407. **History rules of a pattern's namespace judge a sweep with it** (no migration, no
      stored form, no statement): on N `blacklist.sweep` with a namespace's pattern is
@@ -7930,14 +7932,17 @@ writes those tables in ClickHouse as before.
      rules of the namespace the call names, which the transports' gate asks. N files the
      call's ledger row in the namespace the call names and leaves the
      `namespace.restricted_access` row of a restricted pattern's namespace where the call
-     names another. Where the call names another namespace than the pattern's and fails
-     once its handler has admitted the caller, N's row keeps the error's code and class
-     without its message. N asks the rules of the namespace the call names alone for a
-     sweep with an org or a global pattern. A call is judged by the build of the replica
-     it reaches, so this holds for every sweep once every replica runs N. Nothing is
-     stored in a new shape, and a rollback needs no step.
-     `tests/unit/test_policy_row_namespace.py` checks N's side; the mixed-version gate
-     does not check this rule.
+     names another. On N the ledger row of a call that fails after its handler's check
+     noted another namespace than the one the row is filed in keeps the error's code and
+     class without its message: a sweep that names another namespace than its pattern's
+     is such a call, and so is a `knowledge.reports.request_removal` that names a
+     decision another namespace holds. N asks the rules of the namespace the call names
+     alone for a sweep with an org or a global pattern. A call is judged, and its ledger
+     row written, by the build of the replica it reaches, so this holds for every call
+     once every replica runs N. Nothing is stored in a new shape, and a rollback needs no
+     step. `tests/unit/test_policy_row_namespace.py` and
+     `tests/unit/test_restricted_access_row_by_id.py` check N's side; the mixed-version
+     gate does not check this rule.
 
 408. **History rules of an erasure's namespace judge its status read sent with no
      token** (no migration, no stored form, no statement): on N, on a server that
@@ -7946,10 +7951,12 @@ writes those tables in ClickHouse as before.
      namespace, that namespace's rules judge the read before anything of the erasure is
      served, and on a single-user server the call's ledger row is filed in that
      namespace. N asks no rule for a status read sent with no token of any other
-     erasure. A call is judged by the build of the replica it reaches, so this holds for
-     every status read once every replica runs N. Nothing is stored in a new shape, and
-     a rollback needs no step. `tests/unit/test_policy_row_namespace.py` and
-     `tests/unit/test_erasure_authz_matrix.py` check N's side; the mixed-version gate
+     erasure. A call is judged and filed by the build of the replica it reaches, so this
+     holds for every status read once every replica runs N, and of the status reads sent
+     with no token a leaf of the erasure's namespace over `erasure.status` reads only
+     those N recorded, for at most its window after the upgrade. Nothing is stored in a
+     new shape, and a rollback needs no step. `tests/unit/test_policy_row_namespace.py`
+     and `tests/unit/test_erasure_authz_matrix.py` check N's side; the mixed-version gate
      does not check this rule.
 
 ## What checks them

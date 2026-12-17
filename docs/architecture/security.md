@@ -1111,11 +1111,12 @@ tokens.
 `policy.set` over the event ledger (`server/identity/app/history_policy.py`, `policy_gate.py`). A
 rule can `forbid` or `require` an op given what the same agent, session or user did
 before. The gate runs after authorization and before the handler, for the namespace the
-role gate checked the caller's role on, and for no other. Every ask of a call binds
-the `formerly`, `count_within` and `not_since` leaves, and files the decision row, under
-the agent, user and session of the call's ledger row (`ledger_identity` in
-`server/transport/_common.py`): the ones the call sent, whether or not the op's input
-declares the field, `-` for one it did not send, and the user a token is pinned to. For a call addressed
+role gate checked the caller's role on, and for no other. Every ask the transports' gate
+and a handler's `gate_row` make for one call binds the `formerly`, `count_within` and
+`not_since` leaves, and files the decision row, under the agent, user and session the
+call's ledger row is filed under (`ledger_identity` in `server/transport/_common.py`):
+the ones the call sent, an empty one as it is, whether or not the op's input declares the
+field, `-` for one it did not send, and the user a token is pinned to. For a call addressed
 by a row's id, and for a copy into another namespace, the handler admits the caller on
 the namespace that holds the row, or on the one the copy writes to, and then asks the
 gate for that namespace (`policy_gate.gate_row`), before it writes or serves. The handler

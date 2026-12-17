@@ -1758,11 +1758,11 @@ repository's trunk), each once the handler has admitted the caller there; a call
 handler's own answer, and no rule is read.
 
 For every call, judged before its handler or in it, the `formerly`, `count_within` and `not_since` leaves read the
-agent, user and session the call is recorded under in the trace: the ones the call sent, whether or not the op takes
-the field, `-` for one it did not send, and the user a token is pinned to. The decision row carries the same three. A
-`breadth_within` leaf keyed by agent, user or session counts the exposure rows, which carry the agent, user and session
-of the read's own input (`*` for a search that names no agent): it is bound to those of the judged call's input, and
-for a call judged in its handler to the ones the call is recorded under.
+agent, user and session the call is recorded under in the trace: the ones the call sent, an empty one as it is, whether
+or not the op takes the field, `-` for one it did not send, and the user a token is pinned to. The decision row carries
+the same three. A `breadth_within` leaf keyed by agent, user or session counts the exposure rows, which carry the agent,
+user and session of the read's own input (`*` for a search that names no agent): it is bound to those of the judged
+call's input, and for a call judged in its handler to the ones the call is recorded under.
 
 No namespace's rules judge a call to an op whose namespace the role gate does not check and whose handler admits the
 caller on no single namespace: `admin.users`, `extraction_policy.set` and `extraction_policy.clear`, `code.repos`,
@@ -1812,8 +1812,9 @@ process recounts a namespace's live rows), in [configuration: auth](../reference
   make the result write idempotent.
 - `decision.chain` stops at 4 hops; `decision.precedents` returns at most 25.
 - Policy evaluation is past-only: the current call is not in the trace yet, so a witness is always an earlier event.
-- A leaf reads only the rows recorded under the same agent (and user or session, by its `key`) as the call, so the
-  calls a rule relates carry the same labels: a call that sends an `agent` and one that sends none are two histories.
+- A `formerly`, `count_within` or `not_since` leaf reads only the rows recorded under the same agent (and user or
+  session, by its `key`) as the call, so the calls a rule relates carry the same labels: a call that sends an `agent`
+  and one that sends none are two histories.
 - A sweep is recorded under the namespace it names, so a leaf of the pattern's namespace that names `blacklist.sweep`
   reads only the sweeps that named that namespace.
 - `$args.<field>` reads the call's own arguments. A call addressed by a row's id carries `memory_id` and no

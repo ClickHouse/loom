@@ -768,10 +768,11 @@ admitted the caller on its namespace
 
 Leaves are `formerly`, `count_within`, `not_since` and `breadth_within` (how many distinct
 memory keys the verified subject was shown in the window, as a `value` or a `fraction` of
-the namespace), combined with `all`, `any` and `not`. Each leaf reads only the caller's own
-events, keyed by `agent` (default), `session` or `user`: the events recorded under the
-agent (and user or session) the call sends, for every op, so send the same `agent` on the
-calls a rule relates. Windows are `<n>s|m|h|d`, capped by
+the namespace), combined with `all`, `any` and `not`. A `formerly`, `count_within` or
+`not_since` leaf reads only the caller's own events, keyed by `agent` (default), `session`
+or `user`: the events recorded under the agent (and user or session) the call sends, or
+the user a token is pinned to, for every op, so send the same `agent` on the calls a rule
+relates. Windows are `<n>s|m|h|d`, capped by
 `LOOM_POLICY_MAX_WINDOW_SECONDS` (default one day).
 
 | `LOOM_POLICY_MODE` | Effect                                                                                     |
