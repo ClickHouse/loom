@@ -764,7 +764,8 @@ def test_stop_goes_on_when_the_sweep_ignores_cancellation(
 ) -> None:
     """A cancelled sweep stuck in its read (the `read_prefix` fetch shielded from
     cancellation, as a driver await can be) cannot hold the stop write: the drain gets
-    `SWEEP_DRAIN_S`, then the row is marked stopped and the stall is logged."""
+    `control_state_sweep_drain_timeout_s`, then the row is marked stopped and the stall is
+    logged."""
     started = asyncio.Event()
     cancels: list[bool] = []
     give_up = False
@@ -785,7 +786,7 @@ def test_stop_goes_on_when_the_sweep_ignores_cancellation(
 
     monkeypatch.setattr(instances.control_state, "sweep_dead", stuck)
     monkeypatch.setattr(instances.control_state, "dead_prefixes", lambda: True)
-    monkeypatch.setattr(instances, "SWEEP_DRAIN_S", 0.05)
+    monkeypatch.setattr(settings, "control_state_sweep_drain_timeout_s", 0.05)
 
     async def run() -> None:
         ch = _Ch()

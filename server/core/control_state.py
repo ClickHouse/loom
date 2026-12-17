@@ -441,13 +441,17 @@ class KeeperControlState:
 @contextmanager
 def _send_fence(check: Callable[[], None] | None) -> Iterator[None]:
     """`check` (a mutate `before_write`, None for a caller with no fence) also runs at
-    dispatch, once the connection is out of the pool: a lease that moved during a pool
-    checkout or a tombstone read still refuses the write. `pg.send_check` composes it
-    with any check already armed (the backend's own deadline fence): both decide."""
+    dispatch, once the connection is out of the pool, and before every attempt the
+    ClickHouse client may send internally (a replica-bound 242 retry included): a lease
+    that moved during a pool checkout, a tombstone read or a first attempt still refuses
+    the next write. `pg.send_check` and `ch.checked_attempts` each compose it with any
+    check already armed (the backend's own deadline fence): both decide."""
     if check is None:
         yield
         return
-    with pg.send_check(check):
+    from server.core.ch import checked_attempts
+
+    with pg.send_check(check), checked_attempts(check):
         yield
 
 
@@ -678,7 +682,7 @@ async def drain_dead_deletes() -> None:
     this drain they outlive shutdown and run into a closed pool. Each gets a cancel and
     `SWEEP_DRAIN_DELETE_S` to land; a task that swallows the cancel is left to finish on
     its own with its result collected — the whole drain is bounded by
-    `instances.SWEEP_DRAIN_S` above this call."""
+    `control_state_sweep_drain_timeout_s` above this call."""
     tasks = [*_sweep_deletes.values(), *_sweep_fetches.values(), *_sweep_predicates.values()]
     if not tasks:
         return

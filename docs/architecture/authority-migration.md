@@ -71,8 +71,10 @@ The mover runs under a ClickHouse user of its own and the deployment's `LOOM_PG_
 - **No base build mid-copy.** No `seed/` control-state document in a pending phase
   (`authority_mover.check_pending_seeds`): a copy paused before its first watermark holds
   rows in the pre-copy that its document alone keeps unpublished, and the Postgres
-  authority would start without that document. The pass refuses until the build publishes
-  or gives up, so the document lands in Postgres with its rows.
+  authority would start without that document. The mover classifies `control_state` as
+  empty by design: it waits for pending builds to finish and copies no control documents;
+  the feature writes its document again in Postgres. The pass refuses until the build
+  publishes or gives up.
 
 `--apply` also checks the following after its fence wait. An erasure that runs during a
 pre-copy only makes its scopes copy again.
@@ -94,6 +96,7 @@ Every table the Postgres migrations create has a class, and a unit test
 | ---------------------------------------------------------------------------------------- | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `authority`                                                                              | mover record                   | `migrating` from the first pre-copy, then `postgres` at the switch                                                                                                                                                                                                                              |
 | `scope_generations`                                                                      | derived at the switch          | each namespace's row is its highest seq; each org's `'*'` row and the global `''` row are 0                                                                                                                                                                                                     |
+| `control_state`                                                                          | empty by design                | the mover waits for pending builds to finish (`check_pending_seeds`) and copies no control documents; the feature writes its document again in Postgres                                                                                                                                           |
 | `cache_generations`                                                                      | empty by design                | a change bumps its row under the Postgres authority only; each process starts at generation 0 and reads every row when its listen session opens                                                                                                                                                 |
 | `mirror_deliveries`                                                                      | empty by design                | a head write owes its mirror row under the Postgres authority only, and no table is mirrored before it                                                                                                                                                                                          |
 | `memory_current`                                                                         | copied, scope unit             | `loom.memory FINAL` heads, live and deleted, every column, the usage counters raised to the usage totals; `seq` points at the head's revision                                                                                                                                                   |

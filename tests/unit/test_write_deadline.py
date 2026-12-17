@@ -1001,3 +1001,76 @@ async def test_a_control_state_revive_retry_past_the_deadline_never_resends_its_
         await state.create("f:k", {"n": 1})
     revives = [sql for sql in fake.sent if sql.startswith("ALTER") and "gen = {gen:String}" in sql]
     assert len(revives) == 1, "the internal retry resent the revive past the deadline"
+
+
+async def test_mutate_before_write_refuses_a_keeper_create_retry_after_the_lease_moved(
+    monkeypatch: pytest.MonkeyPatch,
+    clock: ManualClock,
+    driver: tuple[ch_mod.CHClient, _Driver],
+) -> None:
+    """Review 4959354122 / 4960363465: `_send_fence` installed the caller\x27s check only
+    through `pg.send_check`, which the Keeper path never consults. A create whose first
+    INSERT lost the lease and answered 242 had the driver\x27s internal retry sent anyway
+    and `mutate` returned success. `ch.checked_attempts` now carries the caller\x27s check
+    to every attempt: only one INSERT reaches the driver and the call does not succeed."""
+    from server.core.control_state import mutate, write
+
+    _client, fake = driver
+    state = await _keeper_state(monkeypatch, clock, driver)
+    fake.row = _NO_ROW  # no key yet: mutate creates it
+    lease = {"lost": False}
+
+    def lease_check() -> None:
+        if lease["lost"]:
+            raise _LeaseLost("the entry moved to another pass")
+
+    def strike(sql: str) -> None:
+        if sql.startswith("INSERT"):
+            lease["lost"] = True  # ownership moved while the first attempt was in flight
+            raise _readonly_242()  # and the deadline is still live
+
+    fake.strike = strike
+    write_deadline.start()
+
+    async def decide(_cur: Any) -> Any:
+        return write({"n": 1}, "ok")
+
+    with pytest.raises(_LeaseLost):
+        await mutate(state, "f:k", decide, before_write=lease_check)
+    inserts = [sql for sql in fake.sent if sql.startswith("INSERT")]
+    assert len(inserts) == 1, "the retry sent a second INSERT after the lease moved"
+
+
+async def test_mutate_before_write_refuses_a_keeper_cas_retry_after_the_lease_moved(
+    monkeypatch: pytest.MonkeyPatch,
+    clock: ManualClock,
+    driver: tuple[ch_mod.CHClient, _Driver],
+) -> None:
+    """As the create: a compare-and-set whose first ALTER loses the lease and answers
+    242 must not send its retry through the same `mutate` fence either."""
+    from server.core.control_state import mutate, write
+
+    _client, fake = driver
+    state = await _keeper_state(monkeypatch, clock, driver)
+    fake.row = ("f:k", 1, "x", "g1", json.dumps({"n": 0}))  # a live key at rev 1
+    lease = {"lost": False}
+
+    def lease_check() -> None:
+        if lease["lost"]:
+            raise _LeaseLost("the entry moved to another pass")
+
+    def strike(sql: str) -> None:
+        if sql.startswith("ALTER"):
+            lease["lost"] = True
+            raise _readonly_242()
+
+    fake.strike = strike
+    write_deadline.start()
+
+    async def decide(_cur: Any) -> Any:
+        return write({"n": 1}, "ok")
+
+    with pytest.raises(_LeaseLost):
+        await mutate(state, "f:k", decide, before_write=lease_check)
+    alters = [sql for sql in fake.sent if sql.startswith("ALTER")]
+    assert len(alters) == 1, "the retry sent a second ALTER after the lease moved"
