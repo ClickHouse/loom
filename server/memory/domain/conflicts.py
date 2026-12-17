@@ -226,12 +226,16 @@ def same_content_words(a: str, b: str) -> bool:
     return jaccard < 0.5
 
 
+# The fold below takes only the Porter stemmer's inflection steps: its later steps join
+# derived words ("operation" / "operator"), which a duplicate check must keep apart.
 _VOWELS = frozenset("aeiouy")
 
-# Words the fold keeps whole: singulars that end in "s" ("news", "status"), "https" beside
-# "http", and "embed", whose "-ed" is its own.
+# Words the fold keeps whole: singulars that end in "s" ("news", "status"), protocols
+# whose "s" makes another protocol ("https" beside "http"), and "embed", whose "-ed" is
+# its own.
 _WHOLE = frozenset(
-    "news https status alias bias canvas corpus focus bonus virus campus embed".split()
+    "news status alias bias canvas corpus focus bonus virus campus embed "
+    "https ftps smtps imaps ldaps pop3s".split()
 )
 
 
@@ -318,14 +322,17 @@ def _word_stem(word: str) -> str:
 
 
 def _content_word_set(text: str) -> set[str]:
-    """The content words of `text`, each as its `_word_stem`: canonical form, function
-    words and words under three letters dropped (a number of any length is a content
-    word: "26" vs "27")."""
-    return {
-        _word_stem(w)
-        for w in canonical(text or "").split()
-        if (len(w) >= 3 or w.isdigit()) and w not in _CONTENT_STOP
-    }
+    """The content words of `text` in lower case, each as its `_word_stem`: punctuation,
+    function words and words under three letters dropped (a number of any length is a
+    content word: "26" vs "27"). A word written as a capital and lower case is a name
+    ("Katie", "Jens") and is kept whole; a sentence's first word is kept whole with it,
+    which can only keep two forms apart."""
+    out: set[str] = set()
+    for w in _WHITESPACE.sub(" ", _PUNCT.sub("", text or "")).split():
+        lw = w.lower()
+        if (len(lw) >= 3 or lw.isdigit()) and lw not in _CONTENT_STOP:
+            out.add(lw if w[0].isupper() and w[1:].islower() else _word_stem(lw))
+    return out
 
 
 def templated_substitution(a: str, b: str) -> bool:

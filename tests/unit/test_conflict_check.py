@@ -207,7 +207,8 @@ def test_duplicate_step_requires_the_same_content_words() -> None:
 
 
 # Restatements that differ only in number: a noun whose singular ends in "e", one of
-# four letters, one ending in "-ing" or "-y", and a verb that agrees with its subject.
+# four letters, one ending in "-ing" or "-y", a verb that agrees with its subject, an
+# acronym's plural and a singular that ends in "s".
 _NUMBER_ONLY = [
     (
         "The payments team owns the billing service and answers its pages",
@@ -235,8 +236,8 @@ _NUMBER_ONLY = [
 
 
 # Other forms of one word: a verb's tenses (a short base that drops its "e" or turns its
-# "y", one that doubles its last consonant, one whose base ends in "ing", "ed" or "ee"),
-# and plurals of words ending in a vowel, "e" after "ch", or "ie".
+# "y", one that doubles its last consonant, one whose base ends in "ing", "ed", "ee",
+# "ue" or "ie"), and plurals of words ending in a vowel, "e" after "ch", or "ie".
 _OTHER_FORMS = [
     ("The nightly job deletes expired sessions", "The nightly job deleted expired sessions"),
     ("The importer brings the history in", "The importer is bringing the history in"),
@@ -282,6 +283,11 @@ def test_forms_of_one_word_are_the_same_content_word(old: str, new: str) -> None
         ("The control plane runs on one node", "The control plans run on one node"),
         ("The dashboard keeps the theme", "The dashboard keeps them"),
         ("The crawler keeps each scrape", "The crawler keeps each scrap"),
+        # a name is kept whole, and a protocol's "s" makes another protocol
+        ("The billing on-call is Katie", "The billing on-call is Katy"),
+        ("The release owner is Jens", "The release owner is Jen"),
+        ("The release owner is Lucas", "The release owner is Luca"),
+        ("Mail goes out over SMTP", "Mail goes out over SMTPS"),
     ],
 )
 def test_different_words_stay_apart(old: str, new: str) -> None:
