@@ -301,7 +301,8 @@ MCP `tools/call` runs the same sequence, but for the single-user fill, which is 
   names the repository for any `code.*` call that names none, the `code.repo.*` writes
   included.
 - An idempotent replay is looked up only after authorization and policy admit
-  the call, so a stored answer never reaches another principal.
+  the call, so a stored answer never reaches another principal, nor another end user a
+  token of the same subject is pinned to.
 - The history policy of a call addressed by a row's id, and of a copy into a
   namespace, runs in its handler for the namespace that holds the row (the one the
   copy writes to), after the handler's own check of the caller on it. So does that
@@ -577,10 +578,14 @@ Ops the registry marks idempotent (`GET /v1/operations` says which) accept an
 `Idempotency-Key` header (`server/core/idempotency.py`):
 
 - The first successful response is stored in `loom.idempotency` for 24 hours,
-  keyed by the caller's org and subject, the op and the key.
+  keyed by the caller's org, its subject and the end user its token is pinned to
+  (`read_user_id`), the op and the key.
 - A retry with the same key and the same body gets the stored body with
   `X-Idempotent-Replay: true`. The same key with a different body is
   `409 IDEMPOTENT_CONFLICT`.
+- A retry is the same caller's when it is sent under a token of the same org and
+  subject pinned to the same end user, or with no pin when the first call had none.
+  Under any other token of the subject the call runs and stores its own answer.
 - "The same body" is the op's validated input, so a key sent over HTTP replays
   over MCP (as the `_idempotency_key` argument) and back.
 - The header is ignored on ops that are not idempotent.

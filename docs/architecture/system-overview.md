@@ -156,9 +156,11 @@ Why this order:
   early charge and, where that charge could not draw an org's bucket, by the target org's
   bucket, drawn here: for a token of every org, and for a call with no token that names a
   namespace ([rate limits](failure-and-recovery.md#rate-limits)).
-- **Idempotency after admission.** The replay key is scoped to the caller's org, subject
-  and op (`server/core/idempotency.py`, `scoped_key`). A replay never reaches an anonymous
-  caller, another tenant or another op.
+- **Idempotency after admission.** The replay key is scoped to the caller's org, its
+  subject, the end user its token is pinned to and the op (`server/core/idempotency.py`,
+  `scoped_key`; `gates.idempotency_check` is the one place the key is built). A replay
+  never reaches an anonymous caller, another tenant, another end user of the same subject
+  or another op.
 
 **Fail-open gates.** Traffic classification and the rate limiter are availability
 controls. When either raises, the call is admitted and the failure is counted and logged
@@ -350,7 +352,8 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
    and fill omitted namespace and agent from the token and the caller's saved default.
    Explicit arguments win. `code.*` ops default to the deployment's code namespace. The
    reads in `_MCP_CROSS_AGENT_READS` default `agent` to `*`.
-3. **Session run.** One implicit run per (org, token subject, `Mcp-Session-Id`), filed in the
+3. **Session run.** One implicit run per (org, token subject, pinned end user,
+   `Mcp-Session-Id`), filed in the
    caller's default namespace: a write that names no run gets the session's `run_id`,
    except `run.*`, which names its own run, `code.*`, which acts as the deployment's
    code identity, `working_memory.*` and `conversation.update`, where `run_id` scopes

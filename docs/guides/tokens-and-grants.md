@@ -263,6 +263,11 @@ loom mint-token --subject support-bot --org acme --namespaces support --roles wr
   --read-scope own_user --ttl-days 30 --save
 ```
 
+A token pinned to an end user is a caller of its own: its MCP session state, its
+session's run and its stored idempotent answers are kept apart from those of every other
+token of the subject ([sessions and identity](../reference/mcp.md#sessions-and-identity),
+[idempotency](../reference/http-api.md#idempotency)).
+
 A scoped read without the `user_id` / `session_id` it binds to is 400
 `IDENTITY_INCOMPLETE`, never silently widened. A token scoped below the namespace binds
 every op's reads, not only the ones that take `read_scope` in the body: `user_id="*"` is

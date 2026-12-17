@@ -905,6 +905,7 @@ def attach(app: FastAPI) -> None:
         if mode != "open" and auth is None:
             return _reject_unauthenticated(request, response, None, message="missing bearer token")
         from server.auth.context import set_current_auth
+        from server.identity.domain.read_scope import pinned_user
 
         set_current_auth(auth)  # the run's close counts against the caller's quota
         org = caller_org(auth) or ""
@@ -916,7 +917,9 @@ def attach(app: FastAPI) -> None:
             msg = f"MCP session end rate limit exceeded (retry in {wait}s)"
             return classified({"error": msg, "code": "RATE_LIMITED", "retry_after_s": wait}, 429)
         session_id = session_id_of(request.headers.get("mcp-session-id"))
-        closed = await _mcp_runs.close_session(session_id, org, _mcp_runs.subject_of(auth))
+        closed = await _mcp_runs.close_session(
+            session_id, org, _mcp_runs.subject_of(auth), pinned_user(auth)
+        )
         if session_id:
             # The caller's own kept agent and reading-rule mark, no other caller's.
             ended = _mcp_runs.caller_session(auth, session_id)

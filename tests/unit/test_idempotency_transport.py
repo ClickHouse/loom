@@ -1,7 +1,8 @@
 """One idempotency decision for both transports (`gates.idempotency_check`):
-the key is scoped to the verified caller, or for an anonymous call to the
-authorized org; the validated input is hashed; a non-idempotent op, one that
-keeps no replay (`replays`) or a call without a key never reads the cache."""
+the key is scoped to the verified caller, the end user its token is pinned to
+included, or for an anonymous call to the authorized org; the validated input is
+hashed; a non-idempotent op, one that keeps no replay (`replays`) or a call
+without a key never reads the cache."""
 
 from __future__ import annotations
 
@@ -86,6 +87,81 @@ def test_the_key_is_scoped_to_the_caller_and_an_anonymous_call_to_the_target_org
     )
     assert anon.scope.key != mine.scope.key
     assert anon.body_hash == mine.body_hash == idempotency.request_hash(_In(text="x"))
+
+
+def _alice(**claims: str) -> AuthInfo:
+    return AuthInfo(
+        subject="alice",
+        org="acme",
+        namespaces=("n",),
+        roles=(Role.WRITER,),
+        is_service_account=True,
+        **claims,
+    )
+
+
+# What org `acme`, subject `alice`, the probe op and the client key `k` alone hash to: a
+# fixed value, not computed here.
+_ALICE_KEY = "3670ba31d9a203cde882404f20e025e451e17765c795217fc777a51768aa6f12"
+
+
+def _keys_of_alice(decided: list[str]) -> None:
+    """`decided` holds the keys read for `alice` with no pin, pinned to `u1`, pinned to
+    `u2`, with a blank pin and with a padded `u1`: the first is the key of a token with no
+    pin, the pinned ones are two others, a blank pin is no pin and a padded one its
+    stripped value."""
+    no_pin, u1, u2, blank, padded = decided
+    assert no_pin == _ALICE_KEY
+    assert no_pin == idempotency.scoped_key(
+        "k", org="acme", subject="alice", operation="memory.test_idem_probe"
+    )
+    assert len({no_pin, u1, u2}) == 3
+    assert (blank, padded) == (no_pin, u1)
+
+
+# The claims of `alice`'s five tokens: no pin, `u1`, `u2`, a blank pin and a padded `u1`.
+_PINS: tuple[dict[str, str], ...] = (
+    {},
+    {"read_user_id": "u1"},
+    {"read_user_id": "u2"},
+    {"read_user_id": " "},
+    {"read_user_id": " u1 "},
+)
+
+
+def test_the_key_holds_the_end_user_a_token_is_pinned_to(reads: list[Any]) -> None:
+    """The key the decision reads holds the end user the caller's token is pinned to, as
+    the read scope gate resolves it, and a token with no pin reads the key the org, the
+    subject, the op and the client key alone hash to. The body's hash is one for all, and
+    each decision makes one read. A key that holds no pin fails this at the count of keys."""
+    decided = [_decide(_op(), _alice(**pin), "k", _In(text="x")) for pin in _PINS]
+    assert all(replay.scope is not None for replay in decided)
+    _keys_of_alice([replay.scope.key for replay in decided if replay.scope is not None])
+    assert [key for key, _ in reads] == [r.scope.key for r in decided if r.scope is not None]
+    assert {body for _, body in reads} == {idempotency.request_hash(_In(text="x"))}
+    assert {(r.scope.org, r.scope.subject) for r in decided if r.scope} == {("acme", "alice")}
+
+
+def test_under_postgres_the_claim_and_the_row_hold_the_pinned_end_user(
+    monkeypatch: pytest.MonkeyPatch, reads: list[Any]
+) -> None:
+    """Under the Postgres authority the decision hands the same key to the one transaction
+    that claims it and reads its row, so the row's `key_hash` and the claim hold the pin
+    too. A key that holds no pin fails this at the count of keys."""
+    from server.core import pg
+
+    owned: list[str] = []
+
+    async def _check_owned(owner: Any, operation: str, body_hash: str) -> idempotency.CacheResult:
+        owned.append(owner.key)
+        return idempotency.CacheResult(hit=None, conflict=False)
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(idempotency, "check_owned", _check_owned)
+    for pin in _PINS:
+        _decide(_op(), _alice(**pin), "k", _In(text="x"))
+    _keys_of_alice(owned)
+    assert reads == []
 
 
 def test_a_field_the_transport_filled_is_not_part_of_the_hash(reads: list[Any]) -> None:

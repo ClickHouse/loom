@@ -310,14 +310,19 @@ What a client gets with and without a plugin is in
   a header of any other value is read as no header, on `POST /mcp` and `DELETE /mcp`,
   so no response echoes it and `initialize` assigns an id as for a client that sent
   none. A client may send any id of that form, so the server reads an id together with
-  the caller that sends it: the token's org claim (`*` for an org-wide token) and its
-  subject, and one caller for every request with no verified token. The agent a
-  session's client name gave it, whether the reading rule of `loom_search` was sent, and
-  the positive check of a run `X-Loom-Run-Id` claims are kept for that caller and that
-  id together: under the same id a token of another org claim or subject has its own of
-  each, as under an id nobody used. `DELETE /mcp` drops the caller's own kept agent and
-  reading-rule mark. The session's implicit run is kept for the org the caller acts in,
-  its subject and the id (the Implicit run item below). The client's `clientInfo.name`
+  the caller that sends it: the token's org claim (`*` for an org-wide token), its
+  subject and the end user it is pinned to (`read_user_id`), and one caller for every
+  request with no verified token. A token with no pin and a token of the same subject
+  pinned to an end user are two callers; two tokens of one org claim, subject and pin are
+  one. The agent a session's client name gave it, whether the reading rule of
+  `loom_search` was sent, and the positive check of a run `X-Loom-Run-Id` claims are kept
+  for that caller and that id together: under the same id a token of another org claim or
+  subject, or one pinned to another end user, has its own of each, as under an id nobody
+  used. `DELETE /mcp` drops the caller's own kept agent and reading-rule mark. A client
+  therefore sends the same token, or tokens minted for the same end user, on every
+  request of a session. The session's implicit run is kept for the org the caller acts
+  in, its subject, the pinned end user and the id (the Implicit run item below). The
+  client's `clientInfo.name`
   is kept for the caller's session and becomes the `agent` of later calls, slugified
   (`Cursor` → `cursor`; absent → `claude-desktop`). A name that is blank or cannot be
   listed (the rule for a name under [Errors](#errors)) names no client: the session
@@ -404,7 +409,7 @@ What a client gets with and without a plugin is in
   refused on the name as given. Over HTTP a namespace is taken as given, but for a branch spelled
   `<repository or namespace>@<branch>`, which a code call resolves on both transports
   (`UNKNOWN_BRANCH` for a branch the caller cannot read, with the branches it can).
-- **Implicit run.** One run per (org, token subject, session), begun in the
+- **Implicit run.** One run per (org, token subject, pinned end user, session), begun in the
   run ledger by the session's first run-scoped tool call and filed in the
   caller's default namespace; writes carry its `run_id` (except `run.*`, which
   names its own run, `code.*`, which acts as the deployment's code identity,

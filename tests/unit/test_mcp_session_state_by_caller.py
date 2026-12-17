@@ -2,9 +2,10 @@
 `loom_search` was sent are kept for the caller and the session id together; the check of a
 claimed run is kept for them too (`test_mcp_claimed_run.py`).
 
-The caller of a request is its token's org claim and subject; every request with no
-verified token is one caller. Under the same session id a token of another org claim or
-subject has its own of each, as under an id nobody used: its `initialize` is answered with
+The caller of a request is its token's org claim, its subject and the end user the token
+is pinned to (`read_user_id`); every request with no verified token is one caller. Under
+the same session id a token of another org claim or subject, or one pinned to another end
+user, has its own of each, as under an id nobody used: its `initialize` is answered with
 the id echoed and names the agent of its own later calls, its `DELETE /mcp` drops its own
 kept agent and reading-rule mark, and its searches use up its own reading rule. A session
 whose calls come from another caller than its `initialize` reads no kept agent: it writes
@@ -25,6 +26,7 @@ from pydantic import BaseModel
 from server.auth.context import current_auth
 from server.auth.jwt import AuthInfo
 from server.core.ratelimit import CallerCharge
+from server.identity.domain import read_scope
 from server.operations import registry
 from server.operations.base import Operation, Role
 from server.settings import settings
@@ -45,9 +47,14 @@ _CHOSEN = "canary-session"
 _RESULT = '{"ran": true}'
 
 
-def _token(subject: str, org: str = "o", token_id: str = "t1") -> AuthInfo:
+def _token(subject: str, org: str = "o", token_id: str = "t1", **claims: str) -> AuthInfo:
     return principal(
-        Role.WRITER, org=org, namespaces=("n", "team", "alice"), subject=subject, token_id=token_id
+        Role.WRITER,
+        org=org,
+        namespaces=("n", "team", "alice"),
+        subject=subject,
+        token_id=token_id,
+        **claims,
     )
 
 
@@ -58,7 +65,11 @@ _TOKENS = {
     "bob": _token("bob"),
     "alice-of-every-org": _token("alice", org="*"),
     "alice-of-p": _token("alice", org="p"),
+    "alice-pinned-to-u1": _token("alice", read_user_id="u1"),
+    "alice-pinned-to-u2": _token("alice", read_user_id="u2"),
 }
+# Two tokens of subject `alice` in org `o`, each pinned to one end user.
+_U1, _U2 = "alice-pinned-to-u1", "alice-pinned-to-u2"
 # The second caller of a session id, by what sets it apart from `alice` of org `o`. The
 # token of every org acts in org `o` here (the sign-up org), as `alice` of org `o` does: its
 # org claim alone sets the two apart.
@@ -66,6 +77,7 @@ _SECOND = {
     "another-subject": "bob",
     "token-of-every-org": "alice-of-every-org",
     "same-subject-of-another-org": "alice-of-p",
+    "same-subject-pinned-to-a-user": _U1,
     "no-token": "",
 }
 # The org each of them acts in, which its `DELETE /mcp` closes a run in: none for a request
@@ -74,6 +86,7 @@ _ACTS_IN = {
     "another-subject": "o",
     "token-of-every-org": "o",
     "same-subject-of-another-org": "p",
+    "same-subject-pinned-to-a-user": "o",
     "no-token": "",
 }
 
@@ -138,12 +151,12 @@ def _second_caller(monkeypatch: pytest.MonkeyPatch, kind: str, mode: str = "open
 @dataclass
 class _Sessions:
     """`/mcp` around a probe write, with the caller and agent each write was filed under
-    and the session, org and subject each session end closed."""
+    and the session, org, subject and pinned end user each session end closed."""
 
     client: TestClient
     op: Operation
     filed: list[tuple[str, str]]
-    closed: list[tuple[Any, str, str]]
+    closed: list[tuple[Any, str, str, str]]
 
     def initialize(self, bearer: str, name: str, session: str | None = None) -> str:
         """An `initialize` that is answered: the session id the answer carries."""
@@ -168,9 +181,10 @@ class _Sessions:
 @pytest.fixture
 def sessions(monkeypatch: pytest.MonkeyPatch) -> _Sessions:
     """A probe write behind `/mcp`, each bearer verified as its made-up token. A call's
-    default agent is the one its session's client name gives, as in service."""
+    default agent is the one its session's client name gives, as in service. A token
+    pinned to an end user may call the probe."""
     filed: list[tuple[str, str]] = []
-    closed: list[tuple[Any, str, str]] = []
+    closed: list[tuple[Any, str, str, str]] = []
 
     async def _run(inp: Any) -> _Out:
         filed.append((mcp_runs.subject_of(current_auth()), inp.agent))
@@ -186,8 +200,8 @@ def sessions(monkeypatch: pytest.MonkeyPatch) -> _Sessions:
     async def _may_read(_auth: Any, _org: str, _ns: str) -> tuple[bool, bool]:
         return True, False
 
-    async def _closed(session_id: Any, org: str, subject: str) -> bool:
-        closed.append((session_id, org, subject))
+    async def _closed(session_id: Any, org: str, subject: str, pinned_user: str) -> bool:
+        closed.append((session_id, org, subject, pinned_user))
         return False
 
     async def _no_instructions(*_a: Any, **_k: Any) -> str:
@@ -196,6 +210,7 @@ def sessions(monkeypatch: pytest.MonkeyPatch) -> _Sessions:
     write = probe("test.session_write", _In, _Out, _run)
     client = wire(monkeypatch, [write]).http
     monkeypatch.setitem(registry.OPERATIONS_BY_NAME, write.name, write)
+    monkeypatch.setitem(read_scope.NARROW_SAFE_OPS, write.name, "a probe: it reads no memory")
     monkeypatch.setattr(mcp, "_verify_bearer", _verify)
     monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
     monkeypatch.setattr(mcp, "_with_startup_recall", _passed)
@@ -246,9 +261,9 @@ def test_a_session_writes_as_the_agent_its_own_caller_named(
 def test_a_session_end_drops_only_its_callers_state(
     sessions: _Sessions, monkeypatch: pytest.MonkeyPatch, second: str
 ) -> None:
-    """A `DELETE /mcp` closes the run of the org its caller acts in and of its subject, and
-    drops that caller's kept agent alone, a caller with no token included where the mode
-    serves one."""
+    """A `DELETE /mcp` closes the run of the org its caller acts in, of its subject and of
+    the end user its token is pinned to, and drops that caller's kept agent alone, a caller
+    with no token included where the mode serves one."""
     other = _second_caller(monkeypatch, second)
     session = _started(sessions, "alice", assigned=False)
     assert sessions.initialize(other, _SINGLE, session) == session
@@ -256,17 +271,17 @@ def test_a_session_end_drops_only_its_callers_state(
 
     assert sessions.end(other, session) == {"session_id": session, "run_closed": False}
 
-    subject = _TOKENS[other].subject if other else "-"
-    assert sessions.closed == [(session, _ACTS_IN[second], subject)]
+    subject, pin = (_TOKENS[other].subject, _TOKENS[other].read_user_id) if other else ("-", "")
+    assert sessions.closed == [(session, _ACTS_IN[second], subject, pin)]
     assert sessions.write("alice", session) == (_AGENT, _RESULT)
     assert sessions.write(other, session) == (_DEFAULT_MCP_AGENT, _RESULT)
     assert sessions.end("alice", session) == {"session_id": session, "run_closed": False}
-    assert sessions.closed[1:] == [(session, "o", "alice")]
+    assert sessions.closed[1:] == [(session, "o", "alice", "")]
     assert sessions.write("alice", session) == (_DEFAULT_MCP_AGENT, _RESULT)
 
 
 @pytest.mark.parametrize("assigned", [False, True], ids=["chosen-id", "assigned-id"])
-@pytest.mark.parametrize("first", ["no-token", "another-subject"])
+@pytest.mark.parametrize("first", ["no-token", "another-subject", "same-subject-pinned-to-a-user"])
 def test_a_session_another_caller_initialized_reads_no_kept_agent(
     sessions: _Sessions, monkeypatch: pytest.MonkeyPatch, first: str, assigned: bool
 ) -> None:
@@ -288,6 +303,24 @@ def test_one_subject_on_two_tokens_shares_its_session(sessions: _Sessions) -> No
 
     for bearer in ("alice", "alice-second-token"):
         assert sessions.write(bearer, session) == (_SINGLE, STRUCTURED_POINTER)
+
+
+def test_two_end_users_of_one_subject_hold_two_sessions(sessions: _Sessions) -> None:
+    """Two tokens of one subject pinned to two end users are two callers. Under one session
+    id each writes as the agent its own `initialize` named, with its own answer shape, and
+    one's `DELETE /mcp` closes its own run and leaves the other's kept agent. A key that
+    holds no pin fails this at the first write after the second `initialize`."""
+    session = _started(sessions, _U1, assigned=False)
+    assert sessions.write(_U1, session) == (_AGENT, _RESULT)
+
+    assert sessions.initialize(_U2, _SINGLE, session) == session
+
+    assert sessions.write(_U1, session) == (_AGENT, _RESULT)
+    assert sessions.write(_U2, session) == (_SINGLE, STRUCTURED_POINTER)
+    assert sessions.end(_U2, session) == {"session_id": session, "run_closed": False}
+    assert sessions.closed == [(session, "o", "alice", "u2")]
+    assert sessions.write(_U1, session) == (_AGENT, _RESULT)
+    assert sessions.write(_U2, session) == (_DEFAULT_MCP_AGENT, _RESULT)
 
 
 def test_with_no_token_one_session_id_is_one_session(
@@ -375,6 +408,18 @@ def test_a_session_end_drops_its_callers_reading_rule_mark(
     assert searches(other, _CHOSEN) == "rule"
 
 
+def test_the_reading_rule_is_sent_once_to_each_end_user_of_a_subject(searches: _Searches) -> None:
+    """Under one session id each of two end users of one subject is sent the reading rule
+    once, and one's `DELETE /mcp` leaves the other's mark. A key that holds no pin fails
+    this at the second end user's first search."""
+    assert [searches(_U1, _CHOSEN), searches(_U2, _CHOSEN)] == ["rule", "rule"]
+    assert [searches(_U1, _CHOSEN), searches(_U2, _CHOSEN)] == ["pointer", "pointer"]
+
+    assert searches.end(_U2, _CHOSEN) == {"session_id": _CHOSEN, "run_closed": False}
+
+    assert [searches(_U1, _CHOSEN), searches(_U2, _CHOSEN)] == ["pointer", "rule"]
+
+
 def test_with_no_token_the_reading_rule_is_sent_once_to_a_session_id(
     searches: _Searches, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -397,7 +442,8 @@ _BY_CALLER_SESSION = {
 _NOT_BY_SESSION = {
     "_RUNS": (
         "TtlCache[str, SessionRun]",
-        "keyed by the run id, a hash of the org, the subject and the session id",
+        "keyed by the run id, a hash of the org, the subject, the pinned end user and "
+        "the session id",
     ),
     "_BEGIN_FAILED_AT": ("TtlCache[str, float]", "keyed by the run id, as _RUNS is"),
     "_RECALLED": (
@@ -567,12 +613,19 @@ def test_a_key_is_found_however_it_is_built_or_handed_a_constant() -> None:
 
 def test_one_function_builds_a_callers_session() -> None:
     """`mcp_runs.caller_session` is the one place a `CallerSession` is built: the token's
-    own org claim and subject, and the id, empty when none is named."""
+    own org claim and subject, the id, empty when none is named, and the end user the token
+    is pinned to, empty for a token with no pin. The pin is the claim as the read scope gate
+    resolves it: stripped, and a blank one is no pin."""
     built, _constant = _server_keys()
     assert built == [("transport/mcp_runs.py", "caller_session")]
-    assert mcp_runs.caller_session(_TOKENS["alice"], "s") == ("o", "alice", "s")
-    assert mcp_runs.caller_session(_TOKENS["alice-of-every-org"], "s") == ("*", "alice", "s")
-    assert mcp_runs.caller_session(_TOKENS["alice-of-p"], "s") == ("p", "alice", "s")
+    alice = mcp_runs.caller_session(_TOKENS["alice"], "s")
+    assert alice == ("o", "alice", "s", "")
+    assert mcp_runs.caller_session(_TOKENS["alice-of-every-org"], "s") == ("*", "alice", "s", "")
+    assert mcp_runs.caller_session(_TOKENS["alice-of-p"], "s") == ("p", "alice", "s", "")
+    u1, u2 = (mcp_runs.caller_session(_TOKENS[bearer], "s") for bearer in (_U1, _U2))
+    assert (u1, u2) == (("o", "alice", "s", "u1"), ("o", "alice", "s", "u2"))
+    assert mcp_runs.caller_session(_token("alice", read_user_id="  "), "s") == alice
+    assert mcp_runs.caller_session(_token("alice", read_user_id=" u1 "), "s") == u1
 
 
 def test_every_key_is_built_from_the_token_of_its_request() -> None:
@@ -588,8 +641,81 @@ def test_no_token_builds_the_key_of_a_request_with_no_verified_token() -> None:
     (`test_jwt_verify_adversarial.py`), so no token builds that key, and a token with no
     org claim is another caller than one whose org is `-`."""
     no_token = mcp_runs.caller_session(None, "s")
-    assert no_token == ("", "", "s") and mcp_runs.caller_session(None, None) == ("", "", "")
+    assert no_token == ("", "", "s", "")
+    assert mcp_runs.caller_session(None, None) == ("", "", "", "")
     assert mcp_runs.caller_session(_token("-", org=""), "s") != no_token
     assert mcp_runs.caller_session(_token("-", org="-"), "s") != no_token
     no_org, dash_org = _token("alice", org=""), _token("alice", org="-")
     assert mcp_runs.caller_session(no_org, "s") != mcp_runs.caller_session(dash_org, "s")
+
+
+class _RunIds(ast.NodeVisitor):
+    """The functions of a module that call `session_run_id`, `session_label` or
+    `close_session`, each with whether the call passes a pin that is not a constant, by
+    position or by name."""
+
+    def __init__(self) -> None:
+        self.scope, self.hashed, self.named = ["<module>"], list[Any](), list[Any]()
+
+    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        self.scope.append(node.name)
+        self.generic_visit(node)
+        self.scope.pop()
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_Call(self, node: ast.Call) -> None:
+        called = ast.unparse(node.func).split(".")[-1]
+        if called in ("session_run_id", "session_label", "close_session"):
+            by_name = [keyword.value for keyword in node.keywords if keyword.arg == "pinned_user"]
+            pin = (node.args[3:4] or by_name or [None])[0]
+            found = (self.scope[-1], pin is not None and not isinstance(pin, ast.Constant))
+            (self.hashed if called == "session_run_id" else self.named).append(found)
+        self.generic_visit(node)
+
+
+def _run_ids_of(source: str) -> _RunIds:
+    run_ids = _RunIds()
+    run_ids.visit(ast.parse(source))
+    return run_ids
+
+
+def test_a_run_id_call_is_found_with_whether_it_passes_a_pin() -> None:
+    """A pin passed by position or by name is found, and a call that passes a constant or
+    nothing as the pin is told apart from one that passes the request's."""
+    run_ids = _run_ids_of(
+        "def one(o, s, i, pin):\n    return session_run_id(o, s, i, pin)\n"
+        "def two(o, s, i):\n    return session_runs.session_run_id(o, s, i)\n"
+        "def three(i, d, s, auth):\n    return session_label(i, d, s, pinned_user(auth))\n"
+        "def four(i, d, s):\n    return _mcp_runs.session_label(i, d, s, '')\n"
+        "async def five(i, o, s, c):\n    return await close_session(i, o, s, pinned_user=c.pin)\n"
+        "async def six(i, o, s):\n    return await mcp_runs.close_session(i, o, s)\n"
+    )
+    assert run_ids.hashed == [("one", True), ("two", False)]
+    assert run_ids.named == [("three", True), ("four", False), ("five", True), ("six", False)]
+
+
+def test_one_function_hashes_a_sessions_run_id() -> None:
+    """Under `server/` a session's run id is hashed in `transport/mcp_runs.py` alone, by
+    `session_label` and `close_session`, and each passes the pin on. Every call of those two
+    passes the pin of its request, never a constant: the stamp of a write, the label of a
+    read and the close of a session name one id for one caller."""
+    hashed: list[tuple[str, str, bool]] = []
+    named: list[tuple[str, str, bool]] = []
+    server = _TRANSPORT.parent
+    for path in sorted(server.rglob("*.py")):
+        source = path.read_text(encoding="utf-8")
+        if not any(n in source for n in ("session_run_id", "session_label", "close_session")):
+            continue
+        run_ids, module = _run_ids_of(source), path.relative_to(server).as_posix()
+        hashed.extend((module, *found) for found in run_ids.hashed)
+        named.extend((module, *found) for found in run_ids.named)
+    assert sorted(hashed) == [
+        ("transport/mcp_runs.py", "close_session", True),
+        ("transport/mcp_runs.py", "session_label", True),
+    ]
+    assert sorted(named) == [
+        ("transport/mcp.py", "mcp_session_end", True),
+        ("transport/mcp_call.py", "_bind_session_run", True),
+        ("transport/mcp_runs.py", "run_id_for", True),
+    ]

@@ -322,7 +322,9 @@ than `namespace`:
   another `user_id` is refused with `AUTH_INSUFFICIENT` on every op whose input has a
   `user_id`, and a body that names none (or `-`) runs as the pinned user. An op whose
   input has no `user_id` ignores the name: the call runs and is recorded as the pinned
-  user.
+  user. The pin is part of the caller: the token's MCP session state, its session's run
+  and its stored idempotent answers are its own, apart from every other token of the
+  subject.
 - A write's answer names no row outside the scope: a merge into, a duplicate of or a
   pinned conflict with another user's row reports the verdict without that row's id,
   hash or key, and `conflicts.list` drops such peers from `conflict_with`. A pinned row
