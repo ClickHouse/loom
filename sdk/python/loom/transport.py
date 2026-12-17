@@ -11,9 +11,10 @@ and hands back the response metadata (`CallResult`) when a caller asks for it.
 It is built only on an http(s) address with a host that holds no `@`, and no `%40` in
 its host part (`loom._address.sendable`). Before anything is sent it refuses a route
 that is not a path on its server (`ValueError`) and a header of a call or of a stream
-that a request cannot carry (`check_headers`): a name that is not an HTTP token, or a
-value that is not printable ASCII text with no space at either end. The HTTP library
-is never handed such a header, so the refusal is the same on every HTTP version.
+that a request cannot carry (`check_headers`): a name that is not an HTTP token, a name
+the HTTP library keeps for itself (`_LIBRARY_HEADERS`), or a value that is not printable
+ASCII text with no space at either end. The HTTP library is never handed such a header,
+so the refusal is the same on every HTTP version.
 
 It follows no redirect, and an answer with a redirect status is raised as an error,
 never read as the op's answer (`_is_error`), whatever its `Location` holds
