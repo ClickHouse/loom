@@ -123,8 +123,8 @@ class RemovalEvent(NamedTuple):
 async def removal_events(
     org: str, namespace: str, deleted_at: Mapping[str, datetime]
 ) -> dict[str, RemovalEvent]:
-    """The newest delete, bulk delete or move of each address that counts for its
-    tombstone at `deleted_at[address]` (`deletions.removal_events`): the source
+    """The move, else the newest delete or bulk delete, of each address that counts for
+    its tombstone at `deleted_at[address]` (`deletions.removal_events`): the source
     namespace's rows, and each move's own row, written where the documents went, that
     names this namespace as where they came from. An address with none is absent."""
     from server.knowledge.store import deletions

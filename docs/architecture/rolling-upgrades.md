@@ -8299,23 +8299,27 @@ those tables in ClickHouse as before.
      needs no step. `tests/unit/test_policy_gate.py` checks N's side. The mixed-version
      gate does not check this rule.
 
-425. **A moved document is restored where it went, on N only** (`knowledge.restore`
+426. **A moved document is restored where it went, on N only** (`knowledge.restore`
      reason `moved`, `moved_to` on the restore answer and on `knowledge.list`
      `deleted_only` rows; no migration, no stored form): N answers a restore at an
      address a move emptied with `moved` and restores nothing, and counts an address's
-     audit rows only around its tombstone. While both builds serve:
+     audit rows only from its tombstone, a move's row first. While both builds serve:
      - N-1 restores a moved document where it was, so it stands live in both places, as
        after a cut-off move; a move back or a delete of either copy settles it.
      - N-1's deleted list counts the transport's row of a move in the source, which names
        every document the call asked for, so a document a person deleted reads as moved
        there, and a later delete call's row hides a move.
+     - N's dashboard and `loom docs deleted`, reading a list N-1 answered that calls a
+       person's delete `moved`, offer no Restore for that row; the list N answers, or a
+       `knowledge.restore` call, restores it.
      - A dashboard bundle of N-1 answered by N toasts "was not restored: undefined" for
        `moved`, which its refusal texts do not name; a reload loads N's bundle.
      - A client built from a closed enum of reasons reads `moved` once regenerated; an
        older Rust client fails to parse the restore answer that carries it.
-       A rollback leaves nothing behind. `tests/unit/test_knowledge_restore.py` and
-       `tests/unit/test_removal_events_sql.py` check N's side. The mixed-version gate
-       does not check this rule.
+
+     A rollback leaves nothing behind. `tests/unit/test_knowledge_restore.py` and
+     `tests/unit/test_removal_events_sql.py` check N's side. The mixed-version gate does
+     not check this rule.
 
 ## What checks them
 

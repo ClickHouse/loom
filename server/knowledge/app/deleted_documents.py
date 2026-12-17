@@ -5,8 +5,9 @@ document").
 
 A document removed for privacy is left out: its privacy record of that very `doc_id` says
 it is deleted for good. The reason comes from what the page reads (`deleted_reasons`):
-the address's newest delete or move row, and for a page with source copies the active
-sources, their exclusion lists as they stand and the source retirement rows."""
+the address's move row, else its newest delete row, and for a page with source copies
+the active sources, their exclusion lists as they stand and the source retirement
+rows."""
 
 from __future__ import annotations
 

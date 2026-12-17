@@ -6,7 +6,7 @@ first match:
    record aged out);
 2. a privacy removal of the gone head's `doc_id` (any document's with no row): its cause;
 3. a restorable removal of that `doc_id`: `source_retired` or `store_retired`;
-4. a tombstone whose newest delete or move row is a move: `moved`;
+4. a tombstone with a move row (`deletions.removal_events`): `moved`;
 5. a tombstone the sync deleted (`source_sync.retire`): `store_retired`;
 6. any other tombstone: `deleted`;
 7. no row: `ttl` where documents expire, else `unknown`.
@@ -131,8 +131,8 @@ def _cause(
 async def _events(
     org: str, gone: Sequence[LineageEdge], facts: Mapping[DocRef, HeadFacts]
 ) -> dict[DocRef, RemovalEvent]:
-    """The newest delete or move row of each tombstoned address that counts for its
-    tombstone (`deletions.removal_events`), one read per document namespace."""
+    """The move row, else the newest delete row, of each tombstoned address that counts
+    for its tombstone (`deletions.removal_events`), one read per document namespace."""
     deleted_at: dict[DocRef, datetime] = {}
     for e in gone:
         head = facts.get(e.address)

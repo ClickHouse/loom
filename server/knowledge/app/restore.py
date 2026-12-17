@@ -156,7 +156,7 @@ async def _restore(input: KnowledgeRestoreInput, call: _Call) -> KnowledgeRestor
             return _answer(doc, restored=False, reason="revision_mismatch")
         if doc.superseded_at < naive_utc_now() - RESTORE_WINDOW:
             return _answer(doc, restored=False, reason="expired")
-        if (moved_to := await _moved_to(doc, doc.superseded_at)) is not None:
+        if (moved_to := await _moved_to(doc)) is not None:
             return _answer(doc, restored=False, reason="moved", moved_to=moved_to)
         # An agent's restore of a protected document (a tombstone keeps its protection);
         # the claim's re-read refuses a version other than this one.
@@ -418,13 +418,14 @@ async def _relist(doc: DocumentRow, ingestions: list[int], at: datetime) -> None
         )
 
 
-async def _moved_to(doc: DocumentRow, deleted_at: datetime) -> str | None:
-    """Where a move took the document, when its delete at `deleted_at` is a move's (the
-    address's newest removal row that counts for it is `knowledge.move`): the namespace, its
-    one restore point, or '' when the caller may not read it, so the answer names no place
-    it cannot see. None for a delete."""
+async def _moved_to(doc: DocumentRow) -> str | None:
+    """Where a move took the document, when its tombstone is a move's (a `knowledge.move`
+    row counts for it): the namespace, its one restore point, or '' when the caller may not
+    read it, so the answer names no place it cannot see. None for a delete."""
+    if doc.superseded_at is None:
+        return None
     events = await document_state.removal_events(
-        doc.org, doc.namespace, {doc.source_uri: deleted_at}
+        doc.org, doc.namespace, {doc.source_uri: doc.superseded_at}
     )
     event = events.get(doc.source_uri)
     if event is None or event.event_type != "knowledge.move":

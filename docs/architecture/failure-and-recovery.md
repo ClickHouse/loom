@@ -1055,16 +1055,6 @@ ClickHouse; one in the bucket, or one moved there meanwhile, is read and written
 the new namespace's place there. An original an erasure took (`blob_erased_at` on the
 document) is not copied, even when the bytes of its sha are still kept for another upload.
 
-A restore where it was answers `moved` from the move's own audit row, written once the
-call's documents have moved. Against the address's tombstone, that row counts however late
-it lands, and a delete row only within a minute after it: a delete's row lands right after
-its own tombstone, so a later delete call that found the document already gone, as one
-from a list read before the move, does not hide the move. The newest row that counts
-wins. A restore finds a plain delete, and restores the document, which then stands in
-both places as after a cut-off move, in three cases: before the move's row lands, after
-an audit write that failed (audit writes fail open), and when such a delete call's row
-lands within that minute and after the move's row.
-
 Then, under the source's claim in both namespaces, taken in sorted order and not waited for
 (a held source answers `busy` at once), it refuses (`busy`) when either place changed since
 it read them, when a publication of either place may still land, or while an ingest job of
@@ -1123,6 +1113,17 @@ in, under the claims: its audit row and its table cleanup follow whatever ends t
 after that (a cancel as the claims are given up, or during the cleanup). A failure that is
 not one source's (a store that does not answer) is raised once every source of the call has
 answered, after the audit row of those that moved.
+
+A restore where it was answers `moved` from the move's own audit row, written once the
+call's documents have moved. That row counts from the address's tombstone, which the same
+process wrote first (a second earlier, for the clocks' rounding), however late it lands,
+and it outranks every delete row, which counts from a minute before the tombstone. A later
+delete call that found the document already gone, as one from a list read before the move,
+writes a delete row too, and does not hide the move; a move undone before a later delete
+is older than that delete's tombstone, and does not count. A restore finds a plain delete,
+and restores the document, which then stands in both places as after a cut-off move, when
+it runs before the move's row lands or after an audit write that failed (audit writes fail
+open).
 
 The erasure ledger is read for each document twice, as `knowledge.restore` reads it
 (`unfinished_reaching` for the document's namespace and writer, filtered with `may_cover`):

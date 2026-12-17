@@ -51,8 +51,26 @@ _ROWS = [
         {"from_namespace": "other", "source_uris": ["in.md"]},
         "human:bo",
     ),
-    # A delete call from a list read before the move: it found the document gone.
-    _row("2030-01-01 00:05:00", "knowledge.delete", "team", {"source_uri": "m.md"}, "human:cy"),
+    # A delete call from a list read before the move, half a minute after it: it found
+    # the document gone.
+    _row("2030-01-01 00:01:30", "knowledge.delete", "team", {"source_uri": "m.md"}, "human:cy"),
+    # A bulk delete's row, written once its call ended, 90 s after its tombstones.
+    _row(
+        "2030-01-01 00:10:30",
+        "knowledge.bulk_delete",
+        "team",
+        {"source_uris": ["b.md"]},
+        "human:ana",
+    ),
+    # A move, moved back 20 s later (its own row is in the other namespace), then deleted.
+    _row(
+        "2030-01-01 00:20:00",
+        "knowledge.move",
+        "col-q3",
+        {"from_namespace": "team", "source_uris": ["r.md"]},
+        "human:bo",
+    ),
+    _row("2030-01-01 00:20:41", "knowledge.delete", "team", {"source_uri": "r.md"}, "human:ana"),
 ]
 _T = datetime(2030, 1, 1, tzinfo=UTC)
 _MOVED = ("knowledge.move", "human:bo", "col-q3")
@@ -74,19 +92,28 @@ def test_a_move_counts_only_by_its_own_row_and_names_where_it_went() -> None:
     }
 
 
-def test_a_later_delete_call_leaves_a_moved_document_moved() -> None:
-    """Fails when a delete call that found the document already gone counts: its row is
-    newer than the move's, so `knowledge.restore` brings the document back beside the
-    moved copy. A move's own row, written once all its documents moved, counts however
-    long after the tombstone it lands."""
+def test_a_move_outranks_a_later_delete_call() -> None:
+    """Fails when a delete call that found the document already gone, here half a minute
+    after the move, counts over the move: `knowledge.restore` then brings the document back
+    beside the moved copy. A move's own row, written once all its documents moved, counts
+    however long after the tombstone it lands."""
     assert _events({"m.md": _T + timedelta(minutes=1)}) == {"m.md": _MOVED}
     assert _events({"m.md": _T - timedelta(minutes=3)}) == {"m.md": _MOVED}
 
 
-def test_a_row_outside_its_tombstones_window_is_not_read() -> None:
-    # From before the tombstone: an earlier deletion a restore undid.
-    assert _events({"d.md": _T + timedelta(seconds=90), "m.md": _T + timedelta(minutes=1)}) == {
-        "m.md": _MOVED
+def test_a_bulk_delete_that_ran_long_keeps_its_row() -> None:
+    """Fails when a delete row counts only within a minute after the tombstone: a bulk
+    delete stamps its tombstones when it starts, and its row lands when the call ends."""
+    assert _events({"b.md": _T + timedelta(minutes=9)}) == {
+        "b.md": ("knowledge.bulk_delete", "human:ana", "")
     }
-    # A delete's row long after the tombstone: a call that found the document gone.
-    assert _events({"d.md": _T - timedelta(minutes=2)}) == {}
+
+
+def test_a_row_from_before_the_tombstone_is_not_read() -> None:
+    """Fails when a move undone before a later delete names that delete: a move's row
+    counts only from its own tombstone, a delete's from a minute before it."""
+    assert _events({"r.md": _T + timedelta(minutes=20, seconds=40)}) == {
+        "r.md": ("knowledge.delete", "human:ana", "")
+    }
+    # An earlier deletion a restore undid.
+    assert _events({"d.md": _T + timedelta(seconds=90)}) == {}

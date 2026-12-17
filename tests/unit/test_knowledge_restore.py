@@ -389,9 +389,9 @@ def test_a_moved_document_is_not_restored_and_says_where_it_went(
 def test_a_delete_that_found_a_moved_document_gone_leaves_it_moved(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a later delete call that found the document already gone, as a list read
-    before the move sends it, hides the move: its audit row is the newest, and the restore
-    brings the document back beside the moved copy."""
+    """Fails when a delete call that found the document already gone half a minute after
+    the move, as a list read before the move sends it, hides the move: its audit row is the
+    newest, and the restore brings the document back beside the moved copy."""
     w = _World(monkeypatch, _doc())
     w.readable = {"col-q3"}
     move = {"from_namespace": "team", "source_uris": ["doc://a"]}
@@ -400,7 +400,7 @@ def test_a_delete_that_found_a_moved_document_gone_leaves_it_moved(
         "INSERT INTO loom.audit_log (ts, event_type, org, namespace, actor, subject) VALUES "
         f"('{_AT + timedelta(seconds=2)}', 'knowledge.move', 'acme', 'col-q3', 'human:bo', "
         f"'{json.dumps(move)}'), "
-        f"('{_AT + timedelta(minutes=5)}', 'knowledge.delete', 'acme', 'team', 'human:cy', "
+        f"('{_AT + timedelta(seconds=30)}', 'knowledge.delete', 'acme', 'team', 'human:cy', "
         """'{"source_uri": "doc://a"}')""",
     ]
     monkeypatch.setattr(document_state, "removal_events", _REMOVAL_EVENTS)
