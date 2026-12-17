@@ -7952,12 +7952,14 @@ writes those tables in ClickHouse as before.
      ledger row is filed under an empty agent, user or session on the `-` slice. N binds
      a `breadth_within` leaf keyed by agent, user or session to the three of the judged
      call's validated input, which the exposure rows it counts carry, and in a handler's
-     ask to the ones the call's ledger row is filed under. A call is judged by the build
-     of the replica it reaches, so this holds for every call once every replica runs N.
+     ask to the ones the call's ledger row is filed under. `policy.check` on N binds
+     its leaves to the agent, user and session it is sent, an empty one as it is; N-1
+     reads the `-` slice for an empty one. A call is judged by the build of the replica
+     it reaches, so this holds for every call once every replica runs N.
      `loom.policy_decisions` keeps its columns and a row either build wrote is read by
-     both, so a rollback needs no step. `tests/unit/test_policy_row_namespace.py` and
-     `tests/unit/test_policy_breadth.py` check N's side; the mixed-version gate does not
-     check this rule.
+     both, so a rollback needs no step. `tests/unit/test_policy_row_namespace.py`,
+     `tests/unit/test_policy_breadth.py` and `tests/unit/test_policy_gate.py` check N's
+     side; the mixed-version gate does not check this rule.
 
 409. **History rules of a pattern's namespace judge a sweep with it** (no migration, no
      stored form, no statement): on N `blacklist.sweep` with a namespace's pattern is

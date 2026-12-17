@@ -3,6 +3,7 @@ exemptions, the ledger row and the 403 shape."""
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -250,6 +251,71 @@ async def test_a_pending_ledger_write_survives_garbage_collection(monkeypatch, r
     await asyncio.gather(alive, return_exceptions=True)
     await asyncio.sleep(0)  # the done-callback runs
     assert alive not in G._LEDGER_TASKS
+
+
+class _Trace:
+    """A trace that keeps the agent, user and session each leaf's statement is bound to."""
+
+    def __init__(self) -> None:
+        self.bound: list[dict[str, Any]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None):
+        self.bound.append({k: v for k, v in (params or {}).items() if k in _PINS.values()})
+        return [{"protected_history": 0, "n": 0}]
+
+
+_PINS = {"agent": "p_agent", "user": "p_user", "session": "p_session"}
+_FIELDS = {"agent": "agent", "user": "user_id", "session": "session_id"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sent", ["", None, "bot"], ids=["empty", "absent", "named"])
+@pytest.mark.parametrize("key", list(_PINS))
+async def test_a_dry_run_reads_the_agent_user_and_session_the_gate_reads(
+    monkeypatch, rules, key, sent
+):
+    """`policy.check` binds a leaf to the label it is sent as the gate binds it for a call
+    recorded under that label: an empty one as it is, and `-` for one that is absent."""
+    from types import SimpleNamespace
+
+    from server.core import ch as ch_core
+    from server.identity.api.models_policy import PolicyCheckInput
+    from server.identity.app.history_policy_ops import handle_policy_check
+    from server.observability import events
+
+    leaf = {"op": "formerly", "within": "1h", "operation": ["memory.get"], "key": key}
+
+    async def keyed(org: str, ns: str, *, include_disabled: bool = True, ch: Any = None):
+        return [
+            {
+                "policy_id": "read-before-write",
+                "effect": "require",
+                "actions": ["memory.set"],
+                "condition": json.dumps(leaf),
+                "description": "",
+                "enabled": True,
+            }
+        ]
+
+    async def flush_now() -> None:
+        return None
+
+    monkeypatch.setattr(policy_repo, "list_rules", keyed)
+    _mode(monkeypatch, "shadow")
+    labels = {} if sent is None else {_FIELDS[key]: sent}
+    judged, dry = _Trace(), _Trace()
+    await G.gate(WRITE_OP, {"org": "acme", "namespace": "team", **labels}, {}, ch=judged)
+    await _drain()
+
+    monkeypatch.setattr(ch_core, "get_client", lambda: dry)
+    monkeypatch.setattr(events, "get_emitter", lambda: SimpleNamespace(flush_now=flush_now))
+    await handle_policy_check(
+        PolicyCheckInput(org="acme", namespace="team", operation="memory.set", **labels)
+    )
+    expected = "-" if sent is None else sent
+    assert [b[_PINS[key]] for b in judged.bound] == [expected]
+    assert [b[_PINS[key]] for b in dry.bound] == [expected]
+    assert dry.bound == judged.bound
 
 
 def test_write_shaped_is_role_based():

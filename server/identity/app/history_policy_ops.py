@@ -171,12 +171,14 @@ async def handle_policy_check(input: PolicyCheckInput) -> PolicyCheckOutput:
         rules = await _policy.rules_for(input.org, input.namespace)
 
     auth = current_auth()
+    # The three as they are sent, an empty one included: the gate binds a call recorded
+    # under an empty label to that label. An absent one is the model's `-`.
     ctx = policy_rules.CallContext(
         org=input.org,
         namespace=input.namespace,
-        agent=input.agent or "-",
-        user_id=input.user_id or "-",
-        session_id=input.session_id or "-",
+        agent=input.agent,
+        user_id=input.user_id,
+        session_id=input.session_id,
         operation=input.operation,
         args=project_args(input.args),
         now=input.at,
