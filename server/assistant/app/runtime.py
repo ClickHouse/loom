@@ -519,7 +519,7 @@ async def _stream(
         raise AssistantUpstreamError(
             f"the model provider answered HTTP {status}", configuration=refused
         ) from e
-    except httpx.TransportError as e:
+    except (httpx.ConnectError, httpx.ConnectTimeout) as e:
         raise AssistantUpstreamError("the model provider could not be reached") from e
     except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError, IndexError) as e:
         raise AssistantUpstreamError(

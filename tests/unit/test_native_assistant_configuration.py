@@ -458,20 +458,18 @@ def test_readiness_reports_a_provider_whose_last_assistant_call_failed(configure
     from server.observability import provider_health
 
     monkeypatch.setattr(provider_health, "_state", {})
-    assert service.readiness_check() == readiness.CheckResult(True)
+    assert service.provider_readiness_check() == readiness.CheckResult(True)
     # Another job's calls to the same provider say nothing about the assistant's.
     provider_health.record_failure("anthropic", "HTTPStatusError (HTTP 429)")
-    assert service.readiness_check().ok
+    assert service.provider_readiness_check().ok
     # What the provider answered the assistant's own last call, read from the record of
     # calls already made: readiness makes none.
     provider_health.record_failure("anthropic:assistant", "HTTPStatusError (HTTP 400)")
-    assert service.readiness_check() == readiness.CheckResult(False, "provider_failing")
-    # Answers are not refused for it: the next call that succeeds is what clears it.
-    assert service.configuration_error() == ""
+    assert service.provider_readiness_check() == readiness.CheckResult(False, "provider_failing")
+    # Its own check: the `assistant` check, which a dashboard reads as one that stops
+    # questions, stays ready, and answers are not refused.
+    assert service.readiness_check() == readiness.CheckResult(True)
     assert service.assistant_state() == (True, "")
+    # The next call that succeeds is what clears it.
     provider_health.record_success("anthropic:assistant")
-    assert service.readiness_check().ok
-    # A configuration that cannot answer is named first.
-    provider_health.record_failure("anthropic:assistant", "HTTPStatusError (HTTP 400)")
-    monkeypatch.setattr(settings, "assistant_model", "")
-    assert service.readiness_check() == readiness.CheckResult(False, "model_required")
+    assert service.provider_readiness_check().ok

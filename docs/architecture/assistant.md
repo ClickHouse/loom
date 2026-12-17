@@ -140,14 +140,15 @@ uncertain stream is never replayed automatically. There is no fallback provider.
 
 `server/assistant/domain/instructions.py` holds the instructions. The host selects
 bounded initial context before the first model request, from the caller's questions
-(`server/assistant/domain/context.py`). The newest question decides the kind of read;
-when its words name none, the earlier questions decide too, and each search sends the
-earlier questions after the newest (500 characters in all), so a follow-up searches with
-the subject asked about before. The dashboard's leading line, the page a question is
+(`server/assistant/domain/context.py`). The newest question alone decides the kind of
+read, so a change of topic is planned as asked, and each search sends the earlier
+questions after the newest (500 characters in all), so a follow-up searches with the
+subject asked about before. The dashboard's leading line, the page a question is
 asked from and the item **Ask about this** named, reaches the model as sent; the plan
 leaves the page out and searches for the item, so a page's name never routes or fills a
 search, and an item's words never choose the kind of read. Questions about what waits
-for a decision, or about conflicts other than how to settle one, read
+for a decision, or about conflicts unless the question reads as help (how to settle
+one), read
 `namespace.worklist`, and that rule is checked before the count rule; one that also asks
 for a count or a trend reads the analysis catalog after the worklist, because the SQL
 tools are offered only with the catalog and the worklist counts conflicts, disputed

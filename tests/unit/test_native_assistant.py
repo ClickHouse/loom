@@ -141,7 +141,7 @@ _ROUTES = [
     ("How many memories are still waiting for an embedding?", _WORKLIST_THEN_CATALOG),
     ("What is the trend of pending proposals this month?", _WORKLIST_THEN_CATALOG),
     # Conflicts are rows that wait, however the question names them; how to settle one is
-    # a how-to.
+    # help.
     ("Why so many conflicts?", ["namespace.worklist"]),
     ("Is this conflict still there?", ["namespace.worklist"]),
     # A decision made, and how to settle a conflict, are not about waiting rows.
@@ -206,10 +206,27 @@ def test_a_follow_up_searches_with_the_subject_asked_about_before(
         {"role": "user", "content": "And what happens if renewal fails?"},
     ]
     _first_request(monkeypatch, history)
-    queries = [args["query"] for _, args in offline]
     # The newest question first, then the earlier one; the answer between them is no
     # question and is not searched for.
-    assert queries == ["And what happens if renewal fails?\nHow do leases renew?"]
+    query = "And what happens if renewal fails?\nHow do leases renew?"
+    assert [(name, args["query"]) for name, args in offline] == [
+        ("loom_memory_search", query),
+        ("loom_knowledge_search", query),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("questions", "operations"),
+    [
+        (["What waits for my review?", "Who wrote the deploy runbook?"], _SEARCHES),
+        (["How many memories were written this week?", "What does Ada prefer?"], _SEARCHES),
+        (["Who wrote the deploy runbook?", "What waits for my review?"], ["namespace.worklist"]),
+    ],
+)
+def test_a_change_of_topic_is_planned_as_the_newest_question_asks(
+    questions: list[str], operations: list[str]
+) -> None:
+    assert [op for op, _ in context.initial(questions)] == operations
 
 
 @pytest.mark.parametrize(
@@ -1725,6 +1742,16 @@ def test_history_citations_bind_the_requested_key_and_returned_value(
     text = f"A historical claim [memory:{key}@v{version}]."
     assert evidence.verify(text, [receipt])[0].verified is expected
     assert not evidence.verify(text, [])[0].verified
+
+
+def test_a_verified_citation_beside_an_unread_one_keeps_the_answer_supported() -> None:
+    # The dashboard labels such an answer "Partly confirmed: 1 of 2 sources found in Loom".
+    head = {"found": True, "version": 7, "version_text": "7", "value": "weekly"}
+    receipts = [Receipt("memory.get", {"memory_key": "kept"}, head, "model_tool", 1)]
+    text = "It is weekly [memory:kept@v7], set by the platform team [memory:unread@v1]."
+    cited = evidence.verify(text, receipts)
+    assert [c.verified for c in cited] == [True, False]
+    assert evidence.support(text, receipts, cited) == "supported"
 
 
 def test_a_version_or_key_no_read_returned_is_never_a_verified_citation():

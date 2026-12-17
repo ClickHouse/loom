@@ -2434,8 +2434,8 @@ failed, and the chat route's refusal then decides), and the chat route's refusal
 `detail.reason`: an org-wide or narrowed token (also read from the token's own claims), a token
 that expires before an answer could finish, and model calls switched off for the org (see [the
 assistant identity checks](../architecture/assistant.md#each-callers-own-identity)). A model
-provider that failed the server's last assistant call (`provider_failing`) blocks no
-question: only an answer that succeeds clears it, and an answer that fails says why. **Try again**
+provider that failed the server's last assistant call (the `assistant_provider` check's
+`provider_failing`) blocks no question: only an answer that succeeds clears it, and an answer that fails says why. **Try again**
 reads readiness again and asks a refused question again once nothing refuses it, with what
 the chip shows then; when the chip's line would make it longer than the route accepts it
 sends nothing, leaving the question in the field, which says why, or, with other text there,

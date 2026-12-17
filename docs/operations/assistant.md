@@ -74,8 +74,8 @@ checked against both. The `assistant` readiness check reports it as
 `retryable: false`): `revocation_list_unready` clears once the process next reads
 `loom.revoked_tokens` from ClickHouse, and `signing_keyring_unready` once it reads
 `loom.signing_keys` (from Postgres under the Postgres authority). The required checks stay
-ready. With the configuration ready, the `assistant` check reports `provider_failing` while
-the model provider failed this process's last assistant call; `/v1/health` lists that call's
+ready. A second check, `assistant_provider`, registered beside it and never required, reports
+`provider_failing` while the model provider failed this process's last assistant call; `/v1/health` lists that call's
 error as `provider_failing:<provider>:assistant`. The check reads the record of calls already
 made and makes no model call; the reason refuses no answer, and the next call that succeeds
 clears it. A price reference records an estimate from the configured rate, not a provider

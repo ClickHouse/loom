@@ -1532,15 +1532,14 @@ class AssistantSelfCallError(LoomServerError):
 class AssistantUpstreamError(LoomServerError):
     """The native assistant could not complete its answer: a model or tool failed, the
     model provider refused the request or could not be reached, or an answer budget was
-    exhausted. Each answer spends model budget, so clients ask again explicitly rather
-    than retrying it."""
+    exhausted. A provider's refusal is category `configuration` and not retryable: the
+    same request meets it again until the configuration changes. Each answer spends model
+    budget, so clients ask again explicitly rather than retrying it."""
 
     code = "ASSISTANT_UPSTREAM_FAILED"
     status_code = 503
 
     def __init__(self, message: str = "", *, configuration: bool = False) -> None:
-        # `configuration`: the model provider refused the request itself, which the same
-        # request meets again until the configuration changes: not retryable, no wait.
         if configuration:
             super().__init__(message, category="configuration", retryable=False)
         else:

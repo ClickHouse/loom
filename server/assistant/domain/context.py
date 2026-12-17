@@ -7,7 +7,6 @@ import re
 _NAMED = re.compile(r"`([A-Za-z_][\w.:/]*(?:\([^`]*\))?)`")
 _CODE_VERBS = re.compile(r"\b(calls?|callers?|callees?|defined|implemented)\b", re.I)
 _CODE = re.compile(r"\b(code|function|class|caller|implementation|repository|stack trace)\b", re.I)
-_HOW_TO = re.compile(r"\bhow (?:do|can|to)\b", re.I)
 _HELP = re.compile(r"\b(loom|LOOM_[A-Z_]+|how (?:do|can|to)|setting|dashboard)\b", re.I)
 _SQL = re.compile(r"\b(count|counts|trend|ranking|how many|how much)\b", re.I)
 # Rows that wait for a person's decision. Narrow on purpose: a question it misses still
@@ -18,7 +17,7 @@ _WAITING = re.compile(
     r"|(?:open|unresolved) proposals?)\b",
     re.I,
 )
-# A conflict waits for a person however a question names it; how to settle one is a how-to.
+# A conflict waits for a person however a question names it; how to settle one is help.
 _CONFLICTS = re.compile(r"\bconflicts?\b", re.I)
 # The line the dashboard sends before a question: the page it is asked from, then the item
 # "Ask about this" named, if any (frontend/src/views/assistant/pageContext.ts).
@@ -38,40 +37,27 @@ def asked(message: str) -> tuple[str, str]:
 
 def initial(questions: list[str]) -> Plan:
     """The reads before the first model request, from the caller's questions, oldest first.
-    The newest question's words decide the kind of read; when they name none, the earlier
-    questions' words decide. Each search sends the newest question and the item it names,
-    then the earlier ones, so a follow-up ("and if renewal fails?") searches with the
-    subject asked about before. An item's words are searched for and choose no read."""
+    The newest question's words decide the kind of read, so a change of topic is planned
+    as asked. Each search sends the newest question and the item it names, then the earlier
+    ones, so a follow-up ("and if renewal fails?") searches with the subject asked about
+    before. An item's words are searched for and choose no read."""
     newest_first = [asked(q) for q in reversed(questions)]
-    newest = newest_first[0][0]
-    if newest.strip().rstrip("!?.").casefold() in {"hi", "hello", "hey", "thanks", "thank you"}:
-        return []
-    conversation = "\n".join(question for question, _ in newest_first)
+    question = newest_first[0][0]
     query = "\n".join(part for pair in newest_first for part in pair if part)[:500]
-    return (
-        _routed(newest, query)
-        or _routed(conversation, query)
-        or [
-            ("memory.search", {"query": query, "top_k": 3}),
-            ("knowledge.search", {"query": query, "top_k": 3}),
-        ]
-    )
-
-
-def _routed(text: str, query: str) -> Plan | None:
-    """The reads `text`'s words name, searching for `query`; None when they name none."""
+    if question.strip().rstrip("!?.").casefold() in {"hi", "hello", "hey", "thanks", "thank you"}:
+        return []
     # Before the count rule: how many rows wait is each kind's total. The words reach past
     # the worklist's kinds (a task or an embedding waits too), so a count question also
     # plans the catalog, which is what offers the SQL tools (`relevant`).
-    if _WAITING.search(text) or (_CONFLICTS.search(text) and not _HOW_TO.search(text)):
+    if _WAITING.search(question) or (_CONFLICTS.search(question) and not _HELP.search(question)):
         plan: Plan = [("namespace.worklist", {})]
-        if _SQL.search(text):
+        if _SQL.search(question):
             plan.append(("insights.catalog", {}))
         return plan
-    named = _NAMED.search(text)
-    if _SQL.search(text):
+    named = _NAMED.search(question)
+    if _SQL.search(question):
         return [("insights.catalog", {})]
-    if _CODE.search(text) or (named and _CODE_VERBS.search(text)):
+    if _CODE.search(question) or (named and _CODE_VERBS.search(question)):
         if named:
             return [
                 (
@@ -86,9 +72,12 @@ def _routed(text: str, query: str) -> Plan | None:
                 )
             ]
         return [("code.search", {"query": query, "top_k": 3})]
-    if _HELP.search(text):
+    if _HELP.search(question):
         return [("help.search", {"query": query, "limit": 3})]
-    return None
+    return [
+        ("memory.search", {"query": query, "top_k": 3}),
+        ("knowledge.search", {"query": query, "top_k": 3}),
+    ]
 
 
 # What the model reads about each tool it may be offered, by op: one sentence that names no

@@ -24,10 +24,10 @@ export interface AssistantState {
 /** How long a readiness read may take before it counts as failed. */
 export const READINESS_TIMEOUT_MS = 10_000;
 
-/** `/v1/health/ready`'s `assistant` check (server/core/readiness.py), never cached, its body
- *  read on a 503 as on a 200. The check is registered only where an assistant is configured,
- *  so a missing one means none is; null when the read failed, took over
- *  READINESS_TIMEOUT_MS, or the body is not readiness. */
+/** `/v1/health/ready`'s `assistant` check (server/core/readiness.py), then, when it is ready,
+ *  its `assistant_provider` check, never cached, its body read on a 503 as on a 200. The checks
+ *  are registered only where an assistant is configured, so a missing one means none is; null
+ *  when the read failed, took over READINESS_TIMEOUT_MS, or the body is not readiness. */
 export async function readAssistantCheck(signal?: AbortSignal): Promise<AssistantState | null> {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), READINESS_TIMEOUT_MS);
@@ -42,8 +42,14 @@ export async function readAssistantCheck(signal?: AbortSignal): Promise<Assistan
     const a = checks.assistant;
     if (a === undefined) return { check: "not_configured", reason: "" };
     if (!isRecord(a)) return null;
-    if (a.ok === true) return { check: "ready", reason: "" };
-    if (a.reason === "provider_failing") return { check: "provider_failing", reason: a.reason };
+    if (a.ok === true) {
+      // A check of its own, so a dashboard that does not know the reason never reads it as an
+      // `assistant` reason, every one of which stops questions.
+      const p = checks.assistant_provider;
+      return isRecord(p) && p.ok === false
+        ? { check: "provider_failing", reason: "provider_failing" }
+        : { check: "ready", reason: "" };
+    }
     return { check: failingKind(a.reason), reason: typeof a.reason === "string" ? a.reason : "" };
   } catch {
     return null;

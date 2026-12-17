@@ -23,19 +23,15 @@ let check: Check = "ready";
 let problem = false;
 
 function readiness(): Response {
-  const reason =
-    check === "token_state"
-      ? "revocation_list_unready"
-      : check === "provider_failing"
-        ? "provider_failing"
-        : "provider_key_missing";
-  const a =
-    check === "ready"
-      ? { ok: true, required: false }
-      : check === "failing_no_reason"
-        ? { ok: false, required: false }
-        : { ok: false, reason, required: false };
-  return json({ ready: check === "ready", checks: check === "not_configured" ? {} : { assistant: a } });
+  if (check === "not_configured") return json({ ready: true, checks: {} });
+  if (check === "ready" || check === "provider_failing") {
+    // The provider's last call has a check of its own beside a ready `assistant`.
+    const provider = check === "ready" ? { ok: true, required: false } : { ok: false, reason: check, required: false };
+    return json({ ready: true, checks: { assistant: { ok: true, required: false }, assistant_provider: provider } });
+  }
+  const reason = check === "token_state" ? "revocation_list_unready" : "provider_key_missing";
+  const a = check === "failing_no_reason" ? { ok: false, required: false } : { ok: false, reason, required: false };
+  return json({ ready: false, checks: { assistant: a } });
 }
 
 function signIn(platform: boolean) {
