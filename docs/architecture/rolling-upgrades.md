@@ -8231,6 +8231,24 @@ those tables in ClickHouse as before.
      `tests/unit/test_instructions_sync.py` the stored values. The mixed-version gate
      does not check this rule.
 
+422. **The checks a stored answer records** (migrations
+     `265_idempotency_handler_checks.sql` and, under the Postgres authority,
+     `088_idempotency_handler_checks.sql`: one `handler_checks` column on
+     `loom.idempotency` in each store, the empty map or null for none): N stores, with
+     the answer of a keyed call, each namespace the call's handler was admitted on
+     beside the ones a repeat is checked on anyway, with the highest role it was
+     admitted at, and serves an answer that records such checks only to a caller who
+     holds each role. A call that would record more than 32 checks, or one of another
+     org, stores no answer on N, so its repeat runs. N serves an answer that records
+     none as the role gate admits the call, which is every answer a build that does not
+     know the column stored, for the 24 hours such an answer is kept. A build that does
+     not know the column neither reads nor writes it, and the column is part of neither
+     the key nor the request hash, so N-1 serves an answer N stored without asking its
+     checks while N-1 runs. A call is answered by the build of the replica it reaches,
+     so this holds for every call once every replica runs N. The column stays on a
+     rollback, which needs no step. `tests/unit/test_replay_handler_checks.py` checks
+     N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

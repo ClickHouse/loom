@@ -108,6 +108,12 @@ class RequestWork:
     # of the row the call acts on (`note_row_namespace`); None again once the call
     # answers that the row is not there (`drop_row_namespace`).
     row_namespace: tuple[str, str] | None = None
+    # The checks that admitted the calling principal on a namespace while the call's
+    # handler ran (`note_handler_check`): (org, namespace) to the name and rank of the
+    # highest role admitted. None until a handler starts; `noting_handler_checks` only
+    # while one runs.
+    handler_checks: dict[tuple[str, str], tuple[str, int]] | None = None
+    noting_handler_checks: bool = False
     # The call the transport's gate judged, with the labels its ledger row is filed under
     # (`keep_policy_call`), for the handler that finds the namespace of the row the call
     # acts on and asks the gate there. It holds the call's arguments: kept out of the
@@ -332,6 +338,43 @@ def row_namespace() -> tuple[str, str] | None:
     noted one, when `drop_row_namespace` dropped it, or outside a request."""
     bag = _current.get()
     return bag.row_namespace if bag is not None else None
+
+
+@contextmanager
+def handler_checks_noted() -> Iterator[None]:
+    """Keep each check that admits the calling principal on a namespace while the handler
+    inside runs (`note_handler_check`), starting from none. What was kept stays readable
+    once the handler has answered or failed (`handler_checks`); a check made after it
+    keeps nothing."""
+    bag = _current.get()
+    if bag is not None:
+        bag.handler_checks, bag.noting_handler_checks = {}, True
+    try:
+        yield
+    finally:
+        if bag is not None:
+            bag.noting_handler_checks = False
+
+
+def note_handler_check(org: str, namespace: str, role: str, rank: int) -> None:
+    """Keep that a check admitted the calling principal on (org, namespace) at the role
+    named `role`, whose rank is `rank`: the highest role per pair. Nothing while no
+    handler runs. It is kept also while diagnostics hide the bag: the stored answer of
+    the call records it."""
+    bag = _current.get()
+    if bag is None or not bag.noting_handler_checks or bag.handler_checks is None:
+        return
+    held = bag.handler_checks.get((org, namespace))
+    if held is None or held[1] < rank:
+        bag.handler_checks[(org, namespace)] = (role, rank)
+
+
+def handler_checks() -> dict[tuple[str, str], tuple[str, int]]:
+    """What `note_handler_check` kept for this request's handler: (org, namespace) to the
+    name and rank of the highest role admitted. Empty when no check was kept or outside a
+    request."""
+    bag = _current.get()
+    return dict(bag.handler_checks or {}) if bag is not None else {}
 
 
 def keep_policy_call(call: object) -> None:

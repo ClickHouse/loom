@@ -585,13 +585,19 @@ def test_an_op_that_names_its_namespace_records_nothing_its_handler_noted(
     served: _Served, monkeypatch: pytest.MonkeyPatch, transport: str
 ) -> None:
     """Fails when the stored answer of an op that names its namespace, which the role gate
-    checks, records a namespace a check inside its handler noted, or when its repeat is
-    decided by a check of that namespace: under a token that no longer names the noted
-    namespace the repeat is still the stored body, and the handler ran once."""
+    checks, records as the row's namespace one a check inside its handler noted: it
+    records that check among the checks of its handler instead, so under a token that no
+    longer names the noted namespace, with no grant there, the repeat runs the handler
+    again, which answers."""
     key = f"key-{transport}"
     assert _answer(served, served.noting, _BY_KEY, transport, key) == (_FOUND, False)
     assert list(served.env.wired.recorded.values()) == [""]
+    assert list(served.env.wired.checks.values()) == [{"home": "VIEWER"}]
     assert served.reach == ["home"]  # the handler's own check
-    _sign_in(served.env, monkeypatch, dataclasses.replace(_token(), namespaces=("n", "sealed")))
     assert _answer(served, served.noting, _BY_KEY, transport, key) == (_FOUND, True)
-    assert served.reach == ["home"]
+    assert served.reach == ["home", "home"]  # the recorded check, asked again
+    _sign_in(served.env, monkeypatch, dataclasses.replace(_token(), namespaces=("n", "sealed")))
+    served.no_grant.add("home")
+    assert _answer(served, served.noting, _BY_KEY, transport, key) == (_MISSING, False)
+    # The recorded check, which refuses, then the handler's own.
+    assert served.reach == ["home", "home", "home", "home"]

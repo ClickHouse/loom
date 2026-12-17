@@ -8108,6 +8108,46 @@ async def test_a_stored_answer_by_id_records_the_namespace_that_holds_the_row(
     assert again.json() == missing.json()
 
 
+async def test_a_stored_answer_records_the_namespaces_its_handler_checked(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    """Fails when the `done` row of a keyed `blacklist.sweep` with another namespace's
+    pattern does not record that namespace with the role its handler asked, or a repeat
+    of the key is not answered from it; when a `done` row whose `handler_checks` is null,
+    which records none, is not served; or when one that records a role the server does
+    not know is served: its repeat runs the handler and carries no replay marker."""
+    held, named = f"pg-{uuid.uuid4().hex[:8]}", f"pg-{uuid.uuid4().hex[:8]}"
+    added = await call("blacklist.add", {"namespace": held, "pattern": f"never-{uuid.uuid4().hex}"})
+    assert added.status_code == 200, added.text
+    body = {"namespace": named, "pattern_id": added.json()["pattern_id"]}
+    keyed = {"Idempotency-Key": uuid.uuid4().hex}
+    first = await call("blacklist.sweep", body, **keyed)
+    assert first.status_code == 200, first.text
+    assert "X-Idempotent-Replay" not in first.headers
+    stored = await pg_conn.fetchrow(
+        "SELECT state, handler_checks FROM loom.idempotency "
+        "WHERE org = $1 AND operation = 'blacklist.sweep'",
+        org,
+    )
+    assert (stored["state"], stored["handler_checks"]) == ("done", {held: "WRITER"})
+    served = await call("blacklist.sweep", body, **keyed)
+    assert served.headers.get("X-Idempotent-Replay") == "true", served.text
+    assert served.json() == first.json()
+
+    for recorded, replayed in ((None, True), ({held: "NO_SUCH_ROLE"}, False)):
+        changed = await pg_conn.execute(
+            "UPDATE loom.idempotency SET handler_checks = $2 "
+            "WHERE org = $1 AND operation = 'blacklist.sweep'",
+            org,
+            recorded,
+        )
+        assert changed == "UPDATE 1"
+        repeat = await call("blacklist.sweep", body, **keyed)
+        assert repeat.status_code == 200, repeat.text
+        assert (repeat.headers.get("X-Idempotent-Replay") == "true") is replayed, recorded
+        assert repeat.json() == first.json()
+
+
 async def test_a_retry_that_took_over_a_fenced_claim_stores_no_residue(
     call: Any, pg_conn: Any, org: str
 ) -> None:

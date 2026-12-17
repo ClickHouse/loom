@@ -845,9 +845,10 @@ cause and fix, is in the [errors reference](./errors.md).
   `_idempotency_key` (or `idempotency_key`) in its arguments. It is removed
   before validation and replays exactly as the HTTP `Idempotency-Key` does: only
   after authorization, and only to the caller that stored it (its org, subject and
-  pinned end user). The stored answer of a call addressed by a row's id is served once
-  the caller holds the op's role on the namespace that held the row; otherwise the call
-  runs and its result carries no `_meta.idempotentReplay`.
+  pinned end user). A stored answer is served once the caller holds each role the first
+  call's handler was admitted at on a namespace, and that of a call addressed by a row's
+  id once the caller also holds the op's role on the namespace that held the row;
+  otherwise the call runs and its result carries no `_meta.idempotentReplay`.
 
 ## Exporting the action schema
 

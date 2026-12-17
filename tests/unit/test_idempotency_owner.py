@@ -43,6 +43,7 @@ def test_store_stamps_the_owner_on_the_row(monkeypatch: pytest.MonkeyPatch) -> N
             status_code=200,
             response_body={"ok": True},
             row_namespace="",
+            handler_checks={},
         )
     )
     (row,) = ch.rows
