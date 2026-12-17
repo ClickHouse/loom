@@ -3,11 +3,14 @@
 A set-aside row stays served and findable with its label, and a restore takes the label
 off and keeps the status. A plain fact is refused as no kind. A re-record of a set-aside
 hypothesis, a stated status and a move each keep the set-aside, and a decision serves
-its kind state only while it is set aside, though a restore's answer still carries it.
+its kind state only while it is set aside, though a restore's answer still carries it. A
+namespace.rollback to before a decision's set-aside takes it back on a version that
+carries the op's prefix.
 A redaction drops the note from the versions it rewrites while the live head keeps
-its own. Each version the op writes stores its trace with the op's prefix, which no
-answer serves: `memory.get` and `memory.history` serve the writer's trace, and
-`TRACE_BODY_SQL` reads what `trace_body` reads on the stored rows.
+its own. Each version the op writes keeps the head's class, names the caller as its
+actor and stores its trace with the op's prefix, which no answer serves: `memory.get`
+and `memory.history` serve the writer's trace, and `TRACE_BODY_SQL` reads what
+`trace_body` reads on the stored rows.
 
 Runs against a real Control Plane + ClickHouse (LOOM_BASE_URL), under either storage
 authority; the fake embedder and LLM do.
@@ -15,6 +18,7 @@ authority; the fake embedder and LLM do.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime
 from typing import Any
@@ -24,6 +28,7 @@ import pytest
 from server.memory.domain.delete_marks import SET_ASIDE_TRACE, TRACE_BODY_SQL, trace_body
 from tests.integration._eventually import eventually
 from tests.integration.kinds_ops import (
+    AGENT,
     KindsNamespace,
     kinds_namespace,
     record_hypothesis,
@@ -60,16 +65,18 @@ def _today(on: str) -> date:
     return day
 
 
-def _stored(ch_client: Any, org: str, key: str) -> list[tuple[str, list[str], str]]:
-    """Every stored version of `key` in `org`, oldest first: its trace, its tags and the
-    trace `TRACE_BODY_SQL` reads from it."""
-    rows = ch_client.query(
-        f"SELECT source_trace, tags, {TRACE_BODY_SQL} FROM loom.memory_versions "
-        "WHERE org = {org:String} AND memory_key = {key:String} "
-        "ORDER BY version LIMIT 1 BY version",
-        parameters={"org": org, "key": key},
-    ).result_rows
-    return [(str(r[0]), list(r[1]), str(r[2])) for r in rows]
+def _stored(ch_client: Any, org: str, key: str) -> list[dict[str, Any]]:
+    """Every stored version of `key` in `org`, oldest first: its trace, tags, actor and
+    class, and the trace `TRACE_BODY_SQL` reads from it (`body`)."""
+    return list(
+        ch_client.query(
+            "SELECT source_trace, tags, actor, source_class, "
+            f"{TRACE_BODY_SQL} AS body FROM loom.memory_versions "
+            "WHERE org = {org:String} AND memory_key = {key:String} "
+            "ORDER BY version LIMIT 1 BY version",
+            parameters={"org": org, "key": key},
+        ).named_results()
+    )
 
 
 async def test_set_aside_labels_the_row_and_restore_clears_it(ns: KindsNamespace) -> None:
@@ -167,7 +174,7 @@ async def test_moving_a_set_aside_row_keeps_it_set_aside(
     assert got["source_trace"] == TRACE, got["source_trace"]
     # The moved decision is stored with the prefix, so the ladder still reads its state.
     stored = _stored(ch_client, ns.org, moved)
-    assert stored and stored[-1][0].startswith(SET_ASIDE_TRACE), stored
+    assert stored and stored[-1]["source_trace"].startswith(SET_ASIDE_TRACE), stored
 
 
 async def test_a_set_aside_decision_serves_kind_state_and_a_restored_one_does_not(
@@ -187,6 +194,28 @@ async def test_a_set_aside_decision_serves_kind_state_and_a_restored_one_does_no
         restored["kind_state"] | {"kind": "decision", "set_aside": None} == (restored["kind_state"])
     ), restored
     assert "kind_state" not in await _get(ns, key)
+
+
+async def test_a_rollback_across_a_set_aside_stores_the_prefix(
+    ns: KindsNamespace, ch_client: Any
+) -> None:
+    key = "dec:cache-warmup"
+    await ns.set(key, "We warm the cache before each deploy", "decision", source_trace=TRACE)
+    # Versions are dated to the nanosecond; the rollback's `as_of` to the second.
+    await asyncio.sleep(1.1)
+    as_of = datetime.now(UTC)
+    await asyncio.sleep(1.1)
+    await set_aside(ns.agent, key, "scope")
+
+    out = await ns.call(
+        "namespace.rollback", as_of=as_of.isoformat(), dry_run=False, memory_keys=[key]
+    )
+    assert (out["reinstate"], out["remove"]) == (1, 0), out
+    got = await _get(ns, key)
+    assert "kind_state" not in got and got["source_trace"] == TRACE, got
+    # The version that takes the set-aside back says so, as a restore's does.
+    stored = _stored(ch_client, ns.org, key)
+    assert [r["source_trace"] for r in stored] == [TRACE, *[f"{SET_ASIDE_TRACE}{TRACE}"] * 2]
 
 
 async def test_redact_drops_the_note_from_the_versions_it_rewrites(
@@ -217,25 +246,35 @@ async def test_redact_drops_the_note_from_the_versions_it_rewrites(
     assert got["kind_state"]["set_aside"]["note"] == NOTE, got["kind_state"]
 
     stored = _stored(ch_client, ns.org, KEY)
-    assert [note in tags for _trace, tags, _body in stored] == [False, False, True], stored
+    assert [note in r["tags"] for r in stored] == [False, False, True], stored
 
 
 async def test_a_set_aside_head_serves_its_writers_trace(
-    ns: KindsNamespace, ch_client: Any
+    ns: KindsNamespace, ch_client: Any, control_plane_url: str, mint_test_token: Any
 ) -> None:
-    await ns.set(KEY, CLAIM, "hypothesis", source_trace=TRACE)
-    await set_aside(ns.agent, KEY, "priority")
-    await set_aside(ns.agent, KEY, None, restore=True)
+    from loom import Agent
+
+    await ns.set(KEY, CLAIM, "hypothesis", source_trace=TRACE, source_class="external")
+    # Another writer sets the row aside and restores it.
+    token = mint_test_token(
+        org=ns.org, namespaces=[ns.namespace], roles=["writer"], subject="curator"
+    )
+    async with Agent(
+        org=ns.org, namespace=ns.namespace, agent=AGENT, base_url=control_plane_url, api_key=token
+    ) as curator:
+        await set_aside(curator, KEY, "priority")
+        await set_aside(curator, KEY, None, restore=True)
 
     assert (await _get(ns))["source_trace"] == TRACE
     history = (await ns.call("memory.history", memory_key=KEY))["rows"]
     assert [row["source_trace"] for row in history] == [TRACE] * 3, history
 
+    # Each set-aside version keeps the claim's class and names its own writer.
     stored = _stored(ch_client, ns.org, KEY)
-    assert [t for t, _tags, _body in stored] == [
-        TRACE,
-        f"{SET_ASIDE_TRACE}{TRACE}",
-        f"{SET_ASIDE_TRACE}{TRACE}",
+    assert [(r["source_trace"], r["actor"], r["source_class"]) for r in stored] == [
+        (TRACE, "process:test-suite", "external"),
+        (f"{SET_ASIDE_TRACE}{TRACE}", "process:curator", "external"),
+        (f"{SET_ASIDE_TRACE}{TRACE}", "process:curator", "external"),
     ], stored
     # The SQL twin of `trace_body` reads the same trace from every stored row.
-    assert [body for _t, _tags, body in stored] == [trace_body(t) for t, _tags, _b in stored]
+    assert [r["body"] for r in stored] == [trace_body(r["source_trace"]) for r in stored]

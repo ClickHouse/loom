@@ -21,6 +21,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_
 from server.memory.api.models_kinds import MemorySetAsideInput
 from server.memory.app import kind_records
 from server.memory.domain.record_kinds import KindHead
+from server.memory.store.lifecycle import CONTENDED_TRIES
 from server.memory.store.pg_memory import AdmissionContendedError
 from tests.unit._fake_credentials import AWS_KEY_ID
 from tests.unit.kinds_rows import head
@@ -289,10 +290,10 @@ def test_team_and_own_rows_are_both_written(world: _World) -> None:
 
 def test_a_contended_write_is_tried_again_then_answers_503(world: _World) -> None:
     world.add("m-1")
-    world.contended = 2
+    world.contended = CONTENDED_TRIES - 1
     assert [r.changed for r in _set_aside(reason="priority").rows] == [True]
-    assert world.events.count("write") == 3 and len(world.written) == 1
-    world.contended = 3
+    assert world.events.count("write") == CONTENDED_TRIES and len(world.written) == 1
+    world.contended = CONTENDED_TRIES
     with pytest.raises(AdmissionContendedError):
         _set_aside(reason="scope")
     assert world.tags("m-1")[-2:] == ("set-aside:priority", "set-aside-on:2026-12-15")

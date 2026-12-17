@@ -38,12 +38,15 @@ removed for privacy, which its purge follows, with `decision_cascade:privacy:<ca
 restore and every other version drop the prefix (`carried_trace`).
 
 memory.set_aside prefixes the trace of every version it writes, a restore included, with
-`memory.set_aside:` (`set_aside_trace`), and so does memory.move on the row it writes for
-a set-aside decision. A decision's kind state changes only on those versions, so the
-upstream rule reads a decision's state only where one carries the prefix. Every reader
-of the whole trace, a wire answer and a trace filter included, reads it without the
-prefix (`trace_body`, `TRACE_BODY_SQL`), and every other version drops it
-(`carried_trace`).
+`memory.set_aside:` (`set_aside_trace`). memory.move stamps it on the row it writes for a
+set-aside decision, and namespace.rollback on a decision version it reinstates whose
+set-aside state differs from its head's. So the trace tells where a decision's set-aside
+state changed, except on three writes that change it without the prefix:
+namespace.restore, which writes a snapshot's rows over heads it does not read; a move of
+a decision that is not set aside over a set-aside row its writer holds at the new key;
+and a move by a build that predates the prefix. Every reader of the whole trace, a wire
+answer and a trace filter included, reads it without the prefix (`trace_body`,
+`TRACE_BODY_SQL`), and every other version drops it (`carried_trace`).
 
 No caller may write any of the six prefixes, nor the move marker anywhere in a trace.
 """

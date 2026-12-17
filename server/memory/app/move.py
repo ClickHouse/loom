@@ -23,8 +23,8 @@ key, so it carries no edge.
 A requirement, hypothesis, experiment or decision row's kind status and set-aside tags go
 with it: the destination holds the source's, never the caller's nor those of a row its
 writer already holds at the new key. A set-aside decision's destination trace carries
-memory.set_aside's prefix (`delete_marks.SET_ASIDE_TRACE`), as each version that changes
-a decision's state does.
+memory.set_aside's prefix (`delete_marks.SET_ASIDE_TRACE`), which marks a version where a
+decision's set-aside state changes.
 """
 
 from __future__ import annotations
@@ -413,8 +413,8 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
     if edges.marked:
         trace = move_trace(trace, str(source.memory_id), source.memory_key)
     if _set_aside_decision(set_input):
-        # A decision's state changes only on a version that says so (`SET_ASIDE_TRACE`):
-        # the new key's first is this one.
+        # The destination sets the decision aside at the new key, so it carries the prefix
+        # that marks such a version (`SET_ASIDE_TRACE`).
         trace = set_aside_trace(trace)
     if trace != set_input.source_trace:
         set_input._trace = trace

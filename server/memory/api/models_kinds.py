@@ -226,6 +226,8 @@ class MemorySetAsideInput(BaseModel):
     namespace: str
     # The caller's identity, for which rows it may change: team rows and its own.
     agent: str
+    # The caller's user: that user's rows at the key are set aside with the team's;
+    # `'-'` for team rows only. A token bounded to one user acts as that user.
     user_id: IdentityName = Field(default=SENTINEL)
     session_id: IdentityName = Field(default=SENTINEL)
     # The key of the requirement, hypothesis, experiment or decision to set aside.

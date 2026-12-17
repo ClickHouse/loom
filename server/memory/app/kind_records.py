@@ -25,7 +25,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Any, Final, NamedTuple
+from typing import Any, NamedTuple
 
 from fastapi import HTTPException
 
@@ -90,7 +90,7 @@ from server.memory.store import (
     tombstone_kind_records,
     write_versions_by_ids,
 )
-from server.memory.store.lifecycle import is_live
+from server.memory.store.lifecycle import CONTENDED_TRIES, is_live
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.reads import kind_heads
 
@@ -490,11 +490,6 @@ async def handle_requirement_record(input: RequirementRecordInput) -> Requiremen
     )
 
 
-# not a setting: tries of a set-aside's write over heads that keep moving before it answers
-# 503 ADMISSION_CONTENDED
-SET_ASIDE_TRIES: Final = 3
-
-
 async def handle_memory_set_aside(input: MemorySetAsideInput) -> MemorySetAsideOutput:
     """Set aside every live requirement, hypothesis, experiment or decision row at the key
     that the caller may change (a team row, or one of the caller's own user) for a reason
@@ -521,8 +516,8 @@ async def handle_memory_set_aside(input: MemorySetAsideInput) -> MemorySetAsideO
         if note:
             await _check_note(org, namespace, note)
     scope = request_scope()
-    own_user = (scope.user_id or SENTINEL) if scope.narrowed else (input.user_id or SENTINEL)
-    caller = (input.agent, own_user, input.session_id or SENTINEL)
+    own_user = (scope.user_id or SENTINEL) if scope.narrowed else input.user_id
+    caller = (input.agent, own_user, input.session_id)
     with sequential_reads():
         heads = await kind_heads(org, namespace, [key], scope=scope, first=caller)
     if not heads:
@@ -565,7 +560,7 @@ async def handle_memory_set_aside(input: MemorySetAsideInput) -> MemorySetAsideO
             "source_trace": set_aside_trace(carried_trace(row.source_trace)),
         }
 
-    for tried in range(1, SET_ASIDE_TRIES + 1):
+    for tried in range(1, CONTENDED_TRIES + 1):
         asked.clear()
         written.clear()
         try:
@@ -582,7 +577,7 @@ async def handle_memory_set_aside(input: MemorySetAsideInput) -> MemorySetAsideO
             break
         except AdmissionContendedError:
             # A head moved since the write re-read it; nothing was written.
-            if tried == SET_ASIDE_TRIES:
+            if tried == CONTENDED_TRIES:
                 raise
     found = [h for h in permitted if h.memory_id in asked]
     if not found:  # every row was deleted or retyped since the read

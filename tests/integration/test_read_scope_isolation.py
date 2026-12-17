@@ -183,7 +183,8 @@ _MODEL_FIELDS: dict[type, dict[str, Any]] = {
     # memory.apply is per agent, so it refuses `*`; its label is a structured change.
     MemoryApplyInput: {"agent": "a", "label": None},
     # memory.set_aside needs a reason to reach its read of the key. The walk's memory.set
-    # writes W's own row at V's first key, which W may set aside; the second is V's alone.
+    # writes W's plain fact at V's first key, which would answer 422 not_a_kind; the second
+    # key is V's alone, so W gets 404.
     MemorySetAsideInput: {"reason": "priority", "memory_key": f"canary/{V}/1"},
 }
 

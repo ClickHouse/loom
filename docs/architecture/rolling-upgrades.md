@@ -7749,22 +7749,27 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `fleet_at(ch, KINDS_MIGRATION)`, as every writer of a kind's state tags does (rule
      346): while a live replica predates the migration it answers 503 `OVERLOADED` with
      `retry_after_s` 30 and writes nothing. N-1 answers the op as unknown, keeps the
-     `set-aside:`, `set-aside-on:` and `set-aside-note:` tags through its writes (rule 346),
-     and serves a set-aside row with no label. Each version the op writes, and the
-     destination of a move of a set-aside decision, stores its `source_trace` behind the
-     `memory.set_aside:` prefix, which N cuts from every answer, trace filter and carried
-     trace and refuses from a caller. N-1 does neither: it serves such a head's trace with
-     the prefix until the row's next write, its exact `source_trace` filter of
+     `set-aside:`, `set-aside-on:` and `set-aside-note:` tags through its writes (rule
+     346), and serves a set-aside row with no label. Each version the op writes, the
+     destination of a move of a set-aside decision, and a decision version
+     `namespace.rollback` reinstates with another set-aside state than its head's store
+     their `source_trace` behind the `memory.set_aside:` prefix, which N cuts from every
+     answer, trace filter and carried trace and refuses from a caller. N-1 does neither:
+     it serves such a head's trace with the prefix until N writes the row again, and a
+     version N-1 writes over it keeps the prefix; its exact `source_trace` filter of
      `memory.list` and `memory.apply` misses that head, and a caller can store a trace
-     with the prefix through N-1, which N then serves without it. N's `memory.redact` drops
-     the `set-aside-note:` tag from every version it rewrites and keeps the other tags; a
+     with the prefix through N-1, which N then serves without it. A `memory.move` or
+     `namespace.rollback` N-1 serves adds no prefix: the row it writes carries one only
+     where the version it copies already does. N's `memory.redact` drops the
+     `set-aside-note:` tag from every version it rewrites and keeps the other tags; a
      version holding the live head's text keeps its note, as it keeps its text. A
-     redaction N-1 serves leaves the note on the versions it rewrites: the same redaction
-     run again on N drops it from the version it names, and a later copy N-1 already
-     scrubbed keeps it until the row is erased. **Rollback**: the tags stay, and N-1
-     serves them as plain tags; a stored trace keeps its prefix, served as above, until the
-     row's next write. Erasure covers the rows and versions (the memory step), and the op
-     writes no edge and no record. The mixed-version gate does not check this rule.
+     redaction N-1 serves leaves the note on the versions it rewrites: the same
+     redaction run again on N drops it from the version it names, and a later copy N-1
+     already scrubbed keeps it until the row is erased. **Rollback**: the tags stay, and
+     N-1 serves them as plain tags; a stored trace keeps its prefix, served as above,
+     and so does each version N-1 writes over it. Erasure covers the rows and versions
+     (the memory step), and the op writes no edge and no record. The mixed-version gate
+     does not check this rule.
 
 ## What checks them
 

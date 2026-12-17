@@ -1132,10 +1132,10 @@ def test_a_row_without_counted_edges_moves_without_the_marker(
 def test_moving_a_set_aside_decision_stamps_the_set_aside_trace(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A decision's state changes only on a version that carries memory.set_aside's
-    prefix, and a move's destination is the first version at its key: a set-aside
-    decision's carries the prefix, before the move marker. A decision not set aside and a
-    set-aside hypothesis, whose state every version shows, move without it."""
+    """A set-aside decision's destination carries memory.set_aside's prefix, which marks a
+    version where a decision's set-aside state changes, before the move marker. A
+    decision not set aside and a set-aside hypothesis, whose state every version shows,
+    move without it."""
     from server.memory.app import kind_records
 
     async def _open() -> bool:
