@@ -252,8 +252,9 @@ main() {
 
   # get_env KEY: KEY's value in .env, empty when the file or the key is missing,
   # read as Compose reads it: without leading blanks; a quoted value ends at its
-  # closing quote, and what follows is dropped (a backslash-escaped double quote
-  # inside stays as written); an unquoted value loses a trailing comment and blanks.
+  # closing quote, and what follows is dropped (an escaped \" does not end it, and
+  # unlike Compose its backslash is kept); an unquoted value loses a trailing comment
+  # and blanks.
   get_env() {
     [ -f "$INSTALL_DIR/.env" ] || return 0
     awk -F= -v key="$1" '
@@ -434,7 +435,15 @@ main() {
     printf 'Loom will use its bundled ClickHouse\n'
   fi
   for key in $KEPT_SETTINGS; do
-    [ -z "$(given "$key")" ] || set_env "$key" "$(given "$key")"
+    kept=$(given "$key")
+    [ -n "$kept" ] || continue
+    # On is the default: where .env has no line for the switch, a run that turns it on
+    # writes none, so the template's commented opt-out line stays the one to uncomment.
+    if [ "$key" = LOOM_ADOPTION_TELEMETRY_ENABLED ] && [ "$kept" = true ] \
+      && ! grep -q "^$key=" "$INSTALL_DIR/.env"; then
+      continue
+    fi
+    set_env "$key" "$kept"
   done
   # A model server on this machine (Ollama) for Loom's model jobs, no key:
   # offered on a new install when Ollama answers here. An install already set up keeps

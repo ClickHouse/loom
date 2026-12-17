@@ -380,6 +380,19 @@ def test_ctrl_c_stops_the_agent_cli_and_cleans_up(
 
 
 TELEMETRY_NOTICE = "\nAdoption telemetry is on. The server sends ClickHouse a usage report"
+# False values a person may set in .env by hand, each in a form Compose reads as false.
+HAND_SET_FALSE = (
+    "0",
+    "No",
+    "OFF",
+    '"false"',
+    "'off'",
+    "false  # kept off",
+    '"false" # kept off',
+    "'no'# off",
+    '"false"  ',
+    " false",
+)
 
 
 def test_ctrl_c_while_the_images_download_stops_the_run_before_the_server_starts(
@@ -472,18 +485,7 @@ def test_the_install_says_adoption_telemetry_is_on_and_keeps_the_opt_out(install
     assert TELEMETRY_NOTICE not in run().stdout
     # A false value set in .env by hand, in any form the server reads as false, is off too.
     env_file = target / ".env"
-    for value in (
-        "0",
-        "No",
-        "OFF",
-        '"false"',
-        "'off'",
-        "false  # kept off",
-        '"false" # kept off',
-        "'no'# off",
-        '"false"  ',
-        " false",
-    ):
+    for value in HAND_SET_FALSE:
         text = re.sub(r"(?m)^LOOM_ADOPTION_TELEMETRY_ENABLED=.*$", "", env_file.read_text())
         env_file.write_text(f"{text}LOOM_ADOPTION_TELEMETRY_ENABLED={value}\n")
         assert TELEMETRY_NOTICE not in run().stdout, value
@@ -539,6 +541,88 @@ def test_the_telemetry_notice_comes_before_the_server_starts(
     assert "no report has gone out" not in files_again.stdout
 
 
+def test_turning_telemetry_on_keeps_the_template_opt_out_the_one_line(install) -> None:
+    run, target = install
+    on = run(LOOM_ADOPTION_TELEMETRY_ENABLED="true")
+    assert on.returncode == 0, on.stderr
+    env_file = target / ".env"
+    assert "LOOM_ADOPTION_TELEMETRY_ENABLED" not in _env(target)
+    assert "\n# LOOM_ADOPTION_TELEMETRY_ENABLED=false\n" in env_file.read_text()
+    # Uncommented, as the template says, it is the switch's one line, and the server reads it.
+    env_file.write_text(
+        env_file.read_text().replace(
+            "\n# LOOM_ADOPTION_TELEMETRY_ENABLED=false\n",
+            "\nLOOM_ADOPTION_TELEMETRY_ENABLED=false\n",
+        )
+    )
+    off = run()
+    assert off.returncode == 0, off.stderr
+    assert TELEMETRY_NOTICE not in off.stdout
+    assert re.findall(r"(?m)^LOOM_ADOPTION_TELEMETRY_ENABLED=.*$", env_file.read_text()) == [
+        "LOOM_ADOPTION_TELEMETRY_ENABLED=false"
+    ]
+
+
+def test_compose_reads_each_hand_set_false_value_as_false(tmp_path: Path) -> None:
+    docker = shutil.which("docker")
+    if not docker or subprocess.run([docker, "compose", "version"], capture_output=True).returncode:
+        pytest.skip("needs Docker Compose to parse .env")
+    (tmp_path / ".env").write_text(
+        "".join(f"V{i}={value}\n" for i, value in enumerate(HAND_SET_FALSE))
+    )
+    probe = tmp_path / "probe.yaml"
+    probe.write_text("services:\n  t:\n    image: busybox\n    env_file: [.env]\n")
+    config = subprocess.run(
+        [
+            docker,
+            "compose",
+            "--project-directory",
+            str(tmp_path),
+            "-f",
+            str(probe),
+            "config",
+            "--format",
+            "json",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    environment = json.loads(config.stdout)["services"]["t"]["environment"]
+    # The words the server reads as false (bool_of in install.sh).
+    for i, value in enumerate(HAND_SET_FALSE):
+        assert environment[f"V{i}"].lower() in {"0", "f", "false", "n", "no", "off"}, value
+
+
+@pytest.mark.parametrize(
+    ("env_text", "said"),
+    [
+        ("LOOM_ADOPTION_TELEMETRY_ENABLED=false\n", False),
+        ("LOOM_ADOPTION_TELEMETRY_ENABLED=true\n", True),
+        (None, True),
+    ],
+)
+def test_the_codespace_names_the_opt_out_until_env_turns_telemetry_off(
+    tmp_path: Path, env_text: str | None, said: bool
+) -> None:
+    script = (ROOT / ".devcontainer" / "start-loom.sh").read_text().splitlines()
+    start = next(
+        i
+        for i, line in enumerate(script)
+        if line.startswith("grep -qx 'LOOM_ADOPTION_TELEMETRY_ENABLED=false'")
+    )
+    if env_text is not None:
+        (tmp_path / ".env").write_text(env_text)
+    result = subprocess.run(
+        ["sh", "-c", "\n".join(script[start : start + 2])],
+        env={**os.environ, "LOOM_INSTALL_DIR": str(tmp_path)},
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert ("To turn adoption telemetry off" in result.stdout) is said
+
+
 @pytest.mark.parametrize(
     "word",
     [
@@ -576,7 +660,10 @@ def test_the_install_reads_the_telemetry_switch_as_the_server_does(
     # A word the server refuses stops the install; one it reads is kept as it reads it.
     assert (result.returncode == 0) == (server is not None), (word, result.stderr)
     if server is not None:
-        assert _env(target)["LOOM_ADOPTION_TELEMETRY_ENABLED"] == server, word
+        # On is the default, so a new install that turns it on keeps no line for it.
+        assert _env(target).get("LOOM_ADOPTION_TELEMETRY_ENABLED") == (
+            None if server == "true" else server
+        ), word
     else:
         assert "LOOM_ADOPTION_TELEMETRY_ENABLED takes true or false" in result.stderr, word
         assert not (target / ".env").exists(), word
