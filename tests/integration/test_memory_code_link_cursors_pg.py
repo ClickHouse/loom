@@ -137,10 +137,9 @@ async def _commit(
     parked: bool = False,
     committed_at: datetime | None = None,
 ) -> int:
-    """A `repo:`-tagged write as a commit stores it: the namespace's next seq, its
-    revision, its journal row and its head, and the delivery it owes ClickHouse, parked
-    when `parked`; as its publication, when `published`, its `loom.memory` row. Returns
-    its seq."""
+    """A `repo:`-tagged write as a commit stores it: the namespace's next seq, its journal
+    row and its head, and the delivery it owes ClickHouse, parked when `parked`; as its
+    publication, when `published`, its `loom.memory` row. Returns its seq."""
     from server.code.domain.index.remote import repo_tag
 
     when = committed_at or datetime.now(UTC)
@@ -160,13 +159,6 @@ async def _commit(
             world.org,
             ns,
         )
-        await conn.execute(
-            "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, "
-            "version, content_sha256, actor, source_class, committed_at, row, audit) "
-            "VALUES ($1, $2, $3, '-', $4, $5, $6, 'test', 'direct', $7, $8, '{}'::jsonb)",
-            world.org, ns, seq, uuid.UUID(memory_id), version, row["content_sha256"], when,
-            payload,
-        )  # fmt: skip
         await _journal_row(conn, world.org, ns, seq, key, memory_id, version, when, payload)
         await conn.execute(
             "INSERT INTO loom.memory_current (org, namespace, agent, user_id, session_id, "

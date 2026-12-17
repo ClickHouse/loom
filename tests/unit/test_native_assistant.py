@@ -7,6 +7,7 @@ import contextlib
 import json
 from typing import Any
 
+import httpx
 import pytest
 
 from server.assistant.app import agent, evidence, runtime, service, tools
@@ -1082,6 +1083,30 @@ def test_unverified_citation_withholds_terminal_done(offline, monkeypatch):
             ):
                 received.append(frame)
         assert b"data: [DONE]\n\n" not in received
+
+    asyncio.run(scenario())
+
+
+def test_a_provider_refusal_names_its_status_not_an_invalid_response(offline, monkeypatch):
+    # A model provider answering 400 (a parameter it does not take) never started the
+    # answer: the reason the person reads names the provider's status.
+    class Refused:
+        async def stream(self, messages, descriptors, maximum, turn):
+            request = httpx.Request("POST", "https://provider.invalid/v1/responses")
+            response = httpx.Response(400, request=request)
+            raise httpx.HTTPStatusError("400", request=request, response=response)
+            yield ""
+
+    monkeypatch.setattr(model, "model_for", lambda *_: Refused())
+
+    async def scenario():
+        with pytest.raises(AssistantUpstreamError, match=r"^the model provider answered HTTP 400$"):
+            async for _ in runtime.stream(
+                runtime.Ticket("org", "ns", "t", 1, "viewer"),
+                [{"role": "user", "content": "policy"}],
+                runtime.Answer(),
+            ):
+                pass
 
     asyncio.run(scenario())
 

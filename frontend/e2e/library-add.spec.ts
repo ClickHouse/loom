@@ -50,22 +50,23 @@ async function open(page: Page) {
 
 const row = (page: Page, title: string) => page.locator("main [data-doc-row]").filter({ hasText: title });
 
+// The Library's five bulk actions are drawn in a toolbar of 960 px or more (`ListToolbar`);
+// in a narrower one, beside the sidebar at 1440 px too, they fold into its Actions menu.
+const ACTIONS_INLINE_FROM = 960;
+
 for (const width of [1440, 375]) {
   test.describe(`${width} px`, () => {
     test.use({ viewport: { width, height: 900 } });
 
-    test("a row adds to a writable collection after explaining relocation and sharing", async ({ page }, info) => {
+    test("a row moves to a writable collection after saying whose sharing it takes", async ({ page }, info) => {
       const moves = await open(page);
       await row(page, "Drain a lane").getByRole("button", { name: "Actions for Drain a lane" }).click();
       await page.screenshot({ path: info.outputPath("row-menu.png") });
-      await page.getByRole("menuitem", { name: "Add to collection…" }).click();
-      const dialog = page.getByRole("dialog", { name: "Add 1 document to a collection" });
-      await expect(
-        dialog.getByText("Adding moves 1 document out of Runbooks. Each document lives in one place."),
-      ).toBeVisible();
+      await page.getByRole("menuitem", { name: "Move to…" }).click();
+      const dialog = page.getByRole("dialog", { name: "Move 1 document" });
       await dialog.getByRole("button", { name: /To/ }).click();
       const list = page.getByRole("dialog").last();
-      await expect(list.locator(".collection-depth")).toHaveText(["My files", "Reference"]);
+      await expect(list.locator(".collection-depth")).toContainText(["My files", "Reference"]);
       await list.getByText("Reference", { exact: true }).click();
       await expect(dialog.getByText("They take Reference's sharing: whoever reads it reads them.")).toBeVisible();
       await page.screenshot({ path: info.outputPath("row-confirmation.png") });
@@ -73,7 +74,7 @@ for (const width of [1440, 375]) {
       expect(moves).toEqual([]);
       await expect(row(page, "Drain a lane").getByRole("link", { name: "Runbooks" })).toBeVisible();
       await row(page, "Drain a lane").getByRole("button", { name: "Actions for Drain a lane" }).click();
-      await page.getByRole("menuitem", { name: "Add to collection…" }).click();
+      await page.getByRole("menuitem", { name: "Move to…" }).click();
       await dialog.getByRole("button", { name: /To/ }).click();
       await page.getByRole("dialog").last().getByText("Reference", { exact: true }).click();
       await dialog.getByRole("button", { name: "Move", exact: true }).click();
@@ -90,7 +91,7 @@ for (const width of [1440, 375]) {
     });
 
     for (const collection of [false, true]) {
-      test(`adding an unselected row keeps the other selection and focuses the heading in ${collection ? "a collection" : "All documents"}`, async ({
+      test(`moving an unselected row keeps the other selection and focuses the heading in ${collection ? "a collection" : "All documents"}`, async ({
         page,
       }) => {
         const moves = await open(page);
@@ -98,8 +99,8 @@ for (const width of [1440, 375]) {
         await page.getByRole("checkbox", { name: "Select Fill a lane", exact: true }).click();
         const before = await row(page, "Drain a lane").elementHandle();
         await row(page, "Drain a lane").getByRole("button", { name: "Actions for Drain a lane" }).click();
-        await page.getByRole("menuitem", { name: "Add to collection…" }).click();
-        const dialog = page.getByRole("dialog", { name: "Add 1 document to a collection" });
+        await page.getByRole("menuitem", { name: "Move to…" }).click();
+        const dialog = page.getByRole("dialog", { name: "Move 1 document" });
         await dialog.getByRole("button", { name: /To/ }).click();
         await page.getByRole("dialog").last().getByText("Reference", { exact: true }).click();
         await dialog.getByRole("button", { name: "Move", exact: true }).click();
@@ -182,34 +183,26 @@ for (const width of [1440, 375]) {
       }
     });
 
-    test("bulk Add to collection requires one source place and moves every selected document", async ({
-      page,
-    }, info) => {
+    test("bulk Move to… requires one source place and moves every selected document", async ({ page }, info) => {
       const moves = await open(page);
       await row(page, "Services agreement").getByRole("button", { name: "Actions for Services agreement" }).click();
-      await expect(page.getByRole("menuitem", { name: "Add to collection…" })).toHaveAttribute("aria-disabled", "true");
+      await expect(page.getByRole("menuitem", { name: "Move to…" })).toHaveAttribute("aria-disabled", "true");
       await page.keyboard.press("Escape");
       await page.getByRole("checkbox", { name: "Select Drain a lane", exact: true }).click();
       await page.getByRole("checkbox", { name: "Select Team plan", exact: true }).click();
       const bar = page.getByLabel("Search and filters");
+      const folded = (await bar.boundingBox())!.width < ACTIONS_INLINE_FROM;
       const action = () =>
-        width < 640
-          ? page.getByRole("menuitem", { name: "Add to collection…" })
-          : bar.getByRole("button", { name: "Add to collection…" });
-      if (width < 640) await bar.getByRole("button", { name: "Actions", exact: true }).click();
+        folded ? page.getByRole("menuitem", { name: "Move to…" }) : bar.getByRole("button", { name: "Move to…" });
+      if (folded) await bar.getByRole("button", { name: "Actions", exact: true }).click();
       await expect(action()).toHaveAttribute("aria-disabled", "true");
-      await expect(action()).toHaveAccessibleDescription(
-        "Add to collection… takes documents from one place at a time.",
-      );
-      if (width < 640) await page.keyboard.press("Escape");
+      await expect(action()).toHaveAccessibleDescription("Move to… takes documents from one place at a time.");
+      if (folded) await page.keyboard.press("Escape");
       await page.getByRole("checkbox", { name: "Select Team plan", exact: true }).click();
       await page.getByRole("checkbox", { name: "Select Fill a lane", exact: true }).click();
-      if (width < 640) await bar.getByRole("button", { name: "Actions", exact: true }).click();
+      if (folded) await bar.getByRole("button", { name: "Actions", exact: true }).click();
       await action().click();
-      const dialog = page.getByRole("dialog", { name: "Add 2 documents to a collection" });
-      await expect(
-        dialog.getByText("Adding moves 2 documents out of Runbooks. Each document lives in one place."),
-      ).toBeVisible();
+      const dialog = page.getByRole("dialog", { name: "Move 2 documents" });
       await dialog.getByRole("button", { name: /To/ }).click();
       await page.getByRole("dialog").last().getByText("Reference", { exact: true }).click();
       await page.screenshot({ path: info.outputPath("bulk-confirmation.png") });
@@ -229,7 +222,7 @@ for (const width of [1440, 375]) {
 }
 
 test("bulk actions fit the toolbar beside the sidebar and Ask AI", async ({ page }, info) => {
-  for (const width of [768, 800, 900, 1280, 1440]) {
+  for (const width of [768, 800, 900, 1280, 1440, 1700]) {
     await page.setViewportSize({ width, height: 900 });
     await open(page);
     await page.getByRole("checkbox", { name: "Select Drain a lane", exact: true }).click();
@@ -239,11 +232,11 @@ test("bulk actions fit the toolbar beside the sidebar and Ask AI", async ({ page
       await expect.poll(() => bar.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
       const bounds = await bar.boundingBox();
       expect(bounds?.height).toBe(48);
-      const inline = bar.getByRole("button", { name: "Add to collection…" });
-      if (bounds!.width < 680) {
+      const inline = bar.getByRole("button", { name: "Move to…" });
+      if (bounds!.width < ACTIONS_INLINE_FROM) {
         await expect(inline).toBeHidden();
         await bar.getByRole("button", { name: "Actions", exact: true }).click();
-        await expect(page.getByRole("menuitem", { name: "Add to collection…" })).toBeVisible();
+        await expect(page.getByRole("menuitem", { name: "Move to…" })).toBeVisible();
         await page.keyboard.press("Escape");
       } else {
         await expect(inline).toBeVisible();

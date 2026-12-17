@@ -184,7 +184,10 @@ test("the Meetings and chat tab lists a waiting decision with its marks, and Con
   await expect(tab).toHaveAttribute("aria-selected", "true");
   await expect(tab).toContainText("1");
   const item = page.getByRole("listitem").filter({ hasText: "Roll out payments in Rusk at 18%" });
-  await expect(item.locator("#flag-m-decision-rollout-0")).toHaveText(/18%/);
+  const flag = item.getByRole("button", { name: "18% · number" });
+  await expect(flag).toHaveAccessibleDescription("18% (check flag: number)");
+  const span = await flag.getAttribute("aria-describedby");
+  await expect(item.locator(`blockquote [id="${span}"] mark`)).toHaveText(/18%/);
   await expect(item.getByText("Ana Ruiz: Where do we start?")).toBeVisible();
   await expect(item.getByText("Cy: Agreed.")).toBeVisible();
   // The caller took part in the waiting decision's meeting, so the list opens on their own
@@ -194,6 +197,10 @@ test("the Meetings and chat tab lists a waiting decision with its marks, and Con
   expect(await violations(page)).toEqual([]);
 
   await item.getByRole("button", { name: "Confirm" }).click();
+  const dialog = page.getByRole("dialog", { name: "Confirm" });
+  await expect(dialog).toContainText("Confirming marks 1 check flag as checked: 18% · number.");
+  expect(reviews).toHaveLength(0);
+  await dialog.getByRole("button", { name: "Confirm" }).click();
   await expect(page.locator("[data-toast-viewport] [data-toast-kind]").filter({ hasText: "Confirmed." })).toBeVisible();
   expect(reviews[0]).toMatchObject({
     memory_id: "m-decision-rollout",

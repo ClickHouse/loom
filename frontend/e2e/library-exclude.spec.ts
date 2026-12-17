@@ -82,6 +82,7 @@ test("Exclude from its source… deletes a transcript for good after the typed n
   ).toBeVisible();
   expect(sent).toEqual([
     {
+      consumer: "loom-ui",
       org: expect.any(String),
       namespace: expect.any(String),
       name: SOURCE,

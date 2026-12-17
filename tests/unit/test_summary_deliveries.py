@@ -265,7 +265,7 @@ class _PageConn:
 
     async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any]:
         self.log.append(("sql", sql))
-        return {"n": 1, "live": 1, "left_s": [2.0]}
+        return {"n": 1, "live": 1, "old_revisions": 0, "left_s": [2.0]}
 
 
 async def _one_page(
