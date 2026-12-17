@@ -60,7 +60,9 @@ class ValidationError(LoomServerError):
     `memory.set_aside` answers it with `reason` `field_missing` and `field` for a call with
     no `reason` and no `restore`, or with reason `other` and no note, `note_sensitive` for a
     note that reads as a secret or other high-sensitivity text, and `not_a_kind` for a key
-    whose readable rows are no requirement, hypothesis, experiment or decision."""
+    whose readable rows are no requirement, hypothesis, experiment or decision.
+    `experiment.record` and `memory.link` answer it with `reason` `planned_has_outcome` for
+    a supports, validates or refutes outcome from a planned experiment."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -540,8 +542,8 @@ class PreconditionFailedError(LoomServerError):
 
 class DependsOnNotLinkedError(LoomServerError):
     """500, or the failed write's own server status (503 when ClickHouse did not answer or
-    timed out) — a record op (`decision.record`, `requirement.record`, `hypothesis.record`)
-    recorded its row and record, and the edges to some of its `depends_on` or
+    timed out) — a record op (`decision.record`, `requirement.record`, `hypothesis.record`,
+    `experiment.record`) recorded its row and record, and the edges to some of its `depends_on` or
     `derived_from` keys were not written. `memory_key` and `record_id` name what was
     recorded and `depends_on_failed` the keys: call the op again with the same fields,
     which restates the record and writes them, or add them with `memory.link`.
@@ -1169,9 +1171,9 @@ class OverloadedError(LoomServerError):
     the workstream marks table (`retry_after_s` 30); a `memory.move` of a requirement,
     hypothesis, experiment or decision row that holds kind status or set-aside tags while a
     live replica runs a build that drops them, and a `hypothesis.record`,
-    `requirement.record` or `memory.set_aside` while one does (`retry_after_s` 30; nothing
-    was written); a `code.scip_ingest` part whose upload lease ended before it was stored
-    (`retry_after_s` 1; nothing was stored).
+    `requirement.record`, `experiment.record` or `memory.set_aside` while one does
+    (`retry_after_s` 30; nothing was written); a `code.scip_ingest` part whose upload lease
+    ended before it was stored (`retry_after_s` 1; nothing was stored).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 

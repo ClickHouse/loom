@@ -174,7 +174,7 @@ class _CH:
                 for k, v in self.records.items()
                 if k in (params or {}).get("keys", [])
             ]
-        if "FROM loom.operator_edges" in sql and "keys" in (params or {}):
+        if "FROM loom.operator_edges" in sql and "rests" in (params or {}):
             # The chain fetch: walking upstream, a causal edge is matched on its to_key and
             # a dependency edge on its from_key; downstream the other way round. The causal
             # side's SELECT comes first.

@@ -26,6 +26,7 @@ from server.memory.app import suite_holds
 from server.memory.domain.delete_marks import copied_trace
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.store import pg_memory
+from server.memory.store.lifecycle import hear_new_rows
 from server.memory.store.rows import identity_key
 from server.settings import settings
 
@@ -216,7 +217,8 @@ async def insert_version_rows(
     ClickHouse batches keep Keeper admission within a holder's work budget. A restore
     writes no vector: each batch that reached ClickHouse is queued for the embedding
     worker, and the delivery worker queues a batch it publishes
-    (`pg_delivery._rows_to_queue`)."""
+    (`pg_delivery._rows_to_queue`). Once a batch is in, its experiment and hypothesis rows
+    set the status of the hypotheses they change (`hear_new_rows`)."""
     from server.memory.app import blacklist_guard
     from server.memory.app.embed_queue import queue_written
 
@@ -224,18 +226,19 @@ async def insert_version_rows(
     if not pg.enabled():
         step = settings.ch_restore_batch_rows
         for start in range(0, len(rows), step):
-            await store.insert_memory_versions(rows[start : start + step], ch=ch)
-            await queue_written(rows[start : start + step], ch=ch)
+            batch = rows[start : start + step]
+            await store.insert_memory_versions(batch, ch=ch)
+            await queue_written(batch, ch=ch)
+            await hear_new_rows(batch)
         return False
     publish_now = True
     step = settings.pg_restore_batch_rows
     for start in range(0, len(rows), step):
+        batch = rows[start : start + step]
         try:
-            await store.insert_memory_versions(
-                rows[start : start + step], ch=ch, publish_now=publish_now, policy=policy
-            )
+            await store.insert_memory_versions(batch, ch=ch, publish_now=publish_now, policy=policy)
             if publish_now:
-                await queue_written(rows[start : start + step], ch=ch)
+                await queue_written(batch, ch=ch)
         except pg_lease.PublicationPending:
             publish_now = False
         except pg_memory.MemoryErased:
@@ -243,6 +246,7 @@ async def insert_version_rows(
                 "an erasure that removed some of the snapshot's memories from this namespace "
                 "landed while it was restored; restore it again to leave them out"
             ) from None
+        await hear_new_rows(batch)
     return not publish_now
 
 

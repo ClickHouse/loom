@@ -435,7 +435,11 @@ def _native_admission(monkeypatch, ch):
 
 
 class _Head(dict[str, Any]):
-    """A head as `_hydrate` gives it, read by column and by attribute."""
+    """A head as `_hydrate` gives it, read by column and by attribute; a column the row
+    leaves out reads None."""
+
+    def __getattr__(self, column: str) -> Any:
+        return self.get(column)
 
     @property
     def version(self) -> int:
