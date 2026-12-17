@@ -28,6 +28,11 @@ import { Skills } from "./Skills";
 // namespace's skill, the tabs a review reads, and what the page says on a server that
 // does not serve skills.
 
+// A publish asks first: the person answers Publish unless a test says otherwise.
+vi.mock("../components/ConfirmDialog", async (original) => ({
+  ...(await original<typeof import("../components/ConfirmDialog")>()),
+  confirmAction: vi.fn(async () => true),
+}));
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
   listSkills: vi.fn(),

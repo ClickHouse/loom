@@ -11,6 +11,7 @@ import {
   type CorrectionReportLine,
 } from "../../api/corrections";
 import { NameBadge } from "../../components/AgentBadge";
+import { confirmAction } from "../../components/ConfirmDialog";
 import { DiffView } from "../../components/DiffView";
 import { PageLink, referencePage } from "../../components/PageLink";
 import { Alert, MetaList, MetaRow, Panel, SectionHeading, Unavailable } from "../../components/ui";
@@ -172,6 +173,17 @@ export function CorrectionPlan({ org, namespace, correction, state, onChanged }:
   const accept = async () => {
     if (inFlight.current) return;
     inFlight.current = true;
+    // The accept publishes every item at once and is not undone, so a stray click asks
+    // first.
+    const yes = await confirmAction({
+      title: "Accept and publish this plan?",
+      message: `Its ${items.length === 1 ? "item is" : `${fmtInt(items.length)} items are`} published as shown, and readers are served ${items.length === 1 ? "it" : "them"} from now on. An accept is not undone: a later correction replaces what it published.`,
+      confirmLabel: "Accept and publish",
+    });
+    if (!yes || !mounted.current) {
+      inFlight.current = false;
+      return;
+    }
     decided.current = true;
     setBusy(true);
     setLine(null);

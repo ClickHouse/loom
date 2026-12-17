@@ -67,9 +67,9 @@ export const RULE_WORDS = {
   heading: "Exclusion rules",
   addRule: "Add a rule",
   empty:
-    "No exclusion rule on this source. A rule keeps meetings or threads out before Loom reads them. A document deleted for good with Exclude from its source… in the Library is listed here too.",
+    "No exclusion rule on this source. A rule keeps meetings or threads out before Loom reads them. A document deleted for good with Exclude from its source… in Documents is listed here too.",
   meetingIdHelp:
-    "The 9 to 12 digit meeting ID from the Zoom invite. From a transcript in the Library, Exclude from its source… offers its series with the ID filled in.",
+    "The 9 to 12 digit meeting ID from the Zoom invite. From a transcript in Documents, Exclude from its source… offers its series with the ID filled in.",
   titleHelp: "3 to 64 characters, matched without regard to case or punctuation.",
   attendeeHelp: "An email matches one person; a name matches anyone shown with it.",
   firstMessage: "First message contains",

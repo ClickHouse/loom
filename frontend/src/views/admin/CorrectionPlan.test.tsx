@@ -8,9 +8,16 @@ import type {
   CorrectionPlanItem,
 } from "../../api/corrections";
 import { FOUND_NOTE } from "../../lib/citationReasons";
+import { confirmAction } from "../../components/ConfirmDialog";
 import { axeViolations } from "../../test/axe";
 import { CorrectionDetail } from "./CorrectionDetail";
 import { PLAN_CHANGED, PLAN_STALE_WARNING } from "./CorrectionPlan";
+
+// An accept asks first: the person answers Accept and publish unless a test says otherwise.
+vi.mock("../../components/ConfirmDialog", async (original) => ({
+  ...(await original<typeof import("../../components/ConfirmDialog")>()),
+  confirmAction: vi.fn(async () => true),
+}));
 
 // The change plan of a correction, as the detail of the Review queue's Corrections tab
 // mounts it: what an item shows, when Accept and Reject are offered, what each sends and
@@ -310,6 +317,19 @@ describe("A correction's plan", () => {
     await userEvent.click(accept());
     await waitFor(() => expect(ops()).toEqual(["get", "apply", "get"]));
     expect(sent(1)).toMatchObject({ org: "acme", namespace: "team", correction_id: ID, approved_sha256: SHA });
+  });
+
+  // Fails if a stray click on Accept and publish publishes: the person is asked first, and
+  // Cancel sends nothing.
+  it("asks before an accept, and Cancel sends nothing", async () => {
+    vi.mocked(confirmAction).mockResolvedValueOnce(false);
+    const { ops } = await open(planned(), json({ correction: planned(), outcomes: [], reports: [] }), read(planned()));
+    await userEvent.click(accept());
+    await waitFor(() =>
+      expect(confirmAction).toHaveBeenCalledWith(expect.objectContaining({ title: "Accept and publish this plan?" })),
+    );
+    expect(ops()).toEqual(["get"]);
+    expect(accept()).not.toHaveAttribute("aria-disabled");
   });
 
   // Fails if a rejection is sent with no reason, the page keeps the decision buttons on

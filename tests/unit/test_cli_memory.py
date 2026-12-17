@@ -2165,19 +2165,22 @@ def test_copy_takes_a_new_key_a_reason_and_the_writer_to_copy(
     )
 
 
+@pytest.mark.parametrize("agent", [(), ("--agent", "*")], ids=["no_agent", "any_agent"])
 @pytest.mark.parametrize("narrowing", [("--user-id", "alice"), ("--session-id", "s1")])
-def test_a_copy_narrowed_by_user_or_session_without_agent_is_a_usage_error(
+def test_a_copy_narrowed_by_user_or_session_without_one_agent_is_a_usage_error(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     narrowing: tuple[str, str],
+    agent: tuple[str, ...],
 ) -> None:
-    """Without `--agent` the source is read under any writer, where the server applies no
-    user or session: the narrowing would be dropped, so nothing is sent."""
+    """Without `--agent`, or with `--agent '*'`, the source is read under any writer, where
+    the server applies no user or session: the narrowing would be dropped, so nothing is
+    sent."""
     wire = _wired(monkeypatch, tmp_path, _Copies())
-    code, out, err = _copy(capsys, "--to", "ops", *narrowing)
+    code, out, err = _copy(capsys, "--to", "ops", *agent, *narrowing)
     assert (code, out, wire.bodies) == (2, "", [])
-    assert err == "loom memory copy: --user-id and --session-id need --agent\n"
+    assert err == "loom memory copy: --user-id and --session-id need an --agent other than '*'\n"
 
 
 def test_a_copy_json_prints_the_answer(

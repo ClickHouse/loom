@@ -533,7 +533,7 @@ export function NamespacePickerList({
             setView("knowledge");
           }}
         >
-          Open collections in the Library
+          Open collections in Documents
         </Button>
         {/* One line: a taller footer shrinks the list and gives it a scrollbar. The button above
             says where collections are. */}

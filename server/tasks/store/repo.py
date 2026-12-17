@@ -42,7 +42,7 @@ from server.core.ttl_cache import MISS, TtlCache
 from server.identity.domain.read_scope import ReadFilters, scope_where
 from server.settings import settings
 from server.tasks.domain.cursors import BACKFILLED
-from server.tasks.store import pg_task_outbox, pg_tasks
+from server.tasks.store import pg_service_accounts, pg_task_outbox, pg_tasks
 from server.tasks.store.rows import (
     TASK_COLS,
     TASK_FIELDS,
@@ -250,6 +250,8 @@ async def list_service_accounts(
     org: str, *, ch: _CHClient | None = None
 ) -> list[ServiceAccountRow]:
     """Live service accounts of the org: the bots a poster picker can name."""
+    if pg.enabled():
+        return cast("list[ServiceAccountRow]", await pg_service_accounts.live(org))
     ch = ch or _default_client()
     return cast(
         "list[ServiceAccountRow]",
@@ -267,6 +269,8 @@ async def service_account_creator(org: str, sa_subject: str, *, ch: _CHClient | 
     """Who created a live service account: the one-hop link
     from a bot's subject to the principal that minted it. "" when unknown,
     revoked or expired."""
+    if pg.enabled():
+        return await pg_service_accounts.creator(org, sa_subject)
     ch = ch or _default_client()
     row = await ch.query_one(
         "SELECT created_by FROM loom.service_accounts FINAL "

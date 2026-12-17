@@ -13552,7 +13552,7 @@ async def test_a_speaker_preview_shows_nothing_past_the_callers_reach(
         assert got.status_code == 403, (named, got.text[:500])
         detail = got.json()["detail"]
         assert detail["code"] == "AUTH_INSUFFICIENT", got.text[:500]
-        assert detail["message"] == f"Previewing an erasure needs admin on {r}.", detail
+        assert detail["message"] == f"Previewing an erasure needs admin on '{r}'.", detail
         for secret in ("Interview", interview, planning, '"documents"'):
             assert secret not in got.text, (named, got.text[:500])
     got = preview(boss, ["*"])

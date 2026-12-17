@@ -69,7 +69,7 @@ export const RAIL_GROUPS: NavGroup[] = [
       { id: "admin:review_queue", label: "Review queue", icon: "flash", scope: "namespace" },
       {
         id: "knowledge",
-        label: "Library",
+        label: "Documents",
         icon: "document",
         scope: "namespace",
         hint: "in the namespace picked above, or a collection you read",
