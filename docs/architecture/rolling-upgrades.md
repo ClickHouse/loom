@@ -7745,6 +7745,21 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_read_scope_admission.py` check N's side; the mixed-version gate does
      not check this rule.
 
+399. **A namespace's release keeps a bot's claim until its save of that bot has landed
+     or stopped** (no migration, no stored form): N's release holds the claim of each
+     bot it saves, and the namespace's, until that save has answered, also when the
+     release is stopped while the save is in flight (its request cancelled, its process
+     stopping, or the bound of its change running out). A save that has not answered by
+     the claims' end is cut off there, and both claims are left to expire, at most a
+     minute after each was taken. A release is run by the build that runs it, the
+     replica `POST /v1/admin/claim_release` reaches or the install that runs
+     `loom claim-release`, so this holds for every release once each of them runs N.
+     Both builds take the same claims, so a release on one build and a create, replace
+     or disable of a bot on the other exclude each other. Nothing new is stored, so a
+     rollback needs no step. `tests/unit/test_namespace_release_bot_registry.py` and
+     `tests/unit/test_bot_save_census.py` check N's side; the mixed-version gate does
+     not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

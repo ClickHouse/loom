@@ -1,10 +1,13 @@
 """A namespace's release removes the namespace from every bot of its org registered on
 it, a disabled one included, and leaves each bot's state and `updated_by` as they were.
 Under the bot's lock the release reads the saved row again and rewrites it only while
-the bot is in the released namespace's org and names the namespace."""
+the bot is in the released namespace's org and names the namespace. A release stopped
+while it saves a bot keeps that bot's claim, and the namespace's, until the save has
+answered, and leaves both to expire when the save outlasts them."""
 
 from __future__ import annotations
 
+import asyncio
 import time
 from datetime import UTC, datetime
 from typing import Any
@@ -13,10 +16,13 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from server.auth import machines, oauth, revocation
+from server.auth import grant_claims, machines, oauth, revocation
 from server.auth.jwt import mint_token, verify_token
+from server.core import shielded
+from server.core.errors import BackendUnavailableError, GrantBusyError
 from server.identity.app import account_admin, admin_account_routes, claim_release
 from server.identity.store import namespaces
+from tests.unit.claims_fake import MemoryClaims
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 _KEY = machines.generate_key()[1].decode()
@@ -296,6 +302,149 @@ async def test_a_release_of_a_released_namespace_removes_it_from_a_bot_that_stil
     assert (kept["namespace_roles"], kept["active"]) == (["triage=viewer"], False)
     assert kept["updated_by"] == "admin:ops2"
     assert world["ended"] == []  # no token is ended: no active bot named it
+
+
+# What a release of `acme/payroll` holds while it saves the bot `ci`.
+_HELD = {'account:["acme", "payroll"]', 'bot:"ci"'}
+_SAVE = "bot-release-save ci"  # the release's save of `ci`, as the shutdown drain names it
+
+
+def _claims(monkeypatch: pytest.MonkeyPatch) -> MemoryClaims:
+    """The claims in process memory, for the test to read; a change waits 50 ms for one
+    that is held before it answers `GrantBusyError`."""
+    claims = MemoryClaims()
+    monkeypatch.setattr(grant_claims, "take", claims.take)
+    monkeypatch.setattr(grant_claims, "WAIT_S", 0.05)
+    return claims
+
+
+def _bot_insert_waits(
+    monkeypatch: pytest.MonkeyPatch, tables: _Tables
+) -> tuple[asyncio.Event, asyncio.Event]:
+    """From here on an insert into the bot table sets `sent` and lands once `answer` is
+    set: (`sent`, `answer`)."""
+    sent, answer = asyncio.Event(), asyncio.Event()
+    insert = tables.insert
+
+    async def waiting(table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
+        if table == machines.TABLE:
+            sent.set()
+            await answer.wait()
+        await insert(table, rows, **kw)
+
+    monkeypatch.setattr(tables, "insert", waiting)
+    return sent, answer
+
+
+def _ci() -> tuple[list[str], bool, str]:
+    """The namespaces, state and `updated_by` of `ci` as `bots.list` answers them."""
+    ci = _listed()["ci"]
+    return ci["namespace_roles"], ci["active"], ci["updated_by"]
+
+
+async def test_a_release_cancelled_in_a_bot_save_keeps_the_bots_claim_until_the_save_answered(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cancelled release raises its cancellation once the bot save in flight has
+    answered, and holds the bot's claim and the namespace's until then; the shutdown
+    drain waits for that save."""
+    tables, claims = world["tables"], _claims(monkeypatch)
+    await _create("ci", ["payroll=writer", "triage=writer"], by="admin:ops")
+    sent, answer = _bot_insert_waits(monkeypatch, tables)
+    release = asyncio.create_task(_release())
+    await asyncio.wait_for(sent.wait(), 5)
+    release.cancel()
+    await asyncio.wait({release}, timeout=0.2)  # a release that ends at the cancel ends here
+    assert not release.done()
+    assert claims.held == _HELD
+    assert _SAVE in await shielded.drain(timeout_s=0.05)  # the shutdown drain waits for it
+    with pytest.raises(GrantBusyError, match="the bot ci"):
+        await account_admin.disable_bot("ci", by="admin:ops2")
+
+    answer.set()
+    with pytest.raises(asyncio.CancelledError):
+        await release
+    assert _SAVE not in await shielded.drain(timeout_s=1)
+    assert claims.held == set()
+    assert _ci() == (["triage=writer"], True, "admin:ops")
+
+    assert await account_admin.disable_bot("ci", by="admin:ops2")
+    written = len(tables.bot_rows)
+    world["ended"].clear()
+    out = await _release()  # the retry: the bot's save landed, so it writes no bot row
+    assert out is not None and out.released
+    assert len(tables.bot_rows) == written
+    assert world["ended"] == []
+    assert _ci() == (["triage=writer"], False, "admin:ops2")
+
+
+async def test_a_release_whose_bound_runs_out_in_a_bot_save_keeps_its_claims_until_the_save_answered(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The bound of the change is a cut-off like a cancel: the release answers the
+    bound's error once the bot save in flight has answered, and holds both claims until
+    then."""
+    tables, claims = world["tables"], _claims(monkeypatch)
+    await _create("ci", ["payroll=writer", "triage=writer"], by="admin:ops")
+    sent, answer = _bot_insert_waits(monkeypatch, tables)
+    with monkeypatch.context() as short:
+        short.setattr(grant_claims, "CHANGE_S", 1.0)
+        release = asyncio.create_task(_release())
+        await asyncio.wait_for(sent.wait(), 5)
+        # Past the bound, which began before the insert was sent.
+        await asyncio.wait({release}, timeout=1.2)
+        assert not release.done()
+        assert claims.held == _HELD
+        answer.set()
+        with pytest.raises(BackendUnavailableError, match="retry it") as failed:
+            await release
+    # The bound's own error: the save answered inside the claims, so none is left to expire.
+    assert "the change to the account acme/payroll did not finish in time" in str(failed.value)
+    assert claims.held == set()
+    assert _ci() == (["triage=writer"], True, "admin:ops")
+
+    written = len(tables.bot_rows)
+    out = await _release()
+    assert out is not None and out.released
+    assert len(tables.bot_rows) == written
+
+
+async def test_a_release_whose_bot_save_outlasts_its_claims_leaves_them_to_expire(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A save cut off at the claims' end may still commit, so the bot's claim and the
+    namespace's are left to expire, never released for another change to take at once."""
+    tables, claims = world["tables"], _claims(monkeypatch)
+    await _create("ci", ["payroll=writer", "triage=writer"], by="admin:ops")
+    answered: list[str] = []
+    insert = tables.insert
+
+    async def slow(table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
+        if table == machines.TABLE:
+            await asyncio.sleep(2)
+            answered.append(table)
+        await insert(table, rows, **kw)
+
+    with monkeypatch.context() as short:
+        # The claims' end comes 0.2 s after the namespace's is taken.
+        short.setattr(grant_claims, "TTL_S", 2 * grant_claims._STATEMENT_S + 0.2)
+        short.setattr(tables, "insert", slow)
+        with pytest.raises(BackendUnavailableError, match="retry it") as failed:
+            await _release()
+        assert "the change to the bot ci did not finish in time" in str(failed.value)
+        assert _SAVE not in await shielded.drain(timeout_s=1)
+        assert answered == []
+        assert claims.held == _HELD  # left to expire
+        with pytest.raises(GrantBusyError, match="the account acme/payroll"):
+            await _release()
+        with pytest.raises(GrantBusyError, match="the bot ci"):
+            await account_admin.disable_bot("ci", by="admin:ops2")
+    assert _ci() == (["payroll=writer", "triage=writer"], True, "admin:ops")
+
+    claims.held.clear()  # as their TTL ends them
+    out = await _release()
+    assert out is not None and out.released
+    assert _ci() == (["triage=writer"], True, "admin:ops")
 
 
 def _insert(

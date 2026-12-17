@@ -378,7 +378,7 @@ async def test_a_saved_bot_writes_every_column(monkeypatch, platform_admin: bool
         "max_access_token_s": 86400,
         "platform_admin": platform_admin,
     }
-    await machines.save(bot, by="cli:root")
+    await machines.save(bot, by="cli:root", active=True)
     await machines.save(bot, by="cli:root", active=False)
     assert [sorted(r) for r in rows] == [sorted(column_names("machine_identities"))] * 2
     assert [r["version"] for r in rows] == [1, 2]  # what next_version answered
@@ -386,6 +386,41 @@ async def test_a_saved_bot_writes_every_column(monkeypatch, platform_admin: bool
     assert all(r["max_access_token_s"] == 86400 for r in rows)
     assert machines._machine(rows[-1])["platform_admin"] is platform_admin
     assert machines._machine(rows[-1])["max_access_token_s"] == 86400
+
+
+async def test_a_save_is_given_the_bots_state(monkeypatch) -> None:
+    """A save names the bot's state: one without it is refused before any statement."""
+    sent: list[str] = []
+
+    class _CH:
+        async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+            sent.append(sql)
+            return {"v": 1}
+
+        async def insert(self, table: str, batch: list[dict[str, Any]]) -> None:
+            sent.append(table)
+
+    monkeypatch.setattr(machines, "get_client", lambda: _CH())
+    bot: machines.Machine = {
+        "name": "triage",
+        "org": "acme",
+        "ns_roles": [("triage", "writer")],
+        "public_keys": "",
+        "issuer": "",
+        "audience": "",
+        "claims": {},
+        "agent_claim": "",
+        "jwks_uri": "",
+        "max_token_s": 3600,
+        "max_agents": 1000,
+        "max_access_token_s": 86400,
+        "platform_admin": False,
+    }
+    with pytest.raises(TypeError, match="active"):
+        await machines.save(bot, by="cli:root")  # type: ignore[call-arg]
+    assert sent == []
+    await machines.save(bot, by="cli:root", active=False)
+    assert sent[-1] == "loom.machine_identities"  # the stand-in records what a save sends
 
 
 def test_a_bot_disabled_while_its_token_is_made_gets_a_dead_one(bots, monkeypatch) -> None:
@@ -1394,6 +1429,6 @@ def test_a_bot_without_the_flag_is_one_without_the_role(bots, monkeypatch) -> No
             saved.extend(batch)
 
     monkeypatch.setattr(machines, "get_client", lambda: _CH())
-    asyncio.run(machines.save(bots["registered"]["deploy"], by="op"))
+    asyncio.run(machines.save(bots["registered"]["deploy"], by="op", active=True))
     assert saved[0]["platform_admin"] == 0
     assert machines._machine({**saved[0], "platform_admin": None})["platform_admin"] is False
