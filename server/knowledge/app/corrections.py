@@ -196,7 +196,7 @@ def _served(
     )
 
 
-class HeadMoved(OverloadedError):
+class ClaimLost(OverloadedError):
     """Under the Postgres authority, a correction write found its head changed since the
     read it was built from, or its first version already written: the claim expired under
     a slow change and another writer took it. Nothing was written; it answers as a claim
@@ -216,7 +216,7 @@ async def write_version(
     ClickHouse-only inserts it inside the write fence both correction erasers take. Under
     the Postgres authority the version is the correction's head, committed under the org's
     corrections lock (`record_writes.committed`): a first version as an insert, a later
-    one over the head while it is still at `read`'s version; either raises HeadMoved,
+    one over the head while it is still at `read`'s version; either raises ClaimLost,
     writing nothing, when another write got there first."""
     if not pg.enabled():
         await record_writes.fenced_insert(
@@ -244,7 +244,7 @@ async def write_version(
         write=write,
     )
     if not wrote:
-        raise HeadMoved
+        raise ClaimLost
 
 
 def now_ms() -> datetime:
@@ -658,8 +658,10 @@ async def cancel_correction(
                     **plan_state,
                 )
             end = _cancelled if row["state"] == "open" else _rejected
-            read, row = row, end(row, reason, caller)
-            await write_version(row, started_s, {*row["people"], row["decided_by"]}, read=read)
+            ended = end(row, reason, caller)
+            people = {*ended["people"], ended["decided_by"]}
+            await write_version(ended, started_s, people, read=row)
+            row = ended
     return KnowledgeCorrectionsCancelOutput(correction=await served_to(row, caller))
 
 
@@ -781,8 +783,9 @@ async def _checkpoint(
             found = await report_refs.inspect_each(
                 row, asked["inspected"], admin=caller.admin, person=caller.person
             )
-            read, row = row, _with_stage(row, asked, found, cost_source, caller)
-            await write_version(row, started_s, set(row["people"]), read=read)
+            staged = _with_stage(row, asked, found, cost_source, caller)
+            await write_version(staged, started_s, set(staged["people"]), read=row)
+            row = staged
     return KnowledgeCorrectionsCheckpointOutput(correction=await served_to(row, caller))
 
 
@@ -841,8 +844,9 @@ async def close_correction(
             }
             if submitted is not None:
                 closed |= _with_plan(row, submitted)
-            read, row = row, record_writes.stamped(closed, caller.opener)
-            await write_version(row, started_s, set(row["people"]), read=read)
+            closed = record_writes.stamped(closed, caller.opener)
+            await write_version(closed, started_s, set(closed["people"]), read=row)
+            row = closed
     # Only the close that stored the plan serves it from its own check: a repeat is
     # answered with the stored plan, which another request checked.
     checks = submitted.checks if fresh and submitted is not None else None
@@ -895,10 +899,14 @@ async def _redact_frozen(org: str, namespace: str, correction_id: str, item: str
     """Under the Postgres authority, the redaction of `item` in the frozen ClickHouse
     versions of a correction the first boot copied, before its head: each version's plan
     without the item's value and its stages with no reason, as the head's. A failed
-    rewrite leaves the head's text, by which a retry of the redaction finds it again."""
+    rewrite leaves the head's text, by which a retry of the redaction finds it again. No
+    mutation is sent when an erasure already deleted every frozen version."""
+    frozen = await corrections_store.frozen_versions(org, namespace, correction_id)
+    if not frozen:
+        return
     plans: dict[int, str] = {}
     stages: dict[int, str] = {}
-    for held in await corrections_store.frozen_versions(org, namespace, correction_id):
+    for held in frozen:
         version = int(held["version"])
         if plan_rules.item_named(held["plan"], item) is not None:
             plans[version] = plan_rules.without_value(held["plan"], item)

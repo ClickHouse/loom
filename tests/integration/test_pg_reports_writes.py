@@ -624,17 +624,17 @@ async def test_the_first_boot_copies_each_report_s_newest_version_and_resumes(
     ]
     for row in rows:
         await reports.insert_version(row, ch=ch)
-    monkeypatch.setattr(reports, "PAGE_ROWS", 2)
+    monkeypatch.setattr(mode_steps, "HEAD_PAGE_ROWS", 2)
     afters: list[Any] = []
-    keys = reports.copy_keys
+    keys = mode_steps.head_keys
 
-    async def stopped_after_one_page(after: Any, **kw: Any) -> list[Any]:
+    async def stopped_after_one_page(ch: Any, frozen: Any, after: Any) -> list[Any]:
         afters.append(after)
         if len(afters) == 2:
             raise ConnectionError("stopped")
-        return await keys(after, **kw)
+        return await keys(ch, frozen, after)
 
-    monkeypatch.setattr(reports, "copy_keys", stopped_after_one_page)
+    monkeypatch.setattr(mode_steps, "head_keys", stopped_after_one_page)
     with pytest.raises(ConnectionError):
         await mode_steps.run_once(STEP, reports_boot.mode_step(ch, Unfinished()))
     assert await mode_steps.open_steps([STEP]) == [STEP]

@@ -137,7 +137,7 @@ def _carried(
         if read is None or value != read[column]:
             continue  # set by this write
         if read[clause.person] in ("", "-", *people):
-            continue  # no erasure names no one
+            continue  # '' and '-' name no one; the write waits for its people's erasure
         return f"{column} carried from {read[clause.person]!r}, who is not in {sorted(people)}"
     return ""
 

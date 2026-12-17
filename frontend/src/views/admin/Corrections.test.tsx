@@ -289,6 +289,28 @@ describe("The Review queue's Corrections tab", () => {
     ]);
   });
 
+  // Fails if a page with no match that still goes on reads as no match at all, or drops
+  // the cursor, so the matches past it cannot be reached.
+  it("offers the next page after a page that holds no match", async () => {
+    const fetchMock = stubOps({ list: [page([]), page([], "after-1"), page([row(ID)])] });
+    seed("admin");
+    const { container } = render(<CorrectionsPanel />);
+    expect(await screen.findByText("No corrections")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Interrupted" }));
+    expect(await screen.findByText(/No correction on this page matches/)).toBeInTheDocument();
+    expect(screen.queryByText(/No corrections match/)).toBeNull();
+    expect(await axeViolations(container)).toEqual([]);
+    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await screen.findByRole("button", { name: ID });
+    expect(screen.queryByText(/No correction on this page matches/)).toBeNull();
+    const asked = { org: "acme", namespace: "team", limit: 50, states: ["open"], interrupted: true };
+    expect(sent(fetchMock, "list")).toEqual([
+      { org: "acme", namespace: "team", limit: 50 },
+      asked,
+      { ...asked, cursor: "after-1" },
+    ]);
+  });
+
   // Fails if a link to a report's corrections lists every correction, if boot drops the
   // filter from the address, if the chip does not name the report, or if removing it keeps
   // the filter in the address or the read, or leaves the focus on nothing.

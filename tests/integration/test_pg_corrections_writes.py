@@ -264,10 +264,10 @@ async def test_a_stale_writer_and_a_lost_insert_write_nothing(org: str) -> None:
     read = await _head(org, cid)
     await _stage(org, cid, "read")
     stale = {**read, "version": 2, "reason": "from the old head"}
-    with pytest.raises(app.HeadMoved) as moved:
+    with pytest.raises(app.ClaimLost) as moved:
         await app.write_version(stale, 0, set(read["people"]), read=read)
     assert moved.value.status_code == 503 and moved.value.extra["retry_after_s"] == 1
-    with pytest.raises(app.HeadMoved):
+    with pytest.raises(app.ClaimLost):
         await app.write_version({**read, "version": 1}, 0, set(read["people"]), read=None)
     head = await _head(org, cid)
     assert (head["version"], head["reason"]) == (2, "")
@@ -776,17 +776,17 @@ async def test_the_first_boot_copies_each_correction_s_newest_version_and_resume
     ]
     for row in rows:
         await corrections.insert_version(row, ch=ch)
-    monkeypatch.setattr(corrections, "PAGE_ROWS", 2)
+    monkeypatch.setattr(mode_steps, "HEAD_PAGE_ROWS", 2)
     afters: list[Any] = []
-    keys = corrections.copy_keys
+    keys = mode_steps.head_keys
 
-    async def stopped_after_one_page(after: Any, **kw: Any) -> list[Any]:
+    async def stopped_after_one_page(ch: Any, frozen: Any, after: Any) -> list[Any]:
         afters.append(after)
         if len(afters) == 2:
             raise ConnectionError("stopped")
-        return await keys(after, **kw)
+        return await keys(ch, frozen, after)
 
-    monkeypatch.setattr(corrections, "copy_keys", stopped_after_one_page)
+    monkeypatch.setattr(mode_steps, "head_keys", stopped_after_one_page)
     with pytest.raises(ConnectionError):
         await mode_steps.run_once(STEP, corrections_boot.mode_step(ch, Unfinished()))
     assert await mode_steps.open_steps([STEP]) == [STEP]
@@ -835,16 +835,16 @@ async def test_a_large_plan_is_copied_as_a_page_alone(
     for row in rows:
         await corrections.insert_version(row, ch=ch)
     pages: list[list[str]] = []
-    copy = pg_corrections.copy
+    copy = pg_corrections.copy_columns
 
-    async def recorded(conn: Any, page: list[dict[str, Any]]) -> int:
+    def recorded(page: list[dict[str, Any]]) -> list[list[Any]]:
         # The walk reads every org's corrections; the pages are checked for this one's.
         if mine := [r["correction_id"] for r in page if r["org"] == org]:
             pages.append(mine)
         assert len(page) == 1 or sum(len(r["plan"]) for r in page) < mode_steps.PAGE_BYTES
-        return await copy(conn, page)
+        return copy(page)
 
-    monkeypatch.setattr(pg_corrections, "copy", recorded)
+    monkeypatch.setattr(pg_corrections, "copy_columns", recorded)
     await mode_steps.run_once(STEP, corrections_boot.mode_step(ch, Unfinished()))
     ids = [f"c{n:03d}-01" for n in (1, 2, 3, 4, 5, 6)]
     assert pages == [ids[:3], ids[3:4], ids[4:]]
@@ -852,17 +852,23 @@ async def test_a_large_plan_is_copied_as_a_page_alone(
     assert head is not None and head["plan"] == plan
 
 
+@pytest.mark.parametrize(
+    "other",
+    # The long item keeps the redacted plan past ClickHouse's 128 KiB form field.
+    ["Other.", "The refund window's 30 days. " * 10_000],
+    ids=["short plan", "plan past one form field"],
+)
 async def test_redacting_a_copied_correction_rewrites_its_frozen_versions(
-    org: str, ch: Any, monkeypatch: pytest.MonkeyPatch
+    org: str, ch: Any, monkeypatch: pytest.MonkeyPatch, other: str
 ) -> None:
     """A redaction replaces the item's value and the reasons of a copied correction in its
-    head and, first, in every frozen ClickHouse version; a correction Postgres wrote itself
-    sends no mutation."""
+    head and, first, in every frozen ClickHouse version, a plan longer than one form field
+    included; a correction Postgres wrote itself sends no mutation."""
     value = "The refund window is 30 days."
     plan = json.dumps(
         [
             {"item": "a", "action": "add", "value": value},
-            {"item": "b", "action": "add", "value": "Other."},
+            {"item": "b", "action": "add", "value": other},
         ]
     )
     now = _now_ms()

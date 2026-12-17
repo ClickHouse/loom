@@ -225,17 +225,6 @@ async def fetch_task_by_key(org: str, inbox: str, subject: str, key: str) -> Tas
     return None if row is None else _task(row)
 
 
-class _Args:
-    """Positional parameters, numbered as they are added."""
-
-    def __init__(self, *first: Any) -> None:
-        self.values = list(first)
-
-    def add(self, value: Any) -> str:
-        self.values.append(value)
-        return f"${len(self.values)}"
-
-
 def _project(rows: list[TaskRow], fields: list[str] | None) -> list[TaskRow]:
     """The columns a caller asked for, the identity columns always among them."""
     if not fields:
@@ -287,30 +276,30 @@ async def list_tasks(
         (org, inbox, namespace, posted_by, from_subject, owner)
     ):
         return []  # no stored task holds such text
-    args = _Args(org)
+    args = pg.Args(org)
     walk = []
     if namespace:
-        walk.append(f"namespace = {args.add(namespace)}")
+        walk.append(f"namespace = {args(namespace)}")
     if kept:
-        walk.append(f"kind = ANY({args.add(kept)}::text[])")
+        walk.append(f"kind = ANY({args(kept)}::text[])")
     if exclude:
-        walk.append(f"kind <> ALL({args.add(exclude)}::text[])")
+        walk.append(f"kind <> ALL({args(exclude)}::text[])")
     if owner:
-        walk.append(f"owner = {args.add(owner)}")
-    lim = args.add(int(limit))
+        walk.append(f"owner = {args(owner)}")
+    lim = args(int(limit))
     order = "created_at DESC, task_id" if newest_first else "priority, created_at, task_id"
     outer = (
         "t.created_at DESC, t.task_id" if newest_first else "t.priority, t.created_at, t.task_id"
     )
     if inbox:
-        base = f"org = $1 AND inbox = {args.add(inbox)}"
+        base = f"org = $1 AND inbox = {args(inbox)}"
         poster = posted_by or from_subject
         if poster:
             if posted_by and from_subject:
-                walk.append(f"from_subject = {args.add(from_subject)}")
+                walk.append(f"from_subject = {args(from_subject)}")
             if statuses:
-                walk.append(f"status = ANY({args.add(wanted)}::text[])")
-            by = args.add(poster)
+                walk.append(f"status = ANY({args(wanted)}::text[])")
+            by = args(poster)
             arms = [f"from_subject = {by}"] + ([f"from_agent = {by}"] if posted_by else [])
             sql = " UNION ".join(
                 f"(SELECT {_COLS} FROM loom.tasks WHERE {' AND '.join([base, arm, *walk])} "
@@ -322,26 +311,26 @@ async def list_tasks(
             group = " AND ".join([base, "status = g.status", "blocked_on = g.blocked_on", *walk])
             sql = (
                 "WITH g AS (SELECT status, blocked_on FROM loom.task_counts "
-                f"WHERE {base} AND status = ANY({args.add(wanted)}::text[]) "
+                f"WHERE {base} AND status = ANY({args(wanted)}::text[]) "
                 "GROUP BY status, blocked_on HAVING sum(n) > 0) "
                 f"SELECT t.* FROM g CROSS JOIN LATERAL (SELECT {_COLS} FROM loom.tasks "
                 f"WHERE {group} ORDER BY {order} LIMIT {lim}) t ORDER BY {outer} LIMIT {lim}"
             )
         else:
-            sql = _per_status(args.add(wanted), " AND ".join([base, *walk]), order, outer, lim)
+            sql = _per_status(args(wanted), " AND ".join([base, *walk]), order, outer, lim)
     elif from_subject:
-        subject = args.add(from_subject)
+        subject = args(from_subject)
         # tasks_poster leads with lower(from_subject); the exact match keeps the case.
         base = (
             f"org = $1 AND lower(from_subject) = lower({subject}::text) "
             f"AND from_subject = {subject}"
         )
         if newest_first:
-            walk.append(f"status = ANY({args.add(wanted)}::text[])")
+            walk.append(f"status = ANY({args(wanted)}::text[])")
             where = " AND ".join([base, *walk])
             sql = f"SELECT {_COLS} FROM loom.tasks WHERE {where} ORDER BY {order} LIMIT {lim}"
         else:
-            sql = _per_status(args.add(wanted), " AND ".join([base, *walk]), order, outer, lim)
+            sql = _per_status(args(wanted), " AND ".join([base, *walk]), order, outer, lim)
     else:
         raise ValueError("a task list names an inbox or a poster subject")
     rows = [_task(r) for r in await pg.fetch(sql, *args.values)]
@@ -357,7 +346,7 @@ async def inbox_counts(
     split off the questions addressed to another person."""
     if pg.unstorable((org, namespace, inbox)):
         return []
-    args = _Args(org)
+    args = pg.Args(org)
     where = ["org = $1"]
     # Each group's oldest task, through tasks_age: of the namespace when one is named,
     # as an inbox may hold another namespace's tasks.
@@ -368,9 +357,9 @@ async def inbox_counts(
         "t.blocked_on = g.blocked_on",
     ]
     if inbox:
-        where.append(f"inbox = {args.add(inbox)}")
+        where.append(f"inbox = {args(inbox)}")
     if namespace:
-        name = args.add(namespace)
+        name = args(namespace)
         where.append(f"namespace = {name}")
         probe.append(f"t.namespace = {name}")
     rows = await pg.fetch(
@@ -524,14 +513,14 @@ async def heartbeat(
     return rows[0] if rows else None
 
 
-def _sets(changes: Mapping[str, Any], args: _Args) -> list[str]:
+def _sets(changes: Mapping[str, Any], args: pg.Args) -> list[str]:
     """The SET terms of `changes`; a status change also sets `ended_at` when it ends the
     task and clears it otherwise."""
     sets = []
     for column, value in changes.items():
         if column not in _SETTABLE:
             raise ValueError(f"{column} is not a column a task write sets")
-        param = args.add(_bind(column, value))
+        param = args(_bind(column, value))
         sets.append(f"{column} = {param}")
         if column == "status":
             sets.append(f"ended_at = CASE WHEN {param}::text IN {_TERMINAL_SQL} THEN {_SECOND} END")
@@ -553,8 +542,8 @@ async def owner_write(
     pg.refuse_unstorable({**changes, "last_actor": actor})
     if pg.unstorable((org, agent)):
         return None  # no stored task is in such an org or owned by such an agent
-    args = _Args(org, str(task_id), int(fence), agent)
-    sets = [*_sets(changes, args), f"last_actor = {args.add(actor)}", _STAMP]
+    args = pg.Args(org, str(task_id), int(fence), agent)
+    sets = [*_sets(changes, args), f"last_actor = {args(actor)}", _STAMP]
     sql = f"UPDATE loom.tasks t SET {', '.join(sets)} WHERE {_OWNED} {_RETURNING}"
     rows = await w.rows(sql, *args.values)
     return rows[0] if rows else None
@@ -566,8 +555,8 @@ async def transition(
     """Apply `changes` to the task at the version its handler read (`task`); None when a
     write landed since, and the handler reads the task again."""
     pg.refuse_unstorable({**changes, "last_actor": actor})
-    args = _Args(task["org"], str(task["task_id"]), int(task["version"]))
-    sets = [*_sets(changes, args), f"last_actor = {args.add(actor)}", _STAMP]
+    args = pg.Args(task["org"], str(task["task_id"]), int(task["version"]))
+    sets = [*_sets(changes, args), f"last_actor = {args(actor)}", _STAMP]
     sql = (
         f"UPDATE loom.tasks t SET {', '.join(sets)} "
         f"WHERE t.org = $1 AND t.task_id = $2 AND t.version = $3 {_RETURNING}"

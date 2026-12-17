@@ -8,18 +8,18 @@ of the namespace's range.
 
 Under the Postgres authority a correction is a Postgres head (`pg_corrections`): each read
 here answers from there, with the same arguments and rows, and no build writes this table.
-The first boot copies its rows there (`copy_keys`, `copy_rows`), and they stay here frozen,
-where the ClickHouse erasure steps still reach them; a redaction of a copied correction
-rewrites its frozen versions too (`frozen_versions`, `rewrite_frozen`).
+The first boot copies its rows there (`FROZEN`), and they stay here frozen, where the
+ClickHouse erasure steps still reach them; a redaction of a copied correction rewrites its
+frozen versions too (`frozen_versions`, `rewrite_frozen`).
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from datetime import datetime
-from typing import Any, NamedTuple
+from typing import Any
 
-from server.core import pg
+from server.core import ch_params, mode_steps, pg
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.corrections import RESUMED_PLAN_STATES
 from server.knowledge.store import pg_corrections
@@ -265,75 +265,18 @@ async def newest_by_reports(
 
 # ---- the first Postgres-mode boot's copy, and the frozen rows ----------------------------
 
-# Versions a page of the copy reads at most, its bytes cut at mode_steps.PAGE_BYTES, as the
-# reports' copy reads them (`reports.PAGE_ROWS`): a small page is a fraction of a granule,
-# which each page's FINAL read decompresses whole.
-PAGE_ROWS = 5000  # not a setting: a bound on one statement
-
-# What a correction's large columns hold, the part of a row's size that varies.
-_SIZE = (
+# The table the first boot copies (`mode_steps.heads_step`), with the part of a row's size
+# that varies: its large columns.
+FROZEN = mode_steps.Frozen(
+    TABLE,
+    ("org", "namespace", "correction_id"),
     "length(inputs) + length(limits) + length(reason) + length(stages) + length(plan)"
     " + length(outcomes) + length(decision_reason)"
     " + arraySum(arrayMap(x -> length(x), people))"
-    " + arraySum(arrayMap(x -> length(x), report_ids))"
+    " + arraySum(arrayMap(x -> length(x), report_ids))",
+    _SELECT,
+    "correction",
 )
-# A row past the key `(o, n, c)` in the sort key's order, spelled column by column, since
-# ClickHouse's key analysis skips a tuple comparison.
-_PAST = (
-    "(org > {o:String} OR (org = {o:String} AND (namespace > {n:String}"
-    " OR (namespace = {n:String} AND correction_id > {c:String}))))"
-)
-
-
-class CopyKey(NamedTuple):
-    """A correction's key, and the size of its large columns."""
-
-    org: str
-    namespace: str
-    correction_id: str
-    size: int
-
-
-async def copy_keys(after: tuple[str, str, str], *, ch: _CHClient | None = None) -> list[CopyKey]:
-    """The next correction keys past `after` (org, namespace, correction_id), up to
-    PAGE_ROWS versions, in key order, each with its size (`_SIZE`). The read skips FINAL,
-    so its LIMIT stops it once a page's rows are read; a correction whose versions are not
-    merged yet counts once, at the largest size read. The caller holds `sequential_reads`."""
-    rows = await (ch or _default_client()).query_all(
-        f"SELECT org, namespace, correction_id, {_SIZE} AS size FROM {TABLE}"
-        f" WHERE {_PAST} ORDER BY org, namespace, correction_id LIMIT {PAGE_ROWS}",
-        params={"o": after[0], "n": after[1], "c": after[2]},
-    )
-    sizes: dict[tuple[str, str, str], int] = {}
-    for r in rows:
-        key = (str(r["org"]), str(r["namespace"]), str(r["correction_id"]))
-        sizes[key] = max(sizes.get(key, 0), int(r["size"]))
-    return [CopyKey(*key, size) for key, size in sizes.items()]
-
-
-async def copy_rows(
-    first: CopyKey, last: CopyKey, *, ch: _CHClient | None = None
-) -> list[dict[str, Any]]:
-    """The latest version of each correction from `first` to `last`, in key order, every
-    column: a FINAL read of that range of the sort key alone. The caller holds
-    `sequential_reads`."""
-    rows = await (ch or _default_client()).query_all(
-        f"SELECT {_SELECT} FROM {TABLE} FINAL"
-        " WHERE (org > {o1:String} OR (org = {o1:String} AND (namespace > {n1:String}"
-        " OR (namespace = {n1:String} AND correction_id >= {c1:String}))))"
-        " AND (org < {o2:String} OR (org = {o2:String} AND (namespace < {n2:String}"
-        " OR (namespace = {n2:String} AND correction_id <= {c2:String}))))"
-        " ORDER BY org, namespace, correction_id",
-        params={
-            "o1": first.org,
-            "n1": first.namespace,
-            "c1": first.correction_id,
-            "o2": last.org,
-            "n2": last.namespace,
-            "c2": last.correction_id,
-        },
-    )
-    return [dict(r) for r in rows]
 
 
 async def frozen_versions(
@@ -365,16 +308,23 @@ async def rewrite_frozen(
     text given for it, and every version loses its closing and decision reasons. No build
     writes a later version here that a merge would keep in their place. An UPDATE adds no
     row, so it brings back none an erasure deleted; it is sent only for a copied
-    correction, rarely, and waited for, so the head changes after it."""
+    correction, rarely, and waited for, so the head changes after it. A text longer than
+    one form field is bound in parts (`ch_params.text`), and a text several versions share
+    (a closed plan) once, since the parameters ride the URL."""
     params: dict[str, Any] = {"org": org, "ns": namespace, "id": correction_id}
+    bound: dict[str, str] = {}
     assignments = []
     for column, texts in (("plan", plans), ("stages", stages)):
         if not texts:
             continue
         cases = []
         for i, (version, text) in enumerate(sorted(texts.items())):
-            params[f"{column}_v{i}"], params[f"{column}_t{i}"] = version, text
-            cases.append(f"version = {{{column}_v{i}:UInt64}}, {{{column}_t{i}:String}}")
+            if text not in bound:
+                sql, parts = ch_params.text(text, f"t{len(bound)}")
+                bound[text] = sql
+                params.update(parts)
+            params[f"{column}_v{i}"] = version
+            cases.append(f"version = {{{column}_v{i}:UInt64}}, {bound[text]}")
         assignments.append(f"{column} = multiIf({', '.join(cases)}, {column})")
     assignments += ["reason = ''", "decision_reason = ''"]
     await (ch or _default_client()).execute(

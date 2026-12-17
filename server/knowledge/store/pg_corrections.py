@@ -40,7 +40,7 @@ from datetime import datetime
 from typing import Any, NamedTuple
 
 from server.core import pg
-from server.core.datetimes import as_aware_utc, to_naive_utc
+from server.core.datetimes import to_naive_utc
 from server.core.errors import OverloadedError, ValidationError
 from server.knowledge.domain.corrections import RESUMED_PLAN_STATES, row_person_keys
 from server.settings import settings
@@ -179,12 +179,6 @@ def copyable(row: Mapping[str, Any]) -> bool:
     )
 
 
-def _millisecond(value: datetime) -> datetime:
-    """`value` aware UTC, cut to the millisecond as ClickHouse's DateTime64(3) cuts it;
-    timestamptz(3) would round it."""
-    return as_aware_utc(value.replace(microsecond=value.microsecond // 1000 * 1000))
-
-
 def _values(row: Mapping[str, Any]) -> list[Any]:
     """What a write binds for `row`, in `_STORED`'s order."""
     out: list[Any] = []
@@ -193,7 +187,7 @@ def _values(row: Mapping[str, Any]) -> list[Any]:
         if c in WORDS:
             val = json.dumps(str(val))
         elif c in _TIMES:
-            val = _millisecond(val)
+            val = pg.millisecond(val)
         elif c in _ARRAYS:
             val = [str(v) for v in val]
         elif c in _INTS:
@@ -259,15 +253,22 @@ async def copied(org: str, namespace: str, correction_id: str) -> bool:
     return not pg.unstorable(key) and bool(await pg.fetchval(_COPIED, *key))
 
 
-async def copy(conn: Any, rows: Sequence[Mapping[str, Any]]) -> int:
-    """The boot's copy of a page of ClickHouse heads, each `copyable`, in one statement; a
-    correction that already has a head keeps it. The rows inserted."""
-    if not rows:
-        return 0
+def copy_columns(rows: Sequence[Mapping[str, Any]]) -> list[list[Any]]:
+    """What the boot's copy binds for a page of ClickHouse heads, each `copyable`: one
+    array a stored column. Built with the page's read, so it runs while the page before
+    commits."""
     columns: list[list[Any]] = [[] for _ in _STORED]
     for row in rows:
         for i, (c, val) in enumerate(zip(_STORED, _values(row), strict=True)):
             columns[i].append(json.dumps(val) if c in _JSON_ARRAYS else val)
+    return columns
+
+
+async def copy(conn: Any, columns: list[list[Any]]) -> int:
+    """The boot's copy of a page (`copy_columns`) in one statement; a correction that
+    already has a head keeps it. The rows inserted."""
+    if not columns[0]:
+        return 0
     status = await conn.execute(_COPY, *columns)
     return int(status.split()[-1])
 
@@ -279,8 +280,8 @@ async def copy(conn: Any, rows: Sequence[Mapping[str, Any]]) -> int:
 INTERRUPTED = "(state = 'open' AND updated_at < now() - make_interval(secs => max_idle_s))"
 # The waiting index's predicate, and RESUMED_PLAN_STATES, as literals (a unit test ties
 # them to the migration and the domain).
-_WAITING = "(state = 'open' OR plan_state IN ('awaiting_review', 'partly_applied'))"
 _RESUMED = "plan_state IN ('awaiting_review', 'partly_applied')"
+_WAITING = f"(state = 'open' OR {_RESUMED})"
 # What a list row holds, `corrections.LIST_COLUMNS` (a unit test ties the two).
 LIST_COLUMNS: tuple[str, ...] = (
     "correction_id",
@@ -318,17 +319,6 @@ _NEWEST_BY_REPORTS = (
 )
 
 
-class _Args:
-    """A statement's parameters, numbered as they are bound."""
-
-    def __init__(self, *first: Any) -> None:
-        self.values: list[Any] = list(first)
-
-    def __call__(self, value: Any) -> str:
-        self.values.append(value)
-        return f"${len(self.values)}"
-
-
 @asynccontextmanager
 async def _snapshot() -> AsyncIterator[Any]:
     """A read-only transaction whose statements read one snapshot."""
@@ -350,60 +340,62 @@ def _listed(record: Any) -> dict[str, Any]:
     return row
 
 
-def _filters(
-    opener: str | None,
-    states: Sequence[str] | None,
-    plan_states: Sequence[str] | None,
-    interrupted: bool | None,
-    report_id: str,
-) -> dict[str, tuple[str, Any]]:
-    """The list's filters the caller sent, by name, each a predicate over a walked row
-    with `{}` for its parameter: those of the ClickHouse list one for one."""
-    out: dict[str, tuple[str, Any]] = {}
-    if opener is not None:
-        out["opener"] = ("opened_by = {}", opener)
-    if states is not None:
-        out["states"] = ("state = ANY({}::text[])", list(states))
-    if plan_states is not None:
-        out["plan_states"] = ("plan_state = ANY({}::text[])", list(plan_states))
-    if interrupted is not None:
-        out["interrupted"] = ("interrupted = {}::boolean", interrupted)
-    if report_id:
-        out["report_id"] = ("report_ids @> ARRAY[{}]::text[]", report_id)
-    return out
+class _Filters(NamedTuple):
+    """The list's filters the caller sent: those of the ClickHouse list one for one."""
+
+    opener: str | None
+    states: Sequence[str] | None
+    plan_states: Sequence[str] | None
+    interrupted: bool | None
+    report_id: str
+
+    def walk(self, args: pg.Args) -> str:
+        """The index a page walks, the first that applies, as its predicate past org and
+        namespace: an opener's corrections; the waiting ones, when every match waits (plan
+        states among RESUMED_PLAN_STATES, the open state alone, or interrupted ones); else
+        every correction of the namespace."""
+        if self.opener is not None:
+            return f"opened_by = {args(self.opener)}"
+        plan_states = set(self.plan_states or ())
+        if (
+            (plan_states and plan_states <= RESUMED_PLAN_STATES)
+            or set(self.states or ()) == {"open"}
+            or self.interrupted
+        ):
+            return _WAITING
+        return "TRUE"
+
+    def where(self, args: pg.Args) -> list[str]:
+        """Each filter as a predicate over a walked row."""
+        out = []
+        if self.opener is not None:
+            out.append(f"opened_by = {args(self.opener)}")
+        if self.states is not None:
+            out.append(f"state = ANY({args(list(self.states))}::text[])")
+        if self.plan_states is not None:
+            out.append(f"plan_state = ANY({args(list(self.plan_states))}::text[])")
+        if self.interrupted is not None:
+            out.append(f"interrupted = {args(self.interrupted)}::boolean")
+        if self.report_id:
+            out.append(f"report_ids @> ARRAY[{args(self.report_id)}]::text[]")
+        return out
 
 
-def _walk(f: Mapping[str, tuple[str, Any]], args: _Args) -> tuple[str, str]:
-    """The index a page walks, the first that applies, as its predicate past org and
-    namespace and the filter that predicate holds: an opener's corrections; the waiting
-    ones, when every match waits (plan states among RESUMED_PLAN_STATES, the open state
-    alone, or interrupted ones); else every correction of the namespace."""
-    if "opener" in f:
-        return f"opened_by = {args(f['opener'][1])}", "opener"
-    plan_states = set(f["plan_states"][1]) if "plan_states" in f else set()
-    states = set(f["states"][1]) if "states" in f else set()
-    interrupted = "interrupted" in f and f["interrupted"][1]
-    if (plan_states and plan_states <= RESUMED_PLAN_STATES) or states == {"open"} or interrupted:
-        return _WAITING, ""
-    return "TRUE", ""
-
-
-def _walked(where: str, after: tuple[datetime, str] | None, args: _Args) -> str:
+def _walked(where: str, after: tuple[datetime, str] | None, args: pg.Args) -> str:
     """The walk's rows past the cursor `after`, in the list's order."""
     sql = f"FROM {TABLE} WHERE org = $1 AND namespace = $2 AND {where}"
     if after is not None:
         at, ident = after
-        sql += f" AND (updated_at, correction_id) < ({args(_millisecond(at))}, {args(ident)})"
+        sql += f" AND (updated_at, correction_id) < ({args(pg.millisecond(at))}, {args(ident)})"
     return f"{sql} ORDER BY {_NEWEST}"
 
 
 async def _resume(
-    conn: Any, org: str, namespace: str, f: Mapping[str, tuple[str, Any]], after: Any, cap: int
+    conn: Any, where: str, args: pg.Args, after: Any, cap: int
 ) -> tuple[datetime, str] | None:
     """The key of the walk's last row when its range holds more rows than `cap`, so a
-    page continues past it: one index-only read."""
-    args = _Args(org, namespace)
-    where, _ = _walk(f, args)
+    page continues past it: one index-only read. `where` is the walk's predicate, and
+    `args` holds its parameters."""
     sql = (
         f"SELECT updated_at, correction_id {_walked(where, after, args)} "
         f"OFFSET {args(cap - 1)} LIMIT 2"
@@ -415,21 +407,21 @@ async def _resume(
 
 
 async def _report_corrections(
-    conn: Any, org: str, namespace: str, f: Mapping[str, tuple[str, Any]], after: Any, limit: int
+    conn: Any, org: str, namespace: str, f: _Filters, after: Any, limit: int
 ) -> list[dict[str, Any]]:
     """The page among the corrections that name one report, read through the GIN index on
     `report_ids` with no order, then filtered, sorted and cut: the caller has checked that
     at most the scan cap's corrections name it."""
-    args = _Args(org, namespace)
+    args = pg.Args(org, namespace)
     named = (
         f"SELECT {_LISTED}, {INTERRUPTED} AS interrupted FROM {TABLE} "
-        f"WHERE org = $1 AND namespace = $2 AND report_ids @> ARRAY[{args(f['report_id'][1])}]"
+        f"WHERE org = $1 AND namespace = $2 AND report_ids @> ARRAY[{args(f.report_id)}]"
         "::text[]"
     )
-    rest = [sql.format(args(v)) for name, (sql, v) in f.items() if name != "report_id"]
+    rest = f._replace(report_id="").where(args)
     if after is not None:
         at, ident = after
-        rest.append(f"(updated_at, correction_id) < ({args(_millisecond(at))}, {args(ident)})")
+        rest.append(f"(updated_at, correction_id) < ({args(pg.millisecond(at))}, {args(ident)})")
     where = f" WHERE {' AND '.join(rest)}" if rest else ""
     sql = (
         f"WITH named AS MATERIALIZED ({named}) SELECT * FROM named{where} "
@@ -455,14 +447,14 @@ async def list_corrections(
 
     The corrections that name `report_id` are read through its GIN index when at most the
     cap's corrections name it. Any other page walks one index in the list's order from
-    `after` (`_walk`), reads at most the cap's rows and applies the other filters to them:
-    a page short of `limit` whose walk read the cap with more rows past it names the last
-    row it read (`resume`), where the next page goes on. Both statements read one
+    `after` (`_Filters.walk`), reads at most the cap's rows and applies the other filters
+    to them: a page short of `limit` whose walk read the cap with more rows past it names
+    the last row it read (`resume`), where the next page goes on. Both statements read one
     snapshot."""
     bound = (org, namespace, opener or "", states or [], plan_states or [], report_id)
     if pg.unstorable(bound) or (after is not None and pg.unstorable(after[1])):
         return CorrectionPage([])
-    f = _filters(opener, states, plan_states, interrupted, report_id)
+    f = _Filters(opener, states, plan_states, interrupted, report_id)
     cap = settings.knowledge_corrections_scan_cap
     async with _snapshot() as conn:
         if (
@@ -470,11 +462,13 @@ async def list_corrections(
             and await conn.fetchval(_NAMED_PAST_CAP, org, namespace, report_id, cap) is None
         ):
             return CorrectionPage(await _report_corrections(conn, org, namespace, f, after, limit))
-        args = _Args(org, namespace)
-        where, holds = _walk(f, args)
+        args = pg.Args(org, namespace)
+        where = f.walk(args)
+        walked = list(args.values)
         inner = f"SELECT {_LISTED}, {INTERRUPTED} AS interrupted {_walked(where, after, args)}"
         inner += f" LIMIT {args(cap)}"
-        rest = [sql.format(args(v)) for name, (sql, v) in f.items() if name != holds]
+        # An opener's walk holds the opener filter.
+        rest = f._replace(opener=None).where(args)
         outer = f" WHERE {' AND '.join(rest)}" if rest else ""
         sql = f"SELECT * FROM ({inner}) w{outer} ORDER BY {_NEWEST} LIMIT {args(limit)}"
         rows = [_listed(r) for r in await conn.fetch(sql, *args.values)]
@@ -482,7 +476,7 @@ async def list_corrections(
         # unless a filter dropped walked rows or the walk read the cap.
         resume = None
         if len(rows) < limit and (rest or len(rows) >= cap):
-            resume = await _resume(conn, org, namespace, f, after, cap)
+            resume = await _resume(conn, where, pg.Args(*walked), after, cap)
     return CorrectionPage(rows, resume)
 
 
@@ -495,7 +489,7 @@ async def waiting_corrections(
     namespace, which the count needs."""
     if pg.unstorable((org, namespace, opened_by or "")):
         return []
-    args = _Args(org, namespace)
+    args = pg.Args(org, namespace)
     sql = _WAITING_ROWS
     if opened_by is not None:
         sql += f" AND opened_by = {args(opened_by)}"

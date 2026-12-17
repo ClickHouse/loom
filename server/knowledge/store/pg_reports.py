@@ -37,7 +37,7 @@ from datetime import date, datetime
 from typing import Any, NamedTuple
 
 from server.core import pg
-from server.core.datetimes import as_aware_utc, to_naive_utc
+from server.core.datetimes import to_naive_utc
 from server.core.errors import OverloadedError, ValidationError
 from server.knowledge.domain.reports import (
     OPEN_STATES,
@@ -169,12 +169,6 @@ def copyable(row: Mapping[str, Any]) -> bool:
     )
 
 
-def _millisecond(value: datetime) -> datetime:
-    """`value` aware UTC, cut to the millisecond as ClickHouse's DateTime64(3) cuts it;
-    timestamptz(3) would round it."""
-    return as_aware_utc(value.replace(microsecond=value.microsecond // 1000 * 1000))
-
-
 def _values(row: Mapping[str, Any]) -> list[Any]:
     """What a write binds for `row`, in `_STORED`'s order."""
     out: list[Any] = []
@@ -183,7 +177,7 @@ def _values(row: Mapping[str, Any]) -> list[Any]:
         if c in WORDS:
             val = json.dumps(str(val))
         elif c in _TIMES:
-            val = _millisecond(val)
+            val = pg.millisecond(val)
         elif c in _ARRAYS:
             val = [str(v) for v in val]
         elif c in _COUNTS:
@@ -285,17 +279,6 @@ _OLDEST_FILED = "created_at, report_id"
 _TAKEN_BATCH = 500  # not a setting: a bound on one statement
 
 
-class _Args:
-    """A statement's parameters, numbered as they are bound."""
-
-    def __init__(self, *first: Any) -> None:
-        self.values: list[Any] = list(first)
-
-    def __call__(self, value: Any) -> str:
-        self.values.append(value)
-        return f"${len(self.values)}"
-
-
 class _Walk(NamedTuple):
     """The index a page or a fold reads, in that index's order: its predicate past org
     and namespace with `{}` for each parameter, and the caller's filters the predicate
@@ -306,7 +289,7 @@ class _Walk(NamedTuple):
     order: str
     holds: frozenset[str] = frozenset()
 
-    def sql(self, args: _Args) -> str:
+    def sql(self, args: pg.Args) -> str:
         return self.where.format(*(args(v) for v in self.params))
 
 
@@ -417,7 +400,7 @@ def _fold_walk(f: Mapping[str, tuple[str, Any]], states: Sequence[str]) -> _Walk
     return _Walk(_TARGETED, (), _NEWEST_FILED)
 
 
-def _walked(walk: _Walk, args: _Args, columns: str, cap: int) -> str:
+def _walked(walk: _Walk, args: pg.Args, columns: str, cap: int) -> str:
     """The walk as a subquery: its index's first `cap` rows in its order. A subquery with
     a LIMIT is not flattened, so the caller's filters apply over these rows alone."""
     return (
@@ -426,14 +409,14 @@ def _walked(walk: _Walk, args: _Args, columns: str, cap: int) -> str:
     )
 
 
-def _rest(f: Mapping[str, tuple[str, Any]], walk: _Walk, args: _Args) -> list[str]:
+def _rest(f: Mapping[str, tuple[str, Any]], walk: _Walk, args: pg.Args) -> list[str]:
     """The caller's filters the walk's predicate does not hold, bound in `args`."""
     return [sql.format(args(v)) for name, (sql, v) in f.items() if name not in walk.holds]
 
 
 async def _capped(org: str, namespace: str, walk: _Walk, cap: int) -> bool:
     """Whether the walk's range holds more rows than `cap`: one index-only read."""
-    args = _Args(org, namespace)
+    args = pg.Args(org, namespace)
     where = walk.sql(args)
     sql = (
         f"SELECT 1 FROM {TABLE} WHERE org = $1 AND namespace = $2 AND {where} "
@@ -486,7 +469,7 @@ async def list_reports(
     )
     walk = _list_walk(f, states, oldest_first)
     cap = settings.knowledge_reports_scan_cap
-    args = _Args(org, namespace)
+    args = pg.Args(org, namespace)
     inner = _walked(walk, args, _LIST_COLUMNS, cap)
     rest = _rest(f, walk, args)
     where = f" WHERE {' AND '.join(rest)}" if rest else ""
@@ -542,7 +525,7 @@ async def fold_by_target(
     )
     walk = _fold_walk(f, states)
     cap = settings.knowledge_reports_scan_cap
-    args = _Args(org, namespace)
+    args = pg.Args(org, namespace)
     inner = _walked(walk, args, _FOLD_COLUMNS, cap)
     where = " AND ".join([_TARGETED, *_rest(f, walk, args)])
     sql = (
@@ -696,7 +679,7 @@ async def open_on_memory_claims(
     kept = [c for c in claims if not pg.unstorable(c)]
     if pg.unstorable((org, namespace, reporter)) or not kept:
         return []
-    args = _Args(org, namespace, [k for k, _ in kept], [sha for _, sha in kept])
+    args = pg.Args(org, namespace, [k for k, _ in kept], [sha for _, sha in kept])
     mine = "" if reporter is None else f" AND reporter = {args(reporter)}"
     each, total = args(int(per_claim)), args(int(per_claim) * len(kept))
     rows = await pg.fetch(

@@ -20,6 +20,7 @@ from server.core.ch_params import (
     has_one_of,
     none_of,
     one_of,
+    text,
 )
 from tests.unit import clickhouse_local
 
@@ -90,6 +91,27 @@ def test_fits_measures_the_whole_parameter_as_rendered() -> None:
     assert len(quotes[0]) < FIELD_BYTES < _bytes(quotes) and not fits(quotes)
     keys = [_cell_key(i) for i in range(1600)]
     assert not fits(keys) and fits(fitting(keys))
+
+
+def test_a_short_text_is_one_parameter() -> None:
+    assert text("plan", "p") == ("{p:String}", {"p": "plan"})
+    assert text("", "p") == ("{p:String}", {"p": ""})
+
+
+@pytest.mark.parametrize(
+    "piece",
+    ["plain words ", "quotes ' and \\ backslashes\n\t", "記憶 and \U0001f600 "],
+    ids=["ascii", "escaped", "multi-byte"],
+)
+def test_a_long_text_is_bound_in_parts_that_each_fit_and_join_to_it(piece: str) -> None:
+    """Fails when a part renders past the bound, the parts lose or reorder a character,
+    or the SQL is not one concat over every part in order."""
+    value = piece * (3 * FIELD_BYTES // len(piece))
+    sql, params = text(value, "p")
+    assert len(params) > 2 and "".join(params.values()) == value
+    assert all(len(format_bind_value(part).encode()) <= FIELD_BYTES for part in params.values())
+    assert sql == f"concat({', '.join(f'{{p_{i}:String}}' for i in range(len(params)))})"
+    assert list(params) == [f"p_{i}" for i in range(len(params))]
 
 
 @pytest.mark.parametrize(

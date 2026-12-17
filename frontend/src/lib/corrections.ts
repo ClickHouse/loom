@@ -28,6 +28,9 @@ export const CORRECTIONS_ABSENT = "Corrections are not available on this deploym
 
 /** The preset of the corrections that are no longer open. */
 export const CLOSED = "Closed";
+/** A page that holds no match and still has a next one: the server reads a bounded stretch of
+ *  the list a page. */
+export const NONE_ON_PAGE = "No correction on this page matches the filter. Load more to read on.";
 /** The chip of the report the list is filtered to: the head of its id. */
 export const reportChip = (reportId: string) => `Report ${reportId.slice(0, 12)}`;
 export const REMOVE_REPORT_FILTER = "Remove the report filter";

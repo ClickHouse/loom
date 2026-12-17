@@ -23,7 +23,7 @@ from typing import Any
 import pytest
 
 from server import boot
-from server.core import leases, mode_steps, pg
+from server.core import ch_params, leases, mode_steps, pg
 from server.core.authority_copy import TABLE_CLASSES
 from server.core.cursors import decode_bound_cursor
 from server.core.errors import OverloadedError
@@ -201,7 +201,7 @@ def test_a_change_whose_head_moved_since_its_read_answers_503(
         "close": lambda: _close(cid, "no_correction_needed"),
         "cancel": lambda: _cancel(cid),
     }
-    with pytest.raises(corrections_app.HeadMoved) as busy:
+    with pytest.raises(corrections_app.ClaimLost) as busy:
         calls[change]()
     assert busy.value.status_code == 503 and busy.value.extra["retry_after_s"] == 1
     assert len(pg_store.inserts) == written
@@ -269,6 +269,26 @@ def test_redacting_a_copied_correction_rewrites_its_frozen_versions_before_its_h
     assert stages == {1: "[]", 2: json.dumps([{"reason": ""}])}
     head = pg_store.rows[cid]
     assert VALUE not in json.dumps(head, default=str) and head["version"] == 2
+
+
+def test_a_copied_correction_whose_frozen_versions_were_erased_sends_no_mutation(
+    pg_store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core.hashing import served_content_sha256
+
+    cid = _redactable(pg_store, monkeypatch)
+    pg_store.copied.add(cid)  # type: ignore[attr-defined]
+
+    async def none_left(*_: Any) -> list[Any]:
+        return []
+
+    async def rewrite_frozen(*_: Any) -> None:
+        raise AssertionError("a mutation was sent for no frozen version")
+
+    monkeypatch.setattr(corrections_store, "frozen_versions", none_left)
+    monkeypatch.setattr(corrections_store, "rewrite_frozen", rewrite_frozen)
+    asyncio.run(corrections_app.redact_item(ORG, NS, cid, "a", served_content_sha256(VALUE)))
+    assert VALUE not in json.dumps(pg_store.rows[cid], default=str)
 
 
 def test_redacting_a_correction_postgres_wrote_sends_no_clickhouse_statement(
@@ -482,15 +502,14 @@ def test_a_full_page_and_a_walk_that_ended_name_no_resume(
 def test_each_filter_set_walks_the_index_that_holds_its_matches(
     filters: dict[str, Any], walk: str
 ) -> None:
-    f = pg_corrections._filters(
+    f = pg_corrections._Filters(
         filters.get("opener"),
         filters.get("states"),
         filters.get("plan_states"),
         filters.get("interrupted"),
         "",
     )
-    where, _ = pg_corrections._walk(f, pg_corrections._Args(ORG, NS))
-    assert where == walk
+    assert f.walk(pg.Args(ORG, NS)) == walk
 
 
 def test_a_reports_corrections_are_read_through_its_index_up_to_the_cap(
@@ -500,7 +519,8 @@ def test_a_reports_corrections_are_read_through_its_index_up_to_the_cap(
     [(probe, probe_args), (sql, args)] = sent
     assert probe == pg_corrections._NAMED_PAST_CAP and probe_args == (ORG, NS, "r1", 3)
     assert sql.startswith("WITH named AS MATERIALIZED (SELECT")
-    assert "report_ids @> ARRAY[$3]::text[])" in sql and "LIMIT" not in sql.split(")")[0]
+    named = sql.split(") SELECT * FROM named")[0]
+    assert named.endswith("report_ids @> ARRAY[$3]::text[]") and "LIMIT" not in named
     assert args == (ORG, NS, "r1", ["open"], 6) and page.resume is None
     # More name it than the cap: the waiting walk reads it as one more filter.
     page, sent = _listing(monkeypatch, [1, [], [_row(1)]], report_id="r1", states=["open"])
@@ -574,9 +594,9 @@ def test_the_copy_pages_by_rows_and_bytes_and_leaves_what_postgres_cannot_hold(
     its words, or a version past bigint, is left in ClickHouse and logged by its key, and
     the walk's end logs the count. The cursor is the page's last key, as one JSON string."""
     keys = [
-        corrections_store.CopyKey(ORG, NS, "c1", 1),
-        corrections_store.CopyKey(ORG, NS, "c2", 9 * MIB),
-        corrections_store.CopyKey(ORG, NS, "c3", 9 * MIB),
+        ((ORG, NS, "c1"), 1),
+        ((ORG, NS, "c2"), 9 * MIB),
+        ((ORG, NS, "c3"), 9 * MIB),
     ]
     rows = [
         _copy_row(correction_id="c1", reason="a\x00b"),
@@ -585,19 +605,20 @@ def test_the_copy_pages_by_rows_and_bytes_and_leaves_what_postgres_cannot_hold(
     ]
     asked: list[Any] = []
 
-    async def copy_keys(after: tuple[str, str, str], *, ch: Any) -> list[Any]:
+    async def head_keys(ch: Any, frozen: Any, after: Any) -> list[Any]:
+        assert frozen == corrections_store.FROZEN
         asked.append(("keys", after))
         return keys if len(asked) == 1 else []
 
-    async def copy_rows(first: Any, last: Any, *, ch: Any) -> list[dict[str, Any]]:
-        asked.append(("rows", first.correction_id, last.correction_id))
+    async def head_rows(ch: Any, frozen: Any, first: Any, last: Any) -> list[dict[str, Any]]:
+        asked.append(("rows", first[2], last[2]))
         return rows
 
-    monkeypatch.setattr(corrections_store, "copy_keys", copy_keys)
-    monkeypatch.setattr(corrections_store, "copy_rows", copy_rows)
+    monkeypatch.setattr(mode_steps, "head_keys", head_keys)
+    monkeypatch.setattr(mode_steps, "head_rows", head_rows)
     step = corrections_boot.mode_step(None, Unfinished(orgs=frozenset({ORG})))
-    assert step.clear is None
-    with caplog.at_level("WARNING", logger="loom.knowledge.corrections_boot"):
+    assert step.clear is None and step.read_ahead
+    with caplog.at_level("WARNING", logger="loom.mode_steps"):
         page = asyncio.run(step.page(None))
         assert asked == [("keys", ("", "", "")), ("rows", "c1", "c2")]
         assert page.last == json.dumps([ORG, NS, "c2"])
@@ -612,7 +633,7 @@ def test_the_copy_pages_by_rows_and_bytes_and_leaves_what_postgres_cannot_hold(
     assert [r.getMessage() for r in caplog.records] == [
         *(
             f"corrections copy: correction {(ORG, NS, cid)!r} holds text Postgres cannot "
-            "store or a version past bigint; left in ClickHouse"
+            "store or a number past bigint; left in ClickHouse"
             for cid in ("c2", "c2b")
         ),
         "corrections copy: 2 correction(s) Postgres cannot store left in ClickHouse",
@@ -637,10 +658,28 @@ def test_the_frozen_rewrite_binds_each_versions_text_and_clears_every_reason() -
     )
     [(sql, params)] = sent
     assert sql.startswith("ALTER TABLE loom.corrections UPDATE plan = multiIf(")
-    assert "plan = multiIf(version = {plan_v0:UInt64}, {plan_t0:String}, plan)" in sql
-    assert "stages = multiIf(version = {stages_v0:UInt64}, {stages_t0:String}," in sql
+    assert "plan = multiIf(version = {plan_v0:UInt64}, {t0:String}, plan)" in sql
+    assert "stages = multiIf(version = {stages_v0:UInt64}, {t1:String}," in sql
     assert "reason = '', decision_reason = ''" in sql and sql.endswith("mutations_sync = 2")
-    assert (params["plan_v0"], params["plan_t0"], params["stages_v1"]) == (2, "P", 2)
+    assert (params["plan_v0"], params["t0"], params["stages_v1"]) == (2, "P", 2)
+
+
+def test_a_frozen_text_longer_than_one_form_field_is_bound_in_parts_once() -> None:
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    class _Ch:
+        async def execute(self, sql: str, *, params: dict[str, Any]) -> None:
+            sent.append((sql, params))
+
+    plan = "p" * (3 * ch_params.FIELD_BYTES)
+    rewrite = corrections_store.rewrite_frozen(ORG, NS, "c1", {2: plan, 3: plan}, {}, ch=_Ch())
+    asyncio.run(rewrite)
+    [(sql, params)] = sent
+    joined = "concat({t0_0:String}, {t0_1:String}, {t0_2:String})"
+    cases = f"version = {{plan_v0:UInt64}}, {joined}, version = {{plan_v1:UInt64}}, {joined}"
+    assert f"plan = multiIf({cases}, plan)" in sql
+    assert "".join(params[f"t0_{i}"] for i in range(3)) == plan
+    assert sorted(name for name in params if name.startswith("t")) == ["t0_0", "t0_1", "t0_2"]
 
 
 def test_a_postgres_restore_replay_scrubs_the_plan_item_of_the_publishing_correction(

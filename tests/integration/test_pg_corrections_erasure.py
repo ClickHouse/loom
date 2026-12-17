@@ -160,7 +160,8 @@ async def test_a_row_reads_back_as_written_through_an_insert_an_update_and_a_cop
     second = _row(org, "ns", f"{base}-02", attempt=2, report_ids=["r1", "r2"])
     copied = _row(org, "ns", "cor-ffffffffffffffffffff-01", people=["Dee"], reason="x\x00")
     async with pg.transaction() as conn:
-        assert await pg_corrections.copy(conn, [second, copied, {**first, "version": 9}]) == 2
+        rows = [second, copied, {**first, "version": 9}]
+        assert await pg_corrections.copy(conn, pg_corrections.copy_columns(rows)) == 2
     assert await pg_corrections.latest(org, "ns", f"{base}-01") == closed  # a head keeps itself
     assert await pg_corrections.latest(org, "ns", copied["correction_id"]) == copied
     assert await pg_corrections.newest_attempt(org, "ns", f"{base}-", f"{base}.") == second
@@ -181,7 +182,7 @@ async def _seed_plans(org: str, ns: str, sizes: list[int], rng: random.Random) -
     for i, size in enumerate(sizes):
         async with pg.transaction() as conn:
             row = _row(org, ns, f"cor-{i:020}-01", state="closed", plan=_text(size, rng))
-            await pg_corrections.copy(conn, [row])
+            await pg_corrections.copy(conn, pg_corrections.copy_columns([row]))
 
 
 def _record_pages(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, int]]:

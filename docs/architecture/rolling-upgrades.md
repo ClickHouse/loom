@@ -7894,7 +7894,7 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      (step `heads_copied:corrections`, rule 335) and writes the ClickHouse table no more:
      its rows stay, frozen, and the corrections' ClickHouse erasure steps, which take no
      fence there, still reach them. Run `loom migrate` before starting the servers: one
-     process copied about 2,500 corrections of 20 KB a second (55 MB a second) on
+     process copied about 3,600 corrections of 20 KB a second (80 MB a second) on
      RAM-backed test stores, a deployment with many corrections copies for minutes, which
      add to the full stop's outage, and a boot the startup probe kills goes on from the last
      page it recorded. This ClickHouse query sizes the copy, high, since it counts the
