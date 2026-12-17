@@ -20,9 +20,11 @@ attributes, subscripts, the operands of `or` and of a conditional expression, th
 and `repr` count alike. A constant, a name in capitals, is not counted.
 
 The scan does not see a name under another word (`{owner}`, `{parent}`, `{refused}`), a
-name reached through a dict, a text built in another function and passed in, a `%` or
-`.format` text, or a local that reaches the error through a second local. Review those
-by hand. CH-free."""
+name inside a call other than the ones it reads through (`{repr(org)}`,
+`{namespace.strip()}`: the scan tells no quoting call from another call), a name inside
+an operator expression (`{org + namespace}`), a name reached through a dict, a text built
+in another function and passed in, a `%` or `.format` text, or a local that reaches the
+error through a second local. Review those by hand. CH-free."""
 
 from __future__ import annotations
 
@@ -54,9 +56,7 @@ _WORDS = frozenset(
         "principal",
     }
 )
-# The calls that write a name as an answer may hold it.
-_QUOTERS = frozenset({"quoted_name", "quoted_scope", "shown_name"})
-# The calls a formatted value is read through.
+# The calls a formatted value is read through; a name inside any other call is not read.
 _THROUGH = frozenset({"sorted", "list", "tuple", "str", "join"})
 # The functions that build a refusal from the text they are passed.
 _BUILDERS = frozenset(
@@ -132,6 +132,7 @@ BASELINE = {
     "server/knowledge/app/conversations.py": 1,
     "server/knowledge/app/legal_holds.py": 6,
     "server/knowledge/app/protection.py": 2,
+    "server/knowledge/app/query_history_sources.py": 2,
     "server/knowledge/app/schema_checks.py": 3,
     "server/knowledge/app/source_set_rules.py": 1,
     "server/knowledge/app/source_sync_recording.py": 2,
@@ -190,7 +191,8 @@ def _is_word(identifier: str) -> bool:
 
 
 def _names_a_scope(node: ast.AST) -> bool:
-    """Whether a formatted expression ends in a counted name, outside the quoting calls."""
+    """Whether a formatted expression ends in a counted name. A call outside `_THROUGH`,
+    a quoting call or any other, and an operator expression are not read."""
     if isinstance(node, ast.BoolOp):
         return any(_names_a_scope(value) for value in node.values)
     if isinstance(node, ast.IfExp):
@@ -331,7 +333,8 @@ def test_no_new_refusal_text_writes_a_scope_name_raw() -> None:
 def test_the_scan_counts_each_shape_and_skips_a_quoted_name() -> None:
     """Fails when the scan drops one of the places an error text stands in, stops
     reading a formatted value through one of its forms, or counts a name a quoting call
-    wrote, a logging call's argument or a name under another word."""
+    wrote, a name inside another call or an operator expression, a logging call's
+    argument or a name under another word."""
     src = """
 class OrgGoneError(LoomServerError):
     def __init__(self, org):
@@ -386,6 +389,10 @@ async def handler(input, caller, auth, row, refused, owner):
         raise ValidationError("a format text {}".format(org))
     if m:
         raise ValidationError(f"a constant {NAMESPACE_PREFIX} {limits.ORG_BYTES}")
+    if n:
+        raise ValidationError(f"another call {repr(org)} {input.namespace.strip()}")
+    if p:
+        raise ValidationError(f"an operator {org + '/' + input.namespace}")
     log.warning("kept in the log: %s", PermissionError(f"{org}/{input.namespace}"))
     unused = f"never passed on {org}"
     return unused
