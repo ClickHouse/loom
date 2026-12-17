@@ -169,17 +169,23 @@ def _direction(s: _Shown) -> domain.Direction | None:
     return "out" if s.row["memory_key"] == s.row["from_key"] else "in"
 
 
+def _required_kinds(r: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """The kind each bound row of an evidence link must hold, by row id: the hypothesis it
+    settles, and the experiment of `tests`. Empty for a kind suggestion or a structural
+    link. By id, since another identity's row at the same key holds its own kind."""
+    from_kind, to_kind = domain.EVIDENCE_KINDS.get(r["relation"], ("", ""))
+    ends = (r["memory_id"], r["target_memory_id"])
+    if r["memory_key"] != r["from_key"]:  # listed under its to end (`_direction`)
+        ends = ends[::-1]
+    return [(end, kind) for end, kind in zip(ends, (from_kind, to_kind), strict=True) if kind]
+
+
 def _lacking_kinds(s: _Shown) -> list[tuple[MemoryRow, str]]:
-    """The ends of an evidence link that do not hold the kind its relation joins, each with
-    that kind; none for a kind suggestion or a structural link."""
-    kinds = domain.EVIDENCE_KINDS.get(s.row["relation"])
-    if kinds is None or s.target is None:
-        return []
-    ends = (s.memory, s.target) if _direction(s) == "out" else (s.target, s.memory)
+    """The bound rows of an evidence link that do not hold the kind its relation joins,
+    each with that kind; none for a kind suggestion or a structural link."""
+    rows = {end.memory_id: end for end in (s.memory, s.target) if end is not None}
     return [
-        (end, kind)
-        for end, kind in zip(ends, kinds, strict=True)
-        if kind and end.memory_type != kind
+        (rows[mid], kind) for mid, kind in _required_kinds(s.row) if rows[mid].memory_type != kind
     ]
 
 
@@ -370,14 +376,6 @@ def _counted(versions: Iterable[Mapping[str, Any]]) -> None:
         metrics.record_link_suggestions(event, type=type_, relation=relation, n=n)
 
 
-def _required_kinds(edge: tuple[str, str, str]) -> list[tuple[str, str]]:
-    """The kind each end of an evidence edge must hold, by key: the hypothesis it settles,
-    and the experiment of `tests`. Empty for a structural edge."""
-    from_key, to_key, relation = edge
-    from_kind, to_kind = domain.EVIDENCE_KINDS.get(relation, ("", ""))
-    return [(key, kind) for key, kind in ((from_key, from_kind), (to_key, to_kind)) if kind]
-
-
 @dataclass
 class _Call:
     """One decision: who decides, and the answers and suggestion versions it makes."""
@@ -539,9 +537,9 @@ _type_and_relation: Final = itemgetter("type", "relation")
 
 @dataclass
 class _Accepted:
-    """What an accept stands on as its groups write: the kind each end's key holds, stored
-    then as adopted, each id's answer once its effect stands, and the ids whose answer
-    waits on each hypothesis key's status."""
+    """What an accept stands on as its groups write: the kind each bound row holds by id,
+    stored then as adopted, each id's answer once its effect stands, and the ids whose
+    answer waits on each hypothesis key's status."""
 
     kind_at: dict[str, str]
     done: dict[str, SuggestionDecided] = field(default_factory=dict)
@@ -569,7 +567,7 @@ async def _accept(
             )
         }
     acc = _Accepted(
-        kind_at={end.memory_key: end.memory_type for _, m, t in queue for end in (m, t) if end}
+        kind_at={end.memory_id: end.memory_type for _, m, t in queue for end in (m, t) if end}
     )
     gate = (
         any(r["type"] == "kind" or r["relation"] in domain.EVIDENCE for r, _, _ in queue)
@@ -618,7 +616,7 @@ async def _adopt(
         if adopted is None or adopted.kind != r["suggested_kind"]:
             call.stale(r)
             continue
-        acc.kind_at[m.memory_key] = adopted.kind
+        acc.kind_at[m.memory_id] = adopted.kind
         acc.done[r["id"]] = SuggestionDecided(
             id=r["id"], decided=True, state="accepted", recorded_kind=adopted.kind
         )
@@ -635,16 +633,15 @@ async def _link(
     acc: _Accepted,
 ) -> None:
     """Write one group's accepted links in one insert, as `memory.link` writes an edge with
-    no live row. A link whose end lacks its kind answers `needs_kind`, and an outcome link
+    no live row. A link whose bound row lacks its kind answers `needs_kind`, and an outcome link
     from a planned experiment `planned_has_outcome`. A live edge is accepted as it stands:
     writing it again would settle its note."""
     from server.memory.app.ops import edge_author, edge_row, link_edge
 
     batch: list[Mapping[str, Any]] = []
     for r in group:
-        edge = edges[r["id"]]
-        from_key, _, relation = edge
-        if any(acc.kind_at.get(key) != kind for key, kind in _required_kinds(edge)):
+        from_key, _, relation = edges[r["id"]]
+        if any(acc.kind_at.get(mid) != kind for mid, kind in _required_kinds(r)):
             call.undecided(r, "needs_kind")
         elif relation in record_kinds.OUTCOME_RELATIONS and from_key in planned:
             call.undecided(r, "planned_has_outcome")

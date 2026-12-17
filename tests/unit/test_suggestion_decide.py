@@ -569,6 +569,28 @@ async def test_needs_kind_unless_accepted_together(world: World) -> None:
     assert world.live == {("bench/run", "cache/warm", "refutes")}
 
 
+async def test_needs_kind_reads_the_bound_row_of_a_shared_key(world: World) -> None:
+    e, d = head("m-1", "bench/run"), head("m-2", "docs/cache")
+    hyp = head("m-3", "cache/warm", user_id="ana", memory_type="hypothesis")
+    plain = head("m-4", "cache/warm", user_id="bo")
+    world.add(e, d, hyp, plain)
+    # Another identity's row at the hypothesis key, read later in the call, leaves the
+    # bound hypothesis as it is.
+    evidence, structural = stored(e, hyp, relation="supports"), stored(d, plain)
+    world.rows = [evidence, structural]
+    assert codes(await decide([evidence, structural])) == [(True, "accepted", "")] * 2
+    # A hypothesis adopted on the key's team row is not the bound user row's kind.
+    bound, team = head("m-5", "cache/cold", user_id="ana"), head("m-6", "cache/cold")
+    world.add(bound, team)
+    link, hyp_kind = stored(e, bound, relation="refutes"), kind(team, "hypothesis", "open")
+    world.rows += [link, hyp_kind]
+    assert codes(await decide([link, hyp_kind])) == [
+        (False, "pending", "needs_kind"),
+        (True, "accepted", ""),
+    ]
+    assert ("bench/run", "cache/cold", "refutes") not in world.live
+
+
 async def test_kinds_then_structural_then_evidence(world: World) -> None:
     e, h, d = head("m-1", "bench/run"), head("m-2", "cache/warm"), head("m-3", "docs/cache")
     world.add(e, h, d)
