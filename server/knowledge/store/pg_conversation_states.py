@@ -1,5 +1,5 @@
 """Conversation message heads under the Postgres authority (`loom.conversation_states`,
-schemas/pg_migrations/089_conversation_states.sql), published to ClickHouse's projection
+schemas/pg_migrations/090_conversation_states.sql), published to ClickHouse's projection
 of the same name. The rules: docs/architecture/storage-layout.md, "Conversation state".
 
 Each write enqueues its publication in its own transaction (`publish`), one job per thread
@@ -61,7 +61,7 @@ ON CONFLICT (org, namespace, thread_id, agent, msg_id) DO UPDATE SET is_saved = 
     user_id = EXCLUDED.user_id, released = false, released_by = NULL, released_ts = NULL,
     saved_at = coalesce(s.saved_at, EXCLUDED.saved_at), ts = GREATEST(s.ts, EXCLUDED.ts),
     version = {_NEXT}
-WHERE s.user_id IN ('-', '', EXCLUDED.user_id) AND s.tombstoned_at IS NULL
+WHERE s.user_id IN ('-', EXCLUDED.user_id) AND s.tombstoned_at IS NULL
 RETURNING {_COLUMNS}
 """
 # The key is among the messages of a user erasure that has not completed.
@@ -155,11 +155,16 @@ class Head(NamedTuple):
     def saver(self) -> str:
         """The user a publication of the head names, '-' for none: its saver, or its
         releaser while no tombstone holds it."""
-        if self.user_id not in ("-", ""):
+        if self.user_id != "-":
             return self.user_id
         if self.released_by is not None and self.tombstoned_at is None:
             return self.released_by
         return "-"
+
+
+def _user(user_id: str) -> str:
+    """The user a head names: '-' for nobody, also when a caller passes ''."""
+    return user_id or "-"
 
 
 def _head(row: Any) -> Head:
@@ -229,7 +234,7 @@ async def claim_saved(
                 f"SET LOCAL idle_in_transaction_session_timeout = {pg.idle_across_ch_read_ms()}"
             )
             row = await conn.fetchrow(
-                _CLAIM, org, namespace, thread_id, agent, msg_id, user_id, at, ts
+                _CLAIM, org, namespace, thread_id, agent, msg_id, _user(user_id), at, ts
             )
             if row is None:
                 return None
@@ -273,7 +278,7 @@ async def clear_saved(
     """A flag-clearing unsave by `user_id` of a message it saved, in `conn`'s transaction:
     the claim is kept, or for the saver '-' a release that names no user. None when the user
     has not saved it."""
-    row = await conn.fetchrow(_CLEAR, org, namespace, *key, user_id)
+    row = await conn.fetchrow(_CLEAR, org, namespace, *key, _user(user_id))
     return None if row is None else _head(row)
 
 
@@ -283,7 +288,7 @@ async def release_saved(
     """A removing unsave by `user_id` of a message it saved, in `conn`'s transaction: the
     head stays, unsaved and unowned, holding the user's release. None when the user has
     not saved it."""
-    row = await conn.fetchrow(_RELEASE, org, namespace, *key, user_id)
+    row = await conn.fetchrow(_RELEASE, org, namespace, *key, _user(user_id))
     return None if row is None else _head(row)
 
 
@@ -320,6 +325,12 @@ async def publish(
         else:
             await jobs.enqueue(org, STATE_PUBLISH_KIND, payload, namespace=namespace, conn=conn)
     return out
+
+
+def projected_alone(tombstoned_at: datetime | None, user_id: str, released: bool) -> bool:
+    """A tombstone nobody claimed or released: once landed, the projection is its only
+    copy, and `delete_landed` deletes its head."""
+    return tombstoned_at is not None and user_id == "-" and not released
 
 
 async def delete_landed(conn: Any, sent: Collection[Sent]) -> int:

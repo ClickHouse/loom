@@ -127,6 +127,17 @@ async def test_the_first_of_two_savers_takes_an_unowned_message(
     assert not await _save(org, key, "v" if winner == "u" else "u")
 
 
+async def test_a_save_by_an_empty_user_is_one_by_nobody(stores: str, ch_client: Any) -> None:
+    org = unique_org("states")
+    key = ("t", "a", "m1")
+    assert await _save(org, key, "")
+    head = await _head(org, key)
+    assert head is not None and (head.user_id, head.is_saved) == ("-", True)
+    assert _served(ch_client, org) == {"m1": ("-", True, False)}
+    # Another user's save still finds it unowned.
+    assert await _save(org, key, "u")
+
+
 async def test_a_tombstone_refuses_a_save_before_and_after_its_landing(
     stores: str, ch_client: Any
 ) -> None:

@@ -3,13 +3,15 @@ its projection rows leave once `loom.conversations` holds no row of their messag
 (docs/architecture/storage-layout.md, "Conversation state").
 
 A round walks the namespaces that hold a head or a projection row, across as many passes
-as it needs. It lives in this process: a new one starts `pg_sweep_rescan_seconds` after the
-last began, and a restart or a hand-over to another process starts one at once, which
-collects again what the lost round had collected.
+as it needs, and a new one starts a day after the last began, so the projection takes one
+coalesced `DELETE` a day. When it began is kept under its own key of the worker's cursor;
+what it collected lives in its process, so a restart or a hand-over to another process
+loses those entries, and the next round collects them again.
 """
 
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -20,8 +22,14 @@ from server.core.ch_params import chunks_multi, rendered_width
 from server.core.datetimes import as_aware_utc
 from server.knowledge.app import thread_retention
 from server.knowledge.store import pg_conversation_states as states
-from server.settings import settings
 from server.workers import pass_context
+
+# The round's key in the retention worker's cursor: when it began, in epoch seconds.
+KEY = "message_heads"
+# Rows past their window cost only storage, and each round ends in a mutation of the
+# projection, so rounds start a day apart.
+# not a setting: the retention model counts on a late publication landing between rounds
+_ROUND_S = 86_400
 
 # Seams for the tests: the budget's clock and the wall clock.
 _clock = time.monotonic
@@ -70,13 +78,22 @@ class Swept:
 
 @dataclass
 class _Round:
-    began: float
+    began: int
     # The last namespace visited; None once the round went over every one.
     after: tuple[str, str] | None = ("", "")
     swept: list[Swept] = field(default_factory=list)
 
 
 _round: _Round | None = None
+
+
+def _began() -> int | None:
+    """When the last round began, from the worker's cursor; None for none, or a cursor this
+    build cannot read."""
+    try:
+        return int(json.loads(pass_context.resume_cursor() or "{}")[KEY])
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 async def _next_namespace(ch: Any, after: tuple[str, str]) -> tuple[str, str] | None:
@@ -90,21 +107,21 @@ async def _next_namespace(ch: Any, after: tuple[str, str]) -> tuple[str, str] | 
 
 async def _visit(ch: Any, org: str, namespace: str, days: int, now: float) -> Swept | None:
     """The namespace's entry of the round; None when its window is unset or neither store
-    holds a row past it."""
+    holds a row older than its cutoff."""
     if days <= 0:
         return None
     c0 = datetime.fromtimestamp(now, UTC) - timedelta(days=days)
     v0 = await states.clock_us()
     held = await states.oldest(org, namespace)
     with sequential_reads():
-        row = await ch.query_one(
-            _OLDEST, params={"org": org, "ns": namespace, "c0": c0.replace(tzinfo=None)}
-        )
-    projected = row is not None and row["state"] is not None
-    if not projected and (held is None or as_aware_utc(held) >= c0):
+        params = {"org": org, "ns": namespace, "c0": c0.replace(tzinfo=None)}
+        row = await ch.query_one(_OLDEST, params=params) or {}
+    cutoff = as_aware_utc(row.get("turn")) or c0
+    # While the turns' TTL lags, the oldest turn can hold the cutoff below every row.
+    oldest = [as_aware_utc(at) for at in (held, row.get("state"))]
+    if not any(at is not None and at < cutoff for at in oldest):
         return None
-    turn = None if row is None else as_aware_utc(row["turn"])
-    return Swept(org, namespace, c0 if turn is None else turn, v0)
+    return Swept(org, namespace, cutoff, v0)
 
 
 async def _finish(ch: Any, swept: list[Swept], batch: int) -> int:
@@ -152,13 +169,16 @@ async def walk(ch: Any, *, batch: int, until: float) -> thread_retention.Expired
     at the round's end, delete what it collected."""
     global _round
     now = _now()
-    rescan = settings.pg_sweep_rescan_seconds
-    if _round is None or (_round.after is None and now - _round.began >= rescan):
-        _round = _Round(began=now)
-    current = _round
+    began = _began()
+    if _round is not None and _round.began != began:
+        _round = None  # a round another process began since: this one's entries go
     out = thread_retention.Expired()
-    if current.after is None:
-        return out
+    if _round is None or _round.after is None:
+        if began is not None and now - began < _ROUND_S:
+            return out
+        _round = _Round(began=int(now))
+        thread_retention.keep(KEY, _round.began)
+    current = _round
     window = await thread_retention.windows(ch)
     if window is None:
         current.after, current.swept = None, []  # every row is kept

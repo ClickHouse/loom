@@ -153,9 +153,7 @@ def _at_version(head: states.Head) -> states.Sent:
 
 
 def _projected_alone(head: states.Head) -> bool:
-    """A tombstone nobody claimed or released: once landed, the projection is its only
-    copy."""
-    return head.tombstoned_at is not None and head.user_id == "-" and not head.released
+    return states.projected_alone(head.tombstoned_at, head.user_id, head.released)
 
 
 async def reconcile(

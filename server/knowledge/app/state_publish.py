@@ -77,19 +77,18 @@ async def publish_rows(batch: Sequence[jobs.Job], page: int) -> AsyncIterator[li
             yield rows
 
 
-async def _landed(rows: list[dict[str, Any]]) -> list[states.Sent]:
-    """Mark the rows' namespaces for read-your-writes; returns the unclaimed tombstones
-    among them that hold no release, each at its version, whose heads leave once their
-    jobs end."""
+async def _sent(rows: list[dict[str, Any]]) -> list[states.Sent]:
+    """Mark the rows' namespaces for read-your-writes; returns the rows the projection
+    alone keeps once landed, each at its version, whose heads leave once their jobs end."""
     await states.mark({(r["org"], r["namespace"]) for r in rows})
     return [
         (r["org"], r["namespace"], r["thread_id"], r["agent"], r["msg_id"], int(r["version"]))
         for r in rows
-        if r["tombstoned_at"] is not None and r["user_id"] == "-" and not r["released"]
+        if states.projected_alone(r["tombstoned_at"], r["user_id"], r["released"])
     ]
 
 
-async def _ended(conn: Any, ended: list[jobs.Job], tombstones: list[states.Sent]) -> None:
+async def _completed(conn: Any, ended: list[jobs.Job], tombstones: list[states.Sent]) -> None:
     """Delete the heads of the tombstones the ended jobs sent. A job whose token moved left
     its keys' heads to whoever holds it now."""
     named = {k for job in ended for k in _keys(job)}
@@ -100,7 +99,7 @@ PUBLISHER = pg_publish_jobs.Publisher(
     KIND,
     PROJECTION,
     publish_rows,
-    landed=pg_publish_jobs.Landed[states.Sent](_landed, _ended),
+    landed=pg_publish_jobs.Landed[states.Sent](sent=_sent, completed=_completed),
 )
 
 

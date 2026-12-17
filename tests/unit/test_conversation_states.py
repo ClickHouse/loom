@@ -89,6 +89,18 @@ def test_a_head_names_its_saver_and_a_release_its_releaser_until_a_tombstone_hol
     assert _head(released=True).saver == "-"
 
 
+async def test_an_unsave_by_an_empty_user_is_one_by_nobody() -> None:
+    users: list[str] = []
+
+    class Conn:
+        async def fetchrow(self, _sql: str, *args: Any) -> None:
+            users.append(args[-1])
+
+    for unsave in (states.clear_saved, states.release_saved):
+        assert await unsave(Conn(), "o", "n", ("t", "a", "m"), user_id="") is None
+    assert users == ["-", "-"]
+
+
 async def test_a_job_per_thread_and_saver_names_its_thread_at_the_top(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -418,8 +430,21 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> _Stores:
     monkeypatch.setattr(thread_retention, "windows", windows)
     monkeypatch.setattr(state_retention, "_now", lambda: AT.timestamp())
     monkeypatch.setattr(state_retention, "_round", None)
-    pass_context.begin("knowledge_pg_retention_sweep")
+    pass_context.begin(RETENTION_WORKER)
     return s
+
+
+RETENTION_WORKER = "knowledge_pg_retention_sweep"
+DAY = timedelta(days=1)
+
+
+def _next_pass() -> None:
+    """The worker's next pass, which resumes from the cursor this one left."""
+    pass_context.begin(RETENTION_WORKER, resume_cursor=pass_context.current_cursor())
+
+
+def _at(monkeypatch: pytest.MonkeyPatch, at: datetime) -> None:
+    monkeypatch.setattr(state_retention, "_now", lambda: at.timestamp())
 
 
 def _naive(at: datetime) -> datetime:
@@ -434,9 +459,12 @@ async def test_a_round_sends_the_projection_one_delete_for_every_namespace_it_sw
     stores.heads[("o", "kept")] = old  # a window of 0 keeps everything
     stores.heads[("o", "new")] = AT
     # A landed tombstone outlives its head: the walk finds it in the projection.
-    stores.projected[("p", "b")] = old
+    stores.projected[("p", "b")] = old - timedelta(days=2)
     # The namespace still holds an older turn: the cutoff stops at it.
     stores.turns[("p", "b")] = old - timedelta(days=1)
+    # An older turn than every row: nothing there is past the cutoff.
+    stores.projected[("p", "c")] = old
+    stores.turns[("p", "c")] = old - timedelta(days=1)
     out = await state_retention.walk(stores, batch=10, until=FAR)
     assert out == thread_retention.Expired()
     cutoff = AT - timedelta(days=30)
@@ -451,23 +479,34 @@ async def test_a_round_sends_the_projection_one_delete_for_every_namespace_it_sw
         ("o", "a", cutoff, 99),
         ("p", "b", old - timedelta(days=1), 99),
     ]
-    # The next pass within the rescan interval starts no new round.
+    # The next pass within the day starts no new round.
     stores.heads[("o", "c")] = old
+    _next_pass()
     assert await state_retention.walk(stores, batch=10, until=FAR) == thread_retention.Expired()
     assert len(stores.deletes) == 1
 
 
-async def test_a_round_starts_again_once_the_rescan_interval_has_passed(
+async def test_no_round_sends_a_delete_when_no_namespace_holds_a_row_past_its_cutoff(
+    stores: _Stores,
+) -> None:
+    old = AT - timedelta(days=40)
+    stores.projected[("p", "c")] = old
+    stores.turns[("p", "c")] = old - timedelta(days=1)
+    await state_retention.walk(stores, batch=10, until=FAR)
+    assert stores.deletes == [] and stores.head_deletes == []
+
+
+async def test_a_round_starts_again_a_day_after_the_last_began(
     stores: _Stores, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     stores.heads[("o", "a")] = AT - timedelta(days=40)
     await state_retention.walk(stores, batch=10, until=FAR)
-    later = AT + timedelta(seconds=settings.pg_sweep_rescan_seconds - 1)
-    monkeypatch.setattr(state_retention, "_now", lambda: later.timestamp())
+    _at(monkeypatch, AT + DAY - timedelta(seconds=1))
+    _next_pass()
     await state_retention.walk(stores, batch=10, until=FAR)
     assert len(stores.deletes) == 1
-    later = AT + timedelta(seconds=settings.pg_sweep_rescan_seconds)
-    monkeypatch.setattr(state_retention, "_now", lambda: later.timestamp())
+    _at(monkeypatch, AT + DAY)
+    _next_pass()
     await state_retention.walk(stores, batch=10, until=FAR)
     assert len(stores.deletes) == 2
 
@@ -481,8 +520,49 @@ async def test_a_round_past_its_budget_keeps_its_entries_for_the_next_pass(
     monkeypatch.setattr(state_retention, "_clock", lambda: next(ticks))
     out = await state_retention.walk(stores, batch=10, until=1.0)
     assert out.part_way and stores.deletes == []
+    _next_pass()
     await state_retention.walk(stores, batch=10, until=1.0)
     assert [d["pairs"] for d in stores.deletes] == [[("o", "a"), ("o", "b")]]
+
+
+async def test_a_new_process_waits_a_day_from_the_round_the_last_one_began(
+    stores: _Stores, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for ns in ("a", "b"):
+        stores.heads[("o", ns)] = AT - timedelta(days=40)
+    ticks = iter([0.0, 2.0])
+    monkeypatch.setattr(state_retention, "_clock", lambda: next(ticks))
+    assert (await state_retention.walk(stores, batch=10, until=1.0)).part_way
+    # A restart, or a hand-over to another process: the round's entries are lost.
+    monkeypatch.setattr(state_retention, "_round", None)
+    monkeypatch.setattr(state_retention, "_clock", lambda: 0.0)
+    _at(monkeypatch, AT + DAY - timedelta(seconds=1))
+    _next_pass()
+    assert await state_retention.walk(stores, batch=10, until=1.0) == thread_retention.Expired()
+    assert stores.deletes == []
+    _at(monkeypatch, AT + DAY)
+    _next_pass()
+    await state_retention.walk(stores, batch=10, until=1.0)
+    assert [d["pairs"] for d in stores.deletes] == [[("o", "a"), ("o", "b")]]
+
+
+async def test_a_round_another_process_began_replaces_this_ones(
+    stores: _Stores, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for ns in ("a", "b"):
+        stores.heads[("o", ns)] = AT - timedelta(days=40)
+    ticks = iter([0.0, 2.0])
+    monkeypatch.setattr(state_retention, "_clock", lambda: next(ticks))
+    assert (await state_retention.walk(stores, batch=10, until=1.0)).part_way
+    # Another process held the worker and began the next day's round an hour ago.
+    monkeypatch.setattr(state_retention, "_clock", lambda: 0.0)
+    _at(monkeypatch, AT + DAY + timedelta(hours=1))
+    pass_context.begin(
+        RETENTION_WORKER,
+        resume_cursor=f'{{"{state_retention.KEY}":{int((AT + DAY).timestamp())}}}',
+    )
+    assert await state_retention.walk(stores, batch=10, until=1.0) == thread_retention.Expired()
+    assert stores.deletes == []
 
 
 async def test_a_round_over_more_namespaces_than_one_field_holds_sends_more_deletes(

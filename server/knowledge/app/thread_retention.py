@@ -34,7 +34,8 @@ from server.workers import pass_context
 # The walk's key in the retention worker's cursor.
 KEY = "thread_heads"
 # The most the walk's entry may take of the worker's cursor, as JSON with its key: the
-# sweeps' entries at their widest take the rest of `pass_context.MAX_CURSOR`.
+# sweeps' entries and the message heads' round (`state_retention`) at their widest take
+# the rest of `pass_context.MAX_CURSOR`.
 ROOM = 300
 
 # Seams for the tests: the budget's clock and the wall clock.
@@ -91,20 +92,25 @@ def _entry(position: _Walk) -> dict[str, Any] | None:
     return None
 
 
-def _save(position: _Walk) -> None:
-    """Leave the walk under its key, keeping the cursor's other keys: the sweeps'. A walk
-    in a namespace too long to name keeps the place it saved last."""
-    entry = _entry(position)
-    if entry is None:
-        return
+def keep(key: str, entry: Any) -> None:
+    """Leave `entry` under `key` of the worker's cursor, keeping its other keys: the
+    sweeps' and the other walk's."""
     try:
         cursor = json.loads(pass_context.current_cursor() or "{}")
     except ValueError:
         cursor = {}
     if not isinstance(cursor, dict):
         cursor = {}
-    cursor[KEY] = entry
+    cursor[key] = entry
     pass_context.set_cursor(json.dumps(cursor, separators=(",", ":")))
+
+
+def _save(position: _Walk) -> None:
+    """Leave the walk under its key. A walk in a namespace too long to name keeps the
+    place it saved last."""
+    entry = _entry(position)
+    if entry is not None:
+        keep(KEY, entry)
 
 
 async def windows(ch: Any) -> Callable[[str, str], int] | None:

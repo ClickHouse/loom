@@ -845,12 +845,13 @@ them; until then no write path writes a head.
   `ts` then, which bounds the rows the unsave deleted), or a tombstone with the compaction
   summary it belongs to (`summary_msg_id`, `''` for an undo's). A later claim clears the
   release; a later tombstone keeps it, and the head stays past the tombstone's landing until
-  retention. The saver `'-'` names nobody, so its flag-clearing unsave keeps a release that
-  names no user (`released` with no `released_by` or `released_ts`), as the releaser's
-  erasure leaves one. `ts` is the newest `ts` of the message's rows a writer read and only rises; `version`
-  is the commit's clock in microseconds and rises with every write of the head, so the
-  projection's `ReplacingMergeTree(version)` orders the versions as Postgres committed them.
-  A key Postgres cannot store (`pg.unstorable`) has no head.
+  retention. The saver `'-'` names nobody (a caller's `''` is stored as `'-'`), so its
+  flag-clearing unsave keeps a release that names no user (`released` with no
+  `released_by` or `released_ts`), as the releaser's erasure leaves one. `ts` is the newest
+  `ts` of the message's rows a writer read and only rises; `version` is the commit's clock
+  in microseconds and rises with every write of the head, so the projection's
+  `ReplacingMergeTree(version)` orders the versions as Postgres committed them. A key
+  Postgres cannot store (`pg.unstorable`) has no head.
 - **The saver.** `claim_saved` claims a head nobody else owns and no tombstone holds,
   then, in the same transaction, checks that no unfinished erasure recorded the key in
   `erased_messages` and reads ClickHouse for a tombstone, a landed one whose head is gone
@@ -884,13 +885,14 @@ them; until then no write path writes a head.
   a tombstone holds, as a landing does.
 - **Retention.** A head and its projection rows leave once `conversations` holds no row
   of their message. The knowledge retention worker walks the namespaces that hold a head
-  or a projection row, a round at most every `LOOM_PG_SWEEP_RESCAN_SECONDS`
-  (`server/knowledge/app/state_retention.py`). The round lives in its process, so a restart
-  starts one at once. In each namespace with a conversation
-  window it takes V0, the Postgres clock, then C, the oldest `ts` `conversations` holds
-  below the window's cutoff; at the round's end one lightweight `DELETE` takes the rows
-  below each namespace's `(C, V0)` from the projection, then the heads go. A row written
-  after V0 waits for a later round.
+  or a projection row, a round a day (`server/knowledge/app/state_retention.py`). When the
+  round began is kept in the worker's cursor and what it collected in its process, so a
+  restart leaves the lost entries to the next day's round. In each namespace with a
+  conversation window it takes V0, the Postgres clock, then C, the oldest `ts`
+  `conversations` holds below the window's cutoff, and skips the namespace when neither
+  store holds a row older than C; at the round's end one lightweight `DELETE` takes the
+  rows below each namespace's `(C, V0)` from the projection, then the heads go. A row
+  written after V0 waits for a later round.
 - **Erasure.** `pg_conversation_states.delete`, a Postgres authority step, deletes the
   scope's heads `LOOM_PG_ERASURE_PAGE_ROWS` a transaction and marks the step only in its
   last transaction. The user scope records each page's keys in `erased_messages` (ids only,

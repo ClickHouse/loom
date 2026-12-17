@@ -2294,8 +2294,10 @@ class ErasedMessages(NamedTuple):
 async def erased_messages(org: str) -> ErasedMessages:
     """The keys the running user erasure recorded; none outside a saga, or without the
     Postgres authority."""
+    if not pg.enabled():
+        return ErasedMessages([], [])
     erasure = _erasure_id()
-    if not pg.enabled() or erasure is None or pg.unstorable(org):
+    if erasure is None or pg.unstorable(org):
         return ErasedMessages([], [])
     rows = await pg.fetch(
         "SELECT namespace, thread_id, agent, msg_id, released_ts FROM loom.erased_messages "
