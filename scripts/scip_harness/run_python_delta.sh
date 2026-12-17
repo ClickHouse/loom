@@ -58,7 +58,7 @@ else
   # the last pass left it), the entry's bare clone, whether this pass or the
   # in-process code_scip_py_delta worker runs the tier (this pass runs under
   # `loom code entry-lock`, the same lock a full C++ re-index holds), and
-  # Python's own checkout when a go/typescript worker moves the entry's.
+  # Python's own checkout when another tier's worker moves the entry's without the entry lock.
   # Each field ends in a NUL, so a path with a space or a newline stays one field. An entry
   # another Loom instance indexes ends the read with a non-zero exit, and with it the
   # script: this host fetches and checks out nothing for it.
@@ -78,6 +78,7 @@ async def m():
         externally_indexed,
     )
     from server.code.app.index.repo_registry import read_registry_or_exit
+    from server.code.domain.index.compiler_tiers import TIER_PRODUCERS
     await read_registry_or_exit("run_python_delta")
     repo = CodeRepo()
     org = os.environ.get("ORG_ARG") or settings.code_org
@@ -104,8 +105,9 @@ async def m():
         owner = "excluded" if "python" in cfg.scip_excluded_producers else "none"
     else:
         owner = "manual"
-    # the go/typescript worker moves the entry's checkout: Python indexes its own, as its worker would
-    moved = cfg and owner == "manual" and producer in ("go", "typescript")
+    # every tier's worker but clang's moves the entry's checkout without the entry lock this
+    # pass runs under, so Python indexes its own, as its worker would
+    moved = cfg and owner == "manual" and producer in TIER_PRODUCERS and producer not in ("clang", "python")
     own = os.path.abspath(checkout_for(cfg, "python")) if moved else ""
     sys.stdout.write("".join(f"{v}\0" for v in (org, ns, wm or "", head or "", bare, owner, own)))
     await c.disconnect()

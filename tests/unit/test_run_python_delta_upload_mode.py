@@ -442,6 +442,7 @@ def _fields(out: str) -> list[str]:
         (["go.mod", "pyproject.toml"], "go", (), (), False, "manual"),
         (["go.mod", "pyproject.toml"], "go", ("python",), (), False, "manual"),
         (["package.json", "pyproject.toml"], "typescript", (), (), False, "manual"),
+        (["pom.xml", "pyproject.toml"], "jvm", (), (), False, "manual"),
         (["go.mod"], "go", (), (), False, "none"),
         # a named entry runs a Python tier only when it names one or its tree calls for it
         (["CMakeLists.txt"], "clang", (), (), False, "none"),
@@ -467,7 +468,8 @@ def test_the_manual_python_pass_goes_where_the_entry_and_its_tree_say(
     """The Python worker takes what it owns; any other entry gets the manual pass only for
     a Python tier it runs, one it names or its tree has a build file for (its other tiers
     work in their own trees), and no entry gets it for a Python tier it excludes. Python's
-    own checkout is named only where a Go or TypeScript worker moves the entry's."""
+    own checkout is named only where a worker that takes no entry lock moves the entry's
+    (every tier but clang's)."""
     from unittest.mock import AsyncMock
 
     from server.code.app.index import repo_registry
@@ -503,7 +505,7 @@ def test_the_manual_python_pass_goes_where_the_entry_and_its_tree_say(
     fields = _fields(capsys.readouterr().out)
     assert fields[5] == owner
     own = repos.checkout_for(cfg, "python")
-    moved = owner == "manual" and producer in ("go", "typescript")
+    moved = owner == "manual" and producer not in ("", "clang", "python")
     assert fields[6] == (os.path.abspath(own) if moved else "")
 
 
@@ -790,6 +792,34 @@ def test_a_mirror_path_with_a_space_reaches_python_s_own_checkout(
     calls = Path(str(repos["calls"])).read_text()
     assert f"--source-root {own.resolve()}" in calls
     assert f"--commit {repos['c2']} --base {repos['c1']}" in calls
+
+
+def test_a_python_tier_beside_a_jvm_one_leaves_the_jvm_checkout_where_it_was(
+    repos, monkeypatch, capsys
+) -> None:
+    """The entry names jvm and its tree has a root pom.xml and pyproject.toml, with the
+    Python worker off. The JVM worker moves the entry's checkout without the entry lock,
+    so the pass indexes Python's own checkout at git_head and the entry's stays at c1."""
+    from server.code.app.index.producer_inference import TREE_KEY, tree_scope
+    from tests.unit.code_fixtures import repo_config
+
+    cfg = repo_config(
+        org="org",
+        namespace="code-x",
+        git_dir=str(repos["bare"]),
+        scip_checkout_dir=str(repos["checkout"]),
+        scip_producer="jvm",
+    )
+    head = str(repos["c2"])
+    tree = {TREE_KEY: f"{head}:{tree_scope(cfg)}:python,jvm"}
+    ident = _real_ident(
+        monkeypatch, capsys, cfg, py_worker=False, wm=str(repos["c1"]), head=head, extra=tree
+    )
+    done = _script(repos, **_replay(repos, ident))
+    assert done.returncode == 0, done.stderr
+    assert _git(Path(str(repos["checkout"])), "rev-parse", "HEAD") == repos["c1"]
+    own = Path(f"{repos['checkout']}.python")
+    assert _git(own, "rev-parse", "HEAD") == repos["c2"]
 
 
 def test_an_identity_read_cut_short_stops_before_git(repos) -> None:

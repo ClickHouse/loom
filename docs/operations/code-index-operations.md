@@ -676,9 +676,9 @@ keeps its watermark. `compiler_tiers` shows no card for it, and neither
 `commit_coverage` nor a coverage watch waits for it. `run_python_delta.sh` runs a
 Python tier only when the entry runs it at `git_head`, the commit the script builds. A
 Python build file only the branch tip has waits until the parser lands that commit, unless
-the Python worker is on and runs it. For an entry whose `scip_producer` is `go` or
-`typescript`, that tier's worker moves the entry's checkout, so the script indexes Python's
-own checkout beside it (`<checkout>.python`), the one the Python worker uses. A first run
+the Python worker is on and runs it. For an entry whose `scip_producer` is `go`,
+`typescript` or `jvm`, that tier's worker moves the entry's checkout without the entry
+lock, so the script indexes Python's own checkout beside it (`<checkout>.python`), the one the Python worker uses. A first run
 starts it empty, with the mode the compiler worker gives a checkout: 0700, or 2770 when its
 group is `code_repos_shared_gid`. Run the script under `loom code entry-lock`, which also
 sets the server's umask, so what git writes in a shared checkout stays writable by the
