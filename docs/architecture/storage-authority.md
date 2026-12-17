@@ -215,7 +215,7 @@ that moves it.
 | `loom.memory_redactions`                | `(org, memory_id, version)`                                | each redaction applied to ClickHouse history, with the redacted version's identity, written beside the revision it scrubs                                                                                                                                                                                                                                                                                            |
 | `loom.content_keys`                     | `(org, namespace, key_id)`                                 | the random 32-byte key a memory's sealed rows in its namespace are encrypted under, hash-partitioned by `org` into 64 ([content keys](#content-keys)); written by no build yet                                                                                                                                                                                                                                       |
 | `loom.memory_usage_counters`            | `(org, namespace, memory_id)`                              | the usage fold's `evidence_count`, `recall_count` and `last_recalled_at` of a memory, each only raised ([usage counters](#usage-counters))                                                                                                                                                                                                                                                                           |
-| `loom.idempotency`                      | `(org, key_hash)`                                          | an op's request digest, its state (`running`, `committed`, `done`), the revisions it committed, its answer, a lease and its token                                                                                                                                                                                                                                                                                    |
+| `loom.idempotency`                      | `(org, key_hash)`                                          | an op's request digest, its state (`running`, `committed`, `done`), the revisions it committed, its answer, the namespace the answer of a call by a row's id records, a lease and its token                                                                                                                                                                                                                          |
 | `loom.erased_memories`                  | `(org, namespace, memory_id)`                              | deletion evidence: the namespace and id of each memory an erasure removed, when, and when its publishers are quiet; no content, kept `LOOM_PG_ERASURE_EVIDENCE_HOURS`                                                                                                                                                                                                                                                |
 | `loom.idempotency_fences`               | `org`                                                      | when an erasure last removed the org's replay answers: the bound of its residue census                                                                                                                                                                                                                                                                                                                               |
 | `loom.audit_outbox`                     | `(org, namespace, row_hash)`                               | the audit rows an erasure removed before ClickHouse had them, and those a claim deferred because the holder it replaced may still insert them, until the delivery pass publishes them; keys and ids, no values                                                                                                                                                                                                       |
@@ -648,7 +648,14 @@ sequenceDiagram
    Under this authority `memory.set` fetches its peer rows itself
    (`conflicts.peer_rows`: the writer's peers in `_writer_scope`, its user's rows when it
    names one, and every pinned one)
-   and passes them to `check_on_commit`, so a later round can add to them. ClickHouse
+   and passes them to `check_on_commit`, so a later round can add to them;
+   `memory.bulk_set` lets `check_on_commit` read them the same way (`_read_peers`). A
+   revision (`memory.update`, `memory.update_by_id`) captures nothing and no commit
+   judges its verdict again, so it first waits until ClickHouse holds every revision the
+   namespace committed before its check (`pg_admission.wait_searchable`, 503
+   `PROJECTION_BEHIND` past `LOOM_PG_PROJECTION_WAIT_MS`, which the caller may send
+   again), then reads its peers the same way with sequential consistency. A peer revised
+   after that wait and not yet published is still ranked by its earlier vector. ClickHouse
    ranks the namespace's vectors; the rows of the peers in the writer's scope are then
    read from their heads (`pg_memory.heads_by_keys`), not from `loom.memory`, which
    trails them. The pinned peers outside that scope are ranked by a statement that
@@ -843,29 +850,30 @@ ClickHouse cannot buffer ([batched inserts](clickhouse.md#batched-inserts)), so 
 insert per write is one part per write. A writer therefore sends nothing itself: its
 commit's one write statement (`pg_memory._WRITE`) writes the heads, the revisions, their
 journal rows, their search documents' vectors (the stage) and their deliveries, unsent
-(`lease_token` 0) and due 50 ms later, and the publication lanes send every due delivery
-of every namespace and org ([delivery](#delivery)). A lane pass claims up to
-`LOOM_PG_DELIVERY_BATCH_ROWS` deliveries and sends them in one insert into each of
-`loom.memory` and `loom.memory_embeddings`, split into blocks of at most 100 months of
-`created_at` (ClickHouse Cloud pins `max_partitions_per_insert_block` at 100), and one
-batched insert of the audit rows into `loom.audit_log`, then clears what landed in
-Postgres. The month of `created_at` is the memory tables' partition key on a deployment
-created under the ClickHouse authority; one created under this authority has none
-([partitioning](clickhouse.md#partitioning-and-ttl)). A lane starts a pass every
+(`lease_token` 0) and due 50 ms after the commit's transaction began, and the publication
+lanes send every due delivery of every namespace and org ([delivery](#delivery)). A lane
+pass claims up to `LOOM_PG_DELIVERY_BATCH_ROWS` deliveries and sends them in one insert
+into each of `loom.memory` and `loom.memory_embeddings`, split into blocks of at most 100
+months of `created_at` (ClickHouse Cloud pins `max_partitions_per_insert_block` at 100),
+and one batched insert of the audit rows into `loom.audit_log`, then clears what landed
+in Postgres. The month of `created_at` is the memory tables' partition key on a
+deployment created under the ClickHouse authority; one created under this authority has
+none ([partitioning](clickhouse.md#partitioning-and-ttl)). A lane starts a pass every
 `LOOM_PG_PUBLISH_INTERVAL_MS` (100) and a cell runs `LOOM_PG_PUBLISH_LANES` (2), so the
 memory tables get from writes at most 20 inserts a second at the defaults, however many
 processes serve and whatever the write rate; an insert makes a part for each partition
 its rows span, and a pass's retirement of old vectors (`OLD_VECTORS`) and a refused send
 sent again in halves add their own.
 
-A writer waits for the lanes: from when its commit's deliveries come due, it reads them
-every 25 ms for two lane passes, within which a lane usually sends them, and then twice as
-long after each read, up to a pass, until they owe nothing but a deleted decision's record
-(`pg_publish.publish`). It answers `PUBLICATION_PENDING` when they still do
-`LOOM_PG_PUBLISH_LEASE_SECONDS` after its commit started. A write is in ClickHouse about one
-lane pass and one insert after its commit. On a replicated ClickHouse a write also waits for
-its lane's confirm, up to `LOOM_PG_PUBLISH_CONFIRM_BUDGET_MS`, since the lane clears its
-memory rows only after it ([confirmed publication](#confirmed-publication)).
+A writer waits for the lanes: it reads its commit's deliveries 25 ms after the later of
+their due time and the commit's return, then every 25 ms for two lane passes, within which a
+lane usually sends them, and then twice as long after each read, up to a pass, until they
+owe nothing but a deleted decision's record (`pg_publish.publish`). It answers
+`PUBLICATION_PENDING` when they still do `LOOM_PG_PUBLISH_LEASE_SECONDS` after its commit
+started. A write is in ClickHouse about one lane pass and one insert after its commit. On a
+replicated ClickHouse a write also waits for its lane's confirm, up to
+`LOOM_PG_PUBLISH_CONFIRM_BUDGET_MS`, since the lane clears its memory rows only after it
+([confirmed publication](#confirmed-publication)).
 
 Measured, for merges alone, on one ClickHouse node: inserts of this shape at about 21 new
 parts a second into one partition of each memory table, for two minutes, peaked at 58
@@ -1398,9 +1406,9 @@ ClickHouse retrieves and ranks; Postgres says what is current
 
 ## Delivery
 
-A delivery row is created with the commit, unsent (token 0) and due 50 ms later; a writer
-that writes ClickHouse rows of its own holds it under token 1 for
-`LOOM_PG_PUBLISH_LEASE_SECONDS`, until it hands it over ([publication](#publication)). A
+A delivery row is created with the commit, unsent (token 0) and due 50 ms after the commit's
+transaction began; a writer that writes ClickHouse rows of its own holds it under token 1
+for `LOOM_PG_PUBLISH_LEASE_SECONDS`, until it hands it over ([publication](#publication)). A
 delivery whose lease ran out is taken under the next token, with `FOR UPDATE SKIP LOCKED`,
 by:
 
@@ -1881,7 +1889,7 @@ as a sixth part, so the row and its claim are that end user's.
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | none, or expired                            | it runs, holding the row (`running`, a 60 s lease, a token)                                                                                                                                                                                                  |
 | another request digest                      | 409 `IDEMPOTENT_CONFLICT`                                                                                                                                                                                                                                    |
-| `done`                                      | the stored answer                                                                                                                                                                                                                                            |
+| `done`                                      | the stored answer; for an op addressed by a row's id, once the caller holds the op's role on the namespace the row records (`row_namespace`), and otherwise it runs as a request with no key                                                                 |
 | `running` or `committed` under a live lease | 503 `IDEMPOTENT_IN_PROGRESS`, retryable                                                                                                                                                                                                                      |
 | `committed`, lease over                     | 200 with the committed revisions' identity (`memory_id`, `version`, `content_sha256`, `memory_key`) and `idempotent_replay: committed`; for `memory.bulk_set`, `written` names the rows the batch committed, in their commit order, not one result per entry |
 | `committed`, an erasure removed a revision  | 404 `RESOURCE_NOT_FOUND`, for the whole request                                                                                                                                                                                                              |

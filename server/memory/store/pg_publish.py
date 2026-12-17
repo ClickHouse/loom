@@ -232,9 +232,11 @@ async def publish(committed: Committed, *, wait: bool = True) -> None:
     if not wait:
         _own_write.set((list(committed.seqs), committed.deadline))
         return
-    # No lane claims a delivery before it is due: the first read waits until then.
-    due_s = pg_memory.DUE_AFTER_S
-    if not await _published(list(committed.seqs), committed.deadline, after_s=due_s):
+    # A lane claims a delivery once it is due, DUE_AFTER_S after its transaction began,
+    # and only then sends it, so a read at the due time finds it still owed: the first
+    # read comes one POLL_S after the due time, or after the return of a slower commit.
+    after_s = max(committed.due - time.monotonic(), 0.0) + POLL_S
+    if not await _published(list(committed.seqs), committed.deadline, after_s=after_s):
         raise pg_lease.PublicationPending()
 
 

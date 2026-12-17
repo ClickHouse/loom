@@ -359,6 +359,8 @@ EXEMPT: dict[str, str] = {
             "knowledge.schema_checks.run",
             "knowledge.schema_checks.set",
             "knowledge.suites.publish",
+            # Its kinds gate reads the test's ClickHouse, which holds no live replica.
+            "memory.set_aside",
         ),
         _ROLLOUT,
     ),

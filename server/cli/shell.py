@@ -43,6 +43,7 @@ from server.cli._paths import write_private
 from server.cli._transcript_exports import ExportTurn
 from server.cli._transcripts import CLIENT_IDS
 from server.cli._transcripts.model import turn_msg_ids
+from server.core.http_redirects import drop_location
 
 # Skipped namespaces named one to a line; the rest are counted.
 _SKIPPED_NAMED = 20
@@ -61,7 +62,7 @@ def _cmd_memory_search(args: argparse.Namespace) -> int:
 
     import httpx
 
-    token, source = connect(args)
+    token, source = connect(args, own_client=True)
     if refused_for_agent(source):
         return 2
     headers = {"Content-Type": "application/json"}
@@ -71,7 +72,8 @@ def _cmd_memory_search(args: argparse.Namespace) -> int:
     body = _search_body(args, args.org or str(jwt_claims(token).get("org") or "") or "dev")
 
     async def _go() -> int:
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        hooks = {"response": [drop_location]}
+        async with httpx.AsyncClient(timeout=30.0, event_hooks=hooks) as client:
             try:
                 r = await _search_post(client, args.server_url, body, headers, token)
             except httpx.HTTPError as e:  # refused, timed out, dropped

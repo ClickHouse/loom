@@ -113,9 +113,10 @@ case is one that lists the case's. A run of another case than `correction` exits
 
 Before the first write, preflight names everything the run lacks, each as one entry of
 `stages[0].misses`. It checks the inputs, among them a base URL that is not an http or
-https URL with a host and a `--result` path whose directory is missing or cannot be
-written, reads each token's identity (`GET /v1/whoami`) and claims, asks the deployment
-for every op and request field of the run, and checks that the team namespace is absent
+https URL with a host or that holds a `user:password@`, and a `--result` path whose
+directory is missing or cannot be written, reads each token's identity
+(`GET /v1/whoami`) and claims, asks the deployment for every op and request field of
+the run, and checks that the team namespace is absent
 and holds no grant. A run that cannot write its result file still prints the result.
 
 Three things to know before running:
@@ -889,7 +890,7 @@ It refuses, with no erasure request sent:
   cache and its cached query vectors, which is why the org must be disposable
 - a base URL or one of the two tokens that is not set, a base URL other than the one
   the result file records, each compared without `user:password@`, and one that is
-  not an http or https URL with a host
+  not an http or https URL with a host and no `user:password@`
 - a namespace whose tags lack the marker in the result file
 
 `cleanup` asks for the erasure of each namespace once, however many times it runs.

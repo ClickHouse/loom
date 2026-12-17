@@ -368,6 +368,7 @@ def test_a_request_that_could_not_be_sent_is_not_retryable_on_any_op(
         "http://[::1",
         "http://",
         "https:///v1",
+        "http://u:p@loom.test",
     ],
 )
 def test_a_base_url_that_cannot_be_sent_is_refused_when_the_transport_is_built(
@@ -379,9 +380,12 @@ def test_a_base_url_that_cannot_be_sent_is_refused_when_the_transport_is_built(
     assert "u:p" not in str(info.value)
 
 
-def test_a_base_url_with_credentials_is_accepted() -> None:
-    # Unlike the TypeScript SDK, whose fetch cannot send to one: httpx sends them.
-    assert Transport("http://u:p@loom.test").base_url == "http://u:p@loom.test"
+def test_a_redirect_status_is_an_input_error_that_is_not_retryable() -> None:
+    """Fails when the error built for a redirect status is retryable or of another
+    category: the transport raises it for an answer it does not follow."""
+    e = from_response({"detail": "x"}, 302)
+    assert type(e) is LoomError
+    assert (e.status, e.code, e.category, e.retryable) == (302, "INTERNAL_ERROR", "input", False)
 
 
 def test_a_fieldless_model_call_with_no_customer_is_internal() -> None:
