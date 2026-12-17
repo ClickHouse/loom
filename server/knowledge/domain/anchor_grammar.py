@@ -133,9 +133,9 @@ class Declared:
 class RepoScope:
     repo_ids: tuple[str, ...]
     via: ScopeVia
-    # the reference as written when via is frontmatter (the `loom-repo:` value) or default
-    # (the namespace's `document_repo`): it names the repository to a reader who cannot
-    # read it
+    # how a reader who cannot read the repository is told of it: the `loom-repo:` value
+    # as written when via is frontmatter, the name of the registry the administrator
+    # named the namespace's `document_repo` by when via is default ('' for none)
     ref: str = ""
 
 

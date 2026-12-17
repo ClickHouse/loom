@@ -93,7 +93,7 @@ class SectionIndex:
     stamp: document_parses.TextStamp  # whether the record is current for the live row
     repo_ids: tuple[str, ...]
     # how the document names its repository (`frontmatter`, `tag`, `default`, `trunk`,
-    # `none`) and the reference as written
+    # `none`) and the reference its record stores (a default's is read by `declared_label`)
     scope_via: str
     scope_ref: str
     sections: tuple[DocSection, ...]
@@ -160,7 +160,7 @@ class DocumentMarks:
 
 @dataclass(frozen=True)
 class PageMarks:
-    """Everything `marks_for` read for a page; `served` reads nothing more."""
+    """Everything `marks_for` read for a page; `served` runs no statement."""
 
     org: str
     docs: dict[Key, DocumentMarks]

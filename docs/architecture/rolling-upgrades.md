@@ -8237,8 +8237,9 @@ those tables in ClickHouse as before.
      A namespace's document rules name their repository by a name the code registry
      holds for it. For a `document_repo` that resolves, N stores `document_repo_ref` as
      the `repo:<id>` or id, the host and path, the `owner/name` or the code namespace
-     the value named, and `""` for a value that is none of them; N-1 stores the value
-     reduced to `host/owner/name`. N answers a stored `document_repo_ref`
+     the value named, and `""` for a value that is none of them; N-1 stores a value
+     that holds `://` or an `@` reduced to `host/owner/name`, and any other value as
+     written. N answers a stored `document_repo_ref`
      (`namespace.get`, `namespace.register`, `collection.document_rules_set`), hands it
      to a parse and copies it to a new collection only as such a name of the row's
      repository, else as `""`, also while the registry is unread; N-1 answers and
