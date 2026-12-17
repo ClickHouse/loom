@@ -15,7 +15,7 @@ const SAID: Record<AssistantCheck, string> = {
   token_state:
     "The native assistant cannot answer yet: this server has not read its token revocation list or signing keys from ClickHouse recently. This clears once it does.",
   provider_failing:
-    "The model provider failed the assistant's last call on this server. Questions can still be asked, and the next answer that succeeds clears this; the provider's own problem names its error.",
+    "The assistant's last model call on this server failed: the provider refused or failed it, or the answer passed its output bound. Questions can still be asked, and the next answer that succeeds clears this; the provider's own problem names its error.",
 };
 
 /**

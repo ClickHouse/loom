@@ -3,8 +3,8 @@ import { isRecord } from "../../lib/guards";
 
 /** `token_state`: with auth off, the server has not read its token revocation list or
  *  signing keys recently (server/assistant/app/service.py `TOKEN_STATE_REASONS`), which the next
- *  read that succeeds clears; `provider_failing`: the model provider failed this server's last
- *  assistant call, which the next answer that succeeds clears; `failing`: any other reason, a
+ *  read that succeeds clears; `provider_failing`: this server's last assistant model call
+ *  failed, which the next answer that succeeds clears; `failing`: any other reason, a
  *  configuration to fix. */
 export type AssistantCheck = "ready" | "not_configured" | "failing" | "token_state" | "provider_failing";
 

@@ -229,6 +229,14 @@ def test_a_change_of_topic_is_planned_as_the_newest_question_asks(
     assert [op for op, _ in context.initial(questions)] == operations
 
 
+def test_a_change_of_topic_searches_with_one_earlier_question_not_the_conversation() -> None:
+    leases = ["How do leases renew?", "What if a holder restarts?", "Who renews after failover?"]
+    plan = context.initial([*leases, "What does Ada prefer?"])
+    assert {args["query"] for _, args in plan} == {
+        "What does Ada prefer?\nWho renews after failover?"
+    }
+
+
 @pytest.mark.parametrize(
     ("sent", "query"),
     [
@@ -236,15 +244,20 @@ def test_a_change_of_topic_is_planned_as_the_newest_question_asks(
             "Context: Review queue page\n\nWhat did we decide about the deploy window?",
             "What did we decide about the deploy window?",
         ),
-        # The item "Ask about this" names is what the question is about: it is searched for.
+        # The item "Ask about this" names is what the question is about: it is searched for,
+        # first, so a long question never cuts it.
         (
             'Context: Memories page, memory "user/pref/lang"\n\nWhat does this mean?',
-            'What does this mean?\nmemory "user/pref/lang"',
+            'memory "user/pref/lang"\nWhat does this mean?',
+        ),
+        (
+            'Context: Memories page, memory "user/pref/lang"\n\n' + "Why " * 200,
+            ('memory "user/pref/lang"\n' + "Why " * 200)[:500],
         ),
         # Its words choose no read: a key that holds "loom" is no question about Loom.
         (
             'Context: Memories page, memory "deploy/loom-window"\n\nWhy did this change?',
-            'Why did this change?\nmemory "deploy/loom-window"',
+            'memory "deploy/loom-window"\nWhy did this change?',
         ),
     ],
 )
@@ -1288,9 +1301,10 @@ def test_a_provider_refusal_names_its_status_not_an_invalid_response(
     assert detail["category"] == ("dependency" if retry else "configuration")
 
 
-def test_a_provider_that_cannot_be_reached_says_so(offline, monkeypatch):
+@pytest.mark.parametrize("failed", [httpx.ConnectError, httpx.ConnectTimeout])
+def test_a_provider_that_cannot_be_reached_says_so(offline, monkeypatch, failed):
     request = httpx.Request("POST", "https://provider.invalid/v1/responses")
-    detail = _provider_failure(monkeypatch, httpx.ConnectError("refused", request=request))
+    detail = _provider_failure(monkeypatch, failed("refused", request=request))
     assert detail["message"] == "the model provider could not be reached"
     assert (detail["retryable"], detail["retry_after_s"]) == (True, 5)
 

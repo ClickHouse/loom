@@ -349,7 +349,7 @@ HTTP 503, raised as `server.core.errors.AssistantUnavailableError`. The native a
 
 #### `ASSISTANT_UPSTREAM_FAILED`
 
-HTTP 503, raised as `server.core.errors.AssistantUpstreamError`. The native assistant could not complete its answer: a model or tool failed, the model provider refused the request or could not be reached, or an answer budget was exhausted. Category `dependency`, retryable: yes for an idempotent op, no for another op once it ran unless the error says the call stored nothing.
+HTTP 503, raised as `server.core.errors.AssistantUpstreamError`. The native assistant could not complete its answer: a model or tool failed, the model provider refused the request or could not be reached, or an answer budget was exhausted. Category `dependency`, retryable: yes for an idempotent op, no for another op once it ran unless the error says the call stored nothing; a model provider's refusal of the request itself is `configuration` and not retryable.
 
 #### `AS_OF_AMBIGUOUS`
 

@@ -128,8 +128,9 @@ def readiness_check() -> readiness.CheckResult:
 
 
 def provider_readiness_check() -> readiness.CheckResult:
-    """`provider_failing` while the model provider failed this process's last assistant
-    call (`provider_health`, the record of calls already made: readiness makes none). It
+    """`provider_failing` while this process's last assistant model call failed: the
+    provider's error, or an answer cut at its output bound inside the call
+    (`provider_health`, the record of calls already made: readiness makes none). It
     refuses no answer: the next call that succeeds clears it. A check apart from
     `assistant`, whose every reason a dashboard reads as one that stops questions."""
     record = provider_health.status()["providers"].get(

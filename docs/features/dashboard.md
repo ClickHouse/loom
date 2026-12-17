@@ -2357,8 +2357,7 @@ card, nothing asked.
 which the transcript shows as the chip, not as text. The answer reads the line, but the
 assistant's first reads search for the question and the item it names, never the page's
 name, so a question asked on the Review queue page reads the worklist only when it asks
-about what waits. A follow-up question searches with the conversation's earlier questions
-after it, so "And what if renewal fails?" searches with the subject asked about before. Its remove button, **Don't include this
+about what waits. A follow-up question searches with the question asked before it, so "And what if renewal fails?" searches with the subject asked about before. Its remove button, **Don't include this
 page**, sends nothing about the page for that question; the next question, or another page,
 carries the chip again. The chip's tooltip says the question names the page and that ×
 leaves it out. **Ask about this** adds the item to the chip for one question ("Includes:
@@ -2441,9 +2440,10 @@ the chip shows then; when the chip's line would make it longer than the route ac
 sends nothing, leaving the question in the field, which says why, or, with other text there,
 saying why in the panel. **Health** shows the same check as its Assistant row, once
 readiness can be read: to platform admins always, and to anyone else who opens Health while
-the assistant sets up or fails. For `provider_failing` the row says the model provider failed
-the assistant's last call on this server, that questions can still be asked and that the
-next answer that succeeds clears it.
+the assistant sets up or fails. For `provider_failing` the row says the assistant's last model
+call on this server failed (the provider refused or failed it, or the answer passed its
+output bound), that questions can still be asked and that the next answer that succeeds
+clears it.
 
 **The header search answers a question in place.** Its results end with an **Ask AI about
 "<the text>"** option, with a visible **Ask**, under an **Ask AI** label; for text that

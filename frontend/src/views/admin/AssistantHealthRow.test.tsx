@@ -168,7 +168,7 @@ describe("what the row says", () => {
     signIn(true);
     check = "provider_failing";
     expect(await shown()).toHaveTextContent(
-      "Assistant: The model provider failed the assistant's last call on this server. Questions can still be asked, and the next answer that succeeds clears this; the provider's own problem names its error.",
+      "Assistant: The assistant's last model call on this server failed: the provider refused or failed it, or the answer passed its output bound. Questions can still be asked, and the next answer that succeeds clears this; the provider's own problem names its error.",
     );
   });
 });

@@ -38,12 +38,13 @@ def asked(message: str) -> tuple[str, str]:
 def initial(questions: list[str]) -> Plan:
     """The reads before the first model request, from the caller's questions, oldest first.
     The newest question's words decide the kind of read, so a change of topic is planned
-    as asked. Each search sends the newest question and the item it names, then the earlier
-    ones, so a follow-up ("and if renewal fails?") searches with the subject asked about
-    before. An item's words are searched for and choose no read."""
-    newest_first = [asked(q) for q in reversed(questions)]
-    question = newest_first[0][0]
-    query = "\n".join(part for pair in newest_first for part in pair if part)[:500]
+    as asked. Each search sends the item the newest question names, the question, then the
+    question before it alone, so a follow-up ("and if renewal fails?") searches with the
+    subject asked about before and a change of topic carries one earlier question, not the
+    conversation. An item's words are searched for and choose no read."""
+    question, item = asked(questions[-1])
+    before = asked(questions[-2])[0] if len(questions) > 1 else ""
+    query = "\n".join(part for part in (item, question, before) if part)[:500]
     if question.strip().rstrip("!?.").casefold() in {"hi", "hello", "hey", "thanks", "thank you"}:
         return []
     # Before the count rule: how many rows wait is each kind's total. The words reach past

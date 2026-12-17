@@ -141,9 +141,10 @@ uncertain stream is never replayed automatically. There is no fallback provider.
 `server/assistant/domain/instructions.py` holds the instructions. The host selects
 bounded initial context before the first model request, from the caller's questions
 (`server/assistant/domain/context.py`). The newest question alone decides the kind of
-read, so a change of topic is planned as asked, and each search sends the earlier
-questions after the newest (500 characters in all), so a follow-up searches with the
-subject asked about before. The dashboard's leading line, the page a question is
+read, so a change of topic is planned as asked. Each search sends the item the newest
+question names, the question, then the question before it alone (500 characters in all),
+so a follow-up searches with the subject asked about before and a change of topic carries
+one earlier question, not the conversation. The dashboard's leading line, the page a question is
 asked from and the item **Ask about this** named, reaches the model as sent; the plan
 leaves the page out and searches for the item, so a page's name never routes or fills a
 search, and an item's words never choose the kind of read. Questions about what waits
