@@ -25,13 +25,13 @@ from server.knowledge.domain.sources import source_key
 
 STATE_KEY_PREFIX = "knowledge_source_store_check:"
 USABLE_FOR = timedelta(days=7)  # not a setting: the wire contract
-# not a setting: two requests a second per credential, well under Zoom's LIGHT limit on Pro
-# accounts (30/s) with the sync's own calls
-PACE_S = 0.5
+# Two requests a second per credential, well under Zoom's LIGHT limit on Pro accounts (30/s)
+# with the sync's own calls.
+PACE_S = 0.5  # not a setting: the store's per-credential rate limit
 LANES = 32  # not a setting: credentials served side by side in one pass
-# not a setting: the share of a lane's time follow-mode sources keep while a check runs on
-# the same credential
-FOLLOW_FLOOR = 0.25
+# The share of a lane's time follow-mode sources keep while a check runs on the same
+# credential.
+FOLLOW_FLOOR = 0.25  # not a setting: the follow sweeps' guaranteed share of a lane
 RETRY_RECORDED = 200  # not a setting: bounds the state row
 FOLLOW_RECENT = timedelta(days=30)  # the listing window (source_sync_recording.ZOOM_LISTING_DAYS)
 FOLLOW_RECENT_EVERY = timedelta(days=1)  # not a setting: how often the recent sweep restarts
