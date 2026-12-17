@@ -393,7 +393,7 @@ A deferred task back to ``todo`` now, ahead of its ``resume_at``.
 
 ## `task.unblock`
 
-Owner side, or the poster when the task is blocked on the sender.
+Move a blocked task back to todo; the inbox's owner side, or the poster when the task is blocked on the sender, may call it.
 
 `POST /v1/task.unblock` · MCP `loom_task_unblock` · role `writer` · write · not listed under the MCP `all` toolset
 

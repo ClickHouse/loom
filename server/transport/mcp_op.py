@@ -70,14 +70,17 @@ def _purpose(op: Any) -> str:
     written for an agent, else of its input model's docstring, else of its handler's."""
     from server.transport.mcp_descriptions import TOOL_DESCRIPTIONS
 
-    docs = (op.input_model.__doc__, op.handler.__doc__)
-    # A docstring's line breaks wrap its first paragraph; a description's end a section.
-    text = TOOL_DESCRIPTIONS.get(op.name) or next(
-        (" ".join(re.split(r"\n\s*\n", d.strip())[0].split()) for d in docs if d and d.strip()),
-        "",
-    )
+    text = TOOL_DESCRIPTIONS.get(op.name, "")
+    if not text:
+        for doc in (op.input_model.__doc__, op.handler.__doc__):
+            if doc and doc.strip():
+                # A docstring's line breaks wrap its first paragraph, where a description's
+                # end a section: the paragraph is read as one line.
+                text = " ".join(re.split(r"\n\s*\n", doc.strip())[0].split())
+                break
     text = re.sub(r"^(WHAT:|\*\*[^*]+\*\*\s*[—-]?)\s*", "", text.strip())
-    first = re.split(r"(?<=[.!?])\s|\n", text, maxsplit=1)[0]
+    # A sentence ends at . ! or ? and a space, never after "e.g." or "i.e.".
+    first = re.split(r"(?<![eE]\.g\.)(?<![iI]\.e\.)(?<=[.!?])\s|\n", text, maxsplit=1)[0]
     # A sentence past 140 characters ends at its last whole word that fits, marked cut.
     return textwrap.shorten(first, 140, placeholder="…", break_on_hyphens=False)
 

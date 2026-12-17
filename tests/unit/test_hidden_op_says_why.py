@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from types import SimpleNamespace
 
 import pytest
 
@@ -451,7 +452,8 @@ def test_promotes_summary_is_its_whole_first_sentence() -> None:
 def test_every_listed_op_has_a_summary_cut_at_a_word_or_whole() -> None:
     """Fails when the catalog's line for a listed op is empty or only `…`, passes 140
     characters, ends inside a word or a hyphenated compound of its source, or, with no `…`
-    to say it was cut, ends before its first sentence does."""
+    to say it was cut, ends before its first sentence does: with no sentence end, after
+    "e.g." or "i.e.", or inside a parenthesis."""
     from server.transport.mcp_descriptions import TOOL_DESCRIPTIONS
 
     def wrong(op) -> bool:
@@ -459,7 +461,51 @@ def test_every_listed_op_has_a_summary_cut_at_a_word_or_whole() -> None:
         kept = summary.removesuffix("…")
         source = TOOL_DESCRIPTIONS.get(op.name) or op.input_model.__doc__ or op.handler.__doc__
         said = " ".join(str(source or "").split())
-        whole = summary.endswith("…") or summary.endswith((".", "!", "?"))
+        whole = summary.endswith("…") or (
+            summary.endswith((".", "!", "?"))
+            and not summary.lower().endswith(("e.g.", "i.e."))
+            and summary.count("(") <= summary.count(")")
+        )
         return not kept or len(summary) > 140 or f"{kept} " not in f"{said} " or not whole
 
     assert [op.name for op in _listed() if wrong(op)] == []
+
+
+def _made_up(model_doc: str | None, handler_doc: str | None) -> SimpleNamespace:
+    """An op no description names, with these docstrings on its input model and handler."""
+    model = type("MadeUpInput", (), {"__doc__": model_doc})
+
+    async def handler() -> None: ...
+
+    handler.__doc__ = handler_doc
+    return SimpleNamespace(name="made_up.op", input_model=model, handler=handler)
+
+
+@pytest.mark.parametrize(
+    ("model_doc", "handler_doc", "line"),
+    [
+        (
+            "List the rows the caller may read,\n    newest first. Then more.\n\n    Detail.",
+            "Not this one.",
+            "List the rows the caller may read, newest first.",
+        ),
+        (
+            "Drop what one extractor wrote (e.g. a regex pass) and keep the rest. Then more.",
+            None,
+            "Drop what one extractor wrote (e.g. a regex pass) and keep the rest.",
+        ),
+        (
+            None,
+            "Count the open tasks of an inbox.\n\n    Detail.",
+            "Count the open tasks of an inbox.",
+        ),
+    ],
+    ids=["wrapped", "abbreviation", "handler-only"],
+)
+def test_the_catalog_line_is_the_first_sentence_of_the_first_docstring(
+    model_doc: str | None, handler_doc: str | None, line: str
+) -> None:
+    """Fails when an op with no description lists the first source line of a wrapped
+    docstring, ends its sentence after "e.g.", or lists nothing while its handler alone
+    holds a docstring."""
+    assert mcp_op._purpose(_made_up(model_doc, handler_doc)) == line
