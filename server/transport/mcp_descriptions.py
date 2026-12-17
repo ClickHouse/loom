@@ -1092,8 +1092,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "decision.chain": (
         "Trace a decision's chain: upstream (what caused or influenced it, and "
         "what it depends_on or is derived_from) and/or downstream (what it went "
-        "on to cause, and what rests on it), up to 4 hops over the authored "
-        "graph. Nodes that are decisions come with their record."
+        "on to cause, and what rests on it), up to 4 hops. Nodes that are "
+        "decisions come with their record. Replaced by memory.chain; removed in "
+        "the next release."
     ),
     "decision.outcome": (
         "Close the loop on a decision once reality has answered: record what "

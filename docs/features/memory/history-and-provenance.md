@@ -546,7 +546,7 @@ with who verified each and when
 For a decision, the attestation is not the whole story. Every confirmation of a decision
 is a review record in `loom.decision_reviews`, and the records are what is true:
 `verified_by`, `verified_at` and `verified_sha256` are their projection. Every read of a
-decision (`memory.get`, `memory.get_by_id`, search, recall, a list, `decision.chain`)
+decision (`memory.get`, `memory.get_by_id`, search, recall, a list, `memory.chain`)
 serves `confirmation`, folded from its records:
 
 | `confirmation` field | Meaning                                                                                                                                                           |
@@ -759,8 +759,8 @@ with another note, or restore it.
 
 - When a decision's row was revised without a new record (`memory.update_by_id`), the
   key's active record is the one written with the older version. Redacting that version
-  deletes it, and the decision reads as a row without a record (`decision.chain` shows no
-  decision for it, `decision.outcome` answers 404) until it is recorded again.
+  deletes it, and the decision reads as a row without a record (`memory.chain` serves no
+  `seed_decision` for it, `decision.outcome` answers 404) until it is recorded again.
 - A record a caller wrote with `memory.record.write` under its own schema, or under the
   `decision` schema with a `memory_id`, is the caller's content, not a copy of a memory
   version: a redaction does not reach it. A record written under the `decision` schema

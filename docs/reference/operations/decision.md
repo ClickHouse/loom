@@ -10,7 +10,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 ## `decision.chain`
 
-Trace a decision's chain: upstream (what caused or influenced it, and what it depends_on or is derived_from) and/or downstream (what it went on to cause, and what rests on it), up to 4 hops over the…
+Trace a decision's chain: upstream (what caused or influenced it, and what it depends_on or is derived_from) and/or downstream (what it went on to cause, and what rests on it), up to 4 hops.
 
 `POST /v1/decision.chain` · MCP `loom_decision_chain` · role `viewer` · read · not listed under the MCP `all` toolset
 

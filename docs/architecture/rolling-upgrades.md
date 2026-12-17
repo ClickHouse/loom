@@ -8433,10 +8433,11 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
 427. **`memory.chain` reads the typed path through a row** (no migration, no stored
      form): N serves `memory.chain`, which walks a row's edges up to four hops over every
      relation and serves each shown row's kind, status, label and assessments. N-1 answers
-     it as an unknown operation; no caller in this release sends it, and a client that
-     does succeeds on a retry that reaches N. N walks `decision.chain` with the same walk
-     over its four relations, as N-1 does under one 200-key cap for both directions and
-     reading on past a hop whose edges fill a read, so its answer is the one N-1 serves.
+     it as an unknown operation, and a client that sends it succeeds on a retry that
+     reaches N (N's callers: the memory drawer's Why section and those rule 431 names).
+     N walks `decision.chain` with the same walk over its four relations, as N-1 does
+     under one 200-key cap for both directions and reading on past a hop whose edges fill
+     a read, so its answer is the one N-1 serves.
      Both read `loom.operator_edges` through the sort key and the `to_key` index N-1
      reads, and write nothing. **Rollback**: nothing to undo; `decision.chain` is served
      by both builds. `tests/unit/test_memory_chain_walk.py`,
@@ -9042,6 +9043,25 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      and `tests/unit/test_aliases_verified_email_sql.py` check N's side; the
      mixed-version gate does not check this rule.
 
+431. **A decision's record is read through `memory.chain`** (no migration, no stored
+     form): N's dashboard (a question's panel and **Edit and confirm**),
+     `loom review correct` and `loom memory chain` send `memory.chain`, which N-1
+     answers as an unknown operation. While both builds serve:
+     - N's dashboard sends a read an N-1 replica refused once more. When both sends reach
+       N-1, a question's panel shows the answer's label alone and **Edit and confirm**
+       says "Couldn't read this decision's record. Reload to try again."; a reload that
+       reaches N reads it.
+     - `loom review correct` from N's SDK against an N-1 server prints each current field
+       as `(could not be read)`, and `loom memory chain` exits 1 with the server's
+       refusal.
+     - N-1's dashboard and SDK read `decision.chain`, which both builds serve.
+
+     **Rollback**: N-1's callers read `decision.chain` again; nothing is stored.
+     `frontend/src/api/decisions.test.ts`, `tests/unit/test_sdk_review_command.py` and
+     `tests/unit/test_cli_memory_chain.py` check N's side, and the mixed-version gate
+     checks that N serves a decision's record as `memory.chain`'s seed
+     (`decision_schema_across`).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -9117,10 +9137,10 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   judge them: a base build without the bound serves it;
 - in a namespace whose `decision` schema the base build registered, this build's
   `decision.record` and `decision.outcome` leave one schema of the name that holds the
-  provenance fields, and the base build records a decision into it after them. What N
-  reads of its decision after the base build records an outcome on it is printed and not
-  judged: a base build that knows the fields keeps them (`decision_schema_across`,
-  rule 287);
+  provenance fields, and the base build records a decision into it after them. N serves
+  that decision's record as `memory.chain`'s seed (rule 431); what it reads there after
+  the base build records an outcome on it is printed and not judged: a base build that
+  knows the fields keeps them (`decision_schema_across`, rule 287);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);
