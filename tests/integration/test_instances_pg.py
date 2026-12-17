@@ -3,8 +3,10 @@ of the test's own (LOOM_PG_DSN) with the test ClickHouse (LOOM_CH_*): two proces
 each other's beats at once and a stopped one leaves the live read at its stop, with no
 ClickHouse statement naming the table; the upgrade's copy carries every KeeperMap row, an
 older build's included, which `read_below` then reports, a failed page leaves it open and a
-second boot copies nothing; billing's read answers the oldest schema version of a day and 0
-for a day with no row; and a workers pod beats with every request place of its pool held."""
+second boot copies nothing; the leader's prune keeps the newest row of each schema version;
+attach's recent read judges live and booted rows on Postgres's clock; billing's read answers
+the oldest schema version of a day and 0 for a day with no row; and a workers pod beats
+with every other connection of its pool held."""
 
 from __future__ import annotations
 
@@ -21,7 +23,15 @@ import asyncpg
 import pytest
 
 from server import boot
-from server.core import instances, mode_steps, pg, pg_instances, tenant_pool
+from server.core import (
+    election_fence,
+    instances,
+    mode_steps,
+    pg,
+    pg_instances,
+    retirement,
+    tenant_pool,
+)
 from server.core.ch import CHClient, query_tag
 from server.core.paths import REPO_ROOT
 from server.erasure.domain.scopes import Unfinished
@@ -75,6 +85,14 @@ async def _beat_as(instance_id: str, **row: Any) -> None:
     """Another process's beat into the same Postgres."""
     async with pg.transaction() as conn:
         await pg_instances.upsert(conn, instances.row() | {"instance_id": instance_id, **row})
+
+
+async def _store(rows: dict[str, dict[str, Any]]) -> None:
+    """Rows as the copy writes them, each with the times and flags it names."""
+    async with pg.transaction() as conn:
+        await pg_instances.copy_rows(
+            conn, [instances.row() | {"instance_id": i, **row} for i, row in rows.items()]
+        )
 
 
 async def _statements(client: CHClient, tag: str) -> list[dict[str, Any]]:
@@ -181,6 +199,63 @@ async def test_the_copy_carries_every_keepermap_row_once(dsn: str, client: CHCli
         )
 
 
+async def test_the_prune_keeps_the_newest_row_of_each_schema_version(dsn: str) -> None:
+    """Fails on an inverted age comparison or a prune that drops the newest row of a
+    version, from which `read_below` tells when an older build last ran; a term that does
+    not hold the election's row deletes nothing."""
+    now = datetime.now(UTC)
+    beats = {
+        # Version 1, gone for hours: only the later of its two rows is kept.
+        "v1-older": (1, now - timedelta(hours=3)),
+        "v1-newest": (1, now - timedelta(hours=2)),
+        # Version 2: the row gone two hours goes, the ones under an hour old stay.
+        "v2-gone": (2, now - timedelta(hours=2)),
+        "v2-recent": (2, now - timedelta(minutes=30)),
+        "v2-now": (2, now),
+    }
+    await _store(
+        {
+            i: {"schema_version": v, "started_at": at - timedelta(hours=1), "heartbeat_at": at}
+            for i, (v, at) in beats.items()
+        }
+    )
+    with election_fence.bound(election_fence.NO_TERM):
+        await pg_instances.prune(instances.PRUNE_AFTER_S)
+    assert len(await _fetch(dsn, "SELECT instance_id FROM loom.instances")) == len(beats)
+    with election_fence.bound(election_fence.UNFENCED):
+        await pg_instances.prune(instances.PRUNE_AFTER_S)
+    kept = await _fetch(dsn, "SELECT instance_id FROM loom.instances ORDER BY instance_id")
+    assert [r["instance_id"] for r in kept] == ["v1-newest", "v2-now", "v2-recent"]
+
+
+async def test_the_recent_read_judges_live_and_booted_rows_on_postgres_clock(dsn: str) -> None:
+    """Fails on an inverted comparison or a wrong `live` or `booted` expression: a process
+    past its boot allowance is booted and one that started a second ago is not, a stopped
+    row or one past the live window is not live, and a row past the read's window comes
+    back only from a `since` it reaches."""
+    now = datetime.now(UTC)
+    hour_ago = now - timedelta(hours=1)
+    await _store(
+        {
+            "booted": {"started_at": hour_ago, "heartbeat_at": now},
+            "booting": {"started_at": now - timedelta(seconds=1), "heartbeat_at": now},
+            "stopped": {"started_at": hour_ago, "heartbeat_at": now, "stopped": 1},
+            "earlier": {"started_at": hour_ago, "heartbeat_at": now - timedelta(minutes=4)},
+            "gone": {"started_at": hour_ago, "heartbeat_at": now - timedelta(minutes=10)},
+        }
+    )
+
+    async def judged(since: datetime | None) -> dict[str, tuple[bool, bool]]:
+        rows = await instances.read_recent(window_s=60, since=since)
+        return {r["instance_id"]: (r["live"], r["booted"]) for r in rows}
+
+    current = {"booted": (True, True), "booting": (True, False), "stopped": (False, True)}
+    assert await judged(None) == current
+    # Attach's watch reads from the time its rescan started, on Postgres's clock.
+    since = await pg.fetchval("SELECT clock_timestamp()") - timedelta(minutes=5)
+    assert await judged(since) == current | {"earlier": (False, True)}
+
+
 async def test_billing_reads_the_oldest_schema_version_of_a_day(dsn: str) -> None:
     text = re.sub(r"\s+", " ", (REPO_ROOT / "docs/operations/billing.md").read_text())
     assert _BILLING in text
@@ -211,38 +286,50 @@ async def test_billing_reads_the_oldest_schema_version_of_a_day(dsn: str) -> Non
     assert await _fetch(dsn, _BILLING, later + timedelta(days=1), later) == [{"coalesce": 0}]
 
 
-async def test_a_workers_pod_beats_with_every_request_place_held(
+async def test_a_workers_pod_beats_with_every_other_connection_held(
     dsn: str, client: CHClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A chart workers pod runs main.py's lifespan, of role `server`, with
-    LOOM_SERVES_TRAFFIC=false: it opens the heartbeat connection beside its pool, so a pool
-    whose request places are all held still takes its beat."""
+    LOOM_SERVES_TRAFFIC=false. Fails unless it opens the heartbeat connection beside its
+    pool: with the request places, the reserved ones and the latch proof's connection held,
+    that connection is the only one left for its beat."""
+    monkeypatch.setattr(retirement.get_gate(), "role", "server")
     monkeypatch.setattr(settings, "serves_traffic", False)
     monkeypatch.setattr(settings, "pg_pool_max_size", 2)
-    monkeypatch.setattr(settings, "tenant_pool_reserve", 0.0)
+    monkeypatch.setattr(settings, "tenant_pool_reserve", 0.5)
     monkeypatch.setattr(settings, "pg_acquire_wait_ms", 200)
-    monkeypatch.setattr(tenant_pool, "serving", lambda: True)
+    places = settings.pg_pool_max_size + pg.RESERVED_CONNECTIONS
     leave = asyncio.Event()
-    entered: list[asyncio.Event] = [asyncio.Event(), asyncio.Event()]
+    entered = [asyncio.Event() for _ in range(places + 1)]
 
-    async def hold(ready: asyncio.Event) -> None:
+    async def hold(ready: asyncio.Event, key: str) -> None:
+        # An org a connection: past the unreserved places the reserve admits light orgs.
+        tenant_pool.set_key(key)
         async with pg.transaction() as conn:
             await conn.execute("SELECT 1")
             ready.set()
             await leave.wait()
 
-    holders = [asyncio.create_task(hold(e)) for e in entered]
+    async def hold_proof(ready: asyncio.Event) -> None:
+        async with pg.latch_proof_place():
+            await hold(ready, tenant_pool.OUTSIDE)
+
+    holders = [asyncio.create_task(hold(e, f"org-{i}")) for i, e in enumerate(entered[:-1])]
+    holders.append(asyncio.create_task(hold_proof(entered[-1])))
     try:
         for e in entered:
             await asyncio.wait_for(e.wait(), timeout=10)
         answering = contextvars.copy_context()
         answering.run(pg.answer_request)
+        answering.run(tenant_pool.set_key, "org-request")
         with pytest.raises(pg.PgPoolBusyError):
             await asyncio.create_task(pg.fetchval("SELECT 1"), context=answering)
         async with asyncio.timeout(10):
             await instances.tick(client, term=None)
         assert [r["instance_id"] for r in instances.live_rows()] == [instances.instance_id()]
-        assert pg.pool_reading()["heartbeat_max"] == 1
+        reading = pg.pool_reading()
+        assert reading["heartbeat_max"] == 1
+        assert reading["size"] == places + pg.LATCH_PROOF_CONNECTIONS + pg.HEARTBEAT_CONNECTIONS
     finally:
         leave.set()
         await asyncio.gather(*holders)

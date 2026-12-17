@@ -423,7 +423,7 @@ two session caps and one retirement proof session, and a web process 5 more: 2 f
 pool's tenant reserve, 1 for the latch proof connection, 1 for the heartbeat connection
 (server/core/pg.py RESERVED_CONNECTIONS, LATCH_PROOF_CONNECTIONS, HEARTBEAT_CONNECTIONS)
 and its listen session (server/core/pg_listen.py). A workers pod's process beats too, so
-it opens the heartbeat connection beside the workers values; the workers child it runs
+it opens the heartbeat connection beside the workers values; the web leader's workers child
 writes no heartbeat row and opens none. A web pod runs webWorkers processes
 (8 when the image sizes them itself: web_workers.MAX_WORKERS, which
 scripts/gates/helm_postgres.py pins), and with workers.enabled false one web pod also

@@ -70,7 +70,7 @@ class _Ch:
 
 
 # The instance row's columns in the order the beat's upsert binds them.
-_UPSERTED = (*pg_instances.COLUMNS[:13], "stopped")
+_UPSERTED = tuple(name for name, _ in pg_instances._BEAT_COLUMNS)
 
 
 class _Postgres:
@@ -137,7 +137,7 @@ class _Postgres:
 
 
 async def _its_tasks() -> None:
-    """Wait for the Postgres tasks a beat started (the cell upsert, the leader's sweep)."""
+    """Wait for the Postgres tasks a beat started (the leader's sweeps)."""
     await asyncio.gather(*(asyncio.all_tasks() - {asyncio.current_task()}))
 
 
@@ -324,11 +324,11 @@ def test_one_failing_postgres_sweep_leaves_the_other_to_run(
     assert postgres.transactions  # the beat itself was written
 
 
-def test_attach_reads_the_recent_rows_against_its_time_on_postgres_clock(
+def test_the_recent_read_binds_attach_time_on_postgres_clock(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """`since` is the time attach read on Postgres (step 4), compared with `heartbeat_at`
-    in Postgres; without one the read compares with Postgres's now."""
+    """`since` is the time attach read on Postgres (step 4), bound beside the live window
+    and the boot allowance; tests/integration/test_instances_pg.py runs the statement."""
     at = datetime(2026, 1, 1, tzinfo=UTC)
     sent: list[tuple[Any, ...]] = []
 
@@ -340,16 +340,6 @@ def test_attach_reads_the_recent_rows_against_its_time_on_postgres_clock(
     assert asyncio.run(instances.read_recent(window_s=60, since=at)) == []
     live_s, boot_s = instances.live_window_s(), instances.boot_allowance_s()
     assert sent == [(pg_instances._RECENT, live_s, boot_s, 60, at)]
-    assert "> coalesce($4::timestamptz, clock_timestamp())" in pg_instances._RECENT
-
-
-def test_the_prune_keeps_the_newest_row_of_each_schema_version() -> None:
-    """`read_below` tells from that row when an older build last ran."""
-    assert (
-        "(schema_version, heartbeat_at) NOT IN (SELECT schema_version, max(heartbeat_at) "
-        "FROM loom.instances GROUP BY schema_version)"
-    ) in pg_instances._PRUNE
-    assert election_fence.fence(2, 3) in pg_instances._PRUNE
 
 
 class _Rows:
