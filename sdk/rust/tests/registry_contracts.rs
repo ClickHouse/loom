@@ -7097,6 +7097,19 @@ fn knowledge_reports_evidence() {
     assert!(encoded.is_object());
 }
 #[test]
+fn knowledge_reports_request_removal() {
+    let value: clickhouse_loom::KnowledgeReportsRequestRemovalInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"target\":{},\"remove_what\":\"item\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeReportsRequestRemovalOutput =
+        serde_json::from_str("{\"report_id\":\"sample\",\"state\":\"open\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
 fn knowledge_corrections_open() {
     let value: clickhouse_loom::KnowledgeCorrectionsOpenInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"inputs\":[]}")

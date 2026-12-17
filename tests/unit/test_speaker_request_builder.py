@@ -101,3 +101,11 @@ async def test_the_server_accepts_the_fixture_request(
     scope = parse_speaker_scope(stored.scope_value)
     assert scope.hashed
     assert scope.namespaces == ("eng", "support")
+
+
+def test_a_report_id_rides_the_request_and_the_server_takes_it(fixture: dict[str, Any]) -> None:
+    built = speaker_request_from_preview(fixture["saved"], report_id="rep-1", **fixture["choices"])
+    assert built == {**fixture["request"], "report_id": "rep-1"}
+    assert ErasureRequestInput(org="acme", **built).report_id == "rep-1"
+    # Without one, the request holds no such field: a server a release behind takes it as is.
+    assert "report_id" not in speaker_request_from_preview(fixture["saved"], requester="r")
