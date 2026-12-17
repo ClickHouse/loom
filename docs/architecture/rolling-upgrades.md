@@ -8865,6 +8865,38 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_default_namespace_gate_property.py` check N's side; the
      mixed-version gate does not check this rule.
 
+443. **`namespace.worklist` counts duplicates, learnings, meeting and chat decisions, the
+     proposals `memory.proposals` lists and the open conflicts** (no migration): N
+     answers the kinds `discussion_decision`, `duplicate` and `learning`, the last listed
+     to every viewer with what `learnings.list` shows the caller; counts proposals as
+     `memory.proposals` lists them to the caller; and answers the open conflicts in a
+     new field of the conflict kind, `open_conflicts`. While both builds serve:
+     - N-1 leaves the three kinds out of an answer that names no kinds, and names them in
+       `unknown_kinds` when asked for one: `loom worklist --kind duplicate` says the
+       server does not know the kind.
+     - N-1 counts another writer's captured session memory outside the caller's own
+       namespace as a proposal, so a count it answers can hold more than the list.
+     - N-1 answers `conflict` with no `open_conflicts`, and `loom worklist` of either
+       build prints its line with no count of conflicts. An N-1 `loom worklist` against
+       N prints the conflict line as before: it reads `groups_total`, which N sets only
+       under `upstream_changed`, as N-1 does.
+
+     The curator's pass stores what it counted in `loom.namespace_finding_counts`. An N
+     pass stores the keys `worklist.discussion_decision`, `worklist.duplicate` and
+     `worklist.learning` at rule version 1, and `worklist.proposal` at rule version 2:
+     the pass reads with no caller, so where the deployment requires a token it counts
+     no captured session memory. An N-1 pass stores none of the three keys, and
+     `worklist.proposal` at rule version 1 with every capture counted.
+     `namespace.findings_history` on N reads an N-1 day's missing keys as not counted,
+     never as zero, and names `worklist.proposal` in `rule_changed`, never in `rose`, on
+     each day whose pass ran on the other build than the day before. On N-1 it serves
+     the three keys N stored with an empty meaning, to an admin only, as a kind its table
+     does not hold. N shows `worklist.learning` to an admin only, as it counts a caller
+     below admin no drafted definition. A rollback leaves the stored keys, which N-1
+     serves as above. `tests/unit/test_namespace_worklist.py` and
+     `tests/unit/test_cli_worklist.py` check N's side. The mixed-version gate does not
+     check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

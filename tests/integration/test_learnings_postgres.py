@@ -338,6 +338,10 @@ async def test_every_draft_statement_runs_on_the_queue(admin: Any) -> None:
     assert await learnings_repo.open_curator_drafts(org, NS, limit=10) == 3
     rows = await learnings_repo.open_curator_draft_rows(org, NS, limit=10)
     assert {r["candidate_id"] for r in rows} == {str(first), str(second), str(null)}
+    # The worklist's other learnings leave the curator's drafts out.
+    drafted = (CURATOR_DRAFT_KIND,)
+    assert await learnings_repo.open_learnings(org, NS, excluded=drafted, limit=10) == 0
+    assert await learnings_repo.open_learning_rows(org, NS, excluded=drafted, limit=10) == []
     pending = await learnings_repo.pending_curator_drafts(
         org, NS, limit=10, candidate_ids=[str(null), "not-an-id"]
     )

@@ -30891,6 +30891,7 @@ class WorklistKind(TypedDict, total=False):
     listing_role: NotRequired[str]
     capped: NotRequired[bool]
     groups_total: NotRequired[Optional[int]]
+    open_conflicts: NotRequired[Optional[int]]
 
 
 class WorklistItem(TypedDict, total=False):

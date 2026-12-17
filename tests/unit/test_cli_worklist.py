@@ -52,6 +52,8 @@ NOW = datetime(2027, 1, 15, 12, tzinfo=UTC).timestamp()
 AT = "2027-01-12T12:00:00"
 SESSION = {"agent": "loom-cli", "user_id": "-", "session_id": "-", "run_id": "-"}
 TOTALS = {"conflict": 12, "evidence_changed": 2, "stale_verification": 0, "proposal": 3}
+# The open conflicts the fake deployment's conflicted rows make.
+CONFLICTS = 7
 # The fake deployment's own kinds are the memory-row kinds; a kind of entries is one a
 # test hands it.
 ROW_KINDS = tuple(k for k in KINDS if k.row)
@@ -69,7 +71,12 @@ READS = {
         "; KIND: its target's kind, memory or document; a memory also takes `--agent AGENT`,"
         " the agent in its brackets",
     ),
+    "discussion_decision": ("review show REF --namespace team", ""),
     "proposal": ("proposals show REF --namespace team", ""),
+    "learning": (
+        "learnings show REF --source-kind SEEDER --namespace team",
+        "; SEEDER: its producer, the cell after REF",
+    ),
     CURATOR_DRAFT_KIND: (
         f"learnings show REF --source-kind {CURATOR_DRAFT_KIND} --namespace team",
         "",
@@ -188,6 +195,7 @@ class _Server:
                     groups_total=len({e.upstream.key for e in self.entries if e.upstream})
                     if k.kind == "upstream_changed"
                     else None,
+                    open_conflicts=CONFLICTS if k.kind == "conflict" else None,
                 )
                 for k in kinds
             ],
@@ -272,7 +280,7 @@ def test_without_a_kind_it_prints_each_kind_and_lists_nothing(
     assert server.calls == [{"org": "acme", "namespace": "team", "kinds": []}]
     by_name = {k.kind: k for k in ROW_KINDS}
     assert out.split("\n") == [
-        "conflict: 12 waiting, settled by admin (conflicts.resolve)",
+        "conflict: 12 waiting in 7 conflicts, settled by admin (conflicts.resolve)",
         f"  {by_name['conflict'].reason}",
         _settle("conflicts.resolve"),
         "evidence_changed: 2 waiting, settled by writer (memory.update_by_id)",
@@ -284,6 +292,9 @@ def test_without_a_kind_it_prints_each_kind_and_lists_nothing(
         "proposal: 3 waiting, settled by admin (memory.proposal_decide)",
         f"  {by_name['proposal'].reason}",
         _read("proposals show REF --namespace team", "proposal"),
+        "duplicate: 0 waiting, settled by admin (memory.dedup_resolve)",
+        f"  {by_name['duplicate'].reason}",
+        _settle("memory.dedup_resolve"),
         "",
     ]
     assert "deploy/window" not in out
@@ -298,10 +309,14 @@ def test_by_default_a_kind_with_nothing_waiting_is_named_on_one_line(
     code, out, err = _run(capsys)
     assert (code, err) == (0, "")
     assert list(_headers(out)) == ["conflict", "evidence_changed", "proposal", "nothing waiting"]
-    assert out.split("\n")[-2:] == ["nothing waiting: stale_verification (-v prints each)", ""]
+    assert out.split("\n")[-2:] == [
+        "nothing waiting: stale_verification, duplicate (-v prints each)",
+        "",
+    ]
     _, out, _ = _run(capsys, "--kind", "stale_verification")
     assert out.startswith("conflict: ") and "\nstale_verification: 0 waiting, " in out
-    assert "nothing waiting" not in out
+    # The kind it names is no longer idle; the other idle kind still is.
+    assert "nothing waiting: duplicate (-v prints each)" in out.split("\n")
 
 
 def test_without_a_namespace_it_reads_the_tokens_first(
@@ -360,7 +375,9 @@ def test_a_named_kind_lists_its_memory_rows_without_a_value_or_an_id(
     ]
     lines = out.split("\n")
     # A read that stopped at a scan cap says its total is a floor.
-    assert lines[0] == "conflict: at least 12 waiting, settled by admin (conflicts.resolve)"
+    assert lines[0] == (
+        "conflict: at least 12 waiting in 7 conflicts, settled by admin (conflicts.resolve)"
+    )
     assert lines[-4:] == [
         "conflict: 2 of 12 listed",
         "  deploy/window  by sre-agent  served 9 times to 2 agents  written 3d ago",
@@ -516,8 +533,8 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
         "  read one with `python -m loom suites show REF --namespace team --org acme`"
         " (REF: a row's first cell, listed with `--kind suite_draft`)"
     )
-    # Eight kinds have a command that reads one row, each a kind the server declares.
-    assert len(READS) == 8
+    # Ten kinds have a command that reads one row, each a kind the server declares.
+    assert len(READS) == 10
     assert set(cli_worklist.READ_COMMANDS) == set(READS) <= set(BY_NAME)
     # The drafts are read among the curator's, not among every producer's candidates.
     drafts = cli_worklist.READ_COMMANDS[CURATOR_DRAFT_KIND][0].split()
@@ -565,7 +582,9 @@ def test_the_commands_it_prints_parse(
         "definition_dispute": ("definitions", "disputes"),
         "report": ("reports", "show"),
         "review": ("stewardship", "show"),
+        "discussion_decision": ("review", "show"),
         "proposal": ("proposals", "show"),
+        "learning": ("learnings", "show"),
         CURATOR_DRAFT_KIND: ("learnings", "show"),
         "skill_draft": ("skill", "show"),
         "suite_draft": ("suites", "show"),

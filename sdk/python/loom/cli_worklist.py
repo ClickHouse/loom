@@ -13,16 +13,17 @@
 Without `--kind` the command prints each kind `namespace.worklist` read for you that has
 something waiting, in the server's fixed order, on three lines: its name, how many things
 of it wait (`at least N` when the read stopped at a scan cap) and, for `upstream_changed`,
-on how many changed upstream keys, and the role and the operation that settle it; why its
-rows wait; and the command to run next. That is the command that reads one row of the
-kind, or `loom call <operation>` on its settling operation where no command reads one, to
-which `--help` adds the operation's fields. Nothing is listed. The kinds with nothing
-waiting follow on one line, `nothing waiting:` and their names; `-v` prints them as the
-others, and `--kind` prints the kind it names either way.
+on how many changed upstream keys or, for `conflict`, in how many open conflicts, and the
+role and the operation that settle it; why its rows wait; and the command to run next.
+That is the command that reads one row of the kind, or `loom call <operation>` on its
+settling operation where no command reads one, to which `--help` adds the operation's
+fields. Nothing is listed. The kinds with nothing waiting follow on one line,
+`nothing waiting:` and their names; `-v` prints them as the others, and `--kind` prints
+the kind it names either way.
 
 In a printed command `REF` stands for the first cell of a row as `--kind` lists it,
-`KIND` and `AGENT` for the row's target kind and the agent in its brackets, and `N` for
-its revision.
+`KIND` and `AGENT` for the row's target kind and the agent in its brackets, `SEEDER` for
+the producer a learning names after its reference, and `N` for its revision.
 
 A kind that was not read is printed under `not listed` with its cause and never with a
 number: `not shown to your role` names the role that lists it, and `could not be read`
@@ -103,7 +104,13 @@ READ_COMMANDS: Mapping[str, tuple[str, str]] = {
         "; KIND: its target's kind, memory or document; a memory also takes `--agent AGENT`,"
         " the agent in its brackets",
     ),
+    "discussion_decision": ("review show REF --namespace {ns}", ""),
     "proposal": ("proposals show REF --namespace {ns}", ""),
+    # Among the seeder's newest candidates, which the kind lists.
+    "learning": (
+        "learnings show REF --source-kind SEEDER --namespace {ns}",
+        "; SEEDER: its producer, the cell after REF",
+    ),
     "correction": ("corrections show REF --namespace {ns}", ""),
     "skill_draft": ("skill show {ns}/REF --revision N", "; N: its revision"),
     "suite_draft": ("suites show REF --namespace {ns}", ""),
@@ -190,13 +197,16 @@ def _kind_lines(
     kind: Mapping[str, Any], program: Sequence[str], namespace: str, session: Sequence[str]
 ) -> list[str]:
     """One kind: its name, its total and, under `upstream_changed`, on how many changed
-    upstream keys, who settles it with which operation, why its rows wait, then the
-    command that reads one of them or, with none, settles one."""
+    upstream keys or, under `conflict`, in how many open conflicts, who settles it with
+    which operation, why its rows wait, then the command that reads one of them or, with
+    none, settles one."""
     name, settle_op = _line(kind.get("kind")), str(kind.get("settle_op") or "")
     floor = "at least " if kind.get("capped") else ""
     total = f"{floor}{_line(kind.get('total', 0))} waiting"
     if kind.get("groups_total") is not None:
         total += f" on {floor}{_upstreams(kind['groups_total'])}"
+    if (opened := kind.get("open_conflicts")) is not None:
+        total += f" in {_line(opened)} conflict{'' if opened == 1 else 's'}"
     lines = [
         f"{name}: {total},"
         f" settled by {_line(kind.get('settle_role') or '-')} ({_line(settle_op or '-')})",
