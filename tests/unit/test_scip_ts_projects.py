@@ -549,6 +549,46 @@ def test_delta_matches_an_extensionless_directory_glob_in_both_spellings(
         ), entry
 
 
+def test_delta_keeps_a_wildcard_include_tail_a_file_glob(tmp_path: Path) -> None:
+    """TypeScript completes an include to a recursive directory glob only when
+    its last component is an extensionless, wildcard-free literal
+    (`isImplicitGlob` rejects `.`, `*` and `?`): `../shared/*/s*` lists the
+    files the star's directory holds that start `s`, and `../shared/*` lists
+    the direct children — neither owns files nested under a matched
+    directory."""
+    projects = ["app", "other"]
+    # the star's own directory holds the named files; nothing nested below it
+    for entry, hit in (("../shared/*/s*", "shared/foo/src.ts"), ("../shared/*", "shared/foo.ts")):
+        _write(tmp_path, "app/tsconfig.json", json.dumps({"include": ["src", entry]}))
+        _write(tmp_path, "other/tsconfig.json", json.dumps({"include": ["src"]}))
+        assert select_projects_for_delta(projects, [hit], checkout=tmp_path) == ["app"], entry
+        assert (
+            select_projects_for_delta(projects, ["shared/foo/src/a.ts"], checkout=tmp_path) == []
+        ), entry
+        # a literal extensionless tail still completes (both spellings)
+        _write(
+            tmp_path,
+            "app/tsconfig.json",
+            json.dumps({"include": ["src", "../shared/*/src"]}),
+        )
+        assert select_projects_for_delta(projects, ["shared/foo/src/a.ts"], checkout=tmp_path) == [
+            "app"
+        ], entry
+        # a dotted tail stays a file glob
+        _write(
+            tmp_path,
+            "app/tsconfig.json",
+            json.dumps({"include": ["src", "../shared/*/*.test.ts"]}),
+        )
+        assert select_projects_for_delta(projects, ["shared/foo/x.test.ts"], checkout=tmp_path) == [
+            "app"
+        ], entry
+        assert (
+            select_projects_for_delta(projects, ["shared/foo/deep/x.test.ts"], checkout=tmp_path)
+            == []
+        ), entry
+
+
 def test_delta_does_not_select_a_member_whose_directory_has_no_tsconfig(
     tmp_path: Path,
 ) -> None:
