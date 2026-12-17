@@ -205,11 +205,13 @@ def test_parts_land_with_their_hash_and_the_batch_completes_on_the_last(repo: _R
 
 
 def test_a_part_needs_an_externally_indexed_entry(repo: _Repo) -> None:
-    with pytest.raises(NotFoundError, match="acme/code-none has no repository entry") as missing:
+    with pytest.raises(NotFoundError, match="'acme/code-none' has no repository entry") as missing:
         _ingest(namespace="code-none", header=kit.header())
     assert missing.value.status_code == 404 and "code.repos lists" in missing.value.message
     here = _refused("INDEXED_HERE", namespace="code-here", header=kit.header())
-    assert here.message == "acme/code-here is indexed by this deployment; it takes no shipped index"
+    assert here.message == (
+        "'acme/code-here' is indexed by this deployment; it takes no shipped index"
+    )
     assert not repo.stored()
 
 
@@ -257,7 +259,7 @@ def test_a_part_is_refused_while_the_namespace_is_erased(
         return True
 
     monkeypatch.setattr(erasing, "being_erased", erased)
-    with pytest.raises(ErasureRunningError, match="acme/code-x is being erased"):
+    with pytest.raises(ErasureRunningError, match="'acme/code-x' is being erased"):
         _ingest()
     assert asked == [(ORG, NS)] and not repo.stored() and not repo.state
 
@@ -307,7 +309,8 @@ def test_an_upload_held_up_past_an_erasure_stores_nothing(
     with pytest.raises(ErasureRunningError) as refused:
         _ingest(seq)
     assert refused.value.message == (
-        "acme/code-x is being erased, or was erased since this upload began; ship to it after that"
+        "'acme/code-x' is being erased, or was erased since this upload began; "
+        "ship to it after that"
     )
     assert (repo.batch_inserts, repo.part_inserts) == stored
     # both reads ask since the second the upload began, however long it was held up
@@ -627,7 +630,7 @@ def test_the_stored_rows_carry_the_calls_org_and_namespace(repo: _Repo) -> None:
     assert 'shape.namespace is "code-y" and this deployment\'s is "code-x"' in refused.message
     assert set(repo.batches) == {(ORG, "code-y", BATCH)}
     # an org the deployment holds no such entry under takes nothing
-    with pytest.raises(NotFoundError, match="other-org/code-y has no repository entry"):
+    with pytest.raises(NotFoundError, match="'other-org/code-y' has no repository entry"):
         _ingest(0, first, org="other-org", namespace="code-y", header=head)
     _ingest(0, first)
     assert set(repo.batches) == {(ORG, "code-y", BATCH), (ORG, NS, BATCH)}

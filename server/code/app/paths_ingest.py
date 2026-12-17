@@ -56,6 +56,7 @@ from server.core import errors, leases, pg, pg_lease, rmt_carry
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import NotFoundError, OverloadedError, ValidationError
+from server.core.listed_names import quoted_scope
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -120,11 +121,12 @@ def _entry(org: str, ns: str) -> RepoConfig:
     cfg = repo_for_namespace(org, ns)
     if cfg is None:
         raise NotFoundError(
-            f"{org}/{ns} has no repository entry; code.repos lists the indexed namespaces"
+            f"{quoted_scope(org, ns)} has no repository entry; code.repos lists the indexed "
+            "namespaces"
         )
     if not externally_indexed(cfg):
         raise ValidationError(
-            f"{org}/{ns} is indexed by this deployment; it takes no shipped index",
+            f"{quoted_scope(org, ns)} is indexed by this deployment; it takes no shipped index",
             code="INDEXED_HERE",
         )
     return cfg
@@ -154,7 +156,9 @@ async def _require_taking_shipments(org: str, ns: str) -> None:
             retry_after_s=30,
         )
     if await erasing.being_erased(org, ns):
-        raise errors.ErasureRunningError(f"{org}/{ns} is being erased; ship to it after that")
+        raise errors.ErasureRunningError(
+            f"{quoted_scope(org, ns)} is being erased; ship to it after that"
+        )
 
 
 async def _require_not_erased_since(org: str, ns: str, began: int) -> None:
@@ -165,7 +169,7 @@ async def _require_not_erased_since(org: str, ns: str, began: int) -> None:
     whether that erasure still runs or is complete."""
     if await erasing.being_erased(org, ns, began):
         raise errors.ErasureRunningError(
-            f"{org}/{ns} is being erased, or was erased since this upload began; "
+            f"{quoted_scope(org, ns)} is being erased, or was erased since this upload began; "
             "ship to it after that"
         )
 
