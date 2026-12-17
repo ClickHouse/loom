@@ -181,7 +181,24 @@ async def _purge_group(
             org,
         )
         return 0
-    return await _confirm(org, namespace, parts, ids, identities, cause=cause, pass_id=pass_id)
+    confirmed = await _confirm(org, namespace, parts, ids, identities, cause=cause, pass_id=pass_id)
+    if confirmed:
+        await _focus_resting(org, namespace, confirmed)
+    return len(confirmed)
+
+
+async def _focus_resting(org: str, namespace: str, keys: list[str]) -> None:
+    """Queue the pages resting on the confirmed keys for the settle: no version is left
+    for a delta read to find them by."""
+    from server.knowledge.app import resting_documents
+
+    try:
+        n = await resting_documents.focus_resting(org, namespace, keys)
+    except Exception as e:  # noqa: BLE001 — the purge is confirmed; the rolling sweep settles the pages within a day
+        log.warning("decision purge: resting pages not queued: %s", type(e).__name__)
+        return
+    if n:
+        log.info("decision purge: %d resting pages queued", n)
 
 
 async def _content_sends_left(org: str, namespace: str) -> list[content_deliveries.InFlight]:
@@ -254,7 +271,7 @@ async def _confirm(
     *,
     cause: str,
     pass_id: str,
-) -> int:
+) -> list[str]:
     """The residue check, a part at a time as the deletes bound them, then the edges of
     the keys with nothing left written `deleted`: no edge reads `deleted` while a row of
     its key is readable. Under Postgres a head the authority still holds counts too.
@@ -269,7 +286,7 @@ async def _confirm(
         (namespace, EXTRACTOR_AGENT, "-", "-", k) for part in parts for k in part if k not in left
     ]
     if not clean:
-        return 0
+        return []
     edges = await decision_sources.edges_of_decisions(org, clean)
     erasure = cause == ERASURE_CAUSE
     todo = [e for es in edges.values() for e in es if erasure or e.state != "deleted"]
@@ -277,8 +294,8 @@ async def _confirm(
         todo, state="deleted", cause=cause, pass_id=pass_id
     )
     if written == len(todo):
-        return len(clean)
+        return [c[4] for c in clean]
     # An edge rewritten since its read keeps its key unconfirmed until the next call.
     again = await decision_sources.edges_of_decisions(org, clean)
     held = {k for k, es in again.items() if any(erasure or e.state != "deleted" for e in es)}
-    return len([k for k in clean if k not in held])
+    return [c[4] for c in clean if c not in held]

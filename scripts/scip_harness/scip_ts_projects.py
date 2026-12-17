@@ -1177,7 +1177,7 @@ def is_project_config_change(relpath: str) -> bool:
 
 
 class ExtendedConfigs(NamedTuple):
-    """The configs a project reads besides the ones `is_project_config_change` counts by
+    """The configs a project reads besides the ones `is_member_config_change` counts by
     name (`extended_configs`): their checkout-relative `names`, and whether the walk
     followed every `extends` entry. One it does not follow can name any file
     (`_unfollowed`), so a window that changes any path but a TypeScript source then
@@ -1198,7 +1198,7 @@ _NOTHING_EXTENDED = ExtendedConfigs()
 
 def extended_configs(checkout: Path, projects: Iterable[str] = ()) -> ExtendedConfigs:
     """The checkout-relative paths of the configs a project reads besides the ones
-    `is_project_config_change` counts by name (`ExtendedConfigs`): a `paths` alias in one
+    `is_member_config_change` counts by name (`ExtendedConfigs`): a `paths` alias in one
     moves an import as one in a tsconfig does, whatever the file is named. The walk starts
     from each tracked `tsconfig*.json` and `jsconfig*.json` and from the config of each of
     `projects` (`_indexer_config`), and follows each config's `references`
@@ -1207,13 +1207,13 @@ def extended_configs(checkout: Path, projects: Iterable[str] = ()) -> ExtendedCo
     checkout holds it or not: TypeScript reads the file a tracked link names through it,
     the indexer indexes a project through a referenced config (`_walk_references`), and
     TypeScript reads that config to build the project that references it. A name that
-    counts already is left out, as a change to it selects the projects that own it,
-    unless the references of one of `projects` reach it from outside that project, whose
-    merge can keep the documents of the project it names (`_merge_can_keep`). The files
-    an `extends` entry can name count up to the one TypeScript reads, the first that
-    exists, through its place among them (`_extends_candidates`, `_extended_place`),
-    whether the checkout holds them or not: a window that adds one before it, or changes
-    or deletes it, changes the config.
+    counts already, a member's own config among them, is left out, as a change to it
+    selects the projects that own it, unless the references of one of `projects` reach
+    it from outside that project, whose merge can keep the documents of the project it
+    names (`_merge_can_keep`). The files an `extends` entry can name count up to the one
+    TypeScript reads, the first that exists, through its place among them
+    (`_extends_candidates`, `_extended_place`), whether the checkout holds them or not: a
+    window that adds one before it, or changes or deletes it, changes the config.
     The one it reads is followed in turn, where TypeScript reads it (`_read_at`). When
     none exists, or the one read is unknown, each counts and each that exists is
     followed. A config outside the checkout, or one that cannot be read, adds nothing. An
@@ -1229,6 +1229,7 @@ def extended_configs(checkout: Path, projects: Iterable[str] = ()) -> ExtendedCo
     ).stdout
     tracked = [checkout / os.fsdecode(name) for name in listed.split(b"\0") if name]
     starts = {project: _indexer_config(checkout, project) for project in projects}
+    members = list(starts)
     todo: list[Path] = []
     found: set[str] = set()
     seen: set[Path] = set()
@@ -1239,7 +1240,7 @@ def extended_configs(checkout: Path, projects: Iterable[str] = ()) -> ExtendedCo
     def read(config: Path) -> None:
         if config not in names:
             names[config] = _reported_names(config, checkout, root)
-            found.update(name for name in names[config] if not is_project_config_change(name))
+            found.update(n for n in names[config] if not is_member_config_change(n, members))
             if os.path.isfile(config):
                 todo.append(config)
 
@@ -1386,9 +1387,30 @@ def _reported_names(path: Path, checkout: Path, root: Path) -> set[str]:
     return names
 
 
+def is_member_config_change(relpath: str, projects: list[str]) -> bool:
+    """A change that can rebuild a member: `is_project_config_change`, or an explicit
+    member's own config whatever it is named (`app/build.json`), deleted cases included:
+    a deleted member config is that member's own change, and the member survives
+    discovery as a phantom (a reference to a missing target is still a member), so the
+    pass reindexes it, the indexer fails it, and its rows stay as skipped, as for a
+    deleted `tsconfig.json`. A member *directory* named `x.json` cannot collide: its
+    changes ride under `x.json/`, never as the bare path."""
+    return is_project_config_change(relpath) or posix_path(relpath) in {
+        _member_stop_config(project) for project in projects
+    }
+
+
 def is_index_trigger(relpath: str) -> bool:
     """A path that should select its owning member for (re)indexing."""
     return is_typescript_path(relpath) or is_project_config_change(relpath)
+
+
+def _member_stop_config(project: str) -> str:
+    """The config `discover` reads and stops at for a member: the explicit
+    file a member named by a config is, or the directory member's own
+    `tsconfig.json`."""
+    path = posix_path(project)
+    return path if path.endswith(".json") else f"{path.rstrip('/')}/tsconfig.json"
 
 
 def select_projects_for_delta(
@@ -1420,14 +1442,22 @@ def select_projects_for_delta(
     selected = [
         project
         for project in projects
-        if any(project_owns(project, path) and is_index_trigger(path) for path in changed_paths)
+        if any(
+            (project_owns(project, path) and is_index_trigger(path))
+            # a member named by a config file: its own change is its own,
+            # whatever the file is named — discovery made it a member
+            or posix_path(path) == _member_stop_config(project)
+            for path in changed_paths
+        )
     ]
     unowned_ts = [
         path
         for path in changed_paths
         if is_typescript_path(path) and not any(project_owns(project, path) for project in projects)
     ]
-    if unowned_ts and (selected or any(is_project_config_change(path) for path in changed_paths)):
+    if unowned_ts and (
+        selected or any(is_member_config_change(path, projects) for path in changed_paths)
+    ):
         # The converter reads definition kinds from the members it is given, so a
         # narrower set would write fewer `calls` edges for the owned files than the
         # full set does; an unowned manifest rebuilds every member, as before.
@@ -1496,12 +1526,18 @@ def main(argv: list[str] | None = None) -> int:
     config = sub.add_parser(
         "has-config",
         help="exit 0 if the window contains a package manifest, lockfile, tsconfig or "
-        "jsconfig, or a config one of them, or a project, extends or references",
+        "jsconfig, a discovered member's own config, or a config one of them, or a "
+        "project, extends or references",
     )
     config.add_argument("--checkout", type=Path)
     config.add_argument("--changed-file-list", type=Path)
     config.add_argument("--deleted-file-list", type=Path)
-    config.add_argument("projects", nargs="*", help="the projects the pass indexes")
+    config.add_argument(
+        "projects",
+        nargs="*",
+        help="the projects the pass indexes, so an explicit member config named something "
+        "but tsconfig* or jsconfig* (build.json) counts as its member's change",
+    )
 
     args = parser.parse_args(argv)
     if args.cmd == "discover":
@@ -1530,7 +1566,12 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as e:  # noqa: BLE001 — exit 1 would read as "no config changed"
             print(f"has-config: cannot follow the tsconfig extends chains: {e}", file=sys.stderr)
             return 2
-        return 0 if any(is_project_config_change(p) or extended.changes(p) for p in changed) else 1
+        projects = list(args.projects)
+        return (
+            0
+            if any(is_member_config_change(p, projects) or extended.changes(p) for p in changed)
+            else 1
+        )
     else:
         changed = _read_lines(args.changed_file_list) + _read_lines(args.deleted_file_list)
         extended = (

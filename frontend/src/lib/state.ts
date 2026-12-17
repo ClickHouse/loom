@@ -532,16 +532,14 @@ export function pathnameView(): View | null {
  *  sign-in link brought that it refused is "refused"; a first visit carries null. */
 export type GateReason = "expired" | "ended" | "refused" | null;
 
-/** One namespace's admin badge answer: its open conflicts, pending proposals and skill
- *  drafts that wait (each null or absent when that count is unknown), whether Loom retired
- *  a memory on its own lately, whether it is over its LLM cap, and the agents new in the
- *  last 24 h. */
+/** One namespace's admin badge answer: its open conflicts, pending proposals, and skill
+ *  and document drafts that wait (each null or absent when that count is unknown), whether
+ *  it is over its LLM cap, and the agents new in the last 24 h. */
 export interface AdminBadges {
   conflicts: number | null;
   proposals?: number | null;
   skillDrafts?: number | null;
   documentDrafts?: number | null;
-  autoResolved: boolean;
   overCap: boolean;
   newAgents: number;
   /** Upstream notes wait in the namespace: the Review queue entry's dot. */

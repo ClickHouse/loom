@@ -38,6 +38,7 @@ from typing import Any
 from server.core import request_work
 from server.core.background import TaskSet
 from server.core.errors import LoomServerError, caller_text, unverified_class
+from server.core.listed_names import quoted_scope
 from server.identity.app import history_policy as _policy
 from server.identity.domain import policy_rules
 from server.operations.base import Operation, Role
@@ -253,7 +254,8 @@ async def gate(
         if decision.enforcing_protected_history:
             msg = f"{op.name} denied: protected history unavailable"
         elif decision.enforcing_rules:
-            msg = f"{op.name} denied by policy {', '.join(decision.enforcing_rules)} on {org}/{ns}"
+            where = quoted_scope(org, ns)
+            msg = f"{op.name} denied by policy {', '.join(decision.enforcing_rules)} on {where}"
         else:
             msg = (
                 f"{op.name} denied: its history policy could not be evaluated "

@@ -260,9 +260,8 @@ def without_user_info(remote: str) -> str:
     written. Nothing else of the value changes: the scheme as typed, a host in brackets,
     a port, an `@` after the authority, the login of `user@host:path`, an id, a name and
     a local path are read as given. The value is read in one pass. The Python SDK
-    (`without_user_info` in loom/_checkout.py) holds the same rule; the plugins
-    (`withoutUserInfo` in lib/code-shunt.mjs) cut the user info of the authority of the
-    remote git prints."""
+    (`without_user_info` in loom/_checkout.py) and the coding-agent plugins
+    (`withoutUserInfo` in lib/code-shunt.mjs) hold the same rule."""
     value = strip_invisible(remote).strip()
     scheme = _SCHEME.match(value)
     if scheme is None:

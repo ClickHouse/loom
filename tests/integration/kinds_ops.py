@@ -1,6 +1,6 @@
 """What the kind tests share: one namespace of a fresh org, called with an admin token,
 the state tags a kind writer adds to a row, written through the store, and the record ops
-of the kinds, each sent as one call through an SDK agent."""
+of the kinds and `memory.set_aside`, each sent as one call through an SDK agent."""
 
 from __future__ import annotations
 
@@ -103,4 +103,14 @@ async def record_hypothesis(agent: Any, *, name: str, claim: str, **kw: Any) -> 
 async def record_requirement(agent: Any, *, name: str, statement: str, **kw: Any) -> dict[str, Any]:
     body = {"name": name, "statement": statement, **kw}
     out: dict[str, Any] = await agent.call("requirement.record", body)
+    return out
+
+
+async def set_aside(
+    agent: Any, key: str, reason: str | None, note: str = "", restore: bool = False
+) -> dict[str, Any]:
+    body: dict[str, Any] = {"memory_key": key, "note": note, "restore": restore}
+    if reason is not None:
+        body["reason"] = reason
+    out: dict[str, Any] = await agent.call("memory.set_aside", body)
     return out

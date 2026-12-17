@@ -912,8 +912,8 @@ def test_a_config_a_reference_or_a_project_names_counts_with_what_it_extends(
     `./base.json`, and the pass also indexes `tools/proj.json`, which no tsconfig names:
     each config the indexer reads a project through counts, as does each config it
     extends, and so does a referenced config the checkout lacks. A referenced
-    `tsconfig.json` is a config change by its name already, which selects its member
-    alone, so it is not listed."""
+    `tsconfig.json`, and the config of a project the pass indexes, is a config change by
+    its name already, which selects its member alone, so it is not listed."""
     _write(tmp_path, "tsconfig.json", json.dumps({"files": [], "references": ["app/project.json"]}))
     app = {"extends": "./base.json", "references": [{"path": "../lib"}, {"path": "../gone.json"}]}
     _write(tmp_path, "app/project.json", json.dumps(app))
@@ -929,18 +929,18 @@ def test_a_config_a_reference_or_a_project_names_counts_with_what_it_extends(
         "app/base.json",
         "gone.json",
         "lib.json",
-        "tools/proj.json",
         "tools/tools-base.json",
     }
     assert "tools/proj.json" not in _MOD.extended_configs(tmp_path).names
     listed = tmp_path / "changed.txt"
-    listed.write_bytes(b"tools/tools-base.json\0")
-    out = subprocess.run(
-        [sys.executable, str(_SCRIPT), "has-config", "--checkout", str(tmp_path)]
-        + ["--changed-file-list", str(listed), "--", "tools/proj.json"],
-        capture_output=True,
-    )
-    assert out.returncode == 0, out.stderr
+    for changed in (b"tools/tools-base.json", b"tools/proj.json"):
+        listed.write_bytes(changed + b"\0")
+        out = subprocess.run(
+            [sys.executable, str(_SCRIPT), "has-config", "--checkout", str(tmp_path)]
+            + ["--changed-file-list", str(listed), "--", "tools/proj.json"],
+            capture_output=True,
+        )
+        assert out.returncode == 0, (changed, out.stderr)
 
 
 def test_a_tracked_config_that_is_a_link_counts_the_file_it_names(tmp_path: Path) -> None:
@@ -2600,3 +2600,405 @@ def test_a_config_check_that_cannot_list_the_tsconfigs_exits_2_not_1(tmp_path: P
         capture_output=True,
     )
     assert out.returncode == 2 and b"cannot follow the tsconfig extends chains" in out.stderr
+
+
+def _commit(root: Path, message: str) -> str:
+    """Commit `root`'s whole tree, a repository from the first call on, and return the
+    commit."""
+    if not (root / ".git").exists():
+        _git(root, "init", "-q")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", message)
+    return _git(root, "rev-parse", "HEAD").strip()
+
+
+def _selected(
+    root: Path, members: list[str], changed: str, *, base: str | None = None, deleted: bool = False
+) -> list[str]:
+    """`filter --umbrella` over `root`'s tracked tree for a window that changes `changed`
+    alone, or deletes it, read from `base` when one is given (`hubs_at`)."""
+    args = ["--umbrella", *(["--base", base] if base else []), "--", *members]
+    listed_as = "--deleted-file-list" if deleted else "--changed-file-list"
+    out = _run("filter", root, changed, *args, listed_as=listed_as)
+    assert out.returncode == 0, out.stderr
+    return [p for p in out.stdout.decode().split("\0") if p]
+
+
+def _umbrella(*references: str) -> str:
+    return json.dumps({"files": [], "references": [{"path": path} for path in references]})
+
+
+_LEAF = json.dumps({"include": ["src"]})
+
+
+def test_a_nested_umbrella_config_change_selects_every_member(tmp_path: Path) -> None:
+    """A tsconfig in a member's ancestor directory that is a nested umbrella `discover`
+    walked, which adds or removes members, counts as shared, as does a config the members
+    extend: either selects them all. A member's own config still selects only that
+    member, and a config no build reads, which the tree tells from a hub, selects none."""
+    _write(tmp_path, "tsconfig.json", _umbrella("packages/app", "libs"))
+    _write(tmp_path, "packages/app/tsconfig.json", _LEAF)
+    _write(tmp_path, "libs/tsconfig.json", _umbrella("core", "util"))
+    _write(tmp_path, "libs/tsconfig.base.json", json.dumps({"compilerOptions": {}}))
+    for lib in ("core", "util"):
+        config = {"extends": "../tsconfig.base.json", "include": ["src"]}
+        _write(tmp_path, f"libs/{lib}/tsconfig.json", json.dumps(config))
+    _write(tmp_path, "tools/tsconfig.json", _LEAF)
+    projects = discover_umbrella_projects(tmp_path)
+    assert projects == ["packages/app", "libs/core", "libs/util"]
+    _commit(tmp_path, "init")
+    assert _selected(tmp_path, projects, "libs/tsconfig.json") == projects
+    assert _selected(tmp_path, projects, "libs/tsconfig.base.json") == projects
+    assert _selected(tmp_path, projects, "libs/core/tsconfig.json") == ["libs/core"]
+    assert _selected(tmp_path, projects, "tools/tsconfig.json") == []
+
+
+def test_a_sibling_umbrella_change_selects_every_member(tmp_path: Path) -> None:
+    """A referenced member need not sit below the umbrella's directory: a root
+    config may reference `configs/tsconfig.json`, whose own references name
+    sibling directories. Changing only that file adds and removes members
+    (discovery walks `[a, b]`, then `[b, c]`), yet no member is under `configs/`,
+    so no member owns it: as a hub it keeps the full set, and the rebuild covers
+    the member that entered and the one that left."""
+    _write(tmp_path, "tsconfig.json", _umbrella("configs"))
+    _write(tmp_path, "configs/tsconfig.json", _umbrella("../a", "../b"))
+    for member in ("a", "b", "c"):
+        _write(tmp_path, f"{member}/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    assert discover_umbrella_projects(tmp_path) == ["a", "b"]
+    base = _commit(tmp_path, "base")
+    # The window changes only the sibling umbrella; a [] selection would leave
+    # the departing member live and miss the entering one.
+    assert _selected(tmp_path, ["a", "b"], "configs/tsconfig.json") == ["a", "b"]
+    _write(tmp_path, "configs/tsconfig.json", _umbrella("../b", "../c"))
+    assert discover_umbrella_projects(tmp_path) == ["b", "c"]
+    _commit(tmp_path, "head")
+    assert _selected(tmp_path, ["b", "c"], "configs/tsconfig.json", base=base) == ["b", "c"]
+
+
+def test_a_member_stop_config_selects_only_its_member(tmp_path: Path) -> None:
+    """A member's own config is the one config `discover` read and stopped at
+    for that member: a leaf's change adds and removes no member, so it selects
+    only that member. A deeper config in the member's directory that the root
+    names is one discovery expanded through, and selects them all."""
+    _write(tmp_path, "tsconfig.json", _umbrella("packages/app", "libs/core", "libs/core/tools"))
+    _write(tmp_path, "packages/app/tsconfig.json", _LEAF)
+    _write(tmp_path, "libs/core/tsconfig.json", _LEAF)
+    _write(tmp_path, "libs/core/tools/tsconfig.json", _umbrella("../../util"))
+    _write(tmp_path, "libs/util/tsconfig.json", _LEAF)
+    projects = discover_umbrella_projects(tmp_path)
+    assert projects == ["packages/app", "libs/core", "libs/util"]
+    _commit(tmp_path, "init")
+    assert _selected(tmp_path, projects, "libs/core/tsconfig.json") == ["libs/core"]
+    assert _selected(tmp_path, projects, "libs/core/tools/tsconfig.json") == projects
+
+
+def test_an_explicit_file_member_stop_config_selects_only_that_member(tmp_path: Path) -> None:
+    """A member named by its config file has that file as its stop config:
+    changing it selects only that member, and a sibling member is untouched. The
+    config beside it that it extends counts with what the members extend, which may
+    be another member's too, so it keeps the full set."""
+    _write(tmp_path, "tsconfig.json", _umbrella("packages/app/tsconfig.build.json", "libs/core"))
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"compilerOptions": {}}))
+    build = {"extends": "./tsconfig.json", "include": ["src"]}
+    _write(tmp_path, "packages/app/tsconfig.build.json", json.dumps(build))
+    _write(tmp_path, "libs/core/tsconfig.json", _LEAF)
+    projects = discover_umbrella_projects(tmp_path)
+    assert projects == ["packages/app/tsconfig.build.json", "libs/core"]
+    _commit(tmp_path, "init")
+    assert _selected(tmp_path, projects, "packages/app/tsconfig.build.json") == [
+        "packages/app/tsconfig.build.json"
+    ]
+    assert _selected(tmp_path, projects, "packages/app/tsconfig.json") == projects
+
+
+def test_a_config_change_in_another_path_spelling_keeps_the_full_set(tmp_path: Path) -> None:
+    """Changed paths are normalized before matching: a leading `./` or a
+    backslash does not let a hub's change past the full set."""
+    _write(tmp_path, "tsconfig.json", _umbrella("libs/core", "libs/core/tools"))
+    _write(tmp_path, "libs/core/tsconfig.json", _LEAF)
+    _write(tmp_path, "libs/core/tools/tsconfig.json", _umbrella("../../util"))
+    _write(tmp_path, "libs/util/tsconfig.json", _LEAF)
+    projects = discover_umbrella_projects(tmp_path)
+    assert projects == ["libs/core", "libs/util"]
+    _commit(tmp_path, "init")
+    for spelling in ("./libs/core/tools/tsconfig.json", "libs\\core\\tools\\tsconfig.json"):
+        assert _selected(tmp_path, projects, spelling) == projects, spelling
+
+
+def test_a_member_directory_named_like_a_config_selects_that_member(tmp_path: Path) -> None:
+    """A member *directory* named `x.json` is a member, not an explicit file:
+    discovery reads `x.json/tsconfig.json`, and its change selects that member:
+    never a missed member."""
+    _write(tmp_path, "tsconfig.json", _umbrella("x.json", "y"))
+    _write(tmp_path, "x.json/tsconfig.json", _LEAF)
+    _write(tmp_path, "y/tsconfig.json", _LEAF)
+    projects = discover_umbrella_projects(tmp_path)
+    assert projects == ["x.json", "y"]
+    _commit(tmp_path, "init")
+    assert _selected(tmp_path, projects, "x.json/tsconfig.json") == ["x.json"]
+
+
+def _collapsed(root: Path, member_config: str, base: str, head: str, *others: str) -> str:
+    """A root that names `member_config` and `others`, whose config holds `base` in the
+    first commit and `head` in the second, which is checked out; the first commit."""
+    member = member_config.removesuffix("/tsconfig.json")
+    _write(root, "tsconfig.json", _umbrella(member, *others))
+    for other in ("a", "b", *others):
+        _write(root, f"{other}/tsconfig.json", _LEAF)
+    _write(root, member_config, base)
+    first = _commit(root, "base")
+    _write(root, member_config, head)
+    _commit(root, "head")
+    return first
+
+
+def test_a_collapsed_hub_selects_every_member_by_its_base_config(tmp_path: Path) -> None:
+    """A root may reference a hub directly: when the hub collapses into a
+    leaf, its own config becomes a member's stop config, and the head tree
+    cannot tell it from a leaf that always was one. From the window's base, the
+    filter reads it was an umbrella there (`hubs_at`): the change retired the members
+    it expanded, and it keeps the full set. A stop config that was a leaf at BASE
+    adds and removes no member: it selects only its member."""
+    hub, leaf = _umbrella("../a", "../b"), json.dumps({"include": ["src", "more"]})
+    root = tmp_path / "collapsed"
+    base = _collapsed(root, "hub/tsconfig.json", hub, _LEAF, "other")
+    projects = discover_umbrella_projects(root)
+    assert projects == ["hub", "other"]
+    # without the base the head tree reads a leaf
+    assert _selected(root, projects, "hub/tsconfig.json") == ["hub"]
+    assert _selected(root, projects, "hub/tsconfig.json", base=base) == projects
+    # a leaf at BASE was a member there too: its change retires no member
+    root = tmp_path / "leaf"
+    base = _collapsed(root, "hub/tsconfig.json", _LEAF, leaf, "other")
+    assert _selected(root, projects, "hub/tsconfig.json", base=base) == ["hub"]
+    # the same collapse through an explicit-file member
+    root = tmp_path / "explicit"
+    base = _collapsed(root, "app/tsconfig.build.json", _umbrella("../a"), _LEAF, "libs/core")
+    projects = discover_umbrella_projects(root)
+    assert projects == ["app/tsconfig.build.json", "libs/core"]
+    assert _selected(root, projects, "app/tsconfig.build.json", base=base) == projects
+    # a nested hub's collapse reads the same way
+    root = tmp_path / "nested"
+    base = _collapsed(root, "app/hub/tsconfig.json", _umbrella("../../a"), _LEAF, "app", "other")
+    projects = discover_umbrella_projects(root)
+    assert projects == ["app/hub", "app", "other"]
+    assert _selected(root, projects, "app/hub/tsconfig.json", base=base) == projects
+
+
+def test_an_explicit_member_named_by_a_non_tsconfig_json_selects_itself(tmp_path: Path) -> None:
+    """Discovery accepts any explicit `.json` reference, so `app/build.json`
+    is a member. Changing that member's own config is its own change: it
+    selects that member even though the resolution-change name guard only
+    knows tsconfig and jsconfig names, and the configs the members read leave a
+    member's own out (`extended_configs`)."""
+    root = tmp_path / "build"
+    _write(root, "tsconfig.json", _umbrella("app/build.json", "libs/core"))
+    _write(root, "app/build.json", _LEAF)
+    _write(root, "libs/core/tsconfig.json", _LEAF)
+    _commit(root, "init")
+    assert _selected(root, ["app/build.json", "libs/core"], "app/build.json") == ["app/build.json"]
+    # a jsconfig member's own config is its own change too
+    root = tmp_path / "jsconfig"
+    _write(root, "tsconfig.json", _umbrella("web/jsconfig.json", "lib"))
+    _write(root, "web/jsconfig.json", _LEAF)
+    _write(root, "lib/tsconfig.json", _LEAF)
+    _commit(root, "init")
+    projects = ["web/jsconfig.json", "lib"]
+    assert _selected(root, projects, "web/jsconfig.json") == ["web/jsconfig.json"]
+    # and its collapse is the same collapse: an umbrella at BASE keeps the
+    # full set whatever the member's config is named
+    for config, others in (("app/build.json", ("libs/core",)), ("build.json", ("other",))):
+        root = tmp_path / f"collapsed-{config.replace('/', '-')}"
+        hub = _umbrella("a") if "/" not in config else _umbrella("../a")
+        base = _collapsed(root, config, hub, _LEAF, *others)
+        projects = [config, *others]
+        assert discover_umbrella_projects(root) == projects
+        assert _selected(root, projects, config, base=base) == projects
+        # a leaf at BASE retires no member
+        root = tmp_path / f"leaf-{config.replace('/', '-')}"
+        base = _collapsed(root, config, _LEAF, json.dumps({"include": ["more"]}), *others)
+        assert _selected(root, projects, config, base=base) == [config]
+    # a root tsconfig is shared already
+    assert _selected(root, projects, "tsconfig.json") == projects
+
+
+def test_has_config_recognises_an_explicit_member_config(tmp_path: Path) -> None:
+    """`has-config` gates the config-only rebuild: it must recognise the same
+    set the selector treats as a member's own change, or a config-only window
+    reindexes members and exits without converting, and the worker advances
+    the watermark over a delta never made."""
+    changed = tmp_path / "changed.txt"
+    deleted = tmp_path / "deleted.txt"
+    changed.write_bytes(b"packages/app/build.json\0")
+    deleted.write_bytes(b"")
+
+    def run(*projects: str) -> int:
+        return subprocess.run(
+            [
+                sys.executable,
+                str(_SCRIPT),
+                "has-config",
+                "--changed-file-list",
+                str(changed),
+                "--deleted-file-list",
+                str(deleted),
+                "--",
+                *projects,
+            ],
+            capture_output=True,
+        ).returncode
+
+    assert run("packages/app/build.json", "libs/core") == 0
+    # not a member's own config: unowned, so it rebuilds no one
+    assert run("libs/core") == 1
+    # the deletion rides the deleted list the harness also passes
+    changed.write_bytes(b"")
+    deleted.write_bytes(b"packages/app/build.json\0")
+    assert run("packages/app/build.json", "libs/core") == 0
+    # the tsconfig name guard still owns every tsconfig*
+    changed.write_bytes(b"libs/core/tsconfig.json\0")
+    deleted.write_bytes(b"")
+    assert run("libs/core") == 0
+
+
+def test_a_json_array_at_base_is_not_a_config(tmp_path: Path) -> None:
+    """`hubs_at` rejects a non-object JSON at BASE the way `load_tsconfig` does: a
+    fixture like `[1, 2]` is no config, and handing it to `is_umbrella_tsconfig`
+    would raise instead of selecting."""
+    _write(tmp_path, "fixtures/rows.json", "[1, 2]\n")
+    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    base = _commit(tmp_path, "init")
+    paths = ["fixtures/rows.json", "tsconfig.json", "missing.json"]
+    assert _MOD.hubs_at(tmp_path, base, paths) == set()
+
+
+def test_an_expanded_hub_config_change_selects_every_member(tmp_path: Path) -> None:
+    """The root references `app`, `app/hub/build.json` and `other`; the hub
+    config is an umbrella (`files: []`, references `../../b`). Discovery
+    names `[app, b, other]`: the hub itself is absent from the member list and
+    its name is no tsconfig, so neither the stop-config rule nor the name guard
+    sees its change. As an umbrella config the member list is read from
+    (`umbrella_configs`), the change keeps the full set, and `has-config`, which
+    reads the configs the root references, sees it."""
+    _write(tmp_path, "tsconfig.json", _umbrella("app", "app/hub/build.json", "other"))
+    _write(tmp_path, "app/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "other/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    for member in ("a", "b"):
+        _write(tmp_path, f"{member}/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "app/hub/build.json", _umbrella("../../b"))
+    projects = discover_umbrella_projects(tmp_path)
+    assert projects == ["app", "b", "other"]
+    hubs = _MOD.umbrella_configs(tmp_path)
+    assert hubs == {"tsconfig.json", "app/hub/build.json"}
+    change = ["app/hub/build.json"]
+    # without the hubs the change selects nothing and gates nothing
+    assert select_projects_for_delta(projects, change) == []
+    assert select_projects_for_delta(projects, change, hubs=hubs) == projects
+    _commit(tmp_path, "init")
+    assert _selected(tmp_path, projects, change[0]) == projects
+    # and has-config sees it: the config-only window must convert what it
+    # reindexed, with the checkout to read the configs from
+    changed = tmp_path / "changed.txt"
+    changed.write_bytes(os.fsencode(change[0]) + b"\0")
+    for extra in ([], ["--checkout", str(tmp_path)]):
+        rc = subprocess.run(
+            [sys.executable, str(_SCRIPT), "has-config", "--changed-file-list", str(changed)]
+            + [*extra, "--", *projects],
+            capture_output=True,
+        ).returncode
+        assert rc == (1 if not extra else 0)
+
+
+def test_a_deleted_explicit_member_reads_its_base_config_too(tmp_path: Path) -> None:
+    """Deleting an explicit member's config is that member's own change:
+    HEAD discovery still names the member (the reference resolves to nothing,
+    and a missing target is still a member), so the pass indexes it, the
+    indexer fails it, and the worker keeps its rows as skipped, unless it
+    was an umbrella at BASE, whose deletion retired the members it expanded:
+    only the full set retires their rows."""
+    projects = ["app/build.json", "other", "libs/core"]
+    for name, base_config, selected in (
+        ("leaf", _LEAF, ["app/build.json"]),
+        ("hub", _umbrella("../a"), projects),
+    ):
+        root = tmp_path / name
+        _write(root, "tsconfig.json", _umbrella(*projects))
+        for member in ("a", "other", "libs/core"):
+            _write(root, f"{member}/tsconfig.json", _LEAF)
+        _write(root, "app/build.json", base_config)
+        base = _commit(root, "base")
+        (root / "app/build.json").unlink()
+        _commit(root, "head")
+        assert discover_umbrella_projects(root) == projects
+        assert _selected(root, projects, "app/build.json", base=base, deleted=True) == selected
+
+
+def test_a_hub_that_collapsed_to_a_member_change_selects_every_member(tmp_path: Path) -> None:
+    """A hub inside a member that collapsed into a leaf since the last pass
+    retired the members it used to expand (discovery walked `[app, a, other]`,
+    now names `[app, app/hub, other]`). Its config is now a member's stop
+    config below the member `app`; the head tree alone selects the members that
+    own it, and from the window's base the filter reads it was an umbrella there,
+    so only the full set retires `a`'s rows."""
+    _write(tmp_path, "tsconfig.json", _umbrella("app", "app/hub", "other"))
+    for member in ("app", "other", "a"):
+        _write(tmp_path, f"{member}/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "app/hub/tsconfig.json", _umbrella("../../a"))
+    assert discover_umbrella_projects(tmp_path) == ["app", "a", "other"]
+    base = _commit(tmp_path, "base")
+    _write(tmp_path, "app/hub/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _commit(tmp_path, "head")
+    projects = discover_umbrella_projects(tmp_path)
+    assert projects == ["app", "app/hub", "other"]
+    assert _selected(tmp_path, projects, "app/hub/tsconfig.json") == ["app", "app/hub"]
+    assert _selected(tmp_path, projects, "app/hub/tsconfig.json", base=base) == projects
+
+
+def test_a_hub_inside_a_member_change_selects_every_member(tmp_path: Path) -> None:
+    """A root may reference a member and a hub inside it: `app/hub` holds an
+    umbrella whose references name members outside `app`. Changing the hub's
+    reference swaps a member (discovery walks `[app, a, other]`, then
+    `[app, b, other]`), yet the hub sits below the member `app`, so a rule
+    keyed on member scopes owns it for `app` alone and the swap is missed. The
+    hub is an umbrella config the member list is read from, so the selector
+    keeps the full set: the rebuild covers the member that entered and the full
+    pass retires the one that left."""
+    _write(tmp_path, "tsconfig.json", _umbrella("app", "app/hub", "other"))
+    _write(tmp_path, "app/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "other/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    for member in ("a", "b"):
+        _write(tmp_path, f"{member}/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    for hub in ("../../a", "../../b"):
+        _write(tmp_path, "app/hub/tsconfig.json", _umbrella(hub))
+        _commit(tmp_path, hub)
+        projects = discover_umbrella_projects(tmp_path)
+        # the window changed only the hub; an [app] selection would leave the
+        # departing member live and miss the entering one
+        assert _selected(tmp_path, projects, "app/hub/tsconfig.json") == projects
+    assert discover_umbrella_projects(tmp_path) == ["app", "b", "other"]
+
+
+def test_filter_reads_a_json_at_base_whatever_it_is_named(tmp_path: Path) -> None:
+    """The filter reads a changed `.json` at BASE whatever it is named. An explicit
+    member's own config named something other than tsconfig* (`app/build.json`) that
+    collapsed from an umbrella keeps the full set. A JSON fixture that is no
+    umbrella's shape there selects nothing; one that is counts as one, as a hub an
+    explicit reference named need not be named tsconfig*, and the full set rebuilds
+    where a narrower one would do (`hubs_at`)."""
+    _write(tmp_path, "tsconfig.json", _umbrella("app/build.json", "other"))
+    _write(tmp_path, "app/build.json", _umbrella("../extra"))
+    _write(tmp_path, "extra/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "other/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "fixtures/rows.json", _umbrella("../app"))
+    _write(tmp_path, "fixtures/plain.json", json.dumps({"a": 1}))
+    base = _commit(tmp_path, "base")
+    _write(tmp_path, "app/build.json", json.dumps({"include": ["src"]}))
+    _write(tmp_path, "fixtures/rows.json", json.dumps({"a": 2}))
+    _write(tmp_path, "fixtures/plain.json", json.dumps({"a": 2}))
+    _commit(tmp_path, "head")
+    projects = ["app/build.json", "other"]
+    assert discover_umbrella_projects(tmp_path) == projects
+    assert _selected(tmp_path, projects, "fixtures/plain.json", base=base) == []
+    assert _selected(tmp_path, projects, "fixtures/rows.json", base=base) == projects
+    # an explicit member config keeps its BASE content whatever it is named
+    assert _selected(tmp_path, projects, "app/build.json", base=base) == projects

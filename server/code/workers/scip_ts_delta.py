@@ -12,9 +12,12 @@ the window's TypeScript files; the first run with no watermark is a full
 index) and applies the JSON delta in-process through the same validated
 apply path the upload ops use.
 
-scip-typescript has no per-file mode, so every pass re-indexes the
-workspace (~4–5 min for a 5k-file workspace); one pass covers every merge
-since the watermark, so burst-hours coalesce into one run. The worker prepares
+scip-typescript has no per-file mode, so a pass re-indexes every member the
+window selects: a shared config (a root or nested umbrella tsconfig), a
+lockfile or the first run re-indexes the whole workspace (~4–5 min for a
+5k-file workspace), and such a full pass retires documents the new index no
+longer emits; one pass covers every merge since the watermark, so
+burst-hours coalesce into one run. The worker prepares
 checkout dependencies before indexing and refreshes them when their inputs change.
 Package lifecycle scripts are disabled; the image ships the package managers.
 
@@ -111,7 +114,12 @@ def _resolve_paths(cfg: RepoConfig) -> tuple[Path, Path, str | None]:
 
 async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipTsDeltaResult) -> None:
     stamp = target_stamp()  # before the target: a file row written while it builds is stale
-    from server.code.app.index.scip_delta import apply_delta, move_watermark, settle_file_rows
+    from server.code.app.index.scip_delta import (
+        FEATURE_FULL,
+        apply_delta,
+        move_watermark,
+        settle_file_rows,
+    )
 
     # every file row stamped before `stamp` has landed or can no longer land: the rows its
     # moves read are all there (a held fence raises `FileRowsHeld`; `run_tier` skips)
@@ -180,12 +188,15 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipTsDeltaResu
                 repo, cfg.org, cfg.namespace, PRODUCER, target, stamp=stamp, past=past
             )
             return
-        if not scip_commit:
-            # A full run sees the whole tree, so a document with
-            # live compiler rows, a symbol or an edge alone, that the new index does not
-            # emit is gone (moved or deleted since the last full run); retire it. A window
-            # lists the files its projects no longer compile as deleted itself, those it
-            # changed or, after a config change, any (`run_typescript_delta.sh`).
+        if not scip_commit or FEATURE_FULL in delta.features:
+            # A full run (the backfill, or a config rebuild that reindexed every member,
+            # whose delta the converter marked full) sees the whole tree, so a document
+            # with live compiler rows, a symbol or an edge alone, that the new index does
+            # not emit is gone (moved or deleted since the last full run); retire it. A
+            # failed member's files are in skipped_files, so a failing member never wipes
+            # its own rows. Another window lists the files its projects no longer compile
+            # as deleted itself, those it changed or, after a config change, any
+            # (`run_typescript_delta.sh`).
             delta.deleted_files = gone_documents(
                 await repo.live_scip_rowed_paths(cfg.org, cfg.namespace),
                 delta,

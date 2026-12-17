@@ -66,8 +66,9 @@ end of this section are the exceptions. The plugin sends:
   observation, run record and session brief; the branch and `HEAD` commit go with each
   brief, and the absolute working directory with the run record. Observations and session
   memory are tagged with the checkout's directory name and a hash of the repository, and
-  observations also carry the working subdirectory. A remote's URL is read without any
-  user info it holds (`user:password@`), so none of it is sent, stored or shown;
+  observations also carry the working subdirectory. A remote's URL is read as
+  [Loom reads a repository reference](../code-index/repositories.md#how-loom-reads-a-repository-reference),
+  so none of the user info it holds is sent, stored or shown;
 - prompts: the first 2,000 characters (20,000 to the code index), to fetch recalled memories for them
   (`context.pack`) and, where this Loom holds the checkout's own repository in its code
   index, to search that index (`code.search`; `prompt_pack=off` stops it);
@@ -577,8 +578,13 @@ complete URL. An empty token uses the [lookups below](#configuration).
   else the file `LOOM_API_KEY_FILE` names) and the URL into `~/.loom/config.json` (0600).
   It does so only when no token is saved (`config.json`, `~/.loom/token`), and never
   replaces one: when the hooks use another token, from `LOOM_API_KEY` or the named file,
-  the Loom tools send the saved one and the primer says to save the hooks' token in
-  `config.json`.
+  the Loom tools send the saved one. For a hooks' token that a header can carry, the
+  primer says to save it in `config.json`. A token goes on a header only when it is
+  printable ASCII, and each reader judges the first token of the sources it is given:
+  with the hooks' token refused and another one saved, the Loom tools send the saved
+  one, and for a token from `LOOM_API_KEY` or the named file the session start line and
+  the status check say so
+  ([where the token is read](../../../integrations/claude-code-plugin/README.md#where-the-token-is-read)).
 - **No credential at all.** On a server with `LOOM_SELF_SIGNUP=open`, the first session
   signs the machine up: token to `~/.loom/config.json`, a claim code to
   `~/.loom/claim-<namespace>.txt`, and the primer says how to claim the namespace (once,
@@ -1291,7 +1297,9 @@ destination.
 (`LOOM_PROJECT_NAME` overrides it). With the default `LOOM_PROJECT_SCOPE=tag`, every
 project writes to one namespace and each row carries a `project:<name>` tag.
 `LOOM_PROJECT_SCOPE=namespace` makes the project name the namespace instead. Rows also
-carry `repo:<id>`, a hash of a remote's normalised URL: the remote the checkout's index
+carry `repo:<id>`, a hash of a remote's normalised URL, read as
+[Loom reads a repository reference](../code-index/repositories.md#how-loom-reads-a-repository-reference):
+the remote the checkout's index
 matched, else `upstream`, else `origin`, else the first remote (`LOOM_REPO_REMOTE`
 overrides the remote), and the file-context hook asks by the checkout's `repo:` tags (the
 override's alone when it is set) and not by the project tag, so two clones of different
@@ -3415,20 +3423,20 @@ no index holds, one with no git remote and a lookup the server did not answer ea
 still print their line, unless `LOOM_INJECT_CONTEXT=false` or `LOOM_CODE_MAP=false` is
 set.
 
-| Symptom                                                      | Cause                                              | Fix                                                                                                                                                                                                                |
-| ------------------------------------------------------------ | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| a hook error says `node` was not found                       | no `node` on the `PATH` Claude Code starts with    | set `PATH` in the `env` block of settings.json to the whole search path with that Node's directory first, such as `"PATH": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"`, or the `loom-status` skill; restart |
-| every hook error quotes `[stdin]:1`, a `SyntaxError`         | Claude Code older than 2.1.139 drops `args`        | update Claude Code                                                                                                                                                                                                 |
-| hooks fail and nothing is captured, though Node is installed | the first `node` on that `PATH` is older than 18   | put Node.js 18+ first on that `PATH`, or run the `loom-status` skill; restart                                                                                                                                      |
-| MCP server "needs authentication"                            | no Node for the header helper, or no token found   | the `loom-status` skill names which                                                                                                                                                                                |
-| no primer, nothing captured                                  | server unreachable, or no token found              | `loom-status`; check `~/.loom/config.json`                                                                                                                                                                         |
-| prompts get no code pointers                                 | the `pointers` check of `loom-status` names it     | index the repository on this Loom, join its namespace, or wait for the index; for an index that is another repository's (a fork's parent's), `--config prompt_pack=on`                                             |
-| tools answer, captures do not                                | the token is viewer-only on the write namespace    | mint a writer token                                                                                                                                                                                                |
-| Conversations page empty                                     | conversation logging is off for the namespace      | the **Record conversations** switch on the dashboard's Conversations page, or `conversation.set_logging`                                                                                                           |
-| a hook added in a new release never fires                    | the installed plugin is older than the server      | `claude plugin update clickhouse-loom@loom`                                                                                                                                                                        |
-| every tool listed twice                                      | a user or local `loom` MCP entry beside the plugin | `claude mcp remove loom -s user`, or `-s local` in the project it was added for                                                                                                                                    |
-| reads denied in a repo you work on locally                   | the file is indexed and unchanged since its commit | repeat the call once, or `git config loom.codeShunt off` in that repository, or `--config local_first=true` / `LOOM_CODE_LOCAL_FIRST=on`                                                                           |
-| `Hook cancelled` at exit                                     | SessionEnd hooks ran past the client's budget      | update the plugin (its entry hands the event off); with `LOOM_SESSION_END_WAIT` set, raise `CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS`                                                                               |
+| Symptom                                                      | Cause                                                                                                                                                                                         | Fix                                                                                                                                                                                                                |
+| ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| a hook error says `node` was not found                       | no `node` on the `PATH` Claude Code starts with                                                                                                                                               | set `PATH` in the `env` block of settings.json to the whole search path with that Node's directory first, such as `"PATH": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"`, or the `loom-status` skill; restart |
+| every hook error quotes `[stdin]:1`, a `SyntaxError`         | Claude Code older than 2.1.139 drops `args`                                                                                                                                                   | update Claude Code                                                                                                                                                                                                 |
+| hooks fail and nothing is captured, though Node is installed | the first `node` on that `PATH` is older than 18                                                                                                                                              | put Node.js 18+ first on that `PATH`, or run the `loom-status` skill; restart                                                                                                                                      |
+| MCP server "needs authentication"                            | no Node for the header helper, no token found, or a token that is not printable ASCII ([where the token is read](../../../integrations/claude-code-plugin/README.md#where-the-token-is-read)) | the `loom-status` skill names which                                                                                                                                                                                |
+| no primer, nothing captured                                  | server unreachable, or no token found                                                                                                                                                         | `loom-status`; check `~/.loom/config.json`                                                                                                                                                                         |
+| prompts get no code pointers                                 | the `pointers` check of `loom-status` names it                                                                                                                                                | index the repository on this Loom, join its namespace, or wait for the index; for an index that is another repository's (a fork's parent's), `--config prompt_pack=on`                                             |
+| tools answer, captures do not                                | the token is viewer-only on the write namespace                                                                                                                                               | mint a writer token                                                                                                                                                                                                |
+| Conversations page empty                                     | conversation logging is off for the namespace                                                                                                                                                 | the **Record conversations** switch on the dashboard's Conversations page, or `conversation.set_logging`                                                                                                           |
+| a hook added in a new release never fires                    | the installed plugin is older than the server                                                                                                                                                 | `claude plugin update clickhouse-loom@loom`                                                                                                                                                                        |
+| every tool listed twice                                      | a user or local `loom` MCP entry beside the plugin                                                                                                                                            | `claude mcp remove loom -s user`, or `-s local` in the project it was added for                                                                                                                                    |
+| reads denied in a repo you work on locally                   | the file is indexed and unchanged since its commit                                                                                                                                            | repeat the call once, or `git config loom.codeShunt off` in that repository, or `--config local_first=true` / `LOOM_CODE_LOCAL_FIRST=on`                                                                           |
+| `Hook cancelled` at exit                                     | SessionEnd hooks ran past the client's budget                                                                                                                                                 | update the plugin (its entry hands the event off); with `LOOM_SESSION_END_WAIT` set, raise `CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS`                                                                               |
 
 ## Other clients
 

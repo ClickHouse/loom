@@ -7,6 +7,7 @@ import contextlib
 import json
 from typing import Any
 
+import httpx
 import pytest
 
 from server.assistant.app import agent, evidence, runtime, service, tools
@@ -16,7 +17,7 @@ from server.code.api.models_symbol import CodeSymbolInput
 from server.core.errors import AssistantUpstreamError, AuthInsufficientError
 from server.llm import agent as model
 from server.llm.agent_bedrock import BedrockStream, converse_body
-from server.llm.agent_http import AnthropicStream, OpenAIStream
+from server.llm.agent_http import AnthropicStream, ChatCompletionsStream
 from server.observability import cost_accumulator
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
@@ -584,9 +585,11 @@ def test_budget_refusal_sends_no_model(
         run()
 
 
-def _openai(text: str = "answer", stop: str = "stop", usage: bool = True) -> OpenAIStream:
+def _chat_completions(
+    text: str = "answer", stop: str = "stop", usage: bool = True
+) -> ChatCompletionsStream:
     turn = model.Turn()
-    parser = OpenAIStream(turn)
+    parser = ChatCompletionsStream(turn)
     parser.feed({"choices": [{"delta": {"content": text}, "finish_reason": stop}]})
     turn.text = text
     if usage:
@@ -604,8 +607,8 @@ def _openai(text: str = "answer", stop: str = "stop", usage: bool = True) -> Ope
     return parser
 
 
-def test_openai_requires_terminal_marker_and_preserves_usage() -> None:
-    parser = _openai()
+def test_chat_completions_requires_terminal_marker_and_preserves_usage() -> None:
+    parser = _chat_completions()
     with pytest.raises(AssistantUpstreamError, match="terminal"):
         parser.finish()
     parser.feed(None)
@@ -615,18 +618,18 @@ def test_openai_requires_terminal_marker_and_preserves_usage() -> None:
 
 @pytest.mark.parametrize("stop", ["length", "content_filter", "refusal", "", "unknown"])
 def test_provider_partial_stops_refuse_completion(stop: str) -> None:
-    parser = _openai(stop=stop)
+    parser = _chat_completions(stop=stop)
     parser.feed(None)
     with pytest.raises(AssistantUpstreamError):
         parser.finish()
 
 
 def test_missing_or_repeated_usage_fails_closed() -> None:
-    parser = _openai(usage=False)
+    parser = _chat_completions(usage=False)
     parser.feed(None)
     with pytest.raises(AssistantUpstreamError, match="usage"):
         parser.finish()
-    parser = _openai()
+    parser = _chat_completions()
     with pytest.raises(AssistantUpstreamError, match="repeated usage"):
         parser.feed({"choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 1}})
 
@@ -1080,6 +1083,30 @@ def test_unverified_citation_withholds_terminal_done(offline, monkeypatch):
             ):
                 received.append(frame)
         assert b"data: [DONE]\n\n" not in received
+
+    asyncio.run(scenario())
+
+
+def test_a_provider_refusal_names_its_status_not_an_invalid_response(offline, monkeypatch):
+    # A model provider answering 400 (a parameter it does not take) never started the
+    # answer: the reason the person reads names the provider's status.
+    class Refused:
+        async def stream(self, messages, descriptors, maximum, turn):
+            request = httpx.Request("POST", "https://provider.invalid/v1/responses")
+            response = httpx.Response(400, request=request)
+            raise httpx.HTTPStatusError("400", request=request, response=response)
+            yield ""
+
+    monkeypatch.setattr(model, "model_for", lambda *_: Refused())
+
+    async def scenario():
+        with pytest.raises(AssistantUpstreamError, match=r"^the model provider answered HTTP 400$"):
+            async for _ in runtime.stream(
+                runtime.Ticket("org", "ns", "t", 1, "viewer"),
+                [{"role": "user", "content": "policy"}],
+                runtime.Answer(),
+            ):
+                pass
 
     asyncio.run(scenario())
 

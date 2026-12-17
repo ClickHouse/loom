@@ -340,6 +340,7 @@ async def test_live_refuses_an_escaped_lone_surrogate_argument_name(monkeypatch)
 def test_live_reports_ignored_names_only_to_the_caller(monkeypatch, caplog, transport) -> None:
     from fastapi.responses import JSONResponse
 
+    from server.core.listed_names import names_fit
     from server.transport import arg_check, lean_results
 
     monkeypatch.setattr(arg_check, "_NOTED", set())
@@ -348,7 +349,7 @@ def test_live_reports_ignored_names_only_to_the_caller(monkeypatch, caplog, tran
     name = "private-note\n東京"
     arguments = {name: True}
     result = {"status": "unavailable"}
-    assert arg_check.names_fit(arg_check.unknown_args(op.input_model, arguments))
+    assert names_fit(arg_check.unknown_args(op.input_model, arguments))
     if transport == "http":
         body = arg_check.response_body(op, arguments, result)
         assert arg_check.header_value(op, arguments, result) == "private-note%0A%E6%9D%B1%E4%BA%AC"

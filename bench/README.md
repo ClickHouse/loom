@@ -269,8 +269,10 @@ External harnesses with loom plugged in live in their own folders:
 - **`issue_fix_timeline/preregistration.txt`** — what a paired issue-fix comparison over repository
   timelines fixed before its first session: 153 real issues of eight repositories, worked through
   in each repository in the order of their base commits, with one memory namespace a repository;
-  the rules and the predictions. `issue_fix_timeline/tasks.json` is the task list. The benchmark
-  has not run yet.
+  the rules and the predictions. `issue_fix_timeline/tasks.json` is the task list, and
+  `issue_fix_timeline/preregistration-errata.txt` corrects sentences of the text and states where
+  the run applies a rule more weakly or more narrowly than the text reads, or adds to it. The
+  benchmark has not run yet.
 
 - **`op_planning.py`** — did the agent pick the right loom operation (tool,
   required args, literal args, no extras), and does the gold plan leave the

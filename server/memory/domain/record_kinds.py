@@ -22,7 +22,7 @@ from collections.abc import Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, is_dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any, Final, Literal, cast, get_args
 
 from server.core.datetimes import as_aware_utc, end_of_second
@@ -44,6 +44,8 @@ SET_ASIDE_ON: Final = "set-aside-on:"
 SET_ASIDE_NOTE: Final = "set-aside-note:"
 # The `kind-status-by:` value of a status its writer stated.
 WRITER: Final = "writer"
+# not a setting: the longest set-aside note a row keeps, on one line
+NOTE_CHARS: Final = 300
 # A writer owns a family whole or prefix by prefix (`state_writer`); no prefix starts another.
 STATUS_FAMILY: Final = (STATUS, STATUS_BY, STATUS_ON)
 SET_ASIDE_FAMILY: Final = (SET_ASIDE, SET_ASIDE_ON, SET_ASIDE_NOTE)
@@ -298,6 +300,34 @@ def with_status(tags: Iterable[str], win: Assessment | None) -> list[str]:
         f"{STATUS_BY}{win.key or WRITER}",
         f"{STATUS_ON}{win.at.astimezone(UTC).date().isoformat()}",
     ]
+
+
+def with_set_aside(tags: Iterable[str], reason: str, note: str, on: date) -> list[str]:
+    """`tags` set aside for `reason` with `note` (no note tag when it is '') on the UTC day
+    `on`, the set-aside family replaced. Tags already set aside for that reason with that
+    note come back unchanged, so a repeat keeps the day it was first set aside."""
+    tags = list(tags)
+    held = any(t.startswith(SET_ASIDE) for t in tags)
+    if held and (tag_value(tags, SET_ASIDE), tag_value(tags, SET_ASIDE_NOTE)) == (reason, note):
+        return tags
+    return [
+        *without_set_aside(tags),
+        f"{SET_ASIDE}{reason}",
+        f"{SET_ASIDE_ON}{on.isoformat()}",
+        *([f"{SET_ASIDE_NOTE}{note}"] if note else []),
+    ]
+
+
+def without_set_aside(tags: Iterable[str]) -> list[str]:
+    """`tags` without the set-aside family: a restored row, its status kept."""
+    return [t for t in tags if not t.startswith(SET_ASIDE_FAMILY)]
+
+
+def clean_note(note: str) -> str:
+    """A set-aside note as a row keeps it: control characters dropped, each run of
+    whitespace one space (so one line), stripped and cut to NOTE_CHARS."""
+    kept = "".join(c for c in note if c.isspace() or unicodedata.category(c) != "Cc")
+    return " ".join(kept.split())[:NOTE_CHARS].rstrip()
 
 
 def status_from(assessments: Iterable[Assessment]) -> Assessment | None:

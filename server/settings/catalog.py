@@ -1927,6 +1927,9 @@ class CodeSettings(BaseModel):
     # Seconds an org's reconcile rests after a full cycle that re-parsed nothing; a
     # crash-repair probe still runs every 10 minutes while it rests.
     code_doc_anchors_reconcile_cycle_seconds: int = Field(default=21600, ge=600, le=604800)
+    # Seconds between decision-link passes, which mark documents resting on a decision that
+    # changed (enabled with code_doc_anchors_enabled).
+    code_doc_decision_links_interval_seconds: int = Field(default=20, ge=5)
     # --- dependents, closure repair and call guards ---------------------------
     # After a commit, re-extract edges only on untouched files whose call
     # sites or edges reference symbols it added, removed or tombstoned (or,
@@ -3151,6 +3154,10 @@ class KnowledgeSettings(BaseModel):
     # at once (what a released legal hold let go beyond one pass's share); a pass with
     # nothing left waits the worker's 900 s interval.
     knowledge_source_governance_behind_interval_seconds: int = Field(default=30, ge=1)
+    # Seconds the store check waits after a pass that left checking to do (a check or a
+    # follow-mode sweep not finished); a pass with nothing left waits the worker's 300 s
+    # interval.
+    knowledge_store_check_behind_interval_seconds: int = Field(default=15, ge=1)
     # Documents one pass fetches, writes, retires or mines for decisions across the
     # namespace sources; the rest wait for the next pass. Also the documents the turns a
     # sync request starts may fetch, write or retire in one sync interval, all of them
@@ -6772,14 +6779,19 @@ class StorageSettings(BaseModel):
     # then reads on and names `projection` in `skipped`. A write's wait to measure its
     # gap on ClickHouse's copy ends at LOOM_PG_ADMISSION_DEADLINE_MS instead.
     pg_projection_wait_ms: int = Field(default=2000, ge=0)
+    # Seconds a ClickHouse read of a security mirror waits for the orgs it reads to owe
+    # nothing more to it before answering 503 MIRROR_BEHIND, and an explicit write of a
+    # mirrored head waits for its row to land before answering 503 PUBLICATION_PENDING.
+    pg_mirror_wait_s: Annotated[float, LIVE] = Field(default=2.0, gt=0, allow_inf_nan=False)
     # The most deliveries one backlog reading counts per source (`loom.pg.backlog`, health's
     # `postgres.backlog`); past it the reading stops counting and says so (`capped`).
     pg_backlog_count_cap: int = Field(default=10000, ge=1)
     # Seconds each process keeps its own backlog reading for
     # `GET /v1/health?include=postgres`.
     pg_backlog_health_cache_seconds: float = Field(default=10.0, ge=0, allow_inf_nan=False)
-    # Ms between the starts of a publication lane's passes, at least 50: how long a
-    # commit can wait for its first send.
+    # Ms between the starts of a publication lane's passes, and of a security mirror
+    # sender's passes while none is due, at least 50: how long a commit can wait for its
+    # first send.
     pg_publish_interval_ms: Annotated[int, LIVE] = Field(default=100, ge=0, le=2000)
     # Publication lanes a cell runs, which publish every committed memory revision; a
     # process holds at most this many divided by the live processes, rounded up.
@@ -6797,29 +6809,32 @@ class StorageSettings(BaseModel):
     # session digest its delivery rows. At least 5, so a memory write waits at least 5
     # seconds before it answers PUBLICATION_PENDING.
     pg_publish_lease_seconds: int = Field(default=5, ge=5)
-    # Seconds the knowledge delivery worker holds a knowledge document's delivery before
-    # another may take it; also the lease of each publish job the delivery worker's publish
-    # loop claims, and half of it bounds that loop's pass; also the lease of a content
-    # send's delivery row (evidence, chunks, user corrections, search documents no delivery
-    # owes), which an erasure waits out when its sender stopped; also how long the conflict
-    # resolver sets aside a row whose flagged peer is not yet in ClickHouse.
+    # Seconds the knowledge delivery worker holds a knowledge document's delivery, and a
+    # security mirror's sender its claimed rows, before another may take them; also the
+    # lease of each publish job the delivery worker's publish loop claims, and half of it
+    # bounds that loop's pass; also the lease of a content send's delivery row (evidence,
+    # chunks, user corrections, search documents no delivery owes), which an erasure waits
+    # out when its sender stopped; also how long the conflict resolver sets aside a row
+    # whose flagged peer is not yet in ClickHouse.
     pg_delivery_lease_seconds: int = Field(default=30, ge=5)
     # Publication of committed memory revisions (the publication lanes, which every
-    # serving process runs) and knowledge documents a request did not publish (the
-    # pg_delivery and knowledge_pg_delivery workers). Off, a memory write's publication
-    # stays pending: memory.set and the other writes answer PUBLICATION_PENDING at their
-    # commit, a copy of a head (a pin, a restore) answers done, and the rows reach
-    # ClickHouse only when an admission or a search waiting on their namespace sends them.
-    # The retention sweep workers run whatever it says.
+    # serving process runs), of the security mirrors' rows (their senders) and of
+    # knowledge documents a request did not publish (the pg_delivery and
+    # knowledge_pg_delivery workers). Off, a memory write's publication stays pending:
+    # memory.set and the other writes answer PUBLICATION_PENDING at their commit, a copy
+    # of a head (a pin, a restore) answers done, and the rows reach ClickHouse only when an
+    # admission or a search waiting on their namespace sends them; a mirror's rows stay
+    # owed and its reads answer MIRROR_BEHIND. The retention sweep workers run whatever it
+    # says.
     pg_delivery_enabled: bool = True
     # Seconds between delivery and retention sweep passes while there is work.
     pg_delivery_interval_seconds: int = 2
     # Seconds between delivery and retention sweep passes that found nothing.
     pg_delivery_idle_interval_seconds: int = 10
-    # Deliveries one publication lane pass claims (a tenth in outage mode), the audit rows
-    # one delivery pass publishes, the jobs of each publish kind one round of its publish
-    # loop claims, the rows one retention sweep batch deletes, and the revisions one
-    # payload clearing batch checks.
+    # Deliveries one publication lane pass or security mirror sender pass claims (a tenth
+    # in outage mode), the audit rows one delivery pass publishes, the jobs of each publish
+    # kind one round of its publish loop claims, the rows one retention sweep batch
+    # deletes, and the revisions one payload clearing batch checks.
     pg_delivery_batch_rows: int = Field(default=500, ge=1)
     # Rows of a projection that one insert of the delivery worker's publish loop sends at
     # most; a round's rows go in as few inserts as it allows.
@@ -6850,7 +6865,9 @@ class StorageSettings(BaseModel):
     # holder it replaced may still insert it) is parked the same way
     # (`postgres.parked_audits`), and so is a knowledge document's row
     # (`postgres.parked_knowledge_deliveries`) and a task event in loom.task_outbox
-    # (`postgres.backlog.task_outbox`). An unavailable ClickHouse counts no attempt.
+    # (`postgres.backlog.task_outbox`). A security mirror's row ClickHouse refused alone
+    # is parked still owed, so its org's reads of the mirror answer MIRROR_BEHIND
+    # (`postgres.parked_mirror_deliveries`). An unavailable ClickHouse counts no attempt.
     # Publish jobs have no attempts cap and are never parked.
     pg_delivery_max_attempts: int = Field(default=10, ge=1)
     # Hours an erased memory's id, or an erased knowledge document's `doc_id`, is kept as
@@ -8152,6 +8169,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # (the graph legs run concurrently; each waits for its row links, then its edges
     # or triples).
     "memory.set": 250,
+    # The kinds gate's fleet read, the key's kind heads, a version write of the set-aside
+    # tags and its vector-row mirror (20, as in hypothesis.record's recompute) and the
+    # audit row: 23 statements on ClickHouse. Against a local server, timed over HTTP
+    # after 20 warm-up calls, three runs of 200 calls alternating a set-aside and a
+    # restore measured p50 375, 375 and 373 ms, p99 425, 429 and 428 ms, at a statement
+    # p99 of 39 ms. Priced as statements times the statement p99: 23 at 39 ms, about
+    # 900 ms.
+    "memory.set_aside": 900,
     # LLM extraction (~7K-token prompt) + bulk_set (~200 ms) + ~4 batched-insert waits.
     "memory.set_from_messages": 2700,
     # Profile + pinned + score-ordered recall (+ optional knowledge.search),

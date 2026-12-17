@@ -38,11 +38,6 @@ vi.mock("../api", async (importOriginal) => {
 });
 // A writer's badge counts the document drafts that wait: none.
 vi.mock("../api/documentDraftCount", () => ({ countDocumentDrafts: vi.fn(async () => 0) }));
-// The sidebar asks through sharedHasAutoResolved, which calls api/audit.
-vi.mock("../api/audit", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../api/audit")>()),
-  hasAutoResolved: vi.fn(async () => false),
-}));
 // The sidebar asks through sharedSkillDraftCount, which calls api/skillDrafts: no draft waits.
 vi.mock("../api/skillDrafts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/skillDrafts")>()),
@@ -59,7 +54,6 @@ vi.mock("../api/runsNeedYou", async (importOriginal) => ({
 }));
 import { getBudgetStatus, countNewAgents, countReview, listMine } from "../api";
 import { readUpstreamProbe } from "../api/upstreamProbe";
-import { hasAutoResolved } from "../api/audit";
 import { countSkillDrafts } from "../api/skillDrafts";
 import { runsNeedingYou } from "../api/runsNeedYou";
 import { ApiError } from "../lib/errors";
@@ -115,7 +109,6 @@ describe("Sidebar admin drawer", () => {
     expect(countReview).toHaveBeenCalledTimes(1);
     expect(getBudgetStatus).not.toHaveBeenCalled();
     expect(countNewAgents).not.toHaveBeenCalled();
-    expect(hasAutoResolved).not.toHaveBeenCalled();
     expect(countSkillDrafts).not.toHaveBeenCalled();
   });
 
@@ -170,7 +163,7 @@ describe("Sidebar admin drawer", () => {
   ] as const)("a role that could not be read shows the entry, no badge, and polls no count: %s", async (_why, mine) => {
     sessionStorage.setItem(
       "loom_badge_v1:badges:dev/team-a",
-      JSON.stringify({ at: Date.now(), v: { conflicts: 3, autoResolved: false, overCap: false, newAgents: 0 } }),
+      JSON.stringify({ at: Date.now(), v: { conflicts: 3, overCap: false, newAgents: 0 } }),
     );
     seed(viewer, mine === null ? null : [...mine]);
     render(<Sidebar />);
@@ -310,19 +303,6 @@ describe("Sidebar admin drawer", () => {
     expect(countReview).toHaveBeenCalledTimes(1);
   });
 
-  // With no open conflict, the queue's Auto-resolved tab still has something to show:
-  // the entry appears, with no count, so it is reachable without its URL.
-  it("shows the Review queue when Loom recently retired a memory on its own", async () => {
-    sessionStorage.clear();
-    vi.mocked(hasAutoResolved).mockResolvedValueOnce(true);
-    seed({ ...viewer, roles: ["WRITER"] }, [row("team-a", "admin")]);
-    useStore.setState({ view: "admin:health" });
-    render(<Sidebar />);
-    await painted();
-    expect(hasAutoResolved).toHaveBeenCalledWith({ org: "dev", namespace: "team-a" });
-    expect(screen.getByRole("link", { name: /Review queue/ })).not.toHaveTextContent(/\d/);
-  });
-
   // An empty queue stays reachable: the entry is listed with no number.
   it("lists the Review queue with nothing pending, with no count", async () => {
     sessionStorage.clear();
@@ -330,7 +310,6 @@ describe("Sidebar admin drawer", () => {
     useStore.setState({ view: "admin:health" });
     render(<Sidebar />);
     await painted();
-    expect(hasAutoResolved).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("link", { name: "Review queue" })).not.toHaveTextContent(/\d/);
   });
 
@@ -669,20 +648,20 @@ describe("the admin list on every width", () => {
 
   it("redraws the open sheet when a new badge answer lands", async () => {
     seed({ ...viewer, roles: ["WRITER"] }, [row("team-a", "admin")]);
-    useStore.setState({ adminBadges: { conflicts: 3, autoResolved: false, overCap: false, newAgents: 0 } });
+    useStore.setState({ adminBadges: { conflicts: 3, overCap: false, newAgents: 0 } });
     render(<MobileNav />);
     await userEvent.setup().click(screen.getByRole("button", { name: "More" }));
     const sheet = await screen.findByRole("dialog", { name: "More" });
     const review = () => within(sheet).getByRole("link", { name: /Review queue/ });
     expect(review()).toHaveTextContent("3");
-    act(() => useStore.setState({ adminBadges: { conflicts: 5, autoResolved: false, overCap: false, newAgents: 0 } }));
+    act(() => useStore.setState({ adminBadges: { conflicts: 5, overCap: false, newAgents: 0 } }));
     expect(review()).toHaveTextContent("5");
   });
 
   // Fails if the sheet's Review queue count leaves the waiting skill drafts out, or draws
   // a draft count that is not known as a number.
   it("draws the same sum on the More sheet, waiting skill drafts included", async () => {
-    const badges = { conflicts: 1, proposals: 1, autoResolved: false, overCap: false, newAgents: 0 };
+    const badges = { conflicts: 1, proposals: 1, overCap: false, newAgents: 0 };
     seed({ ...viewer, roles: ["WRITER"] }, [row("team-a", "admin")]);
     useStore.setState({ adminBadges: { ...badges, skillDrafts: 2 } });
     render(<MobileNav />);
@@ -726,7 +705,7 @@ describe("the admin list on every width", () => {
 
   it("draws Usage's warning dot and the Agents count on the More sheet", async () => {
     seed({ ...viewer, roles: ["WRITER"] }, [row("team-a", "admin")]);
-    useStore.setState({ adminBadges: { conflicts: null, autoResolved: false, overCap: true, newAgents: 2 } });
+    useStore.setState({ adminBadges: { conflicts: null, overCap: true, newAgents: 2 } });
     render(<MobileNav />);
     await userEvent.setup().click(screen.getByRole("button", { name: "More" }));
     const sheet = await screen.findByRole("dialog", { name: "More" });
@@ -752,7 +731,7 @@ describe("the admin list on every width", () => {
   it("hides a badge whose read fails, though the session remembered one", async () => {
     sessionStorage.setItem(
       "loom_badge_v1:badges:dev/team-a",
-      JSON.stringify({ at: Date.now(), v: { conflicts: 3, autoResolved: false, overCap: false, newAgents: 0 } }),
+      JSON.stringify({ at: Date.now(), v: { conflicts: 3, overCap: false, newAgents: 0 } }),
     );
     vi.mocked(countReview).mockRejectedValueOnce(new Error("offline"));
     seed({ ...viewer, roles: ["WRITER"] }, [row("team-a", "admin")]);

@@ -658,7 +658,8 @@ describe("a slack source's stopped channels", () => {
   });
 
   it("says up to when Slack's deletions and edits are reflected", async () => {
-    const walked = "2026-12-15T02:00:00+00:00";
+    // An hour ago: past `SLACK_BEHIND_MS` the line says "Behind" instead.
+    const walked = new Date(Date.now() - 3600 * 1000).toISOString();
     const old = "2026-12-01T00:00:00+00:00";
     vi.mocked(inspectKnowledgeSource).mockResolvedValue({
       ...STOPPED,

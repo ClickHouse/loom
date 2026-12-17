@@ -405,15 +405,26 @@ P_KEPT: tuple[Kept, ...] = (
         _seq("knowledge.app.link_effects.plan_links", "document_links"),
         _CH_ROWS,
     ),
-    # A restored page's parse record, and the episodes its delete closed.
+    # A restored page's parse record, the episodes its delete closed and the rests_on
+    # edges it ended.
     *_kept(
         ("knowledge.restore",),
         [
             *_seq("knowledge.app.anchoring._held_record", "document_parses"),
-            *_seq("knowledge.app.anchoring.revive", "document_marks"),
+            *_seq("knowledge.app.anchoring.revive", "document_links", "document_marks"),
         ],
         _CH_ROWS,
     ),
+    # The address's privacy-removal records: a restore answers `purged` for a document a
+    # removal took.
+    *_kept(
+        ("knowledge.restore",),
+        _seq("knowledge.store.document_removals._by_hashes", "document_removals"),
+        _CH_ROWS,
+    ),
+    # The edges of the decisions the cascade retired with the document, which a restore
+    # brings back.
+    *_kept(("knowledge.restore",), ["final:decision_sources"], _CH_FINAL),
     # The namespace's anchor rules, read by a parse, and the review rules a read words
     # protection from: a reader's read of the rules is not sequential.
     *_kept(("knowledge.add", "knowledge.get"), ["final:document_rules"], _CH_FINAL),
@@ -478,7 +489,6 @@ P_KEPT: tuple[Kept, ...] = (
             "memory_chunks",
             "memory_code_links",
             "memory_embeddings",
-            "memory_extraction_queue",
             "memory_reinforcement",
             "memory_user_corrections",
             "session_summaries",
@@ -562,6 +572,8 @@ P_KEPT: tuple[Kept, ...] = (
                 "document_rules",
             ),
             *_seq("erasure.store.steps_lineage._scrub", "decision_sources", "documents"),
+            # the legal holds the steps work beside
+            *_seq("erasure.store.steps_held._read", "legal_holds"),
             *_seq("erasure.store.steps_discussion_turns._user_keys", "discussion_turns"),
             *_seq(
                 "erasure.store.steps_living_documents._user_keys",

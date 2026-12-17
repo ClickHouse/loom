@@ -38,6 +38,7 @@ import {
   parseAuditSubject,
   type AuditEntry,
 } from "../../api";
+import { hasAutoResolved } from "../../api/audit";
 import { curatorStatus, type CuratorDraft } from "../../api/curator";
 import { listReviewQueue } from "../../api/reviewQueue";
 import { CuratorPanel } from "./Curator";
@@ -74,12 +75,7 @@ import { callReason } from "../../lib/callReason";
 import { useOpReason } from "../../lib/useOpReason";
 import { GatedIconButton } from "../../components/ui/GatedIconButton";
 import { canCall } from "../../lib/canCall";
-import {
-  sharedHasAutoResolved,
-  sharedReviewCount,
-  sharedSkillDraftCount,
-  sharedUpstreamProbe,
-} from "../../lib/sharedReads";
+import { sharedReviewCount, sharedSkillDraftCount, sharedUpstreamProbe } from "../../lib/sharedReads";
 import { useRowNav } from "../../lib/useRowNav";
 import {
   acceptAdds,
@@ -487,14 +483,13 @@ export function ReviewQueue() {
     [identity.org, identity.namespace, allowed],
   );
   useAbortableEffect(
-    (_signal, live) => {
+    (signal, live) => {
       setProbedAuto(null);
       if (!autoReadable) {
         setAutoOpened(false);
         return;
       }
-      // The same question the sidebar asks, so the page and the sidebar share one read.
-      sharedHasAutoResolved({ org: identity.org, namespace: identity.namespace })
+      hasAutoResolved({ org: identity.org, namespace: identity.namespace }, { signal })
         .then((found) => {
           if (live()) setProbedAuto({ found, scope: scopeKey });
         })

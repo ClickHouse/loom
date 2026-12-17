@@ -42,8 +42,8 @@ export interface ListToolbarProps {
  * A list page's toolbar, the one element on the page that stays at the top as the list
  * scrolls. It is one fixed 48 px row (a 32 px Click UI field and 8 px around it): while
  * rows are selected, the selection and its actions take the search's place in the same
- * row, so the bar never grows over the rows beneath it. Below 680 px of toolbar space,
- * the actions fold into one "Actions" menu. Its bottom edge shows only once it is stuck, Click UI's 1 px
+ * row, so the bar never grows over the rows beneath it. Below 680 px of toolbar space (960 px
+ * for more than four actions), the actions fold into one "Actions" menu. Its bottom edge shows only once it is stuck, Click UI's 1 px
  * separator. `main` keeps a matching scroll padding (styles.css), so a row reached with
  * Tab is never hidden under it.
  */
@@ -65,6 +65,9 @@ export function ListToolbar({ label, search = true, children, count, selection }
   const actionsTrigger = useRef<HTMLButtonElement>(null);
   const Bar = search ? "search" : "div";
   const selecting = !!selection && selection.count > 0;
+  // Four labelled actions fit beside the selection in 680 px of toolbar; the Library's five
+  // take 934 px, so more than four fold below 960 px.
+  const wide = (selection?.actions.length ?? 0) > 4;
   const reasons = menuReasons(selection?.actions.map((a) => a.reason) ?? [], "list-toolbar-actions");
   const wasSelecting = useRef(selecting);
   useLayoutEffect(() => {
@@ -101,7 +104,7 @@ export function ListToolbar({ label, search = true, children, count, selection }
             <Button type="empty" htmlType="button" onClick={selection.onClear} aria-label="Clear selection">
               Clear
             </Button>
-            <div className="ml-auto hidden items-center gap-2 @min-[680px]:flex">
+            <div className={`ml-auto hidden items-center gap-2 ${wide ? "@min-[960px]:flex" : "@min-[680px]:flex"}`}>
               {selection.actions.map((a) => (
                 <Unavailable key={a.label} reason={a.reason}>
                   <Button
@@ -117,7 +120,7 @@ export function ListToolbar({ label, search = true, children, count, selection }
                 </Unavailable>
               ))}
             </div>
-            <div className="ml-auto @min-[680px]:hidden">
+            <div className={`ml-auto ${wide ? "@min-[960px]:hidden" : "@min-[680px]:hidden"}`}>
               <Dropdown modal={false}>
                 <MenuTrigger>
                   <Button ref={actionsTrigger} type="secondary" htmlType="button" iconRight="chevron-down">
