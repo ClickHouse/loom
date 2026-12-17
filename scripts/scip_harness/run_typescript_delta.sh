@@ -259,7 +259,7 @@ JSONEOF
   # member's merge reads — is not one member's to lose, so its failure fails the
   # pass. With SCIP_STOP_ON_FAILED_DOCUMENT=1, a member killed by a signal, or a
   # pass whose every member failed, the pass fails too.
-  local kind run own excl arg i runs=() owns=() exclusive=() parts=() merge_args=() known_args=() t rc
+  local kind run own excl arg i runs=() owns=() exclusive=() emitters=() parts=() merge_args=() known_args=() t rc
   local -a pair_run=() pair_member=() failed_runs=() run_ok=()
   for t in "${ALL_PROJECTS[@]}"; do
     known_args+=(--known-project "$t")
@@ -284,6 +284,13 @@ JSONEOF
         runs[run]=$arg
         owns[run]=$own
         exclusive[run]=$excl
+        ;;
+      emitter)
+        # The project that actually emitted a run's documents, when a merge
+        # pair follows another member's reference walk into it.
+        plan_field run "an emitter record"
+        plan_field arg "an emitter record"
+        emitters[run]=$arg
         ;;
       merge)
         # One merge input per (run, member) pair: the merge keeps the documents
@@ -354,6 +361,7 @@ JSONEOF
       *" ${pair_run[i]} "*) continue ;;
     esac
     merge_args+=(--project "${pair_member[i]}")
+    merge_args+=(--emitter "${emitters[${pair_run[i]}]:-${pair_member[i]}}")
     parts+=("$WORK/index.part.${pair_run[i]}.scip")
   done
   if [[ ${#failed_runs[@]} -gt 0 ]]; then

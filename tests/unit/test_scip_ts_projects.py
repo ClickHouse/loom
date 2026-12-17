@@ -1610,3 +1610,53 @@ def test_filter_reads_base_only_for_config_names(tmp_path: Path) -> None:
     assert run("fixtures/rows.json") == []
     # an explicit member config keeps its BASE content whatever it is named
     assert run("app/build.json") == ["app/build.json", "other"]
+
+
+def test_delta_config_only_rebuild_includes_competing_outside_emitters(
+    tmp_path: Path,
+) -> None:
+    """alpha and zeta both include ../shared/**/*.ts; changing only zeta's
+    tsconfig rebuilds its whole index, so a delta selecting zeta alone would
+    convert zeta's shared copy and overwrite alpha's preferred rows. The
+    competing emitter alpha must be selected too."""
+    projects = ["alpha", "zeta"]
+    shared_include = ["src", "../shared/**/*.ts"]
+    alpha_config = {
+        "include": shared_include,
+        "compilerOptions": {"paths": {"lib": ["./lib.ts"]}},
+    }
+    zeta_config = {
+        "include": shared_include,
+        "compilerOptions": {"strict": True, "paths": {"lib": ["./lib.ts"]}},
+    }
+    _write(tmp_path, "alpha/tsconfig.json", json.dumps(alpha_config))
+    _write(tmp_path, "zeta/tsconfig.json", json.dumps(zeta_config))
+    _write(tmp_path, "shared/util.ts", 'import { helper } from "lib";\n')
+    assert select_projects_for_delta(projects, ["zeta/tsconfig.json"], checkout=tmp_path) == [
+        "alpha",
+        "zeta",
+    ]
+    # an ordinary TypeScript change still narrows to its own member
+    assert select_projects_for_delta(projects, ["zeta/src/z.ts"], checkout=tmp_path) == ["zeta"]
+
+
+def test_delta_glob_star_at_component_start_never_consumes_a_leading_dot(
+    tmp_path: Path,
+) -> None:
+    """A component-start star is optional (so *foo.ts names foo.ts) but TS
+    still rejects a dot-leading name: the literal dot after the star in
+    `*.helper.ts` cannot consume `.helper.ts`."""
+    projects = ["packages/app", "packages/other"]
+    _write(
+        tmp_path,
+        "packages/app/tsconfig.json",
+        json.dumps({"include": ["src", "../../shared/*.helper.ts"]}),
+    )
+    _write(tmp_path, "packages/other/tsconfig.json", json.dumps({"include": ["src"]}))
+    assert select_projects_for_delta(projects, ["shared/.helper.ts"], checkout=tmp_path) == []
+    assert not _MOD._entry_matches("shared/.helper.ts", "shared/*.helper.ts")
+    assert _MOD._entry_matches("shared/x.helper.ts", "shared/*.helper.ts")
+    assert _MOD._entry_matches("shared/foo.ts", "shared/*foo.ts")
+    assert not _MOD._entry_matches("shared/.foo.ts", "shared/*foo.ts")
+    assert _MOD._entry_matches("shared/foo.ts", "shared/*.ts")
+    assert not _MOD._entry_matches("shared/.ts", "shared/*.ts")

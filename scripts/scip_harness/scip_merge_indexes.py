@@ -7,8 +7,12 @@ appears once. When --project is given for each input, a document is taken
 from the member that uniquely owns it (the longest matching project
 scope); that drops copies a dependent emitted by following TypeScript
 project references. A document outside every member's directory is kept from
-the member that emitted it; if more than one member emitted it, the first by
-member path wins, so a delta and a full pass keep the same copy. Sibling
+the project that emitted it; if more than one project emitted it, the first by
+member path wins, so a delta and a full pass keep the same copy. The emitting
+project is kept separate from the member whose reference walk followed it
+(`--emitter`): a referenced project's part enters the merge under the member's
+`--project`, but its outside documents still carry the emitting project's name.
+Sibling
 tsconfigs in the same directory share a scope, so each keeps the documents it
 emitted and a path present in more than one of those indexes keeps the last
 copy. Metadata is taken from
@@ -177,10 +181,13 @@ def merge_indexes(
     output: Path,
     projects: list[str] | None = None,
     known_projects: list[str] | None = None,
+    emitters: list[str] | None = None,
 ) -> set[bytes]:
     """Write the merged index; return the raw paths whose document it holds."""
     if projects is not None and len(projects) != len(paths):
         raise SystemExit("--project count must match the number of indexes")
+    if emitters is not None and len(emitters) != len(paths):
+        raise SystemExit("--emitter count must match the number of indexes")
     # The plan names a member as argv text, where a directory whose name is not UTF-8
     # arrives surrogate-escaped; a document's raw bytes decoded with `surrogateescape`
     # are the same spelling. Ownership compares the two in that key, so two members that
@@ -200,6 +207,7 @@ def merge_indexes(
         if not data:
             continue
         project = projects[i] if projects is not None else None
+        emitter = emitters[i] if emitters is not None else project
         try:
             for field, payload in _top_level_records(data):
                 if field == _METADATA and not has_payload:
@@ -218,9 +226,12 @@ def merge_indexes(
                             documents[raw] = payload
                     else:
                         # Outside every member's directory: keep the copy from
-                        # the first member by path, independent of merge order,
-                        # so a delta and a full pass keep the same document.
-                        member = posix_path(project)
+                        # the first emitting project by path, independent of
+                        # merge order, so a delta and a full pass keep the same
+                        # document. The emitter is the project that actually
+                        # emitted the part, not the member whose reference walk
+                        # brought it into this merge.
+                        member = posix_path(emitter if emitter is not None else project)
                         chosen = outside_members.get(raw)
                         if chosen is None or member < chosen:
                             outside_members[raw] = member
@@ -279,6 +290,13 @@ def main(argv: list[str] | None = None) -> int:
         "was not indexed in this run",
     )
     parser.add_argument(
+        "--emitter",
+        action="append",
+        default=[],
+        help="project that emitted the corresponding index (same order); the "
+        "outside-document tie-break uses it instead of --project",
+    )
+    parser.add_argument(
         "--failed-project",
         action="append",
         default=[],
@@ -298,7 +316,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     projects = args.project or None
     known = args.known_project or None
-    kept = merge_indexes(args.indexes, args.output, projects, known)
+    emitters = args.emitter or None
+    kept = merge_indexes(args.indexes, args.output, projects, known, emitters)
     if args.failed_paths is not None:
         # git prints a name that is not UTF-8 as its raw bytes. The candidate list is
         # NUL-separated (`git ls-files -z`): a name holding a tab or a newline rides it

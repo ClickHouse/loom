@@ -96,7 +96,17 @@ def _glob_regex(pattern: str) -> re.Pattern[str]:
                 parts.append(f"(?:{_IMPLICIT_EXCLUDE}[^./][^/]*/)*{_IMPLICIT_EXCLUDE}[^./][^/]*")
                 i += 2
             elif pattern[i] == "*":
-                parts.append("(?:[^./][^/]*)?" if at_component_start else "[^/]*")
+                # A component-start `*` may match nothing (`*foo.ts` names
+                # `foo.ts`), but a wildcard-led component cannot match a
+                # dot-leading name: `*.helper.ts` leaves `.helper.ts` alone.
+                # A double-star run at the component start keeps the earlier
+                # component-glob shape (`**.ts` still names `.helper.ts`).
+                if at_component_start and not pattern.startswith("**", i):
+                    parts.append("(?=[^./])[^/]*")
+                elif at_component_start:
+                    parts.append("(?:[^./][^/]*)?")
+                else:
+                    parts.append("[^/]*")
                 i += 1
             elif pattern[i] == "?":
                 parts.append("[^./]" if at_component_start else "[^/]")
@@ -292,13 +302,16 @@ class ProjectRun(NamedTuple):
     `own` says the member ran alone in a single process before, so an empty run
     is still a failure; it is one question. `exclusive` says the run is a
     member's own project that no other member's merge reads, so a failure takes
-    only that member's rows: another question, asked of the merge's pairs."""
+    only that member's rows: another question, asked of the merge's pairs.
+    `emitter` names the project that actually emitted the run's documents,
+    separate from the member whose reference walk followed it into the merge."""
 
     target: str
     config: Path
     drop_references: bool = False
     own: bool = False
     exclusive: bool = False
+    emitter: str = ""
 
 
 def _indexer_config(checkout: Path, root: str) -> Path:
@@ -573,9 +586,19 @@ def plan_project_runs(
             if config not in run_of:
                 run_of[config] = len(runs)
                 target_of_run = member_of.get(config, root)
+                emitter = (
+                    target_of_run
+                    if config in member_of
+                    else _emitting_project(checkout, config, root)
+                )
                 run = _project_run(checkout, target_of_run, config, has_references)
                 # Only a member without references ran alone before: an empty one failed then too.
-                runs.append(run._replace(own=config in member_of and not run.drop_references))
+                runs.append(
+                    run._replace(
+                        own=config in member_of and not run.drop_references,
+                        emitter=emitter,
+                    )
+                )
                 own_config.append(config in member_of)
             merge.append((run_of[config], target))
     readers: dict[int, set[str]] = {}
@@ -587,6 +610,18 @@ def plan_project_runs(
             exclusive=own_project and len(readers.get(index, ())) == 1
         )
     return runs, merge
+
+
+def _emitting_project(checkout: Path, config: Path, root: str) -> str:
+    """A referenced project that is not a member, named by its config relative
+    to the checkout (a directory member by its directory) for merge tie-breaks."""
+    try:
+        rel = config.relative_to(checkout)
+    except ValueError:
+        return posix_path(str(root))
+    if rel.name == "tsconfig.json" and str(rel.parent) != ".":
+        return posix_path(str(rel.parent))
+    return posix_path(str(rel))
 
 
 def _project_run(checkout: Path, target: str, config: Path, has_references: bool) -> ProjectRun:
@@ -630,8 +665,9 @@ def write_plan(
     `("config", path)` for each file written, `("index", run, target, own, exclusive)`
     for each run (own is 1 for a member that ran alone before, whose empty run still
     fails the pass; exclusive is 1 for a member's own project no other member's merge
-    reads, whose failure is that member's alone) and `("merge", run, member)` in merge
-    order.
+    reads, whose failure is that member's alone), `("emitter", run, project)` when a
+    run's documents enter a merge under another member's reference walk, and
+    `("merge", run, member)` in merge order.
 
     A field is a path — a member directory or a generated config — so the caller writes
     them NUL-terminated: a tab or a newline in a directory's name is a byte of the path,
@@ -656,6 +692,9 @@ def write_plan(
             path.unlink(missing_ok=True)
         raise
     records.extend(index)
+    for i, run in enumerate(runs):
+        if any(member != run.emitter for pair_run, member in merge if pair_run == i):
+            records.append(("emitter", str(i), run.emitter))
     records.extend(("merge", str(i), member) for i, member in merge)
     return records
 
@@ -833,6 +872,58 @@ def _base_config(checkout: Path, base_rev: str, relpath: str) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+def _outside_entry_prefix(pattern: str) -> str:
+    glob = _GLOB_CHARS.search(pattern)
+    return pattern if glob is None else pattern[: glob.start()]
+
+
+def _outside_entries_overlap(first: str, second: str) -> bool:
+    """Whether two outside include entries may name a common file. Compared by
+    their fixed prefixes: a shared prefix can overlap (a false positive only
+    adds a member), disjoint prefixes cannot."""
+    a = _outside_entry_prefix(first)
+    b = _outside_entry_prefix(second)
+    return not a or not b or a.startswith(b) or b.startswith(a)
+
+
+def _expand_competing_emitters(
+    projects: list[str],
+    selected: list[str],
+    outside: dict[str, list[str] | None],
+) -> list[str]:
+    """Include members whose outside includes can emit a file a selected member
+    emits: a whole selected index is converted on a config rebuild, so a
+    competing emitter left out could overwrite the preferred copy."""
+    chosen = set(selected)
+    grew = True
+    while grew:
+        grew = False
+        selected_entries: list[str] = []
+        unbounded = False
+        for project in chosen:
+            entries = outside[project]
+            if entries is None:
+                unbounded = True
+            else:
+                selected_entries.extend(entries)
+        for project in projects:
+            if project in chosen:
+                continue
+            entries = outside[project]
+            if entries == []:
+                continue
+            if entries is None:
+                competes = unbounded or bool(selected_entries)
+            else:
+                competes = unbounded or any(
+                    _outside_entries_overlap(a, b) for a in selected_entries for b in entries
+                )
+            if competes:
+                chosen.add(project)
+                grew = True
+    return [project for project in projects if project in chosen]
+
+
 def select_projects_for_delta(
     projects: list[str],
     changed_paths: list[str],
@@ -881,6 +972,12 @@ def select_projects_for_delta(
             for path in changed_paths
         )
     ]
+    if (
+        outside is not None
+        and selected
+        and any(is_member_config_change(path, projects) for path in changed_paths)
+    ):
+        selected = _expand_competing_emitters(projects, selected, outside)
     unowned_ts = [
         path
         for path in changed_paths

@@ -1088,3 +1088,59 @@ def test_merge_keys_external_symbols_on_the_payload_bytes(tmp_path: Path, monkey
         "scip-typescript npm lodash 1.0.0 `index.d.ts`/",
         "scip-typescript npm react 1.0.0 `index.d.ts`/",
     ]
+
+
+def test_merge_keeps_emitting_project_identity_in_the_plans_reference_order(
+    tmp_path: Path,
+) -> None:
+    """alpha references zeta and both compile shared/util.ts resolving `lib`
+    to their own helper. The actual plan runs zeta first and produces merge
+    pairs (0, alpha), (1, alpha), (0, zeta): the first part enters under
+    alpha's reference walk although zeta emitted it. The outside tie-break
+    must compare emitting projects (zeta, alpha, zeta), so alpha's preferred
+    copy wins rather than zeta's labelled alpha."""
+    ts_projects = _MOD._ts_projects
+    include = ["src", "../shared/**/*.ts"]
+    (tmp_path / "alpha").mkdir()
+    (tmp_path / "zeta").mkdir()
+    (tmp_path / "alpha/tsconfig.json").write_text(
+        json.dumps(
+            {
+                "include": include,
+                "compilerOptions": {"paths": {"lib": ["./lib.ts"]}},
+                "references": [{"path": "../zeta"}],
+            }
+        )
+    )
+    (tmp_path / "zeta/tsconfig.json").write_text(
+        json.dumps(
+            {
+                "include": include,
+                "compilerOptions": {"strict": True, "paths": {"lib": ["./lib.ts"]}},
+            }
+        )
+    )
+    runs, merge = ts_projects.plan_project_runs(tmp_path, ["alpha", "zeta"])
+    assert merge == [(0, "alpha"), (1, "alpha"), (0, "zeta")]
+    assert [run.emitter for run in runs] == ["zeta", "alpha"]
+    part_of_run = {}
+    for run in ("zeta", "alpha"):
+        part = tmp_path / f"{run}.scip"
+        part.write_bytes(_index_with_docs(["shared/util.ts"], [f"{run}.lib::helper"]))
+        part_of_run[run] = part
+    inputs = [part_of_run[runs[run].emitter] for run, _ in merge]
+    projects = [member for _, member in merge]
+    emitters = [runs[run].emitter for run, _ in merge]
+    out = tmp_path / "merged.scip"
+    _MOD.merge_indexes(
+        inputs,
+        out,
+        projects=projects,
+        known_projects=["alpha", "zeta"],
+        emitters=emitters,
+    )
+    merged = _scip_pb2().Index()
+    merged.ParseFromString(out.read_bytes())
+    assert {d.relative_path: d.text for d in merged.documents} == {
+        "shared/util.ts": "alpha.lib::helper"
+    }
