@@ -46,11 +46,20 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from typing import Any
 
+from server.code.domain.index.compiler_tiers import TIER_PRODUCERS, normalize_producer
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.settings import Settings, settings
 from server.settings.catalog import GIT_PROXY_IDENTITY
 
 logger = logging.getLogger("loom.code_index.repos")
+
+
+def tier_name(name: str) -> str:
+    """`name` as the compiler tier it names (`scip-typescript`, `TypeScript` and
+    `typescript` are one tier), or as written when it names none, such as the opt out
+    `none`."""
+    tier = normalize_producer(name)
+    return tier if tier in TIER_PRODUCERS else name
 
 
 @dataclass(frozen=True)
@@ -72,7 +81,8 @@ class RepoConfig:
     scip_checkout_dir: str = ""
     # Which compiler-tier producer indexes this entry's checkout: "clang", "typescript",
     # "go", "python" or "jvm". One per entry, like the checkout. '' reads it from the
-    # tree's build manifests (producer_inference).
+    # tree's build manifests (producer_inference). A tool name (`scip-go`) or another case
+    # is read as the tier.
     scip_producer: str = ""
     # Further compiler tiers over the same tree, each in its own checkout
     # (`checkout_for`) so two producers never move one working tree under each other:
@@ -155,6 +165,12 @@ class RepoConfig:
     # index it) or "external" (another Loom instance ships the index, and this deployment
     # starts no git for the entry).
     indexer: str = "local"
+
+    def __post_init__(self) -> None:
+        # every source of an entry (the JSON, a registry row, a branch) names a tier one way
+        object.__setattr__(self, "scip_producer", tier_name(self.scip_producer))
+        for field in ("scip_extra_producers", "scip_excluded_producers"):
+            object.__setattr__(self, field, tuple(tier_name(p) for p in getattr(self, field)))
 
     @property
     def label(self) -> str:

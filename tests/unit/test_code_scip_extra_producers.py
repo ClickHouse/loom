@@ -108,6 +108,39 @@ def test_the_entry_json_carries_the_extra_producers_and_the_projects(monkeypatch
     assert cfg.scip_ts_projects == ("frontend", "sdk/typescript")
 
 
+def test_a_tier_spelled_as_its_tool_is_that_tier(monkeypatch) -> None:
+    """An entry may spell a tier as its tool or in capitals. Loaded, it names the tier: the
+    TypeScript worker owns it with an empty published tree, it works in the entry's own
+    checkout, and the lists read the same way. A producer that names no tier stays the opt
+    out it is."""
+    from server.code.domain.index import repos
+    from server.settings import settings
+
+    entries = [
+        {
+            "namespace": "code-x",
+            "org": "o",
+            "repo": "o/x",
+            "scip_producer": "scip-typescript",
+            "scip_extra_producers": ["SCIP-GO"],
+            "scip_excluded_producers": ["scip-python"],
+        },
+        {"namespace": "code-y", "org": "o", "repo": "o/y", "scip_producer": "none"},
+    ]
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries))
+    ts, off = repos._configured_from_env(settings, {})
+    assert (ts.scip_producer, ts.scip_extra_producers, ts.scip_excluded_producers) == (
+        "typescript",
+        ("go",),
+        ("python",),
+    )
+    assert asyncio.run(worker_owns(_tree(), ts, "typescript")) is True
+    assert checkout_for(ts, "typescript") == ts.scip_checkout_dir
+    assert off.scip_producer == "none"
+    assert not asyncio.run(worker_owns(_tree("pyproject.toml"), off, "python"))
+    assert _cfg(scip_producer="C++").scip_producer == "clang"  # a registry row, a test config
+
+
 @pytest.mark.parametrize(
     ("producer", "path", "owned"),
     [
