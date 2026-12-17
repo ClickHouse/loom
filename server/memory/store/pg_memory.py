@@ -3653,9 +3653,9 @@ _STAMPED = (
     "j.committed_at >= to_timestamp(x.at) - interval '1 hour' "
     "AND j.committed_at < now() + interval '1 hour'"
 )
-# A revision's commit time. A carry-forward or a hold copies a row under its seq at its
-# own time, and a seq is read from such a copy alone only at or below its namespace's
-# floor, so there the row's `updated_at`, written with the commit, counts too.
+# A revision's commit time. A carry-forward copies a row under its seq at its own time, and
+# a seq is read from such a copy alone only at or below its namespace's floor, so there the
+# row's `updated_at`, written with the commit, counts too.
 _LINK_COMMITTED = (
     "least(j.committed_at, CASE WHEN j.seq <= x.floor "
     "THEN (j.payload->'row'->>'updated_at')::timestamp AT TIME ZONE 'UTC' END)"
@@ -3753,8 +3753,8 @@ def _watermarks_sql(source: str, limit_param: int) -> str:
     each capped at its `through`: one probe of memory_deliveries_owed and one of
     memory_deliveries_parked a namespace, each owing the memory row. Not `capture`'s
     published watermark, which waits for the search document too. A delivery's commit
-    time is its stamp, or its row's `updated_at` when earlier: a carry-forward or a hold
-    stamps a delivery later than its commit (as `oldest_owed_row_commit` counts it)."""
+    time is its stamp, or its row's `updated_at` when earlier: a carry-forward stamps a
+    delivery later than its commit (as `oldest_owed_row_commit` counts it)."""
     deliveries = (
         "least(d.committed_at, (j.payload->'row'->>'updated_at')::timestamp AT TIME ZONE "
         f"'UTC') AS committed_at FROM loom.memory_deliveries d "
