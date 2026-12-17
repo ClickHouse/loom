@@ -782,9 +782,13 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
             await current("n1", "k25", 30, str(uuid.uuid4()), sealed=True)
             await current("n1", "k26", 26, ids[26])
             await current("n1", "k26-restored", 31, ids[26])
+            # Generation 39 for every namespace of both orgs, n6's included, whose revisions
+            # come later.
             await conn.execute(
                 "INSERT INTO loom.scope_generations (org, scope, generation) "
-                "SELECT org, namespace, 39 FROM loom.memory_journal GROUP BY org, namespace"
+                "SELECT o, 'n' || i, 39 FROM unnest(ARRAY[$1, $2]) o, generate_series(1, 200) i",
+                ORG,
+                OTHER,
             )
             await conn.execute("ANALYZE loom.memory_deliveries")
             await conn.execute("ANALYZE loom.memory_journal")

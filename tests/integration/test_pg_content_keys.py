@@ -163,17 +163,20 @@ async def _seal(conn: Any) -> None:
             key,
         )
         for r in await conn.fetch(
-            "SELECT memory_key, row FROM loom.memory_current "
+            "SELECT agent, user_id, session_id, memory_key, row FROM loom.memory_current "
             "WHERE org = $1 AND namespace = $2 AND memory_id = $3",
             m["org"],
             m["namespace"],
             m["memory_id"],
         ):
             await conn.execute(
-                "UPDATE loom.memory_current SET row = $4 "
-                "WHERE org = $1 AND namespace = $2 AND memory_key = $3",
+                "UPDATE loom.memory_current SET row = $7 WHERE org = $1 AND namespace = $2 "
+                "AND agent = $3 AND user_id = $4 AND session_id = $5 AND memory_key = $6",
                 m["org"],
                 m["namespace"],
+                r["agent"],
+                r["user_id"],
+                r["session_id"],
                 r["memory_key"],
                 seal_row(r["row"], key),
             )
