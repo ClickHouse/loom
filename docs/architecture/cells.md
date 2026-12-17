@@ -953,13 +953,13 @@ each with one org, and placement already bounds them. The cell's own row in `loo
 holds an accepted fingerprint, `current`, and during a change a second, `next`. These rows
 and the cell heartbeat (the cell's Postgres table `loom.cell_heartbeats`) hold no memory
 content and are classified so for erasure. The heartbeat is a row keyed by the process's
-`instance_id`. Under the Postgres authority each beat of a server's `loom.instances` row
-starts the heartbeat's upsert in a task of its own, on its pool and committed after the
-local flush: a wait for a pooled connection holds no instance row, a beat starts none while
-the last one still waits, a stalled synchronous standby holds no beat, and the next beat
-rewrites a row a failover lost. The workers leader deletes rows an hour past their last
-beat, also in a task of its own. A ClickHouse-only process writes none, since no cell runs
-there. A workers child writes only the cell heartbeat, the same upsert. With `LOOM_CELL`
+`instance_id`. Under the Postgres authority a server's `loom.instances` row is in the cell's
+Postgres too, and each beat upserts both rows in one transaction, committed after the local
+flush, then reads the live rows, on the process's heartbeat connection, which no request
+takes: a pool full of requests holds no beat, a stalled synchronous standby holds none, and
+the next beat rewrites a row a failover lost. The workers leader deletes rows an hour past
+their last beat, in a task of its own. A ClickHouse-only process writes no cell row, since
+no cell runs there. A workers child writes only the cell heartbeat, pooled. With `LOOM_CELL`
 set, the child writes its first cell heartbeat after reading its cell state and before
 starting supervised work, then refreshes it every `LOOM_INSTANCE_HEARTBEAT_SECONDS`: a
 failed first write refuses boot, a missed later write is logged and retried on the next

@@ -3355,7 +3355,9 @@ full stop covers it.
      both serve, the requests and the model spend that N-1 replicas serve are in no
      meter row. A day is fully metered only when every process that served that day
      ran migration 172 or later, which billing checks by reading every row of
-     `loom.instances` hourly ([billing](../operations/billing.md#rolling-upgrades)).
+     `loom.instances` hourly, ClickHouse's KeeperMap under the ClickHouse authority and
+     the Postgres table under the Postgres authority
+     ([billing](../operations/billing.md#rolling-upgrades)).
      N-1 never reads the table, and its rows are counts with no content. A rollback
      leaves the table and its rows; nothing writes to it until N serves again, and the
      meter's metrics and alerts go silent with N's processes. No gate holds the rollout.

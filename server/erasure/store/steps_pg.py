@@ -1720,6 +1720,12 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "lengthened, and who set it, no memory content; copied once from the ClickHouse "
         "table at the first boot."
     ),
+    "loom.instances": (
+        "one heartbeat row per Loom process: build, schema version, fingerprints and host, "
+        "no tenant data; copied once from the ClickHouse KeeperMap at the first boot, and "
+        "the leader deletes a row an hour past its last beat but the newest of each schema "
+        "version."
+    ),
     "loom.suite_sends": (
         "a random token and a deadline per row; no content, and no build writes it."
     ),

@@ -29,7 +29,16 @@ import pytest
 
 from server.cli import cell as cell_cli
 from server.cli import cell_attach, cell_attach_pg, cell_prepare
-from server.core import cell, cell_probe, cell_sync, cell_triggers, instances, pg, pg_mirrors
+from server.core import (
+    cell,
+    cell_probe,
+    cell_sync,
+    cell_triggers,
+    instances,
+    pg,
+    pg_instances,
+    pg_mirrors,
+)
 from server.core import ch as ch_core
 from server.core.cell_ch import Refusal, Refused
 from server.core.schema import pg_migrate
@@ -205,10 +214,8 @@ async def cell_stores(
         rows = await real_live(ch, all_deployments=all_deployments)
         return [r for r in rows if r["instance_id"] in ids]
 
-    async def read_recent(
-        ch: Any, *, window_s: float, since: str | None = None
-    ) -> list[dict[str, Any]]:
-        rows = await real_recent(ch, window_s=window_s, since=since)
+    async def read_recent(*, window_s: float, since: Any = None) -> list[dict[str, Any]]:
+        rows = await real_recent(window_s=window_s, since=since)
         return [r for r in rows if r["instance_id"] in ids]
 
     stores = {"ch": ch, "ids": ids, "tag": tag, "deployment": deployment, "db": cell_db}
@@ -251,31 +258,26 @@ async def cell_stores(
     finally:
         cell.set_deployment_id("")
         await _close_cell_stores(
-            ch, deployment, ids, tag, (cell_dsn, cell_db), (router_dsn, router_db), sys.exception()
+            ch, deployment, tag, (cell_dsn, cell_db), (router_dsn, router_db), sys.exception()
         )
 
 
 async def _close_cell_stores(
     ch: Any,
     deployment: str,
-    ids: list[str],
     tag: str,
     cell_database: tuple[str, str],
     router_database: tuple[str, str],
     first: BaseException | None,
 ) -> None:
-    # Every operation owns an exact database, deployment, heartbeat id or org prefix.
+    # Every operation owns an exact database, deployment or org prefix.
     cleanup = [
         ch.execute(
             "ALTER TABLE loom.storage_authority DELETE WHERE deployment_id = {d:String} "
             "SETTINGS mutations_sync = 2",
             {"d": deployment},
         ),
-        # The cell rows go with the cell's database.
-        ch.execute(
-            f"ALTER TABLE {instances.TABLE} DELETE WHERE has({{ids:Array(String)}}, instance_id)",
-            {"ids": ids},
-        ),
+        # The instance and cell rows go with the cell's database.
         _delete_mirror_rows(ch, tag),
         ch.disconnect(),
         pg.close_pool(),
@@ -333,14 +335,14 @@ async def _beat(
     **keys: Any,
 ) -> None:
     """One process's heartbeat rows, as `instances.tick` writes them."""
-    ch = stores["ch"]
     if instance_id not in stores["ids"]:
         stores["ids"].append(instance_id)
-    await ch.insert(
-        instances.TABLE, [{**instances.row(stopped=stopped), "instance_id": instance_id}]
-    )
-    if cell_name is not None:
-        await pg.execute(instances._UPSERT_CELL, instance_id, cell_name, mode, _value(**keys))
+    async with pg.transaction() as conn:
+        await pg_instances.upsert(
+            conn, {**instances.row(stopped=stopped), "instance_id": instance_id}
+        )
+        if cell_name is not None:
+            await conn.execute(instances._UPSERT_CELL, instance_id, cell_name, mode, _value(**keys))
 
 
 async def _prepare(stores: dict[str, Any], network: _Network) -> None:

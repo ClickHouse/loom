@@ -154,6 +154,10 @@ RESERVED_CONNECTIONS = 2
 # its mirror latch proofs (`latch_proof_place`), which take it in turn: a pool full of
 # requests never refuses the proof that admits them
 LATCH_PROOF_CONNECTIONS = 1
+# not a setting: the pooled connection a server process opens beside pg_pool_max_size for
+# its instance heartbeat (`heartbeat_place`): a pool full of requests never ages its row out
+# of the live window (`server.core.instances`)
+HEARTBEAT_CONNECTIONS = 1
 
 
 def _reserved_now() -> int:
@@ -182,16 +186,45 @@ _class_places_by_loop: weakref.WeakKeyDictionary[
 _idle_locks_by_loop: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, list[_IdleLock]] = (
     weakref.WeakKeyDictionary()
 )
-# Per event loop, the places of the mirror latch proofs (`latch_proof_place`), and whether
-# the running task holds one: its pooled connection then takes no request place.
-_latch_proof_places_by_loop: weakref.WeakKeyDictionary[
-    asyncio.AbstractEventLoop, asyncio.Semaphore
-] = weakref.WeakKeyDictionary()
-_on_latch_proof_place: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "loom_pg_latch_proof_place", default=False
-)
-# The latch proofs holding their place now, over every loop (`pool_reading`).
-_latch_proofs_in_use = 0
+
+
+class _OwnConnection:
+    """Pooled connections a server process opens beside pg_pool_max_size for one kind of
+    work, which takes them in turn and no request takes. `place()` holds one for the block,
+    waited for as long as it takes (the caller bounds the wait); the block's one pooled
+    connection then takes no request place (`_acquire`). `in_use` counts the places held
+    over every loop (`pool_reading`); the places are per event loop, as the pools are."""
+
+    def __init__(self, name: str, connections: int) -> None:
+        self.connections = connections
+        self.in_use = 0
+        self.held: contextvars.ContextVar[bool] = contextvars.ContextVar(
+            f"loom_pg_{name}_place", default=False
+        )
+        self._places_by_loop: weakref.WeakKeyDictionary[
+            asyncio.AbstractEventLoop, asyncio.Semaphore
+        ] = weakref.WeakKeyDictionary()
+
+    @asynccontextmanager
+    async def place(self) -> AsyncIterator[None]:
+        loop = asyncio.get_running_loop()
+        places = self._places_by_loop.get(loop)
+        if places is None:
+            places = self._places_by_loop[loop] = asyncio.Semaphore(self.connections)
+        async with places:
+            self.in_use += 1
+            token = self.held.set(True)
+            try:
+                yield
+            finally:
+                self.held.reset(token)
+                self.in_use -= 1
+
+
+_LATCH_PROOF = _OwnConnection("latch_proof", LATCH_PROOF_CONNECTIONS)
+_HEARTBEAT = _OwnConnection("heartbeat", HEARTBEAT_CONNECTIONS)
+_OWN_CONNECTIONS = (_LATCH_PROOF, _HEARTBEAT)
+
 # Refusals by kind (pool, short, long, proof) since the process started.
 _overloaded: dict[str, int] = {"pool": 0, "short": 0, "long": 0, "proof": 0}
 
@@ -234,9 +267,13 @@ def answer_request() -> None:
 
 
 def leave_request(ctx: contextvars.Context) -> contextvars.Context:
-    """`ctx` for a task that outlives its request: background waits, no reservation."""
+    """`ctx` for a task that outlives its request: background waits, no reservation, and
+    no place of a latch proof or the heartbeat, so a task started inside one takes a
+    request place."""
     ctx.run(_answering.set, False)
     ctx.run(_reserved.set, None)
+    for own in _OWN_CONNECTIONS:
+        ctx.run(own.held.set, False)
     return ctx
 
 
@@ -274,25 +311,18 @@ def _pool_places() -> TenantPool:
     return places
 
 
-@asynccontextmanager
-async def latch_proof_place() -> AsyncIterator[None]:
-    """One of the `LATCH_PROOF_CONNECTIONS` places for a mirror latch proof
-    (`server.knowledge.store.pg_mirror_latch`), held for the block and waited for as long
-    as it takes: the caller bounds the wait. The block's one pooled connection counts
-    against this place instead of a request place, so the pool always has it."""
-    global _latch_proofs_in_use
-    loop = asyncio.get_running_loop()
-    places = _latch_proof_places_by_loop.get(loop)
-    if places is None:
-        places = _latch_proof_places_by_loop[loop] = asyncio.Semaphore(LATCH_PROOF_CONNECTIONS)
-    async with places:
-        _latch_proofs_in_use += 1
-        token = _on_latch_proof_place.set(True)
-        try:
-            yield
-        finally:
-            _on_latch_proof_place.reset(token)
-            _latch_proofs_in_use -= 1
+def latch_proof_place() -> AbstractAsyncContextManager[None]:
+    """The place of a mirror latch proof (`server.knowledge.store.pg_mirror_latch`), held
+    for the block: its one pooled connection counts against this place instead of a
+    request place, so the pool always has it."""
+    return _LATCH_PROOF.place()
+
+
+def heartbeat_place() -> AbstractAsyncContextManager[None]:
+    """The place of this process's instance heartbeat (`server.core.instances`), held for
+    the beat's own statements: its pooled connections count against this place instead of
+    a request place, so a pool full of requests never holds a beat."""
+    return _HEARTBEAT.place()
 
 
 def _class_caps() -> dict[str, int]:
@@ -326,8 +356,9 @@ def pool_reading() -> dict[str, Any]:
     dedicated sessions by class (`dedicated`: each class's `in_use`, `max` and `idle_locks`,
     the idle lock sessions inside `in_use`, short only) and its refusals by kind
     (`overloaded_total`): a snapshot, no store touched. `latch_proof_in_use` and
-    `latch_proof_max` report the latch proof connection on its own: `size` counts it,
-    `in_use` and `max` do not."""
+    `latch_proof_max` report the latch proof connection on its own, and `heartbeat_in_use`
+    and `heartbeat_max` the heartbeat connection: `size` counts them, `in_use` and `max` do
+    not."""
     pools = list(_pools.values())
     pooled = list(_pool_places_by_loop.values())
     classes = list(_class_places_by_loop.values())
@@ -339,8 +370,10 @@ def pool_reading() -> dict[str, Any]:
         "idle": sum(p.get_idle_size() for p in pools),
         "size": sum(p.get_size() for p in pools),
         "max": _pool_size(),
-        "latch_proof_in_use": _latch_proofs_in_use,
+        "latch_proof_in_use": _LATCH_PROOF.in_use,
         "latch_proof_max": LATCH_PROOF_CONNECTIONS if tenant_pool.serving() else 0,
+        "heartbeat_in_use": _HEARTBEAT.in_use,
+        "heartbeat_max": HEARTBEAT_CONNECTIONS if tenant_pool.serving() else 0,
         "dedicated": {
             name: {
                 "in_use": sum(c[name].in_use for c in classes),
@@ -551,12 +584,12 @@ async def _pool_for_loop() -> Any:
                     settings.pg_dsn,
                     min_size=settings.pg_pool_min_size,
                     # A server process can open the 2 reserved connections, which its
-                    # places use only while LOOM_TENANT_POOL_RESERVE is above 0, and one
-                    # for its latch proofs (`latch_proof_place`), which only a server
-                    # process runs.
+                    # places use only while LOOM_TENANT_POOL_RESERVE is above 0, one for
+                    # its latch proofs (`latch_proof_place`) and one for its instance
+                    # heartbeat (`heartbeat_place`), which only a server process runs.
                     max_size=settings.pg_pool_max_size
                     + (
-                        RESERVED_CONNECTIONS + LATCH_PROOF_CONNECTIONS
+                        RESERVED_CONNECTIONS + LATCH_PROOF_CONNECTIONS + HEARTBEAT_CONNECTIONS
                         if tenant_pool.serving()
                         else 0
                     ),
@@ -592,22 +625,20 @@ async def _keep_session(conn: Any) -> None:
 async def _acquire(pool: Any) -> AsyncIterator[Any]:
     """A pooled connection. The wait for a free one is bounded by `acquire_wait_s` and
     answers PgPoolBusyError; opening one (connect, codecs) by the statement timeout, and
-    its failure is an outage. A task that holds a `latch_proof_place` takes no request
-    place."""
+    its failure is an outage. A task that holds a `latch_proof_place` or the
+    `heartbeat_place` takes no request place."""
     _check_process()
-    on_latch_proof = _on_latch_proof_place.get()
+    own_place = any(own.held.get() for own in _OWN_CONNECTIONS)
     places = _pool_places()
     key = tenant_pool.current_key()
     started = time.monotonic()
-    if not on_latch_proof and not await places.enter(acquire_wait_s(), key):
+    if not own_place and not await places.enter(acquire_wait_s(), key):
         # A wait that got no connection counts too: it is what an exhausted pool costs.
         request_work.note_pg_wait((time.monotonic() - started) * 1000)
         _overloaded["pool"] += 1
         raise PgPoolBusyError("every pooled Postgres connection of this process is in use")
-    # The proof's place is its holder's to give back.
-    give: Callable[[], None] = (
-        (lambda: None) if on_latch_proof else functools.partial(places.give, key)
-    )
+    # An own connection's place is its holder's to give back.
+    give: Callable[[], None] = (lambda: None) if own_place else functools.partial(places.give, key)
     conn = None
     try:
         with _opening_scope() as gate:

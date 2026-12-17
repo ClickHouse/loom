@@ -133,8 +133,8 @@ async def _read_rows(conn: Any, *, count_tenancy: bool = True) -> _CellRows:
 
 
 async def _read_beats(ch: Any, conn: Any) -> list[_Beat]:
-    """Every live process sharing this ClickHouse, with its heartbeat row if it wrote one
-    (in this cell's Postgres, read on `conn`)."""
+    """Every live process beating into this cell's Postgres, with its heartbeat row if it
+    wrote one (read on `conn`)."""
     from server.core import instances
 
     live = await instances.read_live(ch, all_deployments=True)

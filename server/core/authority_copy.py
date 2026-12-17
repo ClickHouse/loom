@@ -41,6 +41,7 @@ TABLE_CLASSES: Mapping[str, str] = {
     "namespace_types": "empty by design",
     "org_retention": "empty by design",
     "sql_access": "empty by design",
+    "instances": "empty by design",
     "memory_current": "copied, scope unit",
     "memory_revisions": "copied, scope unit",
     "memory_deliveries": "empty by design",

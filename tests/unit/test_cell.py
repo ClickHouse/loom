@@ -747,35 +747,17 @@ def test_a_clickhouse_only_tick_builds_no_cell_row(monkeypatch: pytest.MonkeyPat
     assert (written, called) == ([instances.TABLE], [])
 
 
-def test_a_failed_instance_beat_still_writes_the_cell_beat(monkeypatch: pytest.MonkeyPatch) -> None:
-    written: list[str] = []
-
-    class _CH:
-        async def insert(self, table: str, rows: list) -> None:
-            raise ConnectionError("keeper")
-
-    async def _nothing(*_a, **_k) -> None:
-        return None
-
-    monkeypatch.setattr(settings, "storage_authority", "postgres")
-    monkeypatch.setattr(instances.deployment_config, "check", _nothing)
-    monkeypatch.setattr(pg, "transaction", _transactions(written.append))
-    asyncio.run(_with_its_tasks(instances.tick(_CH(), term=None)))
-    assert written == [instances.org_registry.LOCAL_COMMIT, instances._UPSERT_CELL]
-
-
 @pytest.mark.parametrize("failing", ["loom.instances", "loom.cell_heartbeats"])
 def test_a_failed_sweep_leaves_the_other_tables_sweep_to_run(
     monkeypatch: pytest.MonkeyPatch, failing: str
 ) -> None:
-    """The instance keys in ClickHouse and, under the Postgres authority, the cell rows."""
+    """Under the Postgres authority the instance rows and the cell rows, both in Postgres:
+    no ClickHouse statement."""
     swept: list[str] = []
 
     class _CH:
         async def execute(self, sql: str) -> None:
-            swept.append(sql.split()[2])
-            if failing in sql:
-                raise ConnectionError("keeper")
+            raise AssertionError(sql)
 
     async def _execute(sql: str, *_args) -> str:
         swept.append(sql.split()[2])

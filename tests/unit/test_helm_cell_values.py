@@ -25,13 +25,14 @@ def test_the_cell_values_gate_passes() -> None:
     helm_cell_values.main()
 
 
-async def test_a_postgres_cell_web_process_opens_the_9_connections_the_chart_counts(
+async def test_a_postgres_cell_web_process_opens_the_10_connections_the_chart_counts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The Postgres cell's sizes, loaded as its web pods load them, give a serving process
     the caps server/core/pg.py keeps: the pool it opens, with the tenant reserve's
-    connections and the latch proof connection, and its short, long, retirement proof and
-    listen sessions. They add up to 9, the chart's figure a process. The election's session
+    connections, the latch proof connection and the heartbeat connection, and its short,
+    long, retirement proof and listen sessions. They add up to 10, the chart's figure a
+    process. The election's session
     is counted once for the release: the lease holder alone opens it."""
     overlays = helm_cell_values.POSTGRES_CELL
     cell = helm_cell_values.postgres_cell(render(*overlays, *sets(helm_cell_values.bucket_set())))
@@ -56,7 +57,7 @@ async def test_a_postgres_cell_web_process_opens_the_9_connections_the_chart_cou
     dedicated = pg.pool_reading()["dedicated"]
     election = dedicated.pop("election")
     connections = await opened_max_size(monkeypatch) + sum(c["max"] for c in dedicated.values())
-    assert connections == helm_cell_values.PROCESS_CONNECTIONS == 9
+    assert connections == helm_cell_values.PROCESS_CONNECTIONS == 10
     assert election["max"] == helm_cell_values.ELECTION == 1
     assert cell.pod_figure == connections * int(cell.env["LOOM_WEB_WORKERS"])
 
