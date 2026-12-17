@@ -762,15 +762,21 @@ async def _sent(args: argparse.Namespace, agent: Agent, body: dict[str, Any]) ->
     if args.json:
         print(json.dumps(dict(answer), indent=2, default=str))
     else:
-        print(line(review_text(args.action, answer, namespace=args.namespace)))
+        text = review_text(
+            args.action, answer, namespace=args.namespace, session=session_words(args)
+        )
+        print(line(text))
     print_notes(dict(answer))
     return 0
 
 
-def review_text(action: str, answer: Mapping[str, Any], *, namespace: str = "") -> str:
+def review_text(
+    action: str, answer: Mapping[str, Any], *, namespace: str = "", session: Sequence[str] = ()
+) -> str:
     """What a sent review did, in words: who the confirm or correction is recorded under
     and the check flags it marked as checked, that the decision was marked wrong and how
-    to withdraw the mark, that it was reopened, or that the confirmation was withdrawn."""
+    to withdraw the mark (a command with the run's `session` options), that it was
+    reopened, or that the confirmation was withdrawn."""
     if action == "withdraw":
         if answer.get("reopened"):
             return REOPENED_AS_ADMIN if answer.get("as_admin") else REOPENED_TEXT
@@ -778,8 +784,8 @@ def review_text(action: str, answer: Mapping[str, Any], *, namespace: str = "") 
     if action == "reject":
         mid = str(answer.get("memory_id") or "")
         ns = namespace or str(answer.get("namespace") or "")
-        undo = f"loom review withdraw {mid} --namespace {ns} --apply"
-        return f"Marked as wrong. Withdraw the mark with: {undo}"
+        words = ["loom", "review", "withdraw", mid, *option("--namespace", ns), "--apply"]
+        return f"Marked as wrong. Withdraw the mark with: {printed_command(words, session)}"
     actor = str(answer.get("actor") or "")
     if actor.startswith("process:"):
         return f"Checked by {actor_text(actor)}."

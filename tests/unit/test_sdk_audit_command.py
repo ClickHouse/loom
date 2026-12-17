@@ -178,13 +178,17 @@ def test_no_row_exits_1(wired: Any, capsys: pytest.CaptureFixture[str]) -> None:
 def test_a_zoom_link_with_no_row_says_to_check_by_day(
     wired: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    wired(SOURCES, _page([]))
+    wired(SOURCES, _page([]), SOURCES, _page([]))
     code, out, _ = _run(capsys, "https://acme.zoom.us/rec/share/abc", "--namespace", "legal")
     assert code == 1
     assert out.strip() == (
         "Zoom links can't be matched to a stored transcript. Check by meeting day instead: "
         "loom audit document --source NAME --day YYYY-MM-DD --namespace NS"
     )
+    # The command to run instead carries the session options the run was given.
+    link = "https://acme.zoom.us/rec/share/abc"
+    code, out, _ = _run(capsys, link, "--namespace", "legal", "--org", "acme")
+    assert out.strip().endswith("--namespace NS --org acme")
 
 
 def test_a_server_that_ignores_the_document_exits_2(

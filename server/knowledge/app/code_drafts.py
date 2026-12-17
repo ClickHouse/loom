@@ -32,7 +32,7 @@ CODE_DRAFT_READER_MIGRATION: Final = 252
 ROUTE: Final = "internal:code_draft"
 
 # The most addresses `purpose_lines` reads a call: an index page's modules.
-PURPOSE_LINES_MAX: Final = 500
+PURPOSE_LINES_MAX: Final = 500  # not a setting: equals draft_doc.INDEX_MODULES_MAX
 
 CodeDraftOutcome = Literal["draft", "unchanged", "conflict"]
 

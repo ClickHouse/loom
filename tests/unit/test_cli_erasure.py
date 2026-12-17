@@ -513,6 +513,20 @@ def test_erase_sends_the_removal_request_it_answers(
     assert "report_id" not in speaker_request_from_preview(preview, **call)
 
 
+def test_erase_names_the_session_of_its_run_and_prints_the_notes(
+    erase_spy: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """Fails when the status command it prints acts on the default session's org, or when
+    what the server did not apply goes unsaid."""
+    path = _saved(tmp_path, _answer(FULL))
+    erase_spy({"erasure_id": "3f1c", "ignored_args": ["report_id"]})
+    argv = ("--preview-file", str(path), "--requester", "r", "--keep-preview")
+    code, out, err = _erase(capsys, *argv, "--org", "acme", "--confirm", "erase")
+    assert code == 0
+    assert out.splitlines()[-1].endswith("Follow it with: loom erasure status 3f1c --org acme")
+    assert "report_id" in err
+
+
 def test_erase_refuses_a_keep_title_the_preview_does_not_list(
     erase_spy: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:

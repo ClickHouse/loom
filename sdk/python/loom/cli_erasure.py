@@ -501,6 +501,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     if args.save:
         lines += _saved_lines(args, answer)
     print("\n".join(lines))
+    cli_output.print_notes(answer)
     return 0
 
 
