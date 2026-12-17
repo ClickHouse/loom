@@ -2722,7 +2722,7 @@ A token narrowed to one session, or to its own user without a pin, is refused th
 Auto-resolved check, which hides the tab; any other token pinned to one user
 (`read_user_id`) sees only that user's retirements among the namespace's 50 newest
 retirement records, so an older one leaves the tab hidden. The three checks run each time the page
-loads a namespace (Auto-resolved reuses an answer under 25 seconds old), and the
+loads a namespace, and the
 Exceptions check runs again after an allow decision (**Allow both**, or **Both still
 hold** on a restatement); the tabs are not tracked live, so a tab whose last item goes
 stays until the next check. The later paragraphs of this section describe the Skills,
