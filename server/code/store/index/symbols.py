@@ -1043,22 +1043,22 @@ class SymbolsMixin(CodeRepoBase):
     async def scip_stale_sample(
         self, org: str, ns: str, tier: str | None = None, *, limit: int = STALE_SAMPLE
     ) -> set[str]:
-        """Up to `limit` of the paths `scip_stale_marks` would return, in one read the
-        store stops at `limit`: the answer to "is any file marked stale" (a non-empty set)
-        and the files a note can name, without fetching every mark of a namespace a full
-        pass marked whole. An emptied mark is no row here either (`_marks_in_force`).
-        A point read of the asked tiers' watermarks and keys comes first
-        (`_unmoved_applies`): an apply one of those keys names, its move not followed,
-        counts as one entry, `UNMOVED_APPLY`, as its files read stale. A claim marks such
-        an apply's files before it gives the key up, so the two reads in this order see
-        one or the other; the marks are read while the entry leaves room."""
+        """Up to `limit` of the paths `scip_stale_marks` would return, in a read the store
+        stops at `limit`: the answer to "is any file marked stale" (a non-empty set) and
+        the files a note can name, without fetching every mark of a namespace a full pass
+        marked whole. An emptied mark is no row here either (`_marks_in_force`). A point
+        read of the asked tiers' watermarks and keys comes first (`_unmoved_applies`): an
+        apply one of those keys names, its move not followed, adds one entry beside the
+        paths, `UNMOVED_APPLY`, as its files read stale, and a sample of one that holds it
+        reads no mark. A claim marks such an apply's files before it gives the key up, so
+        the two reads in this order see at least one of them."""
         tiers = {t.watermark_key for t in TIERS if tier in (None, t.producer)}
         sample = {UNMOVED_APPLY} if await self._unmoved_applies(org, ns, tiers) else set()
-        if (left := limit - len(sample)) > 0:
+        if len(sample) < limit:
             prefix = f"{SCIP_STALE_PREFIX}{tier}:" if tier else SCIP_STALE_PREFIX
             rows = await self._ch.query_all(
                 _marks_in_force("startsWith(state_key, {mark:String})") + " LIMIT {limit:UInt32}",
-                {"org": org, "ns": ns, "mark": prefix, "limit": left},
+                {"org": org, "ns": ns, "mark": prefix, "limit": limit},
             )
             sample |= {str(r["path"]) for r in rows}
         return sample

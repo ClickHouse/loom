@@ -87,7 +87,7 @@ async def test_an_apply_its_move_did_not_follow_counts_as_one_entry_without_a_ro
     marked = await _marked_stale(CodeRepo(ch), "o", "n")  # type: ignore[arg-type]
     assert marked == {"src/f00000.cpp", UNMOVED_APPLY}
     assert [("keys" in params) for _sql, params in ch.reads] == [True, False]
-    assert ch.reads[1][1]["limit"] == STALE_SAMPLE - 1
+    assert ch.reads[1][1]["limit"] == STALE_SAMPLE
     _assert_bounded(ch)
     note = _stale_note(marked)
     assert "src/f00000.cpp" in note and UNMOVED_APPLY not in note
@@ -96,6 +96,33 @@ async def test_an_apply_its_move_did_not_follow_counts_as_one_entry_without_a_ro
     repo = CodeRepo(one)  # type: ignore[arg-type]
     assert await repo.scip_stale_sample("o", "n", limit=1) == {UNMOVED_APPLY}
     assert [("keys" in params) for _sql, params in one.reads] == [True]
+
+
+@pytest.mark.asyncio
+async def test_the_entry_of_an_unmoved_apply_leaves_the_note_its_marked_files_and_more() -> None:
+    """The entry takes no mark's place: the note still names three marked files and says
+    there are more."""
+    marked = await _marked_stale(CodeRepo(_CH(applying=True)), "o", "n")  # type: ignore[arg-type]
+    assert UNMOVED_APPLY in marked and len(marked - {UNMOVED_APPLY}) == STALE_SAMPLE
+    assert ", ...)" in _stale_note(marked)
+
+
+class _ClaimBetween(_CH):
+    """A claim lands between the sample's two reads: the key named an apply at the first,
+    and by the second the claim has marked its file and given the key up."""
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
+        rows = await super().query_all(sql, params)
+        self.applying, self.marked = False, 1
+        return rows
+
+
+@pytest.mark.asyncio
+async def test_a_claim_between_the_reads_leaves_the_sample_counting_the_apply() -> None:
+    ch = _ClaimBetween(marked=0, applying=True)
+    assert await CodeRepo(ch).scip_stale_sample("o", "n")  # type: ignore[arg-type]
 
 
 @pytest.mark.asyncio

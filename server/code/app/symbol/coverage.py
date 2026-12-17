@@ -119,10 +119,10 @@ async def _marked_stale(repo: CodeRepo, org: str, ns: str) -> set[str]:
     `applying_key` names the apply: `UNMOVED_APPLY`), so each may hold a call no edge
     shows, to a seed neither it nor any served edge path names. An incoming answer
     (callers, an impact radius, the tests linked through callers) is not exact while one
-    is. Two bounded reads per query at most (a sample of the marked files, enough to say
-    whether any is and to name a few, then the tiers' keys while it has room), never
-    cached: a delta may mark a file at any time. Fail-open to UNPROVEN: a
-    failed read counts as a mark and is named in `degraded`."""
+    is. Two bounded reads per query (the tiers' keys, then a sample of the marked files,
+    enough to say whether any is and to name a few), never cached: a delta may mark a
+    file at any time. Fail-open to UNPROVEN: a failed read counts as a mark and is named
+    in `degraded`."""
     try:
         return await repo.scip_stale_sample(org, ns)
     except Exception as e:  # noqa: BLE001 — a freshness read must not fail the answer
@@ -244,8 +244,8 @@ async def _ctor_edge_coverage(repo: CodeRepo, org: str, ns: str) -> tuple[bool, 
     (`scip_ctor_calls`, which a later C++ full run without the claim withdraws), no C++
     file is marked stale (the `clang` tier's marks: the constructor scan is the C++
     converter's), since a file whose document a run skipped may hold the only factory
-    call and has no edge to show it, and no C++ apply its move did not follow is under
-    way (`UNMOVED_APPLY`), whose rows no watermark vouches for.
+    call and has no edge to show it, and the C++ tier's `applying_key` names no apply its
+    move did not follow (`UNMOVED_APPLY`), whose rows no watermark vouches for.
     When the cached probe saw the claim, the claim's row and then the C++ tier's key and
     marks are read on every call, outside the cache: a full run may withdraw the claim
     and a delta may mark a file at any time, and a cached yes would outlive either. A
