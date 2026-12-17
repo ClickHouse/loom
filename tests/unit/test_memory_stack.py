@@ -115,4 +115,5 @@ async def test_a_pinned_and_a_recent_entry_hold_the_id_of_their_row(
         ("auth", "id-auth"),
         ("login", "id-login"),
     ]
-    assert all("_memory_id" not in e for e in stack._render(fill, []).model_dump()["entries"])
+    served = json.dumps(stack._render(fill, []).model_dump(mode="json")["entries"])
+    assert "id-auth" not in served and "id-login" not in served
