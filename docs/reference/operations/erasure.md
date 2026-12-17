@@ -196,6 +196,6 @@ Stop keeping one erased person's words out of later syncs.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `removed` | `bool` | False: the entry was already removed |
-| `returns` | `str` | what comes back now |
+| `returns` | `str` | What removal changes: documents already rewritten stay as they are; later syncs and uploads include the person's turns again. |
 
 <!-- prettier-ignore-end -->

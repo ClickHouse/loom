@@ -4,22 +4,23 @@ import { Link } from "@clickhouse/click-ui/Link";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import {
   SUPPRESSION_RETURNS,
+  keptOutText,
   listSuppressions,
   personText,
   removeSuppression,
   type SuppressionEntry,
 } from "../../api/speakerErasure";
-import { actorName } from "../../lib/grantSubject";
 import { useIdentity } from "../../lib/state";
 import { useOpReason } from "../../lib/useOpReason";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
-import { utcDate, utcDay } from "../../lib/format";
+import { utcDate } from "../../lib/format";
 import { humanizeError } from "../../lib/errorWords";
 import { CopyButton } from "../../components/CopyButton";
 import { ListState } from "../../components/ui/ListState";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { toast } from "../../components/Toast";
 import { Alert, Loading, SectionHeading } from "../../components/ui";
+import { actorText } from "./auditGroups";
 import { FindByEmail } from "./FindByEmail";
 
 /** The panel's heading id: an erasure's Details scrolls to it. */
@@ -54,12 +55,16 @@ function SuppressionsPanel({
   const [reload, setReload] = useState(0);
   const [more, setMore] = useState(false);
   const [removing, setRemoving] = useState<SuppressionEntry | null>(null);
-  const mounted = useMounted();
+  // The signal of the list shown: Load more reads under it, so a page asked before a new
+  // filter or reload is dropped (its cursor pages the old list), and so is one after unmount.
+  const shown = useRef<AbortSignal | null>(null);
 
   useAbortableEffect(
     (signal, live) => {
+      shown.current = signal;
       setError(null);
       setEntries(null);
+      setMore(false);
       listSuppressions({ org, namespace }, { personEmail, signal })
         .then((page) => {
           if (!live()) return;
@@ -72,17 +77,18 @@ function SuppressionsPanel({
   );
 
   const loadMore = async () => {
-    if (!cursor || more) return;
+    const signal = shown.current;
+    if (!cursor || more || !signal) return;
     setMore(true);
     try {
-      const page = await listSuppressions({ org, namespace }, { personEmail, cursor });
-      if (!mounted.current) return;
-      setEntries((shown) => [...(shown ?? []), ...page.entries]);
+      const page = await listSuppressions({ org, namespace }, { personEmail, cursor, signal });
+      if (signal.aborted) return;
+      setEntries((listed) => [...(listed ?? []), ...page.entries]);
       setCursor(page.next_cursor);
     } catch (e) {
-      if (mounted.current) toast(humanizeError(e, { read: true }), "error");
+      if (!signal.aborted) toast(humanizeError(e, { read: true }), "error");
     } finally {
-      if (mounted.current) setMore(false);
+      if (!signal.aborted) setMore(false);
     }
   };
 
@@ -138,22 +144,6 @@ function SuppressionsPanel({
   );
 }
 
-function count(n: number, one: string, many: string): string {
-  return `${n.toLocaleString()} ${n === 1 ? one : many}`;
-}
-
-/** What an entry kept out: "31 turns kept out of 4 documents since Dec 3, last Dec 9". */
-export function keptOutText(e: SuppressionEntry): string {
-  const kept = `${count(e.turns_dropped, "turn", "turns")} kept out of ${count(e.documents_dropped, "document", "documents")} since ${utcDay(e.created_at)}`;
-  return e.last_dropped_at ? `${kept}, last ${utcDay(e.last_dropped_at)}` : kept;
-}
-
-/** An erasure's requester inside a row: the person it names, or "the person (hashed)" for
- *  the erased person's own request. */
-function requesterWords(requester: string): string {
-  return requester.startsWith("person:") ? "the person (hashed)" : actorName(requester);
-}
-
 function EntryRow({
   entry: e,
   onErasure,
@@ -182,7 +172,7 @@ function EntryRow({
             {shortId}
           </Link>
           {` on ${utcDate(e.created_at)}`}
-          {e.requester && ` · requested by ${requesterWords(e.requester)}`}
+          {e.requester && ` · requested by ${actorText(e.requester)}`}
           {` · ${keptOutText(e)}`}
         </p>
       </div>

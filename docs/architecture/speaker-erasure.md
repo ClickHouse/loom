@@ -331,10 +331,10 @@ neither stored nor logged. Per page it reads:
 There is no counter table: the audit rows are the record, and an entry's rows sit under
 one prefix. A mirrored source's drops are filed under its mirror, so they count for no
 entry, as no other figure counts a mirror. The requester is served only where
-`speaker_authz.saga_visible` admits the caller to that erasure, decided once per distinct
-set of scope namespaces: every namespace admin reads an entry's erasure id and reference,
-but the requester belongs to the saga's record, which `erasure.status` serves by that
-rule.
+`speaker_authz.saga_visible` admits the caller to that erasure, its rule applied to the
+page's scopes at once (`visible_scopes`: one view read, at most one `row_in_scope` per
+namespace): every namespace admin reads an entry's erasure id and reference, but the
+requester belongs to the saga's record, which `erasure.status` serves by that rule.
 
 `erasure.suppressions_remove` takes `confirm` equal to the entry id (`CONFIRM_REQUIRED`
 otherwise) and writes the entry's next version with every column copied, `state`

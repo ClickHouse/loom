@@ -303,7 +303,9 @@ class ErasureSuppressionsRemoveInput(BaseModel):
 
 class ErasureSuppressionsRemoveOutput(BaseModel):
     removed: bool  # False: the entry was already removed
-    returns: str  # what comes back now
+    # What removal changes: documents already rewritten stay as they are; later syncs and
+    # uploads include the person's turns again.
+    returns: str
 
 
 __all__ = [

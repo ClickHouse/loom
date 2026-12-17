@@ -1,7 +1,8 @@
 """`loom erasure speaker preview`: where one person's words are in meetings and chats;
 `loom erasure speaker erase`, `status` and `list` (`loom.cli_erasure_saga`) erase what a
 saved preview answered and follow the erasures; `loom erasure suppressions`
-(`loom.cli_erasure_suppressions`) lists the words they keep out of later syncs.
+(`loom.cli_erasure_suppressions`) lists the words they keep out of later syncs and removes
+an entry.
 
   loom erasure speaker preview --namespace eng --email ana@acme.com [--speaker-name "Ana R."]... [--save ana.json]
   loom erasure speaker preview --all-namespaces --email ana@acme.com

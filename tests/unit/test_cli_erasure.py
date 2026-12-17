@@ -760,13 +760,13 @@ def test_suppressions_list_prints_two_lines_an_entry_and_sends_the_email(
     ]
 
 
-def test_suppressions_list_says_when_nothing_is_kept_out_and_when_more_follow(
+def test_suppressions_list_says_when_nothing_is_kept_out(
     wired: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
     wired(
         (200, {"entries": [], "next_cursor": None}),
         (200, {"entries": [], "next_cursor": None}),
-        (200, {"entries": [ENTRY], "next_cursor": "c1"}),
+        (200, {"entries": [], "next_cursor": None}),
     )
     assert _suppressions(capsys, "list", "--namespace", "eng")[1] == (
         "No words are kept out in eng.\n"
@@ -774,10 +774,29 @@ def test_suppressions_list_says_when_nothing_is_kept_out_and_when_more_follow(
     assert _suppressions(capsys, "list", "--namespace", "eng", "--email", "ana@acme.com")[1] == (
         "No entry in eng matches this email.\n"
     )
-    out = _suppressions(capsys, "list", "--namespace", "eng", "--limit", "1")[1]
-    assert out.splitlines()[-1] == (
-        "More entries follow: raise --limit (up to 200), or find one person's entry with --email."
+    # A page after the last: its entries were removed since the cursor was printed.
+    assert _suppressions(capsys, "list", "--namespace", "eng", "--cursor", "c1")[1] == (
+        "No more entries.\n"
     )
+
+
+def test_suppressions_list_prints_the_command_for_the_next_page(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wire = wired(
+        # A cursor that starts with '-' is printed joined to its flag.
+        (200, {"entries": [ENTRY], "next_cursor": "-c 1"}),
+        (200, {"entries": [ENTRY], "next_cursor": None}),
+    )
+    argv = ("list", "--namespace", "eng", "--email", "ana@acme.com", "--limit", "1")
+    out = _suppressions(capsys, *argv, "--org", "acme")[1]
+    assert out.splitlines()[-1] == (
+        "More: loom erasure suppressions list --namespace eng --email ana@acme.com --limit 1"
+        " --org acme '--cursor=-c 1'"
+    )
+    out = _suppressions(capsys, *argv, "--cursor=-c 1")[1]
+    assert not out.splitlines()[-1].startswith("More:")
+    assert [body.get("cursor") for _, body in wire.calls] == [None, "-c 1"]
 
 
 def test_suppressions_list_refuses_a_limit_out_of_range(

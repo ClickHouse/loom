@@ -54,7 +54,8 @@ def _auth(roles: tuple[Role, ...] = (Role.ORG_ADMIN,)) -> AuthInfo:
 
 
 def _entry(erasure_id: str, created_at: datetime, *, email: str, reference: str) -> dict[str, Any]:
-    """One active entry as the saga's `speaker.suppress` writes it, at `created_at`."""
+    """One active entry as the saga's `speaker.suppress` writes it, at `created_at`, every
+    column the release reads filled in."""
     return {
         "org": ORG,
         "namespace": NS,
@@ -62,14 +63,14 @@ def _entry(erasure_id: str, created_at: datetime, *, email: str, reference: str)
         "erasure_id": erasure_id,
         "reference": reference,
         "email_sha256": [person_hash(ORG, "email", email)],
-        "slack_id_sha256": [],
+        "slack_id_sha256": [person_hash(ORG, "slack_id", "T01:U02")],
         "name_sha256": [person_hash(ORG, "name", "Ana Ruiz")],
-        "title_token_sha256": [],
-        "retitled_sha256": [],
-        "selected": {},
-        "kept_titles": [],
+        "title_token_sha256": [person_hash(ORG, "name", "Ruiz")],
+        "retitled_sha256": [address_sha256("zoom://m/2")],
+        "selected": {address_sha256("slack://t/1"): ["a1", "b2"]},
+        "kept_titles": [address_sha256("gdrive://f/4")],
         "decision_reach": [NS],
-        "include_naming_decisions": 0,
+        "include_naming_decisions": 1,
         "retitle_later": 1,
         "counts": json.dumps({"emails": 1, "slack_user_ids": 0, "speaker_names": 1}),
         "state": "active",
@@ -243,9 +244,18 @@ async def test_the_requester_is_served_only_where_the_caller_reads_the_erasure(
         reads.append(list(ids))
         return await real(org, ids, **kw)
 
+    views: list[str] = []
+
+    async def _hidden(org: str) -> list[str]:
+        views.append(org)
+        return ["vault"]
+
     monkeypatch.setattr(ledger, "speaker_requesters", _spy)
+    monkeypatch.setattr(auth_context, "restricted_namespaces_hidden_from", _hidden)
     out = {e.entry_id: e for e in (await _list()).entries}
+    # One ledger read, and one view read for the page's two scopes.
     assert reads == [sorted([ANA, BEN])]
+    assert views == [ORG]
     assert out[ANA_ENTRY].requester == "human:dana@acme.com"
     # Ben's erasure also names a restricted namespace hidden from the caller: the entry
     # is listed, its requester is not.
@@ -282,21 +292,18 @@ async def test_remove_of_an_unknown_entry_is_not_found(kept: KeptCH) -> None:
 async def test_remove_writes_the_next_version_and_the_suppressor_drops_the_entry(
     kept: KeptCH,
 ) -> None:
-    before = await store.entry(ORG, NS, ANA_ENTRY)
-    assert before is not None
+    read = f"SELECT * FROM {store.TABLE} FINAL WHERE entry_id = {{id:String}}"
+    [before] = await kept.query_all(read, {"id": ANA_ENTRY})
     out = await _remove(ANA_ENTRY, ANA_ENTRY)
     assert (out.removed, out.returns) == (True, suppressions.RETURNS)
-    [row] = await kept.query_all(
-        f"SELECT * FROM {store.TABLE} FINAL WHERE entry_id = {{id:String}}", {"id": ANA_ENTRY}
-    )
+    [row] = await kept.query_all(read, {"id": ANA_ENTRY})
     assert (row["state"], row["removed_by"]) == ("removed", "human:dana@acme.com")
-    assert row["removed_at"] is not None
-    # Every other column is the entry's: a release on a legal hold still reads it.
-    for column in ("erasure_id", "reference", "email_sha256", "name_sha256", "decision_reach"):
-        assert row[column] == before[column], column
-    assert (row["counts"], row["retitle_later"]) == (before["counts"], before["retitle_later"])
-    assert row["created_at"] == before["created_at"]
-    assert (row["agent"], row["user_id"], row["session_id"]) == ("-", "-", "-")
+    assert row["removed_at"] is not None and row["version"] > before["version"]
+    # Every other column, one added later included, is the entry's: a release on a legal
+    # hold still reads the labels it erases and whether naming decisions go.
+    unchanged = row.keys() - {"state", "removed_by", "removed_at", "version"}
+    assert {c: row[c] for c in unchanged} == {c: before[c] for c in unchanged}
+    assert before["selected"] and before["include_naming_decisions"] == 1
     assert [e.entry_id for e in (await _list()).entries] == [BEN_ENTRY]
     # The rows the suppressor decodes (`speaker_entries.active_entries`, faked in conftest).
     assert [r["entry_id"] for r in await store.active_entries(ORG, NS)] == [BEN_ENTRY]

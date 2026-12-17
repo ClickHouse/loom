@@ -52,7 +52,8 @@ import { FindByEmail } from "./FindByEmail";
 import { SpeakerErasure, type SpeakerStart } from "./SpeakerErasure";
 import { SpeakerSuppressions, WORDS_KEPT_OUT_ID } from "./SpeakerSuppressions";
 import { useOpReason } from "../../lib/useOpReason";
-import { requesterText, speakerCountsText, speakerScopeNamespaces, speakerScopeText } from "../../api/speakerErasure";
+import { speakerCountsText, speakerScopeNamespaces, speakerScopeText } from "../../api/speakerErasure";
+import { actorText } from "./auditGroups";
 
 const ERASURE_STATE: Record<string, BadgeState> = { completed: "success", failed: "danger" };
 
@@ -259,7 +260,7 @@ export function ErasuresPanel() {
         <ErasureDetails
           erasureId={details}
           onSpeaker={openSpeaker}
-          onWordsKeptOut={keptOutShown ? showWordsKeptOut : undefined}
+          wordsKeptOut={keptOutShown ? { namespace: identity.namespace, show: showWordsKeptOut } : undefined}
           onClose={() => setDetails(null)}
         />
       )}
@@ -312,7 +313,7 @@ function ErasuresTable({ rows, onDetails }: { rows: ErasureListRow[] | null; onD
             ),
           },
           { label: r.reference ? <span className="text-sm">{r.reference}</span> : "—" },
-          { label: <NameBadge name={requesterText(r.requester)} /> },
+          { label: <NameBadge name={actorText(r.requester)} /> },
           {
             label: (
               <span className="inline-flex items-center gap-2">
@@ -555,17 +556,17 @@ function truncatedSections(data: ErasureExport): string[] {
 /** One saga's state from erasure.status: where it stands and what the final census found.
  *  `onSpeaker`, given to whoever may preview a person's words, opens that page from a
  *  speaker erasure's name-only matches and from a completed user erasure;
- *  `onWordsKeptOut`, given to whoever sees the Words kept out panel, goes to it from a
- *  speaker erasure. */
+ *  `wordsKeptOut`, given to whoever sees the Words kept out panel, goes to that panel
+ *  from a speaker erasure whose scope holds the panel's namespace. */
 function ErasureDetails({
   erasureId,
   onSpeaker,
-  onWordsKeptOut,
+  wordsKeptOut,
   onClose,
 }: {
   erasureId: string;
   onSpeaker?: (start: SpeakerStart) => void;
-  onWordsKeptOut?: () => void;
+  wordsKeptOut?: { namespace: string; show: () => void };
   onClose: () => void;
 }) {
   const [status, setStatus] = useState<ErasureStatus | null>(null);
@@ -600,9 +601,7 @@ function ErasureDetails({
               <HoldBadge waiting={status.waiting_on_holds} />
             </span>
           </MetaRow>
-          <MetaRow label="Requester">
-            {status.requester && <NameBadge name={requesterText(status.requester)} />}
-          </MetaRow>
+          <MetaRow label="Requester">{status.requester && <NameBadge name={actorText(status.requester)} />}</MetaRow>
           {status.requested_at && (
             <MetaRow label="Requested">
               <ListTime time={status.requested_at} />
@@ -620,13 +619,15 @@ function ErasureDetails({
           )}
           {status.failure_reason && <MetaRow label="Failure">{status.failure_reason}</MetaRow>}
           {status.scope_type === "speaker" && <SpeakerCounts status={status} onSpeaker={onSpeaker} />}
-          {status.scope_type === "speaker" && onWordsKeptOut && (
-            <MetaRow label="Later syncs">
-              <Link component="button" type="button" size="sm" onClick={onWordsKeptOut}>
-                Words kept out
-              </Link>
-            </MetaRow>
-          )}
+          {status.scope_type === "speaker" &&
+            wordsKeptOut &&
+            speakerScopeNamespaces(status.scope_value ?? "").includes(wordsKeptOut.namespace) && (
+              <MetaRow label="Later syncs">
+                <Link component="button" type="button" size="sm" onClick={wordsKeptOut.show}>
+                  Words kept out
+                </Link>
+              </MetaRow>
+            )}
           <MetaRow label={leftBehindLabel(status.holds_partial)}>
             {!status.verified_at ? (
               status.status === "in_progress" ? (

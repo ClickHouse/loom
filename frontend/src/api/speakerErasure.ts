@@ -2,6 +2,7 @@
 // an erasure of them would change. Imported by path, so it loads with the Erasures tab and
 // not at boot. Types mirror `server/erasure/api/models_speaker.py`.
 import { post } from "../api";
+import { utcDay } from "../lib/format";
 
 export type MatchBasis = "email" | "slack_id" | "name_only";
 
@@ -269,12 +270,6 @@ export function speakerScopeNamespaces(scopeValue: string): string[] {
   }
 }
 
-/** An erasure requester as a line names it: the erased person's own request is stored
- *  hashed (`person:<hash>`). */
-export function requesterText(requester: string): string {
-  return requester.startsWith("person:") ? "The person (hashed)" : requester;
-}
-
 /** A speaker erasure's counts in one line: "22 documents, 312 turns, 9 decisions". */
 export function speakerCountsText(r: {
   documents_rewritten?: number | null;
@@ -286,6 +281,13 @@ export function speakerCountsText(r: {
     count(r.turns_removed ?? 0, "turn", "turns"),
     count(r.decisions_purged ?? 0, "decision", "decisions"),
   ].join(", ");
+}
+
+/** What a words-kept-out entry kept out: "31 turns kept out of 4 documents since Dec 3,
+ *  2026, last Dec 9, 2026". */
+export function keptOutText(e: SuppressionEntry): string {
+  const kept = `${count(e.turns_dropped, "turn", "turns")} kept out of ${count(e.documents_dropped, "document", "documents")} since ${utcDay(e.created_at)}`;
+  return e.last_dropped_at ? `${kept}, last ${utcDay(e.last_dropped_at)}` : kept;
 }
 
 /** One erased person's words kept out of a namespace's later syncs: `SuppressionEntryOut`.

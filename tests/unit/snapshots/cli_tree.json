@@ -44525,7 +44525,7 @@
     "erasure": {
      "prog": "loom erasure",
      "usage": null,
-     "description": "`loom erasure speaker preview`: where one person's words are in meetings and chats;\n`loom erasure speaker erase`, `status` and `list` (`loom.cli_erasure_saga`) erase what a\nsaved preview answered and follow the erasures; `loom erasure suppressions`\n(`loom.cli_erasure_suppressions`) lists the words they keep out of later syncs.\n\n  loom erasure speaker preview --namespace eng --email ana@acme.com [--speaker-name \"Ana R.\"]... [--save ana.json]\n  loom erasure speaker preview --all-namespaces --email ana@acme.com\n  loom erasure speaker preview --from-preview ana.json --speaker-name \"Ana R.\" --skip-document eng/ADDRESS --save ana.json\n\nLists, per namespace, the documents and turns that match the person (by email, Slack\nmember id or name), what could not be checked and why, names the person may appear under,\ntitles that name them, documents on legal hold, and the decisions that quote or name\nthem. Nothing is changed: the server writes one audit row with the identifiers hashed.\nEach document line ends with its NS/ADDRESS, the token --skip-document takes to leave that\ndocument out of a later preview. --save writes the request and answer to a file only you\ncan read; --from-preview reads one back and previews again with what the flags add.\nNeeds admin on each namespace (an org admin for several, or for --all-namespaces).\n--json prints the server's answer and no lines. Exit 0 on an answer, 1 when the server\nrefuses, 2 on a usage error.\n",
+     "description": "`loom erasure speaker preview`: where one person's words are in meetings and chats;\n`loom erasure speaker erase`, `status` and `list` (`loom.cli_erasure_saga`) erase what a\nsaved preview answered and follow the erasures; `loom erasure suppressions`\n(`loom.cli_erasure_suppressions`) lists the words they keep out of later syncs and removes\nan entry.\n\n  loom erasure speaker preview --namespace eng --email ana@acme.com [--speaker-name \"Ana R.\"]... [--save ana.json]\n  loom erasure speaker preview --all-namespaces --email ana@acme.com\n  loom erasure speaker preview --from-preview ana.json --speaker-name \"Ana R.\" --skip-document eng/ADDRESS --save ana.json\n\nLists, per namespace, the documents and turns that match the person (by email, Slack\nmember id or name), what could not be checked and why, names the person may appear under,\ntitles that name them, documents on legal hold, and the decisions that quote or name\nthem. Nothing is changed: the server writes one audit row with the identifiers hashed.\nEach document line ends with its NS/ADDRESS, the token --skip-document takes to leave that\ndocument out of a later preview. --save writes the request and answer to a file only you\ncan read; --from-preview reads one back and previews again with what the flags add.\nNeeds admin on each namespace (an org admin for several, or for --all-namespaces).\n--json prints the server's answer and no lines. Exit 0 on an answer, 1 when the server\nrefuses, 2 on a usage error.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -45416,7 +45416,7 @@
         "suppressions": {
          "prog": "loom erasure suppressions",
          "usage": null,
-         "description": "`loom erasure suppressions list` and `remove`: the words speaker erasures keep out of a\nnamespace's later syncs, and letting one person's words back in.\n\n  loom erasure suppressions list --namespace eng [--email ana@acme.com]\n  loom erasure suppressions remove sx_41a2c9e0b7d1 --namespace eng --confirm sx_41a2c9e0b7d1\n\n`list` prints two lines per entry: its full id (what `remove` and `--confirm` take), the\nday it was written and what it kept out, then the identifiers it holds as counts, the\nreference, the erasure and who asked for it. `--email` lists only that person's entry\n(Loom matches the email's hash). `remove` asks for the id at a terminal; elsewhere it needs\n`--confirm`. Documents already rewritten stay as they are. Needs admin on the namespace.\nExit 0 on an answer, 1 when the server refuses, 2 on a usage error.\n",
+         "description": "`loom erasure suppressions list` and `remove`: the words speaker erasures keep out of a\nnamespace's later syncs, and letting one person's words back in.\n\n  loom erasure suppressions list --namespace eng [--email ana@acme.com] [--limit N] [--cursor C]\n  loom erasure suppressions remove sx_41a2c9e0b7d1 --namespace eng --confirm sx_41a2c9e0b7d1\n\n`list` prints two lines per entry: its full id (what `remove` and `--confirm` take), the\nday it was written and what it kept out, then the identifiers it holds as counts, the\nreference, the erasure and who asked for it. `--email` lists only that person's entry\n(Loom matches the email's hash). When more entries follow, the last line is the command\nthat lists the next page, with its `--cursor`. `remove` asks for the id at a terminal;\nelsewhere it needs `--confirm`. Documents already rewritten stay as they are. Needs admin\non the namespace.\nExit 0 on an answer, 1 when the server refuses, 2 on a usage error.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -45492,6 +45492,7 @@
                 "namespace",
                 "email",
                 "limit",
+                "cursor",
                 "json",
                 "org",
                 "server",
@@ -45561,6 +45562,21 @@
                "required": false,
                "help": "entries, 1 to 200 (default 50)",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--cursor"
+               ],
+               "dest": "cursor",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "the next page, as the last one printed it",
+               "metavar": "C"
               },
               {
                "option_strings": [

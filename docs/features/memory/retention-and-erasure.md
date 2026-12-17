@@ -1167,7 +1167,9 @@ shown only to a caller who may read that erasure, and not once its record is pas
 days. Each entry counts the turns it kept out and the documents they were in, each
 document once at its largest drop, from the namespace's `speaker.suppressed` audit rows;
 drops in a mirrored Drive source's copies are not counted. `person_email` lists only the
-entry of the person with that email, matched by the email's hash.
+entry of the person with that email, matched by the email's hash. A page holds up to 200
+entries, and `next_cursor` reads the next: the CLI's last line is the command for the next
+page, with its `--cursor`, and the dashboard has **Load more**.
 
 Removing an entry (`erasure.suppressions_remove`, with `confirm` equal to the entry id)
 lets later syncs write that person's turns again: a meeting or thread that Zoom, Google
@@ -1196,8 +1198,8 @@ sx_41a2c9e0b7d1`, or **Remove…** and type the entry id. The audit log records 
 | CLI        | `loom erasure suppressions list --namespace eng`       | `loom erasure suppressions remove ID --namespace eng --confirm ID`            |
 | Dashboard  | Audit log, Erasures, **Words kept out after erasures** | **Remove…** on the entry                                                      |
 
-A speaker erasure's **Details** links to the panel (**Words kept out**). How an entry is
-read and removed: [speaker erasure](../../architecture/speaker-erasure.md#words-kept-out).
+A speaker erasure's **Details** links to the panel (**Words kept out**) when the erasure
+reached the selected namespace. How an entry is read and removed: [speaker erasure](../../architecture/speaker-erasure.md#words-kept-out).
 
 ## Checking whether a document was deleted
 

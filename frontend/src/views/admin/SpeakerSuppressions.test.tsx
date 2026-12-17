@@ -2,7 +2,7 @@ import { cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WhoAmI } from "../../api";
-import type { SuppressionEntry } from "../../api/speakerErasure";
+import type { SuppressionEntry, SuppressionsPage } from "../../api/speakerErasure";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { SpeakerSuppressions } from "./SpeakerSuppressions";
@@ -136,6 +136,26 @@ describe("SpeakerSuppressions", () => {
       expect.objectContaining({ cursor: "c1" }),
     );
     expect(rows()).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+  });
+
+  it("drops a page Load more asked for once the filter changed", async () => {
+    let answerStale: (page: SuppressionsPage) => void = () => undefined;
+    vi.mocked(listSuppressions)
+      .mockResolvedValueOnce({ entries: [ANA], next_cursor: "c1" })
+      .mockReturnValueOnce(new Promise((resolve) => (answerStale = resolve)))
+      .mockResolvedValueOnce({ entries: [], next_cursor: null });
+    render(<SpeakerSuppressions onErasure={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Load more" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Find by email" }), "ben@acme.com");
+    await userEvent.click(screen.getByRole("button", { name: "Find" }));
+    expect(await screen.findByText("No entry in this namespace matches this email.")).toBeInTheDocument();
+    // The unfiltered list's second page answers last: neither its entry nor its cursor is kept.
+    answerStale({ entries: [OTHER], next_cursor: "c2" });
+    await waitFor(() => expect(listSuppressions).toHaveBeenCalledTimes(3));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByText(OTHER.entry_id)).toBeNull();
+    expect(screen.getByText("No entry in this namespace matches this email.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
   });
 

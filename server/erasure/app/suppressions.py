@@ -8,7 +8,6 @@ and its erasure's requester only for a caller who may read that erasure.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Collection, Mapping
 from typing import Any
 
@@ -23,7 +22,7 @@ from server.erasure.api.models_speaker import (
     SuppressionEntryOut,
     SuppressionIdentifierCounts,
 )
-from server.erasure.app.speaker_authz import saga_visible
+from server.erasure.app.speaker_authz import visible_scopes
 from server.erasure.domain.person_hash import person_hash
 from server.erasure.store import ledger
 from server.erasure.store import speaker_suppressions as store
@@ -49,39 +48,30 @@ async def handle_erasure_suppressions_list(
         input.org, input.namespace, limit=input.limit + 1, after=after, email_hash=email_hash
     )
     rows = read[: input.limit]
-    dropped = await store.dropped_counts(
-        input.org, input.namespace, [str(r["entry_id"]) for r in rows]
-    )
-    requesters = await _requesters(input.org, {str(r["erasure_id"]) for r in rows})
+    dropped = await store.dropped_counts(input.org, input.namespace, [r["entry_id"] for r in rows])
+    requesters = await _requesters(input.org, {r["erasure_id"] for r in rows})
     next_cursor = None
     if len(read) > input.limit:
-        next_cursor = encode_bound_cursor(scope, rows[-1]["created_at"], str(rows[-1]["entry_id"]))
+        next_cursor = encode_bound_cursor(scope, rows[-1]["created_at"], rows[-1]["entry_id"])
     return ErasureSuppressionsListOutput(
-        entries=[
-            _entry_out(r, dropped.get(str(r["entry_id"]), _NO_DROPS), requesters) for r in rows
-        ],
+        entries=[_entry_out(r, dropped.get(r["entry_id"], _NO_DROPS), requesters) for r in rows],
         next_cursor=next_cursor,
     )
 
 
 async def _requesters(org: str, erasure_ids: Collection[str]) -> dict[str, str]:
-    """The requester of each erasure the caller may read, by `saga_visible` as
-    `erasure.status` decides it; one ledger read, and one decision per distinct set of
-    namespaces."""
+    """The requester of each erasure the caller may read, by `saga_visible`'s rule as
+    `erasure.status` applies it: one ledger read, then the page's scopes decided together
+    (`visible_scopes`: one view read, at most one `row_in_scope` per namespace)."""
     if not erasure_ids:
         return {}
+    sagas = await ledger.speaker_requesters(org, sorted(erasure_ids))
     auth = auth_context.current_auth()
-    visible: dict[tuple[str, ...], bool] = {}
-    out: dict[str, str] = {}
-    for erasure_id, (requester, namespaces) in (
-        await ledger.speaker_requesters(org, sorted(erasure_ids))
-    ).items():
-        key = tuple(sorted(namespaces))
-        if key not in visible:
-            visible[key] = auth is None or await saga_visible(auth, org, key)
-        if visible[key]:
-            out[erasure_id] = requester
-    return out
+    if auth is None:
+        return {e: requester for e, (requester, _) in sagas.items()}
+    scopes = {e: tuple(sorted(namespaces)) for e, (_, namespaces) in sagas.items()}
+    visible = await visible_scopes(auth, org, set(scopes.values()))
+    return {e: requester for e, (requester, _) in sagas.items() if scopes[e] in visible}
 
 
 def _entry_out(
@@ -91,31 +81,16 @@ def _entry_out(
 ) -> SuppressionEntryOut:
     turns, documents, last = dropped
     return SuppressionEntryOut(
-        entry_id=str(row["entry_id"]),
-        identifiers=_identifier_counts(str(row.get("counts") or "")),
-        erasure_id=str(row["erasure_id"]),
-        reference=str(row.get("reference") or ""),
+        entry_id=row["entry_id"],
+        identifiers=SuppressionIdentifierCounts.model_validate_json(row["counts"]),
+        erasure_id=row["erasure_id"],
+        reference=row["reference"],
         created_at=row["created_at"],
-        requester=requesters.get(str(row["erasure_id"]), ""),
+        requester=requesters.get(row["erasure_id"], ""),
         turns_dropped=turns,
         documents_dropped=documents,
         last_dropped_at=last,
-        retitle_later=bool(row.get("retitle_later")),
-    )
-
-
-def _identifier_counts(counts: str) -> SuppressionIdentifierCounts:
-    """The entry's `counts` JSON; zeros for one that does not parse."""
-    try:
-        parsed = json.loads(counts)
-    except ValueError:
-        parsed = {}
-    if not isinstance(parsed, dict):
-        parsed = {}
-    return SuppressionIdentifierCounts(
-        emails=int(parsed.get("emails") or 0),
-        slack_user_ids=int(parsed.get("slack_user_ids") or 0),
-        speaker_names=int(parsed.get("speaker_names") or 0),
+        retitle_later=bool(row["retitle_later"]),
     )
 
 
