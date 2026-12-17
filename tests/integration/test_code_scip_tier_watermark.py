@@ -25,6 +25,7 @@ from server.code.store.index.rows import build_row
 from server.code.workers import scip_apply
 from server.code.workers import scip_go_delta as go_worker
 from server.core.ch import get_client
+from server.core.errors import BackendUnavailableError
 from server.core.versions import next_version
 from tests.integration._resources import own_scip_batches, unique_org
 from tests.unit.code_fixtures import repo_config
@@ -1332,6 +1333,115 @@ async def test_a_restamp_while_a_batch_applies_or_waits_leaves_the_rows_it_passe
     assert await repo.scip_stale_paths(org, ns, [path]) == {path}
     marked = {path} if when == "rounds" else set()
     assert await repo.scip_stale_marks(org, ns, tier, value=f"revision:{c['a']}") == marked
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("batch", ["held", "retry", "failed", "unapplied"])
+async def test_a_native_pass_moves_no_watermark_past_a_batch_that_waits_for_its_move(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, batch: str
+) -> None:
+    """`a` and `b` change the TypeScript file, `c` the README alone. A native pass built
+    `b`, and the fast tier then wrote the file again at `b`, so it reads stale by its age.
+    A late batch of `a` applies `a`'s edges and finds the file-rows fence held for its
+    move (`_publish`): the watermark stays at `b`, the batch pending. A native pass from
+    `b` to `c` has no TypeScript change, and its move would read the row current at `c`,
+    which holds `b`'s file, under `a`'s edges. Its claim finds the batch's apply begun
+    and moves nothing (`BatchPending`), so the file stays stale. The batch's move then
+    marks the file at `a`, and the next native pass, from `a`, builds it at `c`. A batch
+    whose move fails instead marks the file at `a` before it is recorded failed, so the
+    pass from `b` moves the watermark and the file stays stale. A held batch whose retry
+    fails before its apply, at the read of its parts, stays pending as well. A batch
+    uploaded and not applied, as where the apply worker is off, holds no pass."""
+    from server.code.app.index import gitrepo
+    from server.code.app.index.entry_lock import BatchPending, tier_rows
+    from server.code.workers import scip_ts_delta as ts_worker
+
+    key = ts_worker.WATERMARK
+    git_dir, c, blobs = _history(tmp_path, [TS, "README.md"])
+    mirror = Path(git_dir).parent
+    (mirror / "README.md").write_text("// c\n")
+    _git(mirror, "commit", "-qam", "c")
+    c["c"] = _git(mirror, "rev-parse", "HEAD")
+    org, ns = unique_org("scip-ts-waiting-batch"), "code-ts-waiting-batch"
+    cfg = _entry(monkeypatch, org, ns, git_dir, scip_producer="typescript")
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [TS], _ago(180), c["b"], blobs["b"])
+    delta = ScipDelta(commit=c["b"], files=[_go_file(TS)])
+    await apply_delta(repo, org, ns, delta, tier="typescript")
+    await _tiers_ran(repo, org, ns, _ago(120), [key], monkeypatch, commit=c["b"])
+    _fast_tier_writes(ch_client, org, ns, [TS], _ago(60), c["b"], blobs["b"])
+    late = await _upload(repo, org, ns, c["a"], TS, producer="typescript")
+    down = BackendUnavailableError("ClickHouse is unavailable")
+    if batch in ("held", "retry"):
+        with monkeypatch.context() as patch:
+            patch.setattr(scip_apply, "_publish", AsyncMock(return_value=False))  # fence held
+            await _apply_uploads(org, monkeypatch, None)
+    if batch == "retry":
+        result = scip_apply.CodeScipApplyResult()
+        with own_scip_batches(monkeypatch, org), monkeypatch.context() as patch:
+            patch.setattr(CodeRepo, "scip_parts", AsyncMock(side_effect=down))
+            await scip_apply._run(result)
+        assert result.batches_failed == 1
+        assert (await repo.get_scip_batch(org, ns, late) or {}).get("status") == "pending"
+    elif batch == "failed":
+        result = scip_apply.CodeScipApplyResult()
+        with own_scip_batches(monkeypatch, org), monkeypatch.context() as patch:
+            patch.setattr(scip_apply, "_publish", AsyncMock(side_effect=down))
+            await scip_apply._run(result)
+        assert result.batches_failed == 1
+        assert await repo.scip_stale_marks(org, ns, "typescript", value=c["a"]) == {TS}
+    assert await repo.get_state(org, ns, key) == c["b"]
+    assert await repo.scip_stale_paths(org, ns, [TS]) == {TS}
+    builds: list[tuple[str, str]] = []
+
+    async def harness(co: Path, base: str, head: str, out: Path, *a: Any, **kw: Any) -> None:
+        builds.append((base, head))
+        if base != c["b"]:  # `b` to `c` changes no TypeScript file: the harness writes none
+            files = [_go_file(TS).model_dump()]
+            delta = {"delta_version": 1, "commit": head, "files": files}
+            await asyncio.to_thread(out.write_text, json.dumps(delta))
+
+    await repo.set_state(org, ns, "git_head", c["c"])
+    monkeypatch.setattr(gitrepo, "head_sha", AsyncMock(return_value=c["c"]))
+    monkeypatch.setattr(ts_worker, "_resolve_paths", lambda cfg: (tmp_path, tmp_path, None))
+    monkeypatch.setattr(ts_worker, "git", AsyncMock())
+    monkeypatch.setattr(ts_worker, "_run_harness", harness)
+    monkeypatch.setattr(ts_worker, "prepare_dependencies", AsyncMock())
+    monkeypatch.setattr(ts_worker, "_lockfile_changed", AsyncMock(return_value=False))
+
+    async def native_pass() -> None:
+        async with tier_rows(key, org, ns):  # as `run_tier` runs each entry
+            await ts_worker._run_repo(repo, cfg, ts_worker.CodeScipTsDeltaResult())
+
+    if batch in ("failed", "unapplied"):
+        try:
+            await native_pass()
+        finally:  # no later pass of another test applies the batch left pending
+            await repo.upsert_scip_batch(
+                org,
+                ns,
+                late,
+                commit_sha=c["a"],
+                total_parts=1,
+                status="failed",
+                producer="typescript",
+            )
+        assert builds == [(c["b"], c["c"])]
+        assert await repo.get_state(org, ns, key) == c["c"]
+        # the failed batch's mark stands: the file's rows are `a`'s
+        assert await repo.scip_stale_paths(org, ns, [TS]) == ({TS} if batch == "failed" else set())
+        return
+    with pytest.raises(BatchPending):
+        await native_pass()
+    assert await repo.get_state(org, ns, key) == c["b"]
+    assert await repo.scip_stale_paths(org, ns, [TS]) == {TS}
+    await _apply_uploads(org, monkeypatch, None)  # the fence is free: the batch moves
+    assert await repo.get_state(org, ns, key) == c["a"]
+    assert await repo.scip_stale_marks(org, ns, "typescript", value=f"revision:{c['a']}") == {TS}
+    await native_pass()
+    assert builds == [(c["b"], c["c"]), (c["a"], c["c"])]
+    assert await repo.get_state(org, ns, key) == c["c"]
+    assert await repo.scip_stale_paths(org, ns, [TS]) == set()
 
 
 @pytest.mark.asyncio

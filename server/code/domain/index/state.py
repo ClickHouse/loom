@@ -61,7 +61,9 @@ CALIBRATION_SOURCE_KEY = "calibration_source"
 # not contain and holds other bytes, or, for an uploaded batch on a host that cannot read
 # its commit in the entry's mirror, at any other commit: the mark holds `REVISION_MARK`
 # and the build's commit (`scip_delta.uncovered_of`), and a later move empties it once
-# the row holds the bytes of that commit (`end_tied_marks`).
+# the row holds the bytes of that commit (`end_tied_marks`). An uploaded batch that fails
+# after its apply began, its move not landed, marks each file its delta names at its
+# commit the same way as a skipped document (`scip_apply._keep_stale`).
 # `scip_stale_paths` reads these rows by key; the whole-namespace reads leave them out.
 SCIP_STALE_PREFIX = "scip_stale:"
 REVISION_MARK = "revision:"

@@ -21,6 +21,7 @@ import pydantic
 from server.code.domain.index.compiler_tiers import (
     CLOCK_MARGIN,
     INDEXED_AT_TIERS,
+    applying_key,
     watermark_key_for,
 )
 from server.code.domain.index.state import MARKS_PAGE
@@ -116,7 +117,6 @@ async def _run(result: CodeScipApplyResult) -> None:
         if not org_registry.takes_work(org, refused) or watermark in held:
             continue  # its org is not active on this cell, or it is behind a held batch
         batch_id = str(batch["batch_id"])
-        commit = _fixed_str(batch.get("commit_sha"))
         try:
             parts = await repo.scip_parts(org, ns, batch_id)
             payload = "".join(str(p["payload"]) for p in parts)
@@ -155,23 +155,51 @@ async def _run(result: CodeScipApplyResult) -> None:
             result.batches_failed += 1
             result.errors.append(f"{batch_id}: {type(e).__name__}: {e}")
             pass_context.note_failure(e, ns)
-            try:
-                await repo.upsert_scip_batch(
-                    org,
-                    ns,
-                    batch_id,
-                    commit_sha=commit,
-                    base_sha=_fixed_str(batch.get("base_sha")),
-                    total_parts=int(batch.get("total_parts") or 0),
-                    status="failed",
-                    # `code.scip_status` returns it: the kind, or Loom's words about the
-                    # uploader's batch (`VALIDATION_FAILED: ...`); the text is logged above.
-                    error=caller_text(e)[:500],
-                    producer=producer,
-                    created_at=batch.get("created_at"),
-                )
-            except Exception as mark_err:  # noqa: BLE001 — the batch stays pending; the rest apply
-                logger.warning("code_scip_apply: marking %s failed: %s", batch_id, mark_err)
+            if await _named(repo, batch):
+                # an attempt began its apply, and its rows stand unmarked: pending, a native
+                # pass's claim waits for it, and the tier's later batches wait behind it, or
+                # one would take its `applying_key` and move past its rows
+                held.add(watermark)
+            else:
+                await _record_failed(repo, batch, e)
+
+
+async def _named(repo: CodeRepo, batch: PendingScipBatch) -> bool:
+    """Whether the batch's tier's `applying_key` names it: an attempt of it, this one or
+    an earlier one whose move was held, began its apply, and no marks keep its rows stale
+    (`_keep_stale` clears the key once they landed). True when the key cannot be read."""
+    from server.core.ch import own_write_reads
+
+    org, ns = str(batch["org"]), str(batch["namespace"])
+    key = applying_key(watermark_key_for(str(batch.get("producer") or "")))
+    try:
+        with own_write_reads():
+            return await repo.get_state(org, ns, key) == str(batch["batch_id"])
+    except Exception:  # noqa: BLE001 — unread, it may name the batch: it stays pending
+        return True
+
+
+async def _record_failed(repo: CodeRepo, batch: PendingScipBatch, e: Exception) -> None:
+    """Record the batch failed with `e`'s text as `code.scip_status` returns it; a write
+    that fails leaves it pending, logged, and the rest of the pass applies."""
+    org, ns, batch_id = str(batch["org"]), str(batch["namespace"]), str(batch["batch_id"])
+    try:
+        await repo.upsert_scip_batch(
+            org,
+            ns,
+            batch_id,
+            commit_sha=_fixed_str(batch.get("commit_sha")),
+            base_sha=_fixed_str(batch.get("base_sha")),
+            total_parts=int(batch.get("total_parts") or 0),
+            status="failed",
+            # `code.scip_status` returns it: the kind, or Loom's words about the
+            # uploader's batch (`VALIDATION_FAILED: ...`); `_run` logs the text.
+            error=caller_text(e)[:500],
+            producer=str(batch.get("producer") or ""),
+            created_at=batch.get("created_at"),
+        )
+    except Exception as mark_err:  # noqa: BLE001 — the batch stays pending; the rest apply
+        logger.warning("code_scip_apply: marking %s failed: %s", batch_id, mark_err)
 
 
 async def _apply_held(
@@ -181,7 +209,13 @@ async def _apply_held(
     under its tier's rows lease (`batch_held`), so no native pass of the tier, of any
     process, writes the entry's compiler rows between the two. None, the batch left
     pending, when a pass holds the rows, the lease store does not answer, the lease is lost
-    before the batch is recorded applied, or the move is held."""
+    before the batch is recorded applied, or the move is held. Before its first row the
+    batch names itself under `applying_key`: a native pass that claims the rows while it
+    is still pending, its apply cut or its move held, builds nothing past its rows
+    (`entry_lock.BatchPending`). One whose apply or move fails marks its files stale and
+    gives the key up before it is recorded failed (`_keep_stale`), as no claim waits for a
+    failed batch, unless its move landed (`_moved`); a batch the key still names when it
+    fails stays pending (`_named`)."""
     from server.code.app.index.entry_lock import (
         EntryLockHeld,
         EntryLockLost,
@@ -193,19 +227,75 @@ async def _apply_held(
     org, ns = str(batch["org"]), str(batch["namespace"])
     try:
         async with batch_held(tier, org, ns):
+            key = applying_key(watermark_key_for(tier))
+            await repo.set_state(org, ns, key, str(batch["batch_id"]))
             # the move reads the rows from this stamp, though a pass moves it before the
             # move (`watermark_stamp`); a tier dated by indexed_at reads none
             held_to = (
                 None if tier in INDEXED_AT_TIERS else await watermark_stamp(repo, org, ns, tier)
             )
-            stats = await apply_delta(repo, org, ns, delta, tier=tier)
-            if await _publish(repo, batch, delta, tier=tier, held_to=held_to, at=at):
-                return stats
+            try:
+                stats = await apply_delta(repo, org, ns, delta, tier=tier)
+                if await _publish(repo, batch, delta, tier=tier, held_to=held_to, at=at):
+                    return stats
+            except EntryLockLost:
+                raise  # pending: a claim waits for it
+            except Exception as e:
+                if not await _moved(repo, batch, tier):
+                    await _keep_stale(repo, org, ns, delta, tier, after=e)
+                raise
     except EntryLockHeld as e:
         logger.info("code_scip_apply: batch %s waits for its tier: %s", batch["batch_id"], e)
     except (EntryLockUnavailable, EntryLockLost) as e:
         logger.warning("code_scip_apply: batch %s waits for its tier: %s", batch["batch_id"], e)
     return None
+
+
+class BatchUnmarked(RuntimeError):
+    """A batch whose apply began failed, and the marks that keep its files stale did not
+    land (`_keep_stale`): the tier's `applying_key` still names it, so it stays pending, a
+    native pass's claim waits for it, and the next pass applies it again (`_named`)."""
+
+
+async def _moved(repo: CodeRepo, batch: PendingScipBatch, tier: str) -> bool:
+    """Whether the batch's move landed: its tier's watermark holds its commit and names it
+    (`_publish`). False when the watermark cannot be read, so its files are marked."""
+    from server.core.ch import own_write_reads
+
+    org, ns = str(batch["org"]), str(batch["namespace"])
+    try:
+        with own_write_reads():
+            entry = await repo.get_state_entry(org, ns, watermark_key_for(tier))
+    except Exception:  # noqa: BLE001 — unread, the move counts as not landed
+        return False
+    commit, batch_id = _fixed_str(batch.get("commit_sha")), str(batch["batch_id"])
+    return entry is not None and (entry.get("value"), entry.get("detail")) == (commit, batch_id)
+
+
+async def _keep_stale(
+    repo: CodeRepo, org: str, ns: str, delta: ScipDelta, tier: str, *, after: Exception
+) -> None:
+    """Before a batch whose apply began is recorded failed for `after`, mark stale at its
+    commit each file its delta names, `MARKS_PAGE` at a time: its apply may have written
+    their rows, which no watermark's move vouched for, and no claim waits for a failed
+    batch (`entry_lock.BatchPending`). An apply that failed before its first row marks them
+    too. A later delta of the tier that applies or deletes a file ends its mark. Once they
+    landed the tier's `applying_key` is given up, so the batch is recorded failed
+    (`_named`). `BatchUnmarked` when a mark write fails."""
+    from server.code.domain.index.state import SCIP_STALE_PREFIX
+
+    prefix = f"{SCIP_STALE_PREFIX}{tier}:"
+    paths = sorted({f.path for f in delta.files} | set(delta.deleted_files))
+    try:
+        for start in range(0, len(paths), MARKS_PAGE):
+            page = paths[start : start + MARKS_PAGE]
+            await repo.set_states(org, ns, {prefix + p: delta.commit for p in page})
+    except Exception as e:
+        raise BatchUnmarked(
+            f"{type(after).__name__} after its apply began, and the stale marks of its files"
+            f" did not land: {caller_text(e)}"
+        ) from e
+    await repo.set_state(org, ns, applying_key(watermark_key_for(tier)), "")
 
 
 async def _publish(

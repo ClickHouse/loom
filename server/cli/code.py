@@ -127,7 +127,10 @@ def _add_scip_full_parser(csub: Any) -> None:
         "--apply-delta",
         default="",
         help="skip checkout + scip-clang and apply this delta.json (from "
-        "--keep-delta); scip_commit is set to the delta's commit",
+        "--keep-delta); scip_commit is set to the delta's commit. Exits 75, "
+        "applying nothing, while an uploaded C++ batch whose apply began waits "
+        "for its move, and once when it clears scip_commit for such a batch "
+        "whose parts expired",
     )
     _add_common(p_full)
     p_full.set_defaults(func=_cmd_scip_full)

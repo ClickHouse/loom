@@ -37,7 +37,8 @@ HARNESS = SCIP_HARNESS_DIR / "run_delta.sh"
 WATERMARK = "scip_commit"
 # Unix seconds of the last full re-index attempt (its start, or its end when it
 # failed), and of the last one applied, or given up because a batch moved the watermark
-# past its build (`BuildSuperseded`): the weekly clock waits from either.
+# past its build, or waits to move it with its apply begun (`BuildSuperseded`,
+# `BatchPending`): the weekly clock waits from either.
 FULL_AT = "scip_full_at"
 FULL_DONE_AT = "scip_full_done_at"
 PRODUCER = "clang"
@@ -154,9 +155,10 @@ async def full_index(
     filesystem it writes reaches `code_min_free_disk_gb`. `keep_delta` copies the delta
     there before the apply. The run's move lands one version past the watermark it read
     first (`read_watermark`), so a batch that publishes while it runs keeps it. A run whose
-    first apply finds the row written since, as such a batch writes it, applies nothing
-    (`BuildSuperseded`), and the next run waits the weekly clock, not the retry window,
-    which would build the tree again within hours while uploads keep landing."""
+    first apply finds the row written since, as such a batch writes it, or a batch whose
+    apply began waiting for its move, applies nothing (`BuildSuperseded`, `BatchPending`),
+    and the next run waits the weekly clock, not the retry window, which would build the
+    tree again within hours while uploads keep landing."""
     from server.code.app.index.compiler_tier import read_watermark
 
     check_held()

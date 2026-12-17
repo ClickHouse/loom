@@ -26,6 +26,8 @@ from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, TypedDict, Unpack
 
 from server.code.app.index import erasing, shards, tier_health
 from server.code.app.index.entry_lock import (
+    BatchExpired,
+    BatchPending,
     BuildSuperseded,
     EntryLockHeld,
     EntryLockLost,
@@ -75,8 +77,13 @@ _SKIPPED_LOGGED = 5
 # what a pass notes for an entry whose file-rows fence is held (`settle_file_rows`)
 FILE_ROWS_HELD = "file-rows fence held; the watermark moves next pass"
 # what it notes after the watermark's key for one a batch moved while it built
-# (`BuildSuperseded`)
+# (`BuildSuperseded`), or one a batch waits to move (`BatchPending`)
 BUILD_SUPERSEDED = "moved while the pass built; the next pass builds from it"
+BATCH_PENDING = "waits for an uploaded batch's move; the next pass builds from it"
+# ... or one the claim cleared for a batch whose parts expired first (`BatchExpired`)
+BATCH_EXPIRED = (
+    "cleared: an uploaded batch's parts expired before its move; the next pass indexes in full"
+)
 
 # The exit code every tier harness gives when the window's base commit is
 # not in the checkout (history rewritten, a squashed or force-pushed branch):
@@ -247,10 +254,21 @@ async def _run_entry[R: TierResult](
         await tier_health.record(repo, cfg.org, cfg.namespace, tier, e)
     except (FileRowsHeld, BuildSuperseded) as e:
         # Held, or its watermark written since it read it, as a batch that published
-        # while it built writes it: not failed, the record stays and the next pass
-        # moves the watermark. The versions the claim read are logged.
-        logger.info("%s: %s skipped: %s", worker, cfg.namespace, e)
-        why = FILE_ROWS_HELD if isinstance(e, FileRowsHeld) else f"{watermark} {BUILD_SUPERSEDED}"
+        # while it built writes it, or one a batch waits to move: not failed, the record
+        # stays and the next pass moves the watermark. One the claim cleared for a batch
+        # whose parts expired is logged as a warning, and the next pass indexes in full.
+        # The versions the claim read are logged.
+        expired = isinstance(e, BatchExpired)
+        level = logging.WARNING if expired else logging.INFO
+        logger.log(level, "%s: %s skipped: %s", worker, cfg.namespace, e)
+        note = (
+            BATCH_EXPIRED
+            if expired
+            else BATCH_PENDING
+            if isinstance(e, BatchPending)
+            else BUILD_SUPERSEDED
+        )
+        why = FILE_ROWS_HELD if isinstance(e, FileRowsHeld) else f"{watermark} {note}"
         result.skipped.append(f"{cfg.namespace}: {why}")
     else:
         if ran is not None:

@@ -7783,14 +7783,29 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      watermark again and applies, marks, moves and clears nothing when a
      batch of any process moved it since the pass read it before it built; a Go pass that
      clears it for a module failure, and a JVM pass that clears it for a note, before it
-     builds read it the same way first. N-1 takes no such lease, so while N-1's workers
+     builds read its row the same way first. Nor does it while an N batch of its tier
+     whose apply began is still pending with every part in, its rows written before its
+     move found the fence held or its lease was lost: the batch names itself under the
+     state key `<watermark>_applying` before its first row, which N-1 neither writes nor
+     reads. One whose apply or move fails marks the files its delta names stale at its
+     commit and gives the key up before it is recorded failed; while the key still names
+     a failing batch, or cannot be read then, it stays pending instead: its marks did not
+     land, or the key could not be given up after them, its move landed before its
+     record failed, or it failed before its apply (at the stamp read, or a retry whose
+     earlier attempt left its rows). A pass whose claim finds the named batch's parts
+     expired clears the watermark and the key, so the next pass indexes in full. While
+     N-1 runs beside N, an N-1 apply worker can take a batch N named and record it
+     failed with no marks, and an N-1 native pass ignores the key, so either can leave
+     such a batch's rows read current, as N-1's passes and batches can always overlap
+     (below). N-1 takes no such lease, so while N-1's workers
      run beside N's (a handover) an N-1 native pass and an N batch, or an N pass and an
      N-1 batch, can still overlap from the pass's first apply to its move, as N-1's
      always can: a native pass that applies between a batch's apply and its move leaves
      its older rows, which read current under the batch's watermark until an apply of
      the file. Once no N-1 process applies batches or runs native passes, no pass and
      batch of one tier overlap. A rollback leaves the marks, which read stale as above
-     until an apply of the file, and the lease keys, which expire.
+     until an apply of the file, the lease keys, which expire, and the `_applying` rows,
+     which N-1 ignores.
      `tests/integration/test_code_scip_tier_watermark.py` checks N's marks, the fence,
      the version an N batch takes past a pass's write and the stamp a restamp leaves on
      a row ahead of ClickHouse's clock, `tests/unit/test_code_file_rows_fence.py` the

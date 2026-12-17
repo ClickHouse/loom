@@ -249,6 +249,9 @@ class _Uploads:
     async def set_state(self, org: str, ns: str, key: str, value: str, **_: object) -> None:
         self.states[key] = value
 
+    async def get_state(self, org: str, ns: str, key: str) -> str:
+        return self.states.get(key, "")
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("older", [True, False])
@@ -280,7 +283,7 @@ async def test_an_upload_that_skipped_a_document_waits_for_a_worker_that_marks_i
     else:
         assert repo.statuses == ["applied: "]
         assert repo.marks == {"scip_stale:clang:src/bad.cpp": "c" * 40}
-        assert repo.states == {"scip_commit": "c" * 40}
+        assert repo.states == {"scip_commit_applying": "b1", "scip_commit": "c" * 40}
 
 
 def test_an_upload_applies_for_the_tier_whose_watermark_it_moves() -> None:

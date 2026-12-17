@@ -30,6 +30,7 @@ class FakeApplyRepo:
         self.states: list[tuple[str, str, str]] = []
         self.states_at: list[tuple[str, object]] = []
         self.fail_mark: set[str] = set()
+        self.applying: dict[str, str] = {}  # the batch each tier's `applying_key` names
 
     async def pending_scip_batches(self, **kw):
         self.polls.append(kw)
@@ -44,6 +45,12 @@ class FakeApplyRepo:
             raise RuntimeError("insert timed out")
         self.upserts.append((ns, batch_id, kw["status"]))
 
+    async def get_state(self, org, ns, key):
+        return self.applying.get(key, "")
+
     async def set_state(self, org, ns, key, value, detail="", *, updated_at=None, past=None):
+        if key.endswith("_applying"):
+            self.applying[key] = value
+            return
         self.states.append((ns, key, value))
         self.states_at.append((key, updated_at))
