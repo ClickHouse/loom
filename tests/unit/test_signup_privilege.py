@@ -280,7 +280,11 @@ def test_under_the_postgres_authority_a_tasks_poster_is_read_from_postgres_and_i
         with pytest.raises(HTTPException):
             asyncio.run(ss.refuse_empowered(_Local(setup), "dev", name))
     asyncio.run(ss.refuse_empowered(_Local(setup), "dev", "kim"))
-    assert [(org, name) for _, org, name in asked] == [("dev", "max"), ("dev", "kim")]
+    assert [(org, name) for _, org, name in asked] == [
+        ("dev", "max"),
+        ("dev", "ann@corp.test"),
+        ("dev", "kim"),
+    ]
     assert "FROM loom.tasks WHERE org = $1 AND lower(from_subject) = $2" in asked[0][0]
 
 

@@ -436,14 +436,6 @@ _HELD_TASKS = """        UNION ALL
         LIMIT 1
 """
 
-_LIVE_ORG_ADMIN = """
-        UNION ALL
-        SELECT 1 AS held
-        FROM loom.org_admins FINAL
-        WHERE org = {org:String} AND lower(subject) = {name:String} AND revoked_at IS NULL
-        LIMIT 1
-"""
-
 # A task the name posted, under ClickHouse-only: the task row, which no retention deletes,
 # so it outlives every event a poster cursor serves.
 _CH_TASK_POSTED = """        UNION ALL
@@ -465,6 +457,14 @@ _CH_TASK_EVENT_POSTED = """        UNION ALL
 # its created event may not have reached ClickHouse yet.
 _PG_TASK_POSTED = "SELECT 1 FROM loom.tasks WHERE org = $1 AND lower(from_subject) = $2 LIMIT 1"
 
+_LIVE_ORG_ADMIN = """
+        UNION ALL
+        SELECT 1 AS held
+        FROM loom.org_admins FINAL
+        WHERE org = {org:String} AND lower(subject) = {name:String} AND revoked_at IS NULL
+        LIMIT 1
+"""
+
 
 async def refuse_empowered(ch: Any, org: str, name: str) -> None:
     """Refuse, as a taken name, a name a setting empowers, or one holding an unrevoked
@@ -482,14 +482,13 @@ async def refuse_empowered(ch: Any, org: str, name: str) -> None:
         raise _name_claimed(name)
     admins = _LIVE_ORG_ADMIN if org_admins.local() else ""
     if pg.enabled():
-        # The tokens live in Postgres: any leg that holds answers reserved.
-        if await pg_service_accounts.made_by_person(org, name):
+        # The tokens and the tasks are Postgres rows; a posted task's events stay in ClickHouse.
+        if await pg_service_accounts.made_by_person(org, name) or await _pg_task_posted(org, name):
             raise _name_claimed(name)
         sql = _HELD_ACCOUNTS + _HELD_TASKS + _CH_TASK_EVENT_POSTED
     else:
         sql = _HELD_ACCOUNTS + _HELD_TOKENS + _HELD_TASKS + _CH_TASK_POSTED
-    reserved = await ch.query_one(sql + admins, params={"org": org, "name": name})
-    if reserved is not None or (pg.enabled() and await _pg_task_posted(org, name)):
+    if await ch.query_one(sql + admins, params={"org": org, "name": name}) is not None:
         raise _name_claimed(name)
 
 
