@@ -1448,7 +1448,7 @@ Import items another memory system distilled, through every check a write makes.
 
 ## `memory.import_curated`
 
-Split a curated markdown doc into sections, write each via handle_memory_set, returning per-section verdicts.
+Save each section of a curated markdown document as a memory, with a verdict per section; a section a pinned memory contradicts is refused.
 
 `POST /v1/memory.import_curated` · MCP `loom_memory_import_curated` · role `writer` · write · audited · not listed under the MCP `all` toolset
 

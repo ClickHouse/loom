@@ -118,6 +118,11 @@ account keeps its subject, grants, namespaces and data; no new one is made.
   that includes the service-account and MCP tokens they made from their
   sessions: CI using one of those breaks until it gets a bot of its own (see
   below). `--keep-tokens` keeps them, and with them any tokens a squatter made.
+  That revocation holds in every org, so `/v1/admin/sso.adopt` applies without
+  `keep_tokens` only with auth off or for a caller every org of the namespace
+  directory admits: any other caller is answered 403 `AUTH_INSUFFICIENT`, the
+  same for every body, with nothing linked or revoked, and sends it with
+  `keep_tokens` or runs `loom sso adopt` on the host.
   A bot that signed up with a password at the domain is in the list too:
   leave it out with `--skip <its email>` (repeatable), so it keeps the tokens
   it runs on until it moves to `loom bot`. A `--skip` that matches no unlinked
@@ -562,7 +567,9 @@ sa:fleet:<agent>` ends one agent's, and `loom claim-release` frees its
   refuses the admin as it answers a name nobody holds: `bots.disable` answers
   `disabled: false`, `bots.provision_agent` the 422 of an unknown bot, and
   `sso.adopt`, `sso.unlink` and `sso.password_link` naming no org act on the accounts
-  of the orgs that admit the admin; `sso.unlink` and `sso.password_link` answer as if
+  of the orgs that admit the admin (an `sso.adopt` that applies without `keep_tokens`
+  is refused when any org refuses the admin, see [Accounts](#accounts));
+  `sso.unlink` and `sso.password_link` answer as if
   the others held none. The plan of `sso.adopt` lists the accounts of those orgs and
   reads its skip reasons over them together; the reason that an address already signs
   in with SSO is read across the deployment and names no org. A
@@ -695,7 +702,8 @@ of the above, so they do not stop with someone's offboarding.
   its cycle), and Loom revokes the person and every token they made. Without it,
   revoke the person when offboarding, which ends every token they made too:
   `loom revoke-token --subject <their subject>`, or
-  [`POST /v1/admin/revoke_subject`](#deprovisioning-without-scim) from anywhere.
+  [`POST /v1/admin/revoke_subject`](#deprovisioning-without-scim) as a caller
+  every org admits.
 - Every sign-in, device approval and denial, MCP consent, JIT account and
   ended session writes an `auth.*` row to the audit log:
   `auth.sso_signin`, `auth.signin_denied`, `auth.device_approved`,
@@ -1048,6 +1056,21 @@ cannot be read, nothing is revoked and the request fails. A repeat answers the
 same and writes nothing more, so a caller retries until it gets a 200; a failure
 after the revocations landed (marking the tokens did not finish) is finished by
 the retry.
+
+Because the revocation holds in every org, Loom writes it with auth off, or for
+a caller every org of the namespace directory admits. A platform admin that one
+of those orgs refuses (on a cell that requires SCIM provisioning, a person who is
+not provisioned in each of them) is answered 403 `AUTH_INSUFFICIENT`, the same
+for every subject, and nothing is revoked; while the orgs or one org's decision
+cannot be read the answer is 503. To revoke a subject, send the request as a
+caller every org admits, such as a platform-admin bot, or run
+`loom revoke-token --subject` on the host; `bots.disable` ends one bot for a
+caller its org admits. The host command revokes only the subject it is given, so
+it is run for the email and for each login handle, and it writes an outright
+revocation; a cutoff as the route writes it with `issued_before` is sent as a
+caller every org admits. An end user's subject names its org, so it is decided in
+that org alone and revoked alone: no spelling of the directory is revoked with
+it.
 
 `GET /v1/admin/revocations?subject=<subject>` lists a subject's revocations:
 its own, an operator cutoff's, SCIM's and the removals of its org admin role,

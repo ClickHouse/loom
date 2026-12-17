@@ -1062,8 +1062,10 @@ also marks revoked, in their token lists, the service accounts and MCP tokens th
 made, directly or through its tokens, so their names come free, and it reports how many of
 those tokens and of the subject's sign-in sessions it ends. Run again, it writes nothing and
 says the subject is already revoked: the first revocation's reason and author stay. A
-platform admin does the same from anywhere with `POST /v1/admin/revoke_subject`
-([Deprovisioning without SCIM](../operations/sso.md#deprovisioning-without-scim)), and reads
+platform admin every org admits does the same with `POST /v1/admin/revoke_subject`
+([Deprovisioning without SCIM](../operations/sso.md#deprovisioning-without-scim)); one that
+an org refuses is answered 403 `AUTH_INSUFFICIENT` for a subject that is not an end user's.
+A platform admin reads
 the revocations with `GET /v1/admin/revocations`, narrowed to one subject with
 `?subject=<subject>`. The route leaves out a row that names an org that refuses the caller
 (an org admin removal there, or a revocation of one of its end users) and a row of a bot

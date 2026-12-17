@@ -10,7 +10,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 ## `calibration.get`
 
-Resolve the active calibration for (org, namespace): per-namespace, then cluster-wide, then scalar fallback, with the source tier reported.
+The search score thresholds this namespace runs under, and whether they come from its own calibration, the deployment's or the defaults.
 
 `POST /v1/calibration.get` · MCP `loom_calibration_get` · role `viewer` · read · not listed under the MCP `all` toolset
 

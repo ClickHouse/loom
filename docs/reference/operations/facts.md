@@ -88,7 +88,7 @@ Find how two entities are connected: a bounded bidirectional breadth-first searc
 
 ## `facts.related`
 
-Return the entities that co-occur with `input.entity` via any relation, ranked by total co_occur (DESC).
+The entities that share a relation with `entity` in the namespace's fact graph, ranked by how often the two occur together.
 
 `POST /v1/facts.related` · MCP `loom_facts_related` · role `viewer` · read · not listed under the MCP `all` toolset
 

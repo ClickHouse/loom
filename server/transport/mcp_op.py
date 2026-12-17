@@ -66,11 +66,21 @@ def _stray(args: dict[str, Any], reads: frozenset[str]) -> list[str]:
 
 
 def _purpose(op: Any) -> str:
+    """The catalog's line for an op: the first sentence of its MCP description, which is
+    written for an agent, else of its input model's docstring, else of its handler's."""
     from server.transport.mcp_descriptions import TOOL_DESCRIPTIONS
 
-    text = str(TOOL_DESCRIPTIONS.get(op.name) or op.input_model.__doc__ or "").strip()
-    text = re.sub(r"^(WHAT:|\*\*[^*]+\*\*\s*[—-]?)\s*", "", text)
-    first = re.split(r"(?<=[.!?])\s|\n", text, maxsplit=1)[0]
+    text = TOOL_DESCRIPTIONS.get(op.name, "")
+    if not text:
+        for doc in (op.input_model.__doc__, op.handler.__doc__):
+            if doc and doc.strip():
+                # A docstring's line breaks wrap its first paragraph, where a description's
+                # end a section: the paragraph is read as one line.
+                text = " ".join(re.split(r"\n\s*\n", doc.strip())[0].split())
+                break
+    text = re.sub(r"^(WHAT:|\*\*[^*]+\*\*\s*[—-]?)\s*", "", text.strip())
+    # A sentence ends at . ! or ? and a space, never after "e.g." or "i.e.".
+    first = re.split(r"(?<![eE]\.g\.)(?<![iI]\.e\.)(?<=[.!?])\s|\n", text, maxsplit=1)[0]
     # A sentence past 140 characters ends at its last whole word that fits, marked cut.
     return textwrap.shorten(first, 140, placeholder="…", break_on_hyphens=False)
 
