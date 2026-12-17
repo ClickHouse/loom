@@ -307,10 +307,11 @@ The Conversations page has one search box. Its words rank turns by words and mea
 together (the default `hybrid`), so a search finds the turns kept for memories and the
 recorded sessions alike. A part of the box in quotes, straight, curly or low (`„`), is the
 `phrase` every hit holds (the first such part, cut at the last word boundary within 200
-characters); a box that holds only the quoted part lists the turns that hold it, newest
-first. A quote mark with no partner is left out of the words, and a box of quote marks alone
-is searched as typed. **Only mine** keeps your own sessions in the search (`mine`); the
-recent threads list every writer's.
+characters, or searched as words when its start has none, such as one long token); a box
+that holds only the quoted part lists the turns that hold it, newest first. A quote mark
+with no partner is left out of the words, and a box of quote marks alone is searched as
+typed. **Only mine** keeps your own sessions in the search (`mine`); the recent threads list
+every writer's.
 
 Each hit names who spoke: **You** for your own words, a teammate's name for theirs, and
 **Assistant** for an assistant's turn, with the teammate's name in brackets in a teammate's

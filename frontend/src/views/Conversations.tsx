@@ -86,9 +86,10 @@ function phraseOf(text: string): string {
   const phrase = text.trim();
   if (phrase.length <= PHRASE_MAX_CHARS) return phrase;
   // One character past the limit tells a cut between words from a cut through a word; the
-  // server's phrase match needs a word boundary at each end, as ASCII \w counts words.
+  // server puts a word boundary at an end that is an ASCII word character, as \w counts them.
   const head = phrase.slice(0, PHRASE_MAX_CHARS + 1);
-  let cut = PHRASE_MAX_CHARS;
+  // A cut inside a surrogate pair would send half a character, which no turn holds.
+  let cut = /[\udc00-\udfff]/.test(head[PHRASE_MAX_CHARS]) ? PHRASE_MAX_CHARS - 1 : PHRASE_MAX_CHARS;
   while (cut > 0 && /\w/.test(head[cut - 1]) && /\w/.test(head[cut])) cut--;
   return head.slice(0, cut).trimEnd();
 }
@@ -97,8 +98,8 @@ function phraseOf(text: string): string {
 // conventions differ in which comes first.
 const MARKS = '"\u201c\u201d\u201e';
 const QUOTE_MARKS = new RegExp(`[${MARKS}]`, "g");
-// A part in quotes that holds more than spaces.
-const QUOTED = new RegExp(`[${MARKS}]\\s*([^${MARKS}\\s][^${MARKS}]*)[${MARKS}]`);
+// The box's quoted parts, paired left to right.
+const QUOTED = new RegExp(`[${MARKS}]([^${MARKS}]*)[${MARKS}]`, "g");
 
 /** What the search sends for the box's text: its first part in quotes as the phrase every hit
  *  holds, the rest as the words to rank by, under the server's default mode, which fuses the
@@ -106,9 +107,10 @@ const QUOTED = new RegExp(`[${MARKS}]\\s*([^${MARKS}\\s][^${MARKS}]*)[${MARKS}]`
  *  A stray quote mark is no word to rank by; a box of marks alone is sent as typed. */
 // ponytail: the server takes one phrase; a second quoted part is searched as words.
 function searchArgs(text: string): { query: string; phrase?: string } {
-  const quoted = QUOTED.exec(text);
+  const quoted = [...text.matchAll(QUOTED)].find((m) => m[1].trim());
   const phrase = quoted ? phraseOf(quoted[1]) : "";
-  const words = quoted && phrase ? text.replace(quoted[0], " ") : text;
+  const words =
+    quoted && phrase ? `${text.slice(0, quoted.index)} ${text.slice(quoted.index + quoted[0].length)}` : text;
   const rest = words.replace(QUOTE_MARKS, " ").replace(/\s+/g, " ").trim();
   return phrase ? { query: rest, phrase } : { query: rest || text };
 }

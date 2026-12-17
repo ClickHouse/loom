@@ -858,30 +858,34 @@ describe("Conversations: one search box, a phrase in quotes, and Only mine", () 
     expect(lastSearch().opts.phrase).toBeUndefined();
     expect(lastSearch().query).toBe("retry");
 
-    // A blank quoted part before a real one leaves the real one the phrase.
+    // A blank quoted part before a real one leaves the real one the phrase, with or without
+    // words between them: marks pair left to right.
     search('"" "retry budget"');
     await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(6));
     expect(lastSearch()).toEqual({ query: "", opts: expect.objectContaining({ phrase: "retry budget" }) });
+    search('"" retry "budget"');
+    await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(7));
+    expect(lastSearch()).toEqual({ query: "retry", opts: expect.objectContaining({ phrase: "budget" }) });
 
     // A closing curly mark opens a part too, as some quoting conventions do.
     search("\u201dretry budget\u201d");
-    await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(7));
+    await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(8));
     expect(lastSearch()).toEqual({ query: "", opts: expect.objectContaining({ phrase: "retry budget" }) });
 
     // An unclosed quote is no phrase, and its mark is no word.
     search('"retry budget');
-    await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(8));
+    await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(9));
     expect(lastSearch().query).toBe("retry budget");
     expect(lastSearch().opts.phrase).toBeUndefined();
 
     // A low mark opens a part, closed by a curly one.
     search("\u201eretry budget\u201c");
-    await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(9));
+    await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(10));
     expect(lastSearch()).toEqual({ query: "", opts: expect.objectContaining({ phrase: "retry budget" }) });
 
     // A box of marks alone is sent as typed: an empty query would be refused.
     search('"');
-    await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(10));
+    await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(11));
     expect(lastSearch().query).toBe('"');
     expect(lastSearch().opts.phrase).toBeUndefined();
   });
@@ -920,14 +924,15 @@ describe("Conversations: one search box, a phrase in quotes, and Only mine", () 
 
   it("cuts a quoted phrase longer than the server takes at its last word boundary", async () => {
     render(<Conversations />);
-    // 269 characters; the 200th falls inside "word30".
-    const words = Array.from({ length: 40 }, (_, i) => `word${i}`).join(" ");
+    // 271 characters; the 200th and 201st fall inside "word29", so the cut backs up to the
+    // space before it.
+    const words = `a ${Array.from({ length: 40 }, (_, i) => `word${i}`).join(" ")}`;
     search(`"${words}"`);
     await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(1));
     const phrase = String(lastSearch().opts.phrase);
-    expect(phrase).toHaveLength(199);
-    expect(phrase.endsWith(" word29")).toBe(true);
-    expect(words.startsWith(`${phrase} word30`)).toBe(true);
+    expect(phrase).toHaveLength(194);
+    expect(phrase.endsWith(" word28")).toBe(true);
+    expect(words.startsWith(`${phrase} word29`)).toBe(true);
 
     // With no space in reach, the cut backs up to a word boundary: the 200th character falls
     // inside "segment18", so the phrase ends after the "/" before it.
@@ -943,6 +948,12 @@ describe("Conversations: one search box, a phrase in quotes, and Only mine", () 
     await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(3));
     expect(lastSearch().query).toBe(token);
     expect(lastSearch().opts.phrase).toBeUndefined();
+
+    // An emoji astride the limit is left out whole, not cut in half.
+    const emoji = `${"a ".repeat(99)}b\u{1f600} tail`;
+    search(`"${emoji}"`);
+    await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(4));
+    expect(lastSearch().opts.phrase).toBe(emoji.slice(0, 199));
   });
 
   // Fails when a previous build's answer is shown: it ignores the phrase and Only mine, so its
