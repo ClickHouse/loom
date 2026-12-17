@@ -28,15 +28,10 @@ from pydantic import BaseModel, ValidationError
 from server.code.domain.index.remote import READ_REFERENCE, without_user_info
 from server.core.errors import ValidationError as LoomValidationError
 from server.core.hashing import valid_unicode
+from server.core.listed_names import names_fit, quoted_name
 from server.observability.audit import is_credential, is_vocabulary
 from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
-from server.transport.arg_check import (
-    asks_namespace,
-    did_you_mean,
-    names_fit,
-    quoted_name,
-    unknown_args,
-)
+from server.transport.arg_check import asks_namespace, did_you_mean, unknown_args
 
 _MAX_ERRORS = 4
 _MAX_OPTIONAL = 14

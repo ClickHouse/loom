@@ -20,6 +20,7 @@ from server.auth import tenancy
 from server.auth.authz import acts_in_other_orgs
 from server.auth.context import caller_org
 from server.code.app.common import plane_org_for
+from server.core.listed_names import shown_name
 from server.core.naming import present, slugify
 from server.core.ttl_cache import TtlCache
 from server.identity.app.caller_home import default_and_readable, home_subject
@@ -27,7 +28,6 @@ from server.operations.base import Operation, Role
 from server.transport import access_refusal as ar
 from server.transport import gates
 from server.transport._common import row_takes
-from server.transport.arg_check import shown_name
 from server.transport.assistant_call import assistant_call
 from server.transport.mcp_config import _DEFAULT_MCP_AGENT
 from server.transport.mcp_runs import CallerSession

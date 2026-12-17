@@ -39,7 +39,9 @@ table moved to Postgres after its copy (`_moved_tables`).
 Every async test and fixture runs on one event loop (pyproject.toml). A test that
 leaves this process's Postgres pool or ClickHouse client on another loop (one
 `asyncio.run` opened) fails at its teardown, and that state is forgotten: a later
-`pg.close_pool()` on the shared loop would refuse while it is held.
+`pg.close_pool()` on the shared loop would refuse while it is held. The pool a test
+leaves on the shared loop is closed at its teardown, for the same reason the other way
+round: a later test's close on a loop of its own (`_in_process.run`) would refuse.
 """
 
 from __future__ import annotations
@@ -351,15 +353,22 @@ def _ch_connected_on() -> Iterator[_loop_state.Connected]:
 
 
 @pytest.fixture(autouse=True)
-def _store_state_on_the_shared_loop(
+async def _store_state_on_the_shared_loop(
     _shared_loop: asyncio.AbstractEventLoop, _ch_connected_on: _loop_state.Connected
-) -> Iterator[None]:
+) -> AsyncIterator[None]:
     """Fail a test that leaves this process's Postgres pool or ClickHouse client on an
     event loop of its own (`asyncio.run`, a private loop), and forget that state, so the
-    tests after it do not fail on it instead (`tests/_loop_state.py`). No autouse fixture
-    takes `monkeypatch`, so what a test patched is put back before it reads."""
+    tests after it do not fail on it instead (`tests/_loop_state.py`). Then close the pool
+    the test left on the shared loop: while it is open, a close on any other loop refuses,
+    `_in_process.run`'s among them. The close runs after the forgetting, since state on
+    another loop makes it refuse too. No autouse fixture takes `monkeypatch`, so what a
+    test patched is put back before it reads."""
+    from server.core import pg
+
     yield
-    if forgotten := _loop_state.forget_state_off(_shared_loop, _ch_connected_on):
+    forgotten = _loop_state.forget_state_off(_shared_loop, _ch_connected_on)
+    await pg.close_pool()
+    if forgotten:
         pytest.fail(forgotten, pytrace=False)
 
 
