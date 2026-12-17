@@ -1892,6 +1892,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "a change counter per (org, kind) the process caches listen for; an org, a kind and "
         "a number, no content."
     ),
+    "loom.mirror_deliveries": (
+        "what ClickHouse is owed of the security mirrors: an org, a table name, the owed "
+        "row's key values, lease times and a bounded error text; no content. Deleted once "
+        "the row lands, and with the org."
+    ),
     "loom.graph_inflight": (
         "a random token and a start time per graph projection in flight; no content; "
         "deleted at the projection's end, or by the namespace's next begin once stale."

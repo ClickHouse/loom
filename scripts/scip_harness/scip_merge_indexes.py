@@ -11,8 +11,10 @@ scope, so each keeps the documents it emitted and a path present in more
 than one of those indexes keeps the last copy. Metadata is taken from
 the first non-empty input, every metadata record in it, as the parser
 merges them. External
-symbols are concatenated. An all-empty input list, or only empty files,
-writes a zero-byte output so the converter treats it as an empty index.
+symbols are deduped on the raw payload, keyed the way documents are keyed by
+relative_path: every member's part names the same external package, and the
+merged index keeps one copy of each. An all-empty input list, or only empty
+files, writes a zero-byte output so the converter treats it as an empty index.
 
 The merge reads only the top-level records and each document's
 relative_path, and copies the records it keeps byte for byte. Documents
@@ -167,7 +169,7 @@ def merge_indexes(
     owners = list(known_projects if known_projects is not None else (projects or []))
     metadata: list[Any] = []
     documents: dict[bytes, Any] = {}
-    external_symbols: list[Any] = []
+    external_symbols: dict[bytes, Any] = {}
     has_payload = False
     for i, path in enumerate(paths):
         data = _read_index(str(path)) if path.is_file() else b""
@@ -188,7 +190,15 @@ def merge_indexes(
                     if project is None or _keeps(project, rel, owners):
                         documents[raw] = payload
                 elif field == _EXTERNAL_SYMBOL:
-                    external_symbols.append(payload)
+                    # Key on the payload bytes, the way documents key on the raw
+                    # path: every member's part names the same external symbol
+                    # byte for byte, and the merge keeps the first copy. The
+                    # payload is a memoryview slice of the mmap, and a memoryview
+                    # is hashable only while it stays a read-only byte view — a
+                    # property of the buffer, not of the record. The key copies
+                    # the bytes (one copy per distinct symbol); the kept value
+                    # stays the view, written out byte for byte.
+                    external_symbols.setdefault(bytes(payload), payload)
         except ValueError as e:
             raise SystemExit(f"{path}: corrupt part: {e}") from e
         has_payload = True
@@ -205,7 +215,7 @@ def merge_indexes(
                     _write_record(out, _METADATA, payload)
                 for payload in documents.values():
                     _write_record(out, _DOCUMENT, payload)
-                for payload in external_symbols:
+                for payload in external_symbols.values():
                     _write_record(out, _EXTERNAL_SYMBOL, payload)
         os.replace(tmp, output)
     except BaseException:

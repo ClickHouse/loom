@@ -7870,9 +7870,21 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_repo_documents.py` checks N's side, and the mixed-version gate
      does not check this rule.
 
-404. **The namespace a stored answer records** (migrations
+404. **Security mirror deliveries** (`loom.mirror_deliveries`, Postgres migration
+     `079_mirror_deliveries.sql`, the 503 code `MIRROR_BEHIND`): under the Postgres
+     authority N sends a security mirror's rows from its Postgres head through this table,
+     with one sender per table in the cell, and refuses a ClickHouse write to a mirror outside
+     that sender. N registers no mirror table yet, so N writes no row, reads nothing behind
+     the barrier and answers no `MIRROR_BEHIND`; the first build that registers one is part
+     of the same full stop after 1.4, so no N-1 process writes a mirror beside it. The table
+     starts empty and nothing is copied. An SDK that predates `MIRROR_BEHIND` maps the 503
+     by its status to its retryable unavailable error. Under the ClickHouse authority N runs
+     no guard and no sender, as N-1. A rollback is the full stop's restore; N-1 does not
+     read the table. The mixed-version gate does not check this rule.
+
+405. **The namespace a stored answer records** (migrations
      `263_idempotency_row_namespace.sql` and, under the Postgres authority,
-     `079_idempotency_row_namespace.sql`: one `row_namespace` column on
+     `081_idempotency_row_namespace.sql`: one `row_namespace` column on
      `loom.idempotency` in each store, `''` or null for none): N stores, with the answer
      of a keyed call to an op addressed by a row's id, the namespace its handler admitted
      the caller on as the one that holds the row, and serves an answer that records one
