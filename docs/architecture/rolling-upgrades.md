@@ -7422,9 +7422,9 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_restricted_access_row_by_id.py` checks N's side, and the
      mixed-version gate does not check this rule.
 
-269. **Code stores** (migrations `263_code_repo_store_member.sql`, `264_code_stores.sql`,
-     `265_code_store_term_df.sql`, `266_code_registry_versions.sql` and
-     `267_code_chunk_member_doc_lines.sql`, on the contract's `262_control_state.sql`): N adds
+269. **Code stores** (migrations `264_code_repo_store_member.sql`, `265_code_stores.sql`,
+     `266_code_store_term_df.sql`, `267_code_registry_versions.sql` and
+     `268_code_chunk_member_doc_lines.sql`, on the contract's `263_control_state.sql`): N adds
      `loom.code_stores`, `loom.code_chunk_members`, `loom.code_store_intents`,
      `loom.code_store_term_df`, `loom.code_registry_versions` and `loom.control_state`, and
      `code_repos.store_member` (default 0), and `code_chunk_members.doc_lines` (default `[]`,
@@ -7442,7 +7442,7 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      empty namespace. So the calls that make a branch plain, creating a store
      (`code.repo.add_branch` on a source no store holds, `code.repo.add` of a branch, or with `branches`, of a repository
      already indexed, or the sweep's upgrade backfill, which waits for its next pass),
-     adding a plain member, unpinning one and pinning one (a toggle hands its entry lease on until every live process reports the switch's key revision, which N-1 never does), answer 503 `OVERLOADED` while any live process's schema version is below 267, or no heartbeat has
+     adding a plain member, unpinning one and pinning one (a toggle hands its entry lease on until every live process reports the switch's key revision, which N-1 never does), answer 503 `OVERLOADED` while any live process's schema version is below 268, or no heartbeat has
      been read: the gate counts the live rows of every deployment on the ClickHouse
      (`machines.fleet_at`, through `store_control/keeper/fleet.py`), so a branch or A/B server counts; a workers
      child runs the build of the server that started it, and a process that writes no
@@ -7470,12 +7470,12 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      N-1 finishes leaves store rows nobody names, which the sweep reclaims (rule 14).
 
      **Rollback procedure.** Run it after the first plain (shared-only) branch is published
-     and before any process moves to a build below 263. A plain branch holds no chunk row
+     and before any process moves to a build below 264. A plain branch holds no chunk row
      under its own name, and what a build answers for it depends on the build. A build below
-     263 has no `store_member` column and no reader refusal, so `code.search` and `code.grep`
+     264 has no `store_member` column and no reader refusal, so `code.search` and `code.grep`
      answer no match for a branch whose index state says it is indexed (`code.read` reads
      file rows and git, which a plain member keeps, and answers as before). A
-     build at 263 or later that cannot name the branch's store answers `INDEXING` (503,
+     build at 264 or later that cannot name the branch's store answers `INDEXING` (503,
      retryable). So before the rollback, freeze the creation of plain branches, then pin
      every plain branch, or remove the ones nobody needs:
      (0) stop what makes a new plain member: stop calling `code.repo.add_branch`,
@@ -7491,7 +7491,7 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      Postgres: `SELECT body->>'org' AS org, m.key AS namespace FROM loom.control_state, jsonb_each(body->'members') AS m WHERE key LIKE 'code_store/%' AND body <> '{"__tombstone__":true}'::jsonb AND (m.value->>'active')::boolean AND m.value->>'store' <> '' AND (m.value->>'pinned')::int = 0`),
      the membership registry and not the `store_member` flag: an operator-configured branch
      has no `code_repos` row to carry the flag, and a `set_access` write can reset it, while
-     either serves empty on a build below 263;
+     either serves empty on a build below 264;
      (2) `code.repo.pin` each with `pinned: true`, which copies the rows the branch names
      into its own namespace, writes the member row as pinned and clears the flag (the
      answer says `settled`; `settled: false` means the switch is written and the fleet is
@@ -7735,6 +7735,41 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_review_brief_rationale.py` and
      `tests/unit/test_review_brief_runs.py` check N's side, and the mixed-version gate
      does not check this rule.
+
+393. **A session's end is judged from the runs inside the read scope** (no migration, no
+     stored form): on N, for a request narrowed to one user or session, `fact_scope_ended`
+     on `memory.search`, `memory.list` and `loom_search` with `include_scoped`, the
+     `(session ended)` label of a search hit, the rows `memory.list` lists under
+     `applies: "ended"` and the `scoped_ended` count of a session-start `context.pack`
+     count only the runs inside the request's read scope, and the label of a session
+     memory that has not ended names the goal of the newest run inside the scope. A
+     process answers by its own build and remembers a runs read for a minute on its own,
+     so this holds for every such request once every process runs N.
+     `tests/unit/test_scope_ended.py` checks N's side; the mixed-version gate does not
+     check this rule.
+
+394. **Removal requests** (migration 262: the `resolution_action` and `remove_what`
+     columns of `loom.knowledge_reports`): rules 2 and 3. A report's row is replaced whole
+     and each build names the columns it writes, and N-1's `ReportKindWire` does not list
+     `remove`. N files a removal request, stores a `resolution_action` and takes a
+     request with a speaker erasure only once every live replica runs migration 262
+     (`reports.require_fleet(REMOVAL_REQUEST_MIGRATION)`); until then
+     `knowledge.reports.request_removal`, `knowledge.reports.update` with
+     `resolution_action` and `erasure.request` with `report_id` answer 503 `OVERLOADED`
+     with `retry_after_s` 30, and write nothing. N-1 has no
+     `knowledge.reports.request_removal`. It refuses `resolution_action` on
+     `knowledge.reports.update` with 422 `UNKNOWN_ARGUMENT` and writes nothing, so the
+     same call succeeds once it reaches an N replica. It ignores `report_id` on
+     `erasure.request` and names it in `ignored_args`: the erasure runs, the request
+     stays as it was, and an admin records the erasure on it with **Done by a speaker
+     erasure…** or `loom reports resolve --removal speaker_erasure --removal-ref <id>`.
+     N-1 serves no `remove_what`, `resolution_action`, `requester_email` or
+     `cited_document`, and the Ask to remove… control is N's. After a rollback N-1 answers
+     500 on a list or a read that holds a removal request, and its next write of one
+     drops both columns; before a rollback the operator deletes the rows of kind
+     `remove`. `tests/unit/test_knowledge_reports.py` and
+     `tests/unit/test_removal_requests.py` check the gate and the N-1 refusal; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

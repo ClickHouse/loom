@@ -60,7 +60,9 @@ class ReconcileResult:
     truncated: bool = False  # more distinct commits than max_commits — stale is a floor
     took_ms: int = 0
     # Paths judged by blob identity against one ls-tree of head (no diff, no ceiling),
-    # and indexed paths the head tree no longer has.
+    # and indexed paths the head tree no longer has — every indexed path, blob row or
+    # not: a successful listing retires what it lacks and reindexes what it holds but
+    # no diff can verify.
     by_tree: int = 0
     gone: list[str] = field(default_factory=list)
     tree_ms: int = 0
@@ -122,8 +124,12 @@ async def _judge_by_tree(
             gone.append(path)
         elif at_head != blob:
             stale.add(path)
+    # A row that recorded no blob is judged by the same tree listing: head's tree
+    # lacks the path, the path is gone, whatever its row recorded — a diff that
+    # cannot run (an unknown commit) must not leave an absent path untouched.
+    gone.extend(p for p, _c, b in rows3 if not b and p not in tree)
     res.by_tree = len(with_blob)
-    res.gone = sorted(gone)
+    res.gone = sorted(set(gone))
     return stale, bool(with_blob), tree
 
 
@@ -202,6 +208,11 @@ async def find_stale_paths(
             except Exception as e:  # noqa: BLE001 — unknown commit: unverifiable
                 res.commits_failed += 1
                 logger.info("reconcile: diff %s..%s failed: %s", commit[:12], head[:12], e)
+                if res.tree_ok:
+                    # The tree WAS read: a path it still holds cannot be verified as
+                    # current by a commit that cannot be diffed — reindex it rather
+                    # than leave it untouched (a path the tree lacks is gone above).
+                    stale.update(p for p in paths if p in tree)
                 return
             res.commits_checked += 1
             stale.update(paths & changed)

@@ -591,6 +591,25 @@ describe("SpeakerErasure", () => {
       expect(toast).toHaveBeenCalledWith("Erasure started; it shows below as in progress until it ends", "ok");
     });
 
+    // Fails when an erasure started from a removal request does not name the request, or
+    // names the admin as its requester in place of the person who asked.
+    it("names the removal request it answers and its requester", async () => {
+      vi.mocked(speakerPreview).mockResolvedValueOnce(answer(block({ documents: [doc("zoom://a")] })));
+      vi.mocked(requestSpeakerErasure).mockResolvedValueOnce({ erasure_id: "e1", status: "in_progress" });
+      const start = { namespaces: ["eng"], email: "ana@acme.com", requester: "ana@acme.com", reportId: "rep-1" };
+      render(<SpeakerErasure onBack={() => undefined} start={start} />);
+      // Who is prefilled: Preview needs nothing typed.
+      expect(screen.getByLabelText("Email addresses")).toHaveValue("ana@acme.com");
+      await userEvent.click(screen.getByRole("button", { name: "Preview" }));
+      await userEvent.click(await screen.findByRole("button", { name: "Continue" }));
+      await userEvent.type(screen.getByRole("textbox", { name: "Type erase to confirm." }), "erase");
+      await userEvent.click(screen.getByRole("button", { name: "Erase" }));
+      await waitFor(() => expect(requestSpeakerErasure).toHaveBeenCalledTimes(1));
+      const [, body] = vi.mocked(requestSpeakerErasure).mock.calls[0];
+      expect(body.report_id).toBe("rep-1");
+      expect(body.requester).toBe("ana@acme.com");
+    });
+
     it("offers an org admin the erase of the first email's user with the started toast", async () => {
       signIn(["org_admin"]);
       const onAlsoUser = vi.fn();

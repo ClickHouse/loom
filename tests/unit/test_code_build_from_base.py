@@ -1124,6 +1124,85 @@ async def test_a_finish_undo_clears_no_same_detail_republish(
     assert _doc()["phase"] == seed_state.DONE
 
 
+async def test_a_heal_retires_a_copied_row_the_head_tree_lacks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The review round's heal scenario: ten unchanged rows recorded their blob,
+    a copied `src/legacy.py` recorded none, and its indexed commit cannot be diffed.
+    The tree read SUCCEEDS and lists only the ten. The heal must retire the absent
+    path — never treat the empty diff result as nothing owed and publish all eleven
+    rows under the branch head."""
+    import importlib
+    from types import SimpleNamespace
+
+    gitrepo = importlib.import_module("server.code.app.index.gitrepo")
+    repos = importlib.import_module("server.code.domain.index.repos")
+    embedder = importlib.import_module("server.embedding.embedder")
+    head = "c" * 40
+    tree = {f"src/f{i}.py": f"b{i}" for i in range(10)}
+    rows = {p: (10, head, b) for p, b in tree.items()}
+    rows["src/legacy.py"] = (10, "g" * 40, "")  # no blob, a commit Git cannot diff
+
+    class _Rows(_Repo):
+        async def file_identities(self, org: str, ns: str) -> list[tuple[str, str, str]]:
+            return [(p, c, b) for p, (_v, c, b) in sorted(self.rows.items())]
+
+        async def file_versions(self, org: str, ns: str) -> dict[str, int]:
+            return {p: v for p, (v, _c, _b) in self.rows.items()}
+
+    repo = _Rows({})
+    repo.rows = rows
+    repo.retired: list[tuple[str, bool]] = []
+    _hold(seed.HEAL, base="code-main", copy_mark=100)
+    monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: _cfg(ns))
+
+    async def ls_tree_blobs(git_dir: str, sha: str) -> dict[str, str]:
+        return dict(tree)
+
+    async def diff_files(git_dir: str, base: str, head_: str) -> list[Any]:
+        raise RuntimeError("unknown commit")
+
+    async def scope(cfg: Any, head_: str) -> Any:
+        return lambda path: True
+
+    async def no_owed(repo_: Any, cfg: Any) -> dict[str, Any]:
+        return {}
+
+    batches: list[list[str]] = []
+
+    async def retiring_batch(
+        repo_: Any, cfg_: Any, head_: str, paths: Any, owed_: Any, result_: Any, stop_: Any
+    ) -> tuple[list[str], dict[str, str], int]:
+        _stale, _missing, gone = paths
+        batches.append(list(gone))
+        for p in gone:  # the batch retires the gone paths' payloads
+            rows.pop(p, None)
+            repo.retired.append((p, False))
+        raise seed_state.SeedMoved("stop the pass after the heal's batch")
+
+    monkeypatch.setattr(gitrepo, "ls_tree_blobs", ls_tree_blobs)
+    monkeypatch.setattr(gitrepo, "diff_files", diff_files)
+    monkeypatch.setattr(seed, "_scope", scope)
+    monkeypatch.setattr(seed, "_owed_record", no_owed)
+    monkeypatch.setattr(seed, "_heal_batch", retiring_batch)
+    monkeypatch.setattr(embedder, "get_embedder", lambda: type("E", (), {"model_name": "m"})())
+
+    progress = await seed.build_step(
+        _cfg(),
+        repo,
+        head,
+        result=SimpleNamespace(errors=[], new=[], updated=[], removed=[], skipped=0),
+    )
+    assert progress["partial"], "the pass stopped at the moved document"
+    assert batches == [["src/legacy.py"]], (
+        "a successful tree listing retires the copied row it lacks, failed diff or not"
+    )
+    assert repo.retired == [("src/legacy.py", False)], "the absent path's payload goes"
+    assert all(key != "git_head" for (_ns, key, _v, _d) in repo.written), (
+        "the branch never publishes a file the head tree no longer holds"
+    )
+
+
 async def test_a_seed_discard_tombstones_only_rows_the_copy_copied() -> None:
     """Thread 4955603083: pause the discard between two tables. A refresh resumes the
     give-up, settles it and publishes a full build; the poller then selects every live

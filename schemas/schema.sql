@@ -3469,7 +3469,9 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_reports
     `resolution_kind` LowCardinality(String) DEFAULT '',
     `resolution_key` String DEFAULT '',
     `resolution_agent` LowCardinality(String) DEFAULT '',
-    `search` String DEFAULT ''
+    `search` String DEFAULT '',
+    `resolution_action` String DEFAULT '',
+    `remove_what` LowCardinality(String) DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, report_id)

@@ -1329,7 +1329,7 @@ async def test_the_reports_write_no_usage_audit_or_receipt_row(
 
     # The open-report count is an aggregate with no GROUP BY: ClickHouse answers it one
     # row over a namespace that holds no report.
-    no_report = {"missing": 0, "incorrect": 0, "outdated": 0, "oldest_at": None}
+    no_report = {"missing": 0, "incorrect": 0, "outdated": 0, "remove": 0, "oldest_at": None}
     ch = (
         RecordingCH(strict=False)
         .on("countIf(kind = 'missing') AS missing", [no_report])

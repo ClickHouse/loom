@@ -6887,7 +6887,8 @@ class StorageSettings(BaseModel):
     # in the outbox (a row an erasure moved there, or one a claim deferred because the
     # holder it replaced may still insert it) is parked the same way
     # (`postgres.parked_audits`), and so is a knowledge document's row
-    # (`postgres.parked_knowledge_deliveries`). An unavailable ClickHouse counts no attempt.
+    # (`postgres.parked_knowledge_deliveries`) and a task event in loom.task_outbox
+    # (`postgres.backlog.task_outbox`). An unavailable ClickHouse counts no attempt.
     # Publish jobs have no attempts cap and are never parked.
     pg_delivery_max_attempts: int = Field(default=10, ge=1)
     # Hours an erased memory's id, or an erased knowledge document's `doc_id`, is kept as
@@ -6991,6 +6992,12 @@ class TaskSettings(BaseModel):
     task_lease_sweep_interval_seconds: int = 60
     # Seconds between task-lease sweep passes that found nothing.
     task_lease_sweep_idle_interval_seconds: int = 300
+    # Under the Postgres authority, seconds between passes of the always-on worker that
+    # sends the task events committed in loom.task_outbox to ClickHouse.
+    task_event_send_interval_seconds: int = Field(default=1, ge=1)
+    # Seconds that worker holds the task events it claimed; a failed send's events are
+    # taken again this long, plus the insert bound, after its claim.
+    task_event_send_lease_seconds: int = Field(default=30, ge=5)
     # Post one Standard Webhooks-signed notice per new event batch to each
     # inbox's webhook_url; the secret comes from the env var
     # task_inboxes.webhook_secret_ref names (`LOOM_WEBHOOK_SECRET_<ORG>__<NAME>`,
@@ -7888,6 +7895,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.reports.list": 200,
     "knowledge.reports.update": 300,
     "knowledge.reports.evidence": 300,
+    # server/knowledge/app/removal_requests.py: resolves a link (one head read), reads the
+    # document as knowledge.get does or the decision as memory.get_by_id does, then the
+    # report's claim, a FINAL read and a synchronous insert.
+    "knowledge.reports.request_removal": 1000,
     # server/knowledge/app/corrections.py: an open takes the claim on its inputs (Keeper
     # round trips), reads the newest attempt with FINAL, reads each of up to ten inputs and
     # inserts synchronously; a get is one FINAL point read, and for a reader other than the
