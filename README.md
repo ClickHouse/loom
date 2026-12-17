@@ -31,7 +31,6 @@
   <a href="https://loom.clickhouse.com/docs">Documentation</a>
 </p>
 
-> [!IMPORTANT]
 > **Loom is not a supported ClickHouse product.** It is an open-source project from
 > ClickHouse engineers. There is no immediate plan to offer it as part of ClickHouse Cloud
 > (for example as a paid hosted agent or sandbox service), and ClickHouse support does not
@@ -427,6 +426,13 @@ For shared agent context, code intelligence and permissioned retrieval, start wi
 [`llms-full.txt`](https://loom.clickhouse.com/docs/llms-full.txt)
 
 ## Support
+
+> **Loom is not a supported ClickHouse product.** It is an open-source project from
+> ClickHouse engineers. There is no immediate plan to offer it as part of ClickHouse Cloud
+> (for example as a paid hosted agent or sandbox service), and ClickHouse support does not
+> cover it, including for ClickHouse Cloud and open-source customers who choose to use it.
+> Loom should be used at your own risk. Questions and bug reports are welcome in
+> [GitHub issues](https://github.com/ClickHouse/loom/issues), on a best-effort basis.
 
 Loom is community-supported through [GitHub issues](https://github.com/ClickHouse/loom/issues),
 on a best-effort basis, and ClickHouse support does not cover it. The
