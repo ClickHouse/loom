@@ -64,7 +64,7 @@ from server.identity.domain.instance_map import DELETED_VERSION
 from server.knowledge.domain.corrections import (
     writer_lease_name as correction_writer_lease_name,
 )
-from server.knowledge.domain.reports import resolution_action_text as report_action_text
+from server.knowledge.domain.reports import DECLINED_SCRUBBED as REPORT_DECLINED_SCRUBBED
 from server.knowledge.domain.reports import writer_lease_name as report_writer_lease_name
 from server.knowledge.domain.schema_checks import (
     writer_lease_name as schema_check_writer_lease_name,
@@ -613,13 +613,12 @@ async def delete_knowledge_gaps_by_user(
 # the item's text and stays when the item it names is deleted or erased. Only a resolution
 # with no target and no kind is a maintainer's words, and a declined removal request's
 # action holds the decliner's reason, as `reason` does: it keeps its kind, without the words.
-_DECLINED_SCRUBBED = report_action_text("declined", "", "")
 _REPORT_SCRUB = (
     f"UPDATE assignee = if({REPORT_TAKEN}, '', assignee),"
     f" reason = if({REPORT_REASON_BY}, '', reason),"
     f" resolution_action = if({REPORT_REASON_BY}"
     " AND JSONExtractString(resolution_action, 'kind') = 'declined',"
-    f" '{_DECLINED_SCRUBBED}', resolution_action),"
+    f" '{REPORT_DECLINED_SCRUBBED}', resolution_action),"
     " resolution_revision = if("
     f"target_kind = '' AND resolution_kind = '' AND {REPORT_REASON_BY}, '', resolution_revision),"
     f" reason_by = if({REPORT_REASON_BY}, '', reason_by),"

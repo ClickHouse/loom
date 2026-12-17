@@ -178,9 +178,9 @@ async def _written_after(entry: Mapping[str, Any]) -> int:
             org, session.namespace, session.session_id, after
         )
     if scope_type == "user_id":
-        # A step that finds the user's rows by who wrote them needs the user's spellings.
+        # A step that finds the user's rows by a name they hold needs the user's spellings.
         spellings: list[str] = []
-        if steps & steps_pg.BY_ACTOR_STEPS:
+        if steps & steps_pg.SPELLING_STEPS:
             spellings = await census_spellings(org, "user_id", value)
         return await steps_pg.pg_written_after(
             org, "user_id", value, after, steps, spellings=spellings
