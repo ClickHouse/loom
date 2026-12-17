@@ -468,9 +468,19 @@ async def drop_waiting(
     switched off, whichever is later. Each gets a memory_drops record (reason
     `model_calls_off`), written before the request is marked `failed`: a
     record that cannot be written leaves the request pending. Returns how many."""
+    from server.core import pg, pg_model_calls
     from server.core.ch import get_client
     from server.memory.app.drops import write_drops
 
+    switched = """AND org IN (
+              SELECT org FROM loom.org_model_calls FINAL
+              WHERE enabled = 0 AND updated_at < now64(3) - toIntervalDay({days:UInt32})
+          )"""
+    if orgs and pg.enabled():
+        # The orgs off for longer than the wait are read from Postgres and bound in place
+        # of the subquery.
+        orgs = orgs & frozenset(await pg_model_calls.long_off(int(older_than_days)))
+        switched = ""
     if not orgs:
         return 0
     ch = ch or get_client()
@@ -495,10 +505,7 @@ async def drop_waiting(
         WHERE status IN {{waiting:Array(String)}}
           AND has({{orgs:Array(String)}}, org)
           AND enqueued_at < now64(3) - toIntervalDay({{days:UInt32}})
-          AND org IN (
-              SELECT org FROM loom.org_model_calls FINAL
-              WHERE enabled = 0 AND updated_at < now64(3) - toIntervalDay({{days:UInt32}})
-          )
+          {switched}
           {scope}
         ORDER BY enqueued_at ASC
         LIMIT {{lim:UInt32}}

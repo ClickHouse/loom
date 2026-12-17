@@ -545,7 +545,8 @@ the shared HTTP client also carries non-model calls, which name no customer.
   give up on a row that names no org at once, recording that error with no model call, since a
   retry cannot help and the refusal is not a provider failure.
 
-- **An org switched off makes no call.** `org.set_model_calls` writes `loom.org_model_calls`;
+- **An org switched off makes no call.** `org.set_model_calls` writes `loom.org_model_calls`,
+  a Postgres table under the Postgres authority (`server/core/pg_model_calls.py`);
   `customer.require()`, first in every sender (before the gateway token, the embedding caches
   and provider health), checks the call's org against each process's copy of the switched-off
   orgs (`customer.switched_off_orgs`). A cached vector or answer is refused too: the switch is

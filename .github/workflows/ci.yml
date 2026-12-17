@@ -1795,6 +1795,7 @@ jobs:
           tests/integration/test_groups_collections_head_pg.py
           tests/integration/test_runtime_overrides_head_pg.py
           tests/integration/test_provider_configuration_head_pg.py
+          tests/integration/test_org_model_calls_pg.py
           tests/integration/test_registry_reads_pg.py
           tests/integration/test_registry_settings_pg.py
           tests/integration/test_registry_plane_reads_pg.py
