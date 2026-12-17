@@ -2097,11 +2097,11 @@ COPY_ID = "6f1c0c1e-5d0b-4d5e-9a57-2a1c8a3f7b11"
 
 
 class _Copies:
-    """A server that answers `memory.copy_to` with `copied` and keeps each body, one the
-    op's input model accepts."""
+    """A server that answers `memory.copy_to`, or refuses it with `refusal`, and keeps each
+    body, one the op's input model accepts."""
 
     def __init__(self) -> None:
-        self.copied = True
+        self.refusal: tuple[int, dict[str, Any]] | None = None
         self.bodies: list[dict[str, Any]] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -2109,9 +2109,12 @@ class _Copies:
         body = json.loads(request.content)
         sent = MemoryCopyToInput.model_validate(body)
         self.bodies.append(body)
+        if self.refusal is not None:
+            status, detail = self.refusal
+            return httpx.Response(status, json={"detail": detail})
         answer = MemoryCopyToOutput(
-            copied=self.copied,
-            target_memory_id=COPY_ID if self.copied else "",
+            copied=True,
+            target_memory_id=COPY_ID,
             target_namespace=sent.to_namespace,
             target_key=sent.target_key or sent.memory_key,
         )
@@ -2162,17 +2165,26 @@ def test_copy_takes_a_new_key_a_reason_and_the_writer_to_copy(
     )
 
 
-def test_a_copy_of_no_live_memory_exits_1_and_json_prints_the_answer(
+def test_a_copy_json_prints_the_answer(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when a copy the server did not make exits 0."""
-    wire = _wired(monkeypatch, tmp_path, _Copies())
-    wire.copied = False
-    code, out, err = _copy(capsys, "--to", "ops")
-    assert (code, out) == (1, "")
-    assert err == "loom memory copy: team holds no live memory deploy/runbook; nothing was copied\n"
+    _wired(monkeypatch, tmp_path, _Copies())
     code, out, err = _copy(capsys, "--to", "ops", "--json")
-    assert (code, err) == (1, "") and json.loads(out)["copied"] is False
+    assert (code, err) == (0, "") and json.loads(out)["target_memory_id"] == COPY_ID
+
+
+def test_a_copy_of_no_live_memory_exits_1_with_the_server_s_words(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The server refuses a source it does not hold with 404: the command prints its words
+    and exits 1, for text and `--json` alike."""
+    wire = _wired(monkeypatch, tmp_path, _Copies())
+    why = "source memory 'deploy/runbook' not found in acme/team"
+    wire.refusal = (404, {"code": "NOT_FOUND", "message": why})
+    for mode in ((), ("--json",)):
+        code, out, err = _copy(capsys, "--to", "ops", *mode)
+        assert (code, out) == (1, "")
+        assert err == f"loom memory: [NOT_FOUND] {why}\n"
 
 
 def test_copy_needs_a_target(capsys: pytest.CaptureFixture[str]) -> None:

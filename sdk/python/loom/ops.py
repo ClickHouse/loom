@@ -27736,7 +27736,7 @@ class MemoryRestoreOutput(TypedDict, total=False):
 
 
 class MemorySearchInput(TypedDict, total=False):
-    "Semantic search over the agent's own memory."
+    "Search the namespace's memories."
 
     org: Required[str]
     namespace: Required[str]
@@ -27842,7 +27842,7 @@ class MemorySearchInput(TypedDict, total=False):
 
 
 class MemorySearchBody(TypedDict, total=False):
-    "Semantic search over the agent's own memory."
+    "Search the namespace's memories."
 
     org: NotRequired[str]
     namespace: NotRequired[str]

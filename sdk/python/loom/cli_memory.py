@@ -1,6 +1,6 @@
-"""`loom memory`: the two commands that change many memories at once, each a preview
-written to a file and then a write of what that file names, and the one that makes a
-scoped memory apply everywhere.
+"""`loom memory`: change many memories at once from a preview file, make a scoped memory
+apply everywhere, read and settle user corrections, read a namespace's memory health, and
+copy a memory into another namespace.
 
 `loom memory apply` previews one change over a set of memories, saves the rows that
 would change as a plan file, and applies exactly that file
@@ -699,8 +699,8 @@ last is copied. `--reason` is kept in the audit row as its hash and length.
 
 `--json` prints the operation's answer.
 
-Exit codes: 0 when the copy was written, 1 when the namespace holds no live memory KEY or
-the server refused the call, 2 for a usage error.
+Exit codes: 0 when the copy was written, 1 when the server refused the call (404
+`NOT_FOUND` when the namespace holds no live memory KEY), 2 for a usage error.
 """
 
 
@@ -746,20 +746,14 @@ def _run_copy(args: argparse.Namespace, base_url: str | None) -> int:
     answer = asyncio.run(go())
     if args.json:
         print(json.dumps(answer, indent=2, default=str))
-    elif answer.get("copied"):
-        print(
-            f"Copied {_line(args.key)} from {_line(args.namespace)} to "
-            f"{_line(answer.get('target_namespace'))} as {_line(answer.get('target_key'))} "
-            f"(memory {_line(answer.get('target_memory_id'))})."
-        )
-        print_notes(answer)
-    else:
-        print(
-            f"loom memory copy: {_line(args.namespace)} holds no live memory "
-            f"{_line(args.key)}; nothing was copied",
-            file=sys.stderr,
-        )
-    return 0 if answer.get("copied") else 1
+        return 0
+    print(
+        f"Copied {_line(args.key)} from {_line(args.namespace)} to "
+        f"{_line(answer.get('target_namespace'))} as {_line(answer.get('target_key'))} "
+        f"(memory {_line(answer.get('target_memory_id'))})."
+    )
+    print_notes(answer)
+    return 0
 
 
 # --- `loom memory consolidate` ---

@@ -1123,14 +1123,17 @@ def test_a_join_that_waits_is_printed_as_a_request_not_a_role(
         "Your request for writer waits for an admin's approval: alice@example.com.",
         "",
     ]
-    # A member keeps its role while its request for more waits, on the org's admins here.
-    server.joined = {**waiting, "joined": True, "role": "viewer", "pending_admins": []}
-    code, out, _ = _run(capsys, "join", "support", "--role", "writer")
-    assert out.split("\n") == [
+    # A member keeps its role while its request for more waits, on the org's admins here:
+    # filed by this call (`joined` true) or by an earlier one (`joined` false).
+    held = [
         "You hold viewer on support.",
         "Your request for writer waits for an admin's approval: the org's admins.",
         "",
     ]
+    for joined in (True, False):
+        server.joined = {**waiting, "joined": joined, "role": "viewer", "pending_admins": []}
+        code, out, _ = _run(capsys, "join", "support", "--role", "writer")
+        assert (code, out.split("\n")) == (0, held), joined
     # Nothing changed for a role already held.
     server.joined = {"joined": False, "status": "active"}
     code, out, _ = _run(capsys, "join", "support")

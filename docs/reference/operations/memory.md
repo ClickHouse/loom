@@ -702,7 +702,7 @@ Self-service copy of a memory into another namespace.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `copied` | `bool` | False = source row not found / tombstoned |
+| `copied` | `bool` | always true: a source not found or deleted is refused with 404 |
 | `target_memory_id` | `str` | new UUID in the target namespace |
 | `target_namespace` | `str` | The namespace the copy was written into, echoed. |
 | `target_key` | `str` | The copy's memory_key: `target_key`, else the source row's key. |
@@ -725,7 +725,7 @@ Cross-namespace promotion with provenance.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `promoted` | `bool` | False = source row not found / tombstoned |
+| `promoted` | `bool` | always true: a source not found or deleted is refused with 404 |
 | `target_memory_id` | `str` | new UUID in the target namespace |
 | `target_namespace` | `str` | The namespace the copy was written into, echoed. |
 | `target_key` | `str` | The copy's memory_key: `target_key`, else the source row's key. |
@@ -2342,7 +2342,7 @@ Reverse automatic retirement when no deletion or erasure refusal blocks the valu
 
 ## `memory.search`
 
-Semantic search over the agent's own memory.
+Search the namespace's memories.
 
 `POST /v1/memory.search` · MCP `loom_memory_search` on the `assistant` toolset only · role `viewer` · read
 
@@ -2355,7 +2355,7 @@ Semantic search over the agent's own memory.
 | `query` | `str` | required | The natural-language question or keywords to search for; it is embedded for the semantic legs and tokenized for the lexical ones. |
 | `memory_type` | `Literal['semantic', 'procedural', 'preference', 'reflection', 'decision', 'requirement', 'hypothesis', 'experiment'] \| None` | `None` | None = every searchable type except the hidden-by-default ones (reflection). "reflection" = only process lessons (what worked / failed in past runs), which never surface in an unfiltered search. |
 | `tags` | `list[str]` | *(computed)* | OR-filter on tags (set semantics). |
-| `scope` | `Literal['private', 'shared']` | `'private'` | Which rows to read: "private" = the namespace's rows as their writers stored them, every writer's unless `agent` names one (the name is the stored scope's, not who may read them); "shared" = rows promoted to the namespace's shared scope. |
+| `scope` | `Literal['private', 'shared']` | `'private'` | Which rows to read: "private" = the namespace's rows as their writers stored them, every writer's unless `agent` names one (`private` names the rows' stored scope, not who may read them); "shared" = rows promoted to the namespace's shared… |
 | `namespace_scope` | `Literal['this', 'all_mine', 'taken_up'] \| None` | `None` | "this" reads input.namespace only; "all_mine" also the caller's own namespaces, see docs/concepts/identities-and-namespaces.md#reading-several-namespaces. "taken_up" reads input.namespace as "this" does and answers up to three hits of the… |
 | `search_mode` | `Literal['semantic', 'lexical', 'hybrid', 'bm25_hybrid', 'related', 'graph', 'rrf', 'temporal']` | `'rrf'` | Recall fusion mode. |
 | `recipe` | `Literal['', 'fast', 'balanced', 'quality', 'verbatim', 'code', 'temporal', 'graph']` | `''` | Named presets over the lower-level knobs. |
@@ -2496,7 +2496,7 @@ Same shape as memory.search; returns the vector leg's per-candidate scoring brea
 | `query` | `str` | required | The natural-language question or keywords to search for; it is embedded for the semantic legs and tokenized for the lexical ones. |
 | `memory_type` | `Literal['semantic', 'procedural', 'preference', 'reflection', 'decision', 'requirement', 'hypothesis', 'experiment'] \| None` | `None` | None = every searchable type except the hidden-by-default ones (reflection). "reflection" = only process lessons (what worked / failed in past runs), which never surface in an unfiltered search. |
 | `tags` | `list[str]` | *(computed)* | OR-filter on tags (set semantics). |
-| `scope` | `Literal['private', 'shared']` | `'private'` | Which rows to read: "private" = the namespace's rows as their writers stored them, every writer's unless `agent` names one (the name is the stored scope's, not who may read them); "shared" = rows promoted to the namespace's shared scope. |
+| `scope` | `Literal['private', 'shared']` | `'private'` | Which rows to read: "private" = the namespace's rows as their writers stored them, every writer's unless `agent` names one (`private` names the rows' stored scope, not who may read them); "shared" = rows promoted to the namespace's shared… |
 | `namespace_scope` | `Literal['this', 'all_mine'] \| None` | `None` | "this" reads input.namespace only; "all_mine" also the caller's own namespaces, see docs/concepts/identities-and-namespaces.md#reading-several-namespaces. |
 | `search_mode` | `Literal['semantic', 'lexical', 'hybrid', 'bm25_hybrid', 'related', 'graph', 'rrf', 'temporal']` | `'rrf'` | Recall fusion mode. |
 | `recipe` | `Literal['', 'fast', 'balanced', 'quality', 'verbatim', 'code', 'temporal', 'graph']` | `''` | Named presets over the lower-level knobs. |

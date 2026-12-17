@@ -304,8 +304,8 @@ _JOIN_DOC = """Join a namespace, or ask its admins for a role.
 The command posts `namespace.join` for `--role`, viewer by default. Viewer on an open
 namespace that is not restricted is granted at once. A join for more than you hold waits
 for an admin's approval, and the command names who can give it; until then you keep the
-role you hold, or have no access. A closed namespace, a collection and a repository's
-writer role take no join: ask an admin for a grant.
+role you hold, or have no access. A closed namespace and a collection take no join: ask
+an admin for a grant. A repository has no writer role: ask for viewer or admin.
 
 `--json` prints the operation's answer.
 
@@ -1000,7 +1000,9 @@ def render_join(answer: Mapping[str, Any], namespace: str) -> list[str]:
     that waits for an admin."""
     ns, role = _line(namespace), _line(answer.get("role"))
     if answer.get("status") == "pending":
-        lines = [f"You hold {role} on {ns}." if answer.get("joined") else f"No access to {ns} yet."]
+        # The answer's role is the one asked for exactly when the caller holds none.
+        holds = answer.get("role") != answer.get("requested_role")
+        lines = [f"You hold {role} on {ns}." if holds else f"No access to {ns} yet."]
     elif answer.get("joined"):
         lines = [f"Joined {ns} as {role}."]
     else:

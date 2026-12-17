@@ -42,7 +42,7 @@ SEARCH_ENTITY_FILTER_MAX = 64  # not a setting: the raw entity-filter input boun
 
 
 class MemorySearchInput(BaseModel):
-    """Semantic search over the agent's own memory.
+    """Search the namespace's memories.
 
     Only `semantic`, `procedural`, and `preference` memories are embedded
     at set-time; `episodic` memory is session-scoped and not searchable.
@@ -98,9 +98,9 @@ class MemorySearchInput(BaseModel):
     # memory_type for any discrimination finer than the coarse type enum.
     tags: list[str] = Field(default_factory=list, fail_fast=True)
     # Which rows to read: "private" = the namespace's rows as their writers stored them,
-    # every writer's unless `agent` names one (the name is the stored scope's, not who may
-    # read them); "shared" = rows promoted to the namespace's shared scope. Under either,
-    # a governed definition whose term or alias the query names is served first.
+    # every writer's unless `agent` names one (`private` names the rows' stored scope, not
+    # who may read them); "shared" = rows promoted to the namespace's shared scope. Under
+    # either, a governed definition whose term or alias the query names is served first.
     scope: Literal["private", "shared"] = "private"
     # "this" reads input.namespace only; "all_mine" also the caller's own
     # namespaces, see docs/concepts/identities-and-namespaces.md#reading-several-namespaces.

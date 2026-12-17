@@ -3050,7 +3050,7 @@ module ClickHouse
         end
 
         # `memory.search` (viewer, read-only).
-        # Semantic search over the agent's own memory.
+        # Search the namespace's memories.
         # Required: org, namespace, query.
         def search(body = nil, request_options: nil, **fields)
           call_op("memory.search", body, fields, request_options)
