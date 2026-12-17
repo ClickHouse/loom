@@ -187,13 +187,21 @@ def test_a_row_lacking_a_column_is_refused() -> None:
         ({"user_id": "\udc80"}, False),
         ({"revision": 2**31 - 1}, True),
         ({"revision": 2**31}, False),
+        # With the scope's or the org's text: at the bound, then one byte over it.
+        ({"superseded_at": NOW, "source_uri": "u" * 2_598}, True),
+        ({"superseded_at": NOW, "source_uri": "u" * 2_599}, False),
+        ({"superseded_at": NOW, "user_id": "x" * 2_599}, True),
+        ({"superseded_at": NOW, "user_id": "x" * 2_600}, False),
+        ({"source_uri": "u" * 2_599}, True),  # live: its insert refuses the pass
     ],
 )
 def test_a_document_whose_key_postgres_cannot_store_is_skipped(
     over: dict[str, Any], stored: bool
 ) -> None:
     """Fails when the copy would hand Postgres a key it cannot store, failing the scope, or
-    skips a document whose text the head keeps in base64."""
+    a deleted head whose index text may not fit an entry, which the delete that clears a
+    live one's refusal leaves; or when it skips a document whose text the head keeps in
+    base64, or a live one whose key may not fit, which must refuse the pass by name."""
     row = mover.document_row(_from_clickhouse(_document()) | over)
     assert mover.storable_document(row) is stored
 
@@ -203,9 +211,10 @@ async def test_a_key_too_long_for_an_index_refuses_naming_the_rows_that_can_be_i
     """Fails when Postgres's refusal of an index entry's size, which names no row, reaches
     the operator without the scope and the row, or with the driver's detail and hint to
     change the schema; when it names a row whose index text fits an entry uncompressed, a
-    row twice, or the text that passes wrongly; or when it counts characters for bytes. With
-    the scope's text, each named row but the last is one byte over the bound, and the first
-    row is at it in both indexes."""
+    text twice, a row's text over the bound or its bytes wrongly, or one text of a row over
+    the bound in both; or when it counts characters for bytes, or names more than five or
+    miscounts the rest. With the scope's text, each named text but the multi-byte address is
+    one byte over the bound, and the first row is at it in both indexes."""
 
     class _Conn:
         async def execute(self, *_: Any) -> None:
@@ -225,6 +234,7 @@ async def test_a_key_too_long_for_an_index_refuses_naming_the_rows_that_can_be_i
         # Fewer characters than the bound, more bytes.
         {"source_uri": "user", "user_id": "é" * 1_300},
         {"source_uri": "地" * 900, "user_id": "x"},
+        {"source_uri": "both" + "u" * 2_595, "user_id": "x" * 2_600},
     ]
     with pytest.raises(mover.Refused) as refused:
         await mover._insert(_Conn(), "INSERT", ("o", "n"), rows, ("source_uri",))
@@ -235,15 +245,20 @@ async def test_a_key_too_long_for_an_index_refuses_naming_the_rows_that_can_be_i
         "'dataset' (its address and dataset, 2,601 bytes of index text)",
         "'user' (its user id, 2,601 bytes of index text)",
         f"{'地' * 100!r} (its address, 2,702 bytes of index text)",
+        f"{rows[-1]['source_uri'][:100]!r} (its address, 2,601 bytes of index text)",
+        f"{rows[-1]['source_uri'][:100]!r} (its user id, 2,601 bytes of index text)",
     ]
     assert mover.overlong(("o", "n"), rows) == named
-    assert f"; it is among {', '.join(named[:5])}; shorten or delete it" in text
+    then = "delete the document under the ClickHouse authority, or, for a long address, move it"
+    assert f"; it is among {', '.join(named[:5])} and 1 more; {then} to a shorter one" in text
     assert not [t for t in ("DETAIL", "tuple", "HINT", "1/3") if t in text], text
-    many = mover._too_long("w", Exception("e"), "k", [str(i) for i in range(7)], "then")
-    assert str(many) == (
-        "w: e; k is longer than a Postgres index entry holds; it is among 0, 1, 2, 3, 4 and 2 "
-        "more; then"
-    )
+
+    def among(n: int) -> str:
+        too_long = mover._too_long("w", Exception("e"), "k", [str(i) for i in range(n)], "then")
+        return str(too_long).removeprefix("w: e; k is longer than a Postgres index entry holds")
+
+    assert among(5) == "; it is among 0, 1, 2, 3, 4; then"
+    assert among(7) == "; it is among 0, 1, 2, 3, 4 and 2 more; then"
 
 
 @pytest.mark.asyncio
@@ -610,14 +625,15 @@ class _Sent(_AddsOne):
 
 
 class _Refuses(_Sent):
-    """A dedicated connection whose refusal insert Postgres refuses with `error`."""
+    """A dedicated connection whose first statement holding `when` Postgres refuses with
+    `error`: by default a page's insert, the first insert into the table."""
 
-    def __init__(self, error: Exception) -> None:
+    def __init__(self, error: Exception, when: str = "INSERT INTO loom.memory_refusals") -> None:
         super().__init__()
-        self.error = error
+        self.error, self.when = error, when
 
     async def execute(self, sql: str, *args: Any) -> str:
-        if sql.startswith("INSERT INTO loom.memory_refusals"):
+        if self.when in sql:
             raise self.error
         return await super().execute(sql, *args)
 
@@ -629,9 +645,10 @@ async def test_a_refusal_key_too_long_for_an_index_refuses_naming_the_org_and_th
 ) -> None:
     """Fails when Postgres's refusal of a refusal's index entry, which names no row, reaches
     the operator without the org and the key, names a key whose text fits an entry
-    uncompressed, or names a scope and user twice. With the org's text, the long keys are
-    one byte over the bound and the other is at it: a skipped refusal would let a write it
-    refuses through."""
+    uncompressed, or names a scope and user twice or with other than its longest key's
+    bytes. With the org's text, the first key is one byte over the bound, the second, of a
+    longer kind, five, and the last is at it: a skipped refusal would let a write it refuses
+    through."""
 
     @asynccontextmanager
     async def dedicated(**_: Any) -> Any:
@@ -643,8 +660,8 @@ async def test_a_refusal_key_too_long_for_an_index_refuses_naming_the_org_and_th
 
     monkeypatch.setattr(pg, "dedicated", dedicated)
     over = _refusal(scope_value="s" * 1_262, user_id="u" * 1_262)
-    # Another text of the same scope and user, named with it once.
-    again = over | {"digest": "cd" * 32}
+    # Another kind of the same value's refusal, named with it once.
+    again = over | {"kind": "anchored", "digest": "cd" * 32}
     at = _refusal(scope_value="s" * 1_262, user_id="u" * 1_261)
     rows = _insert("memory_refusals", over, again, at)
     ch = LocalCH("USE loom", ddl("memory_refusals"), rows)
@@ -652,9 +669,38 @@ async def test_a_refusal_key_too_long_for_an_index_refuses_naming_the_org_and_th
         await mover.copy_refusals(ch, "o", {}, 1, mover.ServerPin())
     text = str(refused.value)
     assert text.startswith("org o: index row size 2912"), text
-    named = f"identity {'s' * 100!r} of user {'u' * 100!r} (2,601 bytes of index text)"
+    named = f"identity {'s' * 100!r} of user {'u' * 100!r} (2,605 bytes of index text)"
     assert f"; it is among {named}; the Postgres authority cannot keep it" in text, text
     assert "2,600 bytes" not in text
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_a_hint_too_long_for_an_index_refuses_naming_the_org_and_its_literal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when Postgres's refusal of a page's 'unmarked' hint, one byte longer than the
+    literal it hints, which Postgres held, reaches the operator without the org and the
+    literal."""
+
+    @asynccontextmanager
+    async def dedicated(**_: Any) -> Any:
+        yield _Refuses(
+            asyncpg.exceptions.ProgramLimitExceededError(
+                'index row size 2712 exceeds btree version 4 maximum 2704 for index "k"'
+            ),
+            when="'unmarked'",
+        )
+
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    literal = _refusal(kind="literal", units=9, scope_value="s" * 1_262, user_id="u" * 1_262)
+    ch = LocalCH("USE loom", ddl("memory_refusals"), _insert("memory_refusals", literal))
+    with pytest.raises(mover.Refused) as refused:
+        await mover.copy_refusals(ch, "o", {}, 1, mover.ServerPin())
+    text = str(refused.value)
+    assert text.startswith("org o: index row size 2712"), text
+    named = f"identity {'s' * 100!r} of user {'u' * 100!r} (2,604 bytes of index text)"
+    assert f"; it is among {named}; the Postgres authority" in text, text
 
 
 @needs_clickhouse

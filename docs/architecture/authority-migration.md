@@ -165,7 +165,7 @@ Every table the Postgres migrations create has a class, and a unit test
 | `knowledge_jobs`                                                                         | drained first                  | `--apply` refuses while one is unfinished                                                                                                                                                                                                                                                                                                                                                |
 | `knowledge_uploads`                                                                      | empty by design                | the switch runs with every writer fenced; the first boot under the Postgres authority copies the unexpired ClickHouse uploads before it serves                                                                                                                                                                                                                                           |
 | `code_coverage_watches`                                                                  | empty by design                | the switch runs with every writer fenced; the first boot under the Postgres authority copies the undelivered ClickHouse watches before it serves                                                                                                                                                                                                                                         |
-| `jobs`, `job_users`, `job_memories`, `job_part_hashes`                                   | empty by design                | a queue moves onto `jobs` under the Postgres authority only; the switch runs with every writer fenced; the first boot under the Postgres authority carries the checks `delete_version_checks` still owes, the compiler-tier batches still to apply and the deferred extraction requests not done (`queue_carried:memory_extraction_queue`) before it serves                              |
+| `jobs`, `job_users`, `job_memories`, `job_part_hashes`                                   | empty by design                | a queue moves onto `jobs` under the Postgres authority only; the switch runs with every writer fenced; the first boot under the Postgres authority carries onto them what each ClickHouse queue owes (delete checks, compiler-tier batches, extraction requests, projection repairs) before it serves, each by a `queue_carried:` step of `boot.MODE_STEPS`                              |
 | `learning_candidates`, `learning_supporters`                                             | empty by design                | the learnings queue is written to Postgres under the Postgres authority only; the switch runs with every writer fenced, and the one-time step `learnings_copied` of the first boot under the Postgres authority copies the ClickHouse rows                                                                                                                                               |
 | `knowledge_datasets`                                                                     | copied, scope unit             | `loom.datasets FINAL`, the row as `pg_datasets.upsert` stores it                                                                                                                                                                                                                                                                                                                         |
 | `memory_refusals`                                                                        | copied, org unit               | `loom.memory_refusals`, one row per Postgres key, only added; the org's deletion removes the org's ([refusals](#refusals-an-org-unit-only-added))                                                                                                                                                                                                                                        |
@@ -459,12 +459,18 @@ drop its memory unseen, and erasing or moving it clears the refusal. Within a sc
 document whose key columns (`source_uri`, `user_id`) hold text Postgres cannot store, or
 whose revision does not fit an `integer`, has no head under the Postgres authority either:
 the copy skips it and counts it. The same holds for a catalog row `pg_datasets.storable`
-refuses. Other text Postgres cannot store is kept in base64, as a commit keeps it. A
-document or catalog row whose key is longer than a Postgres index entry holds refuses the
-pass, naming its scope and the rows that can be it, with the text that passes: Postgres
-compresses an entry before it judges its size, so no test of the text says which row it is.
-Such a row is not skipped, as every write of its key fails under the Postgres authority, a
-delete included, so its writer could no longer remove it.
+refuses. Other text Postgres cannot store is kept in base64, as a commit keeps it. A live
+document or a catalog row whose key text is more than a Postgres index entry holds
+uncompressed may not fit: Postgres compresses an entry before it judges its size, so no test
+of the text says which row it refuses. When it refuses one, the pass refuses, naming the
+scope and each row whose text is over that bound, with the text and its bytes. Such a row is
+not skipped, as the Postgres authority could not write its key again: every write of a
+document head's key fails, a delete included, so its writer could no longer remove it, and
+so does a catalog row's next version (an approval or an edit). Deleting the document under
+the ClickHouse authority clears the refusal, and so does moving it to a shorter address for
+a long one: either forgets the catalog rows of the version it retires, and the copy skips a
+deleted head whose text is over the bound, as the Postgres authority serves a source with no
+head from ClickHouse, where it is deleted too.
 
 ### Refusals: an org unit, only added
 

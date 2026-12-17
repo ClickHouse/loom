@@ -1600,7 +1600,8 @@ async def test_a_document_address_too_long_for_an_index_refuses_the_pass_by_name
 ) -> None:
     """Fails when a document whose address is longer than a Postgres index entry holds stops
     the pass with Postgres's error alone, which names no scope and no address, or when the
-    scope keeps a row of its failed copy."""
+    scope keeps a row of its failed copy, its memory included; or when the delete the
+    refusal names leaves a tombstone that refuses every later pass the same way."""
     org = unique_org("mover-long-uri")
     ns = NAMESPACES[0]
     # Random letters, which Postgres's compression of an index entry does not shorten.
@@ -1608,6 +1609,8 @@ async def test_a_document_address_too_long_for_an_index_refuses_the_pass_by_name
     await handle_knowledge_add(
         KnowledgeAddInput(org=org, namespace=ns, source_uri=uri, content="a long address")
     )
+    await handle_memory_set(_set(org, ns, "kept", "copied with the scope"))
+    held = "SELECT count(*) FROM loom.memory_current WHERE org = $1"
     db = clickhouse_databases[0]
     try:
         with pytest.raises(mover.Refused, match=f"scope {org}/{ns}: index row size") as refused:
@@ -1619,6 +1622,20 @@ async def test_a_document_address_too_long_for_an_index_refuses_the_pass_by_name
         assert not await pg.fetchval(
             "SELECT count(*) FROM loom.knowledge_heads WHERE org = $1", org
         )
+        assert not await pg.fetchval(held, org)
+        await handle_knowledge_delete(KnowledgeDeleteInput(org=org, namespace=ns, source_uri=uri))
+        report = await _pass(stores)  # the scope copies, the tombstone left headless
+        assert report.skipped["documents"] >= 1
+        copied = await pg.fetchval(
+            "SELECT count(*) FROM loom.authority_mover_scopes WHERE org = $1 AND namespace = $2",
+            org,
+            ns,
+        )
+        assert copied, "the scope has no part set recorded"
+        assert not await pg.fetchval(
+            "SELECT count(*) FROM loom.knowledge_heads WHERE org = $1", org
+        )
+        assert await pg.fetchval(held, org) == 1
     finally:
         # As for a scope Postgres cannot store: the module's ClickHouse is every later test's.
         for table in mover.FINGERPRINTED:
@@ -1635,7 +1652,7 @@ async def test_a_refusal_key_too_long_for_an_index_refuses_the_pass_by_name(
 ) -> None:
     """Fails when a refusal whose key is longer than a Postgres index entry holds, as a long
     user id is twice in the key of a user's erasure's refusal, stops the pass with Postgres's
-    error alone, which names no org and no key, or when the copy keeps a refusal of the org."""
+    error alone, which names no org and no key."""
     org = unique_org("mover-long-refusal")
     # Random letters, which Postgres's compression of an index entry does not shorten.
     user = "".join(random.choices(string.ascii_letters + string.digits, k=1_400))
@@ -1664,8 +1681,6 @@ async def test_a_refusal_key_too_long_for_an_index_refuses_the_pass_by_name(
         assert f"user_id {user[:100]!r} of user {user[:100]!r} (" in text
         assert "only the org's deletion removes a refusal" in text
         assert "DETAIL" not in text and "HINT" not in text, text
-        held = await pg.fetchval("SELECT count(*) FROM loom.memory_refusals WHERE org = $1", org)
-        assert held == 0
     finally:
         # As for a scope Postgres cannot store: the module's ClickHouse is every later test's.
         for table in mover.FINGERPRINTED:

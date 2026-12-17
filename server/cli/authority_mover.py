@@ -1098,10 +1098,10 @@ class Copied:
     """What a unit's copy stored from its ClickHouse read: each table's row count and the
     sum of their `digest`s (`refusals` counts every key read and sent, `added` those
     Postgres did not hold yet); the rows it read and did not store: per ClickHouse table,
-    those holding text Postgres cannot store (`skipped`), and the deleted document heads an
-    erasure reached (`left_out`); and the refusals it read with such text in a column no
-    match reads, which it stored with that column as '-' where Postgres did not hold the key
-    yet (`replaced`)."""
+    those holding text Postgres cannot store or a deleted head's key it may not index
+    (`skipped`), and the deleted document heads an erasure reached (`left_out`); and the
+    refusals it read with text Postgres cannot store in a column no match reads, which it
+    stored with that column as '-' where Postgres did not hold the key yet (`replaced`)."""
 
     heads: int = 0
     revisions: int = 0
@@ -1180,10 +1180,15 @@ def document_row(raw: Mapping[str, Any]) -> dict[str, Any]:
 
 def storable_document(row: Mapping[str, Any]) -> bool:
     """Whether Postgres can hold the document's head: its keys hold text it can store (the
-    Postgres authority keeps such a document headless) and its revision fits."""
+    Postgres authority keeps such a document headless), its revision fits, and, deleted,
+    its index texts fit an entry uncompressed. A deleted head they may not fit has no head
+    either, as the Postgres authority serves a source with no head from ClickHouse, where it
+    is deleted too; a live one refuses the pass at its insert (`_insert`)."""
     try:
         pg_documents.refuse_unstorable_keys(row)
     except ValidationError:
+        return False
+    if row["superseded_at"] is not None and _over_bound((row["org"], row["namespace"]), row):
         return False
     return int(row["revision"]) <= _INT4
 
@@ -1349,23 +1354,28 @@ def _bytes(*texts: str) -> int:
     return sum(len(t.encode()) for t in texts)
 
 
-def overlong(scope: Scope, rows: list[dict[str, Any]]) -> list[str]:
-    """The document or catalog rows whose text in one of their table's indexes is more than
-    an entry holds uncompressed, each named once by its address and the text that passes:
-    the scope with the address (and the dataset), or the org with the user id. A row
-    Postgres refuses as too long for an index is one of them; another may fit, as Postgres
-    compresses an entry before it judges its size."""
+def _over_bound(scope: Scope, row: Mapping[str, Any]) -> list[str]:
+    """The texts of a document or catalog row's indexes that are more than an entry holds
+    uncompressed, each named by the row's address and the text's bytes: the scope with the
+    address (and the dataset), and the org with the user id."""
     org, namespace = scope
+    uri, dataset = row["source_uri"], row.get("dataset_id", "")
+    key, user = _bytes(org, namespace, uri, dataset), _bytes(org, row["user_id"])
     named = []
-    for r in rows:
-        uri, dataset = r["source_uri"], r.get("dataset_id", "")
-        key, user = _bytes(org, namespace, uri, dataset), _bytes(org, r["user_id"])
-        if key > _INDEX_TEXT_BYTES:
-            what = "address and dataset" if dataset else "address"
-            named.append(f"{uri[:100]!r} (its {what}, {key:,} bytes of index text)")
-        if user > _INDEX_TEXT_BYTES:
-            named.append(f"{uri[:100]!r} (its user id, {user:,} bytes of index text)")
-    return list(dict.fromkeys(named))  # a dataset's versions share their text
+    if key > _INDEX_TEXT_BYTES:
+        what = "address and dataset" if dataset else "address"
+        named.append(f"{uri[:100]!r} (its {what}, {key:,} bytes of index text)")
+    if user > _INDEX_TEXT_BYTES:
+        named.append(f"{uri[:100]!r} (its user id, {user:,} bytes of index text)")
+    return named
+
+
+def overlong(scope: Scope, rows: list[dict[str, Any]]) -> list[str]:
+    """The index texts over the bound of the document or catalog rows `rows`, each named
+    once (`_over_bound`). A row Postgres refuses as too long for an index has one; a row
+    that has one may fit, as Postgres compresses an entry before it judges its size."""
+    # A dataset's versions share their text.
+    return list(dict.fromkeys(n for r in rows for n in _over_bound(scope, r)))
 
 
 def _too_long(where: str, e: Exception, what: str, named: list[str], then: str) -> Refused:
@@ -1384,14 +1394,20 @@ async def _insert(
     """Insert a page of the scope's document heads or catalog rows; the sum of their
     `digest`s. A key longer than a Postgres index entry holds refuses the pass, naming the
     scope and the rows that can be it: under the Postgres authority every write of that key
-    fails, a delete included, and every pass would fail on it."""
+    fails, a delete included, and every pass would fail on it. A delete under the ClickHouse
+    authority clears it, and so does a move for a long address: either forgets the catalog
+    rows of the version it retires, and the copy leaves out the deleted head
+    (`storable_document`)."""
     import asyncpg
 
     try:
         await conn.execute(sql, *scope, *[[r[c] for r in rows] for c in columns])
     except asyncpg.exceptions.ProgramLimitExceededError as e:
         where = f"scope {scope[0]}/{scope[1]}"
-        then = "shorten or delete it under the ClickHouse authority"
+        then = (
+            "delete the document under the ClickHouse authority, or, for a long address, move it "
+            "to a shorter one"
+        )
         raise _too_long(where, e, "a document's key", overlong(scope, rows), then) from None
     return sum(digest(r) for r in rows)
 
@@ -1686,16 +1702,18 @@ _KEPT = (
 
 def overlong_refusals(org: str, rows: list[dict[str, Any]]) -> list[str]:
     """The refusals whose key text, which holds the text of every index of the table, is
-    more than an entry holds uncompressed, each named once by its scope and user."""
-    named = []
+    more than an entry holds uncompressed, named once for each scope and user with the
+    bytes of the longest: a value's refusals of each kind share them."""
+    longest: dict[tuple[str, str, str], int] = {}
     for r in rows:
         size = _bytes(org, *(str(r[c]) for c in REFUSAL_KEY if c != "units"))
         if size > _INDEX_TEXT_BYTES:
-            scope, user = str(r["scope_value"])[:100], str(r["user_id"])[:100]
-            named.append(
-                f"{r['scope_kind']} {scope!r} of user {user!r} ({size:,} bytes of index text)"
-            )
-    return list(dict.fromkeys(named))  # a scope's refusals of other texts may share it
+            key = (str(r["scope_kind"]), str(r["scope_value"]), str(r["user_id"]))
+            longest[key] = max(size, longest.get(key, 0))
+    return [
+        f"{kind} {scope[:100]!r} of user {user[:100]!r} ({size:,} bytes of index text)"
+        for (kind, scope, user), size in longest.items()
+    ]
 
 
 async def copy_refusals(
