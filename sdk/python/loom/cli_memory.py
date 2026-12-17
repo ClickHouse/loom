@@ -693,9 +693,9 @@ COPY_DOC = """`loom memory copy`: copy one memory into another namespace.
 KEY names the memory in `--namespace`, and `--to` the namespace the copy is written into,
 under `--as` (default: KEY). The command posts `memory.copy_to`, which needs viewer on the
 source and writer on the target. The copy is a new memory that names its source, which is
-left as it was; a later change to the source does not reach the copy. `--agent`,
-`--user-id` and `--session-id` name the source's writer; without `--agent` the one written
-last is copied. `--reason` is kept in the audit row as its hash and length.
+left as it was; a later change to the source does not reach the copy. `--agent` names the
+source's writer, without it the one written last is copied; `--user-id` and `--session-id`
+narrow it and need `--agent`. `--reason` is kept in the audit row as its hash and length.
 
 `--json` prints the operation's answer.
 
@@ -717,13 +717,17 @@ def _copy_parser(commands: Any) -> None:
     p.add_argument("--as", dest="target_key", metavar="KEY", help="the copy's key (default: KEY)")
     p.add_argument("--reason", help="why; the audit row keeps its hash and length")
     p.add_argument("--agent", help="the source's writer agent (default: the one written last)")
-    p.add_argument("--user-id", help="the source's end user (default: none)")
-    p.add_argument("--session-id", help="the source's session (default: none)")
+    p.add_argument("--user-id", help="the source's end user; needs --agent (default: none)")
+    p.add_argument("--session-id", help="the source's session; needs --agent (default: none)")
     p.add_argument("--json", action="store_true", help="print the operation's answer")
     _session_options(p)
 
 
 def _run_copy(args: argparse.Namespace, base_url: str | None) -> int:
+    # Under any agent the server reads the key with no user or session: refused, not dropped.
+    if not args.agent and (args.user_id, args.session_id) != (None, None):
+        print("loom memory copy: --user-id and --session-id need --agent", file=sys.stderr)
+        return 2
     given = {
         "from_user_id": args.user_id,
         "from_session_id": args.session_id,

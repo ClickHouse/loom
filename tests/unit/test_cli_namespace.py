@@ -1138,6 +1138,17 @@ def test_a_join_that_waits_is_printed_as_a_request_not_a_role(
     server.joined = {"joined": False, "status": "active"}
     code, out, _ = _run(capsys, "join", "support")
     assert (code, out) == (0, "You already hold viewer on support.\n")
+    # An open namespace grants viewer at once while an earlier request for writer waits:
+    # granted by this call (`joined` true) or held before it (`joined` false).
+    asked = {"status": "active", "requested_role": "writer", "pending_admins": ["alice@x.io"]}
+    still = "Your request for writer waits for an admin's approval: alice@x.io."
+    for joined, role in (
+        (True, "Joined support as viewer."),
+        (False, "You already hold viewer on support."),
+    ):
+        server.joined = {**asked, "joined": joined}
+        code, out, _ = _run(capsys, "join", "support")
+        assert (code, out.split("\n")) == (0, [role, still, ""]), joined
 
 
 def test_a_refused_join_exits_1(server: _Server, capsys: pytest.CaptureFixture[str]) -> None:
