@@ -7603,6 +7603,22 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_mcp_claimed_run.py` check N's answers. The mixed-version gate
      does not check this rule.
 
+392. **A refusal names the scope a request sent as one quoted name** (no migration, no
+     stored form): N's role, collection, member claim, history policy and code or
+     tracker index refusals name the org and namespace the request sent as
+     `'<org>/<namespace>'`, quoted and escaped, and as `(name not shown)` when the pair
+     cannot be listed; N-1 names it bare and always. `IDENTITY_INCOMPLETE`,
+     `RATE_LIMITED`, `UNKNOWN_BRANCH` and the refusal of branches that could not be
+     checked read the same on both builds for a name that can be listed, and on N hold
+     `(name not shown)` for one that cannot. Codes, statuses and fields are the same on
+     both builds, except for a name that cannot be listed: N's index refusal has no
+     `namespace` field and N's `UNKNOWN_BRANCH` has an empty `branch`. A client reads
+     the code and the fields, never the words. The ledger row's error text is built
+     from the text each build answers, within the same 200 characters, so the same
+     refused call can read differently on the two builds. No fleet gate, and a
+     rollback leaves nothing behind. `tests/unit/test_refusal_scope_names.py` checks
+     N's answers. The mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

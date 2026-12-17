@@ -32,16 +32,16 @@ from collections.abc import Set
 from typing import Any
 
 from server.core.invisible_chars import json_literal
-from server.observability import invocation
-from server.operations.base import Operation
-from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME, retains_no_payload
-from server.operations.toolsets import hidden_from_mcp, resolve_toolset
-from server.transport.arg_check import (
+from server.core.listed_names import (
     bounded_json_string_size,
     names_fit,
     quoted_name,
     shown_name,
 )
+from server.observability import invocation
+from server.operations.base import Operation
+from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME, retains_no_payload
+from server.operations.toolsets import hidden_from_mcp, resolve_toolset
 from server.transport.mcp_config import _TRANSPORT_ERROR_ID, _ok
 from server.transport.mcp_ledger import emit_token_refusal
 

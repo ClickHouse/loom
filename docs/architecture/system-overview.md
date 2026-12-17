@@ -641,19 +641,19 @@ combinations of these. See [memory](../concepts/memory.md).
 
 ## Source entry points
 
-| What                      | Where                                                                                                                |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| App, lifespan, health     | `server/main.py`; the lifespan's boot and shutdown steps in `server/boot.py`; `GET /v1/health` in `server/health.py` |
-| Operation declaration     | `server/operations/base.py` (`Operation`, `Role`); registry in `server/operations/registry.py`                       |
-| HTTP route and phases     | `server/transport/http.py` (`build_router`, `_make_endpoint`); `server/transport/post_rows.py` (`post_handler_rows`) |
-| Shared admission          | `server/transport/gates.py`                                                                                          |
-| Unknown arguments         | `server/operations/arguments.py`, `server/transport/arg_check.py`, `server/transport/arg_feedback.py`                |
-| Idempotency cache         | `server/core/idempotency.py`                                                                                         |
-| MCP dispatch and refusals | `server/transport/mcp.py`, `mcp_call.py` (`_call_tool`), `mcp_op.py`, `mcp_refusals.py`                              |
-| ClickHouse client         | `server/core/ch.py` (`get_client`, `set_query_tag`)                                                                  |
-| Workers and leader        | `server/workers/registry.py`, `supervisor.py`, `leader.py`                                                           |
-| Migration lease           | `server/core/schema/migrate.py`, `server/core/schema/migrate_lease.py`                                               |
-| Layering gate             | `tests/unit/test_transport_layering.py`                                                                              |
+| What                      | Where                                                                                                                                                           |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| App, lifespan, health     | `server/main.py`; the lifespan's boot and shutdown steps in `server/boot.py`; `GET /v1/health` in `server/health.py`                                            |
+| Operation declaration     | `server/operations/base.py` (`Operation`, `Role`); registry in `server/operations/registry.py`                                                                  |
+| HTTP route and phases     | `server/transport/http.py` (`build_router`, `_make_endpoint`); `server/transport/post_rows.py` (`post_handler_rows`)                                            |
+| Shared admission          | `server/transport/gates.py`                                                                                                                                     |
+| Unknown arguments         | `server/operations/arguments.py`, `server/transport/arg_check.py`, `server/transport/arg_feedback.py`; the bound on listed names: `server/core/listed_names.py` |
+| Idempotency cache         | `server/core/idempotency.py`                                                                                                                                    |
+| MCP dispatch and refusals | `server/transport/mcp.py`, `mcp_call.py` (`_call_tool`), `mcp_op.py`, `mcp_refusals.py`                                                                         |
+| ClickHouse client         | `server/core/ch.py` (`get_client`, `set_query_tag`)                                                                                                             |
+| Workers and leader        | `server/workers/registry.py`, `supervisor.py`, `leader.py`                                                                                                      |
+| Migration lease           | `server/core/schema/migrate.py`, `server/core/schema/migrate_lease.py`                                                                                          |
+| Layering gate             | `tests/unit/test_transport_layering.py`                                                                                                                         |
 
 ## Related
 

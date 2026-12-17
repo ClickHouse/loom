@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.core import grant_cache
 from server.core.errors import BACKEND_NOT_NOW
+from server.core.listed_names import quoted_scope
 from server.core.principals import (
     COLLECTION_PREFIX,
     EVERYONE,
@@ -358,7 +359,8 @@ async def check(auth: AuthorizationClaims, required_role: Role, org: str, namesp
         return
     # The same words whether or not the collection exists, so they confirm nothing.
     # "collection" comes from the reserved prefix this gate runs on, not from a lookup.
-    words = f"principal {auth.subject!r} cannot access the collection {org}/{namespace}"
+    where = quoted_scope(org, namespace)
+    words = f"principal {auth.subject!r} cannot access the collection {where}"
     noted = authz.wielding_admits(auth)  # it passes any collection wielded
     bare = PermissionError(authz.unwielded_note(words, noted, auth))
     # Another org's caller, and someone else's personal collection (which takes no grant),
