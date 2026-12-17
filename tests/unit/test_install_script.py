@@ -467,21 +467,63 @@ def test_the_telemetry_notice_comes_before_the_server_starts(
     install, installer_env: dict[str, str]
 ) -> None:
     run, _ = install
-    curl = Path(installer_env["PATH"].split(":")[0]) / "curl"
-    # The port probe is refused; the health poll answers ok.
-    curl.write_text(
-        '#!/bin/sh\ncase "$*" in *health*) ;; *) exit 7 ;; esac\necho \'{"status":"ok"}\'\n'
-    )
     # `compose up` says so on standard output, where the notice goes.
-    curl.with_name("docker").write_text(
-        '#!/bin/sh\n[ "$1 $2 $3" = "compose version --short" ] && echo 2.29.1\n'
-        'case "$*" in *" up -d"*) echo "compose up" ;; esac\nexit 0\n'
+    _start_stubs(
+        installer_env, docker_body='case "$*" in *" up -d"*) echo "compose up" ;; esac\nexit 0'
     )
-    result = run(LOOM_SKIP_START="0", LOOM_PORT="28977")
-    assert result.returncode == 0, result.stderr
-    assert 0 <= result.stdout.index(TELEMETRY_NOTICE) < result.stdout.index("compose up\n")
-    # The server reports once it runs: the way out is to stop this run.
-    assert "press Ctrl-C now and run the install command again with" in result.stdout
+    first = run(LOOM_SKIP_START="0", LOOM_PORT="28977")
+    assert first.returncode == 0, first.stderr
+    assert 0 <= first.stdout.index(TELEMETRY_NOTICE) < first.stdout.index("compose up\n")
+    # A new install's server reports once it runs: the way out is to stop this run.
+    assert "press Ctrl-C now and run the install command again with" in first.stdout
+    # An existing install's server has been reporting: no first report, nothing to stop now.
+    again = run(LOOM_SKIP_START="0")
+    assert again.returncode == 0, again.stderr
+    assert (
+        "The server reports while it runs. To turn it off, run the install command again with"
+        in again.stdout
+    )
+    assert "Ctrl-C" not in again.stdout and "first report" not in again.stdout
+
+
+@pytest.mark.parametrize(
+    "word",
+    [
+        "1",
+        "t",
+        "TRUE",
+        "y",
+        "Yes",
+        "on",
+        "0",
+        "F",
+        "false",
+        "n",
+        "NO",
+        "Off",
+        "2",
+        "nope",
+        "enabled",
+    ],
+)
+def test_the_install_reads_the_telemetry_switch_as_the_server_does(
+    install, monkeypatch, word: str
+) -> None:
+    from pydantic import ValidationError
+
+    from server.settings import Settings
+
+    monkeypatch.setenv("LOOM_ADOPTION_TELEMETRY_ENABLED", word)
+    try:
+        server = str(Settings(_env_file=None).adoption_telemetry_enabled).lower()  # type: ignore[call-arg]
+    except ValidationError:
+        server = None
+    run, target = install
+    result = run(LOOM_ADOPTION_TELEMETRY_ENABLED=word)
+    # A word the server refuses stops the install; one it reads is kept as it reads it.
+    assert (result.returncode == 0) == (server is not None), (word, result.stderr)
+    if server is not None:
+        assert _env(target)["LOOM_ADOPTION_TELEMETRY_ENABLED"] == server, word
 
 
 @pytest.mark.parametrize(

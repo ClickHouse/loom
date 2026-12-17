@@ -46,6 +46,13 @@ This copy names no release, so its commands do not run as they are. Follow the
 
 ## 1. Install the release
 
+Before you run it, tell the person that the installer leaves adoption telemetry on: the
+server sends ClickHouse usage counts and the email domains of namespace contact addresses,
+which the public adoption page lists, from its first start
+([what is sent](../features/observability/telemetry.md#self-hosted-adoption)). If they
+want it off, put `LOOM_ADOPTION_TELEMETRY_ENABLED=false` in front of `sh`, the one
+`LOOM_*` variable this page sets.
+
 ```sh
 mkdir -p ~/loom-agent-setup
 curl -fsSL "https://github.com/ClickHouse/loom/releases/download/v<version>/install.sh" \
@@ -54,10 +61,10 @@ curl -fsSL "https://github.com/ClickHouse/loom/releases/download/v<version>/inst
 ```
 
 The installer verifies the bundle's SHA-256, installs under `~/.loom`, starts the stack
-and waits for the server's `/v1/health`. It prints that adoption telemetry is on, what it
-sends and how to turn it off: give the user that notice after the report. If the command
-fails, the report is its `install` line alone; do not go on. The [quickstart](quickstart.md#1-boot-the-stack) says what the
-installer does in full.
+and waits for the server's `/v1/health`. While telemetry is on, it also prints what is sent
+and how to turn it off. If the command fails, the report is its `install` line alone; do
+not go on. The [quickstart](quickstart.md#1-boot-the-stack) says what the installer does
+in full.
 
 ## 2. Install the plugin
 
