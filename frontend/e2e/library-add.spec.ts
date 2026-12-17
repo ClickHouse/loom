@@ -193,9 +193,7 @@ for (const width of [1440, 375]) {
       const bar = page.getByLabel("Search and filters");
       const folded = (await bar.boundingBox())!.width < ACTIONS_INLINE_FROM;
       const action = () =>
-        folded
-          ? page.getByRole("menuitem", { name: "Move to…" })
-          : bar.getByRole("button", { name: "Move to…" });
+        folded ? page.getByRole("menuitem", { name: "Move to…" }) : bar.getByRole("button", { name: "Move to…" });
       if (folded) await bar.getByRole("button", { name: "Actions", exact: true }).click();
       await expect(action()).toHaveAttribute("aria-disabled", "true");
       await expect(action()).toHaveAccessibleDescription("Move to… takes documents from one place at a time.");

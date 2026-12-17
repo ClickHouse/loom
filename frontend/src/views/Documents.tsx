@@ -2739,6 +2739,7 @@ export function Documents() {
                 count: selected.size,
                 onClear: clearSelection,
                 all: { total: rowKeys.length, checked: selection.allSelected, onToggle: selection.toggleAll },
+                wide: true,
                 actions: [
                   {
                     label: "Move to…",
