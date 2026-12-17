@@ -542,9 +542,9 @@ async def _none() -> dict[str, Any]:
 
 # `tracker-<team>` or `qa-<team>`
 _NS_RE = re.compile(r"^(?:tracker|qa)-[a-z0-9][a-z0-9-]{1,62}$")
-# `Org/repo`; a part is at most 100 characters, the bound of a repository name
-# (`server.core.github_values.repository`).
-_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
+# `Org/repo`, read with `fullmatch`; a part is at most 100 characters, the bound of a
+# GitHub repository name (`server.core.github_values.repository`).
+_REPO_RE = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}")
 
 
 def _require_self_service() -> None:

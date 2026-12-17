@@ -1487,7 +1487,13 @@ async def test_the_local_single_user_registers_and_administers_a_source(_cfg, mo
 # ---------------------------------------------------------------- the `repos` entries
 
 _URL = "https://ci:made-up@git.example/acme/api"
-_NOT_ORG_REPO = {"a url": _URL, "a long part": "acme/" + "a" * 101, "no slash": "not-a-repo"}
+_NOT_ORG_REPO = {
+    "a url": _URL,
+    "a long first part": "a" * 101 + "/api",
+    "a long second part": "acme/" + "a" * 101,
+    "no slash": "not-a-repo",
+    "a line break": "acme/api\nacme/web",
+}
 # A database with no repository column: one `repos` entry becomes the literal of the proposal.
 _TICKETS = [
     {
@@ -1585,12 +1591,30 @@ async def test_the_position_counts_the_entries_as_sent(_cfg, connections: list[s
 
 
 @pytest.mark.asyncio
-async def test_an_accepted_entry_is_stored_as_before(_cfg, connections: list[str]) -> None:
+async def test_inspect_refuses_an_entry_before_it_resolves_a_source_name(
+    _cfg, connections: list[str]
+) -> None:
+    """Fails when inspect by name reads the registry or the caller's role on the source
+    before it reads `repos`: no source is named `nope`, so that order answers
+    NOT_A_SOURCE."""
+    with pytest.raises(ValidationError) as refused:
+        await handle_tracker_source_inspect(
+            TrackerSourceInspectInput(org=ORG, name="nope", repos=["x y"])
+        )
+    assert refused.value.to_detail() == {"code": "BAD_REPO", "message": _refusal("repos.0")}
+    assert connections == []
+
+
+@pytest.mark.asyncio
+async def test_an_accepted_list_is_stored_stripped_sorted_and_each_entry_once(
+    _cfg, connections: list[str]
+) -> None:
     """A guard: an accepted list is stripped, sorted and held once an entry, a part of
-    100 characters is accepted, and inspect builds its literal from the same reading."""
+    100 characters is accepted, and inspect builds its literal from the same reading.
+    The entries are sent out of order, so a list stored in sent order fails."""
     longest = "a" * 100 + "/" + "b" * 100
     out = await handle_tracker_source_add(
-        _reading([" Acme/helpdesk ", "a/b", "", "a/b"], [longest])
+        _reading(["a/b", " Acme/helpdesk ", "", "a/b"], [longest])
     )
     assert [n["repos"] for n in out.namespaces] == [["Acme/helpdesk", "a/b"], [longest]]
     (row,) = _cfg.inserted["loom.qa_sources"]

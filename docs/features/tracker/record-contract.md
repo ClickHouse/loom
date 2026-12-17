@@ -77,16 +77,16 @@ mapping is `server/tracker/domain/mapping.py`, and the columns read per table ar
    the `Org/repo` prefixes of `source_id` the namespace may read (a repository not listed is
    never read); `restricted` makes it a private record; `join_policy` is `open` (default) or
    `approval` for a standard namespace. An entry of `repos` is `Org/repo`, each part at most
-   100 characters of letters, digits, `_`, `.` and `-`; the white space around an entry is
-   stripped and an empty entry is dropped. `tracker.source.add` and `tracker.source.inspect`
-   refuse any other entry with `BAD_REPO` and name its position in the list as sent, counted
-   from 0 (`namespaces.0.repos.2`, or `repos.2` for `inspect`), without quoting it.
-   Self-service registration needs `LOOM_TRACKER_ORG`
-   and is on by default (`LOOM_TRACKER_SELF_SERVICE_ENABLED`, at most
-   `LOOM_TRACKER_SELF_SERVICE_MAX_SOURCES` per org, default 10;
-   `LOOM_TRACKER_SELF_SERVICE_ALLOW_PRIVATE_HOSTS=true` for a local development
-   ClickHouse). The password is stored encrypted and never returned. `inspect` by
-   name needs `admin` on one of the source's namespaces; `set_mapping`, `rotate` and
+   100 characters of ASCII letters, digits, `_`, `.` and `-`; the white space around an
+   entry is stripped and an empty entry is dropped. `tracker.source.add` and
+   `tracker.source.inspect` refuse any other entry with `BAD_REPO` and name its position in
+   the list as sent, counted from 0 (`namespaces.0.repos.2`, or `repos.2` for `inspect`),
+   without quoting it; the dashboard's mapping editor sends only the entries the rule
+   accepts. Self-service registration needs `LOOM_TRACKER_ORG` and is on by default
+   (`LOOM_TRACKER_SELF_SERVICE_ENABLED`, at most `LOOM_TRACKER_SELF_SERVICE_MAX_SOURCES` per
+   org, default 10; `LOOM_TRACKER_SELF_SERVICE_ALLOW_PRIVATE_HOSTS=true` for a local
+   development ClickHouse). The password is stored encrypted and never returned. `inspect`
+   by name needs `admin` on one of the source's namespaces; `set_mapping`, `rotate` and
    `remove` need it on every one, since each changes what every namespace of the source
    reads. A standard namespace is decided by the gate at `admin`, and a restricted one
    by the restricted gate's rules except that the token need not name it; registering
