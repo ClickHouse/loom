@@ -1750,6 +1750,10 @@ async def test_a_pass_past_an_apply_its_move_did_not_follow_leaves_its_files_sta
     # before any pass recovers it: `b`'s rows stand under `a`'s watermark, the branch at `a`
     await repo.set_state(org, ns, "git_head", c["a"])
     assert await repo.scip_stale_paths(org, ns, [PY]) == {PY}
+    # and an incoming answer, which reads the namespace's marks, counts the file
+    assert await repo.scip_stale_sample(org, ns) == {PY}
+    assert await repo.scip_stale_sample(org, ns, "python", limit=1) == {PY}
+    assert await repo.scip_stale_sample(org, ns, "clang") == set()
     await native_pass(c[next_head])
     built = [] if next_head == "a" else [(c["a"], c[next_head])]
     assert builds == [(c["a"], c["b"]), *built]

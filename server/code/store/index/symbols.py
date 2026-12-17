@@ -14,6 +14,7 @@ from clickhouse_connect.driver.binding import format_bind_value
 
 from server.code.domain.index.compiler_tiers import (
     INDEXED_AT_TIERS,
+    SUFFIXES,
     TIERS,
     applying_key,
     named_detail_of,
@@ -1042,13 +1043,34 @@ class SymbolsMixin(CodeRepoBase):
         """Up to `limit` of the paths `scip_stale_marks` would return, in one read the
         store stops at `limit`: the answer to "is any file marked stale" (a non-empty set)
         and the files a note can name, without fetching every mark of a namespace a full
-        pass marked whole. An emptied mark is no row here either (`_marks_in_force`)."""
+        pass marked whole. An emptied mark is no row here either (`_marks_in_force`).
+        While a tier's `applying_key` names an apply its move did not follow, the files of
+        the tier the claim would mark count too, as `scip_stale_paths` reads them: each
+        with a compiler row written, or its mark of the tier ended, since the key
+        (`_unmoved_applies`, `scip_marks_written_since`, `scip_paths_written_since`), up to
+        `limit` all told."""
         prefix = f"{SCIP_STALE_PREFIX}{tier}:" if tier else SCIP_STALE_PREFIX
         rows = await self._ch.query_all(
             _marks_in_force("startsWith(state_key, {mark:String})") + " LIMIT {limit:UInt32}",
             {"org": org, "ns": ns, "mark": prefix, "limit": limit},
         )
-        return {str(r["path"]) for r in rows}
+        sample = {str(r["path"]) for r in rows}
+        tiers = [t for t in TIERS if tier in (None, t.producer)]
+        unmoved = await self._unmoved_applies(org, ns, {t.watermark_key for t in tiers})
+        for t in tiers:
+            if t.watermark_key not in unmoved:
+                continue
+            since = unmoved[t.watermark_key]
+            if (left := limit - len(sample)) > 0:
+                sample.update(
+                    await self.scip_marks_written_since(org, ns, t.producer, since, limit=left)
+                )
+            if (left := limit - len(sample)) > 0:
+                suffixes = SUFFIXES[t.producer]
+                sample.update(
+                    await self.scip_paths_written_since(org, ns, since, suffixes, limit=left)
+                )
+        return sample
 
     async def live_scip_paths(self, org: str, ns: str) -> set[str]:
         """Every path holding a live compiler-tier symbol row: one namespace-wide

@@ -10,6 +10,7 @@ import pytest
 
 from server.code.app.index.packs import _envelope_line
 from server.code.app.symbol.coverage import MARKS_UNREAD, _marked_stale
+from server.code.domain.index.compiler_tiers import TIERS
 from server.code.store.index import CodeRepo
 from server.code.store.index.symbols import STALE_SAMPLE, STALE_SHOWN
 from server.observability import degradations
@@ -31,6 +32,8 @@ class _CH:
         self.reads.append((sql, dict(params or {})))
         if self.fail:
             raise RuntimeError("down")
+        if "keys" in (params or {}):  # the tiers' watermarks and keys: none names an apply
+            return []
         rows = [{"path": f"src/f{i:05d}.cpp"} for i in range(_MARKED_WHOLE)]
         if "LIMIT {limit:UInt32}" in sql:
             return rows[: int((params or {})["limit"])]
@@ -48,6 +51,9 @@ class _PackRepo(CodeRepo):
 def _assert_bounded(ch: _CH) -> None:
     assert ch.reads
     for sql, params in ch.reads:
+        if "keys" in params:  # a point read of the tiers' watermarks and applying keys
+            assert len(params["keys"]) <= 2 * len(TIERS)
+            continue
         assert "LIMIT {limit:UInt32}" in sql
         assert params["limit"] <= STALE_SAMPLE
 
