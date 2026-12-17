@@ -12,6 +12,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from server.core import pg_lease
 from server.core.background import create_deferred_task
 from server.core.ch import get_client
 from server.core.datetimes import parse_iso_dt
@@ -360,6 +361,9 @@ async def _set_record_from_messages(
                 _degradations.partial(
                     "records", "projection_skipped", "read scope below the namespace"
                 )
+        except pg_lease.PublicationPending:
+            # Under Postgres the record is committed and the publish loop sends it: written.
+            pass
         except Exception as e:  # noqa: BLE001 — a projection; the write stands
             log.warning("memory_records inline projection failed (non-fatal): %s", e)
             await record_input_projection_failure(

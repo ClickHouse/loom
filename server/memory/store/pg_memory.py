@@ -1690,6 +1690,15 @@ async def complete(
     _record_lags(searchable)
 
 
+async def complete_in(
+    conn: Any, seqs: Sequence[tuple[str, str, int]], done: int, *, tokens: Sequence[int] | int
+) -> None:
+    """`complete` of an unsearched target (`DECISION_RECORD`) in the caller's transaction,
+    the one that commits its effect: no clear of it leaves a marker."""
+    if seqs:
+        await _complete_in(conn, seqs, done, tokens)
+
+
 class Clear(NamedTuple):
     """Targets `done` cleared from one delivery held under `token` (a writer's own lease,
     `FIRST_TOKEN`, unless named); `confirmed`, the targets of them whose clear leaves no
@@ -3387,28 +3396,6 @@ async def erased_ids(org: str, namespace: str, memory_ids: Sequence[str]) -> set
         settings.pg_erasure_evidence_hours,
     )
     return {str(r["memory_id"]) for r in rows}
-
-
-async def live_kind_writers(
-    org: str, namespace: str, keys: Sequence[str], *, memory_type: str, durable: bool = False
-) -> list[tuple[str, str, str, str]]:
-    """(memory_key, agent, user_id, session_id) of each live head of these keys typed
-    `memory_type`, a kind. `durable` for a record retirement, which acts on a writer's
-    absence (`_read`)."""
-    keys = [k for k in keys if not pg.unstorable(k)]  # Postgres holds no such key
-    if not keys or pg.unstorable(org) or pg.unstorable(namespace):
-        return []
-    rows = await _read(
-        "SELECT memory_key, agent, user_id, session_id FROM loom.memory_current "
-        "WHERE org = $1 AND namespace = $2 AND memory_key = ANY($3::text[]) "
-        "AND row->>'memory_type' = $4 AND row->>'tombstoned_at' IS NULL",
-        org,
-        namespace,
-        keys,
-        memory_type,
-        durable=durable,
-    )
-    return [(r["memory_key"], r["agent"], r["user_id"], r["session_id"]) for r in rows]
 
 
 async def profile_keys_built_from(

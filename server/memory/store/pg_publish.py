@@ -35,7 +35,7 @@ from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.insights.domain.audit_verify import REQUEUE_EVENT
 from server.memory.domain.record_kinds import KINDS
-from server.memory.store import pg_memory, review_gate
+from server.memory.store import pg_memory, pg_records, review_gate
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.pg_memory import (
     AUDIT_ROW,
@@ -45,8 +45,7 @@ from server.memory.store.pg_memory import (
     AdmissionMoved,
     Committed,
 )
-from server.memory.store.records import tombstone_kind_records
-from server.memory.store.rows import identity_key, next_version
+from server.memory.store.rows import identity_key
 from server.memory.store.sql import _SEQUENTIAL
 from server.observability import pg_pipeline
 from server.settings import settings
@@ -345,16 +344,17 @@ class OwedRecord(NamedTuple):
     token: int
 
 
-async def retire_kind_records(
-    owing: Sequence[OwedRecord], *, deadline: float, ch: _CHClient
-) -> BaseException | None:
+async def retire_kind_records(owing: Sequence[OwedRecord]) -> BaseException | None:
     """Retire the records of the deleted kind rows these deliveries owe, a namespace and
-    kind at a time (a kind's records are its type's schema), and clear each group's target
-    as it lands. Here the delete is committed, whatever its writer's answer was; the
-    retirement keeps a record whose writer the authority holds live, or written since. A
-    group that fails stays owed and the rest go on, but a Postgres outage stops the rest
-    (they stay owed); the first error is returned: the lane counts a refusal, and
-    releases its claims on an outage."""
+    kind at a time (a kind's records are its type's schema): in one transaction each, under
+    the keys' record locks, the heads whose writer has no live row of the kind deleted, their
+    retired versions in a held `record.publish` job, and the group's targets cleared
+    (`pg_records.retire`); then the job's send, whose failure leaves it to the publish
+    loop. Here the delete is committed, whatever its writer's answer was; the retirement
+    keeps a record whose writer the authority holds live, or written since. A group that
+    fails stays owed and the rest go on, but a Postgres outage stops the rest (they stay
+    owed); the first error is returned: the lane counts a refusal, and releases its claims
+    on an outage."""
     groups: dict[tuple[str, str, str], list[OwedRecord]] = {}
     for owed in owing:
         org, namespace, _ = owed.delivery
@@ -362,31 +362,18 @@ async def retire_kind_records(
     first: BaseException | None = None
     for (org, namespace, kind), group in groups.items():
         keys = sorted({str(o.row["memory_key"]) for o in group})
-        try:
-            # Drawn before the live read: a record written after it is above it, within
-            # the hosts' clock skew, as every `next_version` is.
-            version = next_version()
-            # Read durably: a writer's absence retires its record. A lease spent before the
-            # read counts as the send's; one the standby wait ended is an outage.
-            pg_lease.check_lease(deadline)
-            live = await pg_memory.live_kind_writers(
-                org, namespace, keys, memory_type=kind, durable=True
-            )
-            pg_lease.check_lease_after_durable_read(deadline)
-            with pg_lease.leased(deadline):
-                await tombstone_kind_records(
-                    org,
-                    namespace,
-                    keys,
-                    schema=KINDS[kind].schema,
-                    version=version,
-                    ch=ch,
-                    live=live,
-                )
-            await pg_memory.complete(
+
+        async def clear(conn: Any, group: list[OwedRecord] = group) -> None:
+            await pg_memory.complete_in(
+                conn,
                 [o.delivery for o in group],
                 pg_memory.DECISION_RECORD,
                 tokens=[o.token for o in group],
+            )
+
+        try:
+            job = await pg_records.retire(
+                org, namespace, kind=kind, schema_name=KINDS[kind].schema, keys=keys, then=clear
             )
         except Exception as e:  # noqa: BLE001 — the rows stand; the record stays owed
             log.warning(
@@ -398,7 +385,12 @@ async def retire_kind_records(
             )
             first = first or e
             if isinstance(e, pg.PostgresUnavailableError):
-                break  # each namespace's durable read would wait out the same outage
+                break  # each namespace's transaction would wait out the same outage
+            continue
+        if job is not None:
+            # Committed with the cleared target: a send that fails is the loop's to make.
+            with contextlib.suppress(pg_lease.PublicationPending):
+                await pg_records.send(job)
     return first
 
 

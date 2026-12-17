@@ -92,6 +92,14 @@ def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sources_boot, "copy_after_restore", _zero_knowledge)
     monkeypatch.setattr(knowledge_reconcile, "request_full_listings", _zero_knowledge)
 
+    # Nor any record head or projection record written past the point.
+    from server.memory.app import records_boot
+
+    async def no_records(*a: Any, **k: Any) -> tuple[int, int]:
+        return 0, 0
+
+    monkeypatch.setattr(records_boot, "reconcile_after_restore", no_records)
+
 
 @pytest.fixture(autouse=True)
 def _registry_read(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
@@ -764,6 +772,9 @@ def _timed_steps(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> None:
     monkeypatch.setattr(restore_reconcile, "replay_redaction", taking(7, "redacted"))
     monkeypatch.setattr(leases, "forget_rows_after_restore", taking(0, None))
     monkeypatch.setattr(latch_boot, "reassert_after_restore", taking(0, False))
+    from server.memory.app import records_boot
+
+    monkeypatch.setattr(records_boot, "reconcile_after_restore", taking(8, (2, 1)))
 
 
 def test_a_reconcile_ends_with_each_steps_seconds_and_rows(
@@ -784,6 +795,7 @@ def test_a_reconcile_ends_with_each_steps_seconds_and_rows(
         "  erasures: 4.000 s, rows: 1",
         "  open_erasures: 5.000 s, rows: 1",
         "  publish: 6.000 s, rows: 3",
+        "  records: 8.000 s, rows: 3",
         "  redactions: 7.000 s, rows: 1",
     ]
     for step in steps:
@@ -817,11 +829,12 @@ def test_a_step_time_keeps_its_width_on_a_whole_second(monkeypatch: pytest.Monke
                 "refusals",
                 "erasures",
                 "open_erasures",
+                "records",
                 "redactions",
             ],
         ),
-        ("clickhouse", False, ["list", "source_cleanup"]),
-        ("postgres", False, ["list", "source_cleanup", "source_requests"]),
+        ("clickhouse", False, ["list", "source_cleanup", "records"]),
+        ("postgres", False, ["list", "source_cleanup", "source_requests", "records"]),
     ],
 )
 def test_each_step_that_runs_is_timed(
@@ -1025,6 +1038,7 @@ def test_json_prints_the_step_times_alone_on_stdout(
     assert [(s["step"], s["seconds"], s["rows"]) for s in steps] == [
         ("list", 1.0, 3),
         ("source_cleanup", 3.0, None),
+        ("records", 8.0, 3),
     ]
     assert all(s["started"] <= s["ended"] for s in steps)
     # The report goes to stderr.

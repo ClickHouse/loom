@@ -24,7 +24,7 @@ from pydantic import BaseModel, Field
 from server.core.naming import SENTINEL
 from server.knowledge.api.models_discussion import LowConfidenceSpan
 from server.knowledge.api.models_knowledge import NamedNamespaces
-from server.memory.api.models_common import FileRefs, IdentityName
+from server.memory.api.models_common import FileRefs, IdentityName, RecordTime
 from server.memory.api.models_trust import Confirmation, DecisionTrustOut, QuoteOut
 from server.memory.api.models_upstream import NotLive, SettledNote
 from server.memory.domain.decision_schema import Stage
@@ -83,8 +83,8 @@ class DecisionRecordInput(BaseModel):
     # Extra tags on the memory row, beside `decision` and `decision:category:<category>`;
     # a `decision:proposed` tag here is dropped (set it with `stage`).
     tags: list[str] = Field(default_factory=list, max_length=16)
-    # Real-world time the decision took effect; None = now.
-    valid_at: datetime | None = None
+    # Real-world time the decision took effect, between 1970 and 2106; None = now.
+    valid_at: RecordTime | None = None
     # The repo files this decision governs (repo-relative path or bare filename);
     # memory.for_file serves it before an edit of them. Unset = detected from the
     # decision's text; a rewrite that detects none keeps the row's; [] clears.

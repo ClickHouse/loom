@@ -1853,6 +1853,20 @@ SOURCES_LOCK_KEY = "hashtextextended('loom.sources/' || $1::text || '/' || $2::t
 # transaction of their erasure step alone, so writers wait only for one erasure batch.
 DEFINITION_LOCK_KEY = "hashtextextended('loom.definition_writer/' || $1::text, 0)"
 
+# The advisory lock of one record key (`$1` the org, `n` the namespace, `s` the schema, `k`
+# the key): every writer of the key holds it for its transaction.
+RECORD_LOCK_KEY = "hashtextextended('records/' || $1::text || '/' || n || '/' || s || '/' || k, 0)"
+
+# The record locks of the (namespace, schema, key) triples `$2`, `$3`, `$4`, each once, in
+# ascending order of the lock key, so two holders of several never wait in a cycle: the
+# sorted subquery feeds the locks one row at a time. Every writer of a record key and each
+# page of a record erasure take them with this statement.
+LOCK_RECORD_KEYS = (
+    "SELECT count(pg_advisory_xact_lock(k)) FROM ("
+    f"SELECT DISTINCT {RECORD_LOCK_KEY} AS k "
+    "FROM unnest($2::text[], $3::text[], $4::text[]) AS t(n, s, k) ORDER BY 1) AS keys"
+)
+
 
 async def lock_suites(
     conn: Any,

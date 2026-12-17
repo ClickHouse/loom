@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 
-from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
+from clickhouse_connect.driver.exceptions import DatabaseError, DataError, OperationalError
 
 from server.core.errors import BackendUnavailableError, OverloadedError
 from server.settings import settings
@@ -169,6 +169,35 @@ async def refused_nothing(error: BaseException, *, probe: bool) -> bool:
     return not probe or not await clickhouse_answers()
 
 
+# The server's codes for a value of the rows sent that their table cannot hold: text or a
+# number it cannot parse, a value out of its type's range, a vector of another width, a
+# CHECK constraint. Other rows of the same insert may be stored.
+_ROW_REFUSAL_CODES = frozenset(
+    {
+        6,  # CANNOT_PARSE_TEXT
+        27,  # CANNOT_PARSE_INPUT_ASSERTION_FAILED
+        38,  # CANNOT_PARSE_DATE
+        41,  # CANNOT_PARSE_DATETIME
+        69,  # ARGUMENT_OUT_OF_BOUND
+        72,  # CANNOT_PARSE_NUMBER
+        WIDTH_MISMATCH_CODE,
+        321,  # VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE
+        376,  # CANNOT_PARSE_UUID
+        407,  # DECIMAL_OVERFLOW
+        469,  # VIOLATED_CONSTRAINT
+    }
+)
+
+
+def refused_a_row(e: BaseException) -> bool:
+    """An insert refused for a value of its rows, by the driver, which cannot encode it
+    (`DataError`), or by the server: an insert of other rows may land. A refusal every
+    insert meets (a missing grant, a column dropped, a read-only user) is not one."""
+    if isinstance(e, DataError):
+        return True
+    return isinstance(e, DatabaseError) and error_code(e) in _ROW_REFUSAL_CODES
+
+
 def is_unknown_quantized_setting(e: BaseException) -> bool:
     if not isinstance(e, DatabaseError):
         return False
@@ -259,5 +288,6 @@ __all__ = [
     "is_transient_network_error",
     "is_unknown_quantized_setting",
     "no_answer",
+    "refused_a_row",
     "strip_quantized_setting",
 ]

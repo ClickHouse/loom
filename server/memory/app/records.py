@@ -10,6 +10,7 @@ from typing import Any, Literal
 
 from fastapi import HTTPException
 
+from server.core import pg
 from server.core.ch import CHClient, caller_shaped, get_client
 from server.core.datetimes import naive_utc_now, utc_now
 from server.core.past_time import resolve_instants
@@ -39,7 +40,14 @@ from server.memory.app.past_time_records import query_at
 from server.memory.domain import record_constraints
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.record_values import FIELD_RE, _check_record_fields, coerce_record_value
-from server.memory.store import active_record, next_version, record_schemas, supersede_active_record
+from server.memory.store import (
+    ActiveRecord,
+    active_record,
+    next_version,
+    pg_records,
+    record_schemas,
+    supersede_active_record,
+)
 from server.memory.store.record_query import _build_record_query, active_record_tally
 
 _FIELD_TYPES = {"string", "number", "integer", "boolean"}
@@ -338,6 +346,27 @@ async def _fold_onto_active_record(
     version: int,
     now: datetime,
 ) -> _RecordFold:
+    """`_fold` onto the key's active record, read from ClickHouse."""
+    prior_row = None
+    if memory_key:
+        prior_row = await active_record(
+            input.org, input.namespace, input.schema_name, memory_key, ch=ch
+        )
+    return _fold(
+        input, memory_key, record_json, prior_row, record_id=record_id, version=version, now=now
+    )
+
+
+def _fold(
+    input: MemoryRecordWriteInput,
+    memory_key: str,
+    record_json: dict[str, Any],
+    prior_row: ActiveRecord | None,
+    *,
+    record_id: str,
+    version: int,
+    now: datetime,
+) -> _RecordFold:
     """Field-level fold onto the active record for this key: an empty incoming field keeps
     the survivor's value, spelling variants are agreement, lists union, and a real
     disagreement is recorded with both values before the incoming one wins. A decision
@@ -347,9 +376,6 @@ async def _fold_onto_active_record(
     conflict_rows: list[dict[str, Any]] = []
     filled_fields: list[str] = []
     if memory_key:
-        prior_row = await active_record(
-            input.org, input.namespace, input.schema_name, memory_key, ch=ch
-        )
         if prior_row is not None:
             from server.memory.domain.record_fold import fold, restate
 
@@ -458,35 +484,87 @@ async def _carry_folded_fields(
             """,
             {"org": input.org, "ns": input.namespace, "rid": superseded_id, "names": filled_fields},
         )
-        present = {str(r["field_name"]) for r in rows}
-        for c in carried:
-            if str(c["field_name"]) in present:
-                # the incoming row exists but is empty: replace it with the kept value
-                rows = [r for r in rows if r["field_name"] != str(c["field_name"])]
-            rows.append(
-                {
-                    "org": input.org,
-                    "namespace": input.namespace,
-                    "schema_name": input.schema_name,
-                    "record_id": record_id,
-                    "field_name": str(c["field_name"]),
-                    "field_type": str(c["field_type"]),
-                    "value_string": c.get("value_string"),
-                    "value_number": c.get("value_number"),
-                    "value_bool": c.get("value_bool"),
-                    "value_state": str(c.get("value_state") or "value"),
-                    "evidence_id": c.get("evidence_id"),
-                    "version": version,
-                    "created_at": now,
-                    "tombstoned_at": None,
-                }
-            )
+        rows = _with_carried(input, rows, carried, record_id=record_id, version=version, now=now)
     return rows
 
 
-async def handle_memory_record_write(
+def _with_carried(
     input: MemoryRecordWriteInput,
+    rows: list[dict[str, Any]],
+    carried: list[dict[str, Any]],
+    *,
+    record_id: str,
+    version: int,
+    now: datetime,
+) -> list[dict[str, Any]]:
+    """`rows` with the `carried` field rows of the superseded record under `record_id`."""
+    present = {str(r["field_name"]) for r in rows}
+    for c in carried:
+        if str(c["field_name"]) in present:
+            # the incoming row exists but is empty: replace it with the kept value
+            rows = [r for r in rows if r["field_name"] != str(c["field_name"])]
+        rows.append(
+            {
+                "org": input.org,
+                "namespace": input.namespace,
+                "schema_name": input.schema_name,
+                "record_id": record_id,
+                "field_name": str(c["field_name"]),
+                "field_type": str(c["field_type"]),
+                "value_string": c.get("value_string"),
+                "value_number": c.get("value_number"),
+                "value_bool": c.get("value_bool"),
+                "value_state": str(c.get("value_state") or "value"),
+                "evidence_id": c.get("evidence_id"),
+                "version": version,
+                "created_at": now,
+                "tombstoned_at": None,
+            }
+        )
+    return rows
+
+
+def _record_row(
+    input: MemoryRecordWriteInput,
+    *,
+    schema_id: str,
+    memory_key: str,
+    record_id: str,
+    record_json: dict[str, Any],
+    version: int,
+    now: datetime,
+) -> dict[str, Any]:
+    """The new record's active `loom.memory_records` row."""
+    return {
+        "record_id": record_id,
+        "org": input.org,
+        "namespace": input.namespace,
+        "schema_id": schema_id,
+        "schema_name": input.schema_name,
+        "memory_key": memory_key,
+        "memory_id": input.memory_id,
+        "identity_agent": input.agent,
+        "user_id": input.user_id,
+        "session_id": input.session_id,
+        "record_json": json.dumps(record_json, sort_keys=True, default=str),
+        "status": "active",
+        "valid_at": input.valid_at,
+        "valid_to": input.valid_to,
+        "version": version,
+        "created_at": now,
+        "updated_at": now,
+        "tombstoned_at": None,
+    }
+
+
+async def handle_memory_record_write(
+    input: MemoryRecordWriteInput, *, retire_unless_live: bool = False
 ) -> MemoryRecordWriteOutput:
+    """Write a record, folding it onto the key's active record and superseding that one.
+    Under Postgres the write is one transaction on the key's head, sent by the writer
+    (`_write_in_postgres`); `retire_unless_live`, which decision.record's write sets and
+    the op never does, retires the record in that transaction when its writer's decision
+    row is gone."""
     schema = await _schema_by_name(input.org, input.namespace, input.schema_name)
     if not schema or str(schema.get("status")) != "active":
         raise HTTPException(
@@ -504,15 +582,25 @@ async def handle_memory_record_write(
 
     memory_key, key_source = _record_key(input, field_defs)
 
+    record_json = {
+        name: (field.value if isinstance(field, RecordFieldInput) else field)
+        for name, field in input.fields.items()
+    }
+    if pg.enabled():
+        return await _write_in_postgres(
+            input,
+            schema_id=schema_id,
+            field_map=field_map,
+            memory_key=memory_key,
+            key_source=key_source,
+            record_json=record_json,
+            retire_unless_live=retire_unless_live,
+        )
     ch = get_client()
     record_id = str(uuid.uuid4())
     now = naive_utc_now()
     version = next_version()
 
-    record_json = {
-        name: (field.value if isinstance(field, RecordFieldInput) else field)
-        for name, field in input.fields.items()
-    }
     fold = await _fold_onto_active_record(
         ch, input, memory_key, record_json, record_id=record_id, version=version, now=now
     )
@@ -537,26 +625,15 @@ async def handle_memory_record_write(
     await get_client().insert(
         "loom.memory_records",
         [
-            {
-                "record_id": record_id,
-                "org": input.org,
-                "namespace": input.namespace,
-                "schema_id": schema_id,
-                "schema_name": input.schema_name,
-                "memory_key": memory_key,
-                "memory_id": input.memory_id,
-                "identity_agent": input.agent,
-                "user_id": input.user_id,
-                "session_id": input.session_id,
-                "record_json": json.dumps(record_json, sort_keys=True, default=str),
-                "status": "active",
-                "valid_at": input.valid_at,
-                "valid_to": input.valid_to,
-                "version": version,
-                "created_at": now,
-                "updated_at": now,
-                "tombstoned_at": None,
-            }
+            _record_row(
+                input,
+                schema_id=schema_id,
+                memory_key=memory_key,
+                record_id=record_id,
+                record_json=record_json,
+                version=version,
+                now=now,
+            )
         ],
     )
     rows = _record_field_rows(input, field_map, record_id=record_id, version=version, now=now)
@@ -577,15 +654,100 @@ async def handle_memory_record_write(
     )
 
 
+async def _write_in_postgres(
+    input: MemoryRecordWriteInput,
+    *,
+    schema_id: str,
+    field_map: dict[str, dict[str, Any]],
+    memory_key: str,
+    key_source: Literal["caller", "identity", "anonymous"],
+    record_json: dict[str, Any],
+    retire_unless_live: bool,
+) -> MemoryRecordWriteOutput:
+    """The record write under Postgres: a keyed record folds onto the key's head and
+    replaces it in one transaction under the key's lock (`pg_records.write`), and a record
+    with no key commits its rows alone; then the writer sends what the commit owes
+    ClickHouse (`pg_records.send`), so a successful answer means the next
+    memory.record.query sees it."""
+    pg.refuse_unstorable(
+        {
+            "org": input.org,
+            "namespace": input.namespace,
+            "schema_name": input.schema_name,
+            "memory_key": memory_key,
+            "agent": input.agent,
+            "user_id": input.user_id,
+            "session_id": input.session_id,
+        }
+    )
+    record_id = str(uuid.uuid4())
+    now = naive_utc_now()
+
+    def build(prior: pg_records.Prior | None, version: int) -> pg_records.Written:
+        survivor = None
+        if prior is not None:
+            survivor = ActiveRecord(
+                prior.record["record_id"], prior.record["memory_id"], prior.record["record_json"]
+            )
+        fold = _fold(
+            input, memory_key, record_json, survivor, record_id=record_id, version=version, now=now
+        )
+        rows = _record_field_rows(input, field_map, record_id=record_id, version=version, now=now)
+        if prior is not None and fold.filled_fields:
+            carried = [f for f in prior.fields if f["field_name"] in fold.filled_fields]
+            rows = _with_carried(
+                input, rows, carried, record_id=record_id, version=version, now=now
+            )
+        row = _record_row(
+            input,
+            schema_id=schema_id,
+            memory_key=memory_key,
+            record_id=record_id,
+            record_json=fold.record_json,
+            version=version,
+            now=now,
+        )
+        return pg_records.Written(row, rows, fold.conflict_rows, fold.fold_out, fold.superseded_id)
+
+    if memory_key:
+        writer = (input.agent, input.user_id, input.session_id)
+        job, written = await pg_records.write(
+            build,
+            org=input.org,
+            namespace=input.namespace,
+            schema_name=input.schema_name,
+            memory_key=memory_key,
+            close_at=input.valid_at or now,
+            now=now,
+            live_writer=writer if retire_unless_live else None,
+        )
+    else:
+        written = build(None, next_version())
+        job = await pg_records.write_anonymous(written)
+    await pg_records.send(job, record_id=record_id)
+    return MemoryRecordWriteOutput(
+        record_id=record_id,
+        field_count=len(written.fields),
+        memory_key=memory_key,
+        key_source=key_source,
+        fold=written.fold,
+        superseded_record_id=written.superseded_id,
+        conflicts=len(written.conflicts),
+    )
+
+
 async def _records_by_ids(
     org: str,
     namespace: str,
     record_ids: list[str],
     *,
     history: bool = False,
+    schema_name: str = "",
 ) -> list[MemoryRecordRow]:
     if not record_ids:
         return []
+    if pg.enabled() and not history:
+        return await _heads_by_ids(org, namespace, record_ids, schema_name)
     final = "" if history else "FINAL"
     # History reads the append-only mirror: loom.memory_records is a
     # ReplacingMergeTree(version), so once a merge runs it keeps only a
@@ -633,26 +795,67 @@ async def _records_by_ids(
     for row in field_rows:
         rec_id = str(row["rid"])
         states.setdefault(rec_id, {})[str(row["field_name"])] = str(row["value_state"])
-    out: list[MemoryRecordRow] = []
-    for row in rec_rows:
-        try:
-            record = json.loads(str(row.get("record_json") or "{}"))
-        except json.JSONDecodeError:
-            record = {}
-        rid = str(row["rid"])
-        out.append(
-            MemoryRecordRow(
-                record_id=rid,
-                memory_key=str(row.get("memory_key") or ""),
-                memory_id=str(row.get("mid") or ""),
-                record=record,
-                field_states=states.get(rid, {}),
-                status=row["status"],
-                valid_at=row.get("valid_at"),
-                valid_to=row.get("valid_to"),
-            )
-        )
-    return out
+    return [_record_out(row, states) for row in rec_rows]
+
+
+# The records with no key among ids no head holds: one version each, which nothing
+# supersedes or folds and an erasure deletes, so no FINAL; the sort-key prefix (org,
+# namespace, schema_name, '') bounds the read.
+_ANONYMOUS_RECORDS = """
+SELECT toString(record_id) AS rid, memory_key, toString(memory_id) AS mid, record_json,
+       status, valid_at, valid_to, updated_at
+FROM loom.memory_records
+WHERE org = {org:String} AND namespace = {ns:String} AND schema_name = {schema:String}
+  AND memory_key = '' AND record_id IN {ids:Array(UUID)}
+  AND status = 'active' AND tombstoned_at IS NULL
+ORDER BY updated_at DESC
+LIMIT 1 BY record_id"""
+_ANONYMOUS_FIELD_STATES = """
+SELECT toString(record_id) AS rid, field_name, value_state
+FROM loom.memory_record_fields
+WHERE org = {org:String} AND namespace = {ns:String} AND schema_name = {schema:String}
+  AND record_id IN {ids:Array(UUID)} AND tombstoned_at IS NULL
+LIMIT 1 BY record_id, field_name"""
+
+
+async def _heads_by_ids(
+    org: str, namespace: str, record_ids: list[str], schema_name: str
+) -> list[MemoryRecordRow]:
+    """Under Postgres, the active records of `record_ids`: their heads, and the records of
+    the schema with no key, which have none and are read from ClickHouse. An id the scan
+    found active that Postgres has since superseded has no head and is left out, as the
+    next scan leaves it out."""
+    heads, states = await pg_records.heads_by_ids(org, namespace, record_ids)
+    held = {str(h["rid"]) for h in heads}
+    missing = sorted({r for r in record_ids if r not in held})
+    rows: list[dict[str, Any]] = [{**h, "status": "active"} for h in heads]
+    if missing and schema_name:
+        params = {"org": org, "ns": namespace, "schema": schema_name, "ids": missing}
+        anonymous = await get_client().query_all(_ANONYMOUS_RECORDS, params=params)
+        if anonymous:
+            params["ids"] = [str(r["rid"]) for r in anonymous]
+            for f in await get_client().query_all(_ANONYMOUS_FIELD_STATES, params=params):
+                states.setdefault(str(f["rid"]), {})[str(f["field_name"])] = str(f["value_state"])
+            rows = sorted([*rows, *anonymous], key=lambda r: r["updated_at"], reverse=True)
+    return [_record_out(r, states) for r in rows]
+
+
+def _record_out(row: dict[str, Any], states: dict[str, dict[str, str]]) -> MemoryRecordRow:
+    try:
+        record = json.loads(str(row.get("record_json") or "{}"))
+    except json.JSONDecodeError:
+        record = {}
+    rid = str(row["rid"])
+    return MemoryRecordRow(
+        record_id=rid,
+        memory_key=str(row.get("memory_key") or ""),
+        memory_id=str(row.get("mid") or ""),
+        record=record,
+        field_states=states.get(rid, {}),
+        status=row["status"],
+        valid_at=row.get("valid_at"),
+        valid_to=row.get("valid_to"),
+    )
 
 
 async def handle_memory_record_query(
@@ -667,7 +870,7 @@ async def handle_memory_record_query(
         rows = await get_client().query_all(sql, params=params)
     ids = [str(r["record_id"]) for r in rows[: input.limit]]
     return MemoryRecordQueryOutput(
-        rows=await _records_by_ids(input.org, input.namespace, ids),
+        rows=await _records_by_ids(input.org, input.namespace, ids, schema_name=input.schema_name),
         truncated=len(rows) > input.limit,
     )
 

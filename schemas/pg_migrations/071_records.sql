@@ -30,8 +30,8 @@ CREATE TABLE IF NOT EXISTS loom.records (
 CREATE INDEX IF NOT EXISTS records_by_user
     ON loom.records (org, user_id, namespace, schema_name, memory_key);
 -- For the read of the namespaces holding a decision key across the org's namespaces
--- (`records.namespaces_holding`, which reads ClickHouse until record writes commit heads
--- here). The purge and the head reads stay within one namespace and use the primary key.
+-- (`records.namespaces_holding`). The purge and the head reads stay within one namespace
+-- and use the primary key.
 CREATE INDEX IF NOT EXISTS records_decision_keys
     ON loom.records (org, memory_key, namespace) WHERE schema_name = 'decision';
 

@@ -667,31 +667,98 @@ async def _vector_retirement(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _kind_records(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """A kind's record retired with its writer's row, and the record a live decision writer
-    holds; under Postgres, against the live writers the authority holds (one, and none:
-    an empty typed array) and by the server's send deadline."""
-    from server.core import rmt_carry
-    from server.memory.store import pg_memory, records
+    """A kind's record retired with its writer's row (ClickHouse-only: under Postgres the
+    retirement deletes the heads), the record a live decision writer holds, the decision
+    record versions pairs name, the decision keys of runs and the records of ids. Under
+    Postgres the heads answer, here with none, and the versions and records no head holds
+    are read from the history and the projection, with no FINAL."""
+    from server.memory.app import records as record_ops
+    from server.memory.store import pg_records, records
 
-    async def _deadline(*_: Any) -> float:
-        return 1_700_000_000.0
+    async def _none(*_: Any, **__: Any) -> Any:
+        return []
 
-    real, deadline = pg_memory.live_kind_writers, rmt_carry.measured_send_deadline
-    rmt_carry.measured_send_deadline = _deadline  # type: ignore[assignment]
+    async def _no_head(*_: Any, **__: Any) -> Any:
+        return None
+
+    async def _no_heads_by_ids(*_: Any, **__: Any) -> Any:
+        return [], {}
+
+    stubs = {
+        "live_writer_head": _no_head,
+        "heads_of_pairs": _none,
+        "current_records": _none,
+        "heads_by_ids": _no_heads_by_ids,
+    }
+    real = {name: getattr(pg_records, name) for name in stubs}
+    for name, stub in stubs.items():
+        setattr(pg_records, name, stub)
     try:
-        for live in ([("k1", "a", "-", "-")], []):
-
-            async def _writers(*_: Any, live: list[Any] = live, **__: Any) -> list[Any]:
-                return live
-
-            pg_memory.live_kind_writers = _writers  # type: ignore[assignment]
-            await records.tombstone_kind_records(
-                ORG, NS, ["k1"], schema="hypothesis", version=7, ch=ch
-            )
-            await records.live_writer_record(ORG, NS, "k1", ch=ch)
+        await records.tombstone_kind_records(ORG, NS, ["k1"], schema="hypothesis", version=7, ch=ch)
+        await records.live_writer_record(ORG, NS, "k1", ch=ch)
+        await records.decision_record_versions(ORG, NS, [("decision:k", _RECORD_ID)], ch=ch)
+        await records.run_decision_keys(ORG, NS, ["r1"], per_run=50, ch=ch)
+        await record_ops._records_by_ids(ORG, NS, [_RECORD_ID], schema_name="vendor")
     finally:
-        pg_memory.live_kind_writers = real  # type: ignore[assignment]
-        rmt_carry.measured_send_deadline = deadline  # type: ignore[assignment]
+        for name, f in real.items():
+            setattr(pg_records, name, f)
+
+
+_RECORD_ID = "00000000-0000-4000-8000-000000000002"
+# A field row names a record, so the states read follows, and a record with no key its
+# field states read.
+_KIND_RECORD_ROWS = rows_by_substring(
+    {
+        "AND memory_key = '' AND record_id IN": [
+            {
+                "rid": _RECORD_ID,
+                "memory_key": "",
+                "mid": "",
+                "record_json": "{}",
+                "status": "active",
+                "valid_at": None,
+                "valid_to": None,
+                "updated_at": datetime(2026, 1, 1),
+            }
+        ],
+        "FROM loom.memory_record_fields": [
+            {"rec": _RECORD_ID, "rid": "r1", "field_name": "f", "value_state": "value"}
+        ],
+    }
+)
+
+
+async def _records_copy(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The first boot's copy of the keyed records' heads and of their field rows into
+    Postgres, from the start and past a page's last key: the next keys with no FINAL,
+    then the page's rows FINAL; and the reconcile's reads after a restore."""
+    from server.memory.store import records
+
+    await records.copy_heads_page(None, ch=ch)
+    await records.copy_heads_page((ORG, NS, "vendor", "k1"), ch=ch)
+    await records.copy_fields_page(None, ch=ch)
+    await records.copy_fields_page((ORG, NS, "vendor", "rating", _RECORD_ID), ch=ch)
+    await records.keys_written_since(datetime(2026, 1, 1), ch=ch)
+    await records.projection_of_keys(ORG, NS, [("vendor", "k1")], ch=ch)
+
+
+# Each first read answers one key, so the page's FINAL read follows.
+_RECORDS_COPY_ROWS = rows_by_substring(
+    {
+        "SELECT org, namespace, schema_name, memory_key FROM": [
+            {"org": ORG, "namespace": NS, "schema_name": "vendor", "memory_key": "k1"}
+        ],
+        "SELECT org, namespace, schema_name, field_name, record_id FROM": [
+            {
+                "org": ORG,
+                "namespace": NS,
+                "schema_name": "vendor",
+                "field_name": "rating",
+                "record_id": _RECORD_ID,
+            }
+        ],
+    }
+)
 
 
 async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -873,6 +940,14 @@ def cases() -> list[Case]:
             "server.memory.store.records",
             _kind_records,
             {"storage_authority": ("clickhouse", "postgres")},
+            rows=_KIND_RECORD_ROWS,
+        ),
+        Case(
+            "workers.records_copy",
+            "server.memory.store.records",
+            _records_copy,
+            {},
+            rows=_RECORDS_COPY_ROWS,
         ),
         Case("workers.audit_publish", "server.memory.store.pg_publish", _audit_publish, {}),
         Case("workers.held_documents", "server.memory.store.pg_publish", _held_documents, {}),

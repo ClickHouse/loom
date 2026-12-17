@@ -3,23 +3,34 @@ rows in `loom.record_fields`), and the `record.publish` jobs that carry a record
 rows to the ClickHouse projection. The tables, the payload's layout and why a conflict row
 is split by side are in docs/architecture/storage-layout.md, "Other heads".
 
-A purge of a key's heads takes the key's record lock (`RECORD_LOCK_KEY`), as a writer of
-the key does, so a write commits before the purge, and is deleted and scrubbed with the
-rest, or after it, and finds no head of the removed records to fold.
+Every writer of a key takes the key's record lock (`pg.RECORD_LOCK_KEY`) for its
+transaction: a purge of a key's heads and an erasure's page take it too, so a write commits
+before them, and its job is deleted, scrubbed or fenced with the rest, or after them, and
+finds no head of the removed records to fold.
+
+A record write holds its job from the commit that inserts it (`jobs.enqueue_held`) and sends
+it before it answers (`send`); a send that fails leaves the job to the publish loop.
 """
 
 from __future__ import annotations
 
+import json
+import logging
 import math
-from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
 from uuid import UUID
 
-from server.core import jobs, pg
-from server.core.datetimes import to_naive_utc
+from server.core import jobs, pg, pg_lease
+from server.core.datetimes import as_aware_utc, naive_utc_now_seconds, to_naive_utc
+from server.core.error_summary import error_summary
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.lineage import EXTRACTOR_AGENT
+from server.memory.store.rows import next_version
+from server.settings import settings
+
+log = logging.getLogger(__name__)
 
 KIND = "record.publish"
 RECORDS = "loom.memory_records"
@@ -27,21 +38,6 @@ FIELDS = "loom.memory_record_fields"
 CONFLICTS = "loom.memory_record_conflicts"
 # The writer of the decision records the extractor mines (agent, user_id, session_id).
 _EXTRACTOR = (EXTRACTOR_AGENT, "-", "-")
-
-# The advisory lock of one record key (`$1` the org, `$2` the namespace, `s` the schema,
-# `k` the key): every writer of the key holds it for its transaction.
-RECORD_LOCK_KEY = (
-    "hashtextextended('records/' || $1::text || '/' || $2::text || '/' || s || '/' || k, 0)"
-)
-
-# The record locks of the (schema, key) pairs `$3`, `$4`, each once, in ascending order of
-# the lock key, so two holders of several never wait in a cycle: the sorted subquery feeds
-# the locks one row at a time.
-_LOCK_KEYS = (
-    "SELECT count(pg_advisory_xact_lock(k)) FROM ("
-    f"SELECT DISTINCT {RECORD_LOCK_KEY} AS k "
-    "FROM unnest($3::text[], $4::text[]) AS t(s, k) ORDER BY 1) AS keys"
-)
 
 # A float that is not finite, which jsonb refuses as a number, and a time, which jsonb has
 # no type for: each as text in an object under its tag, so any column decodes alone.
@@ -173,10 +169,13 @@ async def publish_rows(
 
 
 async def lock_keys(conn: Any, org: str, namespace: str, keys: Iterable[tuple[str, str]]) -> None:
-    """The record locks of the (schema, key) pairs, to the end of `conn`'s transaction, in
-    the order `_LOCK_KEYS` takes them whatever the order given."""
+    """The record locks of the namespace's (schema, key) pairs, to the end of `conn`'s
+    transaction, in the order `pg.LOCK_RECORD_KEYS` takes them whatever the order given."""
     pairs = list(keys)
-    await conn.execute(_LOCK_KEYS, org, namespace, [s for s, _ in pairs], [k for _, k in pairs])
+    names = [namespace] * len(pairs)
+    await conn.execute(
+        pg.LOCK_RECORD_KEYS, org, names, [s for s, _ in pairs], [k for _, k in pairs]
+    )
 
 
 def _storable(*values: Any) -> bool:
@@ -329,3 +328,640 @@ async def decision_heads(org: str, namespace: str, keys: Sequence[str]) -> set[s
     return {
         h.memory_key for h in await writer_heads(org, namespace, keys, [SCHEMA_NAME], _EXTRACTOR)
     }
+
+
+# ---------------------------------------------------------------- the record write
+
+# A head's columns, as a write binds them and a read selects them.
+_HEAD = (
+    "org",
+    "namespace",
+    "schema_name",
+    "memory_key",
+    "record_id",
+    "schema_id",
+    "memory_id",
+    "identity_agent",
+    "user_id",
+    "session_id",
+    "record_json",
+    "valid_at",
+    "valid_to",
+    "created_at",
+    "updated_at",
+    "version",
+)
+_IDS = frozenset({"record_id", "schema_id", "memory_id", "evidence_id"})
+_HEAD_TIMES = ("valid_at", "valid_to", "created_at", "updated_at")
+# A head's field row columns.
+_FIELD = (
+    "org",
+    "namespace",
+    "record_id",
+    "field_name",
+    "field_type",
+    "value_string",
+    "value_number",
+    "value_bool",
+    "value_state",
+    "evidence_id",
+)
+# The text of a `memory_records` row a head holds as it is: its key and identity, and its
+# JSON, which a record write builds as ASCII.
+_HEAD_TEXT = (
+    "org",
+    "namespace",
+    "schema_name",
+    "memory_key",
+    "identity_agent",
+    "user_id",
+    "session_id",
+    "record_json",
+)
+# A field row's text a head holds as it is; `value_string` is held as JSON text.
+_FIELD_TEXT = ("field_name", "field_type", "value_state")
+
+_SELECT_HEAD = ", ".join(f"{c}::text AS {c}" if c in _IDS else c for c in _HEAD)
+_SELECT_FIELD = ", ".join(f"{c}::text AS {c}" if c in _IDS else c for c in _FIELD[2:])
+_INSERT_HEAD = (
+    f"INSERT INTO loom.records ({', '.join(_HEAD)}) "
+    f"VALUES ({', '.join(f'${i}' for i in range(1, len(_HEAD) + 1))})"
+)
+_INSERT_FIELDS = (
+    f"INSERT INTO loom.record_fields ({', '.join(_FIELD)}) "
+    f"VALUES ({', '.join(f'${i}' for i in range(1, len(_FIELD) + 1))})"
+)
+_HEAD_OF_KEY = (
+    f"SELECT {_SELECT_HEAD} FROM loom.records "
+    "WHERE org = $1 AND namespace = $2 AND schema_name = $3 AND memory_key = $4"
+)
+_FIELDS_OF = (
+    f"SELECT {_SELECT_FIELD} FROM loom.record_fields "
+    "WHERE org = $1 AND namespace = $2 AND record_id = $3::uuid ORDER BY field_name"
+)
+_DELETE_HEAD = (
+    "DELETE FROM loom.records "
+    "WHERE org = $1 AND namespace = $2 AND schema_name = $3 AND memory_key = $4"
+)
+# A live row of kind $7 written by the identity ($4, $5, $6) at the key $3: what keeps its
+# writer's record.
+_LIVE_WRITER = (
+    "SELECT EXISTS (SELECT 1 FROM loom.memory_current WHERE org = $1 AND namespace = $2 "
+    "AND memory_key = $3 AND agent = $4 AND user_id = $5 AND session_id = $6 "
+    "AND row->>'memory_type' = $7 AND row->>'tombstoned_at' IS NULL)"
+)
+# The same for each head `r` of a statement: its writer still has a live row of the kind.
+_HEAD_WRITER_LIVE = (
+    "EXISTS (SELECT 1 FROM loom.memory_current m WHERE m.org = r.org "
+    "AND m.namespace = r.namespace AND m.memory_key = r.memory_key "
+    "AND m.agent = r.identity_agent AND m.user_id = r.user_id AND m.session_id = r.session_id "
+    "AND m.row->>'memory_type' = {kind} AND m.row->>'tombstoned_at' IS NULL{also})"
+)
+
+
+class Prior(NamedTuple):
+    """The key's head as a record write reads it under the key's lock: its row as
+    `memory_records` holds an active record, and its field rows."""
+
+    record: dict[str, Any]
+    fields: list[dict[str, Any]]
+
+
+class Written(NamedTuple):
+    """What a record write builds: the new record's `memory_records` row, its
+    `memory_record_fields` rows and the conflict rows its fold found, with what its answer
+    says of the fold: its summary and the record it superseded ('' for none)."""
+
+    record: dict[str, Any]
+    fields: list[dict[str, Any]]
+    conflicts: list[dict[str, Any]]
+    fold: dict[str, Any]
+    superseded_id: str
+
+
+def _record(row: Mapping[str, Any]) -> dict[str, Any]:
+    """A head read back as `memory_records` holds an active record."""
+    out = {c: row[c] for c in _HEAD}
+    for c in _HEAD_TIMES:
+        out[c] = to_naive_utc(out[c])
+    out["version"] = int(out["version"])
+    return out | {"status": "active", "tombstoned_at": None}
+
+
+def _field(row: Mapping[str, Any]) -> dict[str, Any]:
+    """A head's field row read back, `value_string` as the text it holds."""
+    return {**dict(row), "value_string": json.loads(row["value_string"])}
+
+
+def _head_values(record: Mapping[str, Any]) -> tuple[Any, ...]:
+    """What `_INSERT_HEAD` binds for a `memory_records` row: its times to the second, as
+    ClickHouse's DateTime keeps them."""
+    out: list[Any] = []
+    for c in _HEAD:
+        val = record[c]
+        if c in _HEAD_TIMES:
+            val = None if val is None else as_aware_utc(to_naive_utc(val).replace(microsecond=0))
+        elif c in _IDS:
+            val = None if val is None else UUID(str(val))
+        out.append(val)
+    return tuple(out)
+
+
+def _field_values(row: Mapping[str, Any]) -> tuple[Any, ...]:
+    """What `_INSERT_FIELDS` binds for a `memory_record_fields` row: its text as JSON."""
+    out = {
+        **{c: row[c] for c in ("org", "namespace", "field_name", "field_type", "value_state")},
+        "record_id": UUID(str(row["record_id"])),
+        "value_string": json.dumps(row.get("value_string") or ""),
+        "value_number": float(row.get("value_number") or 0.0),
+        "value_bool": bool(row.get("value_bool")),
+        "evidence_id": None if row.get("evidence_id") is None else UUID(str(row["evidence_id"])),
+    }
+    return tuple(out[c] for c in _FIELD)
+
+
+def close(
+    record: Mapping[str, Any],
+    *,
+    status: str,
+    close_at: datetime,
+    version: int,
+    now: datetime,
+    tombstoned_at: datetime | None = None,
+) -> dict[str, Any]:
+    """`record`'s closed version as a supersede or a retirement copies it in ClickHouse
+    (`records._COPY_ACTIVE_RECORDS`): its open validity closed at `close_at`, above both its
+    own version and `version`, updated no earlier than `now`."""
+    return {
+        **record,
+        "status": status,
+        "valid_to": close_at if record["valid_to"] is None else record["valid_to"],
+        "version": max(int(record["version"]) + 1, version),
+        "updated_at": max(record["updated_at"], now),
+        "tombstoned_at": tombstoned_at,
+    }
+
+
+def retired(record: Mapping[str, Any]) -> dict[str, Any]:
+    """`record` retired now, as `records.tombstone_kind_records` retires one."""
+    now = naive_utc_now_seconds()
+    return close(
+        record,
+        status="tombstoned",
+        close_at=now,
+        version=next_version(),
+        now=now,
+        tombstoned_at=now,
+    )
+
+
+async def write(
+    build: Callable[[Prior | None, int], Written],
+    *,
+    org: str,
+    namespace: str,
+    schema_name: str,
+    memory_key: str,
+    close_at: datetime,
+    now: datetime,
+    live_writer: tuple[str, str, str] | None = None,
+) -> tuple[jobs.Job, Written]:
+    """A keyed record write's commit, one transaction: the key's record lock, a version
+    drawn under it (so the key's versions follow its commits), the head read with its field
+    rows, `build(prior, version)` (the fold, in Python), the prior head deleted and its
+    superseded version owed, the new head inserted, and the `record.publish` job of what the
+    commit owes ClickHouse, held by the writer (`jobs.enqueue_held`), which sends it
+    (`send`). With `live_writer` (agent, user_id, session_id), a writer with no live row of
+    the schema's kind at the key gets no head: the job carries the new record's active and
+    retired versions, as a write and the retirement after it leave them in ClickHouse.
+    Returns the job and what `build` made. A wait for the lock past
+    `pg_commit_lock_timeout_ms` answers a retryable 503 (`pg.bound_lock_waits`)."""
+    async with pg.transaction() as conn:
+        await pg.bound_lock_waits(conn)
+        await lock_keys(conn, org, namespace, [(schema_name, memory_key)])
+        version = next_version()
+        head = await conn.fetchrow(_HEAD_OF_KEY, org, namespace, schema_name, memory_key)
+        prior = None
+        if head is not None:
+            fields = await conn.fetch(_FIELDS_OF, org, namespace, head["record_id"])
+            prior = Prior(_record(head), [_field(f) for f in fields])
+        written = build(prior, version)
+        records = []
+        if prior is not None:
+            await conn.execute(_DELETE_HEAD, org, namespace, schema_name, memory_key)
+            records.append(
+                close(
+                    prior.record, status="superseded", close_at=close_at, version=version, now=now
+                )
+            )
+        records.append(written.record)
+        live = live_writer is None or await conn.fetchval(
+            _LIVE_WRITER, org, namespace, memory_key, *live_writer, schema_name
+        )
+        if live:
+            await conn.execute(_INSERT_HEAD, *_head_values(written.record))
+            await conn.executemany(_INSERT_FIELDS, [_field_values(f) for f in written.fields])
+        else:
+            records.append(retired(written.record))
+        payload = encode_payload(records, written.fields, written.conflicts)
+        return await _held(conn, org, namespace, payload), written
+
+
+async def write_anonymous(written: Written) -> jobs.Job:
+    """A record written with no key: no head, lock or fold, only the held `record.publish`
+    job of its rows, which nothing supersedes."""
+    payload = encode_payload([written.record], written.fields)
+    async with pg.transaction() as conn:
+        return await _held(conn, written.record["org"], written.record["namespace"], payload)
+
+
+async def _held(conn: Any, org: str, namespace: str, payload: dict[str, Any]) -> jobs.Job:
+    lease_s = float(settings.pg_request_lease_seconds)
+    return await jobs.enqueue_held(
+        org, KIND, payload, namespace=namespace, lease_s=lease_s, conn=conn
+    )
+
+
+async def send(job: jobs.Job, **made: Any) -> None:
+    """The writer's send of its held job's rows, under the job's lease, as the publish loop
+    sends a claimed job (`pg_lease.send`), then the job completed. A failed or cut send
+    releases the job for the loop and answers 503 PUBLICATION_PENDING (`committed`, with
+    `made`); a job an erasure or a redaction fenced during the send was waited out and
+    cleaned after, so the write stands."""
+    try:
+        await pg_lease.send(publish_rows([job], settings.pg_publish_insert_rows), job.deadline)
+    except Exception as e:  # noqa: BLE001 — the commit stands; the publish loop sends the job
+        try:
+            await jobs.fail(
+                job, error_summary(e), retry_after_s=settings.pg_delivery_interval_seconds
+            )
+        except Exception as lost:  # noqa: BLE001 — a job left running is due once its lease ends
+            log.warning("record job %s not released: %s", job.id, error_summary(lost))
+        raise pg_lease.PublicationPending.after(e, **made) from None
+    try:
+        await jobs.complete(job)
+    except jobs.JobLost:
+        pass  # fenced while the send ran: the fence waited it out and cleaned after it
+    except Exception as e:  # noqa: BLE001 — the rows are in; the loop resends once the lease ends
+        log.warning("record job %s not completed: %s", job.id, error_summary(e))
+
+
+# ---------------------------------------------------------------- reads by key
+
+
+def _times(row: Mapping[str, Any]) -> dict[str, Any]:
+    """A Postgres row with its times as ClickHouse answers them: naive UTC."""
+    return {k: to_naive_utc(v) if isinstance(v, datetime) else v for k, v in row.items()}
+
+
+async def head(
+    org: str, namespace: str, schema_name: str, memory_key: str
+) -> dict[str, Any] | None:
+    """The key's head: its record id, memory id and JSON, or None."""
+    if not _storable(org, namespace, schema_name, memory_key):
+        return None
+    row = await pg.fetchrow(
+        "SELECT record_id::text AS rid, memory_id::text AS mid, record_json FROM loom.records "
+        "WHERE org = $1 AND namespace = $2 AND schema_name = $3 AND memory_key = $4",
+        org,
+        namespace,
+        schema_name,
+        memory_key,
+    )
+    return None if row is None else dict(row)
+
+
+async def live_writer_head(
+    org: str, namespace: str, schema_name: str, memory_key: str
+) -> dict[str, Any] | None:
+    """The key's head while its writer has a live row of the schema's kind there: its
+    writer, JSON and write time, or None."""
+    if not _storable(org, namespace, schema_name, memory_key):
+        return None
+    live = _HEAD_WRITER_LIVE.format(kind="$3", also="")
+    row = await pg.fetchrow(
+        "SELECT r.identity_agent, r.user_id, r.session_id, r.record_json, r.created_at "
+        "FROM loom.records r WHERE r.org = $1 AND r.namespace = $2 AND r.schema_name = $3 "
+        f"AND r.memory_key = $4 AND {live}",
+        org,
+        namespace,
+        schema_name,
+        memory_key,
+    )
+    return None if row is None else _times(row)
+
+
+async def kind_heads(
+    org: str, namespace: str, schema_name: str, keys: Sequence[str], *, tag: str
+) -> list[dict[str, Any]]:
+    """The heads of `keys`, each with whether its writer's live row of the schema's kind
+    carries `tag` (`proposed`)."""
+    keys = [k for k in keys if not pg.unstorable(k)]  # Postgres holds no such key
+    if not keys or not _storable(org, namespace, schema_name):
+        return []
+    tagged = _HEAD_WRITER_LIVE.format(kind="$3", also=" AND m.row->'tags' ? $5")
+    rows = await pg.fetch(
+        "SELECT r.memory_key, r.record_id::text AS rid, r.record_json, r.valid_at, "
+        f"r.created_at, r.identity_agent, r.user_id, r.session_id, {tagged} AS proposed "
+        "FROM loom.records r WHERE r.org = $1 AND r.namespace = $2 AND r.schema_name = $3 "
+        "AND r.memory_key = ANY($4::text[])",
+        org,
+        namespace,
+        schema_name,
+        keys,
+        tag,
+    )
+    return [_times(r) for r in rows]
+
+
+async def heads_by_ids(
+    org: str, namespace: str, record_ids: Sequence[str]
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, str]]]:
+    """The heads of `record_ids`, newest update first, as memory.record.query hydrates
+    them, and their field states by record id. An id no head holds is not answered."""
+    ids = _uuids(record_ids)
+    if not ids or not _storable(org, namespace):
+        return [], {}
+    rows = await pg.fetch(
+        "SELECT record_id::text AS rid, memory_key, memory_id::text AS mid, record_json, "
+        "valid_at, valid_to, updated_at FROM loom.records "
+        "WHERE org = $1 AND namespace = $2 AND record_id = ANY($3::uuid[]) "
+        "ORDER BY updated_at DESC",
+        org,
+        namespace,
+        ids,
+    )
+    states: dict[str, dict[str, str]] = {}
+    if rows:
+        found = await pg.fetch(
+            "SELECT record_id::text AS rid, field_name, value_state FROM loom.record_fields "
+            "WHERE org = $1 AND namespace = $2 AND record_id = ANY($3::uuid[])",
+            org,
+            namespace,
+            [UUID(r["rid"]) for r in rows],
+        )
+        for f in found:
+            states.setdefault(f["rid"], {})[f["field_name"]] = f["value_state"]
+    return [_times(r) for r in rows], states
+
+
+async def heads_of_pairs(
+    org: str, namespace: str, schema_name: str, pairs: Iterable[tuple[str, str]]
+) -> list[dict[str, Any]]:
+    """The heads of the (memory_key, record_id) pairs whose key's head is that record: one
+    read on the primary key."""
+    wanted = {(k, r) for k, r in pairs if not pg.unstorable(k)}
+    if not wanted or not _storable(org, namespace, schema_name):
+        return []
+    rows = await pg.fetch(
+        "SELECT record_id::text AS rid, memory_key, record_json, valid_at, created_at, "
+        "identity_agent, user_id, session_id FROM loom.records "
+        "WHERE org = $1 AND namespace = $2 AND schema_name = $3 AND memory_key = ANY($4::text[])",
+        org,
+        namespace,
+        schema_name,
+        sorted({k for k, _ in wanted}),
+    )
+    return [_times(r) for r in rows if (r["memory_key"], r["rid"]) in wanted]
+
+
+async def current_records(
+    org: str, namespace: str, schema_name: str, record_ids: Sequence[str]
+) -> list[dict[str, Any]]:
+    """Of `record_ids`, those a head holds: each id, its key and when it was made (its
+    stated time, else its write time)."""
+    ids = _uuids(record_ids)
+    if not ids or not _storable(org, namespace, schema_name):
+        return []
+    rows = await pg.fetch(
+        "SELECT record_id::text AS rec, memory_key, coalesce(valid_at, created_at) AS made "
+        "FROM loom.records WHERE org = $1 AND namespace = $2 AND schema_name = $3 "
+        "AND record_id = ANY($4::uuid[])",
+        org,
+        namespace,
+        schema_name,
+        ids,
+    )
+    return [_times(r) for r in rows]
+
+
+async def namespaces_holding(
+    org: str, schema_name: str, memory_key: str, *, limit: int
+) -> list[str]:
+    """The namespaces of `org` holding a head of the schema at `memory_key`, at most
+    `limit`, in name order (the `records_decision_keys` index, for a decision)."""
+    if not _storable(org, schema_name, memory_key):
+        return []
+    rows = await pg.fetch(
+        "SELECT DISTINCT namespace FROM loom.records "
+        "WHERE org = $1 AND schema_name = $2 AND memory_key = $3 ORDER BY namespace LIMIT $4",
+        org,
+        schema_name,
+        memory_key,
+        int(limit),
+    )
+    return [str(r["namespace"]) for r in rows]
+
+
+def _uuids(values: Iterable[str]) -> list[UUID]:
+    out = set()
+    for v in values:
+        try:
+            out.add(UUID(str(v)))
+        except ValueError:
+            continue
+    return sorted(out)
+
+
+# ---------------------------------------------------------------- retirement
+
+_RETIRE = (
+    f"DELETE FROM loom.records r WHERE r.org = $1 AND r.namespace = $2 AND r.schema_name = $3 "
+    f"AND r.memory_key = ANY($4::text[]) AND NOT {_HEAD_WRITER_LIVE.format(kind='$5', also='')} "
+    f"RETURNING {', '.join(f'r.{c}::text AS {c}' if c in _IDS else f'r.{c}' for c in _HEAD)}"
+)
+
+
+async def retire(
+    org: str,
+    namespace: str,
+    *,
+    kind: str,
+    schema_name: str,
+    keys: Sequence[str],
+    then: Callable[[Any], Awaitable[Any]],
+) -> jobs.Job | None:
+    """The retirement of the records of deleted rows of `kind` at `keys`, one transaction:
+    the keys' record locks in key order, then one statement that deletes each key's head
+    whose writer has no live row of the kind there, testing that inside it, so a writer
+    whose row and record commit after its snapshot keeps its record; their retired versions
+    in a held `record.publish` job; and `then(conn)`, the caller's end of the work owed.
+    Returns the job to send (`send`), or None when no head went."""
+    keys = sorted({k for k in keys if not pg.unstorable(k)})  # Postgres holds no such key
+    async with pg.transaction() as conn:
+        job = None
+        if keys and _storable(org, namespace):
+            await lock_keys(conn, org, namespace, [(schema_name, k) for k in keys])
+            gone = await conn.fetch(_RETIRE, org, namespace, schema_name, keys, kind)
+            if gone:
+                payload = encode_payload([retired(_record(g)) for g in gone])
+                job = await _held(conn, org, namespace, payload)
+        await then(conn)
+    return job
+
+
+# ---------------------------------------------------------------- the first boot's copy
+
+_COPY_FIELDS = (
+    f"INSERT INTO loom.record_fields ({', '.join(_FIELD)}) "
+    f"SELECT {', '.join(f'f.{c}' for c in _FIELD)} FROM unnest($1::text[], $2::text[], "
+    "$3::uuid[], $4::text[], $5::text[], $6::text[], $7::float8[], $8::bool[], $9::text[], "
+    f"$10::uuid[]) AS f({', '.join(_FIELD)}) "
+    "JOIN loom.records r ON r.org = f.org AND r.namespace = f.namespace "
+    "AND r.record_id = f.record_id ON CONFLICT DO NOTHING"
+)
+
+
+def storable_head(record: Mapping[str, Any]) -> bool:
+    """Whether Postgres can hold `record`, a `memory_records` row, as a head."""
+    return not pg.unstorable([record[c] for c in _HEAD_TEXT])
+
+
+def storable_field(row: Mapping[str, Any]) -> bool:
+    """Whether Postgres can hold `row`, a `memory_record_fields` row, as a head's field
+    row: its value is held as JSON text."""
+    return not pg.unstorable([row[c] for c in ("org", "namespace", *_FIELD_TEXT)])
+
+
+async def copy_heads(
+    conn: Any, heads: Sequence[Mapping[str, Any]], closed: Sequence[Mapping[str, Any]]
+) -> int:
+    """One page of the boot's copy of the active keyed records: each of `heads` inserted,
+    a key Postgres already holds left as it is, and the `closed` versions of the other
+    active records of their keys in ready `record.publish` jobs, one for each (org,
+    namespace), since a job is an org's. The heads written."""
+    if heads:
+        await conn.executemany(
+            _INSERT_HEAD + " ON CONFLICT DO NOTHING", [_head_values(h) for h in heads]
+        )
+    groups: dict[tuple[str, str], list[Mapping[str, Any]]] = {}
+    for row in closed:
+        groups.setdefault((row["org"], row["namespace"]), []).append(row)
+    for (org, namespace), rows in sorted(groups.items()):
+        await jobs.enqueue(org, KIND, encode_payload(rows), namespace=namespace, conn=conn)
+    return len(heads)
+
+
+async def copy_fields(conn: Any, rows: Sequence[Mapping[str, Any]]) -> int:
+    """One page of the boot's copy of the field rows: those of a record a head holds, each
+    inserted once. The rows written."""
+    if not rows:
+        return 0
+    values = [_field_values(r) for r in rows]
+    status = await conn.execute(_COPY_FIELDS, *(list(col) for col in zip(*values, strict=True)))
+    return int(status.rsplit(" ", 1)[-1])
+
+
+# ---------------------------------------------------------------- the reconcile
+
+
+async def keys_written_since(after: datetime) -> list[tuple[str, str, str, str]]:
+    """(org, namespace, schema_name, memory_key) of each head written at or after
+    `after`: a scan of the table, which `loom reconcile` runs once."""
+    rows = await pg.fetch(
+        "SELECT org, namespace, schema_name, memory_key FROM loom.records WHERE updated_at >= $1",
+        as_aware_utc(after),
+    )
+    return [(r["org"], r["namespace"], r["schema_name"], r["memory_key"]) for r in rows]
+
+
+async def heads_of_keys(
+    org: str, namespace: str, keys: Sequence[tuple[str, str]], *, conn: Any = None
+) -> dict[tuple[str, str], Prior]:
+    """The heads of the (schema_name, memory_key) pairs, with their field rows; read in
+    `conn` when given."""
+    fetch = pg.fetch if conn is None else conn.fetch
+    rows = await fetch(
+        f"SELECT {_SELECT_HEAD} FROM loom.records WHERE org = $1 AND namespace = $2 "
+        "AND (schema_name, memory_key) IN (SELECT * FROM unnest($3::text[], $4::text[]))",
+        org,
+        namespace,
+        [s for s, _ in keys],
+        [k for _, k in keys],
+    )
+    fields: dict[str, list[dict[str, Any]]] = {}
+    if rows:
+        found = await fetch(
+            f"SELECT record_id::text AS rid, {_SELECT_FIELD} FROM loom.record_fields "
+            "WHERE org = $1 AND namespace = $2 AND record_id = ANY($3::uuid[]) "
+            "ORDER BY field_name",
+            org,
+            namespace,
+            [UUID(r["record_id"]) for r in rows],
+        )
+        for f in found:
+            fields.setdefault(f["rid"], []).append(_field({k: f[k] for k in _FIELD[2:]}))
+    return {
+        (r["schema_name"], r["memory_key"]): Prior(_record(r), fields.get(r["record_id"], []))
+        for r in rows
+    }
+
+
+async def republish(
+    org: str,
+    namespace: str,
+    heads: Sequence[tuple[Prior, int]],
+    closed: Sequence[tuple[Mapping[str, Any], str | None]],
+) -> tuple[int, int]:
+    """The reconcile's repair of one namespace's projection, one transaction under the keys'
+    record locks: each head of `heads` raised above the version the projection holds of its
+    record (its second item) and sent again with its field rows, unless a write replaced it
+    since, and each of the `closed` versions of the active records it holds with no head,
+    unless a write changed its key's head since the repair read it (each comes with the head
+    record id the repair saw at its key, None for none), all in a ready `record.publish` job.
+    Returns the heads sent again and the records closed."""
+    closed_keys = [_key_of(r) for r, _ in closed]
+    records: list[Mapping[str, Any]] = []
+    fields: list[dict[str, Any]] = []
+    async with pg.transaction() as conn:
+        await lock_keys(conn, org, namespace, [_key_of(p.record) for p, _ in heads] + closed_keys)
+        if closed:
+            now = await heads_of_keys(org, namespace, closed_keys, conn=conn)
+            ids = {key: head.record["record_id"] for key, head in now.items()}
+            records += [r for r, seen in closed if ids.get(_key_of(r)) == seen]
+        shut = len(records)
+        for prior, above in heads:
+            version = max(next_version(), above + 1)
+            raised = await conn.fetchval(
+                "UPDATE loom.records SET version = $4 WHERE org = $1 AND namespace = $2 "
+                "AND record_id = $3::uuid RETURNING 1",
+                org,
+                namespace,
+                prior.record["record_id"],
+                version,
+            )
+            if raised is None:
+                continue  # replaced since the read: its writer's job carries it
+            record = {**prior.record, "version": version}
+            records.append(record)
+            fields += [
+                {
+                    **f,
+                    "org": org,
+                    "namespace": namespace,
+                    "schema_name": record["schema_name"],
+                    "record_id": record["record_id"],
+                    "version": version,
+                    "created_at": record["created_at"],
+                    "tombstoned_at": None,
+                }
+                for f in prior.fields
+            ]
+        if records:
+            payload = encode_payload(records, fields)
+            await jobs.enqueue(org, KIND, payload, namespace=namespace, conn=conn)
+    return len(records) - shut, shut
+
+
+def _key_of(record: Mapping[str, Any]) -> tuple[str, str]:
+    return str(record["schema_name"]), str(record["memory_key"])

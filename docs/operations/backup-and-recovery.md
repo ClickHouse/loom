@@ -407,6 +407,11 @@ says. Once a clearing pass has run, run step 4's `loom reconcile` with a build t
    latch again while a mirror is live or ClickHouse holds a mirror's documents, since the
    restore may have taken back a latch set after its point
    ([the session rule](../architecture/document-sources.md#the-latch-under-the-postgres-authority)).
+   Over the typed records written since the point, it then sends again each Postgres head
+   ClickHouse lacks and closes each active ClickHouse record no head holds, after running
+   the first boot's record copies if the restore predates them
+   ([storage layout](../architecture/storage-layout.md#deliveries)); the dry run counts
+   both.
 5. Start the deployment. For a cell step 3 closed, reopen it with
    `loom cell limit --cell <cell> --open` with the router operator credential, after attach
    for a cell that is still attaching

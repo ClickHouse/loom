@@ -10,8 +10,9 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, BeforeValidator, Field
+from pydantic import AfterValidator, BaseModel, BeforeValidator, Field
 
+from server.core.datetimes import fits_datetime_column
 from server.core.naming import SENTINEL, named
 from server.memory.domain.files import MAX_FILE_CHARS, MAX_FILES
 from server.memory.domain.past_time import StartBasis, Verdict
@@ -48,6 +49,17 @@ def _absent_when_empty(value: Any) -> Any:
 # the absent one: a write stores `-` and a read asks for `-`, so every such op addresses
 # the row a write with no user made. A model that declares the field again uses the type.
 IdentityName = Annotated[str, BeforeValidator(_absent_when_empty)]
+
+
+def _fits_the_record_columns(value: datetime) -> datetime:
+    if not fits_datetime_column(value):
+        raise ValueError("must fall between 1970 and 2106")
+    return value
+
+
+# A time a record stores. Its DateTime columns hold 1970 to 2106 in both modes, so a time
+# outside them is refused at the wire, before any write of the op.
+RecordTime = Annotated[datetime, AfterValidator(_fits_the_record_columns)]
 
 
 class _Identity(BaseModel):

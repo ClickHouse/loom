@@ -15,7 +15,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator
 
 from server.core.past_time import Coverage
-from server.memory.api.models_common import IdentityName
+from server.memory.api.models_common import IdentityName, RecordTime
 
 SchemaFieldType = Literal["string", "number", "integer", "boolean"]
 
@@ -133,6 +133,17 @@ class MemorySchemaDecisionOutput(BaseModel):
     updated: bool
 
 
+def _uuid_or_none(v: object, message: str) -> str | None:
+    """`v` as a UUID's text, None when empty; ValueError(`message`) for any other text."""
+    text = "" if v is None else str(v).strip()
+    if not text:
+        return None
+    try:
+        return str(uuid.UUID(text))
+    except ValueError as e:
+        raise ValueError(message) from e
+
+
 class RecordFieldInput(BaseModel):
     value: str | int | float | bool | None = None
     state: Literal["value", "unknown", "rejected", "absent"] = "value"
@@ -144,17 +155,9 @@ class RecordFieldInput(BaseModel):
     @field_validator("evidence_id", mode="before")
     @classmethod
     def _evidence_id_is_uuid_or_none(cls, v: object) -> str | None:
-        if v is None:
-            return None
-        text = str(v).strip()
-        if not text:
-            return None
-        try:
-            return str(uuid.UUID(text))
-        except (ValueError, AttributeError, TypeError) as e:
-            raise ValueError(
-                "evidence_id must be a UUID returned by memory.evidence, or omitted"
-            ) from e
+        return _uuid_or_none(
+            v, "evidence_id must be a UUID returned by memory.evidence, or omitted"
+        )
 
 
 class MemoryRecordWriteInput(BaseModel):
@@ -164,17 +167,26 @@ class MemoryRecordWriteInput(BaseModel):
     schema_name: str
     # The logical key; empty derives it from identity fields, or leaves the record anonymous.
     memory_key: str = ""
-    # The memory row this record cites; stored on the record and on its conflict rows.
+    # The id (UUID) of the memory row this record cites, empty for none; stored on the
+    # record and on its conflict rows.
     memory_id: str | None = None
     agent: str = ""
     user_id: IdentityName = "-"
     session_id: IdentityName = "-"
     # Field name → value and state; names outside the schema or missing required ones are 400.
     fields: dict[str, RecordFieldInput] = Field(fail_fast=True)
-    # When the fact became true in the world; closes the superseded record's `valid_to`.
-    valid_at: datetime | None = None
-    # When the fact stops being true; None = open-ended.
-    valid_to: datetime | None = None
+    # When the fact became true in the world, between 1970 and 2106; closes the superseded
+    # record's `valid_to`.
+    valid_at: RecordTime | None = None
+    # When the fact stops being true, between 1970 and 2106; None = open-ended.
+    valid_to: RecordTime | None = None
+
+    # Refused at the wire, as in both modes the record's Nullable(UUID) column cannot hold
+    # it: no statement is sent for a write that would fail.
+    @field_validator("memory_id", mode="before")
+    @classmethod
+    def _memory_id_is_uuid_or_none(cls, v: object) -> str | None:
+        return _uuid_or_none(v, "memory_id must be a memory id (a UUID), or omitted")
 
 
 class MemoryRecordWriteOutput(BaseModel):

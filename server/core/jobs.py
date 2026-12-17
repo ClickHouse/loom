@@ -1,9 +1,9 @@
 """The cell's jobs under the Postgres authority (`loom.jobs`, with `loom.job_users` and
-`loom.job_memories` indexing the content each job carries): enqueue, claim, a run's fenced
-writes and its renewed lease, cancel, the publish loop's claim across orgs and its batch
-completion, the backlog reading, the retention sweeps, and the steps erasure and redaction
-run. The protocol is docs/architecture/storage-layout.md, "Jobs". A ClickHouse-only
-deployment has no such tables.
+`loom.job_memories` indexing the content each job carries): enqueue, a job its writer
+holds, claim, a run's fenced writes and its renewed lease, cancel, the publish loop's
+claim across orgs and its batch completion, the backlog reading, the retention sweeps, and
+the steps erasure and redaction run. The protocol is docs/architecture/storage-layout.md,
+"Jobs". A ClickHouse-only deployment has no such tables.
 """
 
 from __future__ import annotations
@@ -167,15 +167,9 @@ SELECT (SELECT count(*) FROM (SELECT 1 FROM loom.jobs j WHERE {_PENDING} LIMIT $
         LATERAL (SELECT j.created_at FROM loom.jobs j WHERE {_PENDING} AND j.org = walk.org
                  ORDER BY j.lease_until LIMIT 1) head) AS oldest
 """
-_INSERT = """
-WITH job AS (
-    INSERT INTO loom.jobs AS j (org, id, kind, namespace, fair_key, serial_key, dedup_key,
-        payload, lease_until)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, now() + make_interval(secs => $9))
-    ON CONFLICT (org, kind, dedup_key)
-        WHERE state = 'ready' AND attempts = 0 AND dedup_key IS NOT NULL
-    DO UPDATE SET updated_at = clock_timestamp()
-    RETURNING j.id
+# The index rows of a job just inserted (`job`, whose id is $2): its users ($10) and its
+# memories ($11 namespaces, $12 users, $13 ids).
+_INDEX_NEW = """
 ), users AS (
     INSERT INTO loom.job_users (org, user_id, job_id)
     SELECT $1, u, job.id FROM job, unnest($10::text[]) AS u WHERE job.id = $2
@@ -184,8 +178,29 @@ WITH job AS (
     SELECT $1, m.ns, m.id, job.id, m.user_id
     FROM job, unnest($11::text[], $12::text[], $13::uuid[]) AS m(ns, user_id, id)
     WHERE job.id = $2
-)
+)"""
+_INSERT = f"""
+WITH job AS (
+    INSERT INTO loom.jobs AS j (org, id, kind, namespace, fair_key, serial_key, dedup_key,
+        payload, lease_until)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, now() + make_interval(secs => $9))
+    ON CONFLICT (org, kind, dedup_key)
+        WHERE state = 'ready' AND attempts = 0 AND dedup_key IS NOT NULL
+    DO UPDATE SET updated_at = clock_timestamp()
+    RETURNING j.id{_INDEX_NEW}
 SELECT id FROM job
+"""
+# A job its writer holds from the commit that inserts it (`enqueue_held`): running, its
+# first claim's token and attempt taken, its lease ending $9 seconds from now. $5 to $7
+# bind its fair key '' and no serial or dedup key, at the places `_INSERT` binds them.
+_INSERT_HELD = f"""
+WITH job AS (
+    INSERT INTO loom.jobs AS j (org, id, kind, namespace, fair_key, serial_key, dedup_key,
+        payload, state, token, attempts, lease_until)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, 'running', 1, 1,
+        clock_timestamp() + make_interval(secs => $9))
+    RETURNING j.id, j.created_at{_INDEX_NEW}
+SELECT id, created_at FROM job
 """
 _HELD = "j.org = $1 AND j.id = $2 AND j.token = $3 AND j.state = 'running'"
 _RENEW = (
@@ -567,6 +582,46 @@ async def enqueue(
         return UUID(str(await conn.fetchval(_INSERT, *args)))
     async with pg.transaction() as own:
         return UUID(str(await own.fetchval(_INSERT, *args)))
+
+
+async def enqueue_held(
+    org: str, kind: str, payload: Mapping[str, Any], *, namespace: str, lease_s: float, conn: Any
+) -> Job:
+    """A job of `kind` its writer holds from the commit that inserts it, in `conn`'s
+    transaction: running under its first claim for `lease_s`, as `claim` would leave it.
+    The writer sends its effect under the job's deadline once the commit returns, then
+    completes it (`complete`) or releases it for a retry (`fail`); a writer that stops
+    first leaves it running until its lease ends, and a claim then takes it. So every
+    send of the job runs under a lease an erasure's fence waits out."""
+    index = _indexed(payload)
+    started = time.monotonic()
+    row = await conn.fetchrow(
+        _INSERT_HELD,
+        org,
+        uuid4(),
+        kind,
+        namespace,
+        "",
+        None,
+        None,
+        index.payload,
+        float(lease_s),
+        index.users,
+        index.memory_namespaces,
+        index.memory_users,
+        index.memory_ids,
+    )
+    return Job(
+        org=org,
+        id=row["id"],
+        kind=kind,
+        namespace=namespace,
+        payload=index.payload,
+        attempts=1,
+        token=1,
+        created_at=row["created_at"],
+        deadline=pg_lease.lease_deadline(lease_s, started),
+    )
 
 
 @dataclasses.dataclass(frozen=True)

@@ -376,6 +376,18 @@ async def _source_requests(after: datetime, *, apply: bool, ch: Any, steps: list
     print(f"  sources changed since {after.isoformat()}, {verb}: {step.rows}")
 
 
+async def _records(after: datetime, *, apply: bool, ch: Any, steps: list[StepTime]) -> None:
+    """After the erasures, the record projection's active keyed records made the heads
+    over the keys written since `after`; the dry run counts them."""
+    from server.memory.app import records_boot
+
+    with _timed(steps, "records") as step:
+        sent, closed = await records_boot.reconcile_after_restore(after, apply=apply, ch=ch)
+        step.rows = sent + closed
+    verbs = ("sent again", "closed") if apply else ("to send again", "to close")
+    print(f"  record heads {verbs[0]}: {sent}; projection records {verbs[1]}: {closed}")
+
+
 async def _reassert_latch(ch: Any, steps: list[StepTime]) -> None:
     """A Postgres restore takes back a knowledge mirror latch set after its point
     (`server.knowledge.app.latch_boot`)."""
@@ -407,6 +419,7 @@ async def _reconcile(
             failed = await _private_sources(ch, apply=False, restored=store)
         if store == "postgres" and not failed:
             await _source_requests(after, apply=False, ch=ch, steps=steps)
+        await _records(after, apply=False, ch=ch, steps=steps)
         return failed
     from server.code.app.index import repo_registry
 
@@ -449,6 +462,7 @@ async def _reconcile(
             knowledge = await knowledge_reconcile.publish_held()
             step.rows = memory + knowledge
             print(f"  published: {memory} memory revisions, {knowledge} knowledge documents")
+    await _records(after, apply=True, ch=ch, steps=steps)
     with _timed(steps, "redactions") as step:
         step.rows = len(redactions)
         for entry in redactions:

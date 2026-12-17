@@ -494,8 +494,8 @@ def test_the_cursor_is_json_text_a_jsonb_cursor_holds(monkeypatch: pytest.Monkey
 
 
 def test_the_first_boot_copies_the_record_schemas_after_the_sources() -> None:
+    """The records' copy steps follow it (`test_records_boot.py`)."""
     steps = list(boot.MODE_STEPS)
-    assert steps[-1] == STEP
     assert steps.index("heads_copied:knowledge_source_exclusions") < steps.index(STEP)
 
 
