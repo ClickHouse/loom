@@ -122,8 +122,9 @@ SWEEP_DEAD_MAX_DELETES = 8  # not a setting: bounds abandoned deletes across pas
 # predicates one process may have in flight at once (a stalled predicate cannot grow the
 # set), and a key whose predicate is still outstanding is not examined again.
 SWEEP_DEAD_MAX_PREDICATES = 8  # not a setting: bounds abandoned predicates across passes
-# A shutdown's drain gives an abandoned delete this long to die after its cancel.
-SWEEP_DRAIN_DELETE_S = 2.0  # not a setting: inside instances.SWEEP_DRAIN_S's whole drain
+# A shutdown's drain gives an abandoned delete this long to die after its cancel;
+# the drain itself runs inside control_state_sweep_drain_timeout_s's whole drain.
+SWEEP_DRAIN_DELETE_S = 2.0  # not a setting: bounded by that drain timeout
 
 
 def key_exists(e: BaseException) -> bool:

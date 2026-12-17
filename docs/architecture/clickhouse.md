@@ -292,8 +292,9 @@ These tables stay committed:
 | `KeeperMap`                                        | `control_state`, `task_leases` and the migration lock `loom._migration_lock` (and, outside the Postgres authority, `agent_run_claims`, `oauth_signin_state`, the `workers_supervisor` lease, the claims and the compiler-tier `scip_entry:*` keys)                                | Linearizable compare-and-swap across processes.                                       |
 
 **One `keeper_map_path_prefix` per deployment.** The KeeperMap paths are fixed in the
-migrations (`/loom/migration_lock`, `/loom/instances`, `/loom/task_leases`,
-`/loom/agent_run_claims`, `/loom/graph_projections`, `/loom/namespace_write_keys`), and
+migrations (`/loom/migration_lock`, `/loom/instances`, `/loom/control_state`,
+`/loom/task_leases`, `/loom/agent_run_claims`, `/loom/graph_projections`,
+`/loom/namespace_write_keys`), and
 ClickHouse puts them under the server's `keeper_map_path_prefix`. Two deployments whose
 ClickHouse servers share a Keeper and a prefix share these keys: one migration lock and,
 under ClickHouse-only, one workers lease and every claim between them. Give each deployment
@@ -2609,6 +2610,13 @@ versions.
   are Keeper key operations, not MergeTree mutations. Under the Postgres authority the keys
   are Postgres rows: the upgrade's boot copies them and drops each copied page's keys from
   Keeper, 500 to an `ALTER … DELETE`, and no sweep runs on the KeeperMap.
+- **Control state** (`loom.control_state`, KeeperMap) holds one versioned JSON document
+  per key: names and ids of what the feature controls, no memory or source content. A
+  write is a strict-mode compare-and-set keyed on the `rev` and `gen` read: an `INSERT`
+  for a new key, otherwise an `ALTER … UPDATE`; a create revives a tombstoned key with
+  an `ALTER … UPDATE` at the tombstone's next revision, and `delete_if` writes the
+  reserved tombstone body at the next revision, keeping the key and its row (a tombstone
+  is never reclaimed today). All are Keeper key operations, not MergeTree mutations.
 - **Grant change and account claims** are leases (`server.core.leases`): keys of
   `loom._migration_lock`, or `loom.leases` rows under the Postgres authority. A grant
   change holds the grant's claim from its read to its write, so a concurrent change of
