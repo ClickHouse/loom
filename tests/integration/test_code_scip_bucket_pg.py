@@ -278,6 +278,7 @@ async def test_the_batch_a_tiers_key_names_reads_its_parts_in_the_bucket(
     for payload in ("{}", _parts(2)[1]):  # the recorded object is the later put's
         await _upload(batch, 1, payload=payload)
     assert await owed() == "pending"
+    # the earlier put of seq 1 stays in the bucket and does not count: only the recorded one
     bucket.objects.pop((BUCKET, f"{await _prefix(batch)}1-{(await _puts(batch))[1].hex}"))
     assert await owed() == "expired"
 
