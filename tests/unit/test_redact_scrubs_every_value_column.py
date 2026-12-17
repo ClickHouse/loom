@@ -112,17 +112,26 @@ async def test_both_version_tables_scrub_every_text_column() -> None:
         assert (params["v"], params["copies"]) == (17, [])
 
 
-def _recorded_reemits(monkeypatch: pytest.MonkeyPatch) -> list[tuple[tuple[Any, ...], Any]]:
-    """The key's search rows `scrub_beside_value` re-emits, and with what."""
+def _recorded_reemits(
+    monkeypatch: pytest.MonkeyPatch, *tags: list[str]
+) -> list[tuple[list[list[str]], dict[str, Any]]]:
+    """The key's search rows `scrub_beside_value` re-emits, by their tags, and with what:
+    the key's live rows hold each of `tags`, one row each."""
     from server.memory.store import embeddings
 
-    calls: list[tuple[tuple[Any, ...], Any]] = []
+    calls: list[tuple[list[list[str]], dict[str, Any]]] = []
 
-    async def reemit(*key: Any, ch: Any = None, **overrides: Any) -> int:
-        calls.append((key, overrides))
-        return 1
+    async def live(ch: Any, **key: Any) -> list[dict[str, Any]]:
+        identity = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
+        assert tuple(key[c] for c in identity) == _KEY
+        return [{"tags": list(t), "scope": "private"} for t in tags]
 
-    monkeypatch.setattr(embeddings, "reemit_embedding_rows_for_key", reemit)
+    async def reemit(rows: list[dict[str, Any]], overrides: dict[str, Any], *, ch: Any) -> int:
+        calls.append(([r["tags"] for r in rows], overrides))
+        return len(rows)
+
+    monkeypatch.setattr(embeddings, "live_embedding_rows_for_key", live)
+    monkeypatch.setattr(embeddings, "reemit_rows", reemit)
     return calls
 
 
@@ -133,15 +142,18 @@ async def test_the_beside_value_scrub_clears_the_rest_of_what_the_scrub_clears(
     """`scrub_beside_value`, for a restored head whose value the store's head serves: the
     text columns the scrub clears but the value's two, and the set-aside note it drops,
     its quotes or its terms as asked, on the named version of the key alone, in both
-    version tables, once a count finds it holds some of them. The key's search rows, which copy the head's terms, are
-    re-emitted without them first when the terms go, and loom.memory, whose head tells a
-    run again it is not done, is rewritten last."""
-    reemits = _recorded_reemits(monkeypatch)
+    version tables, once a count finds it holds some of them. The key's search rows, which
+    copy the head's terms and tags, are re-emitted first: without the terms, every row,
+    when the terms go, and without the note, each row that holds one, when the quotes go.
+    loom.memory, whose head tells a run again it is not done, is rewritten last."""
+    reemits = _recorded_reemits(monkeypatch, _TAGS, _KEPT)
     ch = _StubCH()
     assert (
         await redaction.scrub_beside_value(_KEY, _MID, 17, quotes=quotes, terms=terms, ch=ch) == 2
     )
-    assert reemits == ([(_KEY, {"entities": [], "concepts": []})] if terms else [])
+    cleared: dict[str, Any] = {"entities": [], "concepts": []} if terms else {}
+    noted = cleared | ({"tags": _KEPT} if quotes else {})
+    assert reemits == [([_TAGS], noted)] + ([([_KEPT], cleared)] if terms else [])
     assert [_table(sql) for sql, _ in ch.statements] == ["loom.memory_versions", "loom.memory"]
     for sql, params in ch.statements:
         name = _table(sql).removeprefix("loom.")
@@ -213,7 +225,7 @@ async def test_the_beside_value_scrub_keeps_the_value_and_clears_what_it_is_aske
     rows = [insert("memory_versions", 1, "an older quote")]
     rows += [insert(t, 2, f"said: {SECRET}") for t in tables]
     ch = _StatefulLocalCH(*(ddl(t) for t in tables), *rows)
-    reemits = _recorded_reemits(monkeypatch)
+    reemits = _recorded_reemits(monkeypatch, _KEPT)
     quotes = {"quotes": True, "terms": False}
     with pytest.raises(TimeoutError):
         await redaction.scrub_beside_value(
