@@ -242,12 +242,12 @@ def test_a_class_and_its_own_constructor_are_one_name(wired, capsys) -> None:
     rows = [{**PARSER, "qualified_name": name} for name in seeds]
     server.reply = _symbols(*rows, ambiguous=True)
     assert _run(capsys, "def", "Widget")[0] == 0
-    # A language that joins a member to its class with a dot spells the constructor so.
-    dotted = ["mod::Outer.Widget", "mod::Outer.Widget.Widget"]
-    server.reply = _edges([_edge("W.java", 11, "mod::Use.run", dotted[1])], dotted)
-    assert _run(capsys, "callers", "Widget")[0] == 0
+    # A name joined with a dot is a second name: a table under a database of its name.
+    dotted = ["mod::test", "mod::test.test"]
+    server.reply = _edges([_edge("a.sql", 11, "mod::v", dotted[1])], dotted)
+    assert _run(capsys, "callers", "test")[0] == cli_lookup.AMBIGUOUS
     server.reply = _symbols(*({**PARSER, "qualified_name": n} for n in dotted), ambiguous=True)
-    assert _run(capsys, "def", "Widget")[0] == 0
+    assert _run(capsys, "def", "test")[0] == cli_lookup.AMBIGUOUS
     # A class beside another class's constructor is still two names.
     other = ["DB::Gadget", "DB::Widget::Widget"]
     server.reply = _edges([_edge("src/w.cpp", 11, "DB::use", other[1])], other)
@@ -264,6 +264,12 @@ def test_def_of_a_registered_name_is_one_answer(wired, capsys) -> None:
     rows = [{**PARSE, "qualified_name": f"DB::SumMap::{m}"} for m in ("create", "execute")]
     wired(_symbols(*rows, ambiguous=True, resolved_by="registration"))
     assert _run(capsys, "def", "sumMap")[0] == 0
+
+
+def test_def_of_two_names_the_server_calls_one_answer_exits_0(wired, capsys) -> None:
+    # A `path:line` inside a nested function answers that function and the one around it.
+    wired(_symbols(PARSE, {**PARSE, "qualified_name": "Parser::parse::inner"}))
+    assert _run(capsys, "def", "src/parser.py:44")[0] == 0
 
 
 def test_def_of_overloads_of_one_name_is_one_answer(wired, capsys) -> None:
@@ -288,8 +294,8 @@ def test_callers_says_why_the_lines_are_a_floor(wired, capsys) -> None:
     code, out, err = _run(capsys, "callers", "Widget")
     assert (code, out) == (4, "")
     assert err.splitlines() == [
-        "files changed since their calls were read (--json names them): a caller in them may be "
-        "missing or stale",
+        "files changed since their calls were read: a caller in them may be missing or stale "
+        "(see --json)",
         "calls of a constructor through a factory may be missing: search the class name too",
         "no caller recorded in the index",
     ]

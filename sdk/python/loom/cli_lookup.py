@@ -26,9 +26,12 @@ exits 3 when they hold more than one qualified name; overloads of one name exit 
 `callers` exits 3 when definitions of more than one qualified name hold the name: it
 prints the call sites of all of them, each followed by the definition it calls, or, for
 a name too many hold to walk, only the qualified names to choose from on standard error.
-A class and its own constructor (`DB::Widget::Widget`) count as one name. A `path:line`
-is never ambiguous: for a line inside a nested function the walk starts from that
-function and the one around it, and each line names the one it calls. Exit 4 when the
+For both, a class and its own constructor (`DB::Widget::Widget`) count as one name, and
+so do the methods of the one class a registered name is bound to. A constructor joined
+to its class with a dot (`mod::Widget.Widget`) is a second name: a table under a
+database of its own name is spelled the same way. A `path:line` is never ambiguous: for
+a line inside a nested function the walk starts from that function and the one around
+it, and each line names the one it calls. Exit 4 when the
 index holds nothing to print, whatever the name: no definition of it, no recorded
 caller, or none of those declarations in the file. For a name no definition holds,
 `callers` prints the server's refusal on standard error, with `--json` too, and `def`
@@ -62,8 +65,8 @@ _AT_LINE = re.compile(r"[\w./+@()\[\]-]+\.[A-Za-z0-9]+:\d+")
 _NAME_HELP = "a bare or qualified name, or the path:line of a line inside the definition"
 # Why the callers printed are a floor, by the answer's cause.
 _FLOOR = {
-    "scip_stale_files": "files changed since their calls were read (--json names them): "
-    "a caller in them may be missing or stale",
+    "scip_stale_files": "files changed since their calls were read: a caller in them may be "
+    "missing or stale (see --json)",
     "ctor_edges_absent": "calls of a constructor through a factory may be missing: search the "
     "class name too",
 }
@@ -116,31 +119,25 @@ def _named(kind: object, name: object, signature: object) -> str:
     name, text = str(name or "-"), " ".join(str(signature or "").split())
     restated, _, tail = text.partition(" ")
     # The signature spells the object as written: quoted, or under a `{macro}` database.
-    if kind and restated == kind and tail and _last(tail).strip('"`') == _last(name):
+    last = name.rpartition("::")[2].rpartition(".")[2]
+    if kind and restated == kind and tail and tail.rpartition(".")[2].strip('"`') == last:
         return name
     return f"{name}{'' if text[:1] in ('', '(', '[', '<') else ' '}{text}"
-
-
-def _last(name: str) -> str:
-    return name.rpartition("::")[2].rpartition(".")[2]
 
 
 def _distinct(names: list[str]) -> list[str]:
     """`names`, each once, without a constructor whose class is among them
     (`DB::Widget::Widget` beside `DB::Widget`): the two are one thing to look up."""
     held = dict.fromkeys(names)
-    return [n for n in held if _class_of(n) not in held]
+    return [n for n in held if n.rpartition("::")[0] not in held or not _constructor(n)]
 
 
-def _class_of(name: str) -> str:
-    """The class `name` is the constructor of, or nothing: `DB::Widget` for
-    `DB::Widget::Widget`, and `mod::Widget` for `mod::Widget.Widget`, the spelling of a
-    language that joins a member to its class with a dot."""
-    owner, _, last = name.rpartition("::")
-    if owner and owner.rpartition("::")[2] == last:
-        return owner
-    owner, _, last = name.rpartition(".")
-    return owner if "::" in owner and _last(owner) == last else ""
+def _constructor(name: str) -> bool:
+    # ponytail: the `::` spelling only. `mod::Widget.Widget` is a constructor in a language
+    # that joins a member with a dot and a table under its database in SQL, and the names
+    # of a callers answer come without their paths. A path per name would lift this.
+    parts = name.split("::")
+    return len(parts) >= 2 and parts[-1] == parts[-2]
 
 
 def _definitions(answer: Mapping[str, Any], target: str) -> tuple[list[str], list[str], int]:
