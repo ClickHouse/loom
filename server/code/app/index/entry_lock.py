@@ -65,7 +65,7 @@ import json
 import logging
 import os
 import time
-from collections.abc import AsyncIterator, Iterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, NamedTuple
@@ -315,40 +315,58 @@ class BatchExpired(BatchPending):
     (`_no_batch_unmoved`), and the next pass indexes in full."""
 
 
+class PassUnmoved(BatchExpired):
+    """The claim found that a native pass's apply was not followed by its move
+    (`name_pass_apply`): it marked the files that apply may have written stale, cleared
+    the tier's watermark and the key (`_no_batch_unmoved`), and the next pass indexes in
+    full."""
+
+
 class NamedBatch(NamedTuple):
     """The batch a tier's `applying_key` names (`named_batch`): its ID, "" for none, the
     commit it applies, `owed`, whether its move is still owed ("pending" while it is
     pending with every part in, "expired" once a part or its record expired before its
     move, or once it was recorded failed with the key still naming it, as only a build
-    before this one records it, with no marks; "" when it was recorded applied), and
+    before this one records it, with no marks; "" when it was recorded applied),
     `since`, a version no row of any of its attempts precedes: the earlier of the key
-    row's and its upload's (`named_detail`)."""
+    row's and its upload's (`named_detail`), and for a native pass's apply
+    (`name_pass_apply`) the watermark's commit it built from, None for a batch."""
 
     batch_id: str
     commit: str
     owed: Literal["pending", "expired", ""]
     since: int = 0
+    base: str | None = None
 
 
-def named_detail(commit: str, uploaded: datetime | None) -> str:
+def named_detail(commit: str, uploaded: datetime | None, *, base: str | None = None) -> str:
     """The detail a batch writes beside its ID under its tier's `applying_key`: the commit
     it applies, and when its first part arrived (`created_at`, naive UTC), in nanoseconds,
     which every row of every attempt of it follows, one that named itself again after a
-    later batch replaced the key included (`named_batch`)."""
+    later batch replaced the key included (`named_batch`); a native pass also writes the
+    watermark's commit it built from, `base` ("" for a full run)."""
     at = 0 if uploaded is None else int(uploaded.replace(tzinfo=UTC).timestamp()) * 10**9
-    return json.dumps({"commit": commit, "uploaded": at}, separators=(",", ":"))
+    held: dict[str, object] = {"commit": commit, "uploaded": at}
+    if base is not None:
+        held["base"] = base
+    return json.dumps(held, separators=(",", ":"))
 
 
-def _detail_of(detail: object) -> tuple[str, int]:
-    """The commit and the upload's nanoseconds `named_detail` wrote; "" and 0 for a
-    detail it did not write."""
+def _detail_of(detail: object) -> tuple[str, int, str | None]:
+    """The commit, the upload's nanoseconds and the base `named_detail` wrote; "", 0 and
+    None for a detail it did not write."""
     try:
         held = json.loads(str(detail or ""))
     except ValueError:
-        return "", 0
+        return "", 0, None
     if not isinstance(held, dict):
-        return "", 0
-    return str(held.get("commit") or ""), int(held.get("uploaded") or 0)
+        return "", 0, None
+    base = held.get("base")
+    return (
+        str(held.get("commit") or ""),
+        int(held.get("uploaded") or 0),
+        None if base is None else str(base),
+    )
 
 
 class _RowsClaim:
@@ -356,13 +374,17 @@ class _RowsClaim:
     its first apply, or its first read of the marks when it applies nothing
     (`claim_tier_rows`), None until then, held renewed by `held` to the end of its run, and
     the version of the watermark's row the pass built from (`built_from`), None until it
-    read it."""
+    read it, the watermark's commit it built from (`base`), and whether the pass named
+    its apply under the tier's `applying_key` (`name_pass_apply`) and its move has not
+    given it up yet."""
 
     def __init__(self, key: tuple[str, str, str]) -> None:
         self.key = key
         self.lease: leases.Lease | None = None
         self.held = contextlib.AsyncExitStack()
         self.version: int | None = None
+        self.base: str | None = None
+        self.named = False
 
 
 # The claim the native pass the current task runs takes at its first apply, or its first
@@ -398,14 +420,19 @@ async def tier_rows(watermark: str, org: str, namespace: str) -> AsyncIterator[N
         _claim.reset(token)
 
 
-def built_from(watermark: str, org: str, namespace: str, version: int) -> None:
+def built_from(
+    watermark: str, org: str, namespace: str, version: int, *, base: str | None = None
+) -> None:
     """Record `version`, the version of the entry's `watermark` row that the native pass the
     current task runs read before it built (`compiler_tier.read_watermark`), or wrote
-    since, as the row its claim must find (`claim_tier_rows`). Nothing outside a
-    pass of that watermark on the entry (`tier_rows`)."""
+    since, as the row its claim must find (`claim_tier_rows`), and with `base` the commit
+    it holds, the base of the pass's window. Nothing outside a pass of that watermark on
+    the entry (`tier_rows`)."""
     claim = _claim.get()
     if claim is not None and claim.key == (watermark, org, namespace):
         claim.version = version
+        if base is not None:
+            claim.base = base
 
 
 def built_version(org: str, namespace: str) -> int | None:
@@ -416,9 +443,10 @@ def built_version(org: str, namespace: str) -> int | None:
     return claim.version if claim is not None and claim.key[1:] == (org, namespace) else None
 
 
-async def claim_tier_rows(repo: CodeRepo, org: str, namespace: str) -> None:
+async def claim_tier_rows(repo: CodeRepo, org: str, namespace: str, *, applies: str = "") -> None:
     """Take the claim of the native pass the current task runs on the entry, at its first
-    apply, or before its first read of the marks when it applies nothing: the tier's rows
+    apply, of the commit `applies`, or before its first read of the marks when it applies
+    nothing: the tier's rows
     lease, waited for while a batch of the tier holds it or the lease store does not answer
     (`_wait_for_rows`), and held to the end of the run (`tier_rows`). Then read
     the watermark's row again: one past the row the pass built from (`built_from`) was
@@ -437,19 +465,23 @@ async def claim_tier_rows(repo: CodeRepo, org: str, namespace: str) -> None:
     await claim.held.enter_async_context(_renewed(lease))
     claim.lease = lease
     await _unmoved(repo, claim)
-    await _no_batch_unmoved(repo, claim)
+    await _no_batch_unmoved(repo, claim, applies)
 
 
-async def _no_batch_unmoved(repo: CodeRepo, claim: _RowsClaim) -> None:
+async def _no_batch_unmoved(repo: CodeRepo, claim: _RowsClaim, applies: str) -> None:
     """`BatchPending` when the batch the tier's `applying_key` names is still pending with
     every part in, as the apply worker takes a batch (`named_batch`). One whose parts or
     record expired is applied by no pass again, and its rows, which no move vouched for
-    and no mark keeps stale, could stand under any later watermark: the claim marks the
-    files it may have written stale (`mark_unmoved_rows`), which a later batch's move
-    leaves in force, then clears the watermark, one version past the row the pass built
-    from (`built_from`), and the key, so the next pass indexes in full, and gives the
-    build up (`BatchExpired`)."""
-    from server.code.domain.index.compiler_tiers import applying_key
+    and no mark keeps stale, could stand under any later watermark, as a native pass's
+    whose move did not follow its apply (`name_pass_apply`): the claim marks the files
+    either may have written stale, or ended a mark of (`mark_unmoved_rows`), which a later
+    batch's move leaves in force, then clears the watermark, one version past the row the
+    pass built from (`built_from`), and the key, so the next pass indexes in full, and
+    gives the build up (`BatchExpired`). A pass whose first apply applies that pass's
+    commit from the watermark's commit it built from applies its window again: it takes
+    the name as its own, its version kept for a later claim's read, and its move gives
+    it up."""
+    from server.code.domain.index.compiler_tiers import PASS_APPLY, applying_key
 
     watermark, org, namespace = claim.key
     named = await named_batch(repo, org, namespace, watermark)
@@ -464,15 +496,66 @@ async def _no_batch_unmoved(repo: CodeRepo, claim: _RowsClaim) -> None:
         await repo.set_state(org, namespace, applying_key(watermark), "")
     if named.owed != "expired":
         return
+    if named.batch_id.startswith(PASS_APPLY) and applies:
+        if claim.base is not None and (named.commit, named.base) == (applies, claim.base):
+            claim.named = True
+            return
     check_held()
     await mark_unmoved_rows(repo, org, namespace, watermark, named)
-    detail = "an uploaded batch's apply began and its parts or record expired before its move"
+    if named.batch_id.startswith(PASS_APPLY):
+        detail = "a native pass's apply was not followed by its move"
+        what = f"a native pass's apply at {named.commit[:12]} was not followed by its move"
+    else:
+        detail = "an uploaded batch's apply began and its parts or record expired before its move"
+        what = (
+            f"batch {named.batch_id} began its apply and its parts or record expired before"
+            " its move"
+        )
     await repo.set_state(org, namespace, watermark, "", detail=detail, past=claim.version)
     await repo.set_state(org, namespace, applying_key(watermark), "")
-    raise BatchExpired(
-        f"{watermark} cleared for a full run: batch {named.batch_id} began its apply and its"
-        " parts or record expired before its move"
+    unmoved = PassUnmoved if named.batch_id.startswith(PASS_APPLY) else BatchExpired
+    raise unmoved(f"{watermark} cleared for a full run: {what}")
+
+
+async def name_pass_apply(repo: CodeRepo, org: str, namespace: str, commit: str) -> None:
+    """Name the apply of the native pass the current task runs under its tier's
+    `applying_key`, after its claim (`claim_tier_rows`) and before its first row, as a
+    batch names itself (`scip_apply._apply_held`): `PASS_APPLY` and `commit`, the commit
+    and the watermark's commit the pass built from beside it (`named_detail`, `built_from`).
+    A pass whose move does not follow, as one
+    that finds the file-rows fence held (`FileRowsHeld`), fails, or stops, leaves the
+    key, which the tier's next claim reads as a batch that expired before its move, and
+    a batch as one whose move is owed (`named_batch`): the apply's rows and the marks it
+    ended stand under no move that vouched for them, and a later window from the
+    watermark it left may not hold their files, unless that claim's pass applies the same
+    window again (`_no_batch_unmoved`). Its move gives the key up (`give_pass_apply_up`).
+    Nothing outside a pass, for another entry, or once named."""
+    from server.code.domain.index.compiler_tiers import PASS_APPLY, applying_key
+
+    claim = _claim.get()
+    if claim is None or claim.named or claim.key[1:] != (org, namespace):
+        return
+    check_held()
+    detail = named_detail(commit, None, base=claim.base)
+    await repo.set_state(
+        org, namespace, applying_key(claim.key[0]), PASS_APPLY + commit, detail=detail
     )
+    claim.named = True
+
+
+async def give_pass_apply_up(repo: CodeRepo, org: str, namespace: str) -> None:
+    """Empty the tier's `applying_key` the native pass the current task runs named its
+    apply under (`name_pass_apply`), once its watermark's move has landed. A write that
+    fails fails the pass, and the next claim reads the key as an apply its move did not
+    follow. Nothing outside a pass, for another entry, or when it named none."""
+    from server.code.domain.index.compiler_tiers import applying_key
+
+    claim = _claim.get()
+    if claim is None or not claim.named or claim.key[1:] != (org, namespace):
+        return
+    check_held()
+    await repo.set_state(org, namespace, applying_key(claim.key[0]), "")
+    claim.named = False
 
 
 async def named_batch(repo: CodeRepo, org: str, namespace: str, watermark: str) -> NamedBatch:
@@ -480,18 +563,21 @@ async def named_batch(repo: CodeRepo, org: str, namespace: str, watermark: str) 
     holds beside it, and whether its move is owed (`NamedBatch`): pending with every part
     in, as the apply worker takes a batch (`pending_scip_batches`), or expired, pending
     with a part gone, recorded failed, or with no record left (`_batch_status`), the ID
-    kept: no pass applies it again."""
-    from server.code.domain.index.compiler_tiers import applying_key
+    kept: no pass applies it again. A native pass's apply that its move did not follow
+    (`name_pass_apply`) reads expired too."""
+    from server.code.domain.index.compiler_tiers import PASS_APPLY, applying_key
     from server.core.ch import own_write_reads
 
     with own_write_reads():
         entry = await repo.get_state_entry(org, namespace, applying_key(watermark)) or {}
         batch_id = str(entry.get("value") or "")
-        commit, uploaded = _detail_of(entry.get("detail"))
+        commit, uploaded, base = _detail_of(entry.get("detail"))
         version = int(entry.get("version") or 0)
         since = min(version, uploaded) if uploaded else version
         if not batch_id:
             return NamedBatch("", "", "")
+        if batch_id.startswith(PASS_APPLY):  # a native pass's apply, its move not followed
+            return NamedBatch(batch_id, commit, "expired", since, base)
         status, total = await _batch_status(repo, org, namespace, batch_id)
         if status in ("", "failed"):
             return NamedBatch(batch_id, commit, "expired", since)
@@ -527,7 +613,9 @@ async def mark_unmoved_rows(
     """Mark stale, at the commit of `named`, a batch the tier's `applying_key` names whose
     move is owed (`named_batch`), each file of the tier `watermark` moves with a compiler
     row version written since the batch's `since` (`scip_paths_written_since`), a
-    tombstone included, `MARKS_PAGE` at a time: the files the batch may have written,
+    tombstone included, and each whose mark of the tier was set or ended since
+    (`scip_marks_written_since`), as an apply that finds a file's rows unchanged ends its
+    mark and writes no row, `MARKS_PAGE` at a time: the files the batch may have written,
     whose list an expired one's parts took with them. That version is on ClickHouse's
     clock or the upload's server's and a row's on its writer's, so the read starts the
     servers' clock margin before it, and a file another build wrote from then until the
@@ -539,19 +627,28 @@ async def mark_unmoved_rows(
     from server.core.past_time import CLOCK_MARGIN_S
 
     tier = next(t.producer for t in TIERS if t.watermark_key == watermark)
-    prefix, after = f"{SCIP_STALE_PREFIX}{tier}:", ""
+    prefix = f"{SCIP_STALE_PREFIX}{tier}:"
     since = named.since - CLOCK_MARGIN_S * 1_000_000_000
     value = named.commit or named.batch_id  # a mark holds a value; an empty one is none
-    while True:
-        with own_write_reads():
-            page = await repo.scip_paths_written_since(
-                org, namespace, since, SUFFIXES[tier], limit=MARKS_PAGE, after=after
-            )
-        if page:
-            await repo.set_states(org, namespace, {prefix + p: value for p in page})
-        if len(page) < MARKS_PAGE:
-            return
-        after = page[-1]
+    # the marks first: each mark this writes is of a path no later page of them reads
+    reads: tuple[Callable[[str], Awaitable[list[str]]], ...] = (
+        lambda after: repo.scip_marks_written_since(
+            org, namespace, tier, since, limit=MARKS_PAGE, after=after
+        ),
+        lambda after: repo.scip_paths_written_since(
+            org, namespace, since, SUFFIXES[tier], limit=MARKS_PAGE, after=after
+        ),
+    )
+    for read in reads:
+        after = ""
+        while True:
+            with own_write_reads():
+                page = await read(after)
+            if page:
+                await repo.set_states(org, namespace, {prefix + p: value for p in page})
+            if len(page) < MARKS_PAGE:
+                break
+            after = page[-1]
 
 
 async def check_unmoved(repo: CodeRepo, org: str, namespace: str) -> None:

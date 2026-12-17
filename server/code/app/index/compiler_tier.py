@@ -31,6 +31,7 @@ from server.code.app.index.entry_lock import (
     BuildSuperseded,
     EntryLockHeld,
     EntryLockLost,
+    PassUnmoved,
     built_from,
     built_version,
     check_held,
@@ -87,6 +88,8 @@ BATCH_EXPIRED = (
     "cleared: an uploaded batch's parts or record expired before its move; the next pass"
     " indexes in full"
 )
+# ... or for a native pass's apply that its move did not follow (`PassUnmoved`)
+PASS_UNMOVED = "cleared: a pass's apply was not followed by its move; the next pass indexes in full"
 
 # The exit code every tier harness gives when the window's base commit is
 # not in the checkout (history rewritten, a squashed or force-pushed branch):
@@ -266,7 +269,9 @@ async def _run_entry[R: TierResult](
         level = logging.WARNING if expired else logging.INFO
         logger.log(level, "%s: %s skipped: %s", worker, cfg.namespace, e)
         note = (
-            BATCH_EXPIRED
+            PASS_UNMOVED
+            if isinstance(e, PassUnmoved)
+            else BATCH_EXPIRED
             if expired
             else BATCH_PENDING
             if isinstance(e, BatchPending)
@@ -842,7 +847,7 @@ async def read_watermark(repo: CodeRepo, cfg: RepoConfig, watermark: str) -> Wat
     if entry is not None:
         value, detail = str(entry.get("value") or ""), str(entry.get("detail") or "")
         read = Watermark(value, int(entry.get("version") or 0), detail)
-    built_from(watermark, cfg.org, cfg.namespace, read.version)  # its claim checks it
+    built_from(watermark, cfg.org, cfg.namespace, read.version, base=read.commit)
     return read
 
 

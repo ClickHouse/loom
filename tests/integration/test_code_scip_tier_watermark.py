@@ -21,6 +21,7 @@ from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.scip_delta import ScipDelta, ScipFile, ScipSymbol, apply_delta
 from server.code.store.index import CodeRepo
 from server.code.store.index import base as store_base
+from server.code.store.index import rows as rows_module
 from server.code.store.index.rows import build_row
 from server.code.workers import scip_apply
 from server.code.workers import scip_go_delta as go_worker
@@ -1542,6 +1543,133 @@ async def test_a_batch_past_an_expired_one_whose_apply_began_leaves_its_files_st
     assert await repo.get_state(org, ns, key) == c["c"]
     assert await repo.scip_stale_marks(org, ns, "typescript", value=c["a"]) == {TS}
     assert await repo.scip_stale_paths(org, ns, [TS]) == {TS}
+
+
+@pytest.mark.asyncio
+async def test_a_batch_past_an_expired_one_that_only_ended_a_mark_leaves_its_file_stale(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """At `a` the TypeScript file's rows call `oldTarget`. `b` changes the call, its delta
+    skips the file and marks it stale, and the fast tier then writes the file's row at
+    `b`. A late batch of `a` finds the file's rows unchanged, so it ends the mark and
+    writes no compiler row, and finds the fence held for its move. Its parts expire, and
+    an upload of `c` changes another file alone. The upload's scan of what the late batch
+    wrote finds the ended mark, so the file stays stale, where its rows, `a`'s, would
+    read current with the call `b` changed."""
+    key, other = "scip_commit_ts", "web/other.ts"
+    git_dir, c, blobs = _history(tmp_path, [TS, "README.md"])
+    mirror = Path(git_dir).parent
+    (mirror / "README.md").write_text("// c\n")
+    _git(mirror, "commit", "-qam", "c")
+    c["c"] = _git(mirror, "rev-parse", "HEAD")
+    org, ns = unique_org("scip-ts-ended-mark"), "code-ts-ended-mark"
+    _entry(monkeypatch, org, ns, git_dir, scip_producer="typescript")
+    repo = await _repo()
+    calls = [ScipSymbol(qualified_name="oldTarget", line_start=1, line_end=2)]
+    old = ScipFile(path=TS, symbols=calls)
+    _fast_tier_writes(ch_client, org, ns, [TS], _ago(240), c["a"], blobs["a"])
+    built = int(_ago(180).replace(tzinfo=UTC).timestamp()) * 1_000_000_000
+    with monkeypatch.context() as clock:  # `a`'s build wrote the rows well before the batch
+        clock.setattr(rows_module, "version_now", lambda: built)
+        await apply_delta(repo, org, ns, ScipDelta(commit=c["a"], files=[old]), tier="typescript")
+    skipped = ScipDelta(commit=c["b"], skipped_files=[TS])
+    await apply_delta(repo, org, ns, skipped, tier="typescript")
+    assert await repo.scip_stale_marks(org, ns, "typescript", value=c["b"]) == {TS}
+    await _tiers_ran(repo, org, ns, _ago(120), [key], monkeypatch, commit=c["b"])
+    _fast_tier_writes(ch_client, org, ns, [TS], _ago(60), c["b"], blobs["b"])
+    late = await _upload(repo, org, ns, c["a"], producer="typescript", files=[old])
+    with monkeypatch.context() as patch:
+        patch.setattr(scip_apply, "_publish", AsyncMock(return_value=False))  # fence held
+        await _apply_uploads(org, monkeypatch, None)
+    assert await repo.scip_stale_marks(org, ns, "typescript") == set()
+    ch_client.command(
+        "DELETE FROM loom.code_scip_parts WHERE org = {org:String} AND batch_id = {batch:UUID}",
+        parameters={"org": org, "batch": late},
+    )
+    await _upload(repo, org, ns, c["c"], other, producer="typescript")
+    await _apply_uploads(org, monkeypatch, None)
+    assert await repo.get_state(org, ns, key) == c["c"]
+    assert await repo.scip_stale_marks(org, ns, "typescript", value=c["a"]) == {TS}
+    assert await repo.scip_stale_paths(org, ns, [TS]) == {TS}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("next_head", ["c", "b"], ids=["moved", "same-window"])
+async def test_a_pass_past_an_apply_its_move_did_not_follow_indexes_the_tier_in_full(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, next_head: str
+) -> None:
+    """At `a` the Python file calls `oldTarget`, `b` changes the call to `newTarget`, and
+    `c` puts `a`'s bytes back. A pass from `a` applies `b`'s edges and finds the file-rows
+    fence held for its move (`FileRowsHeld`): the watermark stays at `a`, where the
+    window from `a` to `c` holds no Python change and the file's rows are `b`'s. The
+    pass's apply named it under the tier's `applying_key`, so the next pass's claim marks
+    the file stale at `b`, clears the watermark and builds nothing (`PassUnmoved`), and
+    the pass after it indexes the tree in full at `c`, which ends the mark. A next pass
+    whose branch is still at `b` applies the same window again, takes the name and moves
+    the watermark to `b`."""
+    from server.code.app.index import gitrepo
+    from server.code.app.index import scip_delta as delta_module
+    from server.code.app.index.entry_lock import PassUnmoved, tier_rows
+    from server.code.store.index.base import FileRowsHeld
+    from server.code.workers import scip_py_delta as py_worker
+
+    key = py_worker.WATERMARK
+    git_dir, c, blobs = _history(tmp_path, [PY], reverted=True)
+    org, ns = unique_org("scip-py-unmoved-apply"), "code-py-unmoved-apply"
+    cfg = _entry(monkeypatch, org, ns, git_dir, scip_producer="python")
+    repo = await _repo()
+
+    def calling(target: str) -> ScipFile:
+        calls = [ScipSymbol(qualified_name=target, line_start=1, line_end=2)]
+        return ScipFile(path=PY, symbols=calls)
+
+    _fast_tier_writes(ch_client, org, ns, [PY], _ago(180), c["a"], blobs["a"])
+    first = ScipDelta(commit=c["a"], files=[calling("oldTarget")])
+    await apply_delta(repo, org, ns, first, tier="python")
+    await _tiers_ran(repo, org, ns, _ago(120), [key], monkeypatch, commit=c["a"])
+    builds: list[tuple[str, str]] = []
+
+    async def harness(co: Path, base: str, head: str, out: Path, **_: Any) -> None:
+        builds.append((base, head))
+        if (base, head) != (c["a"], c["c"]):  # `a` to `c` changes no Python file: no delta
+            target = "newTarget" if head == c["b"] else "oldTarget"
+            delta = {"delta_version": 1, "commit": head, "files": [calling(target).model_dump()]}
+            await asyncio.to_thread(out.write_text, json.dumps(delta))
+
+    monkeypatch.setattr(py_worker, "_resolve_paths", lambda cfg: (tmp_path, tmp_path, None))
+    monkeypatch.setattr(py_worker, "git", AsyncMock())
+    monkeypatch.setattr(py_worker, "_run_harness", harness)
+
+    async def native_pass(head: str) -> None:
+        await repo.set_state(org, ns, "git_head", head)
+        with monkeypatch.context() as patch:
+            patch.setattr(gitrepo, "head_sha", AsyncMock(return_value=head))
+            async with tier_rows(key, org, ns):  # as `run_tier` runs each entry
+                await py_worker._run_repo(repo, cfg, py_worker.CodeScipPyDeltaResult())
+
+    held = FileRowsHeld(f"the file-rows fence of {org}/{ns} is held")
+    with monkeypatch.context() as patch:
+        patch.setattr(delta_module, "settle_file_rows", AsyncMock(side_effect=held))
+        with pytest.raises(FileRowsHeld):
+            await native_pass(c["b"])
+    assert await repo.get_state(org, ns, key) == c["a"]
+    if next_head == "b":
+        await native_pass(c["b"])
+        assert builds == [(c["a"], c["b"])] * 2
+        assert await repo.get_state(org, ns, key) == c["b"]
+        assert await repo.get_state(org, ns, f"{key}_applying") == ""
+        assert await repo.scip_stale_paths(org, ns, [PY]) == set()
+        return
+    with pytest.raises(PassUnmoved):
+        await native_pass(c["c"])
+    assert await repo.get_state(org, ns, key) == ""
+    assert await repo.scip_stale_marks(org, ns, "python", value=c["b"]) == {PY}
+    assert await repo.scip_stale_paths(org, ns, [PY]) == {PY}
+    await native_pass(c["c"])
+    assert builds == [(c["a"], c["b"]), (c["a"], c["c"]), ("--full", c["c"])]
+    assert await repo.get_state(org, ns, key) == c["c"]
+    assert await repo.get_state(org, ns, f"{key}_applying") == ""
+    assert await repo.scip_stale_paths(org, ns, [PY]) == set()
 
 
 @pytest.mark.asyncio

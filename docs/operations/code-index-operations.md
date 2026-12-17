@@ -2805,11 +2805,17 @@ watermark the batch moves. When the named batch's parts expired first (after sev
 or its record (after 30 days), no pass can apply it again, and the list of its files went
 with its parts: the claim marks stale, at the batch's commit, which the key holds beside
 its ID with the time of its upload, each file of the tier with a compiler row written or
-removed since that upload (from a minute before, the servers' clock margin), as it does
-for a batch the key names that a previous build recorded failed, then clears the watermark
-and the key, and the pass logs a warning and notes `cleared: an uploaded batch's parts or
-record expired before its move; the next pass indexes in full` in its skipped list; the
-next pass indexes in full. A file another build wrote since is marked too, and
+removed, or a mark of the tier set or ended, since that upload (from a minute before, the
+servers' clock margin), as it does for a batch the key names that a previous build
+recorded failed, then clears the watermark and the key, and the pass logs a warning and
+notes `cleared: an uploaded batch's parts or record expired before its move; the next
+pass indexes in full` in its skipped list; the next pass indexes in full. A native pass
+names its own apply under the key too, before its first row (`pass:` and its commit), and
+its move gives the key up: when its move does not follow (the file-rows fence held, a
+failed write, a stopped process), the next claim reads the key so and marks and clears
+the same way, noting `cleared: a pass's apply was not followed by its move; the next pass
+indexes in full`, unless that pass applies the same window from the same watermark, as a
+retry on an unmoved branch does, which takes the name as its own. A file another build wrote since is marked too, and
 every mark stands under a later move until a delta that applies the file ends it. A later batch
 of the tier that finds the key naming such a batch, or another batch still pending with
 every part in whose move was held, marks the same files before it names itself; the

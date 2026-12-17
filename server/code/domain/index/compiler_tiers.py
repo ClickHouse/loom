@@ -42,10 +42,16 @@ def watermark_key_for(producer: str) -> str:
 
 def applying_key(watermark: str) -> str:
     """The state key naming the uploaded batch whose apply began writing the compiler rows
-    of `watermark`'s tier, written before its first row (`scip_apply._apply_held`). While
-    that batch is pending, its rows may stand under a watermark that does not vouch for
-    them, and a native pass builds nothing past it (`entry_lock.BatchPending`)."""
+    of `watermark`'s tier, written before its first row (`scip_apply._apply_held`), or the
+    native pass that did (`PASS_APPLY`, `entry_lock.name_pass_apply`). While that batch is
+    pending, its rows may stand under a watermark that does not vouch for them, and a
+    native pass builds nothing past it (`entry_lock.BatchPending`)."""
     return f"{watermark}_applying"
+
+
+# What a native pass writes under its tier's `applying_key`, before the commit it applies:
+# no batch ID, a UUID, starts so.
+PASS_APPLY = "pass:"
 
 
 class TierSpec(NamedTuple):

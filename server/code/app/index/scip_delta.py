@@ -28,7 +28,12 @@ from typing import Annotated, Any, Literal, Protocol
 
 from pydantic import BaseModel, Field
 
-from server.code.app.index.entry_lock import check_held, claim_tier_rows
+from server.code.app.index.entry_lock import (
+    check_held,
+    claim_tier_rows,
+    give_pass_apply_up,
+    name_pass_apply,
+)
 from server.code.domain.extract.treesitter import symbol_id
 from server.code.domain.index.compiler_tiers import CLOCK_MARGIN, INDEXED_AT_TIERS, SUFFIXES, TIERS
 from server.code.domain.index.state import MARKS_PAGE, REVISION_MARK, SCIP_STALE_PREFIX
@@ -292,10 +297,13 @@ async def apply_delta(
     ties to the delta's commit (`_mark_stale`, `uncovered_of`), but for a tier dated by
     indexed_at (`INDEXED_AT_TIERS`). A native pass's first apply claims the tier's rows of
     the entry first, and applies nothing when a batch moved the tier's watermark while the
-    pass built (`claim_tier_rows`). Each write phase (a round, the stale marks, each
-    constructor-call record) runs in `leased()`: a caller that holds a job renews it there
-    and bounds the phase's inserts by the renewed lease."""
-    await claim_tier_rows(repo, org, ns)
+    pass built (`claim_tier_rows`), and names its apply under the tier's `applying_key`
+    before its first row, which its move gives up (`name_pass_apply`). Each write phase (a
+    round, the stale marks, each constructor-call record) runs in `leased()`: a caller
+    that holds a job renews it there and bounds the phase's inserts by the renewed
+    lease."""
+    await claim_tier_rows(repo, org, ns, applies=delta.commit)
+    await name_pass_apply(repo, org, ns, delta.commit)
     stats = ScipApplyStats()
     skipped_paths = set(delta.skipped_files)
     prefixes = _indexable_prefixes(org, ns)
@@ -334,10 +342,39 @@ async def apply_delta(
             await _record_ctor_calls(repo, org, ns, delta.commit, "0")
         stats.ctor_calls_withdrawn = True
     rounds = delta.rounds(APPLY_ROUND_FILES, keep)
+    refreshed, applied, marked = await _apply_rounds(
+        repo, org, ns, tier, delta, rounds, skipped_paths, stats, leased
+    )
+    # a skipped file the entry would not keep is never marked, and a marked one it no
+    # longer keeps (its paths narrowed, an exclude added) is emptied: no apply of the
+    # file would come to clear it
+    skipped = {p for p in delta.skipped_files if not out_of_scope(p) and not refused(p)}
+    refreshed |= {p for p in marked if out_of_scope(p) or refused(p)}
+    async with leased():
+        await _mark_stale(repo, org, ns, tier, delta.commit, skipped, refreshed, marked, applied)
+    if claims:
+        async with leased():
+            await _record_ctor_calls(repo, org, ns, delta.commit, "1")
+        stats.ctor_calls_recorded = True
+    return stats
+
+
+async def _apply_rounds(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    tier: str,
+    delta: _Delta,
+    rounds: Generator[list[ScipFile]],
+    skipped_paths: set[str],
+    stats: ScipApplyStats,
+    leased: Callable[[], AbstractAsyncContextManager[Any]],
+) -> tuple[set[str], set[str], set[str]]:
+    """Apply `rounds`, each read off the event loop and written in `leased()`: the paths
+    the rounds refreshed, those they applied, and the tier's marks read before them."""
     reading = False
     refreshed: set[str] = set()
     applied: set[str] = set()
-    marked: set[str] = set()
     try:
         # The tier's marks, read before the rounds: `_mark_stale` empties those of the files
         # this delta applied. A read that fails here aborts the apply with the rounds' file
@@ -366,18 +403,7 @@ async def apply_delta(
         # its thread keeps it until that read returns and the rounds are collected
         if not reading:
             rounds.close()
-    # a skipped file the entry would not keep is never marked, and a marked one it no
-    # longer keeps (its paths narrowed, an exclude added) is emptied: no apply of the
-    # file would come to clear it
-    skipped = {p for p in delta.skipped_files if not out_of_scope(p) and not refused(p)}
-    refreshed |= {p for p in marked if out_of_scope(p) or refused(p)}
-    async with leased():
-        await _mark_stale(repo, org, ns, tier, delta.commit, skipped, refreshed, marked, applied)
-    if claims:
-        async with leased():
-            await _record_ctor_calls(repo, org, ns, delta.commit, "1")
-        stats.ctor_calls_recorded = True
-    return stats
+    return refreshed, applied, marked
 
 
 async def _record_ctor_calls(repo: Any, org: str, ns: str, commit: str, value: str) -> None:
@@ -632,7 +658,8 @@ async def move_watermark(
     pass passes `past`, the version of the watermark it read before it built
     (`read_watermark`): the move lands one version past it, and a batch that moved the
     watermark since keeps it. A pass claims its tier's rows before it reads the marks, as
-    its first apply does, also when it applied nothing (`claim_tier_rows`). A tier dated
+    its first apply does, also when it applied nothing (`claim_tier_rows`), and once the
+    watermark moved gives up the key its apply named (`give_pass_apply_up`). A tier dated
     by indexed_at (`INDEXED_AT_TIERS`) claims and moves only: its stamp alone reads a row
     the fast tier wrote for a later commit as stale, as its batch's move does (`_publish`)."""
     from server.core.datetimes import naive_utc_now_seconds
@@ -647,6 +674,7 @@ async def move_watermark(
         await mark_uncovered(repo, org, ns, tier, commit, until=stamp)
     check_held()
     await repo.set_state(org, ns, _WATERMARKS[tier], commit, updated_at=stamp, past=past)
+    await give_pass_apply_up(repo, org, ns)
 
 
 # How long a full run's watermark move waits after a take of a held file-rows fence: a

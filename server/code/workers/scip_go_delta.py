@@ -94,7 +94,12 @@ from server.code.app.index.compiler_tier import (
     run_tier,
     target_stamp,
 )
-from server.code.app.index.entry_lock import built_from, check_unmoved, claim_tier_rows
+from server.code.app.index.entry_lock import (
+    built_from,
+    check_unmoved,
+    claim_tier_rows,
+    give_pass_apply_up,
+)
 from server.code.app.index.gitrepo import (
     UNQUOTED_PATHS,
     auth_env,
@@ -646,7 +651,9 @@ async def _move_watermark(
     The move lands one version past `past`, the watermark's row as the pass read it
     before it built (`read_watermark`): a batch that moved the watermark while the pass
     built keeps it, and the next pass runs every module from it. A pass that applied
-    nothing claims the tier's rows before it reads the marks (`claim_tier_rows`)."""
+    nothing claims the tier's rows before it reads the marks (`claim_tier_rows`); one that
+    applied gives up the key its apply named once the watermark moved
+    (`give_pass_apply_up`)."""
     from server.code.app.index.scip_delta import mark_uncovered
 
     await claim_tier_rows(repo, cfg.org, cfg.namespace)
@@ -655,6 +662,7 @@ async def _move_watermark(
         await _keep_owed(repo, cfg, kept, both := sorted({*kept, *owed}))
         kept = both
     await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target, updated_at=stamp, past=past)
+    await give_pass_apply_up(repo, cfg.org, cfg.namespace)
     await _keep_owed(repo, cfg, kept, owed)
 
 

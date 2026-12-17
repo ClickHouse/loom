@@ -649,6 +649,40 @@ class SymbolsMixin(CodeRepoBase):
             rowed |= {str(r["path"]) for r in rows}
         return rowed
 
+    async def scip_marks_written_since(
+        self, org: str, ns: str, tier: str, version: int, *, limit: int, after: str = ""
+    ) -> list[str]:
+        """The paths whose `tier` mark (`SCIP_STALE_PREFIX`) has a row at `version` or
+        later, set or ended: the files an uploaded batch, or a native pass, whose move did
+        not follow its apply may have ended the mark of without writing a compiler row, as
+        an apply that finds a file's rows unchanged does (`entry_lock.mark_unmoved_rows`).
+        Read without `FINAL`, as `scip_paths_written_since` reads. At most `limit`, in path
+        order from past `after`: the last path of a full page is the next page's `after`."""
+        rows = await self._ch.query_all(
+            """
+            SELECT path FROM (
+                -- `scip_stale:<tier>:<path>`; a path may hold ':' itself
+                SELECT DISTINCT
+                    arrayStringConcat(arraySlice(splitByChar(':', state_key), 3), ':') AS path
+                FROM loom.code_index_state
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND startsWith(state_key, {mark:String}) AND version >= {since:UInt64}
+            )
+            WHERE path > {after:String}
+            ORDER BY path
+            LIMIT {limit:UInt32}
+            """,
+            {
+                "org": org,
+                "ns": ns,
+                "mark": f"{SCIP_STALE_PREFIX}{tier}:",
+                "since": max(0, int(version)),
+                "after": after,
+                "limit": int(limit),
+            },
+        )
+        return [str(r["path"]) for r in rows]
+
     async def scip_paths_written_since(
         self,
         org: str,

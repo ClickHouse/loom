@@ -8152,10 +8152,14 @@ writes those tables in ClickHouse as before.
      a failing batch, or cannot be read then, it stays pending instead: its marks did not
      land, or the key could not be given up after them, its move landed before its
      record failed, or it failed before its apply (at the stamp read, or a retry whose
-     earlier attempt left its rows). A pass whose claim finds the named batch's parts
-     or record expired marks stale each file of the tier with a row written since the
-     batch's upload, which the key holds beside the ID, then clears the watermark and
-     the key, so the next pass
+     earlier attempt left its rows). An N native pass names its own apply there too
+     before its first row (`pass:` and its commit, with the commit it built from), and
+     its move gives the key up: a pass whose move does not follow leaves it, which N reads
+     as a batch whose parts expired, unless the next pass applies the same window from
+     the same watermark, which takes the name as its own. A pass whose claim finds the
+     named batch's parts or record expired marks stale each file of the tier with a row
+     written, or a mark of the tier set or ended, since the batch's upload, which the key
+     holds beside the ID, then clears the watermark and the key, so the next pass
      indexes in full; an N batch that finds the key so, or naming a batch still
      pending with every part in, marks them before it names itself, and gives the key
      up once it is recorded applied. Under the Postgres authority the batch is a job
