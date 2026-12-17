@@ -477,6 +477,89 @@ def test_the_peer_rows_statement_reads_the_stage_from_the_table_columns() -> Non
     assert got == {"k1": True, "k2": False, "k3": True}
 
 
+_EVENT_TRACE = "observe.extract:event:obs:1>obs:2"
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_an_event_distilled_from_a_run_is_never_a_peer_and_a_flag_against_it_is_dead() -> None:
+    # Two live rows a head flags: a claim (1) and a step record (2). The step record joins
+    # no cluster, and the flag against it is released like one against a gone row.
+    ids = [f"{i}{i}{i}{i}{i}{i}{i}{i}-1111-1111-1111-111111111111" for i in (0, 1, 2)]
+    rows = [
+        (0, "k0", f"['{ids[1]}', '{ids[2]}']", ""),
+        (1, "k1", f"['{ids[0]}']", ""),
+        (2, "k2", f"['{ids[0]}']", _EVENT_TRACE),
+    ]
+    values = ", ".join(
+        f"('o', 'ns', 'a', 'u', 's{i}', '{k}', 'semantic', 'v', 'conflicted', {flags},"
+        f" '{trace}', '{ids[i]}')"
+        for i, k, flags, trace in rows
+    )
+    insert = (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        f" memory_type, value, status, conflict_with, source_trace, memory_id) VALUES {values}"
+    )
+    setup = [clickhouse_local.ddl("memory"), insert]
+    peers = clickhouse_local.run(
+        setup,
+        queue._PEER_ROWS_SQL,
+        {
+            "org": "o",
+            "ns": "ns",
+            "mt": "semantic",
+            "users": ["u"],
+            "anon": 0,
+            "a": "a",
+            "ids": [("a", "u", f"s{i}", k) for i, k, _, _ in rows],
+        },
+    )
+    assert sorted(r["memory_key"] for r in peers) == ["k0", "k1"]
+    dead = clickhouse_local.run(
+        setup,
+        queue._DEAD_FLAGS_SQL,
+        {"org": "o", "ns": "ns", "a": "a", "u": "u", "s": "s0", "k": "k0"},
+    )
+    assert [r["id"] for r in dead] == [ids[2]]
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_judged_conflicted_event_is_read_again_and_a_judged_claim_is_not() -> None:
+    # Both rows carry the resolver's judged mark: only the step record (the distiller's
+    # tags and the class its trace implies) is read again, for its flags to be released.
+    values = ", ".join(
+        f"('o', 'ns', '{k}', 2, toDateTime(2, 'UTC'), 'conflicted', {tags}, '{cls}')"
+        for k, tags, cls in (
+            ("event:1", "['event', 'from_observation', 'tool:Bash']", "observed"),
+            ("claim", "['event', 'from_observation']", "asserted"),
+            ("hint:1", "['hint', 'from_observation']", "observed"),
+        )
+    )
+    # The columns the queue's predicate reads (the table's vector codec is gated
+    # differently across clickhouse versions, and the predicate reads no vector).
+    table = (
+        "CREATE TABLE loom.memory_embeddings (org String, namespace String, memory_key String,"
+        " embedding_dim UInt16, conflict_checked_at Nullable(DateTime('UTC')), status String,"
+        " tags Array(String), source_class String, tombstoned_at Nullable(DateTime),"
+        " scope String DEFAULT 'private') ENGINE = Memory"
+    )
+    insert = (
+        "INSERT INTO loom.memory_embeddings (org, namespace, memory_key, embedding_dim,"
+        f" conflict_checked_at, status, tags, source_class) VALUES {values}"
+    )
+    rows = clickhouse_local.run(
+        [
+            "CREATE DATABASE IF NOT EXISTS loom",
+            table,
+            clickhouse_local.ddl("namespaces"),
+            clickhouse_local.ddl("erasure_requests"),
+            insert,
+        ],
+        f"SELECT memory_key FROM loom.memory_embeddings WHERE {queue._UNJUDGED}",
+        {"capped": []},
+    )
+    assert [r["memory_key"] for r in rows] == ["event:1"]
+
+
 # --- one row --------------------------------------------------------------------------------
 
 
@@ -507,6 +590,7 @@ def _mem(mid: str = "m1", **kw: Any) -> Any:
         sensitivity="",
         version=0,
         tags=[],
+        source_trace="",
     )
     return NS(**(base | kw))
 
@@ -1153,6 +1237,38 @@ async def test_a_definition_is_stamped_without_a_call_however_it_was_queued(row_
     await _resolve()
     assert row_env.unlinked == [("m1", ("m9",))]
     assert row_env.llm_calls == 0 and row_env.acted == [] and row_env.stamped == ["office_city"]
+
+
+async def test_a_distilled_event_releases_both_sides_of_its_flags_without_a_model_call(
+    row_env: NS,
+) -> None:
+    # Flagged before step records disputed nothing, or judged and left flagged: no judgement
+    # settles the pair, so the event's turn clears both rows' flags.
+    row_env.mem.source_trace = _EVENT_TRACE
+    row_env.mem.status, row_env.mem.conflict_with = "conflicted", ["m2"]
+    row_env.heads["m2"].status, row_env.heads["m2"].conflict_with = "conflicted", ["m1"]
+    counts = await _resolve()
+    assert row_env.acted == [(cr.CLEAR, "m1", "m2")] and counts.cleared == 1
+    assert row_env.audits == [[{"peer_id": "m2", "action": cr.CLEAR, "reason": "disputes_nothing"}]]
+    assert row_env.llm_calls == 0 and not hasattr(row_env, "cluster_kw")
+    assert row_env.stamped == ["office_city"] and counts.retired == 0
+
+
+async def test_an_event_keeps_its_flags_under_an_erasure_and_when_its_text_changed(
+    row_env: NS,
+) -> None:
+    row_env.mem.source_trace = _EVENT_TRACE
+    row_env.mem.status, row_env.mem.conflict_with = "conflicted", ["m2"]
+    row_env.erasing = True
+    await _resolve()
+    assert row_env.acted == [] and row_env.audits == []
+    row_env.erasing = False
+    # The head now holds another text than the queue row was read with.
+    row_env.heads["m1"] = _mem(
+        source_trace=_EVENT_TRACE, content_sha256="sha-other", conflict_with=["m2"]
+    )
+    await _resolve()
+    assert row_env.acted == [] and row_env.llm_calls == 0
 
 
 @pytest.mark.parametrize("kind", ["requirement", "hypothesis", "experiment"])

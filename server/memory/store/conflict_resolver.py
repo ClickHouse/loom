@@ -27,6 +27,11 @@ from typing import Any, NamedTuple
 from server.core.naming import SENTINEL, is_anonymous_user, session_spellings
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain import fact_scope, memory_stage
+from server.memory.domain.transcript_rows import (
+    EVENT_SOURCE_TRACE,
+    EVENT_TAG,
+    FROM_OBSERVATION_TAG,
+)
 from server.memory.store.embeddings import live_embedding_rows_for_key, reemit_rows
 
 # Aware: a naive datetime encodes as host time, which east of UTC is before 1970.
@@ -75,8 +80,20 @@ _OWED = f"""conflict_checked_at < toDateTime(2, 'UTC')
           AND {_LIVE_VECTOR}
           AND {_NOT_SKIPPED}"""
 
+# An event `observe_extract` distilled from a run, on its memory row (only the distiller
+# writes the trace, `memory_stage.is_distilled_event`) and on its vector row, which holds
+# no trace: the distiller's two tags and the class its trace implies.
+_DISTILLED_EVENT_ROW = f"startsWith(source_trace, '{EVENT_SOURCE_TRACE}')"
+_DISTILLED_EVENT_VECTOR = (
+    f"(source_class = 'observed' AND has(tags, '{EVENT_TAG}')"
+    f" AND has(tags, '{FROM_OBSERVATION_TAG}'))"
+)
+
+# A conflicted event is read whatever its mark: it disputes nothing, so the resolver
+# releases its flags (`resolve_row`) instead of leaving a judged pair on the review queue.
 _UNJUDGED = f"""status = 'conflicted'
-          AND (conflict_checked_at IS NULL OR conflict_checked_at > toDateTime(2, 'UTC'))
+          AND (conflict_checked_at IS NULL OR conflict_checked_at > toDateTime(2, 'UTC')
+               OR {_DISTILLED_EVENT_VECTOR})
           AND {_LIVE_VECTOR}
           AND {_NOT_SKIPPED}"""
 
@@ -275,7 +292,8 @@ def _nearest_sql(limit: int) -> str:
 
 # The candidates' rows, joined by the full identity (a key alone repeats across sessions),
 # within the row's subject like every read of the cluster. A pinned row is no peer: no
-# verdict may change it, so judging it is a paid call for nothing. `undecided` is the row's
+# verdict may change it, so judging it is a paid call for nothing, and neither is an event
+# distilled from a run, which disputes nothing. `undecided` is the row's
 # stage (`memory_stage`), read from the columns by their table; `scope_tags` what its scope
 # key is read from (`cluster_peers(scope_id=)`).
 _PEER_ROWS_SQL = (
@@ -298,6 +316,9 @@ _PEER_ROWS_SQL = (
           AND memory_type = {mt:String}
           AND tombstoned_at IS NULL
           AND NOT pinned
+          AND NOT """
+    + _DISTILLED_EVENT_ROW
+    + """
           AND status IN ('active', 'conflicted')
           AND sensitivity != 'high'
           AND (expires_at IS NULL OR expires_at > now())
@@ -443,19 +464,22 @@ async def cluster_peers(
 
 
 # The ids the row's head flags whose row is no longer live (deleted, retired, rejected,
-# expired or ended): read from the head in ClickHouse, since it can flag thousands.
-_DEAD_FLAGS_SQL = """
+# expired or ended) or is an event distilled from a run, which disputes nothing: read from
+# the head in ClickHouse, since it can flag thousands.
+_DEAD_FLAGS_SQL = f"""
         WITH flags AS (
             SELECT arrayJoin(conflict_with) AS id FROM loom.memory FINAL
-            WHERE org = {org:String} AND namespace = {ns:String} AND agent = {a:String}
-              AND user_id = {u:String} AND session_id = {s:String} AND memory_key = {k:String})
+            WHERE org = {{org:String}} AND namespace = {{ns:String}} AND agent = {{a:String}}
+              AND user_id = {{u:String}} AND session_id = {{s:String}}
+              AND memory_key = {{k:String}})
         SELECT toString(id) AS id FROM flags
         WHERE id NOT IN (
             SELECT memory_id FROM loom.memory FINAL
-            PREWHERE org = {org:String} AND namespace = {ns:String}
+            PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
             WHERE memory_id IN (SELECT id FROM flags)
               AND tombstoned_at IS NULL
               AND status IN ('active', 'conflicted')
+              AND NOT {_DISTILLED_EVENT_ROW}
               AND (expires_at IS NULL OR expires_at > now())
               AND (valid_to IS NULL OR valid_to > now()))
         SETTINGS select_sequential_consistency = 1
@@ -466,7 +490,7 @@ async def dead_flags(
     org: str, namespace: str, identity: tuple[str, str, str, str], *, ch: _CHClient | None = None
 ) -> list[str]:
     """The ids the head of `identity` (agent, user_id, session_id, memory_key) flags whose
-    row is no longer live, read strongly."""
+    row is no longer live or is an event distilled from a run, read strongly."""
     ch = ch or _default_client()
     a, u, s, k = identity
     rows = await ch.query_all(

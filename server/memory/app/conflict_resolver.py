@@ -752,6 +752,16 @@ async def resolve_row(
         # dead flags are released above, as for any row).
         await queue.stamp_judged(q)
         return None
+    if memory_stage.is_distilled_event(row.source_trace):
+        # An event distilled from a run disputes nothing: no judgement, and its flags are
+        # released, however it was flagged or judged before.
+        try:
+            await _release_event_flags(org, namespace, row, counts)
+        except PreconditionFailedError:
+            counts.skipped_changed += 1  # a key is busy: the row is read again
+            return None
+        await queue.stamp_judged(q)
+        return None
     # An undecided row disputes nothing: with no flag it is owed nothing (N-1 marked it),
     # and with one it is judged against its flagged peers alone, so a flag set before is
     # still judged and no new pair is.
@@ -816,6 +826,30 @@ async def _release_dead_flags(org: str, namespace: str, row: Any, counts: Counts
     counts.cleared += len(dead)
     acted = [{"peer_id": x, "action": cr.CLEAR, "reason": "peer_not_live"} for x in dead]
     if not await queue.under_erasure(org):
+        await _audit(org, namespace, head, acted, "")
+
+
+async def _release_event_flags(org: str, namespace: str, row: Any, counts: Counts) -> None:
+    """Clear a distilled event's flags and each flagged peer's flag against it, pair by
+    pair under both keys' locks, with the audit row a clear writes. The event disputes
+    nothing (`memory_stage.disputes_nothing`), so no judgement settles such a pair: left
+    alone, both rows stay `conflicted` on the review queue. A pinned row keeps its flags,
+    as `_unlink` keeps them."""
+    head = await _head(org, namespace, str(row.memory_id))
+    if not _holds(head, namespace, str(row.content_sha256 or "")):
+        return
+    acted: list[dict[str, Any]] = []
+    for peer_id in [str(x) for x in head.conflict_with]:
+        peer = await _head(org, namespace, peer_id)
+        if not _eligible(peer):
+            continue  # a peer no longer live: `_release_dead_flags` clears that flag
+        async with _pair_locks(org, namespace, head, peer):
+            if await queue.under_erasure(org):
+                return
+            if await _clear(org, head, peer):
+                counts.cleared += 1
+                acted.append({"peer_id": peer_id, "action": cr.CLEAR, "reason": "disputes_nothing"})
+    if acted and not await queue.under_erasure(org):
         await _audit(org, namespace, head, acted, "")
 
 

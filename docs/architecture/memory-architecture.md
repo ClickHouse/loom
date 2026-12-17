@@ -225,13 +225,18 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     `set_retired_text`, `bulk_retired_texts`, `update` with `is_distilled_event`); in a
     bulk it retires no templated sibling and no value-update neighbour
     (`_bulk_intra_batch_pairs`, `_value_update_rows`), is owed no judgement and makes no
-    later close sibling owed one (`same_key_mark`, `_bulk_mark_same_key`). The resolver
-    judges an event already flagged as before. The test reads the source
-    trace, not the tags: only the distiller writes that trace, while an extracted fact
-    may carry an `observation` tag; a writer that sets the trace opts only its own row
-    out, as `decision:proposed` does. A decided write still disputes an event peer:
-    unlike an idea, an event is not left out of the peer statements, since a claim
-    close to a step record is rare.
+    later close sibling owed one (`same_key_mark`, `_bulk_mark_same_key`). The test
+    reads the source trace, not the tags: only the distiller writes that trace, while an
+    extracted fact may carry an `observation` tag; a writer that sets the trace opts only
+    its own row out, as `decision:proposed` does. A decided write still disputes an event
+    peer at write time: unlike an idea, an event is not left out of the write's peer
+    statements, since a claim close to a step record is rare. The resolver settles such
+    a pair with no judgement: a flagged event is read whatever its mark (`_UNJUDGED`
+    matches its vector row by the distiller's tags and the `observed` class), and its turn
+    clears its flags and each peer's flag against it (`_release_event_flags`, audited as
+    `disputes_nothing`); a flag against an event counts as dead (`dead_flags`), and an
+    event joins no cluster (`_PEER_ROWS_SQL`), so no event is judged, flagged or
+    retired.
 
     A capture's adoption of an idea its writer floated
     ([adoption](../features/memory/extraction.md#a-users-decision-adopts-a-stored-idea))
