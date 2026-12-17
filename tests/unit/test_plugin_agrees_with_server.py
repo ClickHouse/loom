@@ -90,13 +90,13 @@ _SEARCH_VERDICT = ("request_id", "op", "abstain_code", "term_leg", "retrieval_ri
 _WORD = re.compile(r"[a-z_]+")
 _OP_NAME = re.compile(r"[a-z_]+(?:\.[a-z_]+)+")
 _FIELD_VALUE = re.compile(r'([a-z_]+): "([^"]*)"')
-# Where the paragraph on why a memory no longer appears at session start opens and
-# closes: the same text on the extraction page and in the plugin README.
 # The rows a client carries or refuses as a header value, and the rows a repository
 # address is read by: the plugin's tests read both files.
 FIXTURES = ROOT / "tests" / "fixtures"
 TOKEN_ROWS = FIXTURES / "header_token_rows.json"
 REFERENCE_ROWS = FIXTURES / "repo_reference_rows.json"
+# Where the paragraph on why a memory no longer appears at session start opens and
+# closes: the same text on the extraction page and in the plugin README.
 WHY_UNDECIDED_START = "A memory a coding session stored"
 WHY_UNDECIDED_END = "`memory.list undecided_only` lists them."
 
@@ -583,3 +583,13 @@ def test_the_plugin_tests_read_the_shared_tables() -> None:
         for reader in readers:
             text = (tests / reader).read_text(encoding="utf-8")
             assert f"tests/fixtures/{table.name}" in text, reader
+
+
+def test_the_shared_tables_write_every_odd_character_as_an_escape() -> None:
+    """Fails when a line of a shared table holds a raw character outside printable
+    ASCII: one that is drawn as a space or as nothing reads as another row."""
+    for table in (TOKEN_ROWS, REFERENCE_ROWS):
+        # Split at line feeds alone: `splitlines` would also cut at a raw U+0085 or U+2028.
+        lines = table.read_text(encoding="utf-8").split("\n")
+        raw = [n for n, line in enumerate(lines, 1) if not re.fullmatch(r"[\x20-\x7e]*", line)]
+        assert raw == [], f"{table.name}: lines {raw}"

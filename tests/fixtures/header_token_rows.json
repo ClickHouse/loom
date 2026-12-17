@@ -13,12 +13,12 @@
     {"token": "sk-made\u007fup-key", "carried": false},
     {"token": "sk-made\u0080up-key", "carried": false},
     {"token": "sk-made\u0085up-key", "carried": false},
-    {"token": "sk-made up-key", "carried": false},
-    {"token": "sk-madeéup-key", "carried": false},
-    {"token": "sk-made​up-key", "carried": false},
-    {"token": "sk-made up-key", "carried": false},
-    {"token": "sk-made€up-key", "carried": false},
-    {"token": "sk-made﻿up-key", "carried": false},
-    {"token": "sk-made😀up-key", "carried": false}
+    {"token": "sk-made\u00a0up-key", "carried": false},
+    {"token": "sk-made\u00e9up-key", "carried": false},
+    {"token": "sk-made\u200bup-key", "carried": false},
+    {"token": "sk-made\u2028up-key", "carried": false},
+    {"token": "sk-made\u20acup-key", "carried": false},
+    {"token": "sk-made\ufeffup-key", "carried": false},
+    {"token": "sk-made\ud83d\ude00up-key", "carried": false}
   ]
 }

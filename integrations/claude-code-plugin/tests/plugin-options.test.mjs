@@ -661,7 +661,10 @@ test("the refusal line is written to standard error once a process, and never in
   });
 });
 
-test("a control character in the path of a refused token's file is written escaped", async () => {
+// A Windows file name holds no control character, so no token file has such a path there.
+test("a control character in the path of a refused token's file is written escaped", {
+  skip: process.platform === "win32",
+}, async () => {
   const dir = tmp();
   const named = path.join(dir, "to\u001bken");
   fs.writeFileSync(named, "sk-madeéup-key\n");

@@ -59,10 +59,10 @@ const KEPT_DAYS = MAX_AGE_MS / (24 * 60 * 60 * 1000);
  * not asked (no lookup, or mode unknown or capped). `principal` is read from the
  * token, unverified, for display; for a token no header carries it holds the
  * line that refuses it (`refusal`) and nothing is looked up. `off` names each
- * switch that stands the
- * hook down; in memory mode (`off.mode`) nothing is looked up. `reporting`
- * says whether it records (LOOM_SHUNT_REPORT), what waits for the current
- * server and token to post it, and how many events wait for another.
+ * switch that stands the hook down; in memory mode (`off.mode`) nothing is
+ * looked up. `reporting` says whether it records (LOOM_SHUNT_REPORT), what
+ * waits for the current server and token to post it, and how many events wait
+ * for another.
  * Never throws.
  */
 export async function codeCheck({ cwd = process.cwd(), timeoutMs = 6000 } = {}) {

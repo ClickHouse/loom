@@ -734,7 +734,7 @@ test("the token the hook saves or a sign-up hands back is carried only when it i
   process.stderr.write = (text) => written.push(String(text)) > 0;
   const none = () => ({ token: "", kind: "" });
   const never = async () => assert.fail("asked for a token beside the one found");
-  const odd = "sk-made up-key";
+  const odd = "sk-made\u00a0up-key";
   try {
     // The lookup's token, carried or refused, decides: nothing is waited for, nobody is signed up.
     assert.equal(
