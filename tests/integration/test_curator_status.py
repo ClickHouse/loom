@@ -88,6 +88,7 @@ NO_REPORTS: dict[str, Any] = {
     "missing": 0,
     "incorrect": 0,
     "outdated": 0,
+    "remove": 0,
     "oldest_at": None,
     "documents": [],
     "not_listed": 0,
@@ -1018,7 +1019,8 @@ async def test_a_reported_document_is_listed_only_while_the_namespace_holds_it(
         assert flagged["items"] == []
         reports = flagged["reports"]
         assert reports["documents"] == [{"source_uri": held, "count": 2, "ref": "rep-own-2"}]
-        assert (reports["incorrect"], reports["outdated"], reports["not_listed"]) == (3, 1, 2)
+        counts = ("incorrect", "outdated", "remove", "not_listed")
+        assert tuple(reports[k] for k in counts) == (3, 1, 0, 2)
         served = str(flagged)
         assert not [
             kept for kept in (never_held, mirrored, copy, "steps changed") if kept in served
