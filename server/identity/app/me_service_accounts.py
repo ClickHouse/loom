@@ -24,6 +24,7 @@ from server.auth.public_url import own_origin
 from server.auth.self_signup import AGENT_NAME_PREFIX
 from server.auth.service_accounts import hand_down_lineage, revoked_row
 from server.code.domain.index.repos import derived_once
+from server.core import pg, pg_grants
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import BACKEND_NOT_NOW, BackendUnavailableError
 from server.core.grant_sql import LIVE_GRANT
@@ -521,28 +522,16 @@ async def _create_token(
     }
 
 
-@router.get("/v1/me/service_accounts")
-async def me_service_accounts_list(request: Request) -> dict[str, object]:
-    """List SAs the caller can see: ones they created, or ones scoped
-    to a namespace they hold admin on."""
-    from server.core.ch import get_client
-
-    if settings.auth_actually_required():
-        subject, org = await me_callers.require_authed_caller(request)
-    else:
-        subject, org = await dev_caller(request, request.query_params)
-
-    # Every spelling of the caller, in any case, as grants match a subject.
-    subs = await me_callers.lowered_aliases(org, subject)
-    rows = await get_client().query_all(
-        """
-        WITH admin_ns AS (
-            SELECT namespace
+_ADMIN_NS = """SELECT namespace
             FROM loom.namespace_grants FINAL
             WHERE org = {org:String}
               AND lower(subject) IN {subs:Array(String)}
               AND role = 'admin'
-              AND {live}
+              AND {live}"""
+_BOUND_ADMIN_NS = "SELECT arrayJoin({admin_ns:Array(String)}) AS namespace"
+_SA_LIST = """
+        WITH admin_ns AS (
+            {admin_ns}
         ),
         sa_last_used AS (
             -- One row per subject, kept by a materialized view on the ledger:
@@ -580,9 +569,31 @@ async def me_service_accounts_list(request: Request) -> dict[str, object]:
         LEFT JOIN sa_last_used AS lu ON s.sa_subject = lu.sa_subject
         ORDER BY s.created_at DESC
         LIMIT 200
-        """.replace("{live}", LIVE_GRANT),
-        params={"org": org, "subs": subs},
-    )
+        """
+
+
+@router.get("/v1/me/service_accounts")
+async def me_service_accounts_list(request: Request) -> dict[str, object]:
+    """List SAs the caller can see: ones they created, or ones scoped
+    to a namespace they hold admin on."""
+    from server.core.ch import get_client
+
+    if settings.auth_actually_required():
+        subject, org = await me_callers.require_authed_caller(request)
+    else:
+        subject, org = await dev_caller(request, request.query_params)
+
+    # Every spelling of the caller, in any case, as grants match a subject.
+    subs = await me_callers.lowered_aliases(org, subject)
+    params: dict[str, object] = {"org": org, "subs": subs}
+    if pg.enabled():
+        params["admin_ns"] = await pg_grants.granted_namespaces(
+            org, subs, f"role = 'admin' AND {LIVE_GRANT}"
+        )
+        admin_ns = _BOUND_ADMIN_NS
+    else:
+        admin_ns = _ADMIN_NS.replace("{live}", LIVE_GRANT)
+    rows = await get_client().query_all(_SA_LIST.replace("{admin_ns}", admin_ns), params=params)
 
     def _iso(v: datetime | None) -> str | None:
         # A token never used joins no row: its last use reads as the epoch.

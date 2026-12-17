@@ -446,7 +446,11 @@ def test_under_postgres_a_release_waits_on_its_mirror_row_after_every_step(
         steps.append(("landed", org, seqs))
         raise pg_lease.PublicationPending()
 
+    async def live_grants(sql: str, *args: Any) -> list[dict[str, Any]]:
+        return [{"subject": "alice", "role": "admin", "granted_by": "alice"}]  # from the head
+
     monkeypatch.setattr(cr, "pg", SimpleNamespace(enabled=lambda: True))
+    monkeypatch.setattr(cr, "pg_grants", SimpleNamespace(rows=live_grants))
     monkeypatch.setattr(grant_cache, "writing", writing)
     monkeypatch.setattr(pg_registry, "fetch", fetch)
     monkeypatch.setattr(pg_registry, "put", put)

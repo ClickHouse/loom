@@ -9,14 +9,15 @@ tree and directory steps rewrite the rows they change with a newer version,
 not change is carried, and the saga holds the claim an online writer of the same
 rows holds; it moves the groups watermark after a group change. The grant rows,
 already revoked under each grant's claim, are deleted
-(server/erasure/app/saga_steps.py).
+(server/erasure/app/saga_steps.py), from the Postgres head under the Postgres
+authority (`server.core.pg_grants`).
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from server.core import pg, pg_registry
+from server.core import pg, pg_grants, pg_registry
 from server.core.repo_base import _CHClient, _default_client
 
 # Newer than the row it replaces whatever the server's clock says: the writers
@@ -169,6 +170,9 @@ async def delete_grant_rows_of_user(org: str, user_id: str, *, ch: _CHClient | N
     claim, and no end-user token carries one, so it holds nothing but the
     user's id."""
     from server.erasure.store.mutations import count_then_mutate
+
+    if pg.enabled():
+        return await pg_grants.delete_subject(org, "user:" + user_id)
 
     where = "org = {org:String} AND subject = {p:String}"
     return await count_then_mutate(

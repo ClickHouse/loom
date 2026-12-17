@@ -9,7 +9,7 @@ from typing import Any
 
 from clickhouse_connect.driver.exceptions import DatabaseError
 
-from server.core import ch_names, pg_mirrors, pg_registry
+from server.core import ch_names, pg, pg_mirrors, pg_registry
 from server.core.cell_ch import LOG_TABLES, databases
 from server.core.ch_errors import UNKNOWN_TABLE_CODE, error_code
 from server.core.grant_sql import LIVE_GRANT
@@ -128,6 +128,11 @@ STATE_TABLES: dict[str, str] = {
     f" AND {LIVE_SESSION_ROWS}",
 }
 
+# The state tables whose rows live in Postgres under its authority, emptied in ClickHouse by
+# their copy: the Postgres in-use reads (`steps_pg.pg_holds_namespace`, `pg_holds_org`) take
+# their place.
+POSTGRES_HEADS = frozenset({"loom.namespace_grants"})
+
 # The census tables a request writes a row about itself in, under the name it names,
 # registered or not: a latency reading, an exposure, a search's trace. They record that
 # a request ran, not what the namespace holds, so a workload trust makes an agent's
@@ -158,7 +163,10 @@ async def in_use(
     never another org's. On a replicated or shared table, each table read under
     `sequential_reads` costs a Keeper round trip, and three state tables are read twice."""
     ch = ch or _default_client()
-    branches = [f"(SELECT 1 FROM {t} {cond} LIMIT 1)" for t, cond in STATE_TABLES.items()]
+    heads = POSTGRES_HEADS if pg.enabled() else frozenset()
+    branches = [
+        f"(SELECT 1 FROM {t} {cond} LIMIT 1)" for t, cond in STATE_TABLES.items() if t not in heads
+    ]
     # The table names come from the erasure registry (census.namespace_tables), never
     # from a request.
     branches += [f"(SELECT 1 FROM {table} WHERE {_AT} LIMIT 1)" for table in tables]
@@ -210,11 +218,12 @@ async def _org_probe(org: str, ch: _CHClient) -> bool:
         _ORG_TABLES_SQL, {"dbs": databases(), "copy": ch_names.PROVIDER_COPY_PREFIX}
     )
     names = [f"{ch_names.logical(r['database'])}.{r['name']}" for r in listed]
+    heads = POSTGRES_HEADS if pg.enabled() else frozenset()
     # The table names come from system.tables, never from a request.
     branches = [
         f"(SELECT 1 FROM {t} WHERE org = {{org:String}} LIMIT 1)"
         for t in names
-        if t not in LOG_TABLES
+        if t not in LOG_TABLES and t not in heads
     ]
     # One org's rows: a security mirror among the tables waits for that org's deliveries
     # alone, so another org's backlog never holds a sign-up.

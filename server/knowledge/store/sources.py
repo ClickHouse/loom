@@ -33,7 +33,7 @@ from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
-from server.core import ch_params, leases, pg, pg_cursors, pg_mirrors, pg_registry
+from server.core import ch_params, leases, pg, pg_cursors, pg_grants, pg_mirrors, pg_registry
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import as_aware_utc, naive_utc_now_seconds, to_naive_utc
 from server.core.grant_sql import LIVE_GRANT
@@ -725,6 +725,13 @@ async def lent_by(org: str, namespace: str, subject: str, *, ch: _CHClient | Non
     """Whether the namespace holds a live grant `subject` made to another subject
     (`grants.share_agent` writes the lending agent as `granted_by`). The admin grant an
     agent's own namespace starts with names the agent on both sides and is no share."""
+    if pg.enabled():
+        return await pg_grants.exists(
+            f"org = $1 AND namespace = $2 AND granted_by = $3 AND subject <> $3 AND {LIVE_GRANT}",
+            org,
+            namespace,
+            subject,
+        )
     row = await (ch or _default_client()).query_one(
         "SELECT 1 AS x FROM loom.namespace_grants FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} "

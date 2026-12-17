@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.auth import login
 from server.auth.directory import directory
-from server.core import leases, pg, pg_registry, write_deadline
+from server.core import leases, pg, pg_grants, pg_registry, write_deadline
 from server.core.ch import get_client
 from server.core.naming import SSO_NAMESPACE_PREFIX
 
@@ -121,6 +121,14 @@ async def _finish_provisioning(org: str, accounts: list[dict[str, Any]]) -> None
 async def _ever_granted(org: str, account: dict[str, Any]) -> bool:
     """Whether any grant row, live, revoked or pending, names the owner."""
     from server.core.ch import own_write_reads
+
+    if pg.enabled():
+        return await pg_grants.exists(
+            "org = $1 AND namespace = $2 AND subject = $3",
+            org,
+            account["namespace"],
+            account["owner"],
+        )
 
     with own_write_reads():
         row = await get_client().query_one(
@@ -359,12 +367,20 @@ async def _admission(org: str, ident: str, hd: str) -> str:
                 return "owner"
             if by_domain and "domain" in known:
                 return "domain"
-        granted = await get_client().query_one(
-            "SELECT 1 AS x FROM loom.namespace_grants FINAL WHERE org = {org:String} "
-            f"AND lower(subject) = {{ident:String}} AND {LIVE_GRANT} LIMIT 1",
-            params={"org": org, "ident": ident},
-        )
-    return "grant" if granted is not None else ""
+        if pg.enabled():
+            granted = await pg_grants.exists(
+                f"org = $1 AND lower(subject) = $2 AND {LIVE_GRANT}", org, ident
+            )
+        else:
+            granted = (
+                await get_client().query_one(
+                    "SELECT 1 AS x FROM loom.namespace_grants FINAL WHERE org = {org:String} "
+                    f"AND lower(subject) = {{ident:String}} AND {LIVE_GRANT} LIMIT 1",
+                    params={"org": org, "ident": ident},
+                )
+                is not None
+            )
+    return "grant" if granted else ""
 
 
 async def refuses_new_account(org: str, ident: str, accounts: list[dict[str, Any]]) -> bool:

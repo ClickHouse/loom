@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from server.auth.grant_claims import admins_change, grant_change, group_change
-from server.core import grant_cache, pg, pg_registry
+from server.core import grant_cache, pg, pg_grants, pg_registry
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.errors import GrantBusyError, ValidationError
 from server.identity.api.models_grants import (
@@ -563,13 +563,19 @@ async def _invitation_gone(org: str, email: str) -> None:
     if not identity_index.on():
         return
     try:
-        with own_write_reads():
-            grant = await get_client().query_one(
-                "SELECT 1 AS x FROM loom.namespace_grants FINAL WHERE org = {org:String} "
-                f"AND lower(subject) = {{email:String}} AND {LIVE_GRANT} LIMIT 1",
-                params={"org": org, "email": email.strip().lower()},
+        if pg.enabled():
+            granted = await pg_grants.exists(
+                f"org = $1 AND lower(subject) = $2 AND {LIVE_GRANT}", org, email.strip().lower()
             )
-        if grant is None:
+        else:
+            with own_write_reads():
+                grant = await get_client().query_one(
+                    "SELECT 1 AS x FROM loom.namespace_grants FINAL WHERE org = {org:String} "
+                    f"AND lower(subject) = {{email:String}} AND {LIVE_GRANT} LIMIT 1",
+                    params={"org": org, "email": email.strip().lower()},
+                )
+            granted = grant is not None
+        if not granted:
             await identity_index.account_gone(email, org)
     except Exception as e:  # noqa: BLE001 — the revoke stands; the reconcile repairs
         log.warning("grants: the index row of a revoked email grant was left: %s", e)
@@ -914,7 +920,8 @@ async def revoke_subject(org: str, subject: str, *, actor: str) -> int:
             operation="grants.revoke",
         )
     finally:
-        if attempted:
+        # Under Postgres each revoke moved it in its own transaction.
+        if attempted and not pg.enabled():
             await grant_cache.changed(org, [subject])
 
 
@@ -939,7 +946,7 @@ async def forget_granter(org: str, granter: str) -> int:
                 )
             rewritten += 1
     finally:
-        if attempted:
+        if attempted and not pg.enabled():
             await grant_cache.changed(org, sorted(attempted))
     return rewritten
 

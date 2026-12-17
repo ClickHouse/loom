@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.auth import machines
 from server.auth.grant_claims import account_change, bot_change
-from server.core import pg, pg_registry
+from server.core import pg, pg_grants, pg_registry
 from server.core.ch import get_client
 from server.core.errors import GrantBusyError
 from server.observability import metrics
@@ -297,6 +297,8 @@ def _token_checks(m: machines.Machine) -> tuple[Any, ...]:
 
 async def _granted(org: str, ns: str, who: str) -> bool:
     """Whether the agent's owner grant was ever written; revoked, it leaves a row."""
+    if pg.enabled():
+        return await pg_grants.exists("org = $1 AND namespace = $2 AND subject = $3", org, ns, who)
     row = await get_client().query_one(
         "SELECT 1 AS x FROM loom.namespace_grants WHERE org = {org:String} "
         "AND namespace = {ns:String} AND subject = {who:String} LIMIT 1",

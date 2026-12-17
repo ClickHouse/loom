@@ -33,7 +33,7 @@ from server.core import pg
 from server.core.ch import get_client
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.store.entity_identity import decision_rows, insert_decision_rows
-from tests.integration._resources import register_rows, unique_org
+from tests.integration._resources import grant_rows, register_rows, stored_grants, unique_org
 
 ROOT = Path(__file__).resolve().parents[2]
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("ch_target_required")]
@@ -389,9 +389,9 @@ async def _state(ch: Any, dst: _Api) -> dict[str, Any]:
             "SELECT namespace, owner_email, updated_at FROM loom.namespaces FINAL "
             "WHERE org = {org:String}"
         ),
-        "grants": await rows(
-            "SELECT namespace, subject, role, version FROM loom.namespace_grants FINAL "
-            "WHERE org = {org:String}"
+        "grants": sorted(
+            (g["namespace"], g["subject"], g["role"], g["version"])
+            for g in await stored_grants(ch, dst.org)
         ),
         "blacklist": await rows(
             "SELECT namespace, pattern, scope, toString(pattern_id) FROM loom.blacklist FINAL "
@@ -440,8 +440,8 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
     row = {"org": dst_org, "namespace": "team", "role": "viewer", "granted_at": now}
     row |= {"granted_by": "test-suite", "version": 1}
-    await ch.insert(
-        "loom.namespace_grants",
+    await grant_rows(
+        ch,
         [
             {**row, "subject": "erin@src.test", "status": "pending", "revoked_at": None}
             | {"pending_since": now},
@@ -582,11 +582,13 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
         # Public on the source: in an org that serves others a self-join waits for approval.
         ("team-legacy", "alice-legacy", "", "", "approval"),
     ]
-    grants = await ch.query_all(
-        "SELECT namespace, subject, role FROM loom.namespace_grants FINAL "
-        "WHERE org = {org:String} AND revoked_at IS NULL AND status = 'active' "
-        "ORDER BY namespace, subject" + SEQ,
-        params={"org": dst_org},
+    grants = sorted(
+        (
+            {"namespace": g["namespace"], "subject": g["subject"], "role": g["role"]}
+            for g in await stored_grants(ch, dst_org)
+            if g["revoked_at"] is None and g["status"] == "active"
+        ),
+        key=lambda g: (g["namespace"], g["subject"]),
     )
     assert [tuple(r.values()) for r in grants if r["namespace"] == "team-legacy"] == [
         ("team-legacy", "alice-legacy", "writer"),

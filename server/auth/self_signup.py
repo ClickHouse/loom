@@ -44,7 +44,7 @@ from server.auth.passwords import (
     PASSWORD_MIN_LENGTH,
     hash_password_off_loop,
 )
-from server.core import grant_cache, leases, pg, pg_mirrors, pg_registry, write_deadline
+from server.core import grant_cache, leases, pg, pg_grants, pg_registry, write_deadline
 from server.core.ch import get_client, sequential_reads, set_query_tag
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import GrantBusyError
@@ -119,22 +119,22 @@ async def provision_account(
 
 async def insert_owner_grant(org: str, namespace: str, subject: str, *, ch: Any = None) -> None:
     """The owner's admin self-grant a provisioned account starts with."""
+    row = {
+        "org": org,
+        "namespace": namespace,
+        "subject": subject,
+        "role": "admin",
+        "granted_at": naive_utc_now_seconds(),
+        "granted_by": subject,
+        "revoked_at": None,
+        "version": time.time_ns(),
+    }
+    if pg.enabled():
+        await pg_grants.write([row])
+        return
     ch = ch or get_client()
     await ch.insert(
-        "loom.namespace_grants",
-        [
-            {
-                "org": org,
-                "namespace": namespace,
-                "subject": subject,
-                "role": "admin",
-                "granted_at": naive_utc_now_seconds(),
-                "granted_by": subject,
-                "revoked_at": None,
-                "version": time.time_ns(),
-            }
-        ],
-        settings={"async_insert": 0, "wait_for_async_insert": 1},
+        "loom.namespace_grants", [row], settings={"async_insert": 0, "wait_for_async_insert": 1}
     )
     await grant_cache.changed(org)
 
@@ -424,24 +424,9 @@ _LIVE_ORG_ADMIN = """
 """
 
 
-async def refuse_empowered(ch: Any, org: str, name: str) -> None:
-    """Refuse, as a taken name, a name a setting empowers, or one holding an unrevoked
-    grant, a namespace, an unrevoked token, a task inbox's owner or poster, a poster
-    rule or a task it posted in the org, read case-folded as grants are;
-    docs/architecture/security.md has why."""
-    from server.core import org_admins
-
-    trusted = {s.lower() for s in settings.trusted_callers_set}
-    if name in trusted or name in settings.platform_admins_set:
-        raise _name_claimed(name)
-    # A live org admin row with no account left: on a cell a Postgres read, and with no
-    # router one more branch of the read below.
-    if settings.cell and await org_admins.is_admin(org, name):
-        raise _name_claimed(name)
-    admins = _LIVE_ORG_ADMIN if org_admins.local() else ""
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
-        reserved = await ch.query_one(
-            """
+# The name check's legs on a grant and an account, whose tables are Postgres heads under the
+# Postgres authority (`_HEADS_HELD` there), and its legs on the tables ClickHouse holds.
+_HEAD_LEGS = """
             SELECT 1 AS held
             FROM loom.namespace_grants FINAL
             WHERE org = {org:String} AND lower(subject) = {name:String} AND revoked_at IS NULL
@@ -451,7 +436,8 @@ async def refuse_empowered(ch: Any, org: str, name: str) -> None:
             FROM loom.namespaces FINAL
             WHERE org = {org:String} AND lower(owner_email) = {name:String}
             LIMIT 1
-            UNION ALL
+            UNION ALL"""
+_OTHER_LEGS = """
             SELECT 1 AS held
             FROM loom.service_accounts FINAL
             WHERE org = {org:String} AND lower(created_by) = {name:String} AND revoked_at IS NULL
@@ -474,9 +460,36 @@ async def refuse_empowered(ch: Any, org: str, name: str) -> None:
             WHERE org = {org:String} AND lower(from_subject) = {name:String}
             LIMIT 1
             """
-            + admins,
-            params={"org": org, "name": name},
-        )
+_HEADS_HELD = (
+    "SELECT EXISTS (SELECT 1 FROM loom.namespace_grants WHERE org = $1"
+    " AND lower(subject) = $2 AND revoked_at IS NULL)"
+    " OR EXISTS (SELECT 1 FROM loom.namespaces WHERE org = $1"
+    ' AND lower(owner_email COLLATE "C") = $2)'
+)
+
+
+async def refuse_empowered(ch: Any, org: str, name: str) -> None:
+    """Refuse, as a taken name, a name a setting empowers, or one holding an unrevoked
+    grant, a namespace, an unrevoked token, a task inbox's owner or poster, a poster
+    rule or a task it posted in the org, read case-folded as grants are;
+    docs/architecture/security.md has why."""
+    from server.core import org_admins
+
+    trusted = {s.lower() for s in settings.trusted_callers_set}
+    if name in trusted or name in settings.platform_admins_set:
+        raise _name_claimed(name)
+    # A live org admin row with no account left: on a cell a Postgres read, and with no
+    # router one more branch of the read below.
+    if settings.cell and await org_admins.is_admin(org, name):
+        raise _name_claimed(name)
+    admins = _LIVE_ORG_ADMIN if org_admins.local() else ""
+    params = {"org": org, "name": name}
+    if pg.enabled():
+        # The grant and account legs read the heads; the rest stay one ClickHouse read.
+        held = await pg.fetchval(_HEADS_HELD, org, name) if not pg.unstorable(name) else False
+        reserved = {"held": 1} if held else await ch.query_one(_OTHER_LEGS + admins, params=params)
+    else:
+        reserved = await ch.query_one(_HEAD_LEGS + _OTHER_LEGS + admins, params=params)
     if reserved is not None:
         raise _name_claimed(name)
 
@@ -741,23 +754,25 @@ async def _provision_agent(
         description=input.purpose.strip() or AGENT_DESCRIPTION,
         tags=["agent"],
     )
-    await ch.insert(
-        "loom.namespace_grants",
-        [
-            {
-                "org": org,
-                "namespace": namespace,
-                "subject": sa_subject,
-                "role": "writer",
-                "granted_at": now,
-                "granted_by": namespace,
-                "revoked_at": None,
-                "version": time.time_ns(),
-            }
-        ],
-        settings={"async_insert": 0, "wait_for_async_insert": 1},
-    )
-    await grant_cache.changed(org, [sa_subject])
+    grant = {
+        "org": org,
+        "namespace": namespace,
+        "subject": sa_subject,
+        "role": "writer",
+        "granted_at": now,
+        "granted_by": namespace,
+        "revoked_at": None,
+        "version": time.time_ns(),
+    }
+    if pg.enabled():
+        await pg_grants.write([grant])
+    else:
+        await ch.insert(
+            "loom.namespace_grants",
+            [grant],
+            settings={"async_insert": 0, "wait_for_async_insert": 1},
+        )
+        await grant_cache.changed(org, [sa_subject])
     with identity_write(org):
         await ch.insert(
             "loom.service_accounts",

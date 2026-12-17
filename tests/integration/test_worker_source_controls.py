@@ -14,7 +14,6 @@ import contextlib
 import hashlib
 import time
 import uuid
-import weakref
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -23,7 +22,8 @@ from uuid import UUID
 import httpx
 import pytest
 
-from tests.integration._resources import unique_org
+from tests.integration._resources import GRANT_COLUMNS, grant_rows, register_rows, unique_org
+from tests.integration._resources import connected as _connected
 from tests.integration._source_states import stored_detail
 from tests.integration._sources import NAME as NATIVE
 from tests.integration._sources import seed_source
@@ -121,16 +121,15 @@ def _assigned(
 
 def _assigned_in(base: str, mint_test_token: Any, ch_client: Any, org: str) -> tuple[str, str, str]:
     """`_assigned`, in the org given."""
-    ch_client.insert(
-        "loom.namespaces",
-        [[org, HOME, WORKER, ["machine:fleet"]]],
-        column_names=["org", "namespace", "owner_email", "tags"],
-    )
-    ch_client.insert(
-        "loom.namespace_grants",
-        [[org, HOME, WORKER, "admin", WORKER, 1]],
-        column_names=["org", "namespace", "subject", "role", "granted_by", "version"],
-    )
+    from server.core.ch import get_client
+
+    async def seed() -> None:
+        home = {"org": org, "namespace": HOME, "owner_email": WORKER, "tags": ["machine:fleet"]}
+        await register_rows(get_client(), [home])
+        grant = (org, HOME, WORKER, "admin", WORKER, 1)
+        await grant_rows(get_client(), [dict(zip(GRANT_COLUMNS, grant, strict=True))])
+
+    asyncio.run(_connected(seed))
     host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
     made = _post(
         base,
@@ -707,36 +706,10 @@ def channel(monkeypatch: pytest.MonkeyPatch) -> _Channel:
 
 def _owner_writes(ch_client: Any, org: str) -> None:
     """The owner's writer grant in the namespace, which every turn reads."""
-    ch_client.insert(
-        "loom.namespace_grants",
-        [[org, TEAM, OWNER, "writer", "ada", 1]],
-        column_names=["org", "namespace", "subject", "role", "granted_by", "version"],
-    )
-
-
-async def _connected(work: Any) -> Any:
-    """`work()` with this process's ClickHouse client connected, as a worker's is, on the
-    loop `asyncio.run` gives it. Under the Postgres authority the work opens this
-    process's Postgres pool on that loop (the sources lease's lock, the document heads),
-    and the pool is closed before the loop ends. It is kept in a registry of its own:
-    `pg.close_pool()` refuses while another loop holds a pool, and a test that ran
-    before may have left one on the loop the tests share."""
-    from server.core import pg
     from server.core.ch import get_client
 
-    ch = get_client()
-    with pytest.MonkeyPatch.context() as own:
-        if pg.enabled():
-            for registry in ("_pools", "_opening", "_closing"):
-                own.setattr(pg, registry, weakref.WeakKeyDictionary())
-        await ch.connect()
-        try:
-            return await work()
-        finally:
-            await ch.disconnect()
-            if pg.enabled():
-                await pg.close_pool()
-                assert not pg._pools and not pg._closing, "the pool outlives its loop"
+    grant = dict(zip(GRANT_COLUMNS, (org, TEAM, OWNER, "writer", "ada", 1), strict=True))
+    asyncio.run(_connected(lambda: grant_rows(get_client(), [grant])))
 
 
 async def _pass(org: str) -> Any:

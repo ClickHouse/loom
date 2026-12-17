@@ -61,7 +61,7 @@ from server.cli.instance_plan import (
     revoked_subject,
     takes_approval,
 )
-from server.core import pg, pg_registry
+from server.core import pg, pg_grants, pg_registry
 from server.core.datetimes import (
     as_aware_utc,
     naive_utc_now_seconds,
@@ -162,11 +162,18 @@ async def load_target(
             "FROM loom.namespaces FINAL WHERE org IN {orgs:Array(String)}",
             params=p,
         )
-    grants = await ch.query_all(
-        "SELECT DISTINCT org, subject FROM loom.namespace_grants FINAL "
-        "WHERE org IN {orgs:Array(String)} AND " + LIVE_GRANT,
-        params=p,
-    )
+    if pg.enabled():
+        grants = await pg_grants.rows(
+            "SELECT DISTINCT org, subject FROM loom.namespace_grants"
+            f" WHERE org = ANY($1::text[]) AND {LIVE_GRANT}",
+            orgs,
+        )
+    else:
+        grants = await ch.query_all(
+            "SELECT DISTINCT org, subject FROM loom.namespace_grants FINAL "
+            "WHERE org IN {orgs:Array(String)} AND " + LIVE_GRANT,
+            params=p,
+        )
     landings = await ch.query_all(
         "SELECT DISTINCT event_type, org, namespace AS name, "
         "JSONExtractString(subject, 'source') AS source, "
@@ -985,6 +992,25 @@ async def _blacklist(run: _Run, d: NsDecision, patterns: list[dict[str, Any]]) -
         run.count(d, "refusals")
 
 
+async def _held_grants(run: _Run) -> list[dict[str, Any]]:
+    """The target orgs' grant rows, revoked ones too."""
+    target_orgs = sorted({d.target_org for d in run.by_source.values()})
+    if pg.enabled():
+        return await pg_grants.rows(
+            "SELECT org, namespace, subject, role, pending_role, pending_since, version, "
+            f"revoked_at IS NOT NULL AS revoked, ({LIVE_GRANT}) AS live "
+            "FROM loom.namespace_grants WHERE org = ANY($1::text[])",
+            target_orgs,
+        )
+    held: list[dict[str, Any]] = await run.ch.query_all(
+        "SELECT org, namespace, subject, role, pending_role, pending_since, version, "
+        f"revoked_at IS NOT NULL AS revoked, ({LIVE_GRANT}) AS live "
+        "FROM loom.namespace_grants FINAL WHERE org IN {orgs:Array(String)}",
+        params={"orgs": target_orgs},
+    )
+    return held
+
+
 async def _grants(run: _Run) -> None:
     """Each live source grant under its mapped subject, by the import, on a created
     namespace and on a merged one that carries its grants, as "Grants" in
@@ -996,12 +1022,7 @@ async def _grants(run: _Run) -> None:
     from server.identity.store import grants as grants_repo
     from server.operations.base import grant_rank
 
-    held = await run.ch.query_all(
-        "SELECT org, namespace, subject, role, pending_role, pending_since, version, "
-        f"revoked_at IS NOT NULL AS revoked, ({LIVE_GRANT}) AS live "
-        "FROM loom.namespace_grants FINAL WHERE org IN {orgs:Array(String)}",
-        params={"orgs": sorted({d.target_org for d in run.by_source.values()})},
-    )
+    held = await _held_grants(run)
     have: dict[tuple[str, str, str], str] = {}  # "" when revoked, else the highest live role
     asked: dict[tuple[str, str, str], tuple[str, Any]] = {}  # by the row's own subject
     read: dict[tuple[str, str, str], int] = {}  # each row's last version, by its own subject

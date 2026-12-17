@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, cast
 
-from server.core import org_registry
+from server.core import org_registry, pg, pg_grants
 from server.core.grant_sql import LIVE_GRANT
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_where
@@ -258,6 +258,13 @@ async def list_grant_subjects(org: str, *, ch: _CHClient | None = None) -> list[
     """Every live grant of the org (the authorization gate's `LIVE_GRANT`):
     (subject, namespace, role) — people appear here under their login subject
     (an email), bots under ``sa:`` names."""
+    if pg.enabled():
+        rows = await pg_grants.rows(
+            "SELECT subject, namespace, role FROM loom.namespace_grants"
+            f" WHERE org = $1 AND {LIVE_GRANT} ORDER BY subject, namespace",
+            org,
+        )
+        return cast("list[GrantSubjectRow]", rows)
     ch = ch or _default_client()
     return cast(
         "list[GrantSubjectRow]",

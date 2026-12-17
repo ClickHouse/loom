@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 
 from server.auth import agents, aliases, identity_index, machines, revocation, sso_links
 from server.auth.sharing import is_collection
-from server.core import grant_cache, pg, pg_registry
+from server.core import grant_cache, pg, pg_grants, pg_registry
 from server.core.ch import CHClient, get_client
 from server.core.errors import BackendUnavailableError
 from server.core.logging_config import log_value
@@ -173,14 +173,22 @@ async def _release(
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
 
     # Revoke all grants by inserting tombstone rows.
-    grants = await ch.query_all(
-        """
-        SELECT subject, role, granted_by FROM loom.namespace_grants FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
-              AND revoked_at IS NULL
-        """,
-        params={"org": org, "ns": namespace},
-    )
+    if pg.enabled():
+        grants = await pg_grants.rows(
+            "SELECT subject, role, granted_by FROM loom.namespace_grants"
+            " WHERE org = $1 AND namespace = $2 AND revoked_at IS NULL",
+            org,
+            namespace,
+        )
+    else:
+        grants = await ch.query_all(
+            """
+            SELECT subject, role, granted_by FROM loom.namespace_grants FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+                  AND revoked_at IS NULL
+            """,
+            params={"org": org, "ns": namespace},
+        )
     grants_count = len({g["subject"] for g in grants})
     if grants:
         tombstones = [

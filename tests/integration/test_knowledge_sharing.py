@@ -6,6 +6,7 @@ Skips without LOOM_BASE_URL."""
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import datetime, timedelta
 from typing import Any
@@ -15,7 +16,7 @@ import pytest
 
 from tests import end_user_issuer
 from tests.integration._eventually import ACL_OPS, acl_change_adopted, wait_until
-from tests.integration._resources import unique_org
+from tests.integration._resources import connected, grant_rows, stored_grants, unique_org
 from tests.integration._sources import CONFIG, NAME, retirement, seed_source
 
 pytestmark = pytest.mark.slow
@@ -503,11 +504,7 @@ def test_a_users_erasure_leaves_no_trace_and_keeps_others_documents(
         "AND superseded_at IS NULL",
         parameters={"o": gw.org},
     ).result_rows[0][0]
-    grants = ch_client.query(
-        "SELECT count() FROM loom.namespace_grants FINAL WHERE org = {o:String} "
-        "AND subject = 'user:bob' AND revoked_at IS NULL",
-        parameters={"o": gw.org},
-    ).result_rows[0][0]
+    grants = sum(g["subject"] == "user:bob" and g["revoked_at"] is None for g in _grants_of(gw.org))
     groups = ch_client.query(
         "SELECT count() FROM loom.principal_groups FINAL WHERE org = {o:String} "
         "AND has(members, 'user:bob') AND NOT deleted",
@@ -603,11 +600,7 @@ def test_a_grant_row_on_a_personal_collection_opens_nothing(gw: Gateway, ch_clie
         {"namespace": "@me", "source_uri": "doc/mine", "content": nonce},
     )
     alices = personal_name(gw.org, "user:alice")
-    ch_client.insert(
-        "loom.namespace_grants",
-        [[gw.org, alices, "user:bob", "admin", "test", time.time_ns(), "active"]],
-        column_names=["org", "namespace", "subject", "role", "granted_by", "version", "status"],
-    )
+    _plant_grant(gw.org, alices, "user:bob", time.time_ns())
     r = gw.call("bob", "knowledge.search", {"namespace": alices, "query": nonce})
     assert r.status_code == 403
     assert gw.call("bob", "namespace.join", {"namespace": alices}).status_code in (403, 422)
@@ -726,11 +719,7 @@ def test_a_grant_planted_on_a_name_keeps_it_from_becoming_a_collection(
     import time
 
     name = f"col-planted-{uuid.uuid4().hex[:6]}"
-    ch_client.insert(
-        "loom.namespace_grants",
-        [[gw.org, name, "user:mallory", "admin", "test", time.time_ns(), "active"]],
-        column_names=["org", "namespace", "subject", "role", "granted_by", "version", "status"],
-    )
+    _plant_grant(gw.org, name, "user:mallory", time.time_ns())
     assert gw.call("alice", "collection.create", {"namespace": name}).status_code == 409
     assert (
         gw.call("mallory", "knowledge.search", {"namespace": name, "query": "q"}).status_code == 403
@@ -910,12 +899,12 @@ def test_an_erased_users_id_leaves_the_collections_and_grants_they_made(
             parameters={"o": gw.org},
         ).result_rows[0][0]
         for table, where in (
-            ("loom.namespace_grants", "granted_by = 'user:bob'"),
             ("loom.collections", "owner = 'user:bob'"),
             ("loom.namespaces", "owner_email = 'user:bob'"),
             ("loom.subject_last_seen", "subject = 'user:bob'"),
         )
     }
+    left["loom.namespace_grants"] = sum(g["granted_by"] == "user:bob" for g in _grants_of(gw.org))
     assert left == dict.fromkeys(left, 0), left
     assert _ledgered() == 0, "bob's calls stay in the ledger for cost, with no subject"
     carol = gw.ok("carol", "collection.list", {})["collections"]
@@ -1226,3 +1215,19 @@ def test_only_collection_admins_change_its_spend_policy_and_keep_other_settings(
     assert wrong_route.status_code == 403
     assert "namespace.register is not open to an end user" in wrong_route.text
     assert gw.ok("alice", "namespace.get", {"namespace": collection}) == restored
+
+
+def _grants_of(org: str) -> list[dict[str, Any]]:
+    """Every grant row of `org`, where the server stores it."""
+    from server.core.ch import get_client
+
+    return asyncio.run(connected(lambda: stored_grants(get_client(), org)))
+
+
+def _plant_grant(org: str, namespace: str, subject: str, version: int) -> None:
+    """An admin grant written straight to the store, as no op would write it."""
+    from server.core.ch import get_client
+
+    row = {"org": org, "namespace": namespace, "subject": subject, "role": "admin"}
+    row |= {"granted_by": "test", "version": version, "status": "active"}
+    asyncio.run(connected(lambda: grant_rows(get_client(), [row])))

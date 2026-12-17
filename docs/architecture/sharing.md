@@ -433,8 +433,10 @@ and on its next use. On the 48,000-collection tenant (5,000 users, 200 groups of
 | a group  | the org's groups                               | 200       | 2 ms  |
 | the tree | the org's tree                                 | 48,000    | 8 ms  |
 
-A grant map read scans the org's grants: `loom.namespace_grants` is ordered by namespace,
-not by subject, and a skip index on the subject prunes nothing at this granule size.
+Under ClickHouse-only a grant map read scans the org's grants: `loom.namespace_grants` is
+ordered by namespace, not by subject, and a skip index on the subject prunes nothing at
+this granule size. Under the Postgres authority it reads the subject's rows alone, on the
+head's `(lower(subject), org)` index.
 
 ## Erasure
 

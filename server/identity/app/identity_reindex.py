@@ -23,7 +23,7 @@ from collections.abc import AsyncIterator, Iterator
 from typing import TYPE_CHECKING, Any
 
 from server.auth import identity_index
-from server.core import org_admins, pg, pg_mirrors
+from server.core import org_admins, pg, pg_grants, pg_mirrors
 from server.core.ch import get_client
 from server.core.grant_sql import LIVE_GRANT, VERIFIED_EMAIL_SQL
 
@@ -54,16 +54,29 @@ _INVITED = f"""
           WHERE org = {{org:String}} AND active = 1 AND contact_email != '')
     ORDER BY email LIMIT {{page:UInt32}}
 """
+_PG_INVITED = f"""
+    SELECT DISTINCT lower(subject) AS email FROM loom.namespace_grants AS g
+    WHERE org = $1 AND {LIVE_GRANT} AND strpos(subject, '@') > 0 AND lower(subject) > $2
+      AND NOT EXISTS (
+          SELECT 1 FROM loom.namespaces AS n
+          WHERE n.org = $1 AND n.active AND n.contact_email COLLATE "C" = lower(g.subject))
+    ORDER BY email LIMIT $3
+"""
 
 
-async def _pages(sql: str, org: str, key: str) -> AsyncIterator[list[dict[str, Any]]]:
+async def _pages(
+    sql: str, org: str, key: str, *, on_postgres: bool = False
+) -> AsyncIterator[list[dict[str, Any]]]:
     """Each page of `sql`'s rows for `org`, keyed on column `key`."""
     after = ""
     while True:
-        with pg_mirrors.reading(pg_mirrors.orgs([org])):
-            rows = await get_client().query_all(
-                sql, params={"org": org, "after": after, "page": PAGE}
-            )
+        if on_postgres:
+            rows = await pg_grants.rows(sql, org, after, PAGE)
+        else:
+            with pg_mirrors.reading(pg_mirrors.orgs([org])):
+                rows = await get_client().query_all(
+                    sql, params={"org": org, "after": after, "page": PAGE}
+                )
         if rows:
             yield rows
         if len(rows) < PAGE:
@@ -103,7 +116,8 @@ async def reconcile_org(org: str, client: httpx.AsyncClient | None = None) -> in
         ]
         for post in _posts(page):
             await identity_index.add_page(post, t0, org, client)
-    async for rows in _pages(_INVITED, org, "email"):
+    invited = _PG_INVITED if pg.enabled() else _INVITED
+    async for rows in _pages(invited, org, "email", on_postgres=pg.enabled()):
         page = [
             {"email": str(r["email"]), "org": org, "role": "invited", "verified": False}
             for r in rows

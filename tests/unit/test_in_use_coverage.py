@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 
 from server.erasure.store.census import namespace_tables
-from server.erasure.store.steps_pg import PG_IN_USE_TABLES
+from server.erasure.store.steps_pg import PG_IN_USE_STATE, PG_IN_USE_TABLES
 from server.identity.store.namespace_census import STATE_TABLES
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -238,7 +238,7 @@ def test_every_postgres_table_keyed_by_namespace_is_read_or_exempt() -> None:
         p.read_text() for p in sorted((ROOT / "schemas" / "pg_migrations").glob("*.sql"))
     )
     keyed = _keyed_by_name(sql)
-    read = set(PG_IN_USE_TABLES)
+    read = set(PG_IN_USE_TABLES) | set(PG_IN_USE_STATE)
     missing = keyed - read - set(PG_EXEMPT)
     assert not (read & set(PG_EXEMPT)), "a table is both read and exempt"
     assert not missing, f"read by the in-use check, or exempt with a reason: {sorted(missing)}"

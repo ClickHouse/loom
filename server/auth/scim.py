@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING, Any
 from server.auth import login, revocation, service_accounts
 from server.auth.scim_people import refuses_subject as refuses_subject
 from server.auth.scim_people import requires_provisioning as requires_provisioning
-from server.core import ch_params, leases, pg_registry, scim_tokens, shielded
+from server.core import ch_params, leases, pg, pg_registry, scim_tokens, shielded
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import as_aware_utc
 from server.core.grant_sql import LIVE_GRANT
@@ -630,6 +630,11 @@ async def _flag_collateral(uid: str, subject: str, orgs: set[str]) -> None:
 
 async def _orgs_beyond(subject: str, orgs: set[str]) -> list[str]:
     """The orgs other than `orgs` where `subject` owns an account or holds a grant."""
+    if pg.enabled():
+        if pg.unstorable(subject):
+            return []
+        rows = await pg.fetch(_PG_ORGS_BEYOND, subject, sorted(orgs))
+        return [str(r["org"]) for r in rows]
     # `orgs` are the ones left out, so the scope is declared, not read from them.
     with pg_registry.patching(
         ("org", "owner_email", "active"), "owner_email = $2 AND active", subject
@@ -650,6 +655,20 @@ async def _orgs_beyond(subject: str, orgs: set[str]) -> list[str]:
             params=params,
         )
     return [r["org"] for r in rows]
+
+
+# `_orgs_beyond` on the Postgres heads, on `namespaces_owner_active` and
+# `namespace_grants_by_subject`.
+_PG_ORGS_BEYOND = f"""
+SELECT DISTINCT org FROM (
+    SELECT org FROM loom.namespaces WHERE owner_email = $1 AND active
+    UNION ALL
+    SELECT org FROM loom.namespace_grants
+    WHERE lower(subject) = lower($1::text COLLATE "C") AND {LIVE_GRANT}
+) AS held
+WHERE NOT (org = ANY($2::text[]))
+ORDER BY org
+"""
 
 
 async def _lift(row: dict[str, Any], subjects: list[str], cutoff: datetime) -> bool:

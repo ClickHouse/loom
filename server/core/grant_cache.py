@@ -574,13 +574,53 @@ async def _read(org: str, subject: str) -> GrantMap:
     spellings a release kept (`released_aliases`, never the row's current
     owner), still tie it at rank 0 (`capping`): their rows may be the
     revocations that cap, never a grant that admits. One row: the
-    namespaces' ranks, and every spelling read, for `invalidate`."""
+    namespaces' ranks, and every spelling read, for `invalidate`. Under
+    Postgres the ties are read in ClickHouse, beside `loom.sso_links`, and the
+    ranks from the grants' head."""
+    from server.core import pg
     from server.core.ch import get_client, own_write_reads
 
-    human = has_aliases(subject)
+    params = {"org": org, "sub": subject, "human": has_aliases(subject)}
     with own_write_reads(), pg_mirrors.reading(pg_mirrors.orgs([org])):
         row = await get_client().query_one(
-            """
+            _TIES_ONLY if pg.enabled() else _TIES_AND_RANKS, params=params
+        )
+    row = row or {}
+    if pg.enabled():
+        held = [str(s) for s in row.get("held") or [subject]]
+        capping = [str(s) for s in row.get("capping") or []]
+        return GrantMap(
+            ranks=await _ranks_in_postgres(org, held, capping),
+            spellings=frozenset([*held, *capping]),
+            held=tuple(held),
+        )
+    return GrantMap(
+        ranks={str(ns): int(rank) for ns, rank in row.get("grants") or []},
+        spellings=frozenset(str(s) for s in row.get("spellings") or [subject]),
+        held=tuple(str(s) for s in row.get("held") or [subject]),
+    )
+
+
+async def _ranks_in_postgres(org: str, held: list[str], capping: list[str]) -> dict[str, int]:
+    """The highest live rank per namespace that a `held` spelling's rows give, and 0 where
+    only a `capping` spelling's rows, or no live one, name the subject."""
+    from server.core import pg_grants
+
+    rows = await pg_grants.rows(
+        "SELECT namespace, max(CASE WHEN "
+        f"{LIVE_GRANT} AND lower(subject) = ANY($2::text[]) THEN {pg_grants.RANK} ELSE 0 END)"
+        " AS rank FROM loom.namespace_grants WHERE org = $1"
+        " AND lower(subject) = ANY($2::text[] || $3::text[]) GROUP BY namespace",
+        org,
+        held,
+        capping,
+    )
+    return {str(r["namespace"]): int(r["rank"]) for r in rows}
+
+
+# The grant map's read: the spellings that tie to the subject (`ties`), from the registry
+# beside `loom.sso_links`, then its rows folded per namespace.
+_TIES = """
             WITH (
                 SELECT (
                     arrayFlatten(groupArrayIf(pair, own AND live AND verified)),
@@ -606,7 +646,11 @@ async def _read(org: str, subject: str) -> GrantMap:
             ) AS ties,
             arrayPushFront(ties.1, {sub:String}) AS held,
             ties.2 AS capping
-            SELECT groupArray((namespace, rank)) AS grants,
+"""
+_TIES_AND_RANKS = (
+    (
+        _TIES
+        + """            SELECT groupArray((namespace, rank)) AS grants,
                    arrayConcat(held, capping) AS spellings,
                    held
             FROM (
@@ -617,14 +661,13 @@ async def _read(org: str, subject: str) -> GrantMap:
                   AND (has(held, lower(subject)) OR has(capping, lower(subject)))
                 GROUP BY namespace
             )
-            """.replace("{live}", LIVE_GRANT)
-            .replace("{rank}", GRANT_RANK_SQL)
-            .replace("{verified}", VERIFIED_EMAIL_SQL),
-            params={"org": org, "sub": subject, "human": human},
-        )
-    row = row or {}
-    return GrantMap(
-        ranks={str(ns): int(rank) for ns, rank in row.get("grants") or []},
-        spellings=frozenset(str(s) for s in row.get("spellings") or [subject]),
-        held=tuple(str(s) for s in row.get("held") or [subject]),
+            """
     )
+    .replace("{live}", LIVE_GRANT)
+    .replace("{rank}", GRANT_RANK_SQL)
+    .replace("{verified}", VERIFIED_EMAIL_SQL)
+)
+# Under Postgres the ties alone; the ranks come from the head.
+_TIES_ONLY = (_TIES + "            SELECT held, capping\n").replace(
+    "{verified}", VERIFIED_EMAIL_SQL
+)

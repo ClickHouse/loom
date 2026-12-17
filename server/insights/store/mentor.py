@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from server.core import pg, pg_grants
 from server.core.grant_sql import LIVE_GRANT
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.scopes import ERASED
@@ -393,6 +394,23 @@ class ProfileReads:
     async def granted_namespaces(self, subjects: list[str]) -> set[str]:
         """The namespaces live grants give these subjects; a service account
         inherits its creator's grants when it was minted to."""
+        if pg.enabled():
+            creators = await self._rows(
+                """
+                SELECT created_by FROM loom.service_accounts FINAL
+                WHERE org = {org:String} AND sa_subject IN {subjects:Array(String)}
+                  AND inherit_creator_grants AND revoked_at IS NULL
+                """,
+                subjects=subjects,
+            )
+            holders = [*subjects, *(str(r["created_by"]) for r in creators)]
+            rows = await pg_grants.rows(
+                "SELECT DISTINCT namespace FROM loom.namespace_grants"
+                f" WHERE org = $1 AND {LIVE_GRANT} AND subject = ANY($2)",
+                self.params["org"],
+                holders,
+            )
+            return {str(r["namespace"]) for r in rows if r.get("namespace")}
         rows = await self._rows(
             """
             SELECT DISTINCT namespace FROM loom.namespace_grants FINAL

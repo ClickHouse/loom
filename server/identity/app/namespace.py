@@ -25,7 +25,7 @@ from server.auth.aliases import lowered, subject_aliases
 from server.auth.claim_codes import CLAIMED_TAG
 from server.auth.grant_claims import account_change, retention_clauses_change
 from server.auth.sharing import PERSONAL_ALIAS, is_collection, is_personal
-from server.core import grant_cache, pg, pg_mirrors, pg_registry
+from server.core import grant_cache, pg, pg_grants, pg_registry
 from server.core.ch import CHClient, get_client
 from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.datetimes import naive_utc_now_seconds
@@ -1410,15 +1410,24 @@ async def _my_standing(org: str, subject: str) -> dict[str, tuple[_Standing, str
     their spellings, the rows `namespace.join` counts as theirs (`holds_live_row`; under
     their own spelling alone when the directory cannot be read, `subject_aliases`):
     `member` with the highest role for an active grant, `pending` for a request alone."""
-    rows = await get_client().query_all(
-        """
+    subjects = lowered(await subject_aliases(org, subject))
+    if pg.enabled():
+        rows = await pg_grants.rows(
+            "SELECT namespace, role, status FROM loom.namespace_grants"
+            " WHERE org = $1 AND lower(subject) = ANY($2) AND revoked_at IS NULL",
+            org,
+            subjects,
+        )
+    else:
+        rows = await get_client().query_all(
+            """
         SELECT namespace, role, ifNull(status, '') AS status
         FROM loom.namespace_grants FINAL
         WHERE org = {org:String} AND lower(subject) IN {subjects:Array(String)}
           AND revoked_at IS NULL
         """,
-        params={"org": org, "subjects": lowered(await subject_aliases(org, subject))},
-    )
+            params={"org": org, "subjects": subjects},
+        )
     out: dict[str, tuple[_Standing, str]] = {}
     for r in rows:
         ns, role = str(r["namespace"]), str(r.get("role") or "")
@@ -1477,6 +1486,76 @@ _APPROVAL_SQL = (
     "(toString(n.join_policy) = 'approval' OR (toString(n.join_policy) = 'inherit' "
     "AND NOT (toString(n.visibility) = 'public' AND NOT n.requires_approval)))"
 )
+
+
+_PG_APPROVAL_SQL = (
+    "(n.join_policy = 'approval' OR (n.join_policy = 'inherit' "
+    "AND NOT (n.visibility = 'public' AND NOT n.requires_approval)))"
+)
+
+
+async def _pg_browse(params: dict[str, Any]) -> list[dict[str, Any]]:
+    """The directory page of `handle_namespace_browse` on the Postgres heads, filtered as
+    its ClickHouse statement is by the filters `params` names. A guide summary match is read
+    from ClickHouse first and bound."""
+    args: list[Any] = []
+
+    def arg(value: Any) -> str:
+        args.append(value)
+        return f"${len(args)}"
+
+    org = arg(params["org"])
+    configured = arg(params["config_restricted"])
+    where = [
+        f"n.org = {org}",
+        "n.active",
+        "(n.visibility = 'public' OR n.kind = 'code')",
+        f"((n.classification <> 'restricted' AND n.namespace <> ALL({configured}))"
+        f" OR (n.kind = 'code' AND {_PG_APPROVAL_SQL}))",
+        f"NOT starts_with(n.namespace, {arg(params['col_prefix'])})",
+    ]
+    if "closed_shown" in params:
+        shown = arg(params["closed_shown"])
+        where.append(f"(n.join_policy <> 'closed' OR n.namespace = ANY({shown}))")
+    if "q" in params:
+        # positionCaseInsensitive folds ASCII letters alone, as lower() on "C" text does.
+        q = f'lower({arg(params["q"])}::text COLLATE "C")'
+        match = [
+            f"strpos(lower(n.namespace), {q}) > 0",
+            f'strpos(lower(n.description COLLATE "C"), {q}) > 0',
+        ]
+        if "hidden" in params:
+            guided = await get_client().query_all(
+                namespace_guides.SUMMARY_MATCH_SQL,
+                params={"org": params["org"], "q": params["q"]},
+            )
+            hidden = arg(params["hidden"])
+            matched = arg([str(r["namespace"]) for r in guided])
+            match.append(
+                f"(n.visibility = 'public' AND n.namespace <> ALL({hidden})"
+                f" AND n.namespace = ANY({matched}))"
+            )
+        where.append("(" + " OR ".join(match) + ")")
+    if "kinds" in params:
+        where.append(f"n.kind = ANY({arg(params['kinds'])})")
+    return await pg_grants.rows(
+        f"""
+        SELECT n.namespace, n.description, n.kind, n.owner_email, n.requires_approval,
+               n.visibility, n.join_policy, n.created_at,
+               coalesce(g.member_count, 0) AS member_count
+        FROM loom.namespaces AS n
+        LEFT JOIN (
+            SELECT namespace, count(DISTINCT subject) AS member_count
+            FROM loom.namespace_grants
+            WHERE org = {org} AND revoked_at IS NULL
+            GROUP BY namespace
+        ) AS g ON g.namespace = n.namespace
+        WHERE {" AND ".join(where)}
+        ORDER BY member_count DESC, n.namespace
+        LIMIT {arg(params["lim"])}
+        """,
+        *args,
+    )
 
 
 async def handle_namespace_browse(
@@ -1570,7 +1649,9 @@ async def handle_namespace_browse(
         if input.kinds:
             where.append("ifNull(n.kind, 'memory') IN {kinds:Array(String)}")
             params["kinds"] = list(input.kinds)
-        with pg_mirrors.reading(pg_mirrors.orgs([input.org])):
+        if pg.enabled():
+            rows = await _pg_browse(params)
+        else:
             rows = await get_client().query_all(
                 f"""
                 SELECT

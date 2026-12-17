@@ -15,7 +15,7 @@ from typing import Any, cast
 from server.auth.aliases import lowered
 from server.auth.grant_claims import admins_change, grant_change
 from server.auth.sharing import collection_kind, is_collection, owns_personal
-from server.core import pg, pg_mirrors, pg_registry
+from server.core import pg, pg_grants, pg_mirrors, pg_registry
 from server.core.ch import get_client, own_write_reads
 from server.core.grant_sql import LIVE_GRANT
 from server.identity.api.models import (
@@ -401,6 +401,14 @@ async def _list_namespace_admins(ch: Any, org: str, namespace: str) -> list[str]
     """Return the subjects who can approve a pending grant on this
     (org, namespace). Used to tell the requester who they're waiting
     on. Excludes pending rows — only active admins can approve."""
+    if pg.enabled():
+        rows = await pg_grants.rows(
+            "SELECT subject FROM loom.namespace_grants"
+            f" WHERE org = $1 AND namespace = $2 AND role = 'admin' AND {LIVE_GRANT}",
+            org,
+            namespace,
+        )
+        return [r["subject"] for r in rows]
     rows = await ch.query_all(
         """
         SELECT subject FROM loom.namespace_grants FINAL
@@ -693,6 +701,49 @@ _MEMBERSHIP_SQL = """
 """
 
 
+# `_MEMBERSHIP_SQL`'s grants and directory rows on the Postgres heads; the visits that clear
+# `is_new` stay in ClickHouse and are matched in `_pg_membership_rows`.
+_PG_MEMBERSHIP_SQL = """
+    SELECT g.namespace, g.role, g.status, g.pending_role, g.pending_since,
+           g.granted_at AS joined_at, g.granted_by, g.subject,
+           coalesce(n.visibility, 'private') AS visibility, coalesce(n.kind, '') AS kind,
+           coalesce(n.title, '') AS title, coalesce(n.description, '') AS description
+    FROM loom.namespace_grants AS g
+    LEFT JOIN loom.namespaces AS n ON n.org = g.org AND n.namespace = g.namespace
+    WHERE g.org = $1 AND lower(g.subject) = ANY($2) AND g.revoked_at IS NULL
+      AND coalesce(n.active, true)
+    ORDER BY g.granted_at DESC
+"""
+
+
+async def _pg_membership_rows(ch: Any, org: str, subjects: list[str]) -> list[dict[str, Any]]:
+    """`_membership_rows` under Postgres: the grant rows from the heads, then the newest
+    visit to each of their namespaces under any of `subjects` from ClickHouse."""
+    rows = await pg_grants.rows(_PG_MEMBERSHIP_SQL, org, lowered(subjects))
+    if not rows:
+        return []
+    visits = await ch.query_all(
+        """
+        SELECT namespace, max(last_seen_at) AS last_seen_at
+        FROM loom.namespace_visits FINAL
+        WHERE org = {org:String} AND subject IN {visitors:Array(String)}
+          AND namespace IN {ns:Array(String)}
+        GROUP BY namespace
+        """,
+        params={
+            "org": org,
+            "visitors": list(dict.fromkeys(subjects)),
+            "ns": sorted({str(r["namespace"]) for r in rows}),
+        },
+    )
+    seen = {str(v["namespace"]): v["last_seen_at"] for v in visits}
+    for r in rows:
+        granted_by, subject = r.pop("granted_by"), r.pop("subject")
+        last = seen.get(str(r["namespace"]))
+        r["is_new"] = int(granted_by != subject and (last is None or last < r["joined_at"]))
+    return rows
+
+
 def _kind(configured: dict[str, str], namespace: str, kind: object) -> str:
     """A namespace's kind: its directory row's, else a configured repository's (`code`,
     from `configured_kinds`), else the one its name's reserved prefix gives (`collection`
@@ -706,6 +757,8 @@ async def _membership_rows(ch: Any, org: str, subjects: list[str]) -> list[dict[
     """Active grant rows (joined with the directory + visits) for any of
     `subjects` — one person's aliases, or a token's creator's."""
     subs = lowered(subjects)
+    if pg.enabled():
+        return await _pg_membership_rows(ch, org, subjects)
     with pg_mirrors.reading(pg_mirrors.orgs([org])):
         rows: list[dict[str, Any]] = list(
             await ch.query_all(

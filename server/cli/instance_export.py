@@ -21,7 +21,7 @@ from typing import Any
 
 from server.auth.revocation import SCIM_PREFIX
 from server.cli.instance_bundle import BundleWriter, TransferRefused
-from server.core import pg, pg_registry
+from server.core import pg, pg_grants, pg_registry
 from server.core.ch import sequential_reads
 from server.core.grant_sql import LIVE_GRANT
 from server.core.shielded import in_thread
@@ -693,14 +693,21 @@ async def _export(
         rows = [
             r async for r in stream_rows(ch, f"SELECT * FROM loom.namespaces FINAL {in_orgs}", p)
         ]
-    grants = [
-        r
-        async for r in stream_rows(
-            ch,
-            f"SELECT * FROM loom.namespace_grants FINAL {in_orgs} AND {LIVE_GRANT}",
-            p,
+    if pg.enabled():
+        grants = await pg_grants.rows(
+            f"SELECT {', '.join(pg_grants.NAMES)} FROM loom.namespace_grants"
+            f" WHERE org = ANY($1::text[]) AND {LIVE_GRANT}",
+            orgs,
         )
-    ]
+    else:
+        grants = [
+            r
+            async for r in stream_rows(
+                ch,
+                f"SELECT * FROM loom.namespace_grants FINAL {in_orgs} AND {LIVE_GRANT}",
+                p,
+            )
+        ]
     selected = select_namespaces(rows, grants, namespaces)
     # An account pulled in for the grants it holds brings its row, not its content.
     content = {

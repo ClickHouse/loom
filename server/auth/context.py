@@ -196,8 +196,13 @@ async def _gate_readable(auth: AuthInfo, org: str, namespaces: list[str]) -> lis
 
 async def _granted_namespaces(org: str, subjects: list[str]) -> set[str]:
     """Namespaces of `org` where any of `subjects`, in any case, holds a live grant."""
+    from server.core import pg, pg_grants
     from server.core.ch import get_client
     from server.core.grant_sql import LIVE_GRANT
+
+    if pg.enabled():
+        lowered = [s.lower() for s in subjects]
+        return set(await pg_grants.granted_namespaces(org, lowered, LIVE_GRANT))
 
     rows = await get_client().query_all(
         """

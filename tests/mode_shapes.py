@@ -153,15 +153,10 @@ P_ALLOWED: tuple[Allowed, ...] = (
     *_allowed(
         ("memory.demote",), ["final:shared", *_seq("memory.app.promote._demote", "shared")], _HEADS
     ),
-    *_allowed(("knowledge.search",), ["final:namespace_grants"], _GRANTS),
-    # What a user erasure reads of the user's grants, identity and documents.
+    # What a user erasure reads of the user's identity and documents.
     *_allowed(
         (_USER_ERASURE,),
-        [
-            *_seq("erasure.store.steps_principals.rewrite_live_rows", "collections", "namespaces"),
-            *_seq("identity.store.grants.live_rows_of", "namespace_grants"),
-            *_seq("identity.store.grants.rows_granted_by", "namespace_grants"),
-        ],
+        _seq("erasure.store.steps_principals.rewrite_live_rows", "collections", "namespaces"),
         _GRANTS,
     ),
     *_allowed(

@@ -55,6 +55,7 @@ from uuid import UUID
 
 from server.core import jobs, lease_writes, org_quota, pg, pg_cursors, usage_counts
 from server.core.datetimes import to_naive_utc
+from server.core.grant_sql import LIVE_GRANT
 from server.erasure.domain.held_scope import DocFilter
 from server.erasure.domain.scopes import ERASED, parse_session_scope
 from server.erasure.store.mutations import current_doc_filter, doc_filter_sql
@@ -1547,6 +1548,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "collection steps clear its personal columns (`personal.retire`, "
         "`collections.forget_owner`), and it is deleted with the org."
     ),
+    "loom.namespace_grants": (
+        "who holds which role on a namespace: subjects, roles, who granted each and when; "
+        "no memory or document content. A user erasure deletes the user's own rows and "
+        "rewrites the rows it issued (`grants.revoke`), and it is deleted with the org."
+    ),
     "loom.namespace_write_stamps": (
         "the last ClickHouse write time per (org, namespace) on the Postgres clock; no "
         "content; erasure raises and deletes none."
@@ -1692,26 +1698,36 @@ PG_IN_USE_TABLES = (
 )
 
 
+# The Postgres heads of state tables (`namespace_census.STATE_TABLES`), each with the
+# condition that makes its row live; their ClickHouse tables are empty under Postgres.
+PG_IN_USE_STATE = {"loom.namespace_grants": LIVE_GRANT}
+
+
 async def pg_holds_namespace(org: str, namespace: str) -> bool:
     """Whether the Postgres authority holds a memory head, revision or staged vectors, a
     knowledge document head or delivery, an ingestion job, an upload, a dataset catalog
     row, a source worker enrollment challenge, approval, account or reader row, a job, a
-    learning candidate or supporter, or a conversation thread head of (org, namespace): one
-    committed but not yet delivered to ClickHouse is in no census table there."""
+    learning candidate or supporter, or a conversation thread head of (org, namespace), one
+    committed but not yet delivered to ClickHouse being in no census table there; or a live
+    grant there."""
     if not pg.enabled() or pg.unstorable(org) or pg.unstorable(namespace):
         return False
     branches = [f"SELECT 1 FROM {t} WHERE org = $1 AND namespace = $2" for t in PG_IN_USE_TABLES]
+    branches += [
+        f"SELECT 1 FROM {t} WHERE org = $1 AND namespace = $2 AND {live}"
+        for t, live in PG_IN_USE_STATE.items()
+    ]
     row = await pg.fetchrow(" UNION ALL ".join(branches) + " LIMIT 1", org, namespace)
     return row is not None
 
 
 async def pg_holds_org(org: str) -> bool:
-    """Whether the Postgres authority holds a registry row of `org` or a row of a table
-    `pg_holds_namespace` reads: one committed but not yet delivered to ClickHouse makes
-    the org taken there too."""
+    """Whether the Postgres authority holds a registry row or a grant of `org`, live or not,
+    or a row of a table `pg_holds_namespace` reads: one committed but not yet delivered to
+    ClickHouse makes the org taken there too."""
     if not pg.enabled() or pg.unstorable(org):
         return False
-    tables = ("loom.namespaces", *PG_IN_USE_TABLES)
+    tables = ("loom.namespaces", "loom.namespace_grants", *PG_IN_USE_TABLES)
     branches = [f"(SELECT 1 FROM {t} WHERE org = $1 LIMIT 1)" for t in tables]
     row = await pg.fetchrow(" UNION ALL ".join(branches) + " LIMIT 1", org)
     return row is not None
