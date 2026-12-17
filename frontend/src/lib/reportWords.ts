@@ -48,6 +48,8 @@ export const NO_CORRECTION_OF_MINE = "You have opened no correction on this repo
 export const CORRECTIONS_UNREAD = "The corrections could not be read.";
 /** Beside the link that lists the rest, when the report has more corrections than are shown. */
 export const newestShown = (n: number) => `Showing the newest ${n}`;
+/** Beside the same link, when the stretch of the list the server read held none of the report's. */
+export const NONE_NEWEST = "None among the newest corrections";
 export const LIST_ALL = "List all";
 /** What the dismiss form and the resolve dialog say while a listed correction is open. */
 const CORRECTION_OPEN = "A correction is open on this report.";

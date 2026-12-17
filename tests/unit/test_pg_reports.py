@@ -231,8 +231,6 @@ def test_the_reads_write_each_partial_index_predicate_as_its_literals() -> None:
 # reach the frozen ClickHouse rows.
 _FROZEN_ROWS = {
     "insert_version": "the ClickHouse-only writer: `write_version` calls it only there",
-    "copy_keys": "the first boot's copy reads the frozen table",
-    "copy_rows": "the first boot's copy reads the frozen table",
     "rewrite_frozen_note": "a copied request's note in its frozen versions",
 }
 # An argument of each name the store's reads take with no default.
@@ -451,9 +449,9 @@ def test_the_copy_pages_by_rows_and_bytes_and_leaves_what_postgres_cannot_hold(
     words, or a count past bigint, is left in ClickHouse and logged by its key, and the
     walk's end logs the count. The cursor is the page's last key, as one JSON string."""
     keys = [
-        reports.CopyKey("o", "ns", "r1", 1),
-        reports.CopyKey("o", "ns", "r2", 9 * MIB),
-        reports.CopyKey("o", "ns", "r3", 9 * MIB),
+        (("o", "ns", "r1"), 1),
+        (("o", "ns", "r2"), 9 * MIB),
+        (("o", "ns", "r3"), 9 * MIB),
     ]
     rows = [
         _row(report_id="r1", problem="a\x00b"),
@@ -462,19 +460,20 @@ def test_the_copy_pages_by_rows_and_bytes_and_leaves_what_postgres_cannot_hold(
     ]
     asked: list[Any] = []
 
-    async def copy_keys(after: tuple[str, str, str], *, ch: Any) -> list[Any]:
+    async def head_keys(ch: Any, frozen: Any, after: Any) -> list[Any]:
+        assert frozen == reports.FROZEN
         asked.append(("keys", after))
         return keys if len(asked) == 1 else []
 
-    async def copy_rows(first: Any, last: Any, *, ch: Any) -> list[dict[str, Any]]:
-        asked.append(("rows", first.report_id, last.report_id))
+    async def head_rows(ch: Any, frozen: Any, first: Any, last: Any) -> list[dict[str, Any]]:
+        asked.append(("rows", first[2], last[2]))
         return rows
 
-    monkeypatch.setattr(reports, "copy_keys", copy_keys)
-    monkeypatch.setattr(reports, "copy_rows", copy_rows)
+    monkeypatch.setattr(mode_steps, "head_keys", head_keys)
+    monkeypatch.setattr(mode_steps, "head_rows", head_rows)
     step = reports_boot.mode_step(None, Unfinished(orgs=frozenset({"o"})))
     assert step.clear is None and step.read_ahead
-    with caplog.at_level("WARNING", logger="loom.knowledge.reports_boot"):
+    with caplog.at_level("WARNING", logger="loom.mode_steps"):
         page = asyncio.run(step.page(None))
         assert asked == [("keys", ("", "", "")), ("rows", "r1", "r2")]
         assert page.last == json.dumps(["o", "ns", "r2"])
@@ -488,7 +487,7 @@ def test_the_copy_pages_by_rows_and_bytes_and_leaves_what_postgres_cannot_hold(
     assert [r.getMessage() for r in caplog.records] == [
         *(
             f"reports copy: report {('o', 'ns', rid)!r} holds text Postgres cannot store or a"
-            " count past bigint; left in ClickHouse"
+            " number past bigint; left in ClickHouse"
             for rid in ("r2", "r2b")
         ),
         "reports copy: 2 report(s) Postgres cannot store left in ClickHouse",

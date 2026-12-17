@@ -2559,6 +2559,20 @@ versions.
   failed rewrite leaves the head to retry from. No build writes a later ClickHouse version
   that a merge would keep in their place ([knowledge
   reports](knowledge-reports.md#storage)).
+- **A copied correction's redaction**: under the Postgres authority a correction is a
+  Postgres head, and the ClickHouse versions the first boot copied stay, frozen. When a
+  redaction removes a plan item's value from such a correction (`copied_at` set), one
+  `ALTER TABLE loom.corrections UPDATE plan = multiIf(…), stages = multiIf(…), …` with
+  `mutations_sync = 2` writes each frozen version's plan without the value, its stages
+  without their reasons and empty closing and decision reasons, before the head changes, so
+  a failed rewrite leaves the head to retry from ([corrections](corrections.md#storage)).
+  The parameters travel as form fields in the request's body (`execute(form_params=True)`),
+  since the URL holds 1 MiB at most (`http_max_uri_size`), percent-encoded. A text longer
+  than one form field (`http_max_field_value_size`, 128 KiB by default) is bound in parts
+  joined with `concat` (`server/core/ch_params.py`), and each distinct text is one `multiIf`
+  case with the versions that take it (the versions of a closed plan share one), so the
+  statement grows with the distinct texts alone. No mutation is sent once an erasure deleted
+  every frozen version.
 - **Orphaned vector retirement** deletes cache versions below the caller's cutoff by
   the complete vector sort key, across all creation partitions. A missing authoritative
   source or matching erasure policy cannot be represented by a newly inserted marker:

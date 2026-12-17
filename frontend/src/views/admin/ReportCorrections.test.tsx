@@ -189,6 +189,19 @@ describe("the corrections of an opened report", () => {
     expect(screen.getAllByRole("link", { name: /^Open correction / })).toHaveLength(20);
   });
 
+  // Fails when a page that holds none of the report's corrections and still goes on reads as
+  // a report with none, or offers no way to the rest.
+  it("links the rest when the stretch read holds none of the report's corrections", async () => {
+    vi.mocked(listCorrections).mockResolvedValue({ items: [], next_cursor: "more" });
+    const { container } = render(<Section reportId={REPORT} />);
+    const all = await screen.findByRole("link", { name: "List all" });
+    expect(screen.getByText("None among the newest corrections")).toBeVisible();
+    expect(target(all)).toEqual(["/admin/review_queue", { tab: "corrections", for_report: REPORT, namespace: "team" }]);
+    expect(screen.queryByText(NONE)).toBeNull();
+    expect(screen.queryByRole("list")).toBeNull();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
   // Fails when an answer for the report the dialog left is drawn under the one it is on,
   // or one report's rows stay on screen while another's are read.
   it("never draws another report's corrections", async () => {

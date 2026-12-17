@@ -289,6 +289,46 @@ describe("The Review queue's Corrections tab", () => {
     ]);
   });
 
+  // Fails if a page with no match that still goes on reads as no match at all, or drops
+  // the cursor, so the matches past it cannot be reached.
+  it("offers the next page after a page that holds no match", async () => {
+    const fetchMock = stubOps({ list: [page([]), page([], "after-1"), page([row(ID)])] });
+    seed("admin");
+    const { container } = render(<CorrectionsPanel />);
+    expect(await screen.findByText("No corrections")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Interrupted" }));
+    expect(await screen.findByText(/No correction on this page matches/)).toBeInTheDocument();
+    expect(screen.queryByText(/No corrections match/)).toBeNull();
+    expect(await axeViolations(container)).toEqual([]);
+    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await screen.findByRole("button", { name: ID });
+    expect(screen.queryByText(/No correction on this page matches/)).toBeNull();
+    const asked = { org: "acme", namespace: "team", limit: 50, states: ["open"], interrupted: true };
+    expect(sent(fetchMock, "list")).toEqual([
+      { org: "acme", namespace: "team", limit: 50 },
+      asked,
+      { ...asked, cursor: "after-1" },
+    ]);
+  });
+
+  // Fails if the last page after a page with no match, itself holding none, leaves the
+  // focus on nothing once Load more leaves.
+  it("hands the focus to the heading when the last page holds no match either", async () => {
+    stubOps({ list: [page([]), page([], "after-1"), page([])] });
+    seed("admin");
+    // In <main>, as App draws the page: its heading is where the focus goes.
+    render(
+      <main id="main">
+        <ReviewQueue />
+      </main>,
+    );
+    expect(await screen.findByText("No corrections", {}, WAIT)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Interrupted" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Load more" }));
+    expect(await screen.findByText(/No corrections match/)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Review queue" })).toHaveFocus();
+  });
+
   // Fails if a link to a report's corrections lists every correction, if boot drops the
   // filter from the address, if the chip does not name the report, or if removing it keeps
   // the filter in the address or the read, or leaves the focus on nothing.

@@ -1,12 +1,15 @@
 """A list parameter cut to what one ClickHouse form field carries.
 
-A bound parameter travels as one HTTP form field (clickhouse-connect moves any longer
-than 4 KiB into the request body), and ClickHouse refuses a field longer than its
-`http_max_field_value_size`, 128 KiB by default: "Field value too long". A statement
-that binds a list whole (keys to read, groups to order last) takes it in chunks that
-each fit, measured as the driver renders them. A list one statement must carry whole
-(the names a listing leaves out before its `LIMIT`) is bound in as many parameters as
-it needs, one term each (`none_of`, `one_of`, `has_one_of`).
+Each bound parameter is one HTTP field, and ClickHouse refuses a field longer than its
+`http_max_field_value_size`, 128 KiB by default: "Field value too long". A read's
+parameters move into the request's body once they pass 4 KiB in all (clickhouse-connect
+does it); an `execute` keeps them in the URL, which holds 1 MiB at most
+(`http_max_uri_size`), unless it passes `form_params` with a statement under 128 KiB. A
+statement that binds a list whole (keys to read, groups to order last) takes it in chunks
+that each fit, measured as the driver renders them. A list one statement must carry whole
+(the names a listing leaves out before its `LIMIT`) is bound in as many parameters as it
+needs, one term each (`none_of`, `one_of`, `has_one_of`), and so is a string longer than one
+field (`text`).
 
 A parameter is sent only when UTF-8 can encode every string it holds (`encodes`).
 """
@@ -124,6 +127,25 @@ def has_one_of[T](
     `one_of` with `hasAny(array, {name:Array(of)})` terms, over the same parameters."""
     terms, params = _terms(values, name, of, f"hasAny({array}, ", ")")
     return _joined(terms, "OR"), params
+
+
+def text(value: str, name: str, *, limit: int = FIELD_BYTES) -> tuple[str, dict[str, str]]:
+    """SQL for the string `value`, and its parameters: `{name:String}` when it fits one
+    form field, else `concat({name_0:String}, {name_1:String}, ...)` over parts that each
+    render within `limit` bytes. A part ends between two characters, and concat joins the
+    parts back byte for byte."""
+    if len(format_bind_value(value).encode()) <= limit:
+        return f"{{{name}:String}}", {name: value}
+    parts: list[str] = []
+    start = 0
+    while start < len(value):
+        end = min(len(value), start + limit)
+        while end > start + 1 and len(format_bind_value(value[start:end]).encode()) > limit:
+            end = start + (end - start) // 2
+        parts.append(value[start:end])
+        start = end
+    params = {f"{name}_{i}": part for i, part in enumerate(parts)}
+    return f"concat({', '.join(f'{{{n}:String}}' for n in params)})", params
 
 
 def encodes(value: object) -> bool:

@@ -6,17 +6,17 @@ with FINAL. Every read filters on the (org, namespace) prefix.
 
 Under the Postgres authority a report is a Postgres head (`pg_reports`): each read here
 answers from there, with the same arguments and rows, and no build writes this table. The
-first boot copies its rows there (`copy_keys`, `copy_rows`), and they stay here frozen,
-where the ClickHouse erasure steps still reach them; a report whose note a speaker erasure
-replaces has its frozen versions rewritten too (`rewrite_frozen_note`).
+first boot copies its rows there (`FROZEN`), and they stay here frozen, where the
+ClickHouse erasure steps still reach them; a report whose note a speaker erasure replaces
+has its frozen versions rewritten too (`rewrite_frozen_note`).
 """
 
 from __future__ import annotations
 
 from datetime import date
-from typing import Any, NamedTuple
+from typing import Any
 
-from server.core import pg
+from server.core import mode_steps, pg
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.reports import (
     FINAL_STATES,
@@ -616,75 +616,18 @@ async def taken_by_document(
 
 # ---- the first Postgres-mode boot's copy, and the frozen rows ----------------------------
 
-# Versions a page of the copy reads at most, its bytes cut at mode_steps.PAGE_BYTES. Not
-# mode_steps.PAGE_ROWS: 500 reports of 2 KB are a tenth of a granule, which each page's
-# FINAL read decompresses whole, so the copy would read the table ten times over.
-PAGE_ROWS = 5000  # not a setting: a bound on one statement
-
-# What a report's large columns hold, the part of a row's size that varies.
-_SIZE = (
+# The table the first boot copies (`mode_steps.heads_step`), with the part of a row's size
+# that varies: its large columns.
+FROZEN = mode_steps.Frozen(
+    TABLE,
+    ("org", "namespace", "report_id"),
     "length(problem) + length(suggested_correction) + length(search) + length(reason)"
     " + length(resolution_revision) + length(resolution_action)"
     " + arraySum(arrayMap(x -> length(x), evidence))"
-    " + arraySum(arrayMap(x -> length(x), related))"
+    " + arraySum(arrayMap(x -> length(x), related))",
+    _SELECT,
+    "report",
 )
-# A row past the key `(o, n, r)` in the sort key's order, spelled column by column, since
-# ClickHouse's key analysis skips a tuple comparison.
-_PAST = (
-    "(org > {o:String} OR (org = {o:String} AND (namespace > {n:String}"
-    " OR (namespace = {n:String} AND report_id > {r:String}))))"
-)
-
-
-class CopyKey(NamedTuple):
-    """A report's key, and the size of its large columns."""
-
-    org: str
-    namespace: str
-    report_id: str
-    size: int
-
-
-async def copy_keys(after: tuple[str, str, str], *, ch: _CHClient | None = None) -> list[CopyKey]:
-    """The next report keys past `after` (org, namespace, report_id), up to PAGE_ROWS
-    versions, in key order, each with its size (`_SIZE`). The read skips FINAL, so its
-    LIMIT stops it once a page's rows are read; a report whose versions are not merged yet
-    counts once, at the largest size read. The caller holds `sequential_reads`."""
-    rows = await (ch or _default_client()).query_all(
-        f"SELECT org, namespace, report_id, {_SIZE} AS size FROM {TABLE}"
-        f" WHERE {_PAST} ORDER BY org, namespace, report_id LIMIT {PAGE_ROWS}",
-        params={"o": after[0], "n": after[1], "r": after[2]},
-    )
-    sizes: dict[tuple[str, str, str], int] = {}
-    for r in rows:
-        key = (str(r["org"]), str(r["namespace"]), str(r["report_id"]))
-        sizes[key] = max(sizes.get(key, 0), int(r["size"]))
-    return [CopyKey(*key, size) for key, size in sizes.items()]
-
-
-async def copy_rows(
-    first: CopyKey, last: CopyKey, *, ch: _CHClient | None = None
-) -> list[dict[str, Any]]:
-    """The latest version of each report from `first` to `last`, in key order, every
-    column: a FINAL read of that range of the sort key alone. The caller holds
-    `sequential_reads`."""
-    rows = await (ch or _default_client()).query_all(
-        f"SELECT {_SELECT} FROM {TABLE} FINAL"
-        " WHERE (org > {o1:String} OR (org = {o1:String} AND (namespace > {n1:String}"
-        " OR (namespace = {n1:String} AND report_id >= {r1:String}))))"
-        " AND (org < {o2:String} OR (org = {o2:String} AND (namespace < {n2:String}"
-        " OR (namespace = {n2:String} AND report_id <= {r2:String}))))"
-        " ORDER BY org, namespace, report_id",
-        params={
-            "o1": first.org,
-            "n1": first.namespace,
-            "r1": first.report_id,
-            "o2": last.org,
-            "n2": last.namespace,
-            "r2": last.report_id,
-        },
-    )
-    return [dict(r) for r in rows]
 
 
 async def rewrite_frozen_note(
