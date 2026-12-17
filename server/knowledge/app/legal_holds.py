@@ -442,10 +442,10 @@ def _over_message(said: _Said, admin: bool) -> str:
 def refused_in_move(
     e: LegalHoldError | HoldsUnreadableError, doc: DocumentRow, *, named: int, moved: list[str]
 ) -> LegalHoldError | HoldsUnreadableError:
-    """A move's refusal met under the claims of one of its `named` documents (`doc`), by a
-    hold placed, or the holds unread, since the call's check: it refused `doc` alone, and
-    the call's other documents moved on and stay moved. Worded so, with the call's
-    documents that moved in `moved`."""
+    """A move's refusal of one of its `named` documents (`doc`) alone: met under its claims,
+    by a hold placed, or the holds unread, since the call's check, or by waiting erasures
+    that could not be read. The call's other documents moved on and stay moved. Worded so,
+    with the call's documents that moved in `moved`."""
     if isinstance(e, HoldsUnreadableError):
         words = (
             unreadable_message("move")
