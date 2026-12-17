@@ -805,7 +805,23 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
 [memory writer fence cutover](#memory-writer-fence-cutover) these steps leave out.
 
 1. While the old build serves, run steps 1 and 2 of the
-   [upgrade procedure](#upgrade-procedure).
+   [upgrade procedure](#upgrade-procedure). Under the Postgres authority, also list the
+   unfinished erasures whose scope is a namespace list or of a type the new build does not
+   know:
+
+   ```sql
+   SELECT org, id, scope_type, scope_value
+   FROM loom.erasure_ledger
+   WHERE completed_at IS NULL
+     AND scope_type NOT IN ('user_id', 'namespace', 'session', 'speaker')
+   ```
+
+   A `namespace_list` value is a JSON array of namespace names, or an object with a
+   `namespaces` array. While an unfinished row holds a scope type the new build does not
+   know, or a namespace list that does not read so, the new build's first boot stops before
+   it copies the working-memory blocks, its log naming the row's org, and nothing serves
+   until the row is corrected: correct it before step 3.
+
 2. Pause the scheduled jobs and maintenance commands that run `loom` (cron jobs, CI,
    scripts), and keep the old image from starting again.
 3. Stop every process of the old build, each with its grace period so it drains:
@@ -881,9 +897,11 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    learnings queue among them; a boot would do both under the startup probe's budget. No
    sync state is read before that copy ends (rules 322 and 370 of [rolling
    upgrades](../architecture/rolling-upgrades.md#the-rules) give the queries that size the
-   sync states and the learnings queue). A boot runs a step still open, as after a
-   `--target` migrate, before it is ready, and resumes one stopped by its startup probe or a
-   timeout from the last page it recorded ([how a table
+   sync states and the learnings queue). The working-memory blocks' copy takes about five
+   minutes for a million live blocks; count them on ClickHouse with
+   `SELECT count() FROM loom.working_memory FINAL WHERE tombstoned_at IS NULL`. A boot runs
+   a step still open, as after a `--target` migrate, before it is ready, and resumes one
+   stopped by its startup probe or a timeout from the last page it recorded ([how a table
    moves](../architecture/storage-layout.md#how-a-table-moves) says which steps record one).
    If a step fails, `loom migrate`'s error names it. A router runs `loom router migrate` and
    starts on the new build before the cells ([the org registry](#the-org-registry)). Then,
