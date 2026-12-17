@@ -301,11 +301,12 @@ MCP `tools/call` runs the same sequence, but for the single-user fill, which is 
   names the repository for any `code.*` call that names none, the `code.repo.*` writes
   included.
 - An idempotent replay is looked up only after authorization and policy admit
-  the call, so a stored answer never reaches another principal. The stored answer
-  of a call addressed by a row's id is served once the caller holds the op's role on
-  the namespace that held the row; otherwise the call runs as one sent with no key
-  ([Idempotency](#idempotency)). A replayed call judged in its handler is served from
-  the stored answer and asks no rule.
+  the call, so a stored answer never reaches another principal; its key also holds the
+  end user the token is pinned to, so it never reaches another end user of the same
+  subject. The stored answer of a call addressed by a row's id is served once the
+  caller holds the op's role on the namespace that held the row; otherwise the call
+  runs as one sent with no key ([Idempotency](#idempotency)). A replayed call judged in
+  its handler is served from the stored answer and asks no rule.
 - The history policy step of this sequence judges a call by the rules of the
   namespace the role gate checked the caller's role on, and of no other. The
   history policy of a call addressed by a row's id, and of a copy into a
@@ -586,10 +587,14 @@ Ops the registry marks idempotent (`GET /v1/operations` says which) accept an
 `Idempotency-Key` header (`server/core/idempotency.py`):
 
 - The first successful response is stored in `loom.idempotency` for 24 hours,
-  keyed by the caller's org and subject, the op and the key.
+  keyed by the caller's org, its subject and the end user its token is pinned to
+  (`read_user_id`), the op and the key.
 - A retry with the same key and the same body gets the stored body with
   `X-Idempotent-Replay: true`. The same key with a different body is
   `409 IDEMPOTENT_CONFLICT`.
+- A retry is the same caller's when it is sent under a token of the same org and
+  subject pinned to the same end user, or with no pin when the first call had none.
+  Under any other token of the subject the call runs and stores its own answer.
 - "The same body" is the op's validated input, so a key sent over HTTP replays
   over MCP (as the `_idempotency_key` argument) and back.
 - The stored answer of a call addressed by a row's id (`memory.update_by_id`,

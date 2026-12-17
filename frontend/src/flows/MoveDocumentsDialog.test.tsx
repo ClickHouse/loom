@@ -47,7 +47,6 @@ function dialog(
   uris = ["doc://a.md", "doc://b.md"],
   places = PLACES,
   placesReading: "loading" | "failed" | "truncated" | null = null,
-  action: "move" | "add-to-collection" = "move",
 ) {
   const onMoved = vi.fn();
   const onClose = vi.fn();
@@ -59,7 +58,6 @@ function dialog(
       sourceUris={uris}
       places={places}
       placesReading={placesReading}
-      action={action}
       onMoved={onMoved}
       onClose={onClose}
     />,
@@ -117,15 +115,12 @@ describe("MoveDocumentsDialog", () => {
     );
   });
 
-  it("adds to a collection by moving, explains relocation and sharing, and excludes namespace destinations", async () => {
+  it("offers collections and namespaces in one list, and says whose sharing they take", async () => {
     answers({ found: true, results: [{ source_uri: "doc://a.md", moved: true, reason: "" }] });
-    const { onMoved, onClose } = dialog(["doc://a.md"], PLACES, null, "add-to-collection");
-    expect(screen.getByRole("dialog", { name: "Add 1 document to a collection" })).toBeInTheDocument();
-    expect(
-      screen.getByText("Adding moves 1 document out of Ingest. Each document lives in one place."),
-    ).toBeInTheDocument();
+    const { onMoved, onClose } = dialog(["doc://a.md"], PLACES, null);
+    expect(screen.getByRole("dialog", { name: "Move 1 document" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: /To/ }));
-    expect(screen.queryByText("Namespace bench")).not.toBeInTheDocument();
+    expect(screen.getByText("Namespace bench")).toBeInTheDocument();
     expect(screen.getByText("My files")).toBeInTheDocument();
     await userEvent.click(screen.getByText("Engineering"));
     expect(screen.getByText("They take Engineering's sharing: whoever reads it reads them.")).toBeInTheDocument();
@@ -143,25 +138,16 @@ describe("MoveDocumentsDialog", () => {
     expect(onClose).toHaveBeenCalled();
   });
 
-  it("offers no namespace when there is no collection destination", () => {
-    dialog(["doc://a.md"], [PLACES[0]], null, "add-to-collection");
-    expect(screen.getByText("There is no other collection you can add documents to.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Move" })).toBeDisabled();
-  });
-
-  it("keeps Add to collection open after a partial failure and retries only the remaining documents", async () => {
+  it("stays open after a partial failure and retries only the remaining documents", async () => {
     answers({
       found: true,
       results: [{ source_uri: "doc://a.md", moved: true, reason: "" }],
       error: new Error("boom"),
     });
-    const { onClose } = dialog(undefined, PLACES, null, "add-to-collection");
+    const { onClose } = dialog(undefined, PLACES, null);
     await pick("Engineering");
     await userEvent.click(screen.getByRole("button", { name: "Move" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("1 document moved before the call that failed.");
-    expect(
-      screen.getByText("Adding moves 1 document out of Ingest. Each document lives in one place."),
-    ).toBeInTheDocument();
     expect(onClose).not.toHaveBeenCalled();
     answers({ found: true, results: [] });
     await userEvent.click(screen.getByRole("button", { name: "Move" }));
@@ -343,7 +329,7 @@ describe("MoveDocumentsDialog", () => {
     ).toBeInTheDocument();
     cleanup();
     dialog(["doc://a.md"], []);
-    expect(screen.getByText("There is no other place you can add documents to.")).toBeInTheDocument();
+    expect(screen.getByText("There is no other place you can move documents to.")).toBeInTheDocument();
   });
 
   it("says what moved before the place closed partway through", async () => {

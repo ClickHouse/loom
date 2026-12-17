@@ -785,7 +785,7 @@ describe("Conversations: answers follow the current thread and namespace", () =>
   });
 });
 
-describe("Conversations: search by words, an exact phrase or meaning", () => {
+describe("Conversations: one search box, a phrase in quotes, and Only mine", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     useStore.setState({
@@ -815,80 +815,54 @@ describe("Conversations: search by words, an exact phrase or meaning", () => {
     return { query: call[1], opts: call[2] };
   };
 
-  it("sends Words, Exact phrase and Meaning as the server reads them, and Mine as mine", async () => {
+  // Fails when the box asks how to search, or sends a mode, instead of the server's default
+  // that ranks by words and meaning together.
+  it("searches the box by words and meaning, a quoted part as the phrase, and Only mine as mine", async () => {
     const user = userEvent.setup();
     render(<Conversations />);
-    const mode = screen.getByRole("group", { name: "Search by" });
-    // Ticked with no search on screen, Mine says it narrows the search, not the threads.
-    const mine = screen.getByRole("checkbox", { name: "Mine" });
+    expect(screen.queryByRole("group", { name: "Search by" })).toBeNull();
+    expect(screen.getByLabelText("Search conversation transcripts")).toHaveAccessibleDescription(
+      'Put words in "quotes" to match them exactly.',
+    );
+    // Ticked with no search on screen, Only mine says it narrows the search, not the threads.
+    const mine = screen.getByRole("checkbox", { name: "Only mine" });
     await user.click(mine);
     expect(mine).toHaveAccessibleDescription("Applies to the search.");
     expect(searchConversations).not.toHaveBeenCalled();
     await user.click(mine);
     expect(screen.queryByText("Applies to the search.")).toBeNull();
-    expect(within(mode).getByRole("button", { name: "Words" })).toHaveAttribute("aria-pressed", "true");
+
     search("retry budget");
     await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(1));
-    expect(lastSearch()).toEqual({
-      query: "retry budget",
-      opts: expect.objectContaining({ search_mode: "lexical", mine: false }),
-    });
+    expect(lastSearch()).toEqual({ query: "retry budget", opts: expect.objectContaining({ mine: false }) });
     expect(lastSearch().opts.phrase).toBeUndefined();
+    expect(lastSearch().opts).not.toHaveProperty("search_mode");
 
-    // Each pick searches the text on screen again.
-    await user.click(within(mode).getByRole("button", { name: "Exact phrase" }));
+    search('"retry budget" timeout');
     await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(2));
-    expect(lastSearch()).toEqual({
-      query: "",
-      opts: expect.objectContaining({ phrase: "retry budget", search_mode: "lexical" }),
-    });
+    expect(lastSearch()).toEqual({ query: "timeout", opts: expect.objectContaining({ phrase: "retry budget" }) });
 
-    await user.click(within(mode).getByRole("button", { name: "Meaning" }));
+    // Curly quotes, as a pasted line carries them; the phrase alone reads newest first.
+    search("\u201cretry budget\u201d");
     await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(3));
-    expect(lastSearch()).toEqual({ query: "retry budget", opts: expect.objectContaining({ search_mode: "semantic" }) });
+    expect(lastSearch()).toEqual({ query: "", opts: expect.objectContaining({ phrase: "retry budget" }) });
 
-    await user.click(screen.getByRole("checkbox", { name: "Mine" }));
+    // Only mine searches the text on screen again.
+    await user.click(mine);
     await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(4));
-    expect(lastSearch().opts).toMatchObject({ search_mode: "semantic", mine: true });
+    expect(lastSearch()).toEqual({ query: "", opts: expect.objectContaining({ phrase: "retry budget", mine: true }) });
 
-    // Pressing the way already picked searches nothing again.
-    await user.click(within(mode).getByRole("button", { name: "Meaning" }));
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 20));
-    });
-    expect(searchConversations).toHaveBeenCalledTimes(4);
+    // Empty quotes are no phrase.
+    search('"  " retry');
+    await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(5));
+    expect(lastSearch().opts.phrase).toBeUndefined();
   });
 
-  // Fails when Meaning is held back where this namespace's recording is off: the search also
-  // reads the caller's other namespaces, and the sessions recorded before recording was
-  // turned off, so Meaning can still find turns.
-  it("with recording off, keeps Meaning and says it finds recorded sessions only", async () => {
-    const user = userEvent.setup();
-    getNamespace.mockResolvedValue({ conversation_logging_enabled: false });
+  it("cuts a quoted phrase longer than the server takes after its last whole word", async () => {
     render(<Conversations />);
-    const mode = screen.getByRole("group", { name: "Search by" });
-    const meaning = within(mode).getByRole("button", { name: "Meaning" });
-    await waitFor(() =>
-      expect(meaning).toHaveAccessibleDescription("Recording is off here; Meaning finds recorded sessions only."),
-    );
-    expect(meaning).not.toHaveAttribute("aria-disabled");
-    search("retry");
-    await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(1));
-    await user.click(meaning);
-    await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(2));
-    expect(meaning).toHaveAttribute("aria-pressed", "true");
-    expect(lastSearch()).toEqual({ query: "retry", opts: expect.objectContaining({ search_mode: "semantic" }) });
-  });
-
-  it("cuts an exact phrase longer than the server takes after its last whole word", async () => {
-    const user = userEvent.setup();
-    render(<Conversations />);
-    await user.click(
-      within(screen.getByRole("group", { name: "Search by" })).getByRole("button", { name: "Exact phrase" }),
-    );
     // 269 characters; the 200th falls inside "word30".
     const words = Array.from({ length: 40 }, (_, i) => `word${i}`).join(" ");
-    search(words);
+    search(`"${words}"`);
     await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(1));
     const phrase = String(lastSearch().opts.phrase);
     expect(phrase).toHaveLength(199);
@@ -896,27 +870,21 @@ describe("Conversations: search by words, an exact phrase or meaning", () => {
     expect(words.startsWith(`${phrase} word30`)).toBe(true);
   });
 
-  // Fails when a previous build's answer is shown: it ignores the phrase and Mine, so its
+  // Fails when a previous build's answer is shown: it ignores the phrase and Only mine, so its
   // turns need not hold the phrase or be the caller's.
-  it("says the search is not served yet when the server ignores the phrase or Mine", async () => {
+  it("says the search is not served yet when the server ignores the phrase or Only mine", async () => {
     const user = userEvent.setup();
-    searchConversations.mockResolvedValue({
-      hits: [hit("thread-x", "an unrelated turn")],
-      ignored_args: ["phrase", "search_mode"],
-    });
+    searchConversations.mockResolvedValue({ hits: [hit("thread-x", "an unrelated turn")], ignored_args: ["phrase"] });
     render(<Conversations />);
-    await user.click(
-      within(screen.getByRole("group", { name: "Search by" })).getByRole("button", { name: "Exact phrase" }),
-    );
-    search("retry budget");
+    search('"retry budget"');
     expect(
       await screen.findByText("This server does not support this search yet; try again shortly."),
     ).toBeInTheDocument();
     expect(screen.queryByText("an unrelated turn")).toBeNull();
 
     searchConversations.mockResolvedValue({ hits: [hit("thread-x", "another turn")], ignored_args: ["mine"] });
-    await user.click(within(screen.getByRole("group", { name: "Search by" })).getByRole("button", { name: "Words" }));
-    await user.click(screen.getByRole("checkbox", { name: "Mine" }));
+    search("retry budget");
+    await user.click(screen.getByRole("checkbox", { name: "Only mine" }));
     await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(3));
     expect(
       await screen.findByText("This server does not support this search yet; try again shortly."),

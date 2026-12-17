@@ -268,7 +268,10 @@ def test_a_write_after_a_lost_erasure_refuses_a_postgres_restore(
     reconcile refuses before it writes anything, and names the erasure."""
 
     async def later(point: datetime) -> list[Any]:
-        return [({"id": "e1", "scope_type": "user_id"}, 3)]
+        return [
+            ({"id": "e1", "scope_type": "user_id"}, 3),
+            ({"id": "e2", "scope_type": "namespace"}, None),
+        ]
 
     async def forbidden(*a: Any, **k: Any) -> Any:
         raise AssertionError("the reconcile went on past its refusal")
@@ -281,7 +284,8 @@ def test_a_write_after_a_lost_erasure_refuses_a_postgres_restore(
     )
     assert rc == 2
     err = capsys.readouterr().err
-    assert "e1 (user_id, 3 rows)" in err and "from a backup instead" in err
+    assert "e1 (user_id, 3 rows), e2 (namespace, writes the journal dropped)" in err
+    assert "from a backup instead" in err
     # A ClickHouse restore loses no Postgres write (and refuses --allow-live on its own).
     assert asyncio.run(cli_restore._refusal("clickhouse", _now(), live=False, ch=_CH())) == ""
 
@@ -345,6 +349,13 @@ def test_later_writes_counts_from_the_second_after_an_erasure_completed(
     by_actor = {"spellings": ["u1", "u1@example.com"]} if scope_type == "user_id" else {}
     assert asked == [(("o", kind, scope, after, left), by_actor)]
 
+    # Writes the journal dropped, which cannot be counted, are found too.
+    async def dropped(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(steps_pg, "pg_written_after", dropped)
+    assert asyncio.run(_LATER_WRITES(_now())) == [(entries[0], None)]
+
 
 def test_later_writes_counts_a_session_s_extraction_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
     """A session's erasure counts the extraction jobs the session enqueued from the second
@@ -389,8 +400,9 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
     rows only in a namespace's scope, and the jobs by their enqueue. The learnings step
     counts a namespace's candidates by their proposal or decision and its supporters by
     their creation; in a user scope, the user's supporters and the org's curator drafts
-    whose report is gone, whatever the user id. A scope Postgres cannot store holds
-    nothing, and no step left to run counts nothing, both without a connection."""
+    whose report is gone, whatever the user id. The memory steps' count is None when the
+    journal dropped a row dated after the cut. A scope Postgres cannot store holds nothing,
+    and no step left to run counts nothing, both without a connection."""
     import contextlib
 
     from server.core import pg
@@ -403,9 +415,11 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
     ]
 
     class _Conn:
-        async def fetchval(self, sql: str, *args: Any) -> int:
+        value: int | None = 2
+
+        async def fetchval(self, sql: str, *args: Any) -> int | None:
             asked.append((sql, args))
-            return 2
+            return self.value
 
         async def fetch(self, sql: str, *args: Any) -> list[dict[str, str]]:
             asked.append((sql, args))
@@ -427,17 +441,36 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
     assert asyncio.run(count("o", "user_id", "u1", after, {"pg_knowledge.delete"})) == 2
     sql, args = asked.pop()
     assert args == ("o", "u1", after)
-    assert "user_id = $2" in sql and "loom.memory_revisions" not in sql
-    assert "loom.knowledge_heads WHERE org = $1 AND user_id = $2 AND committed_at > $3" in sql
-    assert "loom.knowledge_jobs WHERE org = $1 AND user_id = $2 AND created_at > $3" in sql
-    assert "loom.knowledge_uploads WHERE org = $1 AND user_id = $2 AND created_at > $3" in sql
-    assert "loom.knowledge_datasets WHERE org = $1 AND user_id = $2" in sql
+    assert "user_id = $2" in sql and "loom.memory_journal" not in sql
+    assert "loom.knowledge_heads t WHERE org = $1 AND user_id = $2 AND committed_at > $3" in sql
+    assert "loom.knowledge_jobs t WHERE org = $1 AND user_id = $2 AND created_at > $3" in sql
+    assert "loom.knowledge_uploads t WHERE org = $1 AND user_id = $2 AND created_at > $3" in sql
+    assert "loom.knowledge_datasets t WHERE org = $1 AND user_id = $2" in sql
     assert "mcp_worker" not in sql and "loom.jobs" not in sql and "suite" not in sql
+    # A commit writes the journal alone; a copy of a revision with an older row is no write.
+    assert asyncio.run(count("o", "user_id", "u1", after, {"pg_memory.delete"})) == 2
+    sql, _ = asked.pop()
+    journal = "loom.memory_journal t WHERE org = $1 AND user_id = $2 AND committed_at > $3"
+    assert journal + steps_pg._NOT_A_COPY + ")" in sql
+    assert sql.count(steps_pg._NOT_A_COPY) == 1
+    # A memory row the journal dropped dated after the cut, in any namespace of the org for a
+    # user, leaves the writes uncounted.
+    dropped = (
+        "SELECT CASE WHEN EXISTS (SELECT 1 FROM loom.memory_journal_floor "
+        "WHERE org = $1 AND through_committed_at > $3{}) THEN NULL ELSE "
+    )
+    assert sql.startswith(dropped.format("")) and sql.endswith(" END")
+    _Conn.value = None
+    assert asyncio.run(count("o", "user_id", "u1", after, {"pg_memory.delete"})) is None
+    asked.pop()
+    _Conn.value = 2
     assert asyncio.run(count("o", "namespace", ["a", "b\x00"], after, set(PG_ONLY_STEPS))) == 2
     sql, args = asked.pop()
     assert args == ("o", ["a"], after) and "namespace = ANY($2::text[])" in sql
-    assert "loom.memory_revisions WHERE org = $1 AND namespace" in sql
+    assert sql.startswith(dropped.format(" AND namespace = ANY($2::text[])"))
     namespace_rows = {
+        "loom.memory_journal": "committed_at",
+        "loom.memory_revisions": "committed_at",
         "loom.mcp_worker_enrollment_challenges": "to_timestamp(issued_at)",
         "loom.mcp_worker_accounts": "updated_at",
         "loom.mcp_worker_source_readers": "updated_at",
@@ -448,7 +481,7 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
         "loom.learning_supporters": "created_at",
     }
     for table, at in namespace_rows.items():
-        assert f"{table} WHERE org = $1 AND namespace = ANY($2::text[]) AND {at} > $3" in sql
+        assert f"{table} t WHERE org = $1 AND namespace = ANY($2::text[]) AND {at} > $3" in sql
     assert jobs.NAMESPACE_ENQUEUED_AFTER in sql
     assert asyncio.run(count("o", "user_id", "u1", after, {"pg_cell_jobs.delete"})) == 2
     sql, args = asked.pop()
@@ -458,7 +491,7 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
     (sql, args), (drafts_sql, drafts_args) = asked
     asked.clear()
     assert sql == (
-        "SELECT (SELECT count(*) FROM loom.learning_supporters "
+        "SELECT (SELECT count(*) FROM loom.learning_supporters t "
         "WHERE org = $1 AND user_id = $2 AND created_at > $3)"
     )
     assert args == ("o", "u1", after) and drafts_args == ("o", after)

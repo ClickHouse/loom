@@ -832,7 +832,7 @@ def _add_memory_search_parser(sub: Any) -> None:
     p_msearch.add_argument("--org", default="", help="default: the token's org, else dev")
     p_msearch.add_argument("--namespace", required=True, help="Namespace to search.")
     p_msearch.add_argument(
-        "--agent", default="cli", help="Agent identifier sent with the search (default cli)."
+        "--agent", default="*", help="only this agent's memories (default: every agent's)"
     )
     p_msearch.add_argument(
         "--user-id",

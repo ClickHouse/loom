@@ -437,14 +437,10 @@ P_KEPT: tuple[Kept, ...] = (
     # The operator edges of the rows a read serves, read for their upstream notes.
     *_kept(("memory.get", "memory.search"), ["final:operator_edges"], _CH_FINAL),
     # A search's nearest memory and session-summary vectors, the code links of its hits, and
-    # the shared definitions, entity names and queued extractions it scans.
+    # the shared definitions and entity names it scans.
     *_kept(("memory.search",), ["final:memory_embeddings", "final:session_summaries"], _VECTORS),
     *_kept(("memory.search",), ["final:memory_code_links"], _CH_FINAL),
-    *_kept(
-        ("memory.search",),
-        ["final:shared", "final:entity_summaries", "final:memory_extraction_queue"],
-        _SCAN,
-    ),
+    *_kept(("memory.search",), ["final:shared", "final:entity_summaries"], _SCAN),
     # The memories a user's correction contradicts, an events table of ClickHouse; a process
     # caches the read for a namespace, so the search that finds it cold sends it.
     *_kept(
@@ -591,6 +587,7 @@ P_KEPT: tuple[Kept, ...] = (
             *_seq(
                 "erasure.store.steps_living_documents._delete_user_links", "document_link_targets"
             ),
+            *_seq("erasure.store.steps_living_documents.resting_pages_by_user", "document_links"),
             *_seq("erasure.store.steps_memory._delete_user_spend", "agent_spend_hourly"),
             *_seq("erasure.store.steps_memory._delete_suggestion_versions", "memory_suggestions"),
             *_seq("erasure.store.steps_memory._scrub_link_cursors", "code_index_state"),
@@ -604,6 +601,22 @@ P_KEPT: tuple[Kept, ...] = (
             *_seq("erasure.store.steps_memory.erase_blobs_by_user", "blob_uploads"),
         ],
         _ERASE,
+    ),
+    # Whether every replica reads the decision links (`decision_gate.links_open`), which a
+    # parse, a read of a document's anchors and the anchor reconcile ask, cached 30 s a
+    # process: the replicas' heartbeats, and the schema version each runs, are KeeperMap
+    # rows in both modes.
+    *_kept(
+        (
+            "knowledge.add",
+            "knowledge.get",
+            "knowledge.delete",
+            "knowledge.restore",
+            "erasure.request.user_id",
+        ),
+        ["keeper:instances"],
+        "a rolling-upgrade gate's read of the replicas' heartbeats",
+        sent_by="some_request",
     ),
 )
 

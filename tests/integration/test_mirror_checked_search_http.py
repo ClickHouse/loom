@@ -53,8 +53,13 @@ async def test_signed_search_permissions_follow_current_heads(mode, mint_test_to
         is_service_account=False,
         session_id=str(uuid4()),
     )
-    outsider = mint_test_token(org=org, namespaces=[namespace], subject="outsider")
-    owner_bot = mint_test_token(org=org, namespaces=[namespace], subject="source-owner")
+    # Viewers, as the owner is: a writer's list rows also carry the open drafts.
+    outsider = mint_test_token(
+        org=org, namespaces=[namespace], roles=["viewer"], subject="outsider"
+    )
+    owner_bot = mint_test_token(
+        org=org, namespaces=[namespace], roles=["viewer"], subject="source-owner"
+    )
     foreign = mint_test_token(org=unique_org("foreign-search"), namespaces=[namespace])
     ch = get_client()
     set_query_tag("test.checked_search_http")

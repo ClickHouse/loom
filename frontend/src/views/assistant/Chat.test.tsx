@@ -261,13 +261,24 @@ describe("AssistantChat", () => {
     await act(async () => {
       s.text("Ada ");
       // The route's one error inside a stream, and nothing after it.
-      s.error({ code: "ASSISTANT_UPSTREAM_FAILED", message: "The native assistant ended the answer with an error" });
+      // As runtime.error_event sends it: every such failure is marked retryable after 5 s.
+      s.error({
+        code: "ASSISTANT_UPSTREAM_FAILED",
+        message: "the model provider answered HTTP 400",
+        category: "dependency",
+        retryable: true,
+        retry_after_s: 5,
+        status: 503,
+      });
       s.close();
     });
-    // One sentence that says what happened and that the question is kept.
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "The model stopped before the answer finished. Your question is kept.",
+    // What happened, in the server's words, and that the question is kept; no advice to
+    // wait, which a refused request would not pass (the alert's Retry offers a retry).
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "The assistant could not finish this answer: the model provider answered HTTP 400. Your question is kept.",
     );
+    expect(alert).not.toHaveTextContent("Try again in");
     expect(lastAnswer()).toHaveTextContent("Ada");
     // An error inside the stream is the chat's, not the page's: the composer stays.
     expect(screen.getByLabelText("Question")).toBeInTheDocument();

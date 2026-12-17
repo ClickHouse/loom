@@ -10,6 +10,12 @@ prompt-recall hook keeps the server's label legend by the label words it knows;
 and its README repeats the docs' paragraph on undecided memories. The server is
 the reference for each: a test reads the plugin's file and the server's model,
 setting, MCP routing or page.
+
+The plugin also holds two rules for values it reads from the machine before any
+request: which token a header carries, and how a repository address is read. Each
+has one table under tests/fixtures/ that the plugin's own tests read; here the
+`loom` commands and the Python SDK are held to the token table (the address table
+is held in tests/unit/test_checkout.py).
 """
 
 from __future__ import annotations
@@ -19,6 +25,9 @@ import re
 from pathlib import Path
 from typing import get_args
 
+from loom.credentials import _header_text
+
+from server.cli._client import _NOT_HEADER_TEXT, token_refusal
 from server.knowledge.api.models_knowledge import (
     KnowledgeGetOutput,
     KnowledgeSearchInput,
@@ -81,6 +90,11 @@ _SEARCH_VERDICT = ("request_id", "op", "abstain_code", "term_leg", "retrieval_ri
 _WORD = re.compile(r"[a-z_]+")
 _OP_NAME = re.compile(r"[a-z_]+(?:\.[a-z_]+)+")
 _FIELD_VALUE = re.compile(r'([a-z_]+): "([^"]*)"')
+# The rows a client carries or refuses as a header value, and the rows a repository
+# address is read by: the plugin's tests read both files.
+FIXTURES = ROOT / "tests" / "fixtures"
+TOKEN_ROWS = FIXTURES / "header_token_rows.json"
+REFERENCE_ROWS = FIXTURES / "repo_reference_rows.json"
 # Where the paragraph on why a memory no longer appears at session start opens and
 # closes: the same text on the extraction page and in the plugin README.
 WHY_UNDECIDED_START = "A memory a coding session stored"
@@ -535,3 +549,47 @@ def test_every_legend_part_names_a_label_prompt_recall_keeps_it_for() -> None:
     sentences = [part.sentence for part in served_label.LEGEND_PARTS]
 
     assert [s for s in sentences if not re.search(words.group(1), s)] == []
+
+
+def test_every_token_row_is_carried_or_refused_alike_by_the_commands_and_the_sdk() -> None:
+    """Fails when the `loom` commands or the Python SDK carry a token of the table the
+    plugins refuse, or refuse one they carry: the plugin's test holds its own rule to
+    the same rows."""
+    rows = json.loads(TOKEN_ROWS.read_text(encoding="utf-8"))["rows"]
+    assert {row["carried"] for row in rows} == {True, False}
+    for row in rows:
+        token, carried = row["token"], row["carried"]
+        assert (token_refusal(token, "LOOM_API_KEY") == "") is carried, ascii(token)
+        assert _header_text(token) is carried, ascii(token)
+
+
+def test_the_plugin_refuses_a_token_in_the_commands_sentence() -> None:
+    """Fails when the line the plugins refuse a token with no longer holds the sentence
+    the `loom` commands refuse one with, after the name of its source."""
+    source = (PLUGIN / "lib" / "loom-client.mjs").read_text(encoding="utf-8")
+    assert "Loom: the token from ${source} " + _NOT_HEADER_TEXT + "`" in source
+
+
+def test_the_plugin_tests_read_the_shared_tables() -> None:
+    """Fails when the plugin's test of its token rule or of its repository address rule
+    stops reading the table the server's and the SDK's rules are held to, so the plugin
+    could keep a table of its own."""
+    tests = PLUGIN / "tests"
+    for table, readers in (
+        (TOKEN_ROWS, ("plugin-options.test.mjs",)),
+        (REFERENCE_ROWS, ("code-shunt.test.mjs", "repo-identity.test.mjs")),
+    ):
+        assert table.is_file()
+        for reader in readers:
+            text = (tests / reader).read_text(encoding="utf-8")
+            assert f"tests/fixtures/{table.name}" in text, reader
+
+
+def test_the_shared_tables_write_every_odd_character_as_an_escape() -> None:
+    """Fails when a line of a shared table holds a raw character outside printable
+    ASCII: one that is drawn as a space or as nothing reads as another row."""
+    for table in (TOKEN_ROWS, REFERENCE_ROWS):
+        # Split at line feeds alone: `splitlines` would also cut at a raw U+0085 or U+2028.
+        lines = table.read_text(encoding="utf-8").split("\n")
+        raw = [n for n, line in enumerate(lines, 1) if not re.fullmatch(r"[\x20-\x7e]*", line)]
+        assert raw == [], f"{table.name}: lines {raw}"
