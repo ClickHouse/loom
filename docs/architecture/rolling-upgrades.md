@@ -6561,12 +6561,12 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      `heads_copied:document_uploaders`, the document catalog's and upload records' copies
      (rule 417), `queue_carried:memory_projection_failures`, which copies the active and
      abandoned projection failures (rule 423), and `queue_carried:memory_webhook_outbox`,
-     which copies the webhook events not yet delivered (rule 432). A step may be added only
-     by a release whose upgrade is a full stop: a process of the build before it would run
-     sagas while the step copies. N is the first release after 1.4, whose upgrade is a full
-     stop, so no N-1 process runs beside N's first boot. Under the ClickHouse authority N
-     runs no step and reads no record. A rollback is the full stop's restore; N-1 ignores
-     the table. `tests/unit/test_mode_steps.py` and
+     which copies the webhook events of the last 3 days not yet delivered (rule 432). A step
+     may be added only by a release whose upgrade is a full stop: a process of the build
+     before it would run sagas while the step copies. N is the first release after 1.4,
+     whose upgrade is a full stop, so no N-1 process runs beside N's first boot. Under the
+     ClickHouse authority N runs no step and reads no record. A rollback is the full stop's
+     restore; N-1 ignores the table. `tests/unit/test_mode_steps.py` and
      `tests/integration/test_mode_steps_pg.py` check the steps and the gate; the
      mixed-version gate does not check this rule.
 
