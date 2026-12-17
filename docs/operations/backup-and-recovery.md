@@ -823,11 +823,13 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   version it checked: the apply removes no later version, since a write that call did not
   see was written again above its tombstone. A delete of a row stored with no hash is
   told by the hash of its value that its refusal holds; once a redaction replaced that
-  value, any such tombstone in a scope with a point refusal is read as a delete. So is
-  one `memory.move` wrote, since the redacted tombstone cannot tell whether the row it
-  moved to still serves the value or was deleted since: the apply then removes the key from a copy that
-  may not hold the moved row, removing more than the store did and never serving what it
-  removed. It holds each redaction, the live blacklist patterns, the completed erasures
+  value, any such tombstone in a scope with a point refusal is read as a delete, unless
+  its row names the row it moved to or duplicated (`duplicate_of`) and that row, followed
+  through each later move in its namespace, is a live head the store still serves: a copy
+  from before the move keeps the key. One whose row leads to no live head, deleted or
+  gone, is read as a delete. A redaction of a version whose key's head moved compares the
+  copy's head with the live head the move leads to, and reads its typed records there.
+  It holds each redaction, the live blacklist patterns, the completed erasures
   of the ledger's last 89 days and the grant revocations, each with its time. In a copy
   an earlier apply wrote to, it also holds as a redaction each head that apply kept with
   what it cleared beside the value (below),
@@ -852,16 +854,17 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   stopped before its first checkpoint, as long as the audit log keeps the row. Each run of
   the saga writes a start row before its steps, a resumed one too, and one not written
   fails the run before any delete, and each start must be closed. A resumed run writes its
-  `in_progress` row after its start. The recovery worker resumes a saga 5 minutes after its
-  last checkpoint, and `loom erasure-re-verify --resume` a failed session saga only more
-  than a minute after it, so the census of the run either starts closes the earlier run's
-  start. The `erasure.completed`
-  row of the run that wrote it closes it, which names the run, and so does a receipt or
-  the completed ledger row of the saga whose census is later than the start by more than
-  the erasure ledger's 60-second clock bound and its second: two runs can overlap, and the
-  earlier run's receipt, written after the later run's start, names a census that does
-  not follow the later run's deletes. A receipt that names no run, an older build's or an
-  apply's, closes a start no later than its census, or its own time when it names none.
+  `in_progress` row after its start. Only a row that shows the run deletes no more closes
+  its start: the `erasure.completed` or `erasure.failed` row of the run that wrote it,
+  which names the run, or a receipt `loom restore-carry apply` wrote after it, since the
+  apply runs with every process stopped. Another run's receipt or completed ledger row
+  does not, whatever its census: a run paused after its start may delete after it. A run
+  stopped before its failed row, such as a process killed or a run handed off at its
+  call's deadline, leaves its start open. A start an older build wrote names no run: a
+  receipt that names none closes it no later than its census, or its own time when it
+  names none, and so does a receipt or the completed ledger row of the saga whose census
+  is later than the start by more than the erasure ledger's 60-second clock bound and its
+  second.
   Another request's receipt of the session closes it from 7 days after the start on,
   once the saga deletes no more: one before then may be followed by the saga's resumed deletes. A
   request for it again also removes the turns written to the session since. It names each,
@@ -943,10 +946,11 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   checkpoint from before `--point` naming every step; past them `--point` alone decides.
   A later census, a copy without that checkpoint, or no `verified_at` runs every step
   again, which deletes a turn written since that the copy holds. A completed row of the
-  saga that the copy holds from before `--point` is trusted only when that census, or
-  with no `verified_at` the erasure's time in the file, is as far before `--point`: the
-  recovery worker can resume a saga it listed before a run completed it, and that later
-  run deleted the turns written since. The apply
+  saga that the copy holds from before `--point` is trusted only when it is the last
+  run's, its census that `verified_at` to the second, or when that census, or with no
+  `verified_at` the erasure's time in the file, is as far before `--point`: the recovery
+  worker can resume a saga it listed before a run completed it, and that later run
+  deleted the turns written since. The apply
   writes its receipt and completed row in the copy, so the recovery worker resumes no
   checkpoint the backup copied, whose census would count those turns and run the steps
   again. When the receipt or the completed row is not written, the apply fails the entry:
@@ -994,9 +998,12 @@ which a redaction leaves: that head keeps its value, and loses its evidence and
 rejection reason, and its extracted terms, each where the store's head holds others,
 since equal values need not share them, and the typed records of the version (a
 decision's, requirement's, hypothesis's or experiment's) the store holds none of, since
-equal text need not name the same maker, with the cached answers and precedents of its
-key. A record a pin copied forward with the store's head is the head's, which the store
-keeps. A redaction may have stopped when its call ended after the backup started, by the
+equal text need not name the same maker. The cached answers and precedents of its key
+go whether or not any of those differ, as the store's redaction deleted them, and a
+later export carries that head by the apply's audit row, with what its version holds as
+its history row keeps it, so a restore of the same backup again clears them again after
+a later write replaced the head. A record a pin copied forward with the store's head is
+the head's, which the store keeps. A redaction may have stopped when its call ended after the backup started, by the
 store's audit row of the version or of the version on its key
 whose call gave it the same mark, else by its time; or when a failed apply's call marked
 it. The apply also writes each refusal fingerprint the copy does not hold for the

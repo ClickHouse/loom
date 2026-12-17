@@ -30,7 +30,6 @@ from server.erasure.domain.receipts import receipt_version
 from server.erasure.domain.scopes import census_scope_type
 from server.erasure.store.rows import (
     CheckpointRow,
-    FailedRow,
     LedgerRow,
     RequestStatusRow,
     ResumeRow,
@@ -150,10 +149,10 @@ async def list_failed_requests(
     *,
     org: str | None = None,
     ch: _CHClient | None = None,
-) -> list[FailedRow]:
+) -> list[LedgerRow]:
     """Every saga the ledger holds as `failed`, attempts budget spent or not,
-    with its last reason, verify columns and checkpoint time — what `loom
-    erasure-re-verify` reads. The recovery worker stops at `max_attempts`; an
+    with its last reason and verify columns — what `loom erasure-re-verify`
+    reads. The recovery worker stops at `max_attempts`; an
     operator does not."""
     ch = ch or _default_client()
     where = "status = 'failed' AND " + LIVE_LEDGER
@@ -166,14 +165,14 @@ async def list_failed_requests(
         SELECT id, org, scope_type, scope_value, requester, actor, urgency, purge, mirror_marked,
                reference, detail,
                attempts, steps_completed, requested_at, failure_reason,
-               residue_count, residue, verified_at, census, last_checkpoint_at
+               residue_count, residue, verified_at, census
         FROM loom.erasure_requests FINAL
         WHERE {where}
         ORDER BY requested_at
         """,
         params=params,
     )
-    return cast("list[FailedRow]", rows)
+    return cast("list[LedgerRow]", rows)
 
 
 async def list_completed_requests(
@@ -689,8 +688,9 @@ async def trusted_row(
     tables one after another from its start, so a step checkpointed after it may be in
     the restored ledger without its deletes in a table copied earlier. Its status
     ("completed", "abandoned" for the recovery worker's terminal row, else the stored
-    one), `completed_at`, and `done`: the steps it names less those whose tables its
-    last census found rows in (`census.steps_to_reopen`). None for no such row, which a
+    one), `completed_at`, `verified_at` (its last census's time, to the second), and
+    `done`: the steps it names less those whose tables its last census found rows in
+    (`census.steps_to_reopen`). None for no such row, which a
     merge that kept only a later version also leaves: every step then runs again."""
     from server.erasure.store.census import steps_to_reopen
 
@@ -703,7 +703,8 @@ async def trusted_row(
         # Not aliased `scope_type`: LIVE_LEDGER's WHERE reads the column of that name.
         "argMax(residue, version) AS residue, any(scope_type) AS saga_scope, "
         "max(mirror_marked) AS mirror_marked, "
-        "argMax(reference, version) AS reference, argMax(detail, version) AS detail "
+        "argMax(reference, version) AS reference, argMax(detail, version) AS detail, "
+        "argMax(verified_at, version) AS verified_at "
         "FROM loom.erasure_requests WHERE id = {id:UUID} AND org = {org:String} "
         "AND (last_checkpoint_at < {before:DateTime} OR actor = {actor:String}) AND "
         + LIVE_LEDGER
@@ -730,6 +731,7 @@ async def trusted_row(
         "mirror_marked": bool(row.get("mirror_marked")),
         "reference": str(row.get("reference") or ""),
         "detail": str(row.get("detail") or ""),
+        "verified_at": row.get("verified_at"),
     }
 
 

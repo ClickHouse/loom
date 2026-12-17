@@ -673,16 +673,16 @@ async def _run_steps(run: _Run, residue: Mapping[str, Any] | str | None) -> Exce
     if input.scope_type == "session" and not run.started:
         # A run again deletes the turns written since the last one, and after the ledger's
         # rows leave, the audit log is its only record: a start before any step, which only
-        # its own receipt closes, or a later census (`restore_carry._SESSIONS_OPEN`). After
-        # the reopen: a run that fails here leaves the reopened steps out of its failed row.
+        # its own receipt or failed row closes (`restore_carry._SESSIONS_OPEN`). After the
+        # reopen: a run that fails here leaves the reopened steps out of its failed row.
         try:
             await audit_started(input, row, erasure_id, run.run_id, strict=True)
         except Exception as e:  # noqa: BLE001 — the run's failure, retried as a step's
             log.warning("erasure %s: start not written: %s", erasure_id, error_summary(e))
             return ErasureStepError("audit.started", e)
-        # Then its checkpoint, so the last checkpoint, which the recovery worker and `loom
-        # erasure-re-verify --resume` wait out, follows every start: one not written fails
-        # the run before any step, and its failed row follows the start.
+        # Then its checkpoint, so the last checkpoint, which the recovery worker waits out,
+        # follows every start: one not written fails the run before any step, and its
+        # failed row follows the start.
         try:
             await _checkpoint_running(row, run.completed)
         except Exception as e:  # noqa: BLE001 — the run's failure, retried as a step's
@@ -811,6 +811,8 @@ async def _record_failed(run: _Run, error: Exception) -> ErasureRequestOutput:
                 "requester": input.requester,
                 "error": reason[:512],
                 "steps_completed": sorted(run.completed),
+                # The run that stopped, whose start it closes (`audit_started`).
+                "run": run.run_id,
             },
         ),
         request_id=erasure_id,

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
-from datetime import datetime, timedelta
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -886,83 +886,6 @@ async def test_re_verify_run_lists_censuses_and_resumes_from_the_checkpoint(monk
         ["memory.tombstone"],
         False,
     )  # past the worker's budget, loom-only
-
-
-async def test_a_failed_session_saga_resumes_a_minute_after_its_last_checkpoint(
-    monkeypatch, capsys
-) -> None:
-    """The export closes the start of a session saga's run by another run's receipt only
-    when its census is more than the clocks' bound later. A run checkpoints after its
-    start, so a resume waits that long after the row's checkpoint, stored to the second and
-    read as its end, and says until when. A namespace saga's resume does not wait."""
-    from contextlib import asynccontextmanager
-
-    from server.cli import hygiene
-    from server.erasure.app.ledger_reads import CENSUS_AFTER_START_S
-
-    resumed: list[str] = []
-    checkpointed = _now().replace(microsecond=0)
-    session = _ledger_row(
-        id="e-s",
-        scope_type="session",
-        scope_value=json.dumps({"namespace": "n", "session_id": "s1"}),
-        steps_completed=[],
-        last_checkpoint_at=checkpointed,
-    )
-    namespace = _ledger_row(id="e-n", last_checkpoint_at=checkpointed)
-    rows = [session, namespace]
-
-    async def fake_list(*, org=None, ch=None):
-        return rows
-
-    async def no_spellings(row, scope_type, scope_value):
-        return ()
-
-    @asynccontextmanager
-    async def as_named(org, scope_type, scope_value, *, ch=None):
-        yield scope_value
-
-    async def nothing_left(org, scope_type, scope, *, ch=None, spellings=()):
-        return {}, {}
-
-    async def fake_counts(*, ch=None):
-        return {"orphan_entity_vectors": 0, "orphan_graph_namespaces": 0}
-
-    async def fake_run_saga(*, erasure_id, **kw):
-        resumed.append(erasure_id)
-        return SimpleNamespace(
-            status="completed", steps=[], residue_count=0, residue={}, failure_reason=""
-        )
-
-    monkeypatch.setattr(erasure_ledger, "list_failed_requests", fake_list)
-    monkeypatch.setattr(hygiene, "_spellings_or_none", no_spellings)
-    monkeypatch.setattr(saga_steps, "erased_scope", as_named)
-    monkeypatch.setattr(erasure_census, "evidence_census", nothing_left)
-    monkeypatch.setattr(erasure_health, "integrity_counts", fake_counts)
-    monkeypatch.setattr(h, "run_saga", fake_run_saga)
-    args = argparse.Namespace(
-        org="o",
-        id=None,
-        resume=True,
-        skip_external=False,
-        orphan_graph=False,
-        erase=False,
-        batch=200,
-        show=20,
-        requester="t",
-        purge=False,
-        completed_since=None,
-    )
-    assert await hygiene._re_verify_run(object(), args) == 1
-    assert resumed == ["e-n"]
-    bound = timedelta(seconds=CENSUS_AFTER_START_S + 1, microseconds=-1)
-    until = (checkpointed + bound).replace(tzinfo=h.UTC).isoformat()
-    assert f"run it again from {until}" in capsys.readouterr().err
-
-    resumed.clear()
-    session["last_checkpoint_at"] = checkpointed - bound
-    assert await hygiene._re_verify_run(object(), args) == 0
-    assert resumed == ["e-s", "e-n"]
 
 
 async def test_re_verify_run_fails_when_a_store_cannot_be_read(monkeypatch, capsys) -> None:

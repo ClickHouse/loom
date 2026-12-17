@@ -7643,12 +7643,14 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      completed row of the apply writes nothing. N-1's recovery worker
      reads no census time on an `in_progress` row and runs the steps, which delete the
      turns the copy kept, so a copy the apply wrote to is started on N.
-     N's start row and receipt name the run that wrote them. `loom restore-carry export`
-     refuses a session saga an `erasure.started` row of which neither the receipt of its
-     run, a receipt or completed ledger row whose census is more than the erasure
-     ledger's 60-second clock bound and its second after that start, a receipt naming no
-     run (N-1's) whose census or own time follows it, nor another request's receipt of the
-     session from 7 days after that start on closes. N-1 writes
+     N's start row, receipt and failed row name the run that wrote them.
+     `loom restore-carry export` refuses a session saga an `erasure.started` row of which
+     nothing closes: an N start, by the receipt or failed row of its run or an apply's
+     receipt after it; an N-1 start, which names no run, by a receipt naming no run whose
+     census or own time follows it, or a receipt or completed ledger row whose census is
+     more than the erasure ledger's 60-second clock bound and its second after that start;
+     and either by another request's receipt of the session from 7 days after that start
+     on. N-1 writes
      both after those rows and passes a failed write, so a session erasure N-1 ran may have
      neither once the ledger's 6 days have passed, and the export neither carries nor names
      it. N-1 here is a build from migration `205_session_erasure.sql`, which brought the

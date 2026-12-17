@@ -108,7 +108,7 @@ _DELETES = (
 _UNHASHED = (
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
     "'' AS swept, tombstoned_at, source_trace, {served} AS served, "
-    "isNotNull(redacted_at) AS scrubbed "
+    "isNotNull(redacted_at) AS scrubbed, duplicate_of AS moved_to "
     "FROM loom.memory_versions "
     "WHERE org = {{org:String}} AND tombstoned_at IS NOT NULL AND content_sha256 IN ('', '0') "
     "AND NOT startsWith(source_trace, {{carried:String}}) "
@@ -121,6 +121,17 @@ _UNHASHED = (
     "ORDER BY namespace, agent, user_id, session_id, memory_key, version "
     "LIMIT 1 BY namespace, agent, user_id, session_id, memory_key, version "
     "LIMIT {{page:UInt32}}"
+)
+# The rows of each namespace with each memory id a move named (`duplicate_of`): whether
+# one is a live head, which serves its value, with its key, its hash, the value it serves
+# and the digests of what it holds beside it, or else the row it moved to in turn.
+_MOVED_TO = (
+    "SELECT namespace, toString(memory_id) AS mid, agent, user_id, session_id, memory_key, "
+    "isNull(tombstoned_at) AND isNull(redacted_at) AS live, "
+    "toStringCutToZero(content_sha256) AS sha, {served} AS served, {quotes} AS quotes, "
+    "{terms} AS terms, duplicate_of AS moved_to FROM loom.memory FINAL "
+    "WHERE org = {{org:String}} AND (namespace, toString(memory_id)) IN "
+    "{{ids:Array(Tuple(String, String))}}"
 )
 # The point refusals of a page of `_UNHASHED`: of each tombstone's own identity and the
 # hash of its value, as `_DELETES` matches them.
@@ -167,7 +178,8 @@ _UNHASHED_KEY = (*_UNHASHED_IDENTITY, "memory_key")
 # the version is keeps a text the store's head still serves (`_head_keeps`), and what it
 # holds beside it where the store's head holds the same. A namespace restored from
 # another keeps the memory id under other keys, and fresh versions: the key names the
-# head. And when the store's `memory.redact` call that marked it ended
+# head. When the key's head serves none, the row it moved to, which `_moved_heads`
+# follows to a live one. And when the store's `memory.redact` call that marked it ended
 # (`_REDACTION_ENDS`).
 _REDACTIONS = (
     "SELECT v.namespace AS namespace, v.memory_id AS memory_id, v.version AS version, "
@@ -176,7 +188,8 @@ _REDACTIONS = (
     "v.redaction_reason AS redaction_reason, v.redacted_at AS redacted_at, "
     "toStringCutToZero(v.content_sha256) AS sha, h.head_sha AS head_sha, "
     "h.head_served AS head_served, h.head_quotes AS head_quotes, h.head_terms AS head_terms, "
-    "e.ended AS ended, e.ended_at AS ended_at FROM loom.memory_versions AS v LEFT JOIN ("
+    "e.ended AS ended, e.ended_at AS ended_at, t.moved_to AS moved_to "
+    "FROM loom.memory_versions AS v LEFT JOIN ("
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, "
     "toStringCutToZero(content_sha256) AS head_sha, {served} AS head_served, "
     "{quotes} AS head_quotes, {terms} AS head_terms "
@@ -185,7 +198,15 @@ _REDACTIONS = (
     "AND redacted_at IS NULL AND tombstoned_at IS NULL) AS h "
     "ON v.namespace = h.namespace AND v.agent = h.agent AND v.user_id = h.user_id "
     "AND v.session_id = h.session_id AND v.memory_key = h.memory_key "
-    "AND v.memory_id = h.memory_id LEFT JOIN ({ends}) AS e "
+    "AND v.memory_id = h.memory_id LEFT JOIN ("
+    "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, "
+    "duplicate_of AS moved_to FROM loom.memory FINAL WHERE org = {{org:String}} "
+    "AND memory_id IN (SELECT memory_id FROM loom.memory_versions WHERE org = {{org:String}} "
+    "AND redacted_at IS NOT NULL) AND duplicate_of != '' "
+    "AND (tombstoned_at IS NOT NULL OR redacted_at IS NOT NULL)) AS t "
+    "ON v.namespace = t.namespace AND v.agent = t.agent AND v.user_id = t.user_id "
+    "AND v.session_id = t.session_id AND v.memory_key = t.memory_key "
+    "AND v.memory_id = t.memory_id LEFT JOIN ({ends}) AS e "
     "ON v.namespace = e.namespace AND v.agent = e.agent AND v.user_id = e.user_id "
     "AND v.session_id = e.session_id AND v.memory_key = e.memory_key "
     "AND v.memory_id = e.memory_id AND v.redacted_at = e.mark "
@@ -218,7 +239,9 @@ _REDACTION_ENDS = (
 # The copy's heads an earlier apply kept, with what it cleared beside the value
 # (`_scrub_beside`): its `memory.redact` row names the head, which no mark records, and a
 # later restore of an older backup brings the cleared quotes or terms back. The row holds
-# the caller's reason as a digest, and its actor; with the head's own digests.
+# the caller's reason as a digest, and its actor; with the digests of the version as its
+# history row holds them, which a later write that replaces the head leaves, and one
+# marked since is a redaction of its own (`_REDACTIONS`).
 _KEPT_HEADS = (
     "SELECT h.namespace AS namespace, h.memory_id AS memory_id, h.version AS version, "
     "h.agent AS agent, h.user_id AS user_id, h.session_id AS session_id, "
@@ -232,7 +255,7 @@ _KEPT_HEADS = (
     "AND JSONExtractBool(subject, 'restore_carry') GROUP BY namespace, mid, v) AS a "
     "INNER JOIN (SELECT namespace, agent, user_id, session_id, memory_key, memory_id, "
     "version, toStringCutToZero(content_sha256) AS sha, {served} AS served, {quotes} AS quotes, "
-    "{terms} AS terms FROM loom.memory FINAL WHERE org = {{org:String}} "
+    "{terms} AS terms FROM loom.memory_versions FINAL WHERE org = {{org:String}} "
     "AND memory_id IN (SELECT toUUIDOrNull(JSONExtractString(subject, 'memory_id')) "
     "FROM loom.audit_log WHERE org = {{org:String}} AND event_type = 'memory.redact' "
     "AND JSONExtractBool(subject, 'restore_carry')) "
@@ -338,34 +361,36 @@ _SESSION_OF = (
 )
 # The session erasures an `erasure.started` row names that no receipt closes: a saga that
 # never completed, or a receipt that was lost. Each run of the saga writes a start before
-# its steps (`saga.run_saga`), and each start is closed on its own. Its run's own
-# `erasure.completed` row closes it, which names the run (`run`), and so does a receipt
-# of the request whose census found the session empty later than the start by more than
-# the erasure ledger's bound on the clocks' skew (`skew`): a receipt of another run that
-# names a census from before the start does not stand for the deletes that run made
-# after its census. A receipt that names no run, an older build's or an apply's, which ran
-# no step, closes a start no later than its census, or its own time when it names none.
-# So does another request's receipt of the session from `run_days` after the start on,
-# once the started saga deletes no more: one before then may be followed by its resumed
-# deletes. A run again is not bounded by the first start: an apply's rerun names its own
-# time as the request's (`_rerun`), which its later runs read. A session is its parsed
-# namespace and id, however its scope was spelled; one with no completion row reads as
-# completed at 1970 (`join_use_nulls = 0`). Starts from
-# `since`, from where the audit log holds every row (`audit_retention.kept_from`), on, or
-# every start the log holds when its record is not whole: expired rows go at each
-# part's own TTL merge, so a start past it may have left while its saga still deleted
-# (`sessions_from`).
+# its steps (`saga.run_saga`), and each start is closed on its own, by a row that shows
+# its run deletes no more: its run's own `erasure.completed` or `erasure.failed` row,
+# which names the run (`run`), or an apply's receipt from after it, which names none: the
+# apply runs with every process stopped. Another run's receipt does not close it, whatever
+# its census: a run paused after its start may delete after that census. A start that
+# names no run, an older build's, is closed by a receipt that names none no later than its
+# census, or its own time when it names none, and by one whose census is later than the
+# start by more than the erasure ledger's bound on the clocks' skew (`skew`): that build
+# writes a start at the request alone. So does another request's receipt of the session
+# from `run_days` after the start on, once the started saga deletes no more: one before
+# then may be followed by its resumed deletes. A run again is not bounded by the first
+# start: an apply's rerun names its own time as the request's (`_rerun`), which its later
+# runs read. A session is its parsed namespace and id, however its scope was spelled; one
+# with no completion row reads as completed at 1970 (`join_use_nulls = 0`). `run_open`
+# tells a saga with an open start that names a run. Starts from `since`, from where the
+# audit log holds every row (`audit_retention.kept_from`), on, or every start the log
+# holds when its record is not whole: expired rows go at each part's own TTL merge, so a
+# start past it may have left while its saga still deleted (`sessions_from`).
 _SESSION_RECEIPTS = (
     "FROM loom.audit_log WHERE event_type = 'erasure.completed' "
     "AND JSONExtractString(subject, 'scope_type') = 'session'"
 )
 _SESSIONS_OPEN = (
     "SELECT id, org, any(scope_value) AS scope_value, min(ts) AS started_at, "
-    "max(ts) AS last_started FROM (SELECT s.id AS id, s.org AS org, s.ns AS ns, "
-    "s.sid AS sid, s.scope_value AS scope_value, s.ts AS ts, "
-    "c.done_at < s.ts + INTERVAL {run_days:UInt32} DAY AND NOT arrayExists("
-    "x -> (s.run != '' AND x.1 = s.run) OR (x.1 = '' AND x.2 >= s.ts) "
-    "OR x.3 >= s.ts + INTERVAL {skew:UInt32} SECOND, r.runs) AS open "
+    "max(ts) AS last_started, max(open AND run != '') AS run_open FROM (SELECT s.id AS id, "
+    "s.org AS org, s.ns AS ns, s.sid AS sid, s.scope_value AS scope_value, s.ts AS ts, "
+    "s.run AS run, c.done_at < s.ts + INTERVAL {run_days:UInt32} DAY "
+    "AND NOT has(f.runs, s.run) AND NOT arrayExists(x -> if(s.run != '', "
+    "x.1 = s.run OR x.4 >= s.ts, (x.1 = '' AND x.2 >= s.ts) "
+    "OR x.3 >= s.ts + INTERVAL {skew:UInt32} SECOND), r.runs) AS open "
     "FROM (SELECT JSONExtractString(subject, 'erasure_id') AS id, org, "
     f"JSONExtractString(subject, 'scope_value') AS scope_value, {_SESSION_OF}, ts, "
     "JSONExtractString(subject, 'run') AS run FROM loom.audit_log "
@@ -374,13 +399,22 @@ _SESSIONS_OPEN = (
     f"LEFT JOIN (SELECT org, {_SESSION_OF}, max(ts) AS done_at {_SESSION_RECEIPTS} "
     "GROUP BY org, ns, sid) AS c ON s.org = c.org AND s.ns = c.ns AND s.sid = c.sid "
     # Each receipt of the saga as (the run it names, the census it names or its own time,
-    # the census it names or 1970): `x.1`, `x.2` and `x.3` above.
+    # the census it names or 1970, its own time when an apply wrote it naming no run or
+    # 1970): `x.1` to `x.4` above.
     "LEFT JOIN (SELECT org, JSONExtractString(subject, 'erasure_id') AS id, "
     "groupArray((JSONExtractString(subject, 'run'), ifNull(census, toDateTime64(ts, 6, "
-    "'UTC')), ifNull(census, toDateTime64(0, 6, 'UTC')))) AS runs FROM (SELECT *, "
+    "'UTC')), ifNull(census, toDateTime64(0, 6, 'UTC')), if(JSONExtractString(subject, "
+    "'run') = '' AND startsWith(actor, {applier:String}), toDateTime64(ts, 6, 'UTC'), "
+    "toDateTime64(0, 6, 'UTC')))) AS runs FROM (SELECT *, "
     "parseDateTime64BestEffortOrNull(JSONExtractString(subject, 'verified_at'), 6, 'UTC') "
     f"AS census {_SESSION_RECEIPTS}) GROUP BY org, id) AS r "
-    "ON s.org = r.org AND s.id = r.id) GROUP BY id, org, ns, sid HAVING max(open) "
+    "ON s.org = r.org AND s.id = r.id "
+    # The runs of the saga whose failed row landed, which delete no more.
+    "LEFT JOIN (SELECT org, JSONExtractString(subject, 'erasure_id') AS id, "
+    "groupArray(JSONExtractString(subject, 'run')) AS runs FROM loom.audit_log "
+    "WHERE event_type = 'erasure.failed' AND JSONExtractString(subject, 'run') != '' "
+    "GROUP BY org, id) AS f ON s.org = f.org AND s.id = f.id"
+    ") GROUP BY id, org, ns, sid HAVING max(open) "
     "ORDER BY started_at SETTINGS join_use_nulls = 0"
 )
 # When a process that may have written a session saga's audit rows best effort last beat,
@@ -609,14 +643,7 @@ async def _entries(
 ) -> AsyncIterator[dict[str, Any]]:
     from server.cli.instance_export import stream_rows
     from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE
-    from server.memory.domain.expire_reasons import (
-        ANONYMIZED_REASON,
-        ANONYMIZED_SHA,
-        ANONYMIZED_STORED,
-        SWEEP_REASON_PREFIX,
-    )
-    from server.memory.store.redaction import QUOTES_DIGEST, TERMS_DIGEST
-    from server.memory.store.sql import SERVED_VALUE
+    from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
 
     for o in await ch.query_all(_ORGS):
         if not kept(org := str(o["org"])):
@@ -629,47 +656,8 @@ async def _entries(
             yield _delete_entry(org, r)
         async for r in _unhashed(ch, org):
             yield _delete_entry(org, r)
-        params = {
-            "org": org,
-            "anonymized": ANONYMIZED_REASON,
-            "anonymized_sha": ANONYMIZED_SHA,
-            "anonymized_value": ANONYMIZED_STORED,
-        }
-        sql = _REDACTIONS.format(
-            served=SERVED_VALUE, quotes=QUOTES_DIGEST, terms=TERMS_DIGEST, ends=_REDACTION_ENDS
-        )
-        # The entries whose store's head may serve the version's value, with the key their
-        # records are read under once the stream ended (`_head_records`).
-        serving: list[tuple[dict[str, Any], tuple[str, str, str, str]]] = []
-        async for r in stream_rows(ch, sql, params):
-            at, head_sha, head_served = (
-                r.pop("redacted_at"),
-                r.pop("head_sha"),
-                r.pop("head_served"),
-            )
-            beside = {"head_quotes": r.pop("head_quotes"), "head_terms": r.pop("head_terms")}
-            ended, ended_at = r.pop("ended"), r.pop("ended_at")
-            key = _record_key(r)
-            entry = (
-                {"kind": "redaction", "at": _when(at), "org": org, **r}
-                | _head_keeps(r["sha"], head_sha, head_served, beside)
-                | {"ended_at": _when(ended_at) if ended else "", "head_records": []}
-            )
-            if entry["head_keeps"] or entry["head_value"]:
-                serving.append((entry, key))
-            else:
-                yield entry
-        heads = _KEPT_HEADS.format(served=SERVED_VALUE, quotes=QUOTES_DIGEST, terms=TERMS_DIGEST)
-        async for r in stream_rows(ch, heads, {"org": org, "reason": KEPT_REASON}):
-            key = _record_key(r)
-            serving.append((_kept_head_entry(org, r), key))
-        # A version and its copies on the key are entries of their own: one read a key.
-        records: dict[tuple[str, ...], list[str]] = {}
-        for entry, key in serving:
-            record_key = (entry["namespace"], *key)
-            if record_key not in records:
-                records[record_key] = await _head_records(ch, org, entry["namespace"], key)
-            yield entry | {"head_records": records[record_key]}
+        async for entry in _redaction_entries(ch, org):
+            yield entry
     async for r in stream_rows(ch, _BLACKLIST, {}):
         if kept(r["org"]):
             yield {"kind": "blacklist", "at": _when(r.pop("created_at")), **r}
@@ -684,6 +672,83 @@ async def _entries(
     async for r in stream_rows(ch, _REVOKED, {}):
         if kept(r["org"]):
             yield {"kind": "grant_revoke", "at": _when(r.pop("revoked_at")), **r}
+
+
+async def _redaction_entries(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
+    """The redaction entries of `org`, an earlier apply's kept heads among them, those whose
+    store's head may serve the version's value with the ids of that head's typed records."""
+    from server.cli.instance_export import stream_rows
+    from server.memory.domain.expire_reasons import (
+        ANONYMIZED_REASON,
+        ANONYMIZED_SHA,
+        ANONYMIZED_STORED,
+    )
+    from server.memory.store.redaction import QUOTES_DIGEST, TERMS_DIGEST
+    from server.memory.store.sql import SERVED_VALUE
+
+    params = {
+        "org": org,
+        "anonymized": ANONYMIZED_REASON,
+        "anonymized_sha": ANONYMIZED_SHA,
+        "anonymized_value": ANONYMIZED_STORED,
+    }
+    sql = _REDACTIONS.format(
+        served=SERVED_VALUE, quotes=QUOTES_DIGEST, terms=TERMS_DIGEST, ends=_REDACTION_ENDS
+    )
+    # The entries whose store's head may serve the version's value, with the key their
+    # records are read under once the stream ended (`_head_records`).
+    serving: list[tuple[dict[str, Any], tuple[str, str, str, str]]] = []
+    # Those whose key's head left by a move, with the row it names, read once the
+    # stream ended (`_moved_heads`).
+    moved: list[tuple[dict[str, Any], tuple[str, str]]] = []
+    async for r in stream_rows(ch, sql, params):
+        to = r.pop("moved_to")
+        if not r["head_sha"] and not r["head_served"] and to:
+            moved.append((r, (str(r["namespace"]), str(to))))
+            continue
+        entry, key = _redaction_entry(org, r)
+        if entry["head_keeps"] or entry["head_value"]:
+            serving.append((entry, key))
+        else:
+            yield entry
+    moved_heads = await _moved_heads(ch, org, {to for _, to in moved}) if moved else {}
+    for r, to in moved:
+        if (head := moved_heads.get(to)) is not None:
+            r |= {"head_sha": head["sha"], "head_served": head["served"]}
+            r |= {"head_quotes": head["quotes"], "head_terms": head["terms"]}
+        entry, _ = _redaction_entry(org, r)
+        if head is None or not (entry["head_keeps"] or entry["head_value"]):
+            yield entry
+        else:
+            # The typed records went with the move: the head's key holds them.
+            serving.append((entry, _record_key(dict(head))))
+    heads = _KEPT_HEADS.format(served=SERVED_VALUE, quotes=QUOTES_DIGEST, terms=TERMS_DIGEST)
+    async for r in stream_rows(ch, heads, {"org": org, "reason": KEPT_REASON}):
+        key = _record_key(r)
+        serving.append((_kept_head_entry(org, r), key))
+    # A version and its copies on the key are entries of their own: one read a key.
+    records: dict[tuple[str, ...], list[str]] = {}
+    for entry, key in serving:
+        record_key = (entry["namespace"], *key)
+        if record_key not in records:
+            records[record_key] = await _head_records(ch, org, entry["namespace"], key)
+        yield entry | {"head_records": records[record_key]}
+
+
+def _redaction_entry(
+    org: str, r: dict[str, Any]
+) -> tuple[dict[str, Any], tuple[str, str, str, str]]:
+    """A `_REDACTIONS` row's entry, with its key taken off it (`_record_key`)."""
+    at, head_sha, head_served = r.pop("redacted_at"), r.pop("head_sha"), r.pop("head_served")
+    beside = {"head_quotes": r.pop("head_quotes"), "head_terms": r.pop("head_terms")}
+    ended, ended_at = r.pop("ended"), r.pop("ended_at")
+    key = _record_key(r)
+    entry = (
+        {"kind": "redaction", "at": _when(at), "org": org, **r}
+        | _head_keeps(r["sha"], head_sha, head_served, beside)
+        | {"ended_at": _when(ended_at) if ended else "", "head_records": []}
+    )
+    return entry, key
 
 
 def _delete_entry(org: str, r: dict[str, Any]) -> dict[str, Any]:
@@ -766,10 +831,51 @@ def _head_keeps(
     return keeps | {k: v if serves else "" for k, v in beside.items()}
 
 
+async def _moved_heads(
+    ch: Any, org: str, starts: Collection[tuple[str, str]]
+) -> dict[tuple[str, str], dict[str, Any]]:
+    """The live head each `(namespace, memory id)` a move named leads to in the store, by
+    the rows of that id in its namespace: one live serves the value there, and a row that
+    left names the one it moved to in turn, if it did. A namespace restored from another
+    keeps its memory ids, so only the move's own namespace is read. One that leads to no
+    live head, deleted or gone, is left out."""
+    from server.core.repo_base import query_all_sliced
+    from server.memory.store.redaction import QUOTES_DIGEST, TERMS_DIGEST
+    from server.memory.store.sql import SERVED_VALUE
+
+    sql = _MOVED_TO.format(served=SERVED_VALUE, quotes=QUOTES_DIGEST, terms=TERMS_DIGEST)
+    live: dict[tuple[str, str], dict[str, Any]] = {}
+    moved: dict[tuple[str, str], set[tuple[str, str]]] = {}
+    frontier, seen = set(starts), set(starts)
+    while frontier:
+        found: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        params = {"org": org, "ids": sorted(frontier)}
+        for r in await query_all_sliced(ch, sql, params, "ids"):
+            found.setdefault((str(r["namespace"]), str(r["mid"])), []).append(r)
+        for at in frontier:
+            rows = found.get(at, [])
+            if head := next((r for r in rows if r["live"]), None):
+                live[at] = head
+            else:
+                moved[at] = {(at[0], str(r["moved_to"])) for r in rows if r["moved_to"]}
+        frontier = {to for tos in moved.values() for to in tos} - seen
+        seen |= frontier
+
+    def lead(at: tuple[str, str], path: set[tuple[str, str]]) -> dict[str, Any] | None:
+        if at in live:
+            return live[at]
+        tos = (to for to in moved.get(at, ()) if to not in path)
+        return next((h for to in tos if (h := lead(to, path | {to})) is not None), None)
+
+    return {at: head for at in starts if (head := lead(at, {at})) is not None}
+
+
 async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
     """The tombstones `_UNHASHED` reads whose value a point refusal of its own identity
     holds, or whose value a redaction replaced, a page at a time, each page's refusals
-    read once the page is read."""
+    read once the page is read. A redacted one cannot tell its value: it reads as a
+    delete, unless it is a move's to a row that leads to a live head in the store
+    (`_moved_heads`), which still serves what it moved."""
     from server.core.repo_base import query_all_sliced
     from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE
     from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
@@ -795,8 +901,15 @@ async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
         keys = {"org": org, "keys": [k for k, _ in page]}
         rows = await query_all_sliced(ch, _UNHASHED_HELD, keys, "keys")
         held = {(*(str(h[c]) for c in _UNHASHED_IDENTITY), str(h["digest"])) for h in rows}
+        for _, r in page:
+            r["moved_to"] = (str(r["namespace"]), str(r["moved_to"])) if r["moved_to"] else None
+        moves = {r["moved_to"] for _, r in page if r["scrubbed"] and r["moved_to"]}
+        kept = await _moved_heads(ch, org, moves) if moves else {}
         for k, r in page:
-            if r.pop("scrubbed") or k in held:
+            # A move to a row the store still serves removed nothing: the copy keeps it.
+            scrubbed = r.pop("scrubbed") and r.pop("moved_to") not in kept
+            r.pop("moved_to", None)
+            if scrubbed or k in held:
                 yield {**r, "memory_id": str(r["memory_id"])}
         if len(page) < _UNHASHED_PAGE:
             return
@@ -857,20 +970,20 @@ async def _open_sessions(
     of a session saga writes an `erasure.started` row before any step (`begin_erasure`,
     `run_saga`), and one whose receipt failed until the recovery worker abandoned it, or
     that the ledger dropped unfinished, has no `erasure.completed` row after its last
-    start. A start is closed by its own run's receipt, or one whose census is later than
-    it by more than the erasure ledger's bound on the clocks' skew (`LEDGER_CLOCK_MARGIN_S`
-    and a second), and another request's receipt stands for it only once it deletes no
-    more (`_SESSIONS_OPEN`). A completed row the ledger read holds closes them when its
-    census is that much later than the last start, stored to the second: the recovery
-    worker can run again a saga it listed before a run completed it, which writes its
-    start and its checkpoints on its own process's clock, and a checkpoint's version is
-    that clock's too, so one that trails sorts below the completed row, which stays the
-    saga's head while the run deletes; the run that completed it may have taken its
-    census before that start. Each names its org's `state` when the org is not active."""
+    start. A start is closed by its own run's receipt or failed row, or an apply's
+    receipt, and another request's receipt stands for it only once it deletes no more
+    (`_SESSIONS_OPEN`): a run stopped before either row, or paused, stays open. An older
+    build's start names no run, and is also closed by a receipt whose census is later
+    than it by more than the erasure ledger's bound on the clocks' skew
+    (`LEDGER_CLOCK_MARGIN_S` and a second); so are a saga's when every start of it left
+    open is such, by a completed row the ledger read holds whose census is that much
+    later than the last start, stored to the second. Each names its org's `state` when
+    the org is not active."""
     from server.cli.instance_export import stream_rows
     from server.core import org_names
     from server.erasure.app.ledger_reads import CENSUS_AFTER_START_S
     from server.erasure.domain.ledger_sql import SESSION_RUN_DAYS
+    from server.erasure.store.ledger import APPLY_ACTOR_PREFIX
 
     # The export refused an unfinished one: each is completed, by its last run's census.
     census = {str(r["id"]): _at(r["census_at"]) for r in held if r["census_at"]}
@@ -878,7 +991,7 @@ async def _open_sessions(
 
     def closed(r: dict[str, Any]) -> bool:
         done = census.get(str(r["id"]))
-        return done is not None and done >= _at(r["last_started"]) + skew
+        return not r["run_open"] and done is not None and done >= _at(r["last_started"]) + skew
 
     # A deleted org's sessions go with its deletion, which an operator runs again after a
     # restore from before it, and no request may name the org to close one. Read from the
@@ -888,6 +1001,7 @@ async def _open_sessions(
         "since": to_naive_utc(since),
         "run_days": SESSION_RUN_DAYS,
         "skew": CENSUS_AFTER_START_S,
+        "applier": APPLY_ACTOR_PREFIX,
     }
     return [
         {**r, "state": states.get(str(r["org"]))}
@@ -1018,10 +1132,9 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
         if open_ := await _open_sessions(ch, erasures, kept, await _starts_from(ch, record)):
             listed = ", ".join(_start_line(r) for r in open_)
             print(
-                "loom restore-carry: refused: session erasures have a start that neither "
-                "the erasure.completed audit row of its own run nor a receipt or completed "
-                "ledger row of the saga whose census is more than a minute after it "
-                f"closes: {listed}. "
+                "loom restore-carry: refused: session erasures have a start that no "
+                "erasure.completed or erasure.failed audit row of its own run, and no "
+                f"receipt of an apply, closes: {listed}. "
                 "Start the deployment, resume a suspended org, send `erasure.request` for "
                 "each session again until it completes from the time named on, when the "
                 "started saga deletes no more (for one that completed, it also removes the "
@@ -1837,7 +1950,8 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     key's head, the write that replaced it lost with the restore, it is scrubbed in place
     with its derived rows, unless the store's head still serves its text, which a
     redaction leaves: then only what the redaction cleared beside the value that the
-    store's head does not hold the same of, and the version's typed records it deleted
+    store's head does not hold the same of, the version's typed records it deleted, and
+    the key's cached answers and precedents, which it deleted whatever it cleared
     (`_scrub_beside`)."""
     import server.memory.store as memory_repo
     from server.memory.app.curation import redact_version_with_copies
@@ -1865,9 +1979,7 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
         if head is None:
             return "skipped: the copy does not hold the version"
         records = await _records_dropped(run, e, head)
-        if quotes or terms or records:
-            return await _scrub_beside(run, e, head, quotes=quotes, terms=terms, records=records)
-        return "skipped: the copy's head, whose text the store's head still serves"
+        return await _scrub_beside(run, e, head, quotes=quotes, terms=terms, records=records)
     if not run.apply:
         run.redactions.add(_call(e))
         return WOULD
@@ -1913,10 +2025,12 @@ async def _scrub_beside(
     value: the value stays, and of what the redaction cleared beside it, its quotes
     (evidence and rejection reason) and its terms, which equal values need not share, the
     part the copy's head holds other than the store's head is cleared, and the typed
-    `records` of the version it deleted are deleted. So are the cached answers and
-    precedents of the key, which `memory.redact` deleted. The version's `memory.redact`
-    row is written before the head's rows, which a run again reads: a repeated row is
-    harmless, a missing one is not."""
+    `records` of the version it deleted are deleted. The cached answers and precedents of
+    the key, which `memory.redact` deleted, are deleted with none of those left: a copy
+    holds those of its backup, and an apply of the record again deletes those written
+    since. The version's `memory.redact` row is written before the head's rows, which a
+    run again reads: a repeated row is harmless, a missing one is not, and a later export
+    carries the head by it (`_KEPT_HEADS`)."""
     import server.memory.store as memory_repo
     from server.core import namespace_write_marks
     from server.memory.app.curation import record_schemas
@@ -2108,14 +2222,18 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     a census of the copy. A copy from after that run's census, which found the session
     empty, holds its deletes and the turns written since, which it kept: no step runs,
     and its receipt and completed row are written (`saga.complete_session_carried`). A
-    completed row of a session saga from before the point stands only for a last run
-    from before it (`_last_run_before_point`)."""
+    completed row of a session saga from before the point stands only for its last run
+    (`_last_run_in_copy`)."""
     from server.erasure.app.saga import audit_namespace, complete_session_carried
     from server.erasure.store.ledger import trusted_row
 
     org, erasure_id = str(e["org"]), str(e["id"])
     trusted = await trusted_row(org, erasure_id, before=run.point, actor=run.actor, ch=run.ch)
-    if trusted is not None and trusted["status"] == "completed" and _last_run_before_point(run, e):
+    if (
+        trusted is not None
+        and trusted["status"] == "completed"
+        and _last_run_in_copy(run, e, trusted)
+    ):
         return "skipped: completed in the copy"
     # The live ledger leaves out a request older than its window, an apply's rows too.
     applied = {"id": erasure_id, "org": org, "actor": run.actor}
@@ -2166,18 +2284,26 @@ def _verified_before_point(
     return verified_at
 
 
-def _last_run_before_point(run: _Apply, e: dict[str, Any]) -> bool:
+def _last_run_in_copy(run: _Apply, e: dict[str, Any], trusted: dict[str, Any]) -> bool:
     """Whether the copy holds what the last run of erasure `e` deleted, so that its
-    completed row from before the point stands for that run. Every saga but a session's
-    fences its scope's writes. A session saga fences none, and the recovery worker can
-    resume one it listed before a run completed it: that later run deletes the turns
-    written since. The copy holds its deletes when the last census is before the point.
-    With no census time in the file (a receipt of it names none, or the audit log holds
-    no receipt of a saga the ledger holds), the erasure's time there, which follows
-    every census, stands for it."""
+    completed row from before the point, `trusted`, stands for that run. Every saga but a
+    session's fences its scope's writes. A session saga fences none, and the recovery
+    worker can resume one it listed before a run completed it: that later run deletes the
+    turns written since. The copy holds its deletes when its completed row is that run's,
+    its census the last receipt's, to the second as the ledger stores it: the row follows
+    the census, which saw the deletes land, and `trusted_row` reads it from before the
+    point as it does every saga's. It holds them too when the last census is before the
+    point less the clocks' skew. With no census time in the file (a receipt of it names
+    none, or the audit log holds no receipt of a saga the ledger holds), the erasure's
+    time there, which follows every census, stands for it."""
     if e["scope_type"] != "session":
         return True
-    return _before_point(run, datetime.fromisoformat(e.get("verified_at") or e["at"]))
+    census = e.get("verified_at")
+    if census and trusted["verified_at"] is not None:
+        last = datetime.fromisoformat(census).replace(microsecond=0)
+        if as_aware_utc(trusted["verified_at"]) == last:
+            return True
+    return _before_point(run, datetime.fromisoformat(census or e["at"]))
 
 
 def _before_point(run: _Apply, at: datetime) -> bool:

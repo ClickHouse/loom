@@ -80,12 +80,6 @@ class LedgerRow(ResumeRow):
     census: str
 
 
-class FailedRow(LedgerRow):
-    """A failed saga with when its last run checkpointed, for `loom erasure-re-verify`."""
-
-    last_checkpoint_at: datetime
-
-
 class RequestStatusRow(TypedDict):
     """The current state of one saga, for `erasure.status`; `census` is '' until a
     census counted every store."""

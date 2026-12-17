@@ -508,9 +508,10 @@ async def test_a_session_saga_writes_its_receipt_before_its_completed_row(
     receipt is its only record: written before the completed row, and one not written
     fails the run, which the recovery worker runs again. It names the time the census
     found the session empty, as the completed row does: a turn written after it stays.
-    Each run's start and receipt name that run: the request's id for the run after
-    `begin_erasure`, a fresh one for the recovery worker's run again, so the first run's
-    receipt does not close the later run's start (`restore_carry._SESSIONS_OPEN`)."""
+    Each run's start, receipt and failed row name that run: the request's id for the run
+    after `begin_erasure`, a fresh one for the recovery worker's run again, so the first
+    run's rows close its own start and not the later run's
+    (`restore_carry._SESSIONS_OPEN`)."""
     saga_runner(monkeypatch)
     written: list[str] = []
     receipts: list[dict[str, Any]] = []
@@ -532,8 +533,16 @@ async def test_a_session_saga_writes_its_receipt_before_its_completed_row(
             receipts.append(kw["subject"])
         return ""
 
+    failed_runs: list[str] = []
+
+    async def best_effort(event_type: str, **kw: Any) -> str:
+        if event_type == "erasure.failed":
+            failed_runs.append(kw["subject"]["run"])
+        return ""
+
     monkeypatch.setattr(erasure_ledger, "insert_request_checkpoint", checkpoint_row)
     monkeypatch.setattr(saga.audit, "emit_strict", receipt)
+    monkeypatch.setattr(saga.audit, "emit", best_effort)
     input, row, erasure_id, now = await saga.begin_erasure(_request(_scope(), purge=True))
     out = await saga.run_saga(
         input=input,
@@ -545,6 +554,7 @@ async def test_a_session_saga_writes_its_receipt_before_its_completed_row(
     )
     assert out.status == "failed" and str(out.failure_reason).startswith("audit.receipt: ")
     assert "completed" not in written and written[-1] == "failed"
+    assert failed_runs == [erasure_id]
     assert written[:2] == ["erasure.started", "in_progress"]
     down[0] = False
     written.clear()
@@ -573,9 +583,8 @@ async def test_a_session_saga_s_run_again_checkpoints_after_its_start(
 ) -> None:
     """A run again writes its start, then an `in_progress` checkpoint, before any step:
     a run stopped in its first step leaves a last checkpoint after its start, which the
-    recovery worker and `loom erasure-re-verify --resume` wait out
-    (`restore_carry._SESSIONS_OPEN`). A checkpoint not written fails the run before any
-    step, and its failed row follows the start."""
+    recovery worker waits out. A checkpoint not written fails the run before any step,
+    and its failed row follows the start."""
     saga_runner(monkeypatch)
     events: list[tuple[str, ...]] = []
     down = [True]
