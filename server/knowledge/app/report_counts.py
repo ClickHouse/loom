@@ -24,17 +24,19 @@ from server.knowledge.store import reports as store
 
 @dataclass(frozen=True, slots=True)
 class OpenReportCounts:
-    """The open reports of a namespace by kind, and when the oldest was filed: the stored
-    time, a naive datetime in UTC, None when no report is open."""
+    """The open reports of a namespace by kind, removal requests (`remove`) included, and
+    when the oldest was filed: the stored time, a naive datetime in UTC, None when no
+    report is open."""
 
     missing: int
     incorrect: int
     outdated: int
+    remove: int
     oldest_at: datetime | None
 
     @property
     def total(self) -> int:
-        return self.missing + self.incorrect + self.outdated
+        return self.missing + self.incorrect + self.outdated + self.remove
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,12 +71,13 @@ class ReportedTargets:
 
 async def open_report_counts(org: str, namespace: str) -> OpenReportCounts:
     """The namespace's open reports by kind. A namespace with no report, or one that does
-    not exist, answers three zeros and no time."""
+    not exist, answers zeros and no time."""
     row = await store.open_counts(org, namespace)
     return OpenReportCounts(
         missing=int(row["missing"]),
         incorrect=int(row["incorrect"]),
         outdated=int(row["outdated"]),
+        remove=int(row["remove"]),
         oldest_at=row["oldest_at"],
     )
 

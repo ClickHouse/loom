@@ -6,6 +6,7 @@ from typing import Annotated, Final, Literal
 
 from pydantic import BaseModel, Field
 
+from server.code.domain.index.remote import RepoReference
 from server.code.domain.run_links import PR_NUMBER_MAX
 from server.memory.domain.pr_block import MAX_BODY_CHARS, Stage
 from server.memory.domain.pr_block_select import ELSEWHERE_PRS_MAX, RemovedWhy, RunsFrom
@@ -30,7 +31,7 @@ class DecisionPrBlockInput(BaseModel):
     namespace: str
     # The repository, `host/owner/name` or `repo:<id>`; default the request's X-Loom-Repo
     # header.
-    repo: str = Field(default="", max_length=REF_MAX)
+    repo: RepoReference = Field(default="", max_length=REF_MAX)
     # The PR's number; 0 before the PR exists.
     pr_number: int = Field(default=0, ge=0, le=PR_NUMBER_MAX)
     # A run whose decisions go in; default the run the X-Loom-Run-Id header claims.

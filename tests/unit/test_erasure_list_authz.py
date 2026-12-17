@@ -156,8 +156,9 @@ _SAGAS = [
 ]
 
 
-async def _listed(monkeypatch, auth, *, hidden=(), member=()) -> list[str]:
-    """The scope values of `_SAGAS` that `auth`'s erasure.list rows keep."""
+async def _listed(monkeypatch, auth, *, hidden=(), member=(), sagas=None) -> list[str]:
+    """The scope values of `sagas` (`_SAGAS` by default) that `auth`'s erasure.list rows
+    keep."""
     import server.auth.context as ctx
     from server.auth import sharing
     from server.erasure.app import handlers as h
@@ -182,7 +183,7 @@ async def _listed(monkeypatch, auth, *, hidden=(), member=()) -> list[str]:
         " tupleElement(s, 2) AS scope_value, tupleElement(s, 3) AS requester"
         " FROM (SELECT arrayJoin({sagas:Array(Tuple(String, String, String))}) AS s))"
         f" WHERE 1 {where}",
-        {**params, "sagas": _SAGAS},
+        {**params, "sagas": sagas or _SAGAS},
     )
     return sorted(r["scope_value"] for r in rows)
 
@@ -206,3 +207,261 @@ async def test_requester_lists_own_session_deletes(monkeypatch):
     assert await _listed(monkeypatch, member, member=["mine"]) == own
     wildcard = _auth("bob", ("*",), (Role.VIEWER,))
     assert await _listed(monkeypatch, wildcard, hidden=["vault"]) == own
+
+
+def _rows_ch(monkeypatch, seen: list[str] | None = None) -> None:
+    import server.core.ch as chmod
+
+    class _Rows(_CH):
+        async def query_all(self, sql, *a, **k):
+            if seen is not None:
+                seen.append(sql)
+            return []
+
+    monkeypatch.setattr(chmod, "get_client", lambda: _Rows())
+
+
+@pytest.mark.asyncio
+async def test_a_person_cursor_fits_only_that_persons_list(monkeypatch) -> None:
+    """A cursor issued for one email's list is refused on another's; a cursor of a list
+    without an email keeps the scope it always had, so an older build's cursor reads on."""
+    from datetime import UTC, datetime
+
+    import server.auth.context as ctx
+    from server.core.cursors import encode_bound_cursor
+    from server.core.errors import ValidationError
+    from server.erasure.api.erasure import ErasureListInput
+    from server.erasure.app import handlers as h
+    from server.erasure.domain.person_hash import person_hash
+
+    monkeypatch.setattr(ctx, "current_auth", lambda: None)
+    _rows_ch(monkeypatch)
+    at = datetime(2026, 5, 1, tzinfo=UTC)
+    ana = person_hash("dev", "email", "ana@acme.com")
+    issued = encode_bound_cursor(("erasure.list", "dev", "", ana), at, "x")
+    ok = ErasureListInput(org="dev", person_email="Ana@Acme.com", cursor=issued)
+    assert (await h.handle_erasure_list(ok)).rows == []
+    other = ErasureListInput(org="dev", person_email="ben@acme.com", cursor=issued)
+    with pytest.raises(ValidationError):
+        await h.handle_erasure_list(other)
+    plain = encode_bound_cursor(("erasure.list", "dev", ""), at, "x")
+    assert (await h.handle_erasure_list(ErasureListInput(org="dev", cursor=plain))).rows == []
+    with pytest.raises(ValidationError):
+        await h.handle_erasure_list(ErasureListInput(org="dev", cursor=issued))
+
+
+@pytest.mark.asyncio
+async def test_a_person_list_reads_the_admin_namespaces_once(monkeypatch) -> None:
+    """A namespace admin's person list reuses the admin namespaces its scope read."""
+    import server.auth.context as ctx
+    from server.erasure.api.erasure import ErasureListInput
+    from server.erasure.app import handlers as h
+
+    monkeypatch.setattr(ctx, "current_auth", lambda: _auth("ana", ("eng",), (Role.ADMIN,)))
+
+    async def _members(org):
+        return ["eng"]
+
+    async def _hidden(org):
+        return []
+
+    reads: list[str] = []
+
+    async def _admins(org):
+        reads.append(org)
+        return ["eng"]
+
+    async def _view(auth, org, hidden, params):
+        return ""
+
+    monkeypatch.setattr(ctx, "rollup_member_namespaces", _members)
+    monkeypatch.setattr(ctx, "restricted_namespaces_hidden_from", _hidden)
+    monkeypatch.setattr(h, "_admin_namespaces", _admins)
+    monkeypatch.setattr(h, "_speaker_view", _view)
+    seen: list[str] = []
+    _rows_ch(monkeypatch, seen)
+    out = await h.handle_erasure_list(ErasureListInput(org="dev", person_email="ana@acme.com"))
+    assert out.rows == []
+    assert reads == ["dev"]
+    assert seen and "{person:String}" in seen[0]
+
+
+# ---- speaker sagas: listed exactly when erasure.status serves them ----
+
+_COL_READ = "col-team"  # a collection every caller below may read
+_COL_OTHER = "col-board"  # one none of them may
+# A speaker saga's stored scope per namespace set; R is restricted and hidden from every
+# caller below. The last is a scope that does not parse.
+_SPEAKER_SCOPES = [
+    ["A"],
+    ["B"],
+    ["A", "R"],
+    ["A", "B"],
+    ["A", _COL_READ],
+    ["A", _COL_OTHER],
+    None,
+]
+_SPEAKER_CALLERS = {
+    "org_admin": (_auth("ops", ("*",), (Role.ORG_ADMIN,)), set(), []),
+    "platform_admin": (_auth("root", ("*",), (Role.PLATFORM_ADMIN,)), set(), []),
+    "wildcard_admin": (_auth("svc", ("*",), (Role.ADMIN,)), {"A", "B", _COL_READ}, []),
+    "admin_of_a": (_auth("ana", ("A",), (Role.ADMIN,)), {"A"}, ["A"]),
+    "admin_of_a_and_b": (
+        AuthInfo(
+            subject="sa:bot",
+            org="dev",
+            namespaces=("A", "B"),
+            roles=(Role.ADMIN,),
+            is_service_account=True,
+            ns_roles=(("A", "admin"), ("B", "admin")),
+        ),
+        {"A", "B"},
+        ["A", "B"],
+    ),
+    "viewer_of_a": (_auth("vic", ("A",), (Role.VIEWER,)), set(), ["A"]),
+}
+
+
+def _speaker_value(namespaces: list[str] | None) -> str:
+    from tests.unit import speaker_world as sw
+
+    if namespaces is None:
+        return '{"v": 2, "namespaces": '
+    return sw.stored(sw.request(namespaces=namespaces))
+
+
+def _speaker_world(monkeypatch, who: str) -> None:
+    import server.auth.context as ctx
+    from server.auth import authz, sharing
+
+    auth, admin_of, member = _SPEAKER_CALLERS[who]
+
+    async def _hidden(org):
+        return ["R"]
+
+    async def _member(org):
+        return list(member)
+
+    async def _readable(auth, org):
+        return [_COL_READ]
+
+    async def _row_in_scope(org, ns, role, **_k):
+        assert role is Role.ADMIN
+        return ns in admin_of
+
+    monkeypatch.setattr(ctx, "current_auth", lambda: auth)
+    monkeypatch.setattr(ctx, "restricted_namespaces_hidden_from", _hidden)
+    monkeypatch.setattr(ctx, "rollup_member_namespaces", _member)
+    monkeypatch.setattr(sharing, "readable", _readable)
+    monkeypatch.setattr(authz, "row_in_scope", _row_in_scope)
+
+
+async def _served(namespaces: list[str] | None) -> bool:
+    from server.erasure.app import handlers as h
+
+    row = {"org": "dev", "scope_type": "speaker", "scope_value": _speaker_value(namespaces)}
+    return await h._authorize_status_read(row)
+
+
+# What erasure.status serves each caller, per scope of `_SPEAKER_SCOPES`: an org-wide admin
+# by its view alone (R hidden, the unreadable collection refused, a platform admin reads
+# every collection), an admin of a scope namespace when its view reaches all of them.
+_SERVED = {
+    "org_admin": [True, True, False, True, True, False, True],
+    "platform_admin": [True, True, False, True, True, True, True],
+    "wildcard_admin": [True, True, False, True, True, False, False],
+    "admin_of_a": [True, False, False, True, True, False, False],
+    "admin_of_a_and_b": [True, True, False, True, True, False, False],
+    "viewer_of_a": [False, False, False, False, False, False, False],
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("who", sorted(_SPEAKER_CALLERS))
+async def test_the_status_of_a_speaker_saga_is_served_by_saga_visible(monkeypatch, who) -> None:
+    _speaker_world(monkeypatch, who)
+    assert [await _served(ns) for ns in _SPEAKER_SCOPES] == _SERVED[who]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("who", sorted(_SPEAKER_CALLERS))
+async def test_a_speaker_saga_is_listed_exactly_when_its_status_is_served(monkeypatch, who) -> None:
+    """`_list_scope`'s SQL is `saga_visible`'s set form: a saga is listed to a caller
+    exactly when erasure.status serves it to them."""
+    from server.erasure.app import handlers as h
+    from tests.unit.clickhouse_local import LocalCH
+
+    _speaker_world(monkeypatch, who)
+    sagas = [("speaker", _speaker_value(ns), "human:ops") for ns in _SPEAKER_SCOPES]
+    scope = await h._list_scope("dev")
+    listed: set[str] = set()
+    if scope is not None:
+        where, params = scope
+        rows = await LocalCH().query_all(
+            "SELECT scope_value FROM (SELECT tupleElement(s, 1) AS scope_type,"
+            " tupleElement(s, 2) AS scope_value, tupleElement(s, 3) AS requester"
+            " FROM (SELECT arrayJoin({sagas:Array(Tuple(String, String, String))}) AS s))"
+            f" WHERE 1 {where}",
+            {**params, "sagas": sagas},
+        )
+        listed = {r["scope_value"] for r in rows}
+    assert [v in listed for _, v, _ in sagas] == _SERVED[who]
+
+
+@pytest.mark.asyncio
+async def test_a_speaker_saga_naming_a_hidden_namespace_or_unreadable_collection_is_not_listed(
+    monkeypatch,
+) -> None:
+    """Without clickhouse-local: the list binds the caller's hidden namespaces and readable
+    collections to the speaker terms, for an org admin and a namespace admin alike."""
+    from server.erasure.app import handlers as h
+
+    for who in ("org_admin", "admin_of_a"):
+        _speaker_world(monkeypatch, who)
+        where, params = await h._list_scope("dev")
+        assert "{sp_hidden:Array(String)}" in where and params["sp_hidden"] == ["R"], who
+        assert params["sp_col_readable"] == [_COL_READ] and params["sp_col_prefix"] == "col-"
+    _speaker_world(monkeypatch, "platform_admin")
+    where, params = await h._list_scope("dev")
+    assert params["sp_hidden"] == ["R"] and "sp_col_readable" not in params
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_list_hides_the_sagas_of_more_hidden_namespaces_than_one_parameter_carries(
+    monkeypatch,
+):
+    """1,100 hidden names, longer together than one parameter may be: the scope binds
+    them, for the namespace and session terms and for the speaker term, in parameters
+    that each fit and together hold every name once, and the fragment leaves out the
+    namespace saga, the session saga and the speaker saga of the first hidden name and of
+    the last, keeping those of a readable namespace. Fails when a list is bound whole,
+    and when a term reads part of it."""
+    from server.core.ch_params import fits
+    from server.erasure.app import handlers as h
+
+    many = [f"r{i:063d}" for i in range(1100)]
+    kept = [
+        ("namespace", "mine", "human:ops"),
+        ("session", _session("mine", "s1"), "human:bob"),
+        ("speaker", _speaker_value(["mine"]), "human:ops"),
+    ]
+    sagas = list(kept)
+    for name in (many[0], many[-1]):
+        sagas += [
+            ("namespace", name, "human:ops"),
+            ("session", _session(name, "s9"), "human:bob"),
+            ("speaker", _speaker_value(["mine", name]), "human:ops"),
+        ]
+    org_admin = _auth("ops", ("*",), (Role.ORG_ADMIN,))
+    listed = await _listed(monkeypatch, org_admin, hidden=many, sagas=sagas)
+    assert listed == sorted(value for _, value, _ in kept)
+
+    _, params = await h._list_scope("dev")
+    assert not fits(many)
+    for name in ("hidden", "sp_hidden"):
+        assert [key for key in params if key.startswith(name)] == [name, f"{name}_1"]
+        bound = [params[name], params[f"{name}_1"]]
+        assert all(fits(part) for part in bound)
+        assert [n for part in bound for n in part] == many

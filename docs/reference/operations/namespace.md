@@ -326,9 +326,9 @@ Drop the caller's grant on a namespace.
 
 ## `namespace.list`
 
-Enumerate every namespace the caller can see (own + granted + public).
+List the org's namespaces with their settings, but for the collections and the restricted namespaces the caller cannot read.
 
-`POST /v1/namespace.list` · not served over MCP · role `org_admin` · idempotent
+`POST /v1/namespace.list` · not served over MCP · role `org_admin` · idempotent, no replay
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -340,7 +340,7 @@ Enumerate every namespace the caller can see (own + granted + public).
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `rows` | `list[_NamespaceEntry]` | The org's registry rows matching the filters, in namespace-name order. |
+| `rows` | `list[_NamespaceEntry]` | The org's registry rows matching the filters, in namespace-name order, but for the collections and the restricted namespaces the caller cannot read. |
 | `next_cursor` | `str \| None` | Pass as `cursor` for the next page; None when this page is the last. |
 | `truncated` | `bool` | True when more rows follow this page (`next_cursor` is set). |
 
@@ -533,7 +533,7 @@ Restore a snapshot payload into a target namespace.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `restored` | `bool` | False when this `snapshot_id` was already restored into the target (nothing written). |
-| `publication_pending` | `bool` | Some memories this call wrote are committed but not yet searchable (Postgres authority): the delivery worker publishes them, and a search waits for it. |
+| `publication_pending` | `bool` | Some memories this call wrote are committed but ClickHouse does not hold them yet (Postgres authority): the delivery worker publishes them. |
 | `target_namespace` | `str` | The namespace written to (echoes the request). |
 | `snapshot_id` | `str` | The restored payload's id. |
 | `counts` | `dict[str, int]` | `memories`, `types` and `grants` as the payload counted them, and `erased_skipped`, how many of its memories an erasure had removed from the target (always 0 under ClickHouse); on a replay, the counts its first restore recorded. |

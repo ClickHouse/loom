@@ -20,6 +20,8 @@ from server.code.domain.index.remote import written_ref
 from server.code.store.index import CodeRepo
 from server.core.error_summary import error_summary
 from server.core.errors import NotFoundError, OverloadedError, ValidationError
+from server.identity.app.policy_gate import gate_row
+from server.identity.app.request_scope import request_narrowed
 from server.knowledge.app import code_drafts, document_rules
 from server.knowledge.app import drafts as drafts_app
 from server.knowledge.app.code_drafts import CodeDraftState
@@ -34,6 +36,7 @@ async def handle_code_draft_targets(input: CodeDraftTargetsInput) -> CodeDraftTa
     rr = await repo_scope.readable_repository(org, repo=input.repo, namespace="", files_row=True)
     if rr is None:
         raise NotFoundError(f"No repository {written_ref(input.repo)} here, or you can't read it.")
+    await gate_row("code.draft_targets")
     trunk, label = rr.repository.code_namespace, rr.repository.name
     try:
         path = dd.normalize_path(input.path)
@@ -77,7 +80,8 @@ async def handle_code_draft_targets(input: CodeDraftTargetsInput) -> CodeDraftTa
     return CodeDraftTargetsOutput(
         repo=label,
         namespace=trunk,
-        may_draft=reach,
+        # `code.draft_doc` refuses a token narrowed below the namespace.
+        may_draft=reach and not request_narrowed(),
         targets=[
             _target(trunk, label, s, kind, n, uri, states)
             for (s, kind, n), uri in zip(kept, uris, strict=True)

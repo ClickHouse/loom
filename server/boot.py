@@ -407,18 +407,23 @@ async def start_postgres(ch: Any) -> None:
     migrations, check its commit durability (`pg_profile.start`) and add the memory
     journal's partitions ahead (`pg_journal.prepare`). Before the ClickHouse migrations:
     their fence, the provider configuration lock, is a `loom.leases` row, and Postgres's
-    own migrations take no lease."""
+    own migrations take no lease. Then each delivery an older build wrote is pointed at a
+    journal copy of its revision (`pg_memory.point_old_deliveries`), before this process's
+    workers start, and the scratch table of a reconcile cut off is dropped
+    (`restore_backlog.drop_leftover`) before an erasure can run."""
     from server.core import pg, pg_profile
 
     global SKIPPED_PG_MIGRATIONS
     if pg.enabled():
-        from server.memory.store import pg_journal
+        from server.memory.store import pg_journal, pg_memory, restore_backlog
 
         await pg_profile.check_recorded_deployment(ch)
         SKIPPED_PG_MIGRATIONS = tuple(f"pg:{name}" for name in await pg_profile.start())
         # Each commit writes its journal row into its hour's partition: the hours ahead
         # exist before this process's first commit, whether a worker keeps them or not.
         await pg_journal.prepare()
+        await pg_memory.point_old_deliveries()
+        await restore_backlog.drop_leftover(ch)
 
 
 async def require_storage_authority(ch: Any) -> None:
@@ -484,10 +489,43 @@ def _learnings_copied(ch: Any, unfinished: Unfinished) -> Step:
     return learnings_boot.mode_step(ch)
 
 
+def _knowledge_schema_checks(ch: Any, unfinished: Unfinished) -> Step:
+    from server.knowledge.app import schema_checks_boot
+
+    return schema_checks_boot.mode_step(ch, unfinished)
+
+
+def _copy_vector_state(ch: Any, unfinished: Unfinished) -> Step:
+    from server.knowledge.app import vector_state_boot
+
+    return vector_state_boot.mode_step(ch, unfinished)
+
+
+def _copy_auth_attempts(ch: Any, unfinished: Unfinished) -> Step:
+    from server.auth import attempts
+
+    return attempts.copy_step(ch)
+
+
+def _copy_signin_state(ch: Any, unfinished: Unfinished) -> Step:
+    from server.auth import claims
+
+    return claims.copy_step(ch)
+
+
+def _memory_extraction_queue(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import extraction_boot
+
+    return extraction_boot.mode_step(ch, unfinished)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order a boot runs
 # them: each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, importing its plane's module itself. The CLI refuses
-# to run a saga until each has passed (`server.cli._ch.check_mode_steps`).
+# to run a saga until each has passed (`server.cli._ch.check_mode_steps`). A step named
+# `table_copied:<table>` copies the ClickHouse table <table>, which no server statement but
+# org deletion's reads or writes once the step passed (the Postgres-mode integration runs
+# check it, tests/integration/_moved_tables.py).
 MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
     "queue_carried:delete_version_checks": _carry_delete_version_checks,
     # The run-id claims Keeper holds, then the KeeperMap emptied.
@@ -495,32 +533,48 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
     "queue_carried:knowledge_uploads": _carry_knowledge_uploads,
     # The learnings queue, whose ClickHouse rows stay.
     "learnings_copied": _learnings_copied,
+    "heads_copied:knowledge_schema_checks": _knowledge_schema_checks,
+    # The document vector index state, before a worker's orphan sweep reads its method rows.
+    "state_copied:chunk_vector_state": _copy_vector_state,
+    "table_copied:auth_attempts": _copy_auth_attempts,
+    # The sign-in state keys Keeper holds, then the KeeperMap emptied.
+    "table_copied:oauth_signin_state": _copy_signin_state,
+    # The deferred extraction requests, then the ClickHouse queue emptied.
+    "queue_carried:memory_extraction_queue": _memory_extraction_queue,
 }
 
 
-async def carry_moved_queues(ch: Any) -> None:
+async def carry_moved_queues(ch: Any) -> list[str]:
     """Under the Postgres authority, each step of `MODE_STEPS` that has not passed, before
-    this process or a workers child it starts serves: a step carries the rows still owed of
-    a table this build moved to Postgres, and may then empty that table. The erasure
-    ledger's sagas not completed are read once and handed to each step, which leaves their
-    scopes' rows out unless it orders itself against erasure another way. Under the
-    ClickHouse authority, nothing."""
+    this process or a workers child it starts serves, or in `loom migrate` before any
+    process serves: a step carries the rows still owed of a table this build moved to
+    Postgres, and may then empty that table or leave its rows frozen. The erasure ledger's
+    sagas not completed are read once and handed to each step, which leaves their scopes'
+    rows out unless it orders itself against erasure another way or says why it copies
+    them. The names of the steps it ran: none under the ClickHouse authority."""
     from server.core import mode_steps, pg
     from server.core.ch import query_tag
 
     if not pg.enabled() or not MODE_STEPS:
-        return
+        return []
     with query_tag("boot.mode_steps"):
         pending = await mode_steps.open_steps(list(MODE_STEPS))
         if not pending:
-            return
+            return []
         from server.erasure.domain.scopes import unfinished
         from server.erasure.store import pg_ledger
 
         left_out = unfinished(await pg_ledger.uncompleted_scopes())
     for name in pending:
         with query_tag(f"boot.{name}"):
-            await mode_steps.run_once(name, MODE_STEPS[name](ch, left_out))
+            try:
+                await mode_steps.run_once(name, MODE_STEPS[name](ch, left_out))
+            except Exception as e:
+                # A driver's error rarely names the table: the note names the step in a
+                # boot's traceback and in `loom migrate`'s error.
+                e.add_note(f"the one-time step {name}")
+                raise
+    return pending
 
 
 async def open_storage_authority() -> None:
@@ -586,9 +640,18 @@ async def _fenced_boot_migrations(
     if not enabled:
         return run_boot_migrations_if_enabled(migrate, enabled=False, pending=pending)
     if not pending():
-        # A no-op restart performs no DDL and needs no provider Keeper lock.
+        # A no-op restart applies no migration and needs no provider Keeper lock.
         # In particular, never turn an advisory/fail-open ledger probe into
         # permission to invoke a migration runner that could apply changes.
+        from server.core import pg
+
+        if pg.enabled():
+            # the code-link queue's view, when a ClickHouse restore brought it back or the
+            # link worker failed to drop it: two reads, and the drop when it is due, whose
+            # wait for the replicas is short (`link_queue_view.STEP_WAIT_S`)
+            from server.core.schema.migrate import drop_link_queue_view
+
+            await asyncio.to_thread(drop_link_queue_view)
         return 0
     from server.insights.app.provider_barrier import enroll_before_migrations
 

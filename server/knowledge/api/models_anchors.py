@@ -560,7 +560,7 @@ class CheckStateOut(BaseModel):
     """One repository's check: whether Loom has checked its documents' anchors against
     its indexed code."""
 
-    # The repository's id (10 hex); the reference as sent when it is unknown.
+    # The repository's id (10 hex); the reference as read when it is unknown.
     repo: str
     # `checked` (marks follow the code up to `checked_commit`), `behind` (the check trails
     # the indexed code by more than 30 minutes), `failing` (the last checks failed),

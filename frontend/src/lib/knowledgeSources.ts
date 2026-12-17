@@ -144,6 +144,20 @@ export interface RetentionByType {
   other_document?: number;
 }
 
+/** A recording source's Zoom check: Loom asked Zoom about each transcript it holds, the
+ *  evidence deleting what Zoom deleted is turned on against. `stale`: done more than 7 days
+ *  ago. A later server may send another state. */
+export interface StoreCheck {
+  state: "none" | "running" | "done" | "failed" | "stale" | (string & {});
+  checked: number;
+  total: number;
+  missing_at_store: number;
+  started_at?: string | null;
+  finished_at?: string | null;
+  usable_until?: string | null;
+  error: string;
+}
+
 /** What a retention change deletes for good when it applies, counted as of `as_of`. */
 export interface WouldDelete {
   documents: number;
@@ -159,6 +173,8 @@ export interface WouldDelete {
   as_of: string;
   expires_at: string;
   preview_sha256: string;
+  /** Turning deletion of what Zoom deleted on: the check these documents come from. */
+  store_check?: StoreCheck | null;
 }
 
 /** A confirmed change that deletes a source's documents when its hour has passed.
@@ -263,6 +279,11 @@ export interface KnowledgeSource {
   /** A recording source: whether citations of its transcripts carry the Zoom share link;
    *  false for any other source, absent from an older server. */
   recording_links?: boolean;
+  /** A recording source: whether Loom deletes its copies of transcripts Zoom deleted;
+   *  false for any other source, absent from an older server. */
+  follow_store?: boolean;
+  /** A recording source's Zoom check, answered to a namespace admin alone. */
+  store_check?: StoreCheck | null;
   /** A recording source: whether its credential reads meeting participants, and when
    *  "unavailable", the scope it lacks; "" for any other source. */
   participants?: "" | "available" | "unavailable";
@@ -308,6 +329,9 @@ export interface KnowledgeSource {
   channels?: KnowledgeSourceChannel[];
   backfill_days?: number | null;
   notice?: string;
+  /** A slack source's opt-out reaction, the emoji name without colons; "" when none and on
+   *  any other kind, absent from an older server. */
+  optout_reaction?: string;
   created_by: string;
   created_at: string;
   sync: KnowledgeSourceSync;
@@ -979,7 +1003,7 @@ export function isRuleChange(change: Pick<PendingChange, "cause">): boolean {
 /** The kinds whose sync checks every listed item against retention before it is fetched,
  *  as the server's `source_controls.RETENTION_KINDS` says (tests/unit/test_source_retention_words.py
  *  keeps the two equal): the server refuses retention on another kind (`kind_not_ready`). */
-export const RETENTION_KINDS: readonly string[] = ["recording", "gdrive", "notion", "linear"];
+export const RETENTION_KINDS: readonly string[] = ["recording", "gdrive", "notion", "linear", "slack"];
 
 /** Each kind by its product's name, as the server's refusals name it. */
 const PRODUCT_NAMES: Record<string, string> = {
@@ -1020,16 +1044,106 @@ export const KEPT_WHILE: Record<string, string> = {
   linear: "while Linear has them",
 };
 
+/** What a recording source that deletes what Zoom deleted keeps, after "kept"; the SDK
+ *  prints the same (`cli_sources.KEPT_WHILE_FOLLOWING`). */
+export const KEPT_WHILE_FOLLOWING = "while Zoom has them";
+
 /** A source's row and details with no retention: "No retention: kept while Drive has them". */
-export function noRetentionLabel(kind: string): string {
-  const kept = KEPT_WHILE[kind];
+export function noRetentionLabel(kind: string, following = false): string {
+  const kept = following && kind === "recording" ? KEPT_WHILE_FOLLOWING : KEPT_WHILE[kind];
   return kept ? `No retention: kept ${kept}` : "No retention";
 }
 
-/** What turning retention off keeps, as one sentence: "Documents are kept while Drive has them." */
-export function keptWithoutRetention(kind: string): string {
+/** Deleting what the store deleted, by kind: a recording source's switch and its helper,
+ *  and the read-only line of a kind that always does. */
+export const STORE_WORDS = {
+  label: "Delete transcripts Zoom has deleted",
+  help: "Zoom deletes cloud recordings after your account's retention period. When this is on, Loom deletes its copies of those too, with the decisions mined only from them.",
+  checkNow: "Check Zoom now",
+  checkAgain: "Check again",
+  review: "Review and turn on…",
+  turnOn: "Turn on",
+  required: "Loom needs a finished Zoom check first.",
+  stale: "The Zoom check is older than 7 days.",
+  notApplied: "This server can't apply follow-the-store yet. Turn it on in Privacy and retention… after the upgrade.",
+  unsupported: "Not changed: the server that answered does not check Zoom yet. Try again after the upgrade.",
+} as const;
+
+/** The read-only line of a kind whose documents deleted at the store always go; "" for a
+ *  recording source, which has a switch, and for a kind that names none. */
+export function storeAlwaysLine(kind: string): string {
+  if (kind === "slack") return "Messages deleted in Slack are removed from Loom. Always on.";
+  if (kind === "gdrive" || kind === "notion" || kind === "linear")
+    return "Documents deleted at the store are removed from Loom. Always on.";
+  return "";
+}
+
+/** "Dec 20, 2026", the date in UTC. */
+export function utcDay(iso: string | null | undefined): string {
+  const at = iso ? new Date(iso) : null;
+  if (!at || Number.isNaN(at.getTime())) return "";
+  return at.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+}
+
+function count(n: number | undefined): string {
+  return (n ?? 0).toLocaleString("en-US");
+}
+
+/** A Zoom check's counts in words: "Zoom no longer has 412 of 1,030 transcripts." */
+export function storeMissingLine(check: StoreCheck): string {
+  return `Zoom no longer has ${count(check.missing_at_store)} of ${count(check.total)} transcripts.`;
+}
+
+/** Until when a done check turns deletion on, as a sentence; "" without the date. */
+export function storeUsableLine(check: StoreCheck): string {
+  const day = utcDay(check.usable_until);
+  return day ? `You can turn on deletion from this check until ${day}.` : "";
+}
+
+/** The Privacy and retention… step before a check is done: what the check does, with why
+ *  the last one is not usable. `held`: the transcripts Loom holds now. */
+export function storeCheckIntro(check: StoreCheck | null | undefined, held: number): string[] {
+  const lines: string[] = [];
+  if (check?.state === "failed") lines.push(`Zoom check stopped: ${check.error.replace(/\.$/, "")}.`);
+  if (check?.state === "stale") lines.push(STORE_WORDS.stale);
+  const each = held > 0 ? `each of the ${count(held)} transcripts it holds` : "each transcript it holds";
+  lines.push(
+    `Loom first asks Zoom about ${each}. This changes nothing and takes up to 6 hours. You can close this dialog: the source row shows when the check is done.`,
+  );
+  return lines;
+}
+
+/** A source row's line of its Zoom check, for an admin, with the action it offers; null
+ *  when no check ran, and for a source that deletes what Zoom deleted already, whose
+ *  sweeps ask Zoom and which takes no check. */
+export function storeCheckRowLine(
+  check: StoreCheck | null | undefined,
+  following: boolean,
+): { text: string; action: "review" | "again" | null } | null {
+  if (!check || following) return null;
+  switch (check.state) {
+    case "running":
+      return { text: `Checking Zoom: ${count(check.checked)} of ${count(check.total)} transcripts.`, action: null };
+    case "done":
+      return {
+        text: ["Zoom check finished:", storeMissingLine(check), storeUsableLine(check)].filter(Boolean).join(" "),
+        action: "review",
+      };
+    case "failed":
+      return { text: `Zoom check stopped: ${check.error.replace(/\.$/, "")}.`, action: "again" };
+    case "stale":
+      return { text: STORE_WORDS.stale, action: "again" };
+    default:
+      return null;
+  }
+}
+
+/** What turning retention off keeps, as one sentence: "Documents are kept while Drive has
+ *  them."; a recording source that deletes what Zoom deleted keeps them while Zoom has them. */
+export function keptWithoutRetention(kind: string, following = false): string {
   const noun = kind === "recording" ? "Transcripts" : kind === "slack" ? "Threads" : "Documents";
-  return `${noun} are kept ${KEPT_WHILE[kind] ?? "until someone deletes them in Loom"}.`;
+  const kept = following && kind === "recording" ? KEPT_WHILE_FOLLOWING : KEPT_WHILE[kind];
+  return `${noun} are kept ${kept ?? "until someone deletes them in Loom"}.`;
 }
 
 /** A source's retention scope as the dialog picks it: "" while none is picked. */
@@ -1100,7 +1214,14 @@ function countedTypes(byType: RetentionByType, documents: number): string {
 
 /** What a retention preview deletes and keeps, a sentence for each count above 0. Never a
  *  clock time: the hour starts at the confirm, which comes later. */
-export function previewSentences(w: WouldDelete, kind: string, scope: RetentionScope, days: number): string[] {
+export function previewSentences(
+  w: WouldDelete,
+  kind: string,
+  scope: RetentionScope,
+  days: number,
+  /** The documents are what a Zoom check found Zoom deleted, not past retention. */
+  deletedAtZoom = false,
+): string[] {
   const atLeast = w.decisions_exact ? "" : "at least ";
   const transcriptsOnly = Object.entries(w.by_type).every(([t, n]) => !n || t === "meeting_transcript");
   const lines: string[] = [];
@@ -1112,8 +1233,11 @@ export function previewSentences(w: WouldDelete, kind: string, scope: RetentionS
       : one
         ? "It"
         : "They";
+    const why = deletedAtZoom
+      ? `${one ? "was" : "were"} deleted at Zoom`
+      : `${one ? "is" : "are"} older than ${plural(days, "day")}`;
     lines.push(
-      `${what} ${one ? "is" : "are"} older than ${plural(days, "day")}. ${decisions} will be deleted 1 hour after you confirm, and cannot be restored. Until then, Cancel on the source's row stops it.`,
+      `${what} ${why}. ${decisions} will be deleted 1 hour after you confirm, and cannot be restored. Until then, Cancel on the source's row stops it.`,
     );
   }
   if (w.decisions_kept > 0) {
@@ -1216,6 +1340,58 @@ export const PRIVACY_WORDS = {
   linksUnsupported: "Not changed: the server that answered does not support recording links yet. Try again.",
 } as const;
 
+/** A Slack source's opt-out reaction, the last field of Privacy and retention…'s Exclusion
+ *  rules section. */
+export const OPTOUT_WORDS = {
+  label: "Opt-out reaction (emoji name)",
+  placeholder: "no_entry_sign",
+  help: "A thread whose first message carries this reaction, and any unthreaded message that carries it, is not read, and is removed if Loom holds it. Needs the reactions:read scope.",
+  save: "Save reaction",
+  set: "Set reaction",
+  cleared:
+    "Loom stops removing threads for the reaction. Removals waiting on a legal hold are cancelled when the hold ends; removed threads come back at their channel's next read.",
+  scope: "This token lacks reactions:read. Add the scope to the app, reinstall it, then rotate the credential.",
+  notApplied:
+    "The server that answered did not apply optout_reaction: a Loom process runs an older build; retry once the rollout is done.",
+} as const;
+
+/** A reaction as the server stores it (`slack.optout_name`): colons and spaces stripped,
+ *  lower-cased; "" for none. */
+export function optoutName(raw: string): string {
+  return raw.replace(/^[ :]+|[ :]+$/g, "").toLowerCase();
+}
+
+/** The typed-name step's title: "Set :no_entry_sign: as the opt-out reaction?" */
+export function optoutConfirmTitle(reaction: string): string {
+  return `Set :${reaction}: as the opt-out reaction?`;
+}
+
+/** The typed-name step's body, with the documents the source holds as the server counted
+ *  them: Loom cannot count the threads with the reaction before it reads Slack. */
+export function optoutConfirmBody(reaction: string, documents: number): string {
+  return `Loom removes every stored thread whose first message carries :${reaction}:, and every unthreaded message that carries it, the next time it reads the channel (within a day). This source holds ${documents.toLocaleString("en-US")} ${documents === 1 ? "document" : "documents"}; Loom cannot count the ones with the reaction before it reads Slack.`;
+}
+
+/** The line above a notice a change rewrote: "The notice changed. Post the new text in
+ *  #design and #eng:" */
+export function noticeChangedLead(names: readonly string[]): string {
+  const where = channelPhrase(names);
+  return `The notice changed. Post the new text in ${where || "each channel"}:`;
+}
+
+/** The ok channels of a slack source by name, as a notice's lead names them. */
+export function okChannelNames(channels: readonly KnowledgeSourceChannel[] | undefined): string[] {
+  return (channels ?? []).filter((c) => !c.status || c.status === "ok").map((c) => c.name || c.id);
+}
+
+/** A Slack source's opt-out row in Source details' Excluded list. */
+export function optoutRow(reaction: string): string {
+  return `Threads with the :${reaction}: reaction`;
+}
+
+/** The button on the opt-out row: it opens Privacy and retention… at the reaction field. */
+export const OPEN_THE_SETTING = "Open the setting";
+
 /** The toast after turning retention off. */
 export function retentionOffToast(name: string): string {
   return `Automatic deletion is off for ${name}.`;
@@ -1255,12 +1431,13 @@ export function retentionSummary(
     | "retention_scope"
     | "retention_unreadable"
     | "pending_changes"
+    | "follow_store"
   >,
 ): string {
   if (s.retention_days === undefined || s.retention_unreadable || !takesControls(s)) return "";
   const clause = retentionClause(s.retention_days, s.retention_scope ?? "", s.kind);
   if (clause) return `Retention: ${clause}`;
-  return s.pending_changes?.length ? "" : noRetentionLabel(s.kind);
+  return s.pending_changes?.length ? "" : noRetentionLabel(s.kind, s.follow_store === true);
 }
 
 /** The server's bound on a source's retention (`source_controls.MAX_RETENTION_DAYS`). */
@@ -1622,6 +1799,9 @@ export interface SourceForm {
   retentionOn: boolean;
   retentionDays: string;
   retentionScope: "discussions" | "all";
+  /** Shared recording source: delete the transcripts Zoom deletes, from the first sync
+   *  pass. Off for a new source. */
+  followStore: boolean;
 }
 
 /** `include` with `kind` ticked or unticked, always in INCLUDE_OPTIONS order, so a box
@@ -1655,6 +1835,7 @@ export function emptySourceForm(): SourceForm {
     retentionOn: false,
     retentionDays: "30",
     retentionScope: "discussions",
+    followStore: false,
   };
 }
 
@@ -1899,13 +2080,22 @@ function formRetention(f: SourceForm): boolean {
   return f.retentionOn && f.credentialMode === "shared" && RETENTION_KINDS.includes(f.kind);
 }
 
+/** Whether the add form turns on deleting what Zoom deleted: a shared recording source. */
+export function formFollowStore(f: SourceForm): boolean {
+  return f.followStore && f.credentialMode === "shared" && f.kind === "recording";
+}
+
 /** The retention an add sends, or null for none: notion and linear name `all`, which the
- *  server needs there; gdrive names the scope picked; a recording source takes no scope. */
-function addRetention(f: SourceForm): { retention_days: number; retention_scope?: "discussions" | "all" } | null {
-  if (!formRetention(f)) return null;
+ *  server needs there; gdrive names the scope picked; a recording source takes no scope,
+ *  and names `follow_store` when it deletes what Zoom deleted. */
+function addRetention(
+  f: SourceForm,
+): { retention_days?: number; retention_scope?: "discussions" | "all"; follow_store?: true } | null {
+  const follow = formFollowStore(f) ? { follow_store: true as const } : {};
+  if (!formRetention(f)) return formFollowStore(f) ? follow : null;
   const retention_days = Number(f.retentionDays.trim());
   if (allDocumentsOnly(f.kind)) return { retention_days, retention_scope: "all" };
-  return f.kind === "gdrive" ? { retention_days, retention_scope: f.retentionScope } : { retention_days };
+  return f.kind === "gdrive" ? { retention_days, retention_scope: f.retentionScope } : { retention_days, ...follow };
 }
 
 /** The chosen kind's config, in the keys the server reads for it. */
@@ -2776,6 +2966,138 @@ export function letBackInRuleConfirm(title: string, source: string, kind: string
     message: `It was deleted for good. ${source} reads it again at its next sync if ${storeStill(kind).it}, and mines its decisions again if mining is on.`,
     confirmLabel: LET_BACK_IN,
   };
+}
+
+/** Exclude from its source…'s choices on a source that takes exclusion rules, and the
+ *  group that holds them. */
+export const EXCLUDE_CHOICES_LABEL = "How to exclude it";
+export const RESTORABLE_CHOICE = "Keep a restorable copy for 89 days";
+export const DELETE_FOR_GOOD = "Delete for good now";
+/** The button that confirms Delete for good now. */
+export const DELETE_FOR_GOOD_BUTTON = "Delete for good";
+/** The choice of a Zoom transcript's meeting rule. */
+export function neverReadSeries(meetingId: string): string {
+  return `Never read this meeting series (meeting ${meetingId})`;
+}
+/** Why a copy a legal hold covers offers no restorable exclusion: excluding retires the
+ *  copy, which the hold refuses, while a document rule's deletion waits for the hold. */
+export const HELD_NOT_RESTORABLE =
+  "It's on legal hold, so it can't be excluded now. Deleting for good waits until no hold covers it.";
+
+/** A rule an add asked for that a stored rule already says, as its dry run names it. */
+export function ruleAlreadySays(ruleId: string): string {
+  return `Rule ${ruleId} already says this.`;
+}
+
+/** Delete for good now on a copy a stored document rule already deletes: the copy is still
+ *  listed, so a legal hold keeps it. */
+export function heldByRuleBody(ruleId: string): string {
+  return `${ruleAlreadySays(ruleId)} It's on legal hold: Loom deletes it for good once no hold covers it.`;
+}
+
+/** The title of Exclude from its source… on a source that takes exclusion rules, and the
+ *  line under it. */
+export function excludeTitle(title: string, source: string): string {
+  return `Exclude '${title}' from ${source}?`;
+}
+export function excludeDescription(source: string): string {
+  return `${source} won't write it again.`;
+}
+
+/** While the series choice's dry run counts. */
+export function countingSeries(meetingId: string): string {
+  return `Counting the stored transcripts of meeting ${meetingId}`;
+}
+
+/** The toast after a document rule deleted its document. */
+export function deletedForGoodToast(title: string, source: string): string {
+  return `Excluded ${title} and deleted it for good. ${source} won't read it again.`;
+}
+
+/** The toast after a document rule was added on a document a legal hold keeps. */
+export function heldDeletedToast(title: string): string {
+  return `Excluded ${title}. It stays under its legal hold and is deleted for good when the hold is released.`;
+}
+
+/** The toast after a meeting rule was added from a transcript: when its stored
+ *  transcripts are deleted, which the row's Cancel stops; `change` absent when it matched
+ *  none. */
+export function seriesRuleToast(source: string, meetingId: string, change: PendingChange | undefined): string {
+  const never = `${source} never reads meeting ${meetingId} again.`;
+  if (!change) return never;
+  return `${never} Its ${typedCounts(change.by_type, change.documents)} will be deleted ${momentAhead(change.deletes_at)}. Until then, Cancel on the source's row stops it.`;
+}
+
+/** "2 decisions a person kept stay, marked 'Source gone'." */
+function keptDecisions(n: number, exact: boolean): string {
+  return `${exact ? "" : "At least "}${plural(n, "decision")} a person kept ${n === 1 ? "stays" : "stay"}, marked 'Source gone'.`;
+}
+
+/** The restorable choice: the copy leaves search and comes back with Let back in, and the
+ *  decisions mined from it, once `knowledge.inspect` counted them (null: not yet, or the
+ *  read failed). */
+export function restorableChoiceBody(effects: { unfrozen: number; frozen: number } | null): string {
+  const lines = ["It leaves search now, and you can let it back in from the source's details (Excluded)."];
+  if (effects && effects.unfrozen > 0)
+    lines.push(
+      `${plural(effects.unfrozen, "decision")} mined from it will be retired. Restoring it within 14 days also brings ${effects.unfrozen === 1 ? "it" : "them"} back; after that, only the document comes back.`,
+    );
+  if (effects && effects.frozen > 0) lines.push(keptDecisions(effects.frozen, true));
+  return lines.join(" ");
+}
+
+/** Delete for good now: what the document rule deletes at once, by its dry run. A meeting
+ *  transcript is read again only with its meeting. */
+export function deleteForGoodBody(would: WouldDelete, transcript: boolean): string {
+  const atLeast = would.decisions_exact ? "" : "at least ";
+  const mined =
+    would.decisions_deleted > 0
+      ? ` and ${atLeast}${plural(would.decisions_deleted, "decision")} mined only from it`
+      : "";
+  const lines = [
+    `Loom deletes this ${transcript ? "transcript" : "document"}${mined} now, and never reads ${transcript ? "this meeting" : "it"} again. This cannot be undone.`,
+  ];
+  if (would.decisions_kept > 0) lines.push(keptDecisions(would.decisions_kept, would.decisions_exact));
+  return lines.join(" ");
+}
+
+/** Delete for good now on a copy a legal hold covers: the rule applies now, the deletion
+ *  when no hold covers the copy. `decisions`: those mined only from it, once counted. */
+export function heldDeleteBody(source: string, transcript: boolean, decisions: number | null): string {
+  const mined = decisions ? ` and ${plural(decisions, "decision")} mined only from it` : "";
+  return `This ${transcript ? "transcript" : "document"} is under a legal hold. Loom keeps it until no hold covers it, then deletes it${mined}. ${source} never reads ${transcript ? "this meeting" : "it"} again from now.`;
+}
+
+/** "This transcript", "Its 12 stored transcripts, this one included,", "2 other stored
+ *  transcripts": a count of a series' stored transcripts, with or without the one Exclude
+ *  from its source… opened on. */
+function seriesTranscripts(n: number, withThis: boolean): string {
+  if (!withThis) return `${n} other stored ${n === 1 ? "transcript" : "transcripts"}`;
+  return n === 1 ? "This transcript" : `Its ${n} stored transcripts, this one included,`;
+}
+
+/** Never read this meeting series: what the meeting rule's dry run counts. `thisHeld`: a
+ *  legal hold covers the transcript the dialog opened on, so it waits with the held ones. */
+export function seriesBody(meetingId: string, would: WouldDelete | null, thisHeld: boolean): string[] {
+  const lines = [`Loom stops reading meeting ${meetingId} now: none of its meetings is downloaded again.`];
+  if (!would) return lines;
+  if (would.documents > 0) {
+    const atLeast = would.decisions_exact ? "" : "at least ";
+    const mined =
+      would.decisions_deleted > 0
+        ? ` and ${atLeast}${plural(would.decisions_deleted, "decision")} mined only from ${would.documents === 1 ? "it" : "them"}`
+        : "";
+    lines.push(
+      `${seriesTranscripts(would.documents, !thisHeld)}${mined} will be deleted for good 1 hour after you confirm.`,
+    );
+  }
+  if (would.decisions_kept > 0) lines.push(keptDecisions(would.decisions_kept, would.decisions_exact));
+  const held = would.documents_on_hold ?? 0;
+  if (held > 0)
+    lines.push(
+      `${seriesTranscripts(held, thisHeld)} ${held === 1 ? "is" : "are"} on legal hold and will be deleted when the hold is released.`,
+    );
+  return lines;
 }
 
 /** What a refused change of an exclusion list says, by what the server refused. */

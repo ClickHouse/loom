@@ -55,6 +55,8 @@ export interface KnowledgeEntry {
   responsible?: string | null;
   /** How many anchor warnings the document's latest parse record holds. */
   anchor_warnings?: number;
+  /** How many `decisions:` warnings it holds. */
+  decision_warnings?: number;
   /** Hidden text: whether the extraction checked the file (null for text no extraction
    *  checks), whether it holds a passage its original hid, who chose which passages agents
    *  read, and whether a passage arrived since. Absent from a server that serves none. */
@@ -239,13 +241,63 @@ export interface PartOut {
   decision?: DecisionPartOut | null;
 }
 
+/** How a decision changed: `retired` is a decision withdrawn. */
+export type DecisionChangeKind = "superseded" | "revised" | "outcome_recorded" | "retired" | "expired";
+
 /** The decision of a decision part, as the caller may know of it: with `readable` false
- *  every other field is empty. A confirm sends `version_now` as `seen_decision.version`. */
+ *  every other field is empty, `change_kind` included. `unread`: the decision could not be
+ *  read just now, which is not a matter of access. A confirm sends `version_now` as
+ *  `seen_decision.version`. */
 export interface DecisionPartOut {
   readable: boolean;
+  unread?: boolean;
   namespace?: string;
   key?: string;
+  change_kind?: DecisionChangeKind | "";
+  changed_at?: string | null;
+  scenario?: string;
+  outcome?: string;
+  worked?: boolean | null;
+  /** The decision that superseded it, as `<namespace>/decision:<hex>`; `successor_scenario`
+   *  is "a decision you cannot read" for an unreadable one. */
+  successor?: string;
+  successor_readable?: boolean;
+  successor_scenario?: string;
+  version_seen?: number;
   version_now?: number;
+  changed_by?: string;
+}
+
+/** One decision a document's frontmatter names (`knowledge.get`'s `rests_on`), as the
+ *  caller may know of it; `message` is its state in one line, worded by the server. */
+export interface RestsOnOut {
+  state: "current" | "changed" | "kept" | "not_linked" | "not_linked_yet" | "unread" | "unreadable";
+  readable: boolean;
+  /** "" for an entry the caller may not read or that could not be read, and for one that
+   *  names no key. */
+  namespace?: string;
+  key?: string;
+  /** The entry as written when a warning names it, else its address as a note prints it. */
+  declared?: string;
+  scenario?: string;
+  /** `proposed` shows as Undecided. */
+  stage?: "decided" | "proposed" | "";
+  changed_kind?: DecisionChangeKind | "";
+  changed_at?: string | null;
+  successor?: string;
+  successor_scenario?: string;
+  kept_by?: string;
+  kept_at?: string | null;
+  reason?: "" | "unknown" | "not_live" | "own_namespace_only" | "not_a_key" | "limit_exceeded";
+  message: string;
+}
+
+/** A `decisions:` entry a text write stored but did not link, or that stays linked to a
+ *  decision that left; `message` is the sentence to show. */
+export interface DecisionWarningOut {
+  key: string;
+  code: string;
+  message: string;
 }
 
 /** One stale episode of one section for one cause. */
@@ -662,12 +714,14 @@ export async function restoreKnowledge(
 }
 
 /** Why a document did not move (`knowledge.move`'s `reason`). */
-export type MoveRefusal = "not_found" | "exists" | "synced" | "busy" | "erased";
+export type MoveRefusal = "not_found" | "exists" | "synced" | "busy" | "erased" | "suppressed";
 
 export interface KnowledgeMoveResult {
   source_uri: string;
   moved: boolean;
   reason: "" | MoveRefusal;
+  /** The speaker suppression entry that kept the document out of the target; '' otherwise. */
+  suppression_entry?: string;
 }
 
 export interface KnowledgeMoved {
@@ -774,6 +828,8 @@ export interface KnowledgeDocument {
   replaced_by?: ReplacedByOut | null;
   /** The documents it replaces; null when not read. */
   replaces?: ReplacesOut[] | null;
+  /** The decisions it rests on, in frontmatter order; null when not read. */
+  rests_on?: RestsOnOut[] | null;
   /** The frontmatter properties of the revision read; null for a copy of a source and on
    *  a read of the past that returns no text. */
   properties?: Record<string, string> | null;
@@ -1013,6 +1069,8 @@ export interface KnowledgeAddResponse extends DocumentWriteAnswer {
   ignored_args?: string[];
   /** Frontmatter `replaces` entries stored but not linked. */
   link_warnings?: LinkWarningOut[];
+  /** `decisions:` entries stored but not linked, or still linked to a decision that left. */
+  decision_warnings?: DecisionWarningOut[];
   /** Frontmatter values not served as properties, each `key: why`. */
   properties_skipped?: string[];
 }

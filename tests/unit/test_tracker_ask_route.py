@@ -48,7 +48,7 @@ class _Source:
     async def release_items(self, org, ns, version):
         return list(self.release or [])
 
-    async def component_risk_latest(self, org, ns, comps):
+    async def component_risk_latest(self, org, ns, comps, *, unknown_lacks=False):
         return dict(self.risk or {})
 
     async def open_issues_by_component(self, org, ns, component, *, limit=10):

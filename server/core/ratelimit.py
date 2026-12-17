@@ -585,10 +585,11 @@ class Limiter:
                 "off by LOOM_RATELIMIT_SHARED" if mode == "off" else "single web worker"
             )
             return None
-        from server.core.ratelimit_shared import SharedBucketStore as _Store
-        from server.core.ratelimit_shared import default_path
-
         try:
+            # The shared table also needs POSIX locks at import time.
+            from server.core.ratelimit_shared import SharedBucketStore as _Store
+            from server.core.ratelimit_shared import default_path
+
             target = path or default_path()
             self._shared = _Store(target, slots, clock=self._clock)
         except Exception as e:  # noqa: BLE001 — fall back, say so in health

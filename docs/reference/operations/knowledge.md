@@ -284,7 +284,7 @@ The sections that describe one file or one symbol of a repository.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `repo` | `str` | The repository's id (10 hex); the request's `repo` as sent when it is unknown. |
+| `repo` | `str` | The repository's id (10 hex); the request's `repo` as read when it is unknown. |
 | `code_namespace` | `str` | Its trunk code namespace; '' when unknown or unreadable. |
 | `rows` | `list[CoveringRow]` | Nearest first: symbol anchors, file anchors, then globs (longest literal prefix first); inside each, marked sections first. |
 | `total` | `int` | Readable covering sections before `limit`. |
@@ -1073,7 +1073,7 @@ The namespace's report queue, newest change first: every report for an admin, th
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `states` | `list[Literal['open', 'taken', 'needs_evidence', 'resolved', 'dismissed']]` | *(computed)* |  |
-| `kinds` | `list[Literal['missing', 'incorrect', 'outdated']]` | *(computed)* |  |
+| `kinds` | `list[Literal['missing', 'incorrect', 'outdated', 'remove']]` | *(computed)* |  |
 | `target_kind` | `Literal['', 'memory', 'document']` | `''` |  |
 | `target_key` | `str` | `''` |  |
 | `assignee` | `str` | `''` |  |
@@ -1089,6 +1089,25 @@ The namespace's report queue, newest change first: every report for an admin, th
 | `reports` | `list[KnowledgeReport]` |  |
 | `targets` | `list[KnowledgeReportTarget]` | With `group_by` target: the reported revisions, the one reported last first; `reports` is then empty. |
 | `truncated` | `bool` | True when more reports, or with `group_by` more reported revisions, match than `limit`; narrow the filters to see the rest. |
+
+## `knowledge.reports.request_removal`
+
+Ask this namespace's admins to remove a meeting or thread, or your words in it.
+
+`POST /v1/knowledge.reports.request_removal` · MCP `loom_knowledge_reports_request_removal` · role `viewer` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `target` | `RemovalTarget` | required |  |
+| `remove_what` | `Literal['item', 'my_words']` | required | item keeps the meeting or thread out of Loom; my_words removes your words from it. |
+| `note` | `str` | `''` | An optional note for the admins. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `report_id` | `str` |  |
+| `state` | `Literal['open', 'taken', 'needs_evidence', 'resolved', 'dismissed']` |  |
 
 ## `knowledge.reports.submit`
 
@@ -1139,6 +1158,7 @@ A maintainer takes, releases, asks for evidence on, resolves, dismisses or reope
 | `resolution_kind` | `Literal['', 'memory', 'shared', 'document']` | `''` | For a report with no target: what holds the knowledge now, memory (a row stored under no user), shared (the namespace's shared copy) or document. |
 | `resolution_key` | `str` | `''` | With resolution_kind: the memory key, or the document's source URI. |
 | `resolution_agent` | `str` | `''` | With resolution_kind memory: the agent the row is stored under. |
+| `resolution_action` | `ResolutionActionWire \| None` | `None` | For a removal request: what was done; resolves it with no revision. |
 | `related` | `list[str]` | *(computed)* | Report ids to link. |
 | `expected_version` | `int \| None` | `None` | Refuse when the report changed since this version. |
 
@@ -1301,7 +1321,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `results` | `list[_SearchHit]` | Hits best first (empty when nothing matched): when `reranked_by` is set, the reranked head in the reranker's order, then the rest by `score`; else by `score` (then similarity). |
 | `reranked_by` | `str` | The reranker that ordered `results`; empty when no reranker ran, it failed, it ran past its time limit, or it kept the fused order. |
 | `embedding_model` | `str` | Embedding model the query was embedded with; only chunks of this model are searched. |
-| `namespaces_skipped` | `list[str]` | Namespaces of the caller an all_mine search did not read because it stops at `memory_search_fanout_max_namespaces`; address one by name to search it. |
+| `namespaces_skipped` | `list[str]` | Namespaces of the caller an all_mine search did not read because it stops at `knowledge_search_max_namespaces`; address one by name to search it. |
 | `stale_dropped` | `int` | Candidates left out as not served: under the Postgres authority an older version being retired, a deleted document or a write not committed; under the ClickHouse authority the older version of a document being replaced. |
 | `vector_methods` | `list[str]` | The methods that ranked the vector leg: `brute_force` (exact), `hnsw` (a namespace's vector index, approximate) or both; empty when no vector leg ran. |
 | `vector_index_skipped` | `list[VectorIndexSkip]` | Each searched namespace whose method is `hnsw` that this search ranked by brute force, as `{namespace, reason}` with the reason `building`, `merging`, `filtered`, `page_size`, `requested`, `unverified` or `failed`; empty when there is none. |
@@ -1461,7 +1481,10 @@ One document source: its items, sync state, documents and who reads its copies.
 | `retention_pending` | `int` | Documents past retention and not deleted yet, as of the source's last governance pass; held documents count for namespace admins only. |
 | `pending_changes` | `list[PendingChange]` | Confirmed changes that delete the source's documents when their hour has passed; previous, next and confirmed_by for namespace admins only. |
 | `retention_unreadable` | `bool` | True when Loom could not read the source's stored retention: retention_days and retention_scope then show the defaults, not the stored values, and the source stays blocked until its retention is saved again. |
+| `follow_store` | `bool` | Recording sources: whether Loom deletes its copies of transcripts Zoom deleted; false for every other kind, whose documents deleted at the store are always removed. |
+| `store_check` | `StoreCheck \| None` | Recording sources, namespace admins only: the Zoom check follow_store is turned on against; absent for everyone else and for another kind. |
 | `recording_links` | `bool` | Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; false for other kinds. |
+| `optout_reaction` | `str` | slack only: the emoji name whose reaction on a thread's first message keeps the thread out of Loom; '' when none is set, for other kinds, and when the source's controls cannot be read. |
 | `participants` | `Literal['', 'available', 'unavailable']` | Recording source: whether the credential reads meeting participants, as its last sync pass found; `unavailable` names the missing scope; '' for other kinds and before the first sync pass. |
 | `missing_scope` | `str` | With participants `unavailable`: the scope the credential lacks; '' otherwise. |
 | `time_precision_counts` | `dict[str, int]` | Meeting and chat documents of the source by the time precision of their turn map: turn, marker, section, and pending for those with no map (an older build's transcript the backfill has not reached, or a document whose map write failed); {}… |
@@ -1668,6 +1691,8 @@ Set, preview or cancel one source's retention: a partial update.
 | `dry_run` | `bool` | `False` | Answer would_delete and a preview_sha256, and write nothing. |
 | `confirm` | `str` | `''` | The source's name; needed when the change deletes at least one document. |
 | `preview_sha256` | `str` | `''` | The hash of an unexpired dry run of the same values. |
+| `follow_store` | `bool \| None` | `None` | Recording sources: delete copies of transcripts Zoom deleted; turning it on needs a finished store check; unset leaves it. |
+| `start_store_check` | `bool` | `False` | Recording sources: start a store check, or answer the one running; writes nothing else; default false. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1681,6 +1706,8 @@ Set, preview or cancel one source's retention: a partial update.
 | `previous` | `RetentionValues \| None` | The values in force before a call that changed them at once; null otherwise. |
 | `restored` | `str` | What a cancel kept, as a sentence. |
 | `retention_unreadable` | `bool` | True when Loom could not read the source's stored retention: retention_days and retention_scope then show the defaults, not the stored values, and the source stays blocked until its retention is saved again. |
+| `follow_store` | `bool` | Whether copies of transcripts Zoom deleted are deleted, in force now. |
+| `store_check` | `StoreCheck \| None` | The source's Zoom check, answered to a call that starts one or turns follow_store on; null otherwise. |
 
 ## `knowledge.source.set_rules`
 
@@ -1735,7 +1762,7 @@ Record a request to sync one document source in its sync state.
 
 ## `knowledge.source.update`
 
-Add items to a registered document source or remove them, change a gdrive source's file kinds, turn a shared source's decision mining on or off (`mine_decisions`), or a recording source's recording…
+Add items to a registered document source or remove them, change a gdrive source's file kinds, turn a shared source's decision mining on or off (`mine_decisions`), a recording source's recording…
 
 `POST /v1/knowledge.source.update` · MCP `loom_knowledge_source_update` · role `writer` · write · audited · not listed under the MCP `all` toolset
 
@@ -1755,8 +1782,9 @@ Add items to a registered document source or remove them, change a gdrive source
 | `repo` | `str \| None` | `None` | Shared source only: the repository its documents describe, as add takes it; '' clears it and None keeps it. |
 | `members_notified` | `bool \| None` | `None` | slack only: true says the caller posted the notice in each channel added or read again; required with add_items, add_links or read_again on a slack source (without it the call checks the channels and answers the notice, writing nothing)… |
 | `read_again` | `list[str]` | *(computed)* | slack only: channel ids the source holds to check and read again from now, each with its backfill_days before; after a channel turned private, was shared, deleted, archived or the app was removed. |
+| `optout_reaction` | `str \| None` | `None` | slack only: an emoji name; a thread whose first message carries it from anyone is not read, and removed with its decisions if stored; an unthreaded message that carries it is left out of its day. |
 | `recording_links` | `bool \| None` | `None` | Recording source only: whether citations of its transcripts carry the recording's Zoom share link with no passcode; default unchanged. |
-| `confirm` | `str` | `''` | The source's name, to confirm a change that exposes or lets content back in (turning recording links on). |
+| `confirm` | `str` | `''` | The source's name, to confirm a change that exposes or lets content back in (turning recording links on), or to set a Slack source's `optout_reaction`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1774,6 +1802,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `copies_delete_at` | `str` | With `copies` `expiring`: when the paused source's copies are deleted unless it is resumed and verified first, ISO UTC; '' otherwise. |
 | `channels` | `list[KnowledgeSourceChannel]` | Slack only: each channel as now stored, with its name, status and when reading started; [] for other kinds. |
 | `notice` | `str` | Slack only: the notice to post in each channel as it reads after the update, so a client can tell when it changed; '' for other kinds, and when it could not be built. |
+| `optout_reaction` | `str \| None` | Slack only: the opt-out reaction this call stored, '' when it cleared one; null when the call left the reaction as it was, and for other kinds. |
 | `recording_links` | `bool` | Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode, as in force after the call; false for other kinds. |
 
 ## `knowledge.source.worker.claim`
@@ -2150,7 +2179,7 @@ Register the worker source a preview showed, with its fingerprint and evidence.
 
 List or search the resources of the caller's own worker account; nothing is stored.
 
-`POST /v1/knowledge.source.worker_resources` · MCP `loom_knowledge_source_worker_resources` · role `writer` · idempotent · not listed under the MCP `all` toolset
+`POST /v1/knowledge.source.worker_resources` · MCP `loom_knowledge_source_worker_resources` · role `writer` · idempotent, no replay · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

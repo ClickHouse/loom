@@ -353,8 +353,8 @@ class _Kept:
 #   erasure removes the rows: the pair leaves; a first write to a key adds one;
 # - memory.redact rewrites a version in place and sets its `redacted_at`. It refuses a
 #   key's head, but a restore that lands during a redaction is scrubbed as a copy
-#   (`redaction._later_copies`), so a located head can be rewritten at its version: the
-#   heads read returns whether each head is redacted, and that is compared with its pair;
+#   (`redaction._key_history`), so a located head can be rewritten at its version: the heads
+#   read returns whether each head is redacted, and that is compared with its pair;
 # - a definition past `expires_at` or `valid_to` lapses with no write: liveness is
 #   judged against the mark's own time (`_Walked.at`).
 # At most 256 namespaces (by org and read scope) are kept, the least recently read leaving

@@ -15,7 +15,7 @@ module ClickHouse
       CODE = "ADMINISTRATION_UNPROVISIONED"
     end
 
-    # `ADMISSION_CONTENDED`: HTTP 503. 503 — commits kept landing in this write's scope faster than it could re-check against them.
+    # `ADMISSION_CONTENDED`: HTTP 503. 503 — commits kept landing in this write's scope faster than it could re-check against them, or a hypothesis's status kept changing while `hypothesis.record` set it.
     class AdmissionContended < Error
       CODE = "ADMISSION_CONTENDED"
     end
@@ -390,7 +390,7 @@ module ClickHouse
       CODE = "DEFINITION_PROMOTION_REFUSED"
     end
 
-    # `DEPENDS_ON_NOT_LINKED`: HTTP 500. 500, or the failed write's own server status (503 when ClickHouse did not answer or timed out) — `decision.record` recorded the decision, and the edges to some of its `depends_on` keys were not…
+    # `DEPENDS_ON_NOT_LINKED`: HTTP 500. 500, or the failed write's own server status (503 when ClickHouse did not answer or timed out) — a record op (`decision.record`, `requirement.record`, `hypothesis.record`) recorded its row and record…
     class DependsOnNotLinked < Error
       CODE = "DEPENDS_ON_NOT_LINKED"
     end
@@ -613,6 +613,11 @@ module ClickHouse
     # `MAPPING_FAILED`: Server code
     class MappingFailed < Error
       CODE = "MAPPING_FAILED"
+    end
+
+    # `MIRROR_BEHIND`: HTTP 503. 503 — a security mirror in ClickHouse does not yet hold every change its Postgres head committed for an org the read covers, so the read could admit what the change took away.
+    class MirrorBehind < Error
+      CODE = "MIRROR_BEHIND"
     end
 
     # `MISDIRECTED_REQUEST`: Server code
@@ -938,6 +943,11 @@ module ClickHouse
     # `PROJECTION_BEHIND`: HTTP 503. 503 — earlier commits in this namespace are not yet in ClickHouse, so a read of ClickHouse that must see every write the namespace committed would miss them.
     class ProjectionBehind < Error
       CODE = "PROJECTION_BEHIND"
+    end
+
+    # `PROVIDER_REFUSED`: HTTP 503. 503 — a model or embedding provider refused the call as configured: 401 or 403 for the deployment's credentials, 404 for a model it does not serve.
+    class ProviderRefused < Error
+      CODE = "PROVIDER_REFUSED"
     end
 
     # `PROVIDER_UNAVAILABLE`: HTTP 503. 503 — a model or embedding provider did not answer after the client's own retries.
@@ -1474,6 +1484,7 @@ module ClickHouse
       "LOCKED" => Locked,
       "MAIL_UNAVAILABLE" => MailUnavailable,
       "MAPPING_FAILED" => MappingFailed,
+      "MIRROR_BEHIND" => MirrorBehind,
       "MISDIRECTED_REQUEST" => MisdirectedRequest,
       "MISSING_IDENTITY_FIELD" => MissingIdentityField,
       "MISSING_REQUIRED_FIELD" => MissingRequiredField,
@@ -1539,6 +1550,7 @@ module ClickHouse
       "PROBE_UNREACHABLE" => ProbeUnreachable,
       "PROCESS_STOPPING" => ProcessStopping,
       "PROJECTION_BEHIND" => ProjectionBehind,
+      "PROVIDER_REFUSED" => ProviderRefused,
       "PROVIDER_UNAVAILABLE" => ProviderUnavailable,
       "PUBLICATION_PENDING" => PublicationPending,
       "QUESTION_ANSWERED" => QuestionAnswered,

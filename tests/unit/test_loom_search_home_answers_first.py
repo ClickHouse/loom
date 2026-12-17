@@ -193,6 +193,33 @@ def test_no_home_fact_leading_means_nothing_is_withheld() -> None:
     assert withheld_note(empty) == ""
 
 
+def test_a_hint_note_never_leads() -> None:
+    # a session's hint holds several claims: none is the answer the widening repeats
+    out = _laptop_payload()
+    out["memory"]["results"][0]["memory_key"] = "hint:aa"
+    assert answer_first(out, "jdoe").row is None and "withheld" not in out
+    below = _laptop_payload()["memory"]["results"]
+    below.insert(0, {**below[0], "memory_key": "hint:aa", "similarity": 0.41})
+    assert leading_home_fact(below, "jdoe") is below[1]
+
+
+def test_a_hint_note_mentioning_a_loom_lookup_stays_under_a_leading_fact() -> None:
+    # an anchor-pool hint holds several claims; one naming a Loom tool is no recall echo
+    out = _laptop_payload()
+    out["memory"]["results"].insert(
+        1,
+        {
+            "memory_key": "hint:aa",
+            "source": "anchor",
+            "namespace": "jdoe",
+            "similarity": 0.39,
+            "content_excerpt": "Checkout notes\n- loom_search finds the earlier decision.",
+        },
+    )
+    answer_first(out, "jdoe")
+    assert [h["memory_key"] for h in out["memory"]["results"]] == ["what_i_test", "hint:aa"]
+
+
 def test_explain_keeps_everything() -> None:
     full = _laptop_payload()
     p = copy.deepcopy(full)

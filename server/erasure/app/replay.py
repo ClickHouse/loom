@@ -42,7 +42,10 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   erasure-re-verify` owns it.
 
 External backends are not restored, so their steps are never run again. Every step is
-idempotent, so a reconcile cut off is run again whole.
+idempotent, so a reconcile cut off is run again whole. A user erasure's
+`chunk_vectors.drop` is not run again after a Postgres restore, though its two resets of
+the document vector index are Postgres rows: the reconcile's reset of every index is
+written over the pending one the restore may bring back.
 """
 
 from __future__ import annotations
@@ -55,6 +58,7 @@ from server.core import pg
 from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.naming import is_mirror_name
 from server.erasure.api.erasure import ErasureRequestInput
+from server.erasure.app import speaker_saga
 from server.erasure.app.saga import (
     RECOVERY_WORKER_ACTOR,
     audit_actor,
@@ -67,6 +71,7 @@ from server.erasure.app.saga_steps import (
     PG_AUTHORITY_STEPS,
     PG_ONLY_STEPS,
     ErasureStepError,
+    census_spellings,
     erased_scope,
     steps_for,
 )
@@ -99,9 +104,10 @@ async def still_open(restored: Restored) -> list[dict[str, Any]]:
     return await erasure_ledger.still_open()
 
 
-# The steps with a Postgres side: the authority's own, and the replay answers' (a cache
-# with a Postgres copy), which a Postgres restore undoes.
-PG_STEPS = PG_ONLY_STEPS | {"idempotency.delete"}
+# The steps with a Postgres side: the authority's own, the replay answers' (a cache with
+# a Postgres copy), which a Postgres restore undoes, and a speaker saga's that write
+# through the memory and knowledge funnels (`speaker.suppress` is ClickHouse only).
+PG_STEPS = PG_ONLY_STEPS | {"idempotency.delete"} | speaker_saga.SPEAKER_PG_STEPS
 
 # The refusal captures. Under the Postgres authority their rows are Postgres rows, one
 # transaction a page, so a Postgres restore can undo some while ClickHouse's checkpoint
@@ -132,8 +138,10 @@ async def copy_refusals(entries: Sequence[Mapping[str, Any]], point: datetime) -
 def _replayed(scope_type: str, restored: Restored) -> list[tuple[str, Any]]:
     """The Loom steps a replay runs on the restored store, in saga order (the external
     backends and the census are never among them). Of a session saga's steps, a Postgres
-    restore replays the deletion of its thread head alone."""
+    restore replays the deletion of its extraction jobs and its thread head alone."""
     steps = steps_for(scope_type)
+    if scope_type == "speaker":  # none is an authority's own: a ClickHouse restore runs all
+        return [(n, step) for n, step in steps if restored == "clickhouse" or n in PG_STEPS]
     if restored == "clickhouse":
         left_out = PG_AUTHORITY_STEPS | CH_AUTHORITY_STEPS
         return [(n, step) for n, step in steps if n not in left_out]
@@ -162,8 +170,21 @@ async def _written_after(entry: Mapping[str, Any]) -> int:
     if not steps:
         return 0
     after = as_aware_utc(entry["completed_at"]) + timedelta(seconds=1)
+    if scope_type == "session":
+        if "pg_cell_jobs.delete" not in steps:
+            return 0
+        session = parse_session_scope(value)
+        return await steps_pg.pg_session_written_after(
+            org, session.namespace, session.session_id, after
+        )
     if scope_type == "user_id":
-        return await steps_pg.pg_written_after(org, "user_id", value, after, steps)
+        # A step that finds the user's rows by who wrote them needs the user's spellings.
+        spellings: list[str] = []
+        if steps & steps_pg.BY_ACTOR_STEPS:
+            spellings = await census_spellings(org, "user_id", value)
+        return await steps_pg.pg_written_after(
+            org, "user_id", value, after, steps, spellings=spellings
+        )
     scope = parse_namespace_list(value) if scope_type == "namespace_list" else value
     async with erased_scope(org, "namespace", scope) as expanded:
         names = sorted(set(erasure_mutations.namespaces_of(expanded)))
@@ -179,6 +200,7 @@ def _request(
         scope_value=entry["scope_value"],
         requester=str(entry.get("requester") or REPLAY_ACTOR),
         urgency="urgent" if entry.get("urgency") == "urgent" else "normal",
+        reference=str(entry.get("reference") or ""),
     )
     row = request_row_template(
         erasure_id=str(entry["id"]),
@@ -187,6 +209,9 @@ def _request(
         requested_at=to_naive_utc(entry["requested_at"]),
         attempts=1,
         mirror_marked=bool(entry.get("mirror_marked")),
+        # A Postgres ledger entry holds neither: ''.
+        reference=str(entry.get("reference") or ""),
+        detail=str(entry.get("detail") or ""),
     )
     return input, row
 
@@ -277,6 +302,9 @@ async def _run_steps(
     name in the mutation tag, its failure an `ErasureStepError` naming it."""
     from server.core import namespace_write_marks as marks
 
+    if input.scope_type == "speaker":
+        await speaker_saga.replay_steps(input.org, erasure_id, input.scope_value, row, steps)
+        return
     # As `run_saga` sets them.
     scope: str | list[str] = input.scope_value
     if input.scope_type == "namespace_list":

@@ -39,6 +39,8 @@ import {
   NO_DOCUMENT_LIMIT,
   NONE_EXCLUDED,
   OPEN_THE_RULE,
+  OPEN_THE_SETTING,
+  optoutRow,
   participantsUnavailableLine,
   pendingChangeLine,
   PRIVACY_AND_RETENTION,
@@ -69,7 +71,7 @@ import { fmtInt, listTimeTitle } from "../lib/format";
 import { useAbortableEffect } from "../lib/hooks";
 import { waitingDeletions } from "../lib/legalHolds";
 import { sendExclusion, type ExclusionAction } from "../lib/sourceExclusion";
-import { rulesInOrder } from "../lib/sourceRules";
+import { documentRulesNewestFirst, documentRuleWhen, rulesInOrder } from "../lib/sourceRules";
 import { useStore } from "../lib/state";
 import { MORE_SHOWN, useShowMore } from "../lib/useShowMore";
 import { NameBadge } from "../components/AgentBadge";
@@ -313,8 +315,9 @@ export function SourceDetailsDialog({
   // Bumped when Privacy and retention… changed the source: the details are read again.
   const [nonce, setNonce] = useState(0);
   const [privacyOpen, setPrivacyOpen] = useState(false);
-  // Open the rule: Privacy and retention… opens at that rule's Remove….
-  const [privacyAt, setPrivacyAt] = useState<{ rule: string } | undefined>(undefined);
+  // Open the rule: Privacy and retention… opens at that rule's Remove…; Open the setting
+  // at a Slack source's opt-out reaction.
+  const [privacyAt, setPrivacyAt] = useState<{ rule: string } | { setting: "optout_reaction" } | undefined>(undefined);
   useAbortableEffect(
     (signal, live) => {
       inspectKnowledgeSource({ org, namespace }, name, { signal })
@@ -430,10 +433,16 @@ export function SourceDetailsDialog({
   const unreadable =
     !written && !!detail && !!exclusions && exclusions.length === 0 && exclusionsUnreadable(detail.sync);
   // Excluded lists every rule beside the restorable exclusions: an admin each rule by
-  // number with what it deleted and Open the rule, anyone else how many rules there are.
-  const rules = detail?.rules ? rulesInOrder(detail.rules) : null;
+  // number with what it deleted, then each document deleted for good under its title,
+  // newest first, all with Open the rule; anyone else how many rules there are.
+  const rules = detail?.rules
+    ? [...rulesInOrder(detail.rules.filter((r) => r.kind !== "document")), ...documentRulesNewestFirst(detail.rules)]
+    : null;
   const ruleTotal = rules ? rules.length : Object.values(detail?.rule_counts ?? {}).reduce((n, c) => n + c, 0);
-  const excludesNothing = !unreadable && (exclusions?.length ?? 0) === 0 && ruleTotal === 0;
+  // A Slack source's opt-out reaction is Excluded's last row, for every reader: the notice
+  // posted in each channel names it.
+  const optout = detail?.kind === "slack" ? (detail.optout_reaction ?? "") : "";
+  const excludesNothing = !unreadable && (exclusions?.length ?? 0) === 0 && ruleTotal === 0 && !optout;
   // Why this caller's exclusion buttons send nothing; null when they do.
   const reason = detail ? (exclusionRefusal(detail, caller, noun) ?? (expired ? SIGN_IN_TO_EXCLUDE : null)) : null;
   // An assigned source's copies are withheld: its badge says so, as its list row does.
@@ -786,7 +795,7 @@ export function SourceDetailsDialog({
               <SectionHeading
                 label={EXCLUDED_HEADING}
                 level={3}
-                count={unreadable ? undefined : exclusions.length + ruleTotal}
+                count={unreadable ? undefined : exclusions.length + ruleTotal + (optout ? 1 : 0)}
                 id={excludedId}
                 focusable
               />
@@ -818,37 +827,69 @@ export function SourceDetailsDialog({
               )}
               {rules && rules.length > 0 && (
                 <ul className="mt-1 divide-y divide-border">
-                  {rules.map((r) => (
-                    <li key={r.rule_id} className="flex items-center gap-2 py-1.5 text-xs">
-                      <span className="min-w-0 flex-1 break-words">
-                        Rule {r.rule_id} · {ruleLabel(r)}
-                      </span>
-                      <Badge
-                        text={
-                          r.kind === "document" && r.removed > 0
-                            ? DELETED_FOR_GOOD_CHIP
-                            : deletedForGoodCount(r.removed)
-                        }
-                        state="neutral"
-                        size="sm"
-                      />
+                  {rules.map((r) => {
+                    // A document rule's note is the document's title; a rule added from the
+                    // CLI may have none, and shows its address.
+                    const label = r.kind === "document" ? ruleLabel(r) : "";
+                    return (
+                      <li key={r.rule_id} className="flex items-center gap-2 py-1.5 text-xs">
+                        {r.kind === "document" ? (
+                          <>
+                            <span className={`min-w-0 flex-1 ${r.note ? "break-words" : "break-all font-mono"}`}>
+                              {label}
+                            </span>
+                            <Badge text={DELETED_FOR_GOOD_CHIP} state="neutral" size="sm" />
+                            {/* A held copy's words wrap here rather than crowd out the title. */}
+                            <span className="max-w-[40%] text-text-muted">{documentRuleWhen(r)}</span>
+                          </>
+                        ) : (
+                          <>
+                            <span className="min-w-0 flex-1 break-words">
+                              Rule {r.rule_id} · {ruleLabel(r)}
+                            </span>
+                            <Badge text={deletedForGoodCount(r.removed)} state="neutral" size="sm" />
+                          </>
+                        )}
+                        <Button
+                          type="secondary"
+                          htmlType="button"
+                          className="shrink-0"
+                          aria-label={`${OPEN_THE_RULE}: ${label || r.rule_id}`}
+                          onClick={() => {
+                            setPrivacyAt({ rule: r.rule_id });
+                            setPrivacyOpen(true);
+                          }}
+                        >
+                          {OPEN_THE_RULE}
+                        </Button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              {!rules && ruleTotal > 0 && <p className="mt-1 text-sm">{ruleCountLine(ruleTotal)}</p>}
+              {optout && (
+                <ul className="mt-1 divide-y divide-border">
+                  <li className="flex items-center gap-2 py-1.5 text-xs">
+                    <span className="min-w-0 flex-1 break-words">{optoutRow(optout)}</span>
+                    {/* Those offered Privacy and retention… (an admin, who reads the rules). */}
+                    {rules && (
                       <Button
                         type="secondary"
                         htmlType="button"
                         className="shrink-0"
-                        aria-label={`${OPEN_THE_RULE}: ${r.rule_id}`}
+                        aria-label={`${OPEN_THE_SETTING}: ${optoutRow(optout)}`}
                         onClick={() => {
-                          setPrivacyAt({ rule: r.rule_id });
+                          setPrivacyAt({ setting: "optout_reaction" });
                           setPrivacyOpen(true);
                         }}
                       >
-                        {OPEN_THE_RULE}
+                        {OPEN_THE_SETTING}
                       </Button>
-                    </li>
-                  ))}
+                    )}
+                  </li>
                 </ul>
               )}
-              {!rules && ruleTotal > 0 && <p className="mt-1 text-sm">{ruleCountLine(ruleTotal)}</p>}
             </section>
           )}
         </div>

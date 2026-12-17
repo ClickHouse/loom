@@ -424,11 +424,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "A person's own namespace takes only `off`."
     ),
     "namespace.list": (
-        "Enumerate every namespace the caller can see (own + granted + "
-        "public). Use this when the user wants the full inventory with "
-        "metadata; prefer namespace.list_mine when they only want what "
-        "they're a member of, or namespace.browse when they're looking "
-        "for namespaces to join."
+        "List the org's namespaces with their settings, but for the "
+        "collections and the restricted namespaces the caller cannot "
+        "read. Use this when the user wants every namespace they may "
+        "read, with metadata; prefer namespace.list_mine when they only "
+        "want what they're a member of, or namespace.browse when they're "
+        "looking for namespaces to join."
     ),
     "namespace.get": (
         "Fetch one namespace's metadata + settings (owner, visibility, "
@@ -1053,6 +1054,22 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "A key in upstream_not_live was replaced or removed: rest on its "
         "successor_key instead. A key in depends_on_unknown was never written: "
         "check it for a typo."
+    ),
+    "hypothesis.record": (
+        "Record a hypothesis: a claim the team expects to test, with what would show it "
+        "wrong. Re-recording the key revises it; pass status only to change its status. A "
+        "writer's first record of the key also reads the supports, validates or refutes links "
+        "already into it from experiment rows."
+    ),
+    "requirement.record": (
+        "Record a standing requirement with its reasons, source and exception. Not a run's "
+        "requirement (run.begin): this one stays until it is revised or deleted."
+    ),
+    "memory.set_aside": (
+        "Set aside a requirement, hypothesis, experiment or decision the team no longer "
+        "pursues, with a reason (priority, constraint, scope, premise, other) and a note. The "
+        "row stays served and findable with a set-aside label; it is not deleted and not "
+        "refuted. restore: true takes it back."
     ),
     "decision.precedents": (
         "BEFORE deciding, ask what was decided in similar situations: "
@@ -2540,7 +2557,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "memory.record.write": (
         "Write one typed record (schema name + fields, optional validity "
-        "window); a newer record for the same key supersedes the old."
+        "window); a newer record for the same key supersedes the old. Under the decision, "
+        "requirement, hypothesis and experiment schemas it restates the record from the "
+        "call, so a field left out is cleared, and under the last three it supersedes only "
+        "the same writer's (agent, user, session) record."
     ),
     "memory.record.query": (
         "Typed records of one schema by field filters and predicates, as of a time."

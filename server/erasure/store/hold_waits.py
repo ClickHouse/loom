@@ -19,8 +19,8 @@ TABLE: Final = "loom.erasure_hold_waits"
 # column in the WHERE of the same statement. `_texts` turns it into text.
 COLS: Final = (
     "org, namespace, erasure_id, source_uri, source_name, agent, "
-    "user_id, session_id, scope_type, reference, hold_ids, turns, suppression_entry, state, "
-    "created_at, finished_at, version"
+    "user_id, session_id, scope_type, reference, hold_ids, turns, suppression_entry, "
+    "decision_keys, state, created_at, finished_at, version"
 )
 INSERT_BATCH: Final = 1_000  # not a setting: rows a write sends at once
 WAIT_KEYS_PAGE: Final = 10_000  # not a setting: (org, namespace) keys a discovery read answers

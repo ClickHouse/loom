@@ -1129,6 +1129,43 @@ def test_a_row_without_counted_edges_moves_without_the_marker(
     assert _marker(h) == "" and e.links == []
 
 
+def test_moving_a_set_aside_decision_stamps_the_set_aside_trace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A set-aside decision's destination carries memory.set_aside's prefix, which marks a
+    version where a decision's set-aside state changes, before the move marker. A
+    decision not set aside and a set-aside hypothesis, whose state every version shows,
+    move without it."""
+    from server.memory.app import kind_records
+
+    async def _open() -> bool:
+        return True
+
+    monkeypatch.setattr(kind_records, "kinds_open", _open)
+    aside = ["set-aside:constraint", "set-aside-on:2026-12-15"]
+    stored = "memory.set_aside:observed://alertmanager"
+    decision = _source(memory_type="decision", tags=["decision", *aside], source_trace=stored)
+    h = _Harness(monkeypatch, source=decision)
+    _Edges(monkeypatch, h)
+    _move(_inp())
+    assert h.set_inputs[0].source_trace == "observed://alertmanager"
+    assert _marker(h) == stored
+
+    h = _Harness(monkeypatch, source=decision)
+    _Edges(monkeypatch, h, out=[_edge()])
+    _move(_inp())
+    assert _marker(h) == f'{stored}\nmoved:{{"id":"{_SRC_ID}","key":"{_FROM}"}}'
+
+    for source in (
+        _source(memory_type="decision", tags=["decision"]),
+        _source(memory_type="hypothesis", tags=aside, source_trace=stored),
+    ):
+        h = _Harness(monkeypatch, source=source)
+        _Edges(monkeypatch, h)
+        _move(_inp())
+        assert _marker(h) == "" and h.set_inputs[0].source_trace == "observed://alertmanager"
+
+
 # -------------------------------------------------------------- the registry
 
 

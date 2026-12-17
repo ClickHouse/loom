@@ -190,6 +190,24 @@ async def test_a_held_document_is_deferred_and_stays(world: _World) -> None:
     assert [a[0] for a in world.audits] == [REMOVED, DEFERRED]
 
 
+async def test_a_removal_settles_requests_once_with_its_removed_records(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.app import removal_requests
+
+    seen: list[list[Removal]] = []
+
+    async def after_removals(org: str, ns: str, removals: Sequence[Removal]) -> int:
+        seen.append(list(removals))
+        return 0
+
+    monkeypatch.setattr(removal_requests, "after_removals", after_removals)
+    world.heads = {"doc://a": _head(), "doc://b": _head(DOC_B)}
+    await _remove(["doc://a", "doc://b"], held=_Holds({"doc://a": (7,)}))
+    ((removed,),) = seen
+    assert (removed.source_uri, removed.state, removed.kind) == ("doc://b", "removed", "privacy")
+
+
 async def test_a_retry_writes_over_its_record(world: _World) -> None:
     world.heads = {"doc://a": _head()}
     await _remove(["doc://a"], held=_Holds({"doc://a": (7,)}))

@@ -1,5 +1,7 @@
-"""The stored documents of one address range, as a pipeline that keeps one document a
-file compares them with its source: the code plane's repository documents leg
+"""The stored documents a pipeline that keeps one document a file compares with its
+source: the documents of one address range, the pipeline's own documents under a
+wider range outside the prefix it keeps, and which of them no legal hold covers. Its
+caller is the code plane's repository documents leg
 (`server.code.app.index.repo_documents`).
 
 Every read is sequentially consistent: a replica behind the pipeline's own write would
@@ -8,9 +10,17 @@ answer that the address is free, and the pipeline would write the document again
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Sequence
+
 from server.core.ch import sequential_reads
+from server.core.errors import HoldsUnreadableError
+from server.knowledge.app import legal_holds
+from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.store import documents
 from server.knowledge.store.documents import DocumentRow, StoredCopy
+
+log = logging.getLogger(__name__)
 
 
 async def page(org: str, namespace: str, prefix: str, after: str, limit: int) -> list[StoredCopy]:
@@ -20,12 +30,34 @@ async def page(org: str, namespace: str, prefix: str, after: str, limit: int) ->
         return await documents.copies_under(org, namespace, prefix, after, limit)
 
 
+async def outside(
+    org: str, namespace: str, prefix: str, keep: str, actor: str, after: str, limit: int
+) -> list[str]:
+    """One page of the addresses of the live documents `actor` wrote under `prefix` and
+    not under `keep` ('' keeps nothing), in address order past `after`
+    (`documents.written_outside`)."""
+    with sequential_reads():
+        return await documents.written_outside(org, namespace, prefix, keep, actor, after, limit)
+
+
 async def held(org: str, namespace: str, uri: str) -> DocumentRow | None:
     """The live document at `uri`, None when the address is free. Under the Postgres
     authority the source's head answers for a commit ClickHouse does not hold yet."""
     # not served: whether the address is held
     with sequential_reads():
         return await documents.get_one(org, namespace, uri)
+
+
+async def unheld(org: str, namespace: str, uris: Sequence[str]) -> list[str]:
+    """The ones of `uris` no legal hold of the namespace covers, in their order; none
+    when its holds cannot be read, since every document is then held
+    (`legal_holds.held_documents`)."""
+    try:
+        covered = await legal_holds.held_documents(org, namespace, uris)
+    except HoldsUnreadable:
+        log.info("documents of %s/%s held: %s", org, namespace, HoldsUnreadableError.code)
+        return []
+    return [uri for uri in uris if uri not in covered]
 
 
 async def owed(org: str, namespace: str, prefix: str, actor: str) -> bool:

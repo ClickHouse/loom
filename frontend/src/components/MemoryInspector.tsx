@@ -34,9 +34,11 @@ import {
   unshareMemory,
   type MemoryBacklinkEdge,
   type MemoryEvidenceItem,
+  type RestingDocument,
 } from "../api/memoryLifecycle";
 import type { StewardTarget } from "../api/stewardship";
 import type { ReportProblemProps } from "../flows/ReportProblemDialog";
+import { ASK_TO_REMOVE } from "../lib/reportWords";
 import { sharedTagVocabulary } from "../lib/sharedReads";
 import { readSession, writeSession } from "../lib/afterPaint";
 import {
@@ -85,8 +87,19 @@ import { keepOpenOnToasts, toast, toastError, toastWithId } from "./Toast";
 import { committedAnyway, errorLine, toastCommitted } from "../lib/errorWords";
 import { IconButton } from "./IconButton";
 import { SkeletonText } from "./Skeleton";
-import { Alert, Chip, ExternalLink, fieldError, Loading, LoadingSkeleton, Tip, Unavailable } from "./ui";
+import {
+  Alert,
+  Chip,
+  ExternalLink,
+  fieldError,
+  Loading,
+  LoadingSkeleton,
+  Tip,
+  UndecidedBadge,
+  Unavailable,
+} from "./ui";
 import { CopyButton } from "./CopyButton";
+import { PageLink } from "./PageLink";
 import { inFile, refPath, refRepo } from "../lib/instructionRefs";
 import { factScopeOf, scopeBadge, scopeWords } from "../lib/factScope";
 import { AnchoredPopover } from "./ui/AnchoredPopover";
@@ -100,14 +113,16 @@ import {
   absoluteTime,
   relativeTime,
   formatValue,
+  fmtInt,
+  isDecisionKey,
   listTimeTitle,
   PROPOSED_TAG,
   SENTINEL_AGENTS,
   tagLabel,
-  UNDECIDED_TIP,
   USER_TAG,
 } from "../lib/format";
 import { parseChTime } from "../lib/chTime";
+import { docsText } from "../lib/docsText";
 import { isOwnPlace } from "../lib/namespace";
 import { detectEncodedValue } from "../lib/encoded";
 import { useNamespaceRoleRead } from "../lib/namespaceRole";
@@ -217,6 +232,10 @@ function namespaceWideTerm(memoryKey: string, row: MemoryDetail): string | null 
 // A report of the memory opens on a click too: its chunk loads on the first open.
 const ReportProblemDialog = lazy(() =>
   import("../flows/ReportProblemDialog").then((m) => ({ default: m.ReportProblemDialog })),
+);
+// Ask to remove… on a meeting or chat decision loads on its first open too.
+const AskToRemoveDialog = lazy(() =>
+  import("../flows/AskToRemoveDialog").then((m) => ({ default: m.AskToRemoveDialog })),
 );
 
 // The served revisions of the memory are read when their section opens: the chunk loads then.
@@ -380,6 +399,8 @@ export function MemoryInspector({
   // wait for it, since a key change leaves the previous row on screen for a render.
   const detailOf = useRef(-1);
   const [links, setLinks] = useState<{ in: MemoryBacklinkEdge[]; out: MemoryBacklinkEdge[] } | null>(null);
+  // A decision's documents resting on it, from the same read as its links; null for none.
+  const [restingDocs, setRestingDocs] = useState<{ docs: RestingDocument[]; total: number } | null>(null);
   // The Lock or Mark-as-wrong dialog, over the drawer.
   const [reasonDialog, setReasonDialog] = useState<"lock" | "reject" | null>(null);
   const [redacting, setRedacting] = useState<{ entry: MemoryHistoryEntry; label: string } | null>(null);
@@ -419,6 +440,8 @@ export function MemoryInspector({
   // A report of the memory, filed in a dialog over the drawer. It holds the row and the
   // revision it was opened on, as the stewardship dialog holds its row.
   const [reportOf, setReportOf] = useState<Pick<ReportProblemProps, "target" | "read" | "owner"> | null>(null);
+  // A removal request of a meeting or chat decision, asked in a dialog over the drawer.
+  const [askingRemoval, setAskingRemoval] = useState(false);
   // The source conversation, replayed in a dialog over the drawer.
   const [sourceThread, setSourceThread] = useState<ReplayThread | null>(null);
   const menuHandsOff = useRef(false);
@@ -525,6 +548,7 @@ export function MemoryInspector({
     copyOpen ||
     stewardOf !== null ||
     reportOf !== null ||
+    askingRemoval ||
     sourceThread !== null ||
     reasonDialog !== null ||
     redacting !== null ||
@@ -616,6 +640,7 @@ export function MemoryInspector({
     setEvidenceCut(false);
     setEvidenceLinksUnread(false);
     setLinks(null);
+    setRestingDocs(null);
     inspection.current += 1;
     shown.current = shownAs(identity, memoryKey);
     requested.current = new Set();
@@ -635,8 +660,9 @@ export function MemoryInspector({
         toastError("Load failed", e, { read: true });
         setLoading(false);
       });
-    // Nothing else is read on open. The secondary sections read when opened (below);
-    // the tag vocabulary when the add-tag input is focused. Reading every section on open
+    // Nothing else is read on open but a decision's links, which name the documents
+    // resting on it. The secondary sections read when opened (below); the tag vocabulary
+    // when the add-tag input is focused. Reading every section on open
     // costs seven reads and about 118 MB of ClickHouse for six kilobytes on the screen.
     return () => {
       live = false;
@@ -647,6 +673,12 @@ export function MemoryInspector({
   }, [identity, memoryKey, readMemory]);
 
   const loadHistory = (key: string, limit: number = HISTORY_PAGE) => memoryHistory(identity, key, limit);
+  const showBacklinks = (r: Awaited<ReturnType<typeof memoryBacklinks>>) => {
+    setLinks({ in: r.links_in ?? [], out: r.links_out ?? [] });
+    // A server a release behind sends no resting fields: no section.
+    const total = r.resting_documents_total ?? 0;
+    setRestingDocs(total > 0 ? { docs: r.resting_documents ?? [], total } : null);
+  };
   const showHistory = (page: { rows: MemoryHistoryEntry[]; next_cursor?: string | null }) => {
     setHistory(page.rows || []);
     setHistoryCursor(page.next_cursor ?? null);
@@ -664,8 +696,8 @@ export function MemoryInspector({
     const finish = (id: SectionId) => {
       if (fresh()) setDone((d) => new Set(d).add(id));
     };
-    const want = (id: SectionId, run: () => Promise<void>) => {
-      if (!sections[id] || requested.current.has(id)) return;
+    const want = (id: SectionId, run: () => Promise<void>, eager = false) => {
+      if ((!sections[id] && !eager) || requested.current.has(id)) return;
       requested.current.add(id);
       run()
         .catch(() => {
@@ -716,14 +748,17 @@ export function MemoryInspector({
             if (fresh()) setEvidence([]);
           }),
       );
-    want("links", () =>
-      memoryBacklinks(identity, k)
-        .then((r) => {
-          if (fresh()) setLinks({ in: r.links_in ?? [], out: r.links_out ?? [] });
-        })
-        .catch(() => {
-          if (fresh()) setLinks({ in: [], out: [] });
-        }),
+    want(
+      "links",
+      () =>
+        memoryBacklinks(identity, k)
+          .then((r) => {
+            if (fresh()) showBacklinks(r);
+          })
+          .catch(() => {
+            if (fresh()) setLinks({ in: [], out: [] });
+          }),
+      isDecisionKey(k),
     );
     want("provenance", () =>
       getProvenance(identity, k)
@@ -790,6 +825,7 @@ export function MemoryInspector({
   const mayAmend = !repository && why("memory.amend") === null;
   const judgeReason = why("memory.outcome");
   const reportReason = why("knowledge.reports.submit");
+  const removalReason = why("knowledge.reports.request_removal");
   // The value, its tags and its expiry are memory.set; Delete and Verify their own ops. Copy to
   // is checked without the namespace (memory.copy_to skips namespace authz): the transport wants
   // the token's flat writer claim, which a token scoped per namespace never passes, and the
@@ -1566,7 +1602,7 @@ export function MemoryInspector({
     const mine = inspection.current;
     memoryBacklinks(identity, memoryKey)
       .then((r) => {
-        if (inspection.current === mine) setLinks({ in: r.links_in ?? [], out: r.links_out ?? [] });
+        if (inspection.current === mine) showBacklinks(r);
       })
       .catch(() => {
         /* the section keeps what it shows */
@@ -1697,6 +1733,17 @@ export function MemoryInspector({
               });
             }),
           },
+        // A participant of the meeting or thread a decision came from asks the namespace's
+        // admins to remove it, or their words in it.
+        !repository &&
+          detail.memory_type === "decision" &&
+          (detail.origin === "meeting" || detail.origin === "chat") &&
+          !!detail.memory_id && {
+            label: ASK_TO_REMOVE,
+            icon: "trash",
+            reason: removalReason,
+            onSelect: handOff(() => setAskingRemoval(true)),
+          },
         !repository &&
           drawerMarks &&
           !detail.lock_mode && {
@@ -1772,6 +1819,15 @@ export function MemoryInspector({
               {/* The whole id: a rule Loom could not add names the memory by it. */}
               {detail?.found && detail.memory_id && (
                 <CopyButton text={detail.memory_id} label="Copy id" ariaLabel="Copy memory id" className="shrink-0" />
+              )}
+              {/* What a document's decisions: list names: the key with its namespace. */}
+              {detail?.found && isDecisionKey(memoryKey) && (
+                <CopyButton
+                  text={`${identity.namespace}/${memoryKey}`}
+                  label="Copy key"
+                  ariaLabel="Copy decision key with its namespace"
+                  className="shrink-0"
+                />
               )}
             </div>
             <div className="flex items-center gap-1 shrink-0">
@@ -2187,6 +2243,8 @@ export function MemoryInspector({
                     </div>
                   </section>
                 )}
+
+                {restingDocs && <RestingDocuments {...restingDocs} />}
 
                 <Disclosure
                   id="provenance"
@@ -2752,6 +2810,16 @@ export function MemoryInspector({
               />
             </Suspense>
           )}
+          {askingRemoval && detail?.memory_id && (
+            <Suspense fallback={null}>
+              <AskToRemoveDialog
+                place={{ org: identity.org, namespace: identity.namespace }}
+                target={{ memory_id: detail.memory_id }}
+                noun={detail.origin === "chat" ? "thread" : "meeting"}
+                onClose={() => setAskingRemoval(false)}
+              />
+            </Suspense>
+          )}
           {redacting && (
             <RedactVersionDialog
               memoryKey={memoryKey}
@@ -3184,6 +3252,36 @@ function CodeLinks({ links }: { links: CodeLink[] }) {
           );
         })}
       </ul>
+    </section>
+  );
+}
+
+// How many documents resting on a decision the server counts (RESTING_COUNTED in
+// server/knowledge/app/resting_documents.py): a total at it reads "1,000+".
+const RESTING_COUNTED = 1000;
+
+/** The documents resting on a decision that the caller reads, up to 20, each opening in
+ *  the Library, then how many more there are. */
+function RestingDocuments({ docs, total }: { docs: readonly RestingDocument[]; total: number }) {
+  const counted = (n: number) => `${fmtInt(n)}${total >= RESTING_COUNTED ? "+" : ""}`;
+  const more = total - docs.length;
+  return (
+    <section>
+      <Title type="h3" size="sm" className="mb-2">
+        {docsText("ui.memory.resting_title", { n: counted(total) })}
+      </Title>
+      <ul className="m-0 list-none space-y-1 p-0">
+        {docs.map((d) => (
+          <li key={`${d.namespace}\n${d.source_uri}`}>
+            <PageLink view="knowledge" query={{ doc: d.source_uri }} namespace={d.namespace} mono={false}>
+              {d.title || d.source_uri}
+            </PageLink>
+          </li>
+        ))}
+      </ul>
+      {more > 0 && (
+        <p className="mt-1 text-xs text-text-muted">{docsText("ui.memory.resting_more", { n: counted(more) })}</p>
+      )}
     </section>
   );
 }
@@ -3675,17 +3773,6 @@ function LifecycleBadge({
     <span className="inline-flex items-center gap-0.5">
       <Badge size="sm" state={info.state} text={info.text} />
       <IconButton icon="info-in-circle" size="sm" label={`About ${info.text.toLowerCase()}`} tooltip={info.about} />
-    </span>
-  );
-}
-
-/** The Undecided badge for the Inspector header (the server's `stage`), with what it means
- *  and how to decide it on an info button beside it. */
-function UndecidedBadge() {
-  return (
-    <span className="inline-flex items-center gap-0.5">
-      <Badge size="sm" state="neutral" text="Undecided" />
-      <IconButton icon="info-in-circle" size="sm" label="About undecided" tooltip={UNDECIDED_TIP} />
     </span>
   );
 }

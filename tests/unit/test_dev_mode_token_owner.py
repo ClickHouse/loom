@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from server.auth.jwt import mint_token
 from server.operations.base import Role
 from server.settings import settings
+from tests.unit.claims_fake import MemoryClaims
 from tests.unit.revocation_fakes import revocation_read
 
 
@@ -134,6 +135,21 @@ def client(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> T
 def _alice() -> dict[str, str]:
     token = mint_token(
         subject="alice", org="acme", namespaces=["home"], roles=["writer"], ttl_seconds=300
+    )
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _alice_session() -> dict[str, str]:
+    """alice's first-party sign-in session, which `personal_tokens.create` asks for."""
+    token = mint_token(
+        subject="alice",
+        org="acme",
+        namespaces=["home"],
+        roles=["writer"],
+        ttl_seconds=300,
+        is_service_account=False,
+        session_id="s1",
+        first_party=True,
     )
     return {"Authorization": f"Bearer {token}"}
 
@@ -421,6 +437,187 @@ def test_the_retired_subject_does_not_name_the_owner(client: TestClient) -> None
     assert "subject" in r.json()["ignored_args"]
     rows = client.get("/v1/me/service_accounts", params={"org": "acme"}).json()["rows"]
     assert [(row["name"], row["created_by"]) for row in rows] == [("ci-bot", "you")]
+
+
+def test_with_auth_off_the_token_carries_the_namespaces_and_roles_as_sent(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.auth import jwt as jwt_mod
+
+    claims: dict[str, Any] = {}
+    monkeypatch.setattr(jwt_mod, "mint_token", lambda **kw: claims.update(kw) or "jwt")
+    namespaces, roles = ["home", "home", "team", "home"], ["viewer", "writer", "viewer"]
+    body = {"name": "ci-bot", "org": "acme", "namespaces": namespaces, "roles": roles}
+    r = client.post("/v1/admin/token.mint", json=body)
+    assert r.status_code == 200, r.text
+    # A repeated name included: with auth off nothing is delegated, so nothing folds them.
+    assert (claims["namespaces"], claims["roles"]) == (namespaces, roles)
+    assert (r.json()["namespaces"], r.json()["roles"]) == (namespaces, roles)
+
+
+# Each list holds one entry that is a grant role only after trimming or case folding.
+OTHER_SPELLINGS = [
+    ["Writer"],
+    ["WRITER"],
+    [" writer "],
+    ["writer\t"],
+    ["ADMIN"],
+    [" viewer "],
+    ["admin", " Writer "],
+    ["viewer", "WRITER"],
+    # U+0131 upper-cases to I and lower-cases to itself.
+    ["wr\u0131ter"],
+]
+
+
+def _role_refused_and_nothing_saved(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    roles: list[str],
+    namespaces: list[str],
+    headers: dict[str, str],
+) -> None:
+    from server.auth import grant_claims
+    from server.auth import jwt as jwt_mod
+
+    claims: dict[str, Any] = {}
+    monkeypatch.setattr(jwt_mod, "mint_token", lambda **kw: claims.update(kw) or "jwt")
+    # Each name the mint claims, recorded by the stand-in the claim is taken through.
+    name_claims = MemoryClaims()
+    monkeypatch.setattr(grant_claims, "take", name_claims.take)
+    body = {"name": "ci-bot", "org": "acme", "namespaces": namespaces, "roles": roles}
+    r = client.post("/v1/admin/token.mint", json=body, headers=headers)
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"]["code"] == "VALIDATION_FAILED"
+    assert r.json()["detail"]["message"].startswith("unknown role ")
+    store = client.app.state.token_store
+    # Refused before the name is claimed.
+    assert name_claims.taken == []
+    assert claims == {} and store.writes == [] and store.rows == {}
+    # The name is not taken: the role as written mints under it, and claims it once.
+    r = client.post("/v1/admin/token.mint", json={**body, "roles": ["writer"]}, headers=headers)
+    assert r.status_code == 200, r.text
+    assert claims["roles"] == ["writer"] and list(store.rows) == [("acme", "ci-bot")]
+    assert len(name_claims.taken) == 1
+
+
+@pytest.mark.parametrize("namespaces", [["home"], ["home", "*"]])
+@pytest.mark.parametrize("roles", OTHER_SPELLINGS)
+def test_with_auth_off_a_flat_role_in_another_spelling_is_refused_and_nothing_is_saved(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, roles: list[str], namespaces: list[str]
+) -> None:
+    """A role is `viewer`, `writer` or `admin` as written, for a list and beside `*`."""
+    _role_refused_and_nothing_saved(client, monkeypatch, roles, namespaces, {})
+
+
+@pytest.mark.parametrize("roles", [["WRITER"], [" writer "]])
+def test_with_auth_off_a_bearer_does_not_change_how_a_role_is_read(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, roles: list[str]
+) -> None:
+    _role_refused_and_nothing_saved(client, monkeypatch, roles, ["home"], _alice())
+
+
+@pytest.mark.parametrize("role", ["Writer", "WRITER", " writer "])
+@pytest.mark.parametrize("per_entry", [False, True], ids=["top-level", "per-entry"])
+@pytest.mark.parametrize(
+    "route", ["service_accounts-auth-off", "service_accounts-auth-on", "personal_tokens-auth-on"]
+)
+def test_the_callers_own_mint_routes_refuse_a_role_in_another_spelling(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, route: str, per_entry: bool, role: str
+) -> None:
+    """The three mint routes read a role name by one rule: as written."""
+    path, headers = "/v1/me/service_accounts.create", {}
+    if route.endswith("auth-on"):
+        monkeypatch.setattr(settings, "auth_required", True)
+        monkeypatch.setattr(settings, "identity_provider", "")
+        assert settings.auth_actually_required()
+        headers = _alice()
+    if route.startswith("personal_tokens"):
+        path, headers = "/v1/me/personal_tokens.create", _alice_session()
+    body: dict[str, Any] = {"name": "agent", "namespaces": ["home"], "role": role}
+    message = "role must be viewer | writer | admin"
+    if per_entry:
+        body = {"name": "agent", "namespaces": [{"namespace": "home", "role": role}]}
+        message = "role for home must be viewer | writer | admin"
+    r = client.post(path, json=body, headers=headers)
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"] == {"code": "VALIDATION_FAILED", "message": message}
+    store = client.app.state.token_store
+    assert store.writes == [] and store.rows == {}
+
+
+def _identities(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Each identity a mint builds from its claims, recorded by a stand-in that answers
+    the real method."""
+    from server.auth.delegation import Delegated
+
+    real, built = Delegated.as_auth, []
+
+    def as_auth(self: Delegated, subject: str) -> Any:
+        built.append(subject)
+        return real(self, subject)
+
+    monkeypatch.setattr(Delegated, "as_auth", as_auth)
+    return built
+
+
+@pytest.mark.parametrize("role", ["writer", "viewer"])
+@pytest.mark.parametrize(
+    "route",
+    [
+        "token.mint-auth-off",
+        "token.mint-auth-off-ns_roles",
+        "service_accounts-auth-off",
+        "service_accounts-auth-on",
+        "personal_tokens-auth-on",
+    ],
+)
+def test_the_saves_to_work_of_a_mint_route_does_not_grow_with_its_namespaces(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, route: str, role: str
+) -> None:
+    from server.identity.app import namespace_kinds
+
+    # The first mint reads the namespace kinds while the store holds no row, and the
+    # second is answered from that read: the store stands in for the token list alone.
+    namespace_kinds.reset_cache()
+    path, headers = "/v1/me/service_accounts.create", {}
+    if route.endswith("auth-on"):
+        monkeypatch.setattr(settings, "auth_required", True)
+        monkeypatch.setattr(settings, "identity_provider", "")
+        assert settings.auth_actually_required()
+        headers = _alice()
+    if route.startswith("personal_tokens"):
+        path, headers = "/v1/me/personal_tokens.create", _alice_session()
+    by_token_mint = route.startswith("token.mint")
+    if by_token_mint:
+        path = "/v1/admin/token.mint"
+    named = [f"team-{i:02d}" for i in range(20)]
+    built = _identities(monkeypatch)
+    store = client.app.state.token_store
+
+    def identities_of_a_mint(namespaces: list[str]) -> int:
+        built.clear()
+        body: dict[str, Any] = {"name": f"t-{len(namespaces)}"}
+        if route.endswith("ns_roles"):
+            # A per-namespace token: the map names the namespaces and the role on each.
+            body.update({"org": "acme", "ns_roles": dict.fromkeys(namespaces, role)})
+        elif by_token_mint:
+            body.update({"org": "acme", "namespaces": namespaces, "roles": [role]})
+        else:
+            body.update({"namespaces": namespaces, "role": role})
+        r = client.post(path, json=body, headers=headers)
+        assert r.status_code == 200, r.text
+        assert r.json()["namespaces"] == namespaces
+        # The first namespace the token may write; none for one that only reads.
+        saved = store.rows[(r.json()["org"], body["name"])]
+        assert saved["saves_to"] == (named[0] if role == "writer" else "")
+        return len(built)
+
+    one_namespace = identities_of_a_mint(named[:1])
+    # The check's identity and the answer's. Above zero: the stand-in is the method the
+    # request builds its identities with.
+    assert 0 < one_namespace <= 2
+    assert identities_of_a_mint(named) == one_namespace
 
 
 def test_auth_on_still_delegates_from_the_bearer(

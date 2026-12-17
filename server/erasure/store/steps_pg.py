@@ -42,10 +42,15 @@ publishers.
 `loom.learning_supporters`) after the ClickHouse step `learnings_queue.delete`, a page of
 rows per transaction under the org's definition lock (docs/architecture/storage-layout.md,
 the Postgres tables).
+
+`pg_vector_state.delete` deletes a namespace's document vector index and postings state
+(`loom.chunk_vector_state`), after `chunk_vectors.drop` has dropped the index.
 """
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import time
 from collections.abc import AsyncIterator, Sequence
@@ -53,12 +58,20 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from server.core import jobs, lease_writes, org_quota, pg, pg_cursors, usage_counts
+from server.core import (
+    content_deliveries,
+    jobs,
+    lease_writes,
+    org_quota,
+    pg,
+    pg_cursors,
+    usage_counts,
+)
 from server.core.datetimes import to_naive_utc
 from server.erasure.domain.held_scope import DocFilter
 from server.erasure.domain.scopes import ERASED, parse_session_scope
 from server.erasure.store.mutations import current_doc_filter, doc_filter_sql
-from server.erasure.store.predicates import PERSON_COLUMNS, PRINCIPAL_KINDS
+from server.erasure.store.predicates import PERSON_COLUMNS, PRINCIPAL_KINDS, label_actors
 from server.knowledge.domain.conversations import THREAD_PUBLISH_KIND
 from server.knowledge.domain.sources import SYNC_STATE_CONSUMER, SYNC_STATE_COPY
 from server.knowledge.domain.suites import PG_TABLES
@@ -72,8 +85,12 @@ from server.memory.domain.pg_followers import (
     UNMARKED_CTE,
     delete_followers_sql,
     evidence_cte,
+    lock_late_sql,
+    lock_markers_sql,
 )
 from server.settings import settings
+from server.tasks.domain.questions import QUESTION_KIND
+from server.tasks.domain.reminders import REMINDER_KIND
 
 log = logging.getLogger(__name__)
 
@@ -133,13 +150,21 @@ _DELETE_MARKERS = (
 
 
 async def _erase(org: str, namespaces: list[str] | None, user_id: str | None) -> int:
-    """The scope's rows out of Postgres, then the wait for their publishers, then, for a
-    namespace, the delete of the namespaces' markers with the saga's mark."""
+    """The scope's rows out of Postgres, then the wait for their publishers and for the
+    content sends in flight, the longer of the two, then, for a namespace, the delete of
+    the namespaces' markers with the saga's mark."""
+    # Read once, before the pages and after the ledger row committed: a content send whose
+    # row commits later checks the refusals after that, meets the open ledger row and sends
+    # nothing. A user erasure refuses every send of the org (`scopes.may_cover`) and its
+    # capture reads rows other identities derived from the user's: it reads the org's rows.
+    sends = await content_deliveries.in_scope(org, namespaces if user_id is None else None)
     removed, leases = await _erase_once(org, namespaces, user_id)
     # A delivery another holder finished is kept settled until the insert bound has
     # passed after its lease and any fence (`pg_memory.sweep_settled`): its lease is
     # among these.
     await pg.wait_out(leases)
+    # The rows' deadlines are absolute: after the leases' wait, this waits only the rest.
+    await content_deliveries.wait_gone(org, sends)
     if namespaces is not None:
         # Every row of the namespaces is gone, so every marker goes: a direct write's too,
         # which names no revision. After the wait: a digest send the pages waited out
@@ -274,8 +299,10 @@ async def _erase_page(
             where_c += f" AND (user_id = $4 OR (namespace, memory_id) IN {listed})"
             where_r += f" AND (r.user_id = $4 OR (r.namespace, r.memory_id) IN {listed})"
         # Locks in a commit's order: heads by key (`_KEY_ORDER`), then generations, then
-        # the page's deliveries by seq, locked before their leases are read so a claim
-        # cannot take one between the read and the delete (`claim_due` skips locked rows).
+        # the page's deliveries by seq, found by the journal rows they point at, locked
+        # before their leases are read so a claim cannot take one between the read and the
+        # delete (`claim_due` skips locked rows). A delivery pointing at no journal row has
+        # nothing to send, and the revisions' delete below locks it all the same.
         await conn.execute(
             f"SELECT 1 FROM loom.memory_current WHERE {where_c} {_KEY_ORDER} FOR UPDATE",
             *args,
@@ -286,11 +313,17 @@ async def _erase_page(
         bumped = names if user_id is None else sorted({ns for ns, _ in pairs})
         await conn.execute(_BUMP_SCOPES, org, bumped)
         await conn.execute(
-            "SELECT 1 FROM loom.memory_deliveries d JOIN loom.memory_revisions r "
-            f"USING (org, namespace, seq) WHERE {where_r} "
+            "SELECT 1 FROM loom.memory_deliveries d JOIN loom.memory_journal r "
+            "ON (r.org, r.namespace, r.seq, r.committed_at) "
+            f"= (d.org, d.namespace, d.seq, d.committed_at) WHERE {where_r} "
             "ORDER BY d.org, d.namespace, d.seq FOR UPDATE OF d",
             *args,
         )
+        # Then their markers and their late-stamped journal rows, before the journal: a
+        # drop's copy of a marked revision or of a late row is deleted below or waits for
+        # this page.
+        await conn.execute(lock_markers_sql(where_r), *args)
+        await conn.execute(lock_late_sql(where_r), *args)
         await _capture_history(conn, where_r, where_c, args, user_id)
         # The page's journal rows, staged vectors and redaction rows go with its memories.
         follow = await conn.fetchval(delete_followers_sql(where_r), *args)
@@ -857,6 +890,28 @@ async def delete_pg_knowledge_by_namespace(org: str, namespace: str | Sequence[s
     return await _erase_knowledge(org, names, None)
 
 
+async def delete_pg_vector_state_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
+    """The namespace's document vector index and postings state: no method row is left
+    to say the erased namespace has an index."""
+    names = [
+        n
+        for n in ([namespace] if isinstance(namespace, str) else namespace)
+        if not pg.unstorable(n)
+    ]
+    if pg.unstorable(org) or not names:
+        return 0
+    async with pg.transaction() as conn:
+        n = await conn.fetchval(
+            "WITH gone AS (DELETE FROM loom.chunk_vector_state "
+            "WHERE org = $1 AND namespace = ANY($2::text[]) RETURNING 1) "
+            "SELECT count(*) FROM gone",
+            org,
+            sorted(set(names)),
+        )
+        await _mark_step(conn, org)
+    return int(n or 0)
+
+
 async def delete_pg_knowledge_by_user(org: str, user_id: str) -> int:
     """The knowledge the user wrote, in any namespace of the org."""
     if pg.unstorable((org, user_id)):
@@ -865,12 +920,16 @@ async def delete_pg_knowledge_by_user(org: str, user_id: str) -> int:
 
 
 async def _erase_cell_jobs(org: str, namespaces: list[str] | None, user_id: str | None) -> int:
-    """The scope's jobs out of `loom.jobs` (`server/core/jobs.py`) in two transactions. The
+    """The scope's jobs out of `loom.jobs` (`server/core/jobs.py`). First the finished jobs
+    the step deletes whole and no run can still send under go, in batches
+    (`jobs.erase_finished`), so the fence's transaction locks only what is left, however
+    many finished jobs the scope keeps for its status reads. Then two transactions. The
     first cancels the jobs the step deletes and scrubs the scope's part from the others,
     raising each token, so no run starts on what the step erases and a run in flight writes
     nothing more. Once those runs' leases have passed, the second deletes the cancelled jobs
     and the scrubbed jobs' index rows of what their payloads no longer hold. A run of the
-    step after a crash between the two finds the same jobs and waits again."""
+    step after a crash between any two finds the rest and waits again."""
+    finished = await jobs.erase_finished(org, namespaces=namespaces, user_id=user_id)
     async with pg.dedicated(session_class="long") as conn, conn.transaction():
         if user_id is None:
             fenced = await jobs.fence_namespaces(conn, org, namespaces or [])
@@ -880,7 +939,7 @@ async def _erase_cell_jobs(org: str, namespaces: list[str] | None, user_id: str 
     async with pg.dedicated(session_class="long") as conn, conn.transaction():
         removed = await jobs.erase_fenced(conn, org, fenced, namespaces=namespaces, user_id=user_id)
         await _mark_step(conn, org)
-    return removed
+    return finished + removed
 
 
 async def delete_pg_cell_jobs_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
@@ -919,6 +978,45 @@ async def delete_pg_suites_by_namespace(org: str, namespace: str | Sequence[str]
             total += int(status.split()[-1])
         await _mark_step(conn, org)
     return total
+
+
+async def delete_pg_schema_checks_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
+    """The namespaces' schema-check definitions in Postgres, deleted in one transaction
+    holding the org's schema-check lock exclusive: a set commits before it, and is
+    deleted, or after it, and reads the erasure (`pg_schema_checks.turn`)."""
+    names = _storable(namespace)
+    if pg.unstorable(org) or not names:
+        return 0
+    async with pg.dedicated(session_class="long") as conn, conn.transaction():
+        await pg.fence_schema_checks(conn, org)
+        status = await conn.execute(
+            "DELETE FROM loom.knowledge_schema_checks "
+            "WHERE org = $1 AND namespace = ANY($2::text[])",
+            org,
+            names,
+        )
+        await _mark_step(conn, org)
+    return int(status.split()[-1])
+
+
+async def scrub_pg_schema_checks_by_user(org: str, spellings: Sequence[str]) -> int:
+    """The schema-check definitions the user wrote under any of their spellings
+    (`label_actors`), in every namespace of the org, their `actor` the sentinel: the rows
+    stay. Under the org's schema-check lock, as the namespace's delete."""
+    actors = _label_actors(spellings)
+    if pg.unstorable(org) or not actors:
+        return 0
+    async with pg.dedicated(session_class="long") as conn, conn.transaction():
+        await pg.fence_schema_checks(conn, org)
+        status = await conn.execute(
+            "UPDATE loom.knowledge_schema_checks SET actor = $3 "
+            "WHERE org = $1 AND actor = ANY($2::text[])",
+            org,
+            actors,
+            ERASED,
+        )
+        await _mark_step(conn, org)
+    return int(status.split()[-1])
 
 
 def _pg_names_user(key: str, param: str) -> str:
@@ -1381,6 +1479,236 @@ async def delete_pg_threads_by_session(org: str, namespace: str, session_id: str
     return int(heads) + deleted
 
 
+# The task inbox's tasks under the Postgres authority (server/tasks/store/pg_tasks.py): a
+# namespace's go page by page, by task_id keyset through tasks_namespace, each page read
+# with no transaction open and deleted by key in a transaction of its own. A page read from
+# the start of the range would walk the index entries of every task deleted so far, which a
+# held xmin horizon keeps from being marked dead. A task created meanwhile below the cursor
+# is counted by the census, which fails the saga for a retry.
+_TASK_PAGE = (
+    "SELECT task_id FROM loom.tasks WHERE org = $1 AND namespace = $2 ORDER BY task_id LIMIT $3"
+)
+_TASK_NEXT_PAGE = (
+    "SELECT task_id FROM loom.tasks WHERE org = $1 AND namespace = $2 AND task_id > $4 "
+    "ORDER BY task_id LIMIT $3"
+)
+_DELETE_TASKS = (
+    "DELETE FROM loom.tasks WHERE org = $1 AND task_id = ANY($2::uuid[]) "
+    "RETURNING status = 'in_progress' AS leased"
+)
+# A user's tasks are the reminders whose brief names one of their accounts and the
+# questions addressed to them in the brief or posted by their token. Both kinds are
+# reserved, so the kind alone finds them: read through tasks_reminders_questions, a page at
+# a time, and matched here as `predicates.PERSON_TASKS` matches them. The kinds are written
+# into the statements, so the partial index serves their generic plans.
+_PERSON_TASKS = (
+    "SELECT task_id, kind, brief, from_subject FROM loom.tasks WHERE org = $1 "
+    f"AND kind IN ('{REMINDER_KIND}', '{QUESTION_KIND}')"
+)
+# The first page and the next ones are separate statements, as for _TASK_PAGE: an optional
+# cursor would be a filter under a generic plan, which reads every row before it again.
+_PERSON_PAGE = f"{_PERSON_TASKS} ORDER BY task_id LIMIT $2"
+_PERSON_NEXT_PAGE = f"{_PERSON_TASKS} AND task_id > $3 ORDER BY task_id LIMIT $2"
+
+
+async def _task_pages(conn: Any, first: str, following: str, *keys: Any) -> AsyncIterator[Any]:
+    """The non-empty pages of tasks by task_id: `first` takes the `keys` and the page size,
+    `following` those and the last page's task_id."""
+    limit = settings.pg_erasure_page_rows
+    page = await conn.fetch(first, *keys, limit)
+    while page:
+        yield page
+        if len(page) < limit:
+            return
+        page = await conn.fetch(following, *keys, limit, page[-1]["task_id"])
+
+
+def _brief_value(brief: str, key: str) -> Any:
+    try:
+        return json.loads(brief).get(key)
+    except (ValueError, AttributeError):
+        return None
+
+
+def _names_the_user(row: Any, spellings: frozenset[str], actors: frozenset[str]) -> bool:
+    if row["kind"] == REMINDER_KIND:
+        accounts = _brief_value(row["brief"], "accounts")
+        return isinstance(accounts, list) and any(
+            a in spellings for a in accounts if isinstance(a, str)
+        )
+    if row["from_subject"].lower() in spellings:
+        return True
+    addressed = _brief_value(row["brief"], "addressed_to")
+    return isinstance(addressed, str) and addressed in actors
+
+
+async def _person_tasks(conn: Any, org: str, spellings: Sequence[str]) -> list[UUID]:
+    """The ids of the org's tasks that name one of the user's `spellings`."""
+    wanted, actors = frozenset(spellings), frozenset(label_actors(spellings))
+    found: list[UUID] = []
+    async for page in _task_pages(conn, _PERSON_PAGE, _PERSON_NEXT_PAGE, org):
+        found += [r["task_id"] for r in page if _names_the_user(r, wanted, actors)]
+    return found
+
+
+async def _delete_tasks(conn: Any, org: str, ids: Sequence[UUID]) -> tuple[int, bool]:
+    """Delete tasks by id in one transaction; how many, and whether one was in progress."""
+    async with conn.transaction():
+        await pg.bound_lock_waits(conn)
+        gone = await conn.fetch(_DELETE_TASKS, org, list(ids))
+    return len(gone), any(r["leased"] for r in gone)
+
+
+async def delete_pg_tasks_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
+    """The namespaces' tasks, page by page, then their counter rows, which the trigger left
+    at 0, in the transaction that marks the step. A task deleted in progress may still
+    have its last heartbeat's event on the way to ClickHouse, which sends it unawaited:
+    the step waits the insert bound before its mark then, so the ClickHouse step after it
+    finds the event."""
+    names = sorted(set(_storable(namespace)))
+    if pg.unstorable(org) or not names:
+        return 0
+    removed, leased = 0, False
+    async with pg.dedicated(session_class="long") as conn:
+        for name in names:
+            async for page in _task_pages(conn, _TASK_PAGE, _TASK_NEXT_PAGE, org, name):
+                n, was_leased = await _delete_tasks(conn, org, [r["task_id"] for r in page])
+                removed, leased = removed + n, leased or was_leased
+    if leased:
+        log.info("erasure pg step: waiting the insert bound for deleted tasks' heartbeats")
+        await asyncio.sleep(pg.insert_bound_s())
+    async with pg.transaction() as conn:
+        await conn.execute(
+            "DELETE FROM loom.task_counts WHERE org = $1 AND namespace = ANY($2::text[])",
+            org,
+            names,
+        )
+        await _mark_step(conn, org)
+    return removed
+
+
+async def delete_pg_tasks_by_user(org: str, spellings: Sequence[str]) -> int:
+    """The reminder tasks whose brief names the user under any of their `spellings` and the
+    questions addressed to them or posted by their token, in every namespace of the org,
+    page by page. The tasks' events stay: they hold no brief and no question text."""
+    if pg.unstorable(org):
+        return 0
+    removed = 0
+    limit = settings.pg_erasure_page_rows
+    async with pg.dedicated(session_class="long") as conn:
+        found = await _person_tasks(conn, org, [s for s in spellings if not pg.unstorable(s)])
+        for start in range(0, len(found), limit):
+            removed += (await _delete_tasks(conn, org, found[start : start + limit]))[0]
+        async with conn.transaction():
+            await _mark_step(conn, org)
+    return removed
+
+
+# The task events the send pass has not sent (server/tasks/store/pg_task_outbox.py), a
+# namespace's found through outbox_inbox's org prefix. A send of a row starts before its
+# lease's end, or before the fence parking kept (`_SENDS_UNTIL`, NULL for a row never
+# claimed), and lands within the insert bound. A row goes once that is past; the step
+# waits out the latest time left and deletes again, so it keeps nothing between its
+# statements, and one cut off runs again and still waits for each send.
+_SENDS_UNTIL = "GREATEST(NULLIF(lease_until, 'infinity'), fenced_until)"
+_DELETE_UNSENT = (
+    "WITH gone AS (DELETE FROM loom.task_outbox WHERE org = $1 AND namespace = ANY($2::text[]) "
+    f"AND COALESCE({_SENDS_UNTIL}, '-infinity') <= now() - make_interval(secs => $3) "
+    "RETURNING 1) SELECT count(*) FROM gone"
+)
+_LEFT = (
+    f"SELECT count(*) AS n, extract(epoch FROM max({_SENDS_UNTIL}) - now()) AS left_s "
+    "FROM loom.task_outbox WHERE org = $1 AND namespace = ANY($2::text[])"
+)
+# Waits for rows a pass holds before the step fails and the saga runs it again: a pass that
+# takes them again after each wait is one whose sends ClickHouse does not answer.
+_OUTBOX_WAITS = 3  # not a setting: the saga's next run of the step is the next try
+
+
+async def delete_pg_task_outbox_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
+    """The namespaces' task events not yet sent, each once no send of it can land, before
+    the ClickHouse step deletes the events that landed. `pg_tasks.delete` ran first, so no
+    transition of their tasks commits another."""
+    names = sorted(set(_storable(namespace)))
+    if pg.unstorable(org) or not names:
+        return 0
+    removed = 0
+    for waits in range(_OUTBOX_WAITS + 1):
+        async with pg.transaction() as conn:
+            await pg.bound_lock_waits(conn)
+            removed += int(await conn.fetchval(_DELETE_UNSENT, org, names, pg.insert_bound_s()))
+            left = await conn.fetchrow(_LEFT, org, names)
+            if not left["n"]:
+                await _mark_step(conn, org)
+        if not left["n"]:
+            return removed
+        if waits == _OUTBOX_WAITS:
+            break
+        # A send of a row left starts before that time and lands within the bound. A row
+        # left with no send committed after the delete's snapshot; the next delete takes it.
+        await pg.wait_out([] if left["left_s"] is None else [float(left["left_s"])])
+    raise RuntimeError("the task event send pass still holds this namespace's events; retry")
+
+
+# A session erasure's fence: the session's extraction jobs (the one kind whose `session_id`
+# names a session, whose raw turns its request holds; `jobs_by_session`) locked in id order
+# and cancelled, each with the seconds a run of it may still send. One whose turn came under
+# its run's token (`turn`, `pg_extraction_jobs.take_turn`) may be calling a model until its
+# lease ends, as may one an earlier fence cancelled after its turn came, and a finished one
+# sent until its end. A ready job, or a claimed one still waiting its turn in its pass,
+# which its turn finds fenced, has only its last failed run's `fenced_until`, if any. The
+# cancel copies `jobs._CANCEL_SET` and the delete below `jobs._DELETE_IDS` with its kind
+# written in: keep them in step.
+_FENCE_SESSION = """
+WITH locked AS (
+    SELECT j.id, extract(epoch FROM CASE
+        WHEN j.state = 'ready' THEN j.fenced_until
+        WHEN j.state IN ('done', 'failed') THEN j.lease_until
+        WHEN j.state = 'running' AND (j.summary->>'turn')::bigint = j.token THEN j.lease_until
+        WHEN j.state = 'cancelled' AND (j.summary->>'turn')::bigint = j.token - 1
+            THEN j.lease_until
+        ELSE j.fenced_until
+        END - now()) AS left_s
+    FROM loom.jobs j
+    WHERE j.org = $1 AND j.namespace = $2 AND j.session_id = $3 AND j.kind = 'extraction'
+    ORDER BY j.id FOR UPDATE OF j
+), cancelled AS (
+    UPDATE loom.jobs j SET token = j.token + 1, state = 'cancelled',
+        finished_at = clock_timestamp(), updated_at = clock_timestamp(),
+        lease_until = CASE WHEN j.state = 'running' THEN j.lease_until ELSE clock_timestamp() END
+    FROM locked WHERE j.org = $1 AND j.id = locked.id AND j.state IN ('ready', 'running')
+)
+SELECT id, left_s FROM locked
+"""
+_DELETE_SESSION_JOBS = (
+    "WITH gone AS (DELETE FROM loom.jobs WHERE org = $1 AND kind = 'extraction' "
+    "AND id = ANY($2::uuid[]) RETURNING 1) SELECT count(*) FROM gone"
+)
+_SESSION_RESIDUE = (
+    "SELECT count(*) FROM loom.jobs j WHERE j.org = $1 AND j.namespace = $2 "
+    "AND j.session_id = $3 AND j.kind = 'extraction'"
+)
+_SESSION_ENQUEUED_AFTER = _SESSION_RESIDUE + " AND j.created_at > $4"
+
+
+async def delete_pg_cell_jobs_by_session(org: str, namespace: str, session_id: str) -> int:
+    """The session's extraction jobs out of `loom.jobs`, whatever their state, found by
+    `jobs_by_session`: each cancelled first, its token raised, so no turn starts on it and
+    a replay under way writes nothing more; then, once the replays under way can no longer
+    send, deleted, and the step marked, in one transaction. A claimed job still waiting its
+    turn is waited for only as long as its last failed run may still send. A run of the
+    step after a crash between the two finds the rest and waits again."""
+    if pg.unstorable((org, namespace, session_id)):
+        return 0
+    async with pg.transaction() as conn:
+        fenced = await conn.fetch(_FENCE_SESSION, org, namespace, session_id)
+    await pg.wait_out([float(r["left_s"]) for r in fenced if r["left_s"] is not None])
+    async with pg.transaction() as conn:
+        deleted = await conn.fetchval(_DELETE_SESSION_JOBS, org, [r["id"] for r in fenced])
+        await _mark_step(conn, org)
+    return int(deleted or 0)
+
+
 async def delete_pg_idempotency(org: str) -> int:
     """The org's replay answers: as loom.idempotency's step, the scope is the org (no
     column names the namespace or the end user). A claim a request in flight holds is
@@ -1448,15 +1776,29 @@ PG_CENSUS: dict[str, str] = {
     # gone (a candidate has no user column).
     "pg:loom.learning_candidates": "pg_learnings.delete",
     "pg:loom.learning_supporters": "pg_learnings.delete",
+    # Briefs, notes and outcomes quote code and issue text: a namespace's tasks, and a
+    # user's reminder tasks, whose brief names the accounts that should act, and questions
+    # addressed to them or posted by their token. Counted below, since a task has no user
+    # column.
+    "pg:loom.tasks": "pg_tasks.delete",
+    # A task event's note and reason quote what its caller wrote. An event names user '-'
+    # (an ordinary task write sets no user), so a user scope holds none.
+    "pg:loom.task_outbox": "pg_task_outbox.delete",
     **{f"pg:{table}": "pg_suites.delete" for table in _PG_SUITES},
     # A thread's title, metadata and run: by namespace, user and session. Its publish
     # jobs are counted with `loom.jobs` in a namespace's and a user's scope.
     "pg:loom.conversation_threads": "pg_threads.delete",
+    # A user scope counts the definitions the user wrote (`_BY_ACTOR`), as the step
+    # rewrites their actor and keeps them.
+    "pg:loom.knowledge_schema_checks": "pg_schema_checks.erase",
 }
 # Substrates of PG_CENSUS a user scope holds no row of, so counts only in a namespace's.
-PG_NAMESPACE_ONLY = frozenset("pg:" + t for t in (*_PG_WORKER_METADATA, *_PG_SUITES))
-# The one substrate of PG_CENSUS a session scope counts: the session's thread head.
-PG_SESSION = frozenset({"pg:loom.conversation_threads"})
+PG_NAMESPACE_ONLY = frozenset(
+    "pg:" + t for t in (*_PG_WORKER_METADATA, *_PG_SUITES, "loom.task_outbox")
+)
+# The substrates of PG_CENSUS a session scope counts: its thread head and its extraction
+# jobs, since its other rows are ClickHouse's under either authority.
+PG_SESSION = frozenset({"pg:loom.conversation_threads", "pg:loom.jobs"})
 
 
 def pg_census(scope_type: str) -> dict[str, str]:
@@ -1481,6 +1823,19 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.cell_first": "whether this cell is the deployment's first, and its name; no tenant data.",
     "loom.tenancy_mode": "the cell's tenancy mode (recording or enforced); no tenant data.",
     "loom.cell_probe": "a nonce `loom cell prepare` writes and deletes; no tenant data.",
+    "loom.auth_attempts": (
+        "counts of sign-in, sign-up and exchange attempts by kind, keyed HMACs of identifiers "
+        "and client addresses, and 10-second buckets; swept after a day at most."
+    ),
+    "loom.auth_attempt_slots": (
+        "per attempt kind, how many new keys each of its last 16 slots admitted; no keys "
+        "and no tenant data."
+    ),
+    "loom.oauth_signin_state": (
+        "sign-in state keyed by a digest (codes, device grants, sessions' current tokens), "
+        "including optional verified sign-in email metadata; swept past its expiry, no "
+        "memory content."
+    ),
     "loom.tenancy": (
         "the orgs this cell holds, by name and since when; no memory content, and kept "
         "after an erasure so an org's name never comes free for another cell."
@@ -1536,9 +1891,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "a change counter per (org, kind) the process caches listen for; an org, a kind and "
         "a number, no content."
     ),
-    "loom.namespace_write_stamps": (
-        "the last ClickHouse write time per (org, namespace) on the Postgres clock; no "
-        "content; erasure raises and deletes none."
+    "loom.mirror_deliveries": (
+        "what ClickHouse is owed of the security mirrors: an org, a table name, the owed "
+        "row's key values, lease times and a bounded error text; no content. Deleted once "
+        "the row lands, and with the org."
     ),
     "loom.graph_inflight": (
         "a random token and a start time per graph projection in flight; no content; "
@@ -1590,6 +1946,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "how far the copy of the ClickHouse thread rows has gone: when it ended, or the "
         "walk in progress with the last (org, namespace, thread_id) it copied; no content."
     ),
+    "loom.content_deliveries": (
+        "a random token and a lease end per (org, namespace) of a content send in flight; "
+        "no content. Deleted by its sender once its send answered, or past its lease and "
+        "the insert bound by the retention sweep; an erasure waits for its rows."
+    ),
     "loom.memory_usage_counters": (
         "the usage fold's counts and last recall time per (org, namespace, memory_id); no "
         "content; deleted by erasure (`_erase_once`) and, when a racing fold adds one "
@@ -1614,6 +1975,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.erased_memories": (
         "deletion evidence: the namespace and id of each erased memory, when, and when "
         "its publishers are quiet; no content; swept after LOOM_PG_ERASURE_EVIDENCE_HOURS."
+    ),
+    "loom.speaker_erasure_items": (
+        "a speaker erasure's write-ahead lists (addresses, decision keys), which a restore's "
+        "replay reads; deleted with its loom.erasure_ledger row."
     ),
     "loom.erasure_ledger": (
         "the erasures requested of the deployment (the scope each matched, no content), "
@@ -1655,14 +2020,20 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "revisions, tries, reason codes); no memory or document content; deleted with its "
         "row by the namespace erasure (`pg_knowledge.delete`) and with the org."
     ),
+    "loom.task_counts": (
+        "the count of tasks per (inbox, namespace, status, blocked_on) and shard; no "
+        "content. The namespace's erasure deletes its rows (`pg_tasks.delete`), and the org's "
+        "go with it, after its tasks."
+    ),
 }
 
 
 # The Postgres tables a namespace's memory, knowledge documents, ingestion jobs, uploads,
-# datasets, source worker metadata, jobs, learnings queue or thread heads live in, which the
-# in-use check reads. A redaction's row is not among them: it would hold the namespace in
-# use for the journal's horizon after its last memory went. Nor is the journal: each of its
-# rows has its revision, and a statement on it plans and locks every hourly partition.
+# datasets, source worker metadata, schema checks, jobs, learnings queue or thread heads
+# live in, which the in-use check reads. A redaction's row is not among them: it would hold
+# the namespace in use for the journal's horizon after its last memory went. Nor is the
+# journal: each of its rows has its revision, and a statement on it plans and locks every
+# hourly partition.
 PG_IN_USE_TABLES = (
     "loom.memory_current",
     "loom.memory_revisions",
@@ -1674,19 +2045,33 @@ PG_IN_USE_TABLES = (
     *_PG_WORKER_METADATA,
     "loom.knowledge_datasets",
     *_PG_SUITES,
+    "loom.knowledge_schema_checks",
     "loom.jobs",
     "loom.learning_candidates",
     "loom.learning_supporters",
     "loom.conversation_threads",
+    "loom.tasks",
 )
+
+# The PG_CENSUS tables whose rows a user step finds by who wrote them, not by `user_id`
+# (a schema check's is '-'), with the column that holds the user's label actor
+# (`predicates.label_actors`).
+_BY_ACTOR = {"loom.knowledge_schema_checks": "actor"}
+# The steps that own them, which need the user's spellings to count a user's rows.
+BY_ACTOR_STEPS = frozenset(PG_CENSUS["pg:" + table] for table in _BY_ACTOR)
+
+
+def _label_actors(spellings: Sequence[str]) -> list[str]:
+    return [a for a in label_actors(spellings) if not pg.unstorable(a)]
 
 
 async def pg_holds_namespace(org: str, namespace: str) -> bool:
     """Whether the Postgres authority holds a memory head, revision or staged vectors, a
     knowledge document head or delivery, an ingestion job, an upload, a dataset catalog
-    row, a source worker enrollment challenge, approval, account or reader row, a job, a
-    learning candidate or supporter, or a conversation thread head of (org, namespace): one
-    committed but not yet delivered to ClickHouse is in no census table there."""
+    row, a source worker enrollment challenge, approval, account or reader row, a
+    schema-check definition, a job, a learning candidate or supporter, a task or a
+    conversation thread head of (org, namespace): one committed but not yet delivered to
+    ClickHouse is in no census table there."""
     if not pg.enabled() or pg.unstorable(org) or pg.unstorable(namespace):
         return False
     branches = [f"SELECT 1 FROM {t} WHERE org = $1 AND namespace = $2" for t in PG_IN_USE_TABLES]
@@ -1706,7 +2091,7 @@ def _not_held(first: int) -> str:
 
 
 # The substrates `pg_residue` counts apart from the in-use tables.
-_COUNTED_APART = frozenset({"loom.jobs", "loom.conversation_threads"})
+_COUNTED_APART = frozenset({"loom.jobs", "loom.conversation_threads", "loom.tasks"})
 # A scope's thread heads. A count runs under the scope's thread locks held exclusive (the
 # namespaces', or the user's): a titler write in flight holds its namespace's and its head's
 # user's shared, so it commits before the count reads and its head is counted.
@@ -1731,6 +2116,15 @@ async def _session_threads(org: str, scope_value: str) -> int:
     return int(n or 0)
 
 
+async def _session_jobs(org: str, scope_value: str) -> int:
+    """The session's extraction jobs."""
+    session = parse_session_scope(scope_value)
+    named = (org, session.namespace, session.session_id)
+    if pg.unstorable(named):
+        return 0  # no row holds what Postgres cannot store
+    return int(await pg.fetchval(_SESSION_RESIDUE, *named) or 0)
+
+
 async def pg_residue(
     org: str,
     scope_type: str,
@@ -1742,12 +2136,18 @@ async def pg_residue(
     """Rows still in scope per Postgres substrate; no substrate without the Postgres
     authority. A user's document heads and owed rows include those of any writer that
     name the user (`spellings`, lower-cased) as their publisher, protector or
-    hidden-passage reviewer (`PERSON_COLUMNS`). The rows of `held_documents`, which a
-    legal hold keeps, are not residue. A session scope counts its thread head alone."""
+    hidden-passage reviewer (`PERSON_COLUMNS`), and its tasks are the reminders whose
+    brief names one of them and the questions addressed to one of them or posted by their
+    token (the user id alone when there are none), as `pg_tasks.delete` matches them. The
+    rows of `held_documents`, which a legal hold keeps, are not residue. A session scope
+    counts its thread head alone."""
     if not pg.enabled():
         return {}
     if scope_type == "session":
-        return {"pg:loom.conversation_threads": await _session_threads(org, str(scope_value))}
+        return {
+            "pg:loom.conversation_threads": await _session_threads(org, str(scope_value)),
+            "pg:loom.jobs": await _session_jobs(org, str(scope_value)),
+        }
     census = pg_census(scope_type)
     out = dict.fromkeys(census, 0)
     arg: Any
@@ -1776,8 +2176,8 @@ async def pg_residue(
         if not held:
             return out
         # The journal's and the redactions' rows count though neither holds a namespace in
-        # use. A job and a thread head (under its locks) are counted by their own statements
-        # below, and a user scope's candidates above.
+        # use. A job, a task and a thread head (under its locks) are counted by their own
+        # statements below, and a user scope's candidates above.
         skip = (
             _COUNTED_APART
             if scope_type == "namespace"
@@ -1788,7 +2188,13 @@ async def pg_residue(
                 continue
             kept = held_documents if table in _PG_HELD_TABLES else ()
             pairs: list[Any] = [[ns for ns, _ in kept], [uri for _, uri in kept]] if kept else []
-            if scope_type != "namespace" and table in _PG_DOCUMENT_TABLES:
+            if scope_type != "namespace" and table in _BY_ACTOR:
+                in_scope = await conn.fetchval(
+                    f"SELECT count(*) FROM {table} WHERE org = $1 AND {_BY_ACTOR[table]} = ANY($2)",
+                    org,
+                    _label_actors(names),
+                )
+            elif scope_type != "namespace" and table in _PG_DOCUMENT_TABLES:
                 in_scope = await conn.fetchval(
                     f"SELECT count(*) FROM {table} WHERE org = $1"
                     f" AND ({pred} OR {_pg_document_person('$3')})"
@@ -1826,6 +2232,24 @@ async def pg_residue(
                 await pg.lock_thread_user(conn, org, arg, exclusive=True)
             threads = await conn.fetchval(_THREAD_COUNT.format(pred=pred), org, arg)
         out["pg:loom.conversation_threads"] = int(threads or 0)
+        if scope_type == "namespace":
+            tasks = await conn.fetchval(
+                "SELECT count(*) FROM loom.tasks WHERE org = $1 AND namespace = ANY($2::text[])",
+                org,
+                arg,
+            )
+            out["pg:loom.task_outbox"] = int(
+                await conn.fetchval(
+                    "SELECT count(*) FROM loom.task_outbox "
+                    "WHERE org = $1 AND namespace = ANY($2::text[])",
+                    org,
+                    arg,
+                )
+                or 0
+            )
+        else:
+            tasks = len(await _person_tasks(conn, org, names or [str(scope_value).lower()]))
+        out["pg:loom.tasks"] = int(tasks or 0)
         out["pg:loom.idempotency"] = int(
             await conn.fetchval(
                 # Answers claimed before the step last ran (a takeover restarts
@@ -1860,6 +2284,7 @@ _WRITE_TIMES = {
     "loom.suite_drafts": "drafted_at",
     "loom.learning_candidates": "greatest(proposed_at, decided_at)",
     "loom.learning_supporters": "created_at",
+    "loom.knowledge_schema_checks": "at",
 }
 
 
@@ -1869,12 +2294,15 @@ async def pg_written_after(
     scope_value: str | Sequence[str],
     after: datetime,
     steps: set[str],
+    *,
+    spellings: Sequence[str] = (),
 ) -> int:
     """The rows of a user (`user_id`) or of namespaces (`namespace`) written after `after`
     that `steps` delete (`_WRITE_TIMES`, and the jobs enqueued since): what running them
     again would delete that was written then. A user's learnings step also takes the org's
     curator drafts whose report is gone, whatever the user id, so those proposed or decided
-    since count too."""
+    since count too. A user's `spellings` find the rows of a table the user step reaches by
+    who wrote them (`_BY_ACTOR`)."""
     arg: Any
     if scope_type == "namespace":
         pred, arg = "namespace = ANY($2::text[])", _storable(scope_value)
@@ -1885,11 +2313,19 @@ async def pg_written_after(
     census = pg_census(scope_type)
     # A candidate has no user column: a user scope counts its curator drafts below.
     skip = set() if scope_type == "namespace" else {"loom.learning_candidates"}
-    counted = [
-        f"(SELECT count(*) FROM {table} WHERE org = $1 AND {pred} AND {at} > $3)"
-        for table, at in _WRITE_TIMES.items()
-        if census.get(f"pg:{table}") in steps and table not in skip
-    ]
+    counted, by_actor = [], []
+    for table, at in _WRITE_TIMES.items():
+        if census.get(f"pg:{table}") not in steps or table in skip:
+            continue
+        if scope_type != "namespace" and table in _BY_ACTOR:
+            by_actor.append(
+                f"(SELECT count(*) FROM {table} WHERE org = $1"
+                f" AND {_BY_ACTOR[table]} = ANY($3::text[]) AND {at} > $2)"
+            )
+        else:
+            counted.append(
+                f"(SELECT count(*) FROM {table} WHERE org = $1 AND {pred} AND {at} > $3)"
+            )
     if "pg_cell_jobs.delete" in steps:
         enqueued = (
             jobs.NAMESPACE_ENQUEUED_AFTER if scope_type == "namespace" else jobs.USER_ENQUEUED_AFTER
@@ -1898,14 +2334,31 @@ async def pg_written_after(
     if not held:
         counted = []  # no row holds what Postgres cannot store
     drafts = scope_type != "namespace" and "pg_learnings.delete" in steps
-    if pg.unstorable(org) or not (counted or drafts):
+    if pg.unstorable(org) or not (counted or by_actor or drafts):
         return 0
     # Its own connection, with no statement timeout: it reads every row of the scope, as the
-    # steps it stands in for would.
+    # steps it stands in for would. The rows counted by who wrote them bind no user_id, so
+    # they are a statement of their own.
     total = 0
     async with pg.dedicated(session_class="long") as conn:
         if counted:
             total += int(await conn.fetchval(f"SELECT {' + '.join(counted)}", org, arg, after) or 0)
+        if by_actor:
+            actors = _label_actors(spellings)
+            total += int(
+                await conn.fetchval(f"SELECT {' + '.join(by_actor)}", org, after, actors) or 0
+            )
         if drafts:
             total += sum([len(page) async for page in _orphan_drafts(conn, org, after)])
     return total
+
+
+async def pg_session_written_after(
+    org: str, namespace: str, session_id: str, after: datetime
+) -> int:
+    """The session's extraction jobs enqueued after `after`: what `pg_cell_jobs.delete`,
+    run again, would delete that was written then."""
+    named = (org, namespace, session_id)
+    if pg.unstorable(named):
+        return 0  # no row holds what Postgres cannot store
+    return int(await pg.fetchval(_SESSION_ENQUEUED_AFTER, *named, after) or 0)

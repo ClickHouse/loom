@@ -46,6 +46,7 @@ from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.domain.removals import RETIREMENT_QUEUE
 from server.knowledge.domain.sources import (
     SYNC_WORKER_ACTOR,
+    TURN_LEASE_TTL_S,
     KnowledgeSource,
     home,
     is_assigned,
@@ -180,7 +181,7 @@ async def _run_once(found: Expired) -> None:
         try:
             item = queue.from_row(row)
             async with leases.cluster_lease(
-                turn_lease_name(item.org, item.namespace, item.name), ttl_s=120.0
+                turn_lease_name(item.org, item.namespace, item.name), ttl_s=TURN_LEASE_TTL_S
             ):
                 with (
                     customer.for_org(item.org, namespace=item.home),
@@ -523,7 +524,7 @@ async def retire_removed(src: KnowledgeSource) -> int:
     deadline = time.monotonic() + REQUEST_SECONDS
     try:
         async with leases.cluster_lease(
-            turn_lease_name(src.org, src.namespace, src.name), ttl_s=120.0
+            turn_lease_name(src.org, src.namespace, src.name), ttl_s=TURN_LEASE_TTL_S
         ):
             await retire_copies(item, lambda: time.monotonic() >= deadline)
     except leases.LeaseBusy:

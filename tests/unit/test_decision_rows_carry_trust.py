@@ -35,6 +35,9 @@ DECISION_ROW_MODELS: dict[str, str] = {
 
 # The models that serve memory rows and no decision's trust fields, each with why.
 NOT_DECISION_ROWS: dict[str, str] = {
+    "server.erasure.api.models_speaker.SpeakerQuotingDecision": (
+        "a decision quoting the person in an admin's speaker erasure preview, a write op's plan"
+    ),
     "server.identity.api.models._SnapshotMemoryRow": (
         "stored columns exported for namespace.restore; trust fields are computed at read "
         "and are never stored or restored"

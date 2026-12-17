@@ -513,7 +513,8 @@ async def test_count_only_excludes_held_for_a_member(
         ANA,
         datetime(2026, 11, 1),
     )
-    assert budget_shape_var.get() == "count_only"
+    # The count is held to the operation's base budget: a shape prices more work, never less.
+    assert budget_shape_var.get() == ""
     # Whoever sees every held row counts the held rows' suggestions too.
     held_seen(monkeypatch, None)
     world.reads.clear()

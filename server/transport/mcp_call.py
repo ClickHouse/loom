@@ -410,8 +410,9 @@ async def _call_tool(
     capture consent (so a replay skips its lookup) → the handler → success telemetry →
     the response. The early rate charge and an org token's in-flight slot come before
     all of these (`mcp._charged_call`). Every phase that can end the call returns its
-    response and this function returns it at once, so no gate runs after a refusal and
-    none runs after the handler."""
+    response and this function returns it at once, so no gate runs after a refusal.
+    After the handler nothing refuses: `gates.handled` writes the restricted-access
+    audit row of the namespace the handler's own check admitted the caller on."""
     name, arguments = params.get("name"), params.get("arguments") or {}
 
     if not name or not isinstance(name, str):
@@ -494,6 +495,7 @@ async def _call_tool(
         stamped_run,
     )
     with ExitStack() as slots:
+        slots.callback(request_work.drop_policy_call)  # the call ends with this block
         refused = _hold_tenant_slot(call, slots) or await _admission_refusal(call)
         if refused is not None:
             # RATE_LIMITED (org slot or namespace tier), AUTH_INSUFFICIENT (read scope) or
@@ -549,7 +551,7 @@ async def _call_tool(
                     llm_free.serving(op),
                     hint_naming(toolset, schema_profile) as namer,
                 ):
-                    result = await op.handler(input_obj)
+                    result = await gates.handled(op, auth, target, input_obj, transport="mcp")
             except Exception as e:  # noqa: BLE001 — any handler error becomes a refusal or RPC error
                 return _handler_failed(
                     await gates.handler_refusal(op, e, auth),
@@ -694,10 +696,10 @@ async def _input_with_readable_run(call: _AdmittedCall) -> BaseModel:
 # under that run's id (decisions_for_runs matches run ids exactly). Every other op keeps
 # the session run.
 CLAIM_FIRST_OPS: Final = frozenset({"decision.record"})
-# (MCP session, token subject, org, namespace, claimed run) → the run was the caller's
-# active run when checked. A session id is the client's choice, so the subject is part
-# of the key: another token sending the same id is checked on its own.
-_CLAIMED: TtlCache[tuple[str, str, str, str, str], bool] = TtlCache(
+# (the caller's MCP session, org, namespace, claimed run) → the run was the caller's
+# active run when checked. A session id is the client's choice, so the caller is part
+# of the key: another caller sending the same id is checked on its own.
+_CLAIMED: TtlCache[tuple[_mcp_runs.CallerSession, str, str, str], bool] = TtlCache(
     _mcp_runs.CHECK_INTERVAL_S, name="transport.mcp_claimed_runs", maxsize=_mcp_runs.SESSION_RUN_CAP
 )
 
@@ -708,7 +710,7 @@ async def _input_with_claimed_run(
     """The admitted input of a CLAIM_FIRST_OPS call that named no run: it takes the run
     the header claims, in place of the session run stamped into it or of none, when that
     run is an active run of the caller in the connection's default namespace. A positive
-    check is kept CHECK_INTERVAL_S per MCP session and token; a negative one is never
+    check is kept CHECK_INTERVAL_S for the caller's MCP session; a negative one is never
     kept, so a run begun a moment later is found on the next call."""
     if call.op.name not in CLAIM_FIRST_OPS or not defaults:
         return call.input_obj
@@ -720,7 +722,7 @@ async def _input_with_claimed_run(
     if not claimed:
         return call.input_obj
     org, ns = defaults.get("org", ""), defaults.get("namespace", "")
-    key = (call.mcp_session_id, _mcp_runs.subject_of(call.auth), org, ns, claimed)
+    key = (_mcp_runs.caller_session(call.auth, call.mcp_session_id), org, ns, claimed)
     if key not in _CLAIMED:
         try:
             if not await claimed_active_run(org, ns, claimed):

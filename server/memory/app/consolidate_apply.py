@@ -39,6 +39,7 @@ from server.memory.app import consolidate, suite_holds
 from server.memory.app.drops import record_drop
 from server.memory.domain import merge_guard
 from server.memory.domain.consolidate_hash import cluster_hash
+from server.memory.domain.delete_marks import trace_body
 
 log = logging.getLogger(__name__)
 
@@ -149,7 +150,7 @@ async def _summary_there(
             head is not None
             and head.tombstoned_at is None
             and hash_text(head.content_sha256) == text_sha
-            and head.source_trace == "memory.consolidate"
+            and trace_body(head.source_trace) == "memory.consolidate"
         ):
             return head
     return None

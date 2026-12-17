@@ -1094,12 +1094,15 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await B.tombstone_pattern(_UUID, _DT, ch=ch)
     await W.blacklist_updated_at(ch=ch)
     await W.last_writes(ORG, [NS, "n2"], ch=ch)
+    await W.last_writes(ORG, [NS, "n2"], planes=("memory", "record"), ch=ch)
     await L.delete_procedure_runs_by_key(ORG, NS, "k1", ch=ch)
     await R.delete_llm_response_cache_by_key(ORG, "k1", ch=ch)
     await R.delete_ask_precedents_by_key(ORG, "k1", ch=ch)
     await R.profile_keys_built_from(ORG, NS, "u1", _UUID, ch=ch)
     key = (ORG, NS, AGENT, "u1", "s1", "k1")
-    await R.redact_versions(key, _UUID, 1, when=_DT, reason_blob="r|admin", head=None, ch=ch)
+    await R.redact_versions(
+        key, _UUID, 1, when=_DT, reason_blob="r|admin", head=None, profiles=[], ch=ch
+    )
     # Postgres's chunk purge (the heads' kept set) and the ClickHouse authority's (none).
     for live, through, kept in ((True, 1, ["c" * 64]), (False, None, None)):
         scrubs = await R.key_derivative_scrubs(
@@ -2009,6 +2012,7 @@ async def _inspect_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 _INSPECT_ID = "00000000-0000-0000-0000-000000000001"
+_CANCELLED_ID = "00000000-0000-4000-8000-000000000001"
 
 
 async def _knowledge_inspect_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2035,12 +2039,13 @@ async def _knowledge_inspect_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.document_retired_versions(ORG, NS, ["docs/a.md"], ch=ch)
     await store.longer_document_uris(ORG, NS, ["docs/a.md"], ch=ch)
     await store.extraction_health(ORG, NS, ch=ch)
-    await store.ingestion_health(ORG, NS, lease_s=120.0, ch=ch)
-    await store.source_jobs(ORG, NS, ["docs/a.md"], lease_s=120.0, ch=ch)
-    await store.sources_without_document(ORG, NS, limit=20, lease_s=120.0, ch=ch)
+    cancels = c["cancels"]
+    await store.ingestion_health(ORG, NS, lease_s=120.0, cancels=cancels, ch=ch)
+    await store.source_jobs(ORG, NS, ["docs/a.md"], lease_s=120.0, cancels=cancels, ch=ch)
+    await store.sources_without_document(ORG, NS, limit=20, lease_s=120.0, cancels=cancels, ch=ch)
     await decisions_by_document(ORG, NS, ["docs/a.md"], scope=scope, ch=ch)
     # The per-format reads namespace.tune's extractor drafts make.
-    await store.format_unavailable_sources(ORG, NS, lease_s=120.0, ch=ch)
+    await store.format_unavailable_sources(ORG, NS, lease_s=120.0, cancels=cancels, ch=ch)
     await store.extraction_by_format(ORG, NS, ch=ch)
 
 
@@ -2439,7 +2444,10 @@ async def _deleted_documents(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _report_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A namespace's open reports: the count by kind, then the targets they are about;
     then what the reports on one of the namespace's own items state; then the open
-    requests on a dispute's claims, for a maintainer and for one reporter."""
+    requests on a dispute's claims, for a maintainer and for one reporter; then a report
+    read in any of a caller's namespaces, and the removal requests taken by a speaker
+    erasure (a page after the first, the first of them, and the erasures whose saga a
+    taken request records completed) and until an item is removed."""
     from server.knowledge.store import reports as store
 
     await store.open_counts(ORG, NS, ch=ch)
@@ -2448,6 +2456,11 @@ async def _report_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     claims = [("k1", "a" * 64), ("k2", "b" * 64)]
     await store.open_on_memory_claims(ORG, NS, claims, reporter=None, per_claim=21, ch=ch)
     await store.open_on_memory_claims(ORG, NS, claims, reporter="alice", per_claim=21, ch=ch)
+    await store.latest_in(ORG, [NS, "n2"], "7f3c2a9e5b1d4c60", ch=ch)
+    await store.taken_by_erasure(ORG, _UUID, ch=ch)
+    await store.taken_by_erasure(ORG, _UUID, after=(NS, "7f3c2a9e5b1d4c60"), limit=1, ch=ch)
+    await store.completed_taking(ORG, [_UUID], ch=ch)
+    await store.taken_by_document(ORG, NS, ["zoom://acme/a", "slack://T1/C1/1.2"], ch=ch)
 
 
 async def _discussion_turn_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2629,6 +2642,24 @@ async def _source_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
     await gov.stored_copies(ORG, NS, tag, ["zoom://rec/1"], content_head=4096, **parts, ch=ch)
     await gov.turn_headers(ORG, NS, ["zoom://rec/1"], ch=ch)
     await gov.deferred_rule_removals(ORG, [NS, "n2"], ch=ch)
+
+
+async def _store_check(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Every statement of a recording source's store check: its state rows read and
+    written, the worker's deployment-wide discovery of following sources and of every
+    state row, and the stored transcripts a slice asks Zoom about (a page after a cursor,
+    within the recent window and over every transcript, then the retry list's addresses)."""
+    from server.knowledge.store import source_controls as controls
+    from server.knowledge.store import store_check as store
+
+    tag = "source:calls"
+    await store.read_checks(ORG, NS, ["calls", "decks"], ch=ch)
+    await store.write_checks(ORG, NS, {"calls": store.StoredCheck(_UUID, "{}")}, ch=ch)
+    await controls.following_sources(ch=ch)
+    await store.check_rows(ch=ch)
+    await store.stored_transcripts(ORG, NS, tag, after="zoom://rec/1", recent_after=_DT, ch=ch)
+    await store.stored_transcripts(ORG, NS, tag, after="", recent_after=None, ch=ch)
+    await store.transcripts_at(ORG, NS, tag, ["zoom://rec/1", "zoom://rec/2"], ch=ch)
 
 
 async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3603,6 +3634,7 @@ def cases() -> list[Case]:
             rows=versioned,
         )
     )
+    out.append(Case("store_check", "server.knowledge.store.store_check", _store_check, {}))
     out.append(
         Case(
             "source_rules",
@@ -3661,7 +3693,9 @@ def cases() -> list[Case]:
             "knowledge_inspect",
             "server.knowledge.store.inspect",
             _knowledge_inspect_reads,
-            {"scope": ("namespace", "own_user")},
+            # The job reads under the ClickHouse authority (the cancels table) and under the
+            # Postgres one (the cancelled jobs' ids bound).
+            {"scope": ("namespace", "own_user"), "cancels": (None, [_CANCELLED_ID])},
             # Each read answers one row with every column the reads return.
             rows=lambda sql, params: [{"n": 0, "source_uri": "docs/a.md"}],
         )

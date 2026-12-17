@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.cli._apply import add_apply_flags
 from server.cli._ch import dry_run_orgs, run_connected
+from server.code.domain.index.remote import without_user_info
 
 if TYPE_CHECKING:
     from server.code.app.prose_candidates import CodeDiscovery
@@ -95,6 +96,7 @@ def register_decisions_cli(sub: Any) -> None:
     p_ext.add_argument(
         "--repo",
         default="",
+        type=without_user_info,
         help="The repository (owner/name or a remote URL) whose trunk code index resolves "
         "the document's code names; --into says where the rows go",
     )
@@ -133,7 +135,8 @@ def register_decisions_cli(sub: Any) -> None:
         "its outcome and reason, written undecided into the repository's trunk code "
         "namespace citing pr:<host>/<owner>/<name>#<n>. A description under "
         "LOOM_CODE_PR_DECISIONS_MIN_CHARS calls no model and leaves the decisions an earlier "
-        "read wrote as they are. Dry run by default (still calls "
+        "read wrote as they are, unless read-back read an earlier text of the PR: then it is "
+        "read, as read-back reads it. Dry run by default (still calls "
         "the model); --apply writes. Runs whether read-back is on or off, for any merged "
         "PR. Exits 1 when it could not run (not a trunk code namespace, a repository whose "
         "PRs are on neither GitHub nor a Forgejo host, the PR not merged or not readable on "
@@ -148,19 +151,29 @@ def register_decisions_cli(sub: Any) -> None:
 
 
 def _cmd_extract(args: argparse.Namespace) -> int:
-    from server.memory.app.decision_extract import extract_document
+    from server.core.background import TaskSet
+    from server.erasure.app import speaker_saga
+    from server.memory.app.decision_extract import extract_document, finish_writes
 
     async def _run(_ch: Any) -> int:
-        report = await extract_document(
-            args.org,
-            args.namespace,
-            args.source_uri,
-            dry_run=bool(args.dry_run),
-            repo=args.repo,
-            into=args.into,
-            max_per_section=args.max_per_section,
-            window_chars=args.window_chars,
-        )
+        writes = TaskSet()
+        try:
+            report = await extract_document(
+                args.org,
+                args.namespace,
+                args.source_uri,
+                dry_run=bool(args.dry_run),
+                repo=args.repo,
+                into=args.into,
+                max_per_section=args.max_per_section,
+                window_chars=args.window_chars,
+                writes=writes,
+            )
+        finally:
+            await finish_writes(writes)
+        if not args.dry_run:
+            # A decision quoting a person a speaker erasure keeps out goes once written.
+            await speaker_saga.after_mined(args.org, args.namespace, args.source_uri)
         print_report(report)
         return exit_code(report)
 
@@ -176,6 +189,7 @@ def _cmd_extract_pr(args: argparse.Namespace) -> int:
     from server.code.domain.index.repos import repo_for_namespace
     from server.code.domain.pr_decisions import READ_BACK_FORGES
     from server.code.domain.pr_lexemes import strip_for_read_back
+    from server.code.store.index import pr_decision_reads
     from server.code.workers import pr_history
     from server.memory.app.pr_decision_extract import PrText, extract_pr
     from server.memory.domain import decision_extract as dx
@@ -183,7 +197,7 @@ def _cmd_extract_pr(args: argparse.Namespace) -> int:
     from server.memory.domain.pr_block import unedited_claims
     from server.settings import settings
 
-    async def _run(_ch: Any) -> int:
+    async def _run(ch: Any) -> int:
         await refresh_db_repos(force=True)
         cfg = repo_for_namespace(args.org, args.namespace)
         if cfg is None or trunk_namespace_of(args.org, args.namespace) != args.namespace:
@@ -209,11 +223,14 @@ def _cmd_extract_pr(args: argparse.Namespace) -> int:
         repo = display_repo(cfg)
         stripped = strip_for_read_back(pr.title, pr.body)
         if dx.too_short(pr.title, stripped, settings.code_pr_decisions_min_chars):
-            print(
-                f"{pr_citation(repo, pr.number)}: too short ({len(stripped)} characters); "
-                "read-back calls no model"
-            )
-            return 0
+            held = await pr_decision_reads.heads(ch, args.org, args.namespace, [pr.number])
+            # As the worker does: read anyway once read-back read an earlier text of the PR.
+            if not pr_decision_reads.tried(held.get(pr.number, ())):
+                print(
+                    f"{pr_citation(repo, pr.number)}: too short ({len(stripped)} characters); "
+                    "read-back calls no model"
+                )
+                return 0
         report = await extract_pr(
             args.org,
             args.namespace,

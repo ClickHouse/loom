@@ -7,9 +7,13 @@ The option is the `repo_documents` state row of the repository's trunk code name
 the documents the repository scopes with who last changed them, and how a body-only
 change of their code marks them). `repo_documents_head` holds the commit the documents
 were brought to, and in its `detail` what that pass left: the count of documents, the
-count of paths left out over the cap, and the digest of the files the option selects,
-their links and the entry's deny rules it ran under, so a change of any of them repeats
-the comparison at an unchanged commit.
+count of paths left out over the cap, the digest of the files the option selects, their
+links and the entry's deny rules it ran under, and the repository id the documents'
+addresses carry (`repo_id`), so a change of any of them repeats the comparison at an
+unchanged commit. A row that names no id, as a build without the key writes it, is
+not taken as brought over: the comparison it repeats finds the documents left under an
+id the entry no longer holds. The leg writes the row with no id itself before it brings
+the documents under another id than the row names.
 """
 
 from __future__ import annotations
@@ -49,6 +53,8 @@ BODY_MARKS_DEFAULT: BodyMarks = "demote"
 
 # What a file's document is tagged, beside its repository's `repo:<id>`.
 KIND_TAG = "source-kind:repo_file"
+# What every address of a file's document starts with, whatever its repository id.
+ADDRESS_ROOT = "repo-doc:"
 MEDIA_TYPE = "text/markdown"
 # The suffixes of a Markdown file; a path a glob selects with another is left out.
 _MARKDOWN = (".md", ".markdown")
@@ -142,9 +148,15 @@ def _text(held: Mapping[str, Any], key: str) -> str:
 def repo_document_of(source_uri: str, tags: Sequence[str]) -> tuple[str, str] | None:
     """(repository id, path in it) of a repository's own document (tagged KIND_TAG, at an
     address `repo-doc:<id>:<path>`); None for any other document."""
-    if KIND_TAG not in tags or not source_uri.startswith("repo-doc:"):
+    if KIND_TAG not in tags or not source_uri.startswith(ADDRESS_ROOT):
         return None
-    rid, _, path = source_uri.removeprefix("repo-doc:").partition(":")
+    return _split(source_uri)
+
+
+def _split(source_uri: str) -> tuple[str, str]:
+    """(repository id, path) of an address `repo-doc:<id>:<path>`: the path is the text
+    after the id's `:`."""
+    rid, _, path = source_uri.removeprefix(ADDRESS_ROOT).partition(":")
     return rid, path
 
 
@@ -162,10 +174,18 @@ class Brought:
     count: int = 0
     left_out: int = 0
     digest: str = ""
+    # The repository id the documents were brought under, '' for an entry whose remote
+    # names none; None for a row that names no id.
+    repo_id: str | None = None
 
     def detail(self) -> str:
         return json.dumps(
-            {"count": self.count, "left_out": self.left_out, "options": self.digest},
+            {
+                "count": self.count,
+                "left_out": self.left_out,
+                "options": self.digest,
+                "repo_id": self.repo_id,
+            },
             sort_keys=True,
         )
 
@@ -183,11 +203,13 @@ def brought(value: str | None, detail: str | None) -> Brought:
         n = held.get(key)
         return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 0
 
+    rid = held.get("repo_id")
     return Brought(
         head=str(value or ""),
         count=count("count"),
         left_out=count("left_out"),
         digest=str(held.get("options") or ""),
+        repo_id=rid if isinstance(rid, str) else None,
     )
 
 
@@ -203,12 +225,18 @@ def is_markdown(path: str) -> bool:
 
 
 def address_prefix(rid: str) -> str:
-    return f"repo-doc:{rid}:"
+    return f"{ADDRESS_ROOT}{rid}:"
 
 
 def address(rid: str, path: str) -> str:
     """The `source_uri` of the document of the file at `path`."""
     return address_prefix(rid) + path
+
+
+def path_of(source_uri: str) -> str:
+    """The path of the file whose document is at `source_uri`, an address
+    `repo-doc:<id>:<path>`."""
+    return _split(source_uri)[1]
 
 
 def glob_problem(paths: Sequence[str]) -> str:

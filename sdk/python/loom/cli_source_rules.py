@@ -273,6 +273,12 @@ def rules_command(
     return cli_output.printed_command(words, cli_output.session_words(args))
 
 
+def optout_command(namespace: str, name: str, args: argparse.Namespace, *flags: str) -> str:
+    """A `loom sources optout-reaction` command as printed, which runs as printed."""
+    words = ["loom", "sources", "optout-reaction", "--namespace", namespace, "--name", name]
+    return cli_output.printed_command([*words, *flags], cli_output.session_words(args))
+
+
 def usage_error(args: argparse.Namespace) -> str:
     """Why the flags do not go together, '' when they do."""
     if args.rules_cmd != "add":
@@ -582,6 +588,11 @@ def excluded_lines(
         if total:
             rows.append(f"  {_plural(total, 'exclusion rule')}")
             count += total
+    if reaction := str(answer.get("optout_reaction") or ""):
+        rows.append(f"  Threads with the :{_line(reaction)}: reaction")
+        if isinstance(rules, list):  # an admin's view: the caller may clear it
+            rows.append(f"    undo: {optout_command(namespace, name, args, '--clear')}")
+        count += 1
     if not rows:
         return ["Excluded: none"]
     return [f"Excluded ({count}):", *rows]

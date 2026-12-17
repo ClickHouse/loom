@@ -18,6 +18,7 @@ from server.core import ch
 from server.core.ch import sequential_reads
 from server.core.errors import OverloadedError, RuleUncheckableError
 from server.knowledge.api.models_sources import RuleOut, RuleSample
+from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.discussion import ItemMeta, TurnMap
 from server.knowledge.domain.source_controls import Item, utc_instant
@@ -54,7 +55,7 @@ PART_CONTENT_HEAD = 65_536  # not a setting: characters read for a part type's r
 # CONTENT_HEAD characters, `turn_map` its map at the live revision with turns (None when
 # that revision has none). A kind with no entry uses default_stored_item_meta.
 StoredItemMeta = Callable[..., ItemMeta]
-STORED_ITEM_META: dict[str, StoredItemMeta] = {}
+STORED_ITEM_META: dict[str, StoredItemMeta] = {"slack": slack_domain.stored_item_meta}
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,7 +68,12 @@ class StoredPartMetas:
     build: Callable[..., tuple[ItemMeta, ...]]
 
 
-STORED_PART_METAS: dict[str, StoredPartMetas] = {}
+STORED_PART_METAS: dict[str, StoredPartMetas] = {
+    # A channel-day stands for its messages, as the turn's `_Drops` judges them.
+    "slack": StoredPartMetas(
+        item_types=frozenset({"slack_channel_day"}), build=slack_domain.stored_part_metas
+    ),
+}
 
 
 # ======================================================================================
@@ -353,6 +359,7 @@ async def stored_matches(
     samples and what it cannot decide. `stop()` is asked between pages, and the scan
     ends after the page that brings the items removed whole to `limit`; a cut scan
     answers `next_after`. One page statement, and one map or header read, a page."""
+    # person-only: an admin's rule preview shows a sample's first line; a sweep serves none
     out = StoredMatches()
     if not rules:
         return out
@@ -383,6 +390,7 @@ async def copies_matched(
     """Those of `uris` whose live copy of the source one of `rules` removes whole, judged
     on the copy now as a sweep judges it. One copies read, and one map or header read,
     for each HOOK_PAGE of addresses."""
+    # not served: only the addresses a rule removes whole leave it
     if not rules:
         return set()
     ruleset = RuleSet(tuple(rules), kind=src.kind)

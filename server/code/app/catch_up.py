@@ -56,6 +56,7 @@ from server.code.domain.time_window import iso_z
 from server.code.store.index import CodeRepo
 from server.core.datetimes import naive_utc_now_seconds as _now
 from server.core.errors import ValidationError
+from server.identity.app.policy_gate import gate_row
 from server.memory.app.code_plane_reads import PER_PATH_ROWS, decisions_for_paths
 from server.memory.app.read_receipts import catch_up_watermark, note_catch_up
 from server.observability import degradations
@@ -119,6 +120,7 @@ async def handle_code_catch_up(input: CodeCatchUpInput) -> CodeCatchUpOutput:
         # Nothing about the repository: an unknown one, an unread registry and one the
         # caller cannot read answer alike.
         return out
+    await gate_row("code.catch_up")
     out.repo, out.namespace = target.repository.name, target.namespace
     out.trace_run_id = new_trace_run_id()
     key = cu.scope_key(kind, scope)

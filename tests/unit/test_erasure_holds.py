@@ -333,6 +333,44 @@ def test_a_done_row_stays_done_unless_reopened(waits: _WaitStore) -> None:
     assert row["version"] == far + 1
 
 
+def test_a_rewritten_row_keeps_its_decision_keys_and_gains_new_ones(waits: _WaitStore) -> None:
+    """A speaker row's keys name decisions whose heads an unconfirmed purge deleted: a
+    rewrite that dropped them would leave them to no later purge."""
+    waits.stored = {
+        "doc://a": {"state": "waiting", "version": 1, "created_at": None, "decision_keys": ["k1"]}
+    }
+    _record(held={"doc://a": (3,), "doc://b": (3,)}, decision_keys={"doc://a": ["k2", "k1"]})
+    by_uri = {r["source_uri"]: r for r in waits.written}
+    assert by_uri["doc://a"]["decision_keys"] == ["k1", "k2"]
+    assert by_uri["doc://b"]["decision_keys"] == []
+
+
+@pytest.mark.parametrize(("state", "keys"), [("waiting", ("k1",)), ("done", ())])
+def test_a_waiting_rows_decision_keys_are_read_and_a_done_rows_are_not(
+    waits: _WaitStore, state: str, keys: tuple[str, ...]
+) -> None:
+    """A done row's release confirmed its keys: purging them again buys nothing."""
+    waits.stored = {"doc://a": {"state": state, "decision_keys": ["k1"]}}
+    read = hold_waits.waiting_decision_keys("o", "legal", ERASURE, "doc://a")
+    assert asyncio.run(read) == keys
+    waits.stored = {}
+    assert asyncio.run(hold_waits.waiting_decision_keys("o", "legal", ERASURE, "doc://a")) == ()
+
+
+def test_noting_decision_keys_writes_a_version_above_the_row_and_updates_it(
+    waits: _WaitStore,
+) -> None:
+    row = {"erasure_id": ERASURE, "source_uri": "doc://a", "version": 2**62, "decision_keys": []}
+    asyncio.run(hold_waits.note_decision_keys(row, ["k1"]))
+    (written,) = waits.written
+    assert written["decision_keys"] == ["k1"] and written["version"] == 2**62 + 1
+    # The runner's caller writes `done` from the row it holds: above the noted version.
+    assert row["version"] == written["version"] and row["decision_keys"] == ["k1"]
+    assert hold_waits._done_row(row, hold_waits._now())["version"] > written["version"]
+    asyncio.run(hold_waits.note_decision_keys(row, ["k1"]))
+    assert len(waits.written) == 1
+
+
 # ---- the request gate ----
 
 

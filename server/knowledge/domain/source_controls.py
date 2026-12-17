@@ -32,9 +32,9 @@ ALL_DISCUSSIONS = frozenset({"recording", "slack"})  # every item of these is a 
 NO_TRANSCRIPTS = frozenset({"notion", "linear"})  # retention there names `all` explicitly
 FOLLOWS_ALWAYS = frozenset({"gdrive", "notion", "linear", "slack"})  # retire on evidence anyway
 # The kinds whose turn feeds every listed item to the gate before its fetch.
-RETENTION_KINDS = frozenset({"recording", "gdrive", "notion", "linear"})
+RETENTION_KINDS = frozenset({"recording", "gdrive", "notion", "linear", "slack"})
 # The kinds whose turn applies `optout_reaction`.
-REACTION_KINDS: frozenset[str] = frozenset()
+REACTION_KINDS = frozenset({"slack"})
 # What a change's `next` sets; any other key (a later build's) is not a control.
 APPLIED_FIELDS = ("retention_days", "retention_scope", "follow_store")
 CHANGE_CAUSES = ("retention", "rule", "store_check")
@@ -112,7 +112,11 @@ class Controls:
 
     def retention_values(self) -> dict[str, Any]:
         """A pending change's `previous` and `next`."""
-        return {"retention_days": self.retention_days, "retention_scope": self.retention_scope}
+        return {
+            "retention_days": self.retention_days,
+            "retention_scope": self.retention_scope,
+            "follow_store": self.follow_store,
+        }
 
 
 def resolve_scope(kind: str, raw: str) -> str:
@@ -160,15 +164,31 @@ def decode_controls(row: Mapping[str, Any], *, kind: str, source_id: str) -> Sto
     return StoredControls(controls, raw, version)
 
 
+def store_kind_refused(kind: str, field: str) -> BadConfigError:
+    """`follow_store` or `start_store_check` on a kind other than `recording`."""
+    if field == "follow_store" and kind in FOLLOWS_ALWAYS:
+        return BadConfigError(
+            f"Documents deleted in {KIND_NAMES.get(kind, kind)} are always removed from Loom; "
+            f"{field} applies to Zoom recording sources only.",
+            reason="follow_store_fixed",
+        )
+    return BadConfigError(
+        f"{field} applies to Zoom recording sources only.", reason="store_check_kind"
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class RetentionRequest:
     retention_days: int | None = None
     retention_scope: str | None = None
+    follow_store: bool | None = None
 
 
 def merge(kind: str, stored: StoredControls, request: RetentionRequest) -> Controls:
     """Partial update: an omitted field keeps its value. BadConfigError (`detail.reason`)."""
     before = stored.controls
+    if request.follow_store is not None and kind != "recording":
+        raise store_kind_refused(kind, "follow_store")
     days = before.retention_days if request.retention_days is None else request.retention_days
     explicit = request.retention_scope or stored.raw_scope
     scope = request.retention_scope or before.retention_scope
@@ -180,7 +200,8 @@ def merge(kind: str, stored: StoredControls, request: RetentionRequest) -> Contr
             "retention to every document.",
             reason="scope_required",
         )
-    return replace(before, retention_days=days, retention_scope=scope)
+    follow = before.follow_store if request.follow_store is None else request.follow_store
+    return replace(before, retention_days=days, retention_scope=scope, follow_store=follow)
 
 
 @dataclass(frozen=True, slots=True)

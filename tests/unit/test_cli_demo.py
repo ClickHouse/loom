@@ -17,6 +17,7 @@ import pytest
 
 import server.cli as cli
 import server.cli.demo as demo
+from server.cli import _client
 
 HITS = [
     {
@@ -413,14 +414,12 @@ class _CutResp(_Resp):
 def test_the_http_seams_turn_every_answer_into_status_and_object(
     monkeypatch: pytest.MonkeyPatch, answer: Any, want: tuple[int, Any]
 ) -> None:
-    import urllib.request
-
     def _urlopen(req: Any, timeout: float = 0) -> _Resp:
         if isinstance(answer, BaseException):
             raise answer
         return answer
 
-    monkeypatch.setattr(urllib.request, "urlopen", _urlopen)
+    monkeypatch.setattr(_client, "open_request", _urlopen)
     for status, body in (
         demo._get_json("http://x/v1/health", ""),
         demo._post_json("http://x", "knowledge.search", {}, "t"),

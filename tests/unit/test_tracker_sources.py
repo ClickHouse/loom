@@ -17,6 +17,7 @@ import server.tracker.store.source as src
 import server.tracker.store.source.qa_intel as qi
 from server.settings import settings
 from server.tracker.domain import contract as rc
+from server.tracker.domain.columns import COLUMNS_READ
 from server.tracker.domain.errors import TrackerUnavailable
 from server.tracker.store.source import contract_reports as reports
 from server.tracker.store.source.rows import ISSUE_COLS, PR_COLS
@@ -203,16 +204,19 @@ async def test_source_statements_name_the_sources_database_and_credential(monkey
 
 
 def _full_schema(**overrides: dict[str, str]) -> rc.Described:
+    """A source with every column the statements read: the required tables with their
+    feature columns, and each optional table with all its columns (`COLUMNS_READ`)."""
     live = {
         "String": "LowCardinality(String)",
         "UInt": "UInt8",
+        "Float": "Float64",
         "DateTime": "DateTime64(3)",
         "UUID": "UUID",
         "Array(String)": "Array(LowCardinality(String))",
         "Array(Float)": "Array(Float32)",
     }
     out: rc.Described = {}
-    for table, cols in {**rc.REQUIRED, **rc.OPTIONAL}.items():
+    for table, cols in {**rc.REQUIRED, **{t: COLUMNS_READ[t] for t in rc.OPTIONAL}}.items():
         out[table] = {c: live[t] for c, t in cols.items()}
     for tables in rc.FEATURES.values():
         for table, cols in tables.items():
@@ -220,6 +224,42 @@ def _full_schema(**overrides: dict[str, str]) -> rc.Described:
     for table, cols in overrides.items():
         out[table] = cols
     return out
+
+
+def _hidden_catalogue(
+    monkeypatch,
+    described: rc.Described,
+    *,
+    refused: str,
+    unreadable: frozenset[str] = frozenset(),
+    rows: Any = None,
+) -> list[str]:
+    """Every read passes the contract check of a source whose catalogue its credential
+    cannot read: each table is described on its own, and the credential is refused the
+    `refused` table, which leaves the tables after it undescribed. A statement on an
+    `unreadable` table is refused as upstream refuses it; any other reads `rows(sql,
+    params)`, else no row. Returns the statements read, the check's own left out."""
+    seen: list[str] = []
+    denied = RuntimeError("Code: 497. DB::Exception: Not enough privileges. (ACCESS_DENIED)")
+
+    async def _q(sql, params=None, *, credential="qa", **kw):
+        if "system.columns" in sql:
+            return []
+        if sql.startswith("DESCRIBE TABLE"):
+            table = sql.rsplit(".", 1)[-1]
+            if table == refused:
+                raise denied
+            if table not in described:
+                raise RuntimeError(f"Code: 60. DB::Exception: Unknown table {table}")
+            return [{"name": c, "type": t} for c, t in described[table].items()]
+        seen.append(" ".join(sql.split()))
+        if unreadable & set(re.findall(r"\.(\w+)", sql)):
+            raise denied
+        return rows(sql, params or {}) if rows else []
+
+    monkeypatch.setattr(ct, "_enforce", True)
+    monkeypatch.setattr(qi, "query_rows", _q)
+    return seen
 
 
 def test_type_families_are_lenient_in_shape_only() -> None:
@@ -366,10 +406,65 @@ async def test_describe_falls_back_to_describe_table_when_the_catalogue_is_hidde
         return [{"name": "source_id", "type": "String"}]
 
     monkeypatch.setattr(qi, "query_rows", _rows)
-    described = await ct.describe("clickstack", "loom_qa")
-    assert set(described) == {"github_issues", "github_prs"}
+    described, refused, undescribed = await ct.describe("clickstack", "loom_qa")
+    # the optional tables are asked too: without them the report takes each for absent
+    tables = ct._tables_of_interest()
+    assert set(described) == set(tables) - {"edges"} and "core_incidents" in described
+    assert refused == undescribed == []
     assert described["github_issues"] == {"source_id": "String"}
-    assert sum(q.startswith("DESCRIBE TABLE") for q in calls) == 3
+    asked = [q.removeprefix("DESCRIBE TABLE loom_qa.") for q in calls[1:]]
+    assert asked[:3] == list(rc.REQUIRED) and sorted(asked) == tables
+
+
+@pytest.mark.asyncio
+async def test_a_hidden_catalogue_stops_at_the_first_optional_table_it_may_not_describe(
+    monkeypatch,
+):
+    """An absent optional table is passed over; the first failed DESCRIBE of one leaves
+    the rest unasked and unknown, so a user denied them costs the source's breaker one
+    failure. A refused table is lacking, as an absent one is. An unknown table is not: a
+    read that checks for it runs as written, and only a part of a read, which an absent
+    table would fail as a whole, is left out. A DESCRIBE that timed out leaves its own
+    table unknown too."""
+    _with_sources(monkeypatch)
+    monkeypatch.setattr(ct, "_enforce", True)
+    schema = _full_schema()
+    optional = [t for t in ct._tables_of_interest() if t not in rc.REQUIRED]
+    absent, present, refused = optional[:3]
+    asked: list[str] = []
+    failure = RuntimeError("Code: 497. DB::Exception: Not enough privileges")
+
+    async def _rows(sql, params=None, *, credential="qa", **kw):
+        if "system.columns" in sql:
+            return []
+        table = sql.split(".")[-1]
+        asked.append(table)
+        if table == absent:
+            raise RuntimeError(f"Code: 60. DB::Exception: Unknown table loom_qa.{table}")
+        if table == refused:
+            raise failure
+        return [{"name": c, "type": t} for c, t in schema[table].items()]
+
+    monkeypatch.setattr(qi, "query_rows", _rows)
+    described, refusals, undescribed = await ct.describe("clickstack", "loom_qa")
+    assert asked == [*rc.REQUIRED, absent, present, refused]
+    assert set(described) == {*rc.REQUIRED, present}
+    assert refusals == [refused] and undescribed == optional[3:]
+    s = src.TrackerSource(ORG, "tracker-clickstack")
+    risk, health = f"{refused}.total_bugs", "release_health_snapshot.total_items"
+    assert {"core_incidents", "release_health_snapshot"} <= set(undescribed)
+    assert await s.lacking((risk, health, absent, present, "core_incidents")) == [risk, absent]
+    assert await s.lacking((health, "core_incidents"), unknown_lacks=True) == [
+        health,
+        "core_incidents",
+    ]
+    rep = reports.cached("clickstack")
+    assert rep is not None and rep.ok
+    assert rep.to_dict()["refused"] == [refused] and rep.to_dict()["undescribed"] == undescribed
+
+    failure = TimeoutError()
+    described, refusals, undescribed = await ct.describe("clickstack", "loom_qa")
+    assert refusals == [] and undescribed == optional[2:]
 
 
 # ---------------------------------------------------------------- the legs
