@@ -321,9 +321,13 @@ def _glob_to_regex(pattern: str, guarded: bool = False) -> re.Pattern[str]:
     and member paths are normalized without it. A lone `*` or `?` never
     crosses a directory, so `src/*.ts` keeps its depth and its suffix —
     completing the entry to `**/*` would let one star span directories and
-    drop the extension. `guarded` is TypeScript's include resolution: a
-    wildcard never names a dot-prefixed or node_modules segment, while
-    `exclude` matching does reach those files."""
+    drop the extension. An entry whose last segment is a literal directory
+    name with no extension — `packages/*/src` — names that subtree too:
+    TypeScript reads an extensionless entry as a directory and completes it
+    to `**/*`, the same reading its own trailing slash already carries.
+    `guarded` is TypeScript's include resolution: a wildcard never names a
+    dot-prefixed or node_modules segment, while `exclude` matching does reach
+    those files."""
     pattern = _normalize_literal_path(pattern)
     if pattern in ("", ".", "**", "**/*"):
         # `posix_path` strips a `./` prefix, so `./` arrives empty: it, a
@@ -336,6 +340,15 @@ def _glob_to_regex(pattern: str, guarded: bool = False) -> re.Pattern[str]:
         return re.compile(re.escape(pattern) + tail)
     if pattern.endswith("/"):
         pattern += "**/*"
+    else:
+        last = pattern.rsplit("/", 1)[-1]
+        if last and "." not in last and not _GLOB_CHARS.search(last):
+            # `packages/*/src` ends in a literal directory name with no
+            # extension: TypeScript appends `**/*` to an extensionless
+            # entry that holds a wildcard, so both spellings of the
+            # subtree — with and without the trailing slash — reach the
+            # sources below it.
+            pattern += "/**/*"
     span = _WILDCARD_SPAN if guarded else "(?:[^/]+/)*"
     out: list[str] = []
     i, n = 0, len(pattern)
@@ -420,20 +433,32 @@ def _reaches(matchers: list[re.Pattern[str]], rel: str, files: list[str]) -> boo
 
 
 def _excludes(
-    excluded: list[re.Pattern[str]], reached: list[re.Pattern[str]], rel: str, files: list[str]
+    excluded: list[re.Pattern[str]],
+    reached: list[re.Pattern[str]],
+    named: list[re.Pattern[str]],
+    rel: str,
+    files: list[str],
 ) -> bool:
-    """Whether `exclude` drops the member directory `rel`. TypeScript
-    excludes files, not directories: an entry that names the directory
-    itself drops it whole, but an entry that names a file (`**/*.test.ts`)
-    only removes that file from the root's program — the member survives
-    while a surviving source file of the root's program is left under it.
-    A tsconfig is never a file of that program: once the exclude has
-    removed a file, only a surviving source keeps the member, so a member
-    whose only source was excluded drops even when its own tsconfig is
+    """Whether `exclude` drops the member directory `rel`. A `files` entry
+    is in the program however the `exclude` reads — `exclude` filters only
+    the include matches — so a member holding a file a `files` entry names
+    survives whatever the exclude names. Otherwise TypeScript excludes
+    files, not directories: an entry that names the directory itself drops
+    it whole, but an entry that names a file (`**/*.test.ts`) only removes
+    that file from the root's program — the member survives while a
+    surviving source file of the root's program is left under it. A
+    tsconfig is never a file of that program: once the exclude has removed
+    a file, only a surviving source keeps the member, so a member whose
+    only source was excluded drops even when its own tsconfig is
     unexcluded and matches the include. An `include` entry that names the
     directory (`packages/*`) reaches it through its own name, so survival
     there is any surviving source under it, not a per-file include
     match."""
+    if any(matcher.match(name) for matcher in named for name in files):
+        # A `files` entry names a file that is actually there: TypeScript
+        # lists it even when the exclude names its directory, and the
+        # member survives through it.
+        return False
     if any(matcher.match(rel) for matcher in excluded):
         return True
     # TypeScript prunes a directory an exclude matches: an entry naming an
@@ -446,7 +471,11 @@ def _excludes(
         for matcher in excluded
     ):
         return True
-    kept = [name for name in files if not any(m.match(name) for m in excluded)]
+    kept = [
+        name
+        for name in files
+        if not any(m.match(name) for m in excluded) and not _pruned_below(excluded, rel, name)
+    ]
     if len(kept) == len(files):
         # Nothing of the member is excluded: it survives as an unexcluded
         # member does, through any file it holds — a config included.
@@ -463,6 +492,21 @@ def _excludes(
     return not any(
         name.endswith(TS_SUFFIXES) and any(matcher.match(name) for matcher in reached)
         for name in kept
+    )
+
+
+def _pruned_below(excluded: list[re.Pattern[str]], rel: str, name: str) -> bool:
+    """Whether an exclude prunes a directory between the member `rel` and
+    the file `name`: TypeScript prunes a directory an exclude matches, so
+    a source below `lib/generated-xyz` leaves the program even though the
+    file's own name never matches `**/generated*` — the check must read
+    each ancestor below the member, not only the full filename."""
+    parts = posix_path(name).split("/")
+    start = 0 if rel in ("", ".") else len(posix_path(rel).split("/"))
+    return any(
+        matcher.match("/".join(parts[:depth]))
+        for depth in range(start + 1, len(parts))
+        for matcher in excluded
     )
 
 
@@ -506,23 +550,31 @@ def _declares_files(data: dict[str, Any], config: Path | None = None) -> bool:
     return not _declares_no_files(data)
 
 
-def _member_dirs(data: dict[str, Any], config: Path | None = None) -> list[re.Pattern[str]]:
-    """The `include` patterns that reach a member: TypeScript's default of
-    `**/*` applies only when neither the config nor its `extends` chain
-    names `files` or `include`, so a `files: []` root reaches no directory
-    and keeps only its references, and a root that only `extends` a base
-    naming `include` runs with the inherited list, not the default."""
+def _member_dirs(
+    data: dict[str, Any], config: Path | None = None
+) -> tuple[list[re.Pattern[str]], list[re.Pattern[str]]]:
+    """The `include` patterns that reach a member and the `files` entries
+    that name files directly: TypeScript's default of `**/*` applies only
+    when neither the config nor its `extends` chain names `files` or
+    `include`, so a `files: []` root reaches no directory and keeps only
+    its references, and a root that only `extends` a base naming `include`
+    runs with the inherited list, not the default. The two lists stay
+    separate because `exclude` filters only the include matches: a `files`
+    entry is in the program whatever the exclude names."""
     if config is not None:
         files = _effective_files(config)
         include = _effective_include(config)
         if files is None and include is None:
-            return [re.compile(_WILDCARD)]  # the chain names neither
+            return [re.compile(_WILDCARD)], []  # the chain names neither
         # the program is the union of the two chains; a `files` entry
         # reaches a member only through the exact file it names
-        return _matchers({"include": [*(include or []), *(files or [])]}, "include")
+        return (
+            _matchers({"include": include or []}, "include"),
+            _matchers({"include": files or []}, "include"),
+        )
     if "files" not in data and "include" not in data:
-        return [re.compile(_WILDCARD)]  # TypeScript's default `**/*` include
-    return _matchers(data, "include")
+        return [re.compile(_WILDCARD)], []  # TypeScript's default `**/*`
+    return _matchers(data, "include"), _matchers({"include": data.get("files") or []}, "include")
 
 
 def discover_umbrella_projects(
@@ -608,7 +660,7 @@ def _discover(
             continue
         for member in _reference_members(checkout, root, rel, tracked, seen, expanded):
             add(member)
-    reached = _member_dirs(data, root)
+    reached, named = _member_dirs(data, root)
     # TypeScript's program omits the chain's exclusions, not just the
     # root's own: a member the inherited `exclude` removes must not be
     # selected and run separately. `${configDir}` in an inherited entry
@@ -636,7 +688,9 @@ def _discover(
             # Tracked paths are checkout-relative; the patterns are relative
             # to the config's directory, as `rel` already is.
             under = [name[len(prefix) :] for name in under if name.startswith(prefix)]
-        if _excludes(excluded, reached, rel, under) or not _reaches(reached, rel, under):
+        if _excludes(excluded, reached, named, rel, under) or not _reaches(
+            [*reached, *named], rel, under
+        ):
             continue
         add(directory)
     for directory in _workspace_package_dirs(checkout):

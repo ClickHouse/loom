@@ -1869,6 +1869,74 @@ def test_a_trailing_slash_glob_names_a_whole_subtree(tmp_path: Path) -> None:
         assert discover_umbrella_projects(tmp_path) == ["packages/app", "."], entry
 
 
+def test_a_glob_include_of_a_literal_directory_names_its_subtree(
+    tmp_path: Path,
+) -> None:
+    """`packages/*/src` ends in a literal directory name with no extension:
+    TypeScript reads an extensionless entry as a directory and completes it
+    to `**/*`, so the member `packages/app` is reached through the source
+    below `src` — with and without the trailing slash (tsc 6.0.3 lists
+    `packages/app/src/c.ts` for both spellings)."""
+    assert _glob_to_regex("packages/*/src").match("packages/app/src/c.ts")
+    assert _glob_to_regex("packages/*/src/").match("packages/app/src/c.ts")
+    for entry in ("packages/*/src", "packages/*/src/"):
+        _write(
+            tmp_path,
+            "tsconfig.json",
+            json.dumps({"include": ["main.ts", "keep/**/*.ts", entry]}),
+        )
+        _write(tmp_path, "main.ts", "export const m = 1;\n")
+        _write(tmp_path, "keep/k.ts", "export const k = 1;\n")
+        _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
+        _write(tmp_path, "packages/app/src/c.ts", "export const c = 1;\n")
+        _commit(tmp_path)
+        assert discover_umbrella_projects(tmp_path) == ["packages/app", "."], entry
+
+
+def test_a_files_entry_survives_an_exclude_of_its_directory(tmp_path: Path) -> None:
+    """`exclude` filters the include matches, not the `files` entries:
+    `files: ["pkg/a.ts"]` with `exclude: ["pkg"]` still lists `pkg/a.ts`
+    (tsc 6.0.3), so the member `pkg` — whose tsconfig the commit tracks —
+    is selected even though the include reaches only `keep` and the root."""
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps(
+            {"files": ["pkg/a.ts"], "include": ["main.ts", "keep/**/*.ts"], "exclude": ["pkg"]}
+        ),
+    )
+    _write(tmp_path, "main.ts", "export const m = 1;\n")
+    _write(tmp_path, "keep/k.ts", "export const k = 1;\n")
+    _write(tmp_path, "pkg/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "pkg/a.ts", "export const a = 1;\n")
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["pkg", "."]
+
+
+def test_an_exclude_glob_prunes_a_source_below_a_matching_directory(
+    tmp_path: Path,
+) -> None:
+    """`exclude: ["**/generated*"]` matches the directory
+    `lib/generated-xyz` itself, and TypeScript prunes everything under a
+    directory an exclude matches: the member `lib` holds no file of the
+    root's program and drops — the pattern never matches the source's own
+    name (tsc 6.0.3 lists only `main.ts`). A second source outside the
+    excluded directory keeps the member (it also lists `lib/b.ts`)."""
+    for extra, expected in ((None, []), ("lib/b.ts", ["lib", "."])):
+        _write(
+            tmp_path,
+            "tsconfig.json",
+            json.dumps({"include": ["**/*.ts"], "exclude": ["**/generated*"]}),
+        )
+        _write(tmp_path, "main.ts", "export const m = 1;\n")
+        _write(tmp_path, "lib/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+        _write(tmp_path, "lib/generated-xyz/a.ts", "export const a = 1;\n")
+        if extra:
+            _write(tmp_path, extra, "export const b = 1;\n")
+        _commit(tmp_path)
+        assert discover_umbrella_projects(tmp_path) == expected, extra
+
+
 def test_glob_matching_stays_within_one_directory() -> None:
     """The TypeScript glob semantics the matchers must keep: `*` and `?`
     stop at a `/`, `**/` spans zero or more directories, a bare directory
