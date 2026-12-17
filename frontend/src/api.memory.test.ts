@@ -375,6 +375,67 @@ describe("the change list's read", () => {
   });
 });
 
+describe("proposeMemoryTo", () => {
+  const row: MemoryDetail = {
+    found: true,
+    value: "deploys freeze on Fridays",
+    memory_type: "preference",
+    confidence: 0.8,
+    version: 3,
+    pinned: true,
+    created_at: "2026-09-18T09:00:00Z",
+    tags: ["infra"],
+    entities: ["deploy"],
+    source_trace: "conversation:t1",
+    source_class: "extracted",
+    sensitivity: "medium",
+    valid_at: "2026-09-01T00:00:00Z",
+    agent: "claude-code",
+    user_id: "ada",
+    session_id: "s1",
+  };
+
+  // Fails when the proposal is written live, under the source row's writer, over another
+  // proposal of the key, or without the fields the row carries.
+  it("writes the row as a namespace-wide proposal in the other namespace, under the same key", async () => {
+    vi.stubGlobal("localStorage", {
+      getItem: vi.fn(() => null),
+      setItem: vi.fn(),
+      removeItem: vi.fn(),
+      clear: vi.fn(),
+      key: vi.fn(() => null),
+      length: 0,
+    });
+    const fetchMock = vi.fn(
+      async (..._args: Parameters<typeof fetch>): Promise<Response> =>
+        new Response(JSON.stringify({ version: 1, status: "proposed" }), { status: 200 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const { proposeMemoryTo } = await import("./api");
+    expect(await proposeMemoryTo("dev", "ops", "deploy/freeze", row)).toMatchObject({ status: "proposed" });
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe("/v1/memory.set");
+    expect(JSON.parse(String(init?.body))).toEqual({
+      consumer: "loom-ui",
+      org: "dev",
+      namespace: "ops",
+      agent: "-",
+      memory_key: "deploy/freeze",
+      value: "deploys freeze on Fridays",
+      memory_type: "preference",
+      tags: ["infra"],
+      entities: ["deploy"],
+      confidence: 0.8,
+      sensitivity: "medium",
+      source_trace: "conversation:t1",
+      source_class: "imported",
+      valid_at: "2026-09-01T00:00:00Z",
+      proposed: true,
+      if_match_sha256: "absent",
+    });
+  });
+});
+
 describe("copyMemoryTo", () => {
   it("copies a row opened under its user and session as that row, and the newest row of the key otherwise", async () => {
     vi.stubGlobal("localStorage", {

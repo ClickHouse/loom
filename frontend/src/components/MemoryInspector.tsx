@@ -106,6 +106,7 @@ import { AnchoredPopover } from "./ui/AnchoredPopover";
 import { CHIP_OUTLINE_CLASS } from "./ui/Chip";
 import { confirmAction } from "./ConfirmDialog";
 import { CopyToNamespaceDialog } from "../flows/CopyToNamespaceDialog";
+import { ProposeToNamespaceDialog } from "../flows/ProposeToNamespaceDialog";
 import { SchemaCheckSection } from "../flows/SchemaCheckSection";
 import { AskAboutThis, exact, quoted } from "./AskAboutThis";
 import { ThreadReplayDialog, type ReplayThread } from "./ThreadReplayDialog";
@@ -440,6 +441,9 @@ export function MemoryInspector({
   // A report of the memory, filed in a dialog over the drawer. It holds the row and the
   // revision it was opened on, as the stewardship dialog holds its row.
   const [reportOf, setReportOf] = useState<Pick<ReportProblemProps, "target" | "read" | "owner"> | null>(null);
+  // A proposal of the memory to another namespace, made in a dialog over the drawer. It holds
+  // the row and the key it was opened on, as the stewardship dialog holds its row.
+  const [proposing, setProposing] = useState<{ source: Identity; key: string; row: MemoryDetail } | null>(null);
   // A removal request of a meeting or chat decision, asked in a dialog over the drawer.
   const [askingRemoval, setAskingRemoval] = useState(false);
   // The source conversation, replayed in a dialog over the drawer.
@@ -546,6 +550,7 @@ export function MemoryInspector({
   // A dialog over the drawer owns the keys and the outside clicks while it is open.
   const dialogOver =
     copyOpen ||
+    proposing !== null ||
     stewardOf !== null ||
     reportOf !== null ||
     askingRemoval ||
@@ -1290,7 +1295,7 @@ export function MemoryInspector({
     if (!detail) return;
     const ok = await confirmAction({
       title: `Share ${memoryKey} with every agent in ${identity.namespace}?`,
-      message: "This value becomes the namespace's shared memory under the key, replacing any shared there now.",
+      message: `This value becomes the namespace's shared memory under the key, replacing any shared there now. It stays in ${identity.namespace}: Propose to namespace… offers it to another namespace for review.`,
       confirmLabel: "Share",
     });
     if (!ok) return;
@@ -1676,13 +1681,20 @@ export function MemoryInspector({
           reason: copyReason,
           onSelect: handOff(() => setCopyOpen(true)),
         },
+        // Reviewed in the other namespace, where Copy to lands live: the target list holds
+        // only the namespaces the person writes.
+        !repository && {
+          label: "Propose to namespace…",
+          icon: "share",
+          onSelect: handOff(() => setProposing({ source: identity, key: memoryKey, row: detail })),
+        },
         !repository &&
           (detail.lock_mode
             ? { label: "Unlock", icon: "lock", reason: lockReason, onSelect: onUnlock }
             : { label: "Lock…", icon: "lock", reason: lockReason, onSelect: handOff(() => setReasonDialog("lock")) }),
         !repository &&
           shareable && {
-            label: "Share with every agent",
+            label: "Share with every agent here",
             icon: "users",
             reason: shareReason,
             onSelect: () => void onShare(),
@@ -2790,6 +2802,15 @@ export function MemoryInspector({
             </footer>
           )}
           <CopyToNamespaceDialog open={copyOpen} onOpenChange={setCopyOpen} source={identity} memoryKey={memoryKey} />
+          {proposing && (
+            <ProposeToNamespaceDialog
+              open
+              onOpenChange={(v) => !v && setProposing(null)}
+              source={proposing.source}
+              memoryKey={proposing.key}
+              row={proposing.row}
+            />
+          )}
           {stewardOf && (
             <Suspense fallback={null}>
               <StewardshipDialog

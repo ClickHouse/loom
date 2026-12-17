@@ -441,6 +441,32 @@ export async function copyMemoryTo(
   });
 }
 
+/** Propose a row read with `getMemory` to another namespace (memory.set with `proposed`), under
+ *  the same key: served there only once an administrator of it other than the proposer
+ *  accepts it. The proposal is namespace-wide, as memory.copy_to files a copy, and carries the
+ *  row's value and `rowFields`, declared `imported` as a copy is stored. `absent` refuses a key
+ *  whose namespace-wide row is live there, another proposal included, rather than writing a
+ *  new version over it; an accepted fact under the key is refused with `KEY_HOLDS_FACT`.
+ *  `status` is `proposed`, or another status when the namespace already holds the fact. */
+export async function proposeMemoryTo(
+  org: string,
+  toNamespace: string,
+  key: string,
+  row: MemoryDetail,
+): Promise<{ version: number; status: string }> {
+  return post("/v1/memory.set", {
+    org,
+    namespace: toNamespace,
+    agent: "-",
+    memory_key: key,
+    value: row.value,
+    ...rowFields(row),
+    source_class: "imported",
+    proposed: true,
+    if_match_sha256: "absent",
+  });
+}
+
 /** The most tags one bulk label takes: the op's bound on `label.tags`. */
 export const APPLY_MAX_TAGS = 50;
 
