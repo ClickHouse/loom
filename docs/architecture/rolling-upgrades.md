@@ -4312,7 +4312,8 @@ those tables in ClickHouse as before.
      is not among the tables whose unknown columns are carried, so N-1's write leaves
      `used_versions` at its default. `run.reliance` on N then reads the item `reported`
      with an empty `reported_version`, never `reported_and_served`: a state the report
-     did not earn is not answered. A `run.complete` sent again to N stores the versions.
+     did not earn is not answered. A `run.begin` and then a `run.complete` sent again to N
+     store the versions.
      N reads a row whose `memories_used` and `used_versions` have different lengths as
      one that names no version.
 
@@ -8446,7 +8447,25 @@ those tables in ClickHouse as before.
      `tests/unit/test_ops_incidents.py` and `tests/unit/test_org_owner_claims.py` check
      N's side, and the mixed-version gate does not check this rule.
 
-431. **No document moves from or to an address an erasure waits on** (`knowledge.move`;
+431. **A run takes one close from its client, and `run.get` answers a run's writes in
+     its row** (no migration): N's `run.get` answers the live list of what a run wrote
+     as `run.memories_written` and no longer at the top level. N's dashboard reads only
+     the row's list, so when N-1 answers, an open run, or a closed run whose rows landed
+     after its close, reads as having written nothing, and an N-1 `loom runs show`
+     against N prints no writes. N's `run.list(memory_activity="with")` keeps active
+     runs and `"without"` leaves them out, while N-1 folds an active run as one with no
+     memory activity, so the Runs page's default list and its total depend on the
+     replica that answers. N keeps the first client close's status, confidence and
+     credit on a later close; N-1 replaces the record, so a coding plugin's session-end
+     close that lands on N-1 overwrites the agent's status, credits its memories again
+     and replaces `memories_used` with its own list, empty when it reports none. After a
+     rollback every later close does so. N-1 also keeps a `closed_by` a client sends and
+     drops the server's when it cuts oversize metadata, so N can read such a close as
+     the other kind. No fleet gate: the differences last as long as the rollout, and a
+     rollback changes no stored data. `tests/unit/test_run_ledger.py` checks N's close
+     and fold, and the mixed-version gate does not check this rule.
+
+432. **No document moves from or to an address an erasure waits on** (`knowledge.move`;
      no migration, no stored form): N's move reads the `waiting` rows of
      `loom.erasure_hold_waits` at the document's address and at the address it would take,
      where it reads the erasure ledger, and answers `erased` when a waiting row names
