@@ -25,6 +25,7 @@ from server.knowledge.app.search import ChunkHit
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain.mcp_identity import resource_digest, resource_uri
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+from server.knowledge.store.documents import PageDocument
 from server.observability import degradations
 
 ORG = "acme"
@@ -39,7 +40,7 @@ def _address(document_id: str) -> str:
     return f"source-doc:{SOURCE_ID}:{document_id}"
 
 
-def _row(namespace: str, uri: str, title: str, metadata: dict[str, Any]) -> dict[str, str]:
+def _row(namespace: str, uri: str, title: str, metadata: dict[str, Any]) -> PageDocument:
     """A live document as the page's read answers it: the sync's own row, its link and
     date the text `metadata` holds under their keys ('' for none or another type)."""
 
@@ -54,10 +55,16 @@ def _row(namespace: str, uri: str, title: str, metadata: dict[str, Any]) -> dict
         "source_modified_at": held("source_modified_at"),
         "actor": SYNC_WORKER_ACTOR,
         "metadata": json.dumps(metadata),
+        "version": 1,
+        "content_sha256": "c" * 64,
+        "tags": [],
+        "format": "text",
+        "source_class": "imported",
+        "protected_by": "",
     }
 
 
-def _copy(namespace: str, document_id: str, **metadata: Any) -> dict[str, str]:
+def _copy(namespace: str, document_id: str, **metadata: Any) -> PageDocument:
     """The row the store reads for a worker's upload of the host's `document_id`."""
     return _row(
         namespace,
@@ -87,7 +94,7 @@ class _Store:
     namespace's sync states."""
 
     def __init__(
-        self, copies: list[dict[str, str]], states: dict[str, dict[str, dict[str, str]]]
+        self, copies: list[PageDocument], states: dict[str, dict[str, dict[str, str]]]
     ) -> None:
         self.copies, self.states = copies, states
         self.document_reads: list[tuple[str, list[tuple[str, str]]]] = []
@@ -95,7 +102,7 @@ class _Store:
 
     async def page_documents(
         self, org: str, addresses: list[tuple[str, str]]
-    ) -> list[dict[str, str]]:
+    ) -> list[PageDocument]:
         self.document_reads.append((org, sorted(addresses)))
         return [c for c in self.copies if (c["namespace"], c["source_uri"]) in addresses]
 
@@ -334,7 +341,7 @@ async def test_a_failed_state_read_does_not_fail_the_search(
 MIRROR = "acl-" + "1" * 24
 
 
-def _worker_copy(resource: str, **metadata: Any) -> dict[str, str]:
+def _worker_copy(resource: str, **metadata: Any) -> PageDocument:
     """The mirror row an MCP worker source's copy turn writes for `resource`."""
     return _row(
         MIRROR,
@@ -457,7 +464,8 @@ async def test_only_the_sync_s_mirror_row_names_an_mcp_worker_copy(
     assert sorted(h.title for h in out.results) == ["A member's page", "A native copy"]
     assert len(store.document_reads) == 1 and store.state_reads == []
 
-    theirs = _worker_copy("doc:one") | {"actor": "user:mallory"}
+    theirs = _worker_copy("doc:one")
+    theirs["actor"] = "user:mallory"
     store = _Store([theirs], {MIRROR: {SOURCE_ID: _copy_state(**{"doc:one": VERIFIED})}})
     out = await _search(monkeypatch, store, [_mirrored("doc:one")])
     assert out.results[0].synced_from is None
