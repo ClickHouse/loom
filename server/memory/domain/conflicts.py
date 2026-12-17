@@ -331,17 +331,17 @@ def _word_stem(word: str) -> tuple[str, bool]:
 
 def _content_word_sets(a: str, b: str) -> tuple[set[str], set[str]]:
     """The content words of `a` and of `b`, each as its `_word_stem`: canonical form,
-    function words, negation words and words under three letters dropped (a number of
-    any length is a content word: "26" vs "27"). A word ending in "e" meets the stem a
-    cut tail left in either value ("create" / "created" read "creat", "cache" / "caches"
-    read "cach"); otherwise a word and the same word plus "e" stay apart ("Simon" /
-    "Simone", "plan" / "plane")."""
+    function words and words under three letters dropped (a number of any length is a
+    content word: "26" vs "27"), every negation word read as "not" ("never skips" /
+    "does not skip"; "is None" / "is 5" keeps its fill). A word ending in "e" meets the
+    stem a cut tail left in either value ("create" / "created" read "creat", "cache" /
+    "caches" read "cach"); otherwise a word and the same word plus "e" stay apart
+    ("Simon" / "Simone", "plan" / "plane")."""
     stems = [
         [
-            _word_stem(w)
+            ("not", False) if "not" in negations(w) else _word_stem(w)
             for w in canonical(t or "").split()
-            # no negation word: same_content_words compares the negations first
-            if (len(w) >= 3 or w.isdigit()) and w not in _CONTENT_STOP and "not" not in negations(w)
+            if (len(w) >= 3 or w.isdigit()) and w not in _CONTENT_STOP
         ]
         for t in (a, b)
     ]

@@ -544,6 +544,23 @@ async def test_a_failed_prefetch_falls_back_to_per_read(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_value_that_was_none_is_an_update_under_newest_wins(
+    env: NS, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # "None" is the old fill, not a word to drop
+    env.rows[:] = [
+        _row(_P1, "max_retries_default", "The default value of max_retries is None", 0.03)
+    ]
+
+    async def newest(*a: Any, **k: Any) -> str:
+        return "newest_wins"
+
+    monkeypatch.setattr(cf, "namespace_conflict_policy", newest)
+    res = await _check("The default value of max_retries is 5", memory_key="max_retries")
+    assert res.verdict == "refines" and [p.memory_id for p in res.refined_peers] == [_P1]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("old", "new"),
     [

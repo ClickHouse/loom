@@ -44,8 +44,8 @@ the standing rule it sets aside, nor the other way round. Each write is judged:
 - A canonical-form match is a **merge**: nothing is written.
 - Cosine at or above the duplicate threshold, with the same content words (most
   regular plurals and tenses count as the word), no differing values and the same
-  negations on both sides ("doesn't", "does not" and "never" count as one word), is a
-  **duplicate**; a value update or a negation falls through to the conflict check.
+  negations on both sides ("doesn't", "does not" and "never" count as the same
+  negation), is a **duplicate**; a value update or a negation falls through to the conflict check.
 - Cosine at or above the conflict threshold with a different value is a **conflict**:
   the new row and each peer get `status='conflicted'` and are cross-linked through
   `conflict_with`.
@@ -764,7 +764,7 @@ holds at most 50 clusters, and each is answered with a `status`:
 | `applied`         | none, or `members_left_live`                                               | The summary is stored at `canonical_key` and the keys in `retired_keys` are retired. With `members_left_live`, a member changed while the summary was written and stays beside it.                      |
 | `already_applied` | none                                                                       | An earlier call stored this summary and the members are gone. Nothing is written, so a resend after a lost answer is safe.                                                                              |
 | `skipped`         | `changed`                                                                  | The hash does not verify (an edited text, key or member, or a preview made for another namespace, agent or user), or a member was edited, deleted, pinned, locked, put under review or labelled `high`. |
-| `skipped`         | `unsafe_merge`                                                             | The previewed text drops a date, quantity, identifier, name or negation word a member states now.                                                                                                       |
+| `skipped`         | `unsafe_merge`                                                             | The previewed text drops a date, quantity, identifier or name a member states now, or holds fewer of a negation than a member (every negation word counts as "not", a stop or quit form as that word).  |
 | `skipped`         | `checks_required`                                                          | A required regression suite covers one of the cluster's keys.                                                                                                                                           |
 | `skipped`         | `not_reached`                                                              | The call starts no cluster after 30 seconds. Send these clusters again.                                                                                                                                 |
 | `failed`          | `blacklisted`, `key_taken`, `embed_failed`, `forgotten`, `checks_required` | The summary could not be written. The members stay as they were and a `failed` run records the reason.                                                                                                  |

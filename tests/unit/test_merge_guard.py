@@ -12,8 +12,7 @@ from server.memory.domain.merge_guard import distinguishing_values, merge_preser
 
 def test_values_are_extracted_by_kind() -> None:
     v = distinguishing_values(
-        "On 12 May 2023 Caroline moved to Paris and the cache cap became 512 MB (PR #117959, v2.3.1); "
-        "she does not eat dairy."
+        "On 12 May 2023 Caroline moved to Paris and the cache cap became 512 MB (PR #117959, v2.3.1)."
     )
     assert "12 may 2023" in v["dates"] and "2023" not in v["dates"]
     assert "512 mb" in v["quantities"]
@@ -139,6 +138,10 @@ def test_one_negation_in_other_words_survives_a_merge(sources: list[str], merged
 )
 def test_every_negation_word_reads_as_one_not(words: str) -> None:
     assert negations(words) == Counter({"not": 1})
+
+
+def test_a_hyphenated_stop_reads_as_stop() -> None:
+    assert negations("The worker runs non-stop.") == Counter({"stop": 1})
 
 
 @pytest.mark.parametrize(

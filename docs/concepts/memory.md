@@ -334,7 +334,7 @@ A searchable `memory.set` runs these checks in order:
    - cosine at or above the duplicate threshold with the same content words, no
      differing value (a number, time, amount or unit; "27:10" / "26:30") and the same
      negations ("supports resumable uploads" / "does not support resumable uploads"
-     differ; "doesn't" and "does not" are one word) → `duplicate`;
+     differ; "doesn't" and "does not" count as the same negation) → `duplicate`;
    - cosine at or above the conflict threshold but different → `conflict`, both rows
      `conflicted`;
    - no close peer → `clear`.

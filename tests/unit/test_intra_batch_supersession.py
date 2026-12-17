@@ -34,6 +34,12 @@ def test_later_row_of_a_templated_pair_supersedes_the_earlier() -> None:
     assert intra_batch_supersessions(["same", "same"]) == []
 
 
+def test_a_value_that_was_none_is_superseded_by_the_later_one() -> None:
+    # "None" is the old fill, not a word to drop
+    values = ["The default value of max_retries is None", "The default value of max_retries is 5"]
+    assert intra_batch_supersessions(values) == [(0, 1)]
+
+
 def test_stamping_keeps_every_row_on_one_key_set() -> None:
     """`ch.insert` derives the columns from row 0: a key present on some rows
     only fails the batch (every chunk of a fresh ingest 500'd)."""

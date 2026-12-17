@@ -1851,8 +1851,9 @@ vectors, or the cosine reaches the larger of `similarity_threshold + 0.05` and 0
 summary carries the union of its sources' entities. A mark the entity extractor leaves on
 a row (`_none_`, `_parse_failed_`) is no entity: it joins no rows and reaches no summary,
 so a summary of marked rows is read by the extractor. A summary that lost a date, quantity,
-identifier, name or negation word one of its sources carried is refused, whichever rule formed
-the cluster: nothing is written, the drop is `refused_lossy`, and the run is recorded as
+identifier or name one of its sources carried, or holds fewer of a negation than one of them
+(every negation word counts as one "not", a form of stop or quit as that word), is refused,
+whichever rule formed the cluster: nothing is written, the drop is `refused_lossy`, and the run is recorded as
 `failed` with what was lost, by kind and count, in `failure_reason`. It writes `memory_belief_sources` lineage
 (`support_type='derived_from'`) from the summary to its merged rows, tombstones the
 merged keys and logs to `loom.consolidation_runs`. A suppression memory never merges with

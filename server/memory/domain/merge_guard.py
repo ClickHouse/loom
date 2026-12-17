@@ -54,7 +54,7 @@ _COMMON_STARTERS = frozenset(
     "there here then now yes no not later earlier last first next also however".split()
 )
 # "no-op" and "--no-verify" are names, "no-one" is "nobody". A contraction counts with
-# either apostrophe or none.
+# either apostrophe; without one, only after the auxiliaries listed ("doesnt", "wont").
 _NEGATION_RE = re.compile(
     r"\b(?:(?P<stop>stop(?:s|ped|ping)?)|(?P<quit>quit(?:s|ting)?)|not|cannot|never|"
     r"no(?:-?one)?(?!-)|none|nobody|nothing|nowhere|neither|nor|without|\w+n['\u2019]t|"
@@ -66,12 +66,14 @@ _NEGATION_RE = re.compile(
 
 def negations(text: str) -> Counter[str]:
     """The negations `text` states, counted: every negation word reads as one "not" ("not",
-    a "n't" contraction with either apostrophe or none, "cannot", "never", "no", "no
-    longer", "none", "nobody", "no-one", "nothing", "nowhere", "neither", "nor",
-    "without"), so "doesn't" and "never" say the same, and a form of "stop" or "quit"
-    reads as that word. A word test: negation by meaning ("fails to") is not read, and
-    "not only", "no doubt", the Stop hook and Python's `None` read as negations; a count
-    that two texts share cancels out, so the Stop hook on both sides hides no "not"."""
+    a "n't" contraction with either apostrophe, or with none only after a listed
+    auxiliary ("doesnt", "wont"), "cannot", "never", "no", "no longer", "none", "nobody",
+    "no-one", "nothing", "nowhere", "neither", "nor", "without"), so "doesn't" and
+    "never" say the same, and a form of "stop" or "quit" reads as that word. A word
+    test: negation by meaning ("fails to") is not read; "not only", "no doubt", the Stop
+    hook and Python's `None` read as negations; and "neither … nor" counts two, so it
+    differs from "not … or". A count that two texts share cancels out, so the Stop hook
+    on both sides hides no "not"."""
     return Counter(m.lastgroup or "not" for m in _NEGATION_RE.finditer(text))
 
 
