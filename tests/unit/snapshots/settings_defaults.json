@@ -776,6 +776,7 @@
  "latency_budget_overrides": "",
  "latency_budget_overrides_by_consumer": "",
  "llm_anthropic_effort": "",
+ "llm_error_body_timeout_s": 5.0,
  "llm_fallback_model": "",
  "llm_hidden_reasoning_reserve_max": 16384,
  "llm_max_tokens_overrides": "",
