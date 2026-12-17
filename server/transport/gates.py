@@ -1013,14 +1013,14 @@ async def idempotency_check(
     if not op.idempotent or op.read_only or not op.replays or not client_key:
         return Replay()
 
-    caller_org = auth.org if auth is not None else (target.org or "")
+    keyed_org = auth.org if auth is not None else (target.org or "")
     scope = idempotency.scope(
         client_key,
-        org=caller_org,
+        org=keyed_org,
         subject=auth.subject if auth is not None else "",
         operation=op.name,
         pinned_user=pinned_user(auth),
-        filed_under=target.org or caller_org,
+        filed_under=target.org or keyed_org,
     )
     body_hash = idempotency.request_hash(input_obj, unset=unset)
     with request_work.gate_wait():
