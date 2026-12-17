@@ -354,7 +354,7 @@ class MemoryCrossPromoteInput(BaseModel):
 
 
 class MemoryCrossPromoteOutput(BaseModel):
-    promoted: bool  # False = source row not found / tombstoned
+    promoted: bool  # always true: a source not found or deleted is refused with 404
     target_memory_id: str = ""  # new UUID in the target namespace
     # The namespace the copy was written into, echoed.
     target_namespace: str
@@ -408,7 +408,7 @@ class MemoryCopyToInput(BaseModel):
 
 
 class MemoryCopyToOutput(BaseModel):
-    copied: bool  # False = source row not found / tombstoned
+    copied: bool  # always true: a source not found or deleted is refused with 404
     target_memory_id: str = ""  # new UUID in the target namespace
     # The namespace the copy was written into, echoed.
     target_namespace: str

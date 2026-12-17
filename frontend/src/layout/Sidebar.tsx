@@ -431,19 +431,19 @@ export function Sidebar() {
             }),
         );
       }
-      // The deployment's policy mode, which lists Policies in the drawer: the health answer
-      // is shared and kept a minute, so this asks nothing a page has not already asked.
-      // No answer keeps the mode as it was.
+      // The deployment's policy mode, which lists Policies in the drawer, read apart from
+      // the badges, which do not wait on it. The shared answer is kept a minute, which the
+      // poll outlives, so it costs one /v1/health a minute per visible admin tab. It runs
+      // only where this poll does, on a memory namespace: a code or tracker namespace keeps
+      // the sign-in read until a reload. No answer keeps the mode as it was.
       if (drawer) {
-        tasks.push(
-          sharedHealth()
-            .then((h) => {
-              if (h && !cancelled) useStore.setState({ policiesOn: policiesChecked(h) });
-            })
-            .catch(() => {
-              /* keep */
-            }),
-        );
+        void sharedHealth()
+          .then((h) => {
+            if (h && !cancelled) useStore.setState({ policiesOn: policiesChecked(h) });
+          })
+          .catch(() => {
+            /* keep */
+          });
       }
       // The new-clients count is a number that changes a few times a day. It asks the server
       // for the count (one aggregate, no rows) and only every fifth tick — five minutes —

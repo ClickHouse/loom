@@ -281,7 +281,9 @@ Each op declares `required_role`.
   holds back are bounded by the op rate limit on its grant and inbox writes (an inbox
   lists up to 200 posters), not by the sign-up rate; each row names its `granted_by`, and
   revoking the grant frees the name, as removing an inbox poster or a poster rule does; a
-  task's poster stays reserved while the task row exists, a deleted one included. Any
+  task's poster stays reserved while the task row exists, a deleted one included, and
+  under the Postgres authority, whose retention of ended tasks deletes rows, while any
+  event of the task is left, since a poster cursor serves those to the subject. Any
   other row that names a subject reserves nothing, so name an email subject in it. The
   reservation covers the rows that exist when the sign-up reads them; one written to a
   name while its sign-up runs lands on the new account.
@@ -2403,10 +2405,11 @@ A `high` row is never embedded (`is_embedded` in `server/memory/domain/memory_ty
 no search leg returns it. The other reads that could serve its value follow three rules:
 
 - Left out: the `anchor_first` and `recent_first` tiers, `memory.related`'s excerpts,
-  `memory.aggregate` (no group key or filter match on a `high` value), `profile.render` and
-  the `memory.stack`, context pack and MCP primer built from it, `memory.ask`'s bridge hop
-  and stale-fact masks, `conflicts.propose_revision`, `namespace.validate`'s checks that
-  quote a value, a search's duplicate substitution (a `high` canonical is not seated in its
+  `memory.chain`'s excerpts and the quotes of its edge sentences, `memory.aggregate` (no
+  group key or filter match on a `high` value), `profile.render` and the `memory.stack`,
+  context pack and MCP primer built from it, `memory.ask`'s bridge hop and stale-fact
+  masks, `conflicts.propose_revision`, `namespace.validate`'s checks that quote a value, a
+  search's duplicate substitution (a `high` canonical is not seated in its
   duplicate's place), the profile fold and the structured profile, the entity graph (a row
   written as `high` projects only the entities its writer declared, and the entity
   extractor never sends it to its model, nor an unlabelled value that reads as `high`; for a fact
