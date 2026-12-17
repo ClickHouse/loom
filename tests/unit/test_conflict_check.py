@@ -276,6 +276,24 @@ def test_forms_of_one_word_are_the_same_content_word(old: str, new: str) -> None
 @pytest.mark.parametrize(
     ("old", "new"),
     [
+        (
+            "Every night the integration test runs against a private ClickHouse",
+            "The integration test runs against a private ClickHouse every night",
+        ),
+        ("The cache layer uses Redis", "the cache layer uses redis for sessions"),
+        ("Release notes go in the changelog", "The release notes go in the changelog"),
+    ],
+)
+def test_a_word_in_another_case_is_the_same_word(old: str, new: str) -> None:
+    from server.memory.domain.conflicts import same_content_words, templated_substitution
+
+    assert same_content_words(old, new) and same_content_words(new, old)
+    assert not templated_substitution(old, new)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
         ("Serve the dashboard over http", "Serve the dashboard over https"),
         ("The new feed loads first", "The news feed loads first"),
         # a final "e" after a short syllable is part of the word
@@ -285,6 +303,7 @@ def test_forms_of_one_word_are_the_same_content_word(old: str, new: str) -> None
         ("The crawler keeps each scrape", "The crawler keeps each scrap"),
         # a name is kept whole, and a protocol's "s" makes another protocol
         ("The billing on-call is Katie", "The billing on-call is Katy"),
+        ("The billing on-call is Kelly", "The billing on-call is Kelli"),
         ("The release owner is Jens", "The release owner is Jen"),
         ("The release owner is Lucas", "The release owner is Luca"),
         ("Mail goes out over SMTP", "Mail goes out over SMTPS"),

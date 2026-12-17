@@ -198,8 +198,8 @@ def values_differ(a: str, b: str) -> bool:
 
 def same_content_words(a: str, b: str) -> bool:
     """True when two values carry the same content words, one side possibly
-    adding to the other (canonical form, function words dropped,
-    singular/plural and -ing/-ed tails ignored).
+    adding to the other (`_content_word_sets`: a word's plural and tenses read as
+    the word, a name as written).
     Cosine above the duplicate gate says "about the same thing"; this says
     "saying the same thing" — the difference between a restatement and a
     one-word update, which the duplicate step must not swallow. Two values that
@@ -208,7 +208,7 @@ def same_content_words(a: str, b: str) -> bool:
     a, b = strip_parentheticals(a), strip_parentheticals(b)
     if values_differ(a, b):
         return False
-    wa, wb = _content_word_set(a), _content_word_set(b)
+    wa, wb = _content_word_sets(a, b)
     if not wa or not wb:
         return canonical(a or "") == canonical(b or "")
     # A restatement may add or drop words ("PR 1 has a bug" / "PR 1 has a bug:
@@ -321,18 +321,28 @@ def _word_stem(word: str) -> str:
     return w
 
 
-def _content_word_set(text: str) -> set[str]:
-    """The content words of `text` in lower case, each as its `_word_stem`: punctuation,
+def _content_word_sets(a: str, b: str) -> tuple[set[str], set[str]]:
+    """The content words of `a` and of `b` in canonical form, each as its `_word_stem`:
     function words and words under three letters dropped (a number of any length is a
-    content word: "26" vs "27"). A word written as a capital and lower case is a name
-    ("Katie", "Jens") and is kept whole; a sentence's first word is kept whole with it,
-    which can only keep two forms apart."""
-    out: set[str] = set()
-    for w in _WHITESPACE.sub(" ", _PUNCT.sub("", text or "")).split():
-        lw = w.lower()
-        if (len(lw) >= 3 or lw.isdigit()) and lw not in _CONTENT_STOP:
-            out.add(lw if w[0].isupper() and w[1:].islower() else _word_stem(lw))
-    return out
+    content word: "26" vs "27"). A word written as a capital and lower case in either
+    text is kept whole in both: a name is compared as written ("Katie" / "Katy"), and a
+    sentence's first word still meets itself ("Every" / "every"). A name in another
+    case ("KATIE", "McKenzie") folds like any word."""
+    whole = {
+        w.lower()
+        for t in (a, b)
+        for w in _PUNCT.sub("", t or "").split()
+        if w[0].isupper() and w[1:].islower()
+    }
+
+    def words(t: str) -> set[str]:
+        return {
+            w if w in whole else _word_stem(w)
+            for w in canonical(t or "").split()
+            if (len(w) >= 3 or w.isdigit()) and w not in _CONTENT_STOP
+        }
+
+    return words(a), words(b)
 
 
 def templated_substitution(a: str, b: str) -> bool:
@@ -345,8 +355,7 @@ def templated_substitution(a: str, b: str) -> bool:
     it needs no judge: the row being written is the newer statement (the
     judge calls the Soviet Union statement a restatement, which would file
     the update as a duplicate of the original)."""
-    wa = _content_word_set(strip_parentheticals(a))
-    wb = _content_word_set(strip_parentheticals(b))
+    wa, wb = _content_word_sets(strip_parentheticals(a), strip_parentheticals(b))
     if not wa or not wb or wa <= wb or wb <= wa:
         return False
     shared = len(wa & wb)
