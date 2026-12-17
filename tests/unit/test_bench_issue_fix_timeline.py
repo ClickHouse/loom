@@ -1,4 +1,4 @@
-"""The timeline benchmark's task list is the one its pre-registration states, and neither file changes."""
+"""The timeline benchmark's task list is the one its pre-registration states, and no sealed file changes."""
 
 import hashlib
 import json
@@ -17,7 +17,7 @@ BY_REPO = {r: [t for t in TASKS if t["repository"] == r] for r in {t["repository
 SEALED = {
     "preregistration.txt": "489014dd21dc3fa83d24547b924c9b8029d729b700ec2eea4109699b8a74de4a",
     "tasks.json": "ee3e5c5f0b9795cc5eb4b5b1ef7baa0e52a37f2d7a0d26c386e0b1433879e6d5",
-    "preregistration-errata.txt": "0786b2a16ebf5486dabc589533b0817a79c122866fcc4faedd363475f3a6ed04",
+    "preregistration-errata.txt": "a44c9a52d42ffe94ddee3cc43e3a7d8eb5fd8cebc94087a65ba6e895c6140071",
 }
 
 
@@ -49,6 +49,7 @@ def test_the_errata_cites_lines_that_hold_what_it_quotes() -> None:
         (115, "is started again"),
         (116, "is never run again"),
         (118, "is left out of every figure"),
+        (122, "a read of the code host's history"),
         (138, "started anew for each reading"),
         (160, "from the same draws"),
         (167, "the rows a namespace held at the start"),
