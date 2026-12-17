@@ -328,6 +328,37 @@ describe("a removal request opened by an administrator", () => {
     ).toBeInTheDocument();
   });
 
+  // Fails when one click reads the org's whole erasure list, or a search the page cap ended
+  // reads as if the namespace had no speaker erasure.
+  it("stops after ten pages of the org's erasures and says older ones are not listed", async () => {
+    const elsewhere = (i: number) => ({
+      erasure_id: `9a9a${String(i).padStart(4, "0")}-elsewhere`,
+      scope_type: "speaker",
+      scope_value: JSON.stringify({ namespaces: ["other"] }),
+      requester: "o@example.com",
+      status: "completed" as const,
+      requested_at: "2026-12-04T10:00:00Z",
+      completed_at: null,
+      failure_reason: "",
+      steps_completed_count: 0,
+      reversals_count: 0,
+    });
+    let calls = 0;
+    vi.mocked(listErasures).mockImplementation(async () => {
+      calls += 1;
+      return { rows: [elsewhere(calls)], next_cursor: `c${calls}` };
+    });
+    const dialog = await open({ remove_what: "my_words" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Done by a speaker erasure…" }));
+    expect(
+      await within(dialog).findByText(
+        "Only the organization's 1,000 newest erasures were read; an older one is not listed.",
+      ),
+    ).toBeInTheDocument();
+    expect(listErasures).toHaveBeenCalledTimes(10);
+    expect(within(dialog).queryByText("No speaker erasure covers this namespace.")).toBeNull();
+  });
+
   // Fails when the email rides the address, or the page is not told which request it answers.
   it("starts a speaker preview prefilled from the store, not the address", async () => {
     const dialog = await open({ remove_what: "my_words" });

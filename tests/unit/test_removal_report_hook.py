@@ -23,6 +23,7 @@ from server.knowledge.app import removal_requests as app
 from server.knowledge.app import reports as reports_app
 from server.knowledge.domain import reports as rules
 from server.knowledge.store import document_removals as removal_store
+from server.knowledge.store import reports as reports_store
 from tests.unit.test_removal_requests import (
     ADDRESS,
     NS,
@@ -74,6 +75,18 @@ async def test_a_held_item_stays_taken_until_its_release_removes_it(world: _Worl
     world.records[ADDRESS] = _record("removed")
     assert await app.after_removals(ORG, NS, [world.records[ADDRESS]]) == 1
     assert world.rows["rep-1"]["state"] == "resolved"
+
+
+async def test_a_removal_settles_every_page_of_its_requests(world: _World) -> None:
+    """Fails when the hook reads one page of the requests taken until the item is
+    removed: past the page, the rest read as being removed for good."""
+    action = rules.resolution_action_text("deleted_for_good", "", "", ADDRESS)
+    for i in range(reports_store.TAKEN_PAGE + 1):
+        world.report(f"rep-{i:03d}", state="taken", assignee=OLGA, resolution_action=action)
+    world.records[ADDRESS] = _record("removed")
+    written = await app.after_removals(ORG, NS, [world.records[ADDRESS]])
+    assert written == reports_store.TAKEN_PAGE + 1
+    assert {r["state"] for r in world.rows.values()} == {"resolved"}
 
 
 async def test_a_rule_change_s_hour_keeps_it_taken_until_the_removal(world: _World) -> None:

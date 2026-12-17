@@ -620,19 +620,34 @@ claim:
   cancelled, or its sweep left the item) puts it back to its assignee with no action, so
   the requester reads no outcome. A failure of the hook is logged and the removal
   stands. Records of no privacy removal cost no read.
-- A speaker saga that completes with no document waiting on a hold, and the release of
-  the last wait of a saga that completed, resolve the requests taken by the erasure
-  (`after_saga`, after the `erasure.completed` receipt, and `after_waits_done`) and
-  replace the note with `[removed with the erasure]`, since the note may quote the
-  person. A release can free the last wait of a saga still running its later steps; the
-  saga's own completion resolves those requests then. The saga writes its completed row
-  and the release its done rows before each reads the other's, both with sequential
-  consistency, so the second of the two finds the saga finished. A saga stays completed
-  whatever this does.
+- A speaker saga that completes with no document waiting on a hold resolves the requests
+  taken by the erasure (`after_saga`, after the `erasure.completed` receipt) and replaces
+  the note with `[removed with the erasure]`, since the note may quote the person. A saga
+  that completes with documents waiting instead records on each of its requests that it
+  completed (`saga` in the stored action), and the release of its last wait resolves
+  them (`after_waits_done`). The release reads the completion from the requests, not from
+  the erasure's ledger row, whose TTL drops it after 90 days while a hold may keep a
+  document for longer. A release can free the last wait of a saga still running its later
+  steps; none of its requests records a completion yet, and the saga's own completion
+  resolves them. The saga writes its completed row and the marks, then reads the waits;
+  the release writes its done rows, then reads the marks and the waits; both read with
+  sequential consistency, so whichever reads second finishes the requests. Each reads the
+  requests an erasure took first, so an erasure that answers none reads no hold counts.
+  A saga stays completed whatever this does.
+- A speaker saga the recovery worker abandons for good hands each request taken for it
+  back to its assignee with no action, after the abandonment's checkpoint, as a cancelled
+  rule change does: the requester reads no outcome, and the admin acts on the request
+  again. A saga run again after its abandonment (`loom erasure-re-verify --resume`) finds
+  no request taken; the admin records it with **Done by a speaker erasure…** once it
+  completes. A failure of the hand-back is noted on the recovery pass, and the
+  abandonment stands.
 - An update that stored `taken` reads again what it waits on once its version is written,
   since the finisher may have run between the update's read and its write and found
   nothing taken then. Both reads use sequential consistency (the erasure's status and
-  its waits, or the item's removal record), so one of the two sees the other. A failure
+  its waits, or the item's removal record), so one of the two sees the other. An update
+  that records an erasure completed with documents waiting stores the completion in its
+  `taken` version, and one whose erasure completed held since its read records it then
+  and reads the waits again, as the saga does. A failure
   of this read is logged and the update answers its `taken` version, which a finisher
   or the admin's next resolve settles.
 
@@ -655,12 +670,16 @@ inserted synchronously and every read, the queue included, uses
 `select_sequential_consistency`, so the next read on any replica sees it.
 
 A removal request stores what it asks in `remove_what` and what was done in
-`resolution_action`: the action as JSON with sorted keys (`kind`, `ref`, `reason`, and
-`address` for a document action), empty on every other report and while nothing was done
-(`server/knowledge/domain/reports.py`). Reads serve the action without `address`. The
-finishers find the requests they settle with `taken_by_erasure` and `taken_by_document`,
-which read the org's or the namespace's taken removal requests by a field of the action,
-at most 100, with `FINAL` and sequential consistency.
+`resolution_action`: the action as JSON with sorted keys (`kind`, `ref`, `reason`,
+`address` for a document action, and `saga` `completed` on a speaker erasure's action
+once its saga completed with documents waiting), empty on every other report and while
+nothing was done (`server/knowledge/domain/reports.py`). Reads serve the action without
+`address` or `saga`. The finishers find the requests they settle with `taken_by_erasure`
+and `taken_by_document`, which read the org's or the namespace's taken removal requests
+by a field of the action, 100 at a time in key order, each page after the last request
+of the one before, so a request a finisher could not claim is read once. A release finds
+the erasures whose requests record a completion with `completed_taking`. All three read
+with `FINAL` and sequential consistency.
 
 The [search](#the-search-a-report-names) a report names is one `String` column,
 `search`: the reference as compact JSON with each hit's `recorded` mark, and empty for a
@@ -1160,8 +1179,12 @@ dialog closes, a toast says "Resolved", and the report and the list are read aga
 ### Removal requests in the dashboard
 
 **Ask to remove…** shows in the Library's preview of a meeting transcript or a chat
-thread, from the server's discussion fields, and in a memory's **More** menu on a
-decision mined from a meeting or a chat. It takes the viewer role on the namespace. Its
+thread, from the server's discussion fields, on the namespace's own copy only: a mirrored
+copy, served without properties, is removed where its source is held. It also shows in
+the row menu of a transcript of one of the namespace's recording sources and of a Slack
+thread, which their sources write into the namespace itself, and in a memory's **More**
+menu on a decision mined from a meeting or a chat. Neither the preview nor a row offers it
+on a repository's trunk or at a record time. It takes the viewer role on the namespace. Its
 dialog asks what to remove (**Remove my words from Loom**, the default, or **Keep this
 meeting out of Loom**, a thread's in its words), takes an optional note, says that the
 request goes to the namespace's admins with the requester's name and email, and sends
@@ -1180,12 +1203,12 @@ For an admin the dialog shows the requester's email, the document a decision cit
 (which opens it), the note in place of the problem, and, while the request is open, these
 in place of Resolve and Dismiss:
 
-| Control                    | What it does                                                                                                                                                                                                                                                                                                                          |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Start a speaker preview    | opens the Erasures tab of the Audit log on a speaker preview of the requester's email, and the erasure it starts names the request as `report_id`. A requester with no verified email gets a line that says to add their email or Slack member ID in the preview.                                                                     |
-| Exclude from its source…   | for a document of a source: the Library's exclusion of the item. The `document` rule's dry run opens the exclusion dialog on deleting for good; a rule the admin adds records `rule_added`, deleting for good `deleted_for_good`, and a source that takes no rules (a Slack source) the restorable exclusion, recorded as `excluded`. |
-| Done by a speaker erasure… | lists the namespace's ten newest speaker erasures and records the one chosen as `speaker_erasure`.                                                                                                                                                                                                                                    |
-| Decline…                   | a reason of 1 to 500 characters, sent as `declined` with `action: "dismiss"`.                                                                                                                                                                                                                                                         |
+| Control                    | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Start a speaker preview    | opens the Erasures tab of the Audit log on a speaker preview of the requester's email, and the erasure it starts names the request as `report_id`. A requester with no verified email gets a line that says to add their email or Slack member ID in the preview.                                                                                                                                                                                     |
+| Exclude from its source…   | for a document of a source: the Library's exclusion of the item. The `document` rule's dry run opens the exclusion dialog on deleting for good; a rule the admin adds records `rule_added`, deleting for good `deleted_for_good`, and a source that takes no rules the restorable exclusion, recorded as `excluded`. On a Slack thread, deleting for good adds the `document` rule, which matches the thread at its address as a `thread` rule would. |
+| Done by a speaker erasure… | lists the namespace's ten newest speaker erasures among the org's 1,000 newest erasures, read 100 at a time, and records the one chosen as `speaker_erasure`; when the search stops at 1,000 it says that older erasures are not listed.                                                                                                                                                                                                              |
+| Decline…                   | a reason of 1 to 500 characters, sent as `declined` with `action: "dismiss"`.                                                                                                                                                                                                                                                                                                                                                                         |
 
 A request stored `taken` says what it waits on: the erasure, or Loom's removal of the
 item. A refusal shows the server's words, and a stale read reads the report again as the

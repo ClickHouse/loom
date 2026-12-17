@@ -168,5 +168,8 @@ export const SEND_DECLINE = "Decline request";
 export const DONE_BY_ERASURE = "Done by a speaker erasure…";
 export const PICK_ERASURE = "Speaker erasure";
 export const NO_SPEAKER_ERASURE = "No speaker erasure covers this namespace.";
+/** The search for the namespace's speaker erasures stopped after the org's `read` newest. */
+export const olderErasuresUnread = (read: number) =>
+  `Only the organization's ${read.toLocaleString("en-US")} newest erasures were read; an older one is not listed.`;
 export const takenUntilRemoved = (noun: string) => `Taken: it resolves when Loom has removed the ${noun}.`;
 export const TAKEN_BY_ERASURE = "Taken by the erasure: it resolves when the erasure finishes";

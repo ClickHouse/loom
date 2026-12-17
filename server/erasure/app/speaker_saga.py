@@ -58,7 +58,6 @@ from server.erasure.domain.speaker_match import (
     match_turn_map,
 )
 from server.erasure.domain.step_claims import StepClaimBusy, step_holder
-from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import pg_ledger
 from server.erasure.store import speaker_suppressions as entries_store
 from server.erasure.store import steps_graph as graph_steps
@@ -96,6 +95,7 @@ from server.memory.domain.lineage import MemoryKey
 from server.observability import audit, degradations
 from server.operations.base import Role
 from server.settings import settings
+from server.workers import pass_context
 
 log = logging.getLogger(__name__)
 
@@ -1674,34 +1674,33 @@ async def document_residue(
 # ============================================================
 
 
-# The saga's completed row and a release pass's done rows are each written before the
-# other's finisher reads them, and both read with sequential consistency, so the one that
-# runs second sees the other's write and finishes the requests.
-
-
 async def after_saga(org: str, erasure_id: str) -> None:
     """A completed speaker saga, its completed row written, resolves the removal requests
-    taken for it once no document of it waits on a legal hold (`after_waits_done`
-    finishes them then). The saga stays completed whatever this does."""
+    taken for it, or records on them that it completed while documents wait on a legal
+    hold (`removal_requests.after_saga`). The saga stays completed whatever this does."""
     try:
-        if not await hold_waits.erasures_waiting(org, [erasure_id]):
-            await removal_requests.finish_by_erasure(org, erasure_id)
+        await removal_requests.after_saga(org, erasure_id)
     except Exception as e:  # noqa: BLE001 — a completed erasure never fails on its request
         log.warning("erasure %s: removal requests not finished: %s", erasure_id, type(e).__name__)
         degradations.partial("erasure", "removal_request_unfinished", e)
 
 
-async def after_waits_done(org: str, erasure_ids: Sequence[str]) -> None:
-    """The release hook: each erasure of `erasure_ids` whose saga completed with no
-    document left waiting resolves the removal requests taken for it. A release can free
-    the last wait of a saga still running its later steps: `after_saga` finishes that
-    one. Safe to call again: a resolved request is no longer taken."""
-    waiting = await hold_waits.erasures_waiting(org, erasure_ids)
-    free = [e for e in erasure_ids if e not in waiting]
-    for erasure_id in sorted(await erasure_ledger.completed_among(org, free)):
-        await removal_requests.finish_by_erasure(org, erasure_id)
+async def after_abandoned(org: str, erasure_id: str) -> None:
+    """A speaker saga the recovery worker abandoned hands the removal requests taken for
+    it back to their assignees (`removal_requests.after_abandoned`). The abandonment
+    stands whatever this does."""
+    try:
+        handed = await removal_requests.after_abandoned(org, erasure_id)
+    except Exception as e:  # noqa: BLE001 — the abandonment is recorded whatever its requests do
+        log.warning(
+            "erasure %s: removal requests not handed back: %s", erasure_id, type(e).__name__
+        )
+        pass_context.note_failure(e, "erasure.removal_requests")
+        return
+    if handed:
+        log.info("erasure %s abandoned: %d removal requests handed back", erasure_id, handed)
 
 
 hold_waits.RELEASE_RUNNERS["speaker"] = hold_waits.ReleaseRunner(
-    run=erase_released, finished=after_waits_done
+    run=erase_released, finished=removal_requests.after_waits_done
 )

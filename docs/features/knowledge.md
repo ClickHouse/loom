@@ -5603,7 +5603,9 @@ admins), `loom reports resolve <id> --namespace <ns> --removal rule_added --remo
 r_12` records what was done, `loom reports dismiss <id> --namespace <ns> --reason ...` on
 a removal request declines it, and `loom erasure speaker erase --report <id>` starts a
 speaker erasure that answers one. In the dashboard, **Ask to remove…** sits in the
-Library's preview of a meeting or a thread and in a decision's **More** menu.
+Library's preview of the namespace's own copy of a meeting or a thread, in the row menu
+of a transcript of one of the namespace's recording sources and of a Slack thread, and in
+a decision's **More** menu.
 
 ## Settings
 

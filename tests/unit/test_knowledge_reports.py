@@ -3211,23 +3211,22 @@ def test_the_removal_request_migration_constant_names_its_file() -> None:
 
 
 @pytest.mark.parametrize(
-    ("action", "kind", "ref", "reason", "state"),
+    ("action", "kind", "ref", "reason"),
     [
-        ("resolve", "excluded", "", "", "resolved"),
-        ("resolve", "deleted_for_good", "", "", "resolved"),
-        ("resolve", "deleted_for_good", "r_7", "", "resolved"),
-        ("resolve", "rule_added", "r_1", "", "resolved"),
-        ("resolve", "rule_added", "r_4294967295", "", "resolved"),
-        ("resolve", "speaker_erasure", ERASURE_ID, "", "resolved"),
-        ("dismiss", "declined", "", "kept for the audit", "dismissed"),
-        ("dismiss", "declined", "", "x" * rules.DECLINE_REASON_CHARS, "dismissed"),
+        ("resolve", "excluded", "", ""),
+        ("resolve", "deleted_for_good", "", ""),
+        ("resolve", "deleted_for_good", "r_7", ""),
+        ("resolve", "rule_added", "r_1", ""),
+        ("resolve", "rule_added", "r_4294967295", ""),
+        ("resolve", "speaker_erasure", ERASURE_ID, ""),
+        ("dismiss", "declined", "", "kept for the audit"),
+        ("dismiss", "declined", "", "x" * rules.DECLINE_REASON_CHARS),
     ],
 )
-def test_each_resolution_action_moves_a_removal_request(
-    action: str, kind: str, ref: str, reason: str, state: str
+def test_each_resolution_action_that_fits_is_accepted(
+    action: str, kind: str, ref: str, reason: str
 ) -> None:
-    got = rules.check_resolution_action(action, resolution_kind=kind, ref=ref, reason=reason)
-    assert got == state
+    rules.check_resolution_action(action, resolution_kind=kind, ref=ref, reason=reason)
 
 
 @pytest.mark.parametrize(
@@ -3276,6 +3275,7 @@ def test_a_stored_action_keeps_its_address_and_reads_without_it() -> None:
         "ref": "r_7",
         "reason": "",
         "address": "zoom://acme/abc",
+        "saga": "",
     }
     assert rules.parse_resolution_action("") is None
     assert rules.parse_resolution_action("not json") is None

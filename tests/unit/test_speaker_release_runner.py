@@ -23,6 +23,7 @@ from server.erasure.app import hold_waits, speaker_entries, speaker_saga
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import person_hash
 from server.erasure.store.speaker_items import key_text
+from server.knowledge.app import removal_requests
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.speaker_text import PLACEHOLDER
 from tests.unit import speaker_world as sw
@@ -64,7 +65,7 @@ async def _release(world: World, *uris: str) -> list[str]:
 def test_the_runner_is_registered_and_hold_waits_does_not_import_the_saga() -> None:
     runner = hold_waits.RELEASE_RUNNERS["speaker"]
     assert runner.run is speaker_saga.erase_released
-    assert runner.finished is speaker_saga.after_waits_done
+    assert runner.finished is removal_requests.after_waits_done
     assert "server.erasure.app.speaker_saga" in hold_waits.RUNNER_MODULES
     imports = re.findall(r"^\s*(?:from|import) .*$", inspect.getsource(hold_waits), re.M)
     assert not [line for line in imports if "speaker_saga" in line]

@@ -2445,7 +2445,8 @@ async def _report_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     then what the reports on one of the namespace's own items state; then the open
     requests on a dispute's claims, for a maintainer and for one reporter; then a report
     read in any of a caller's namespaces, and the removal requests taken by a speaker
-    erasure and until an item is removed."""
+    erasure (a page after the first, the first of them, and the erasures whose saga a
+    taken request records completed) and until an item is removed."""
     from server.knowledge.store import reports as store
 
     await store.open_counts(ORG, NS, ch=ch)
@@ -2456,6 +2457,8 @@ async def _report_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.open_on_memory_claims(ORG, NS, claims, reporter="alice", per_claim=21, ch=ch)
     await store.latest_in(ORG, [NS, "n2"], "7f3c2a9e5b1d4c60", ch=ch)
     await store.taken_by_erasure(ORG, _UUID, ch=ch)
+    await store.taken_by_erasure(ORG, _UUID, after=(NS, "7f3c2a9e5b1d4c60"), limit=1, ch=ch)
+    await store.completed_taking(ORG, [_UUID], ch=ch)
     await store.taken_by_document(ORG, NS, ["zoom://acme/a", "slack://T1/C1/1.2"], ch=ch)
 
 

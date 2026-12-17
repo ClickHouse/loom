@@ -61,6 +61,8 @@ DECLINE_REASON_CHARS = 500  # not a setting: the bound the wire field states
 _RULE_ID = re.compile(r"^r_[1-9][0-9]{0,9}$")
 _RULE_ID_MAX = 2**32 - 1
 _ACTION_KINDS: frozenset[str] = frozenset(get_args(ResolutionKind))
+# The `saga` value of a speaker erasure's stored action once its saga completed.
+SAGA_COMPLETED = "completed"
 # Every kind but `declined` resolves; `declined` dismisses.
 _RESOLVING_KINDS = _ACTION_KINDS - {"declined"}
 
@@ -358,12 +360,13 @@ def _rule_id(ref: str) -> bool:
 
 def check_resolution_action(
     action: str | None, *, resolution_kind: str, ref: str, reason: str
-) -> ReportState:
-    """The state a removal request's resolution action moves it to before the app reads
-    what was done: `resolved`, or `dismissed` for `declined`. `excluded` names nothing;
-    `deleted_for_good` may name the `document` rule's id; `rule_added` names the `meeting`
-    or `thread` rule's id; `speaker_erasure` names the erasure's id; `declined` says why
-    in 1 to 500 characters. Any other pairing is refused `resolution_action_mismatch`."""
+) -> None:
+    """Refuse a removal request's resolution action that does not pair with the update's
+    action, before the app reads what was done: `declined` goes with `dismiss`, every
+    other kind with `resolve`. `excluded` names nothing; `deleted_for_good` may name the
+    `document` rule's id; `rule_added` names the `meeting` or `thread` rule's id;
+    `speaker_erasure` names the erasure's id; `declined` says why in 1 to 500 characters.
+    Any other pairing is refused `resolution_action_mismatch`."""
     ref, words = ref.strip(), reason.strip()
     fits = {
         "excluded": ref == "",
@@ -381,21 +384,27 @@ def check_resolution_action(
         raise ReportRefused(
             "resolution_action.reason goes with declined", reason="resolution_action_mismatch"
         )
-    return "dismissed" if resolution_kind == "declined" else "resolved"
 
 
-def resolution_action_text(kind: str, ref: str, reason: str, address: str = "") -> str:
-    """The stored text of a resolution action: its JSON with sorted keys, `address` (the
-    item the action took out, which the server sets and never serves) only when set."""
+def resolution_action_text(
+    kind: str, ref: str, reason: str, address: str = "", *, saga_completed: bool = False
+) -> str:
+    """The stored text of a resolution action: its JSON with sorted keys. Two keys the
+    server sets and never serves are stored only when set: `address`, the item a document
+    action took out, and `saga` `completed` on a speaker erasure's action once its saga
+    completed with documents left waiting on a hold, which the release of the last of
+    them reads (`removal_requests.after_waits_done`)."""
     action = {"kind": kind, "ref": ref, "reason": reason}
     if address:
         action["address"] = address
+    if saga_completed:
+        action["saga"] = SAGA_COMPLETED
     return json.dumps(action, sort_keys=True)
 
 
 def parse_resolution_action(text: str) -> dict[str, str] | None:
-    """A stored resolution action read back: `kind`, `ref`, `reason` and `address` (''
-    when unset). None for '' and for text that is not one."""
+    """A stored resolution action read back: `kind`, `ref`, `reason`, `address` and
+    `saga` ('' when unset). None for '' and for text that is not one."""
     if not text:
         return None
     try:
@@ -404,7 +413,7 @@ def parse_resolution_action(text: str) -> dict[str, str] | None:
         return None
     if not isinstance(stored, dict) or stored.get("kind") not in _ACTION_KINDS:
         return None
-    return {k: str(stored.get(k) or "") for k in ("kind", "ref", "reason", "address")}
+    return {k: str(stored.get(k) or "") for k in ("kind", "ref", "reason", "address", "saga")}
 
 
 # What `check_resolution_action` says for a pairing it refuses, by kind.

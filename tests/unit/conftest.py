@@ -275,19 +275,24 @@ def _no_page_documents(request: pytest.FixtureRequest) -> Iterator[None]:
 def _no_removal_requests() -> Iterator[None]:
     """A document removal record that changes state and a speaker erasure that finishes
     look for the removal requests waiting on them (`removal_requests.after_removals`,
-    `finish_by_erasure`). The unit fakes hold none: each read finds none unless a test
-    answers it. No `monkeypatch`, as above."""
+    `after_saga`, `after_waits_done`). The unit fakes hold none: each read finds none
+    unless a test answers it, so neither reads the erasure's hold counts. No
+    `monkeypatch`, as above."""
     from server.knowledge.store import reports
 
-    before = (reports.taken_by_document, reports.taken_by_erasure)
+    before = (reports.taken_by_document, reports.taken_by_erasure, reports.completed_taking)
 
     async def _none(*_args: Any, **_kwargs: Any) -> list[Any]:
         return []
 
+    async def _no_erasure(*_args: Any, **_kwargs: Any) -> set[str]:
+        return set()
+
     reports.taken_by_document = _none  # type: ignore[assignment]
     reports.taken_by_erasure = _none  # type: ignore[assignment]
+    reports.completed_taking = _no_erasure  # type: ignore[assignment]
     yield
-    reports.taken_by_document, reports.taken_by_erasure = before
+    reports.taken_by_document, reports.taken_by_erasure, reports.completed_taking = before
 
 
 @pytest.fixture(autouse=True)

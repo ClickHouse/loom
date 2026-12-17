@@ -11,7 +11,7 @@ from datetime import date
 from typing import Any
 
 from server.core.repo_base import _CHClient, _default_client
-from server.knowledge.domain.reports import FINAL_STATES, OPEN_STATES
+from server.knowledge.domain.reports import FINAL_STATES, OPEN_STATES, SAGA_COMPLETED
 
 TABLE = "loom.knowledge_reports"
 
@@ -59,6 +59,8 @@ _LIST_SELECT = ", ".join(f"`{c}`" for c in COLUMNS if c != "search")
 # A change reads the head another replica just wrote: a stale head would pass a version
 # check and write a second version with the same number.
 _SEQUENTIAL = " SETTINGS select_sequential_consistency = 1"
+# The removal requests one read of `taken_by_erasure` or `taken_by_document` answers.
+TAKEN_PAGE = 100  # not a setting: a page size; the finishers read every page
 
 
 async def insert_version(row: dict[str, Any], *, ch: _CHClient | None = None) -> None:
@@ -445,29 +447,73 @@ async def open_on_memory_claims(
     return [dict(r) for r in rows]
 
 
+# The `resolution_action` filter of a removal request taken by a speaker erasure.
+_TAKEN_BY_ERASURE = (
+    " WHERE org = {org:String} AND kind = 'remove' AND state = 'taken'"
+    " AND JSONExtractString(resolution_action, 'kind') = 'speaker_erasure'"
+)
+
+
 async def taken_by_erasure(
-    org: str, erasure_id: str, *, ch: _CHClient | None = None
+    org: str,
+    erasure_id: str,
+    *,
+    after: tuple[str, str] = ("", ""),
+    limit: int = TAKEN_PAGE,
+    ch: _CHClient | None = None,
 ) -> list[tuple[str, str]]:
     """The `(namespace, report_id)` of the org's removal requests held `taken` for the
-    speaker erasure `erasure_id`, at most 100. Read with sequential consistency: the
-    erasure's finish runs right after a version that took the report."""
+    speaker erasure `erasure_id`, in that order after `after`, at most `limit`. Read with
+    sequential consistency: the erasure's finish runs right after a version that took the
+    report."""
     rows = await (ch or _default_client()).query_all(
         f"SELECT namespace, report_id FROM {TABLE} FINAL"
-        " WHERE org = {org:String} AND kind = 'remove' AND state = 'taken'"
-        " AND JSONExtractString(resolution_action, 'kind') = 'speaker_erasure'"
-        " AND JSONExtractString(resolution_action, 'ref') = {eid:String}"
-        " LIMIT 100" + _SEQUENTIAL,
-        params={"org": org, "eid": erasure_id},
+        + _TAKEN_BY_ERASURE
+        + " AND JSONExtractString(resolution_action, 'ref') = {eid:String}"
+        " AND (namespace, report_id) > ({ns:String}, {id:String})"
+        " ORDER BY namespace, report_id LIMIT {limit:UInt32}" + _SEQUENTIAL,
+        params={"org": org, "eid": erasure_id, "ns": after[0], "id": after[1], "limit": limit},
     )
     return [(str(r["namespace"]), str(r["report_id"])) for r in rows]
 
 
+async def completed_taking(
+    org: str, erasure_ids: list[str], *, ch: _CHClient | None = None
+) -> set[str]:
+    """The ids among `erasure_ids` that hold a removal request `taken` whose action
+    records the saga completed (`saga` `completed`). Read with sequential consistency: a
+    release pass decides on it right after marking the saga's last waits done, while the
+    saga may be marking its requests on another replica."""
+    if not erasure_ids:
+        return set()
+    rows = await (ch or _default_client()).query_all(
+        "SELECT DISTINCT JSONExtractString(resolution_action, 'ref') AS erasure_id"
+        f" FROM {TABLE} FINAL"
+        + _TAKEN_BY_ERASURE
+        + " AND JSONExtractString(resolution_action, 'ref') IN {eids:Array(String)}"
+        " AND JSONExtractString(resolution_action, 'saga') = {completed:String}"
+        " LIMIT {n:UInt32}" + _SEQUENTIAL,
+        params={
+            "org": org,
+            "eids": erasure_ids,
+            "completed": SAGA_COMPLETED,
+            "n": len(erasure_ids),
+        },
+    )
+    return {str(r["erasure_id"]) for r in rows}
+
+
 async def taken_by_document(
-    org: str, namespace: str, addresses: list[str], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    addresses: list[str],
+    *,
+    after: str = "",
+    ch: _CHClient | None = None,
 ) -> list[str]:
     """The ids of the namespace's removal requests held `taken` until the item at one of
-    `addresses` is removed (`rule_added`, `deleted_for_good`), at most 100. Read with
-    sequential consistency, as `taken_by_erasure` is."""
+    `addresses` is removed (`rule_added`, `deleted_for_good`), in id order after `after`,
+    at most TAKEN_PAGE. Read with sequential consistency, as `taken_by_erasure` is."""
     if not addresses:
         return []
     rows = await (ch or _default_client()).query_all(
@@ -476,7 +522,14 @@ async def taken_by_document(
         " AND kind = 'remove' AND state = 'taken'"
         " AND JSONExtractString(resolution_action, 'kind') IN ('rule_added', 'deleted_for_good')"
         " AND JSONExtractString(resolution_action, 'address') IN {uris:Array(String)}"
-        " LIMIT 100" + _SEQUENTIAL,
-        params={"org": org, "ns": namespace, "uris": addresses},
+        " AND report_id > {after:String}"
+        " ORDER BY report_id LIMIT {limit:UInt32}" + _SEQUENTIAL,
+        params={
+            "org": org,
+            "ns": namespace,
+            "uris": addresses,
+            "after": after,
+            "limit": TAKEN_PAGE,
+        },
     )
     return [str(r["report_id"]) for r in rows]

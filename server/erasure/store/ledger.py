@@ -406,25 +406,6 @@ async def unfinished_reaching(
         )
 
 
-async def completed_among(
-    org: str, erasure_ids: Sequence[str], *, ch: _CHClient | None = None
-) -> set[str]:
-    """The ids among `erasure_ids` whose saga reads `completed`. Read with sequential
-    consistency: a release pass decides on it right after marking the saga's last waits
-    done, while the saga may be completing on another replica."""
-    if not erasure_ids:
-        return set()
-    ch = ch or _default_client()
-    with sequential_reads():
-        rows = await ch.query_all(
-            "SELECT toString(id) AS erasure_id FROM loom.erasure_requests FINAL "
-            "WHERE org = {org:String} AND id IN {ids:Array(UUID)} AND status = 'completed' AND "
-            + LIVE_LEDGER,
-            params={"org": org, "ids": list(erasure_ids)},
-        )
-    return {str(r["erasure_id"]) for r in rows}
-
-
 async def open_namespace_erasures(org: str, *, ch: _CHClient | None = None) -> list[dict[str, Any]]:
     """The org's namespace and namespace-list erasures that will still run: queued, in
     progress, or failed and awaiting the recovery worker (not abandoned, not waiting for a

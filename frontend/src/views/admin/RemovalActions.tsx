@@ -30,6 +30,7 @@ import {
   DONE_BY_ERASURE,
   NO_SPEAKER_ERASURE,
   NO_VERIFIED_EMAIL,
+  olderErasuresUnread,
   PICK_ERASURE,
   removalNoun,
   SEND_DECLINE,
@@ -46,25 +47,36 @@ const ExcludeDialog = lazy(() => import("../../flows/ExcludeDialog").then((m) =>
 
 /** The newest speaker erasures Done by a speaker erasure… offers. */
 const ERASURES_OFFERED = 10;
-/** Erasures read per page while looking for them. */
+/** Erasures read per page while looking for them, and the pages one search reads at most. */
 const ERASURE_PAGE = 100;
+const ERASURE_PAGES = 10;
+
+/** What the search for the namespace's speaker erasures found, and whether it stopped at
+ *  ERASURE_PAGES with older erasures left unread. */
+interface SpeakerErasures {
+  rows: ErasureListRow[];
+  cutShort: boolean;
+}
 
 /** The namespace's newest speaker erasures, at most ERASURES_OFFERED: the org's list is read
- *  a page at a time, newest first, until that many are found or it ends, so the erasures of
- *  other namespaces never hide one of this namespace's. */
-async function speakerErasuresOf(org: string, namespace: string): Promise<ErasureListRow[]> {
+ *  a page at a time, newest first, until that many are found, it ends, or ERASURE_PAGES pages
+ *  are read, so the erasures of other namespaces hide none of this namespace's among the
+ *  org's newest, and one click never reads the org's whole list. */
+async function speakerErasuresOf(org: string, namespace: string): Promise<SpeakerErasures> {
   const found: ErasureListRow[] = [];
   let cursor: string | undefined;
+  let pages = 0;
   do {
     const page = await listErasures({ org }, { limit: ERASURE_PAGE, cursor });
+    pages += 1;
     found.push(
       ...page.rows.filter(
         (r) => r.scope_type === "speaker" && speakerScopeNamespaces(r.scope_value).includes(namespace),
       ),
     );
     cursor = page.next_cursor ?? undefined;
-  } while (cursor && found.length < ERASURES_OFFERED);
-  return found.slice(0, ERASURES_OFFERED);
+  } while (cursor && found.length < ERASURES_OFFERED && pages < ERASURE_PAGES);
+  return { rows: found.slice(0, ERASURES_OFFERED), cutShort: !!cursor && found.length < ERASURES_OFFERED };
 }
 
 /** The document the request's action works on: its title and the source it is a copy of
@@ -116,7 +128,7 @@ export function RemovalActions({
   const [doc, setDoc] = useState<Doc | null>(null);
   const [form, setForm] = useState<"decline" | "erasure" | null>(null);
   const [reason, setReason] = useState("");
-  const [erasures, setErasures] = useState<ErasureListRow[] | null>(null);
+  const [erasures, setErasures] = useState<SpeakerErasures | null>(null);
   const [picked, setPicked] = useState("");
   const [excluding, setExcluding] = useState<Excluding | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -200,7 +212,7 @@ export function RemovalActions({
       const here = await speakerErasuresOf(org, namespace);
       if (!mounted.current) return;
       setErasures(here);
-      setPicked(here[0]?.erasure_id ?? "");
+      setPicked(here.rows[0]?.erasure_id ?? "");
     } catch (e) {
       if (mounted.current) setLine({ text: humanizeError(e, { read: true }), danger: true });
     }
@@ -293,8 +305,11 @@ export function RemovalActions({
             if (picked) void resolve({ kind: "speaker_erasure", ref: picked }, TAKEN_BY_ERASURE);
           }}
         >
-          {erasures.length === 0 ? (
-            <p className="m-0 text-sm text-text-muted">{NO_SPEAKER_ERASURE}</p>
+          {erasures.cutShort && (
+            <p className="m-0 text-sm text-text-muted">{olderErasuresUnread(ERASURE_PAGE * ERASURE_PAGES)}</p>
+          )}
+          {erasures.rows.length === 0 ? (
+            !erasures.cutShort && <p className="m-0 text-sm text-text-muted">{NO_SPEAKER_ERASURE}</p>
           ) : (
             <>
               <ChoiceGroup
@@ -302,7 +317,7 @@ export function RemovalActions({
                 value={picked}
                 onChange={setPicked}
                 disabled={locked}
-                options={erasures.map((r) => ({
+                options={erasures.rows.map((r) => ({
                   value: r.erasure_id,
                   label: `${listTime(r.requested_at)} · ${r.status} · ${r.erasure_id.slice(0, 8)}`,
                 }))}
