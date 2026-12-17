@@ -2800,7 +2800,7 @@ writes those tables in ClickHouse as before.
      dashboard decides its role checks on them. N-1 answers without the field, and N's
      dashboard then decides on `roles`, as N-1's dashboard does: a tab on N's bundle
      whose whoami an N-1 replica answered offers what N-1's dashboard offers. A platform
-     admin who wields the role keeps Health › Workers and every platform page through
+     admin who wields the role keeps Health's workers and every platform page through
      the rollout. A token that holds `platform_admin` without wielding it (a scoped or
      delegated token, or a third-party client's session) is offered those pages there,
      and each of their requests answers 403, as before N. The dashboard's gating only

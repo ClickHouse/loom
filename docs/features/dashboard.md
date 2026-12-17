@@ -905,8 +905,8 @@ documents are added from its card in Repositories, and a tracker namespace holds
 On a repository's namespace, a member's edit or delete of a row it wrote stays available
 whatever its role, and the server checks that the row is the member's. Only what is for
 the org or the platform rather than a namespace is left out: the platform pages, Health's
-Workers, Operation mix and Projection failures tabs, Settings › Models & keys and the
-admin drawer's navigation.
+background workers, projection failures and operation mix sections, Settings › Models &
+keys and the admin drawer's navigation.
 
 ### Undecided memories
 
@@ -2583,7 +2583,7 @@ entry that would answer 403.
 | Review     | **Policies**            | `/admin/policies`    | History policy rules, a dry run of a hypothetical call, and the decision ledger.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | Review     | **Legal holds**         | `/admin/legal-holds` | The namespace's [legal holds](memory/retention-and-erasure.md#legal-holds), and for an org admin every namespace's, each with its matter and how many documents it covers; a hold's panel lists its targets and documents, edits its matter, removes a target and releases it, after a preview of what the change lets run. A held document or source shows a namespace admin a **Legal hold** badge that opens its hold, as its row menu's **Open legal hold** does. On a release that places holds, **New legal hold…**, the panel's **Add targets…** and a document's or a source's **Place legal hold…** place one; this release hides them.                                                                                                                                                                           |
 | Review     | **Regression suites**   | `/admin/suites`      | On a memory namespace: its [regression suites](regression-suites.md), each with what it covers, its cases by kind and its revision. New suite creates one; a suite's page edits its keys, prefixes, documents and cases and publishes the changes as one revision; Retire leaves a suite covering nothing. See [Regression suites](#regression-suites).                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| Observe    | **Health**              | `/admin/health`      | A platform admin's worker status, with what the retirement of source copies counted in its newest pass and over 28 days; how agents in the namespace spend their calls; the namespace's memory report over 7, 30, 90 or 365 days (it counts memories older than the window that were not recalled in it), search gates and recent extractions; the [user corrections](memory/user-corrections.md#the-weekly-rate) by ISO week and your own, which you dismiss; an admin's repairs (apply expiry, re-embed, remove an extractor's facts, roll back, snapshot and restore); an org admin's projection failures, retried or dismissed.                                                                                                                                                                                        |
+| Observe    | **Health**              | `/admin/health`      | Two tabs. **Is it working**: a platform admin's worker status, with what the retirement of source copies counted in its newest pass and over 28 days; an org admin's projection failures, retried or dismissed; an admin's repairs (apply expiry, re-embed, remove an extractor's facts, roll back, snapshot and restore). **Is it good**: extraction quality by namespace; how agents in the namespace spend their calls; the namespace's memory report over 7, 30, 90 or 365 days (it counts memories older than the window that were not recalled in it), search gates and recent extractions; the [user corrections](memory/user-corrections.md#the-weekly-rate) by ISO week and your own, which you dismiss; the namespace's consolidation runs. `?tab=` names a tab or a section.                                    |
 | Observe    | **Audit log**           | `/admin/activity`    | The audit feed, one readable line per event; the Erasures tab lists erasures with each one's details and, by role, erases or exports one namespace or one user; the Exposure tab shows which readers read the namespace's memories and one user's owner report.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | Observe    | **Flow**                | `/flow`              | Where memories flow — writes and recalls, cross-namespace reach, producer and consumer agents, memberships. Each memory namespace says whether it is in your sessions, with **Take it up** when it is not, the page's one action, and how many memories it served to agents in seven days, context packs included (**served: not recorded** when that read failed); collections and repositories are listed apart from the namespaces. The Tool activity table's **Pack size** column is the median size, in tokens, of the context packs an agent received in a namespace in seven days, and **Taken up** the largest size of the two pack sections served from taken-up namespaces (`other_namespaces` and `taken_up_memories`); either reads **not recorded** when no pack of that agent and namespace recorded a size. |
 | Observe    | **Usage**               | `/admin/usage`       | LLM and embedding cost by day, operation, agent or user, the namespace's daily cap, and on **Coding agents** the coding agents' own model spend.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
@@ -2600,7 +2600,22 @@ pending-approvals bell (grant requests the person can decide; for an org admin, 
 admin, marked "no admin", or "no maintainer" on a repository). The phone's More sheet lists the same admin entries
 with the same badges; a badge whose read fails is hidden.
 
-On **Health**, each row of the **Workers** tab says what the worker does and its state:
+**Health** answers two questions, one tab each. **Is it working** holds what an admin acts
+on: **Background workers** (for a platform admin), **Writes not fully indexed** (the
+projection failures, for an org admin) and **Repairs**. **Is it good** holds the quality of
+what is stored: **Extraction quality**, **How agents use memory** (the operation mix, for an
+org admin), **This namespace's memory** and, once the namespace has a consolidation run,
+**Merged memories**. Each section says in one sentence what it shows and what to do about
+it, and a section with nothing wrong is one line: with every worker healthy the workers'
+toolbar reads **All systems running** and their table opens from **Workers (n)**, with no
+projection failure open the section says that no write is waiting on a projection, and
+**Repairs** stays folded until it is opened. A platform or org admin opens on **Is it
+working**, anyone else on **Is it good**, and only the open tab's sections read. The
+address carries the tab picked (`?tab=good`); `?tab=` naming a section (`workers`,
+`projections`, `repairs`, `extraction`, `opmix`, `namespace` or `consolidations`) opens its
+tab scrolled to it, with the repairs unfolded.
+
+Each row of the workers' table says what the worker does and its state:
 **Healthy**, **Degraded**, a count of consecutive failures, **Stalled — overdue for a
 tick**, or **State unknown** from a server that answers none. A last pass that did not
 end ok shows its verdict in place of **Healthy** or **Degraded**: **Idle — ran, nothing
@@ -2611,11 +2626,11 @@ run, and disabled workers are folded behind a button such as **Show 3 disabled
 workers**. **Details** opens a row's last pass:
 **Items**, **Rows written**, **Model calls**, **Spend** and **Partial failures**
 ([seeing what the workers did](../reference/workers.md#seeing-what-the-workers-did)).
-**Consolidations**, shown once the namespace has a run, lists each run as **Written**,
-**Failed** or **Skipped**, with **Details** for why, the memories it merged or did not,
-what it wrote and the model. The tab lists the newest 50 runs and says so when it holds
-that many. On **Namespace**, each row under **Recent extractions** says its status, and a
-failed or pending one that was tried also says the attempt, as in "failed · attempt 2".
+**Merged memories** lists each consolidation run as **Written**, **Failed** or
+**Skipped**, with **Details** for why, the memories it merged or did not, what it wrote
+and the model. The section lists the newest 50 runs and says so when it holds that many.
+Under **This namespace's memory**, each row of **Recent extractions** says its status, and
+a failed or pending one that was tried also says the attempt, as in "failed · attempt 2".
 
 **Audit log** sends four filters to the server: the window (7, 30 or 90 days, a group of
 buttons named **Time window**),
