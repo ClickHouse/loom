@@ -1109,10 +1109,10 @@ copy and only deletes the source, or answers `not_found`. Once the tombstone is 
 is made: the source's tables are deleted after the claims are given up, as a delete of a
 live document takes none, so no cut-off reaches it; a failure there is logged, and a later
 delete of the source settles them. A document counts as moved the moment its tombstone is
-in, under the claims: its audit row and its table cleanup follow whatever ends the call
-after that (a cancel as the claims are given up, or during the cleanup). A failure that is
-not one source's (a store that does not answer) is raised once every source of the call has
-answered, after the audit row of those that moved.
+in, under the claims, and its own row is written then; its table cleanup follows whatever
+ends the call after that (a cancel as the claims are given up, or during the cleanup). A
+failure that is not one source's (a store that does not answer) is raised once every source
+of the call has answered.
 
 A restore where it was answers `moved` from the move's own audit row, written for each
 document right after its tombstone, under the document's claims, and never again. That
@@ -1123,8 +1123,9 @@ read before the move, writes a delete row too, and does not hide the move; a mov
 before a later delete is older than that delete's tombstone, and does not count. When the
 row's write fails (audit writes fail open), the move reads as a plain delete: a restore
 where it was brings the document back, and it stands live in both places, as after a
-cut-off move, until a move back or a delete of either copy settles it. A restore that runs
-before the row lands does the same.
+cut-off move, until a move back or a delete of either copy settles it. A restore that read
+the tombstone before the row landed reads the row again under the source's claim, which
+the move holds until its row is written, and answers `moved`.
 
 The erasure ledger is read for each document twice, as `knowledge.restore` reads it
 (`unfinished_reaching` for the document's namespace and writer, filtered with `may_cover`):
