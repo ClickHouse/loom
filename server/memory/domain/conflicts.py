@@ -213,7 +213,9 @@ def same_content_words(a: str, b: str) -> bool:
     though one side's words hold all of the other's ("supports X" / "does not support X",
     "The Stop hook runs" / "The Stop hook does not run"), wherever the words stand, so a
     restatement that adds a negated clause goes to the conflict check too; one negation
-    in other words ("does not skip" / "never skips") is the same."""
+    in other words ("does not skip" / "never skips") is the same. Negations are counted,
+    not placed: one moved to another clause reads as the same ("never retries uploads but
+    retries downloads" / "retries uploads but does not retry downloads")."""
     # an aside counts ("resumable (not in Safari)"), not the old value an update names
     if negations(_HISTORY_ASIDE_RE.sub("", a)) != negations(_HISTORY_ASIDE_RE.sub("", b)):
         return False
@@ -221,7 +223,7 @@ def same_content_words(a: str, b: str) -> bool:
     # the main clauses must agree too: "resumable (not in Safari)" / "not resumable"
     if values_differ(a, b) or negations(a) != negations(b):
         return False
-    wa, wb = _content_word_sets(a, b)
+    wa, wb = _content_word_sets(a, b, negation_as_not=True)
     if not wa or not wb:
         return canonical(a or "") == canonical(b or "")
     # A restatement may add or drop words ("PR 1 has a bug" / "PR 1 has a bug:
@@ -329,17 +331,21 @@ def _word_stem(word: str) -> tuple[str, bool]:
     return stem, (stem != w and not doubled) or w + "es" == word
 
 
-def _content_word_sets(a: str, b: str) -> tuple[set[str], set[str]]:
+def _content_word_sets(
+    a: str, b: str, *, negation_as_not: bool = False
+) -> tuple[set[str], set[str]]:
     """The content words of `a` and of `b`, each as its `_word_stem`: canonical form,
     function words and words under three letters dropped (a number of any length is a
-    content word: "26" vs "27"), every negation word read as "not" ("never skips" /
-    "does not skip"; "is None" / "is 5" keeps its fill). A word ending in "e" meets the
-    stem a cut tail left in either value ("create" / "created" read "creat", "cache" /
-    "caches" read "cach"); otherwise a word and the same word plus "e" stay apart
-    ("Simon" / "Simone", "plan" / "plane")."""
+    content word: "26" vs "27"). A word ending in "e" meets the stem a cut tail left in
+    either value ("create" / "created" read "creat", "cache" / "caches" read "cach");
+    otherwise a word and the same word plus "e" stay apart ("Simon" / "Simone", "plan" /
+    "plane"). With `negation_as_not` every negation word reads as "not", for the
+    duplicate test once the `negations` agree ("never skips" / "does not skip"); a
+    templated substitution keeps each word, so "Without … is None" / "Without … is 30"
+    holds two fills."""
     stems = [
         [
-            ("not", False) if "not" in negations(w) else _word_stem(w)
+            ("not", False) if negation_as_not and "not" in negations(w) else _word_stem(w)
             for w in canonical(t or "").split()
             if (len(w) >= 3 or w.isdigit()) and w not in _CONTENT_STOP
         ]

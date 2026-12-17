@@ -540,24 +540,7 @@ async def test_a_failed_prefetch_falls_back_to_per_read(monkeypatch) -> None:
     assert all(v is None for v in cfg.check_kwargs().values())
 
 
-# --- an update retires its predecessor even when the changed value is a number ----
-
-
-@pytest.mark.asyncio
-async def test_a_value_that_was_none_is_an_update_under_newest_wins(
-    env: NS, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # "None" is the old fill, not a word to drop
-    env.rows[:] = [
-        _row(_P1, "max_retries_default", "The default value of max_retries is None", 0.03)
-    ]
-
-    async def newest(*a: Any, **k: Any) -> str:
-        return "newest_wins"
-
-    monkeypatch.setattr(cf, "namespace_conflict_policy", newest)
-    res = await _check("The default value of max_retries is 5", memory_key="max_retries")
-    assert res.verdict == "refines" and [p.memory_id for p in res.refined_peers] == [_P1]
+# --- an update retires its predecessor whatever the changed fill: a number, a None ----
 
 
 @pytest.mark.asyncio
@@ -566,9 +549,14 @@ async def test_a_value_that_was_none_is_an_update_under_newest_wins(
     [
         ("The office lease ends in 2025", "The office lease ends in 2027"),
         ("The team standup is at 10:00 on Mondays", "The team standup is at 11:30 on Mondays"),
+        ("The default value of max_retries is None", "The default value of max_retries is 5"),
+        (
+            "Without a config file the default timeout is None",
+            "Without a config file the default timeout is 30",
+        ),
     ],
 )
-async def test_a_changed_number_or_year_is_an_update_under_newest_wins(
+async def test_a_changed_fill_is_an_update_under_newest_wins(
     env: NS, monkeypatch: pytest.MonkeyPatch, old: str, new: str
 ) -> None:
     env.rows[:] = [_row(_P1, "office_lease_end", old, 0.03)]

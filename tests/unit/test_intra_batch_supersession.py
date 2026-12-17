@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from server.memory.domain.conflicts import intra_batch_supersessions
 
 
@@ -34,9 +36,17 @@ def test_later_row_of_a_templated_pair_supersedes_the_earlier() -> None:
     assert intra_batch_supersessions(["same", "same"]) == []
 
 
-def test_a_value_that_was_none_is_superseded_by_the_later_one() -> None:
-    # "None" is the old fill, not a word to drop
-    values = ["The default value of max_retries is None", "The default value of max_retries is 5"]
+@pytest.mark.parametrize(
+    "values",
+    [
+        ["The default value of max_retries is None", "The default value of max_retries is 5"],
+        [
+            "Without a config file the default timeout is None",
+            "Without a config file the default timeout is 30",
+        ],
+    ],
+)
+def test_a_value_that_was_none_is_superseded_by_the_later_one(values: list[str]) -> None:
     assert intra_batch_supersessions(values) == [(0, 1)]
 
 

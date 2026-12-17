@@ -72,8 +72,9 @@ def negations(text: str) -> Counter[str]:
     "never" say the same, and a form of "stop" or "quit" reads as that word. A word
     test: negation by meaning ("fails to") is not read; "not only", "no doubt", the Stop
     hook and Python's `None` read as negations; and "neither … nor" counts two, so it
-    differs from "not … or". A count that two texts share cancels out, so the Stop hook
-    on both sides hides no "not"."""
+    differs from "not … or". A hyphen splits words, so "non-stop" and "stop-words" count
+    "stop" and "nonstop" and "stopwords" do not. A count that two texts share cancels
+    out, so the Stop hook on both sides hides no "not"."""
     return Counter(m.lastgroup or "not" for m in _NEGATION_RE.finditer(text))
 
 
