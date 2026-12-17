@@ -3578,6 +3578,7 @@ export interface ConflictsListOutput {
   rows: ConflictRow[];
   next_before_version?: number | null;
   total?: number | null;
+  open_conflicts?: number | null;
   proposals?: number | null;
   backlog?: ConflictBacklog | null;
   keys?: string[] | null;
@@ -3632,6 +3633,7 @@ export interface ConflictsResolveOutput {
   affected_memory_ids: string[];
   resolved_at?: string | null;
   total?: number | null;
+  open_conflicts?: number | null;
   ignored_args?: string[];
 }
 
@@ -8504,6 +8506,7 @@ export interface KnowledgeListEntry {
   deleted_reason?: "" | "person" | "moved" | "excluded" | "source_retired" | "store_retired" | "copy_expired";
   deleted_source?: string;
   deleted_by?: string;
+  moved_to?: string;
   decisions_retired?: number;
   decisions_restorable?: number;
   decisions_restorable_until?: string | null;
@@ -9045,7 +9048,8 @@ export interface DecisionsNotRestored {
 
 export interface KnowledgeRestoreOutput {
   restored: boolean;
-  reason?: "" | "not_found" | "live" | "revision_mismatch" | "not_restorable" | "expired" | "purged";
+  reason?: "" | "not_found" | "live" | "revision_mismatch" | "not_restorable" | "expired" | "purged" | "moved";
+  moved_to?: string;
   purge_cause?: "" | "retention" | "store_deleted" | "rule" | "channel_change" | "optout" | "erasure";
   purged_at?: string | null;
   doc_id?: string;
@@ -12077,6 +12081,7 @@ export interface MemoryGetOutput {
   redaction_reason?: string | null;
   withheld?: "refused" | null;
   found: boolean;
+  next?: string;
   coverage?: Coverage | null;
   unchanged?: boolean;
   memory_id?: string;
@@ -12781,6 +12786,7 @@ export interface MemoryDeleteOutput {
   tombstoned: boolean;
   version: number;
   found?: boolean;
+  next?: string;
   dependents_tombstoned?: number;
   dependents_downgraded?: number;
 }
@@ -13222,7 +13228,7 @@ export interface MemoryForFileOutput {
 export interface MemoryGetInput {
   org: string;
   namespace: string;
-  agent: string;
+  agent?: string;
   user_id?: string;
   session_id?: string;
   run_id?: string;
@@ -14208,6 +14214,7 @@ export interface MemoryOwnerReportOutput {
 
 export interface MemorySetInput {
   org: string;
+  /** The namespace to write to; MCP fills your default one. */
   namespace: string;
   agent: string;
   user_id?: string;
@@ -14237,6 +14244,7 @@ export interface MemorySetInput {
   char_limit?: number | null;
   sensitivity?: "" | "low" | "medium" | "high";
   dry_run?: boolean;
+  /** Store as a proposal, searchable once an admin of the namespace accepts it; default false. */
   proposed?: boolean;
   /** With `proposed`, up to 10 quotes the proposal rests on, each a document reference and the quoted words; default none. */
   citations?: Citation[];
@@ -16146,6 +16154,7 @@ export interface NamespaceListMineInput {
 export interface MineEntry {
   namespace: string;
   role: string;
+  token_role?: string | null;
   status?: string;
   pending_role?: string | null;
   pending_since?: string | null;

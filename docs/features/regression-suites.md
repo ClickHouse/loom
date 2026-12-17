@@ -266,7 +266,7 @@ Write the case in your own words, and put no person's data in it.
 
 An administrator of the namespace finds its suites on the dashboard's
 [Regression suites](dashboard.md#regression-suites) page (`/admin/suites`, in the admin
-drawer's Review group on a memory namespace). The page lists each suite with what it
+drawer's Rules group on a memory namespace). The page lists each suite with what it
 covers, its cases by kind and its revision, and marks a suite that covers nothing.
 
 From a terminal, `loom suites list --namespace <ns>` lists the suites and

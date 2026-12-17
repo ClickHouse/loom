@@ -12752,6 +12752,7 @@ class ConflictsListOutput(TypedDict, total=False):
     rows: Required[list["ConflictRow"]]
     next_before_version: NotRequired[Optional[int]]
     total: NotRequired[Optional[int]]
+    open_conflicts: NotRequired[Optional[int]]
     proposals: NotRequired[Optional[int]]
     backlog: NotRequired[Optional["ConflictBacklog"]]
     keys: NotRequired[Optional[list[str]]]
@@ -12859,6 +12860,7 @@ class ConflictsResolveOutput(TypedDict, total=False):
     affected_memory_ids: Required[list[str]]
     resolved_at: NotRequired[Optional[str]]
     total: NotRequired[Optional[int]]
+    open_conflicts: NotRequired[Optional[int]]
     ignored_args: NotRequired[list[str]]
 
 
@@ -19516,6 +19518,7 @@ class KnowledgeListEntry(TypedDict, total=False):
     ]
     deleted_source: NotRequired[str]
     deleted_by: NotRequired[str]
+    moved_to: NotRequired[str]
     decisions_retired: NotRequired[int]
     decisions_restorable: NotRequired[int]
     decisions_restorable_until: NotRequired[Optional[str]]
@@ -20218,8 +20221,18 @@ class KnowledgeRestoreBody(TypedDict, total=False):
 class KnowledgeRestoreOutput(TypedDict, total=False):
     restored: Required[bool]
     reason: NotRequired[
-        Literal["", "not_found", "live", "revision_mismatch", "not_restorable", "expired", "purged"]
+        Literal[
+            "",
+            "not_found",
+            "live",
+            "revision_mismatch",
+            "not_restorable",
+            "expired",
+            "purged",
+            "moved",
+        ]
     ]
+    moved_to: NotRequired[str]
     purge_cause: NotRequired[
         Literal["", "retention", "store_deleted", "rule", "channel_change", "optout", "erasure"]
     ]
@@ -23969,6 +23982,7 @@ class MemoryGetOutput(TypedDict, total=False):
     redaction_reason: NotRequired[Optional[str]]
     withheld: NotRequired[Optional[Literal["refused"]]]
     found: Required[bool]
+    next: NotRequired[str]
     coverage: NotRequired[Optional["Coverage"]]
     unchanged: NotRequired[bool]
     memory_id: NotRequired[str]
@@ -24922,6 +24936,7 @@ class MemoryDeleteOutput(TypedDict, total=False):
     tombstoned: Required[bool]
     version: Required[int]
     found: NotRequired[bool]
+    next: NotRequired[str]
     dependents_tombstoned: NotRequired[int]
     dependents_downgraded: NotRequired[int]
 
@@ -25525,7 +25540,7 @@ class RepositoryDocumentsOut(TypedDict, total=False):
 class MemoryGetInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
-    agent: Required[str]
+    agent: NotRequired[str]
     user_id: NotRequired[str]
     session_id: NotRequired[str]
     run_id: NotRequired[str]
@@ -29884,6 +29899,7 @@ class NamespaceListMineOutput(TypedDict, total=False):
 class MineEntry(TypedDict, total=False):
     namespace: Required[str]
     role: Required[str]
+    token_role: NotRequired[Optional[str]]
     status: NotRequired[str]
     pending_role: NotRequired[Optional[str]]
     pending_since: NotRequired[Optional[str]]

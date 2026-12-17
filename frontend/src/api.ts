@@ -1209,10 +1209,10 @@ export interface ConflictRow {
   capture_origin?: "claude-code" | "codex" | "";
 }
 
-/** The namespace's Review queue counts from one read: `total` conflicted and `proposals`
- *  pending (absent from a server that does not count them). `fresh` counts now instead of
- *  answering from the replica's minute-long cache (the review queue, and the sidebar's read
- *  after a decision; its minute polls take the cache). */
+/** The namespace's Review queue counts from one read: `total` conflicted rows,
+ *  `open_conflicts` open conflicts and `proposals` pending (absent from a server that does not count them). `fresh`
+ *  counts now instead of answering from the replica's minute-long cache (the review queue,
+ *  and the sidebar's read after a decision; its minute polls take the cache). */
 export function countReview(
   id: Pick<Identity, "org" | "namespace">,
   opts: RequestOpts & { fresh?: boolean } = {},
@@ -1226,9 +1226,17 @@ export function countReview(
 
 export interface ReviewCounts {
   total?: number | null;
+  /** Two conflicted rows that name each other count once, as a person decides them. */
+  open_conflicts?: number | null;
   proposals?: number | null;
   backlog?: ConflictBacklog | null;
 }
+
+/** The open conflicts a count says wait, as a person counts them, or the conflicted rows
+ *  from a replica a release behind, which answers no `open_conflicts`; null when it says
+ *  neither. */
+export const openConflicts = (r: Pick<ReviewCounts, "total" | "open_conflicts">): number | null =>
+  r.open_conflicts ?? r.total ?? null;
 
 export interface ConflictSourceCounts {
   plugin_captured: number;

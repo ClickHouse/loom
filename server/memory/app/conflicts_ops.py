@@ -63,7 +63,7 @@ _count_tickets = itertools.count(1)
 # holds, unless the namespace is the caller's own (`capture_review.visible_to`).
 _count_cache: TtlCache[
     tuple[str, str, ReadFilters, bool, tuple[str, str]],
-    tuple[float, int, tuple[int, int, dict[str, dict[str, int]] | None]],
+    tuple[float, int, tuple[int, int, int, dict[str, dict[str, int]] | None]],
 ] = TtlCache(
     lambda: settings.memory_conflicts_count_ttl_s, name="memory.review_counts", maxsize=1024
 )
@@ -105,10 +105,11 @@ async def _review_counts_cached(
     *,
     fresh: bool = False,
     backlog: bool = False,
-) -> tuple[int, int, dict[str, dict[str, int]] | None]:
-    """Review counts per read scope and caller, with the row backlog split when `backlog`
-    asks for it (`conflicts.list count_only`); a decision's count reads no split. Whose
-    captures the caller sees is read on a miss only, so a cached count costs no read."""
+) -> tuple[int, int, int, dict[str, dict[str, int]] | None]:
+    """Review counts per read scope and caller: conflicted rows, pending proposals and open
+    conflicts (`count_review`), with the row backlog split when `backlog` asks for it
+    (`conflicts.list count_only`); a decision's count reads no split. Whose captures the
+    caller sees is read on a miss only, so a cached count costs no read."""
     key = (org, namespace, scope, backlog, capture_review.credential())
     hit = _count_cache.get(key)
     now = time.monotonic()
@@ -117,11 +118,11 @@ async def _review_counts_cached(
     ticket = next(_count_tickets)
     visible_to = await capture_review.visible_to(org, namespace)
     with sequential_reads() if fresh else nullcontext():
-        conflicted, proposed = await repo.count_review(
+        conflicted, proposed, open_conflicts = await repo.count_review(
             org, namespace, scope=scope, visible_to=visible_to
         )
         split = await conflict_backlog(org, namespace, scope=scope, repo=repo) if backlog else None
-    counts = (int(conflicted), int(proposed), split)
+    counts = (int(conflicted), int(proposed), int(open_conflicts), split)
     hit = _count_cache.get(key)
     dropped = max(_counts_reset_at, _counts_dropped_at.get((org, namespace), 0))
     if ticket <= dropped or (hit is not None and hit[1] > ticket):
@@ -158,13 +159,16 @@ async def conflict_backlog(
 
 async def conflicted_count(org: str, namespace: str) -> int | None:
     """The live conflicted rows in the caller's read scope: the count the session primer's
-    conflicts line and the Review queue badge read, cached per read scope for
+    conflicts line reads, from the count the Review queue badge reads (which shows its open
+    conflicts, `open_conflicts`), cached per read scope for
     `memory_conflicts_count_ttl_s` in an entry of its own (theirs holds the backlog
     split too). None when it cannot be read, noted as `conflicted_unread`."""
     from server.memory.store import conflicts as conflicts_repo
 
     try:
-        total, _, _ = await _review_counts_cached(conflicts_repo, org, namespace, request_scope())
+        total, _, _, _ = await _review_counts_cached(
+            conflicts_repo, org, namespace, request_scope()
+        )
     except Exception as e:  # noqa: BLE001 — memory.health answers without the count
         degradations.partial("memory.health", "conflicted_unread", e)
         log.warning("memory.health: conflicted count failed for %s/%s: %s", org, namespace, e)
@@ -188,12 +192,13 @@ async def handle_conflicts_list(
         # (org, namespace) per `memory_conflicts_count_ttl_s` serves them all, and the count
         # reads no value column — reading the rows costs ~33 MB per tick on a large namespace.
         # The same read counts the pending proposals, so the Review queue badge is one request.
-        total, proposals, backlog = await _review_counts_cached(
+        total, proposals, open_conflicts, backlog = await _review_counts_cached(
             conflicts_repo, input.org, input.namespace, scope, fresh=input.fresh, backlog=True
         )
         return ConflictsListOutput(
             rows=[],
             total=total,
+            open_conflicts=open_conflicts,
             proposals=proposals,
             backlog=None if backlog is None else ConflictBacklog.model_validate(backlog),
         )
@@ -324,10 +329,7 @@ async def handle_conflicts_propose_revision(
                 decision="revise",
                 target_local_id=target_mem.local_id,
                 peer_local_ids=peer_local_ids,
-                rationale=(
-                    "target memory is pinned, so treat it as authoritative "
-                    "unless a reviewer says otherwise"
-                ),
+                rationale="This memory is pinned, so it stands unless a reviewer says otherwise.",
             )
         )
     elif pinned_peers:
@@ -337,8 +339,8 @@ async def handle_conflicts_propose_revision(
                 target_local_id=target_mem.local_id,
                 peer_local_ids=[m.local_id for m in pinned_peers],
                 rationale=(
-                    "a conflicting peer is pinned, so contract the target "
-                    "unless the reviewer confirms the target supersedes it"
+                    "A memory it conflicts with is pinned, so drop this one unless a reviewer "
+                    "confirms it replaces the pinned one."
                 ),
             )
         )
@@ -349,7 +351,8 @@ async def handle_conflicts_propose_revision(
                 target_local_id=target_mem.local_id,
                 peer_local_ids=peer_local_ids,
                 rationale=(
-                    "same memory_key conflict; newest target should usually revise older peers"
+                    "The memories share a key, so this one, when it is the newer, usually "
+                    "replaces the others."
                 ),
             )
         )
@@ -360,8 +363,8 @@ async def handle_conflicts_propose_revision(
                 target_local_id=target_mem.local_id,
                 peer_local_ids=peer_local_ids,
                 rationale=(
-                    "different memory_keys may be compatible distinctions; "
-                    "reviewer should allow if both can coexist"
+                    "The memories have different keys and may both hold: allow both if they "
+                    "can stand together."
                 ),
             )
         )
@@ -585,6 +588,7 @@ async def _resolve_conflict(
         # active with no pair, and the next write that conflicts flags them again.
         await _allow_pairs(input, target, peers, now=now, by=by, reason=reason or audit_note)
     total: int | None = None
+    open_conflicts: int | None = None
     if expected_sha256 is not None:
         # A bulk item: the bulk caller reads no per-item count.
         return ConflictsResolveOutput(
@@ -592,7 +596,7 @@ async def _resolve_conflict(
         )
     try:
         # fresh reads with sequential consistency, so the count sees the writes above
-        total, _, _ = await _review_counts_cached(
+        total, _, open_conflicts, _ = await _review_counts_cached(
             conflicts_repo, input.org, input.namespace, request_scope(), fresh=True
         )
     except Exception as e:  # noqa: BLE001 — the count never fails an applied resolve
@@ -604,6 +608,7 @@ async def _resolve_conflict(
         affected_memory_ids=affected,
         resolved_at=now,
         total=total,
+        open_conflicts=open_conflicts,
         ignored_args=definition_allow.unused_args(input),
     )
 

@@ -97,7 +97,7 @@ describe("sharedHealth", () => {
 
   it("answers null for a failure status or a body that is not an object", async () => {
     const { sharedHealth } = await import("./sharedReads");
-    const bodies = [new Response("{}", { status: 503 }), new Response("[1]", { status: 200 })];
+    const bodies = [new Response("{}", { status: 500 }), new Response("[1]", { status: 200 })];
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => bodies.shift() ?? new Response("null", { status: 200 })),
@@ -108,6 +108,22 @@ describe("sharedHealth", () => {
       expect(await sharedHealth()).toBeNull();
       invalidateShared();
       expect(await sharedHealth()).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  // Fails if a 503 is read as no answer: it says only that ClickHouse does not answer, and
+  // its body still carries the deployment's fields (the policy mode, the problems).
+  it("answers a 503's body", async () => {
+    const { sharedHealth } = await import("./sharedReads");
+    const body = { status: "degraded", policy_mode: "shadow" };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify(body), { status: 503 })),
+    );
+    try {
+      expect(await sharedHealth()).toEqual(body);
     } finally {
       vi.unstubAllGlobals();
     }

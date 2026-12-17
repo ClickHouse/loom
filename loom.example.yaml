@@ -1181,7 +1181,7 @@ settings:
   # History policy over the agent trace: "off" reads/writes nothing; "shadow" records
   # verdicts in loom.policy_decisions without blocking; "enforce" denies (403
   # POLICY_FORBIDDEN) and records them too. In enforce, writes fail closed on evaluation
-  # errors; reads never do. [restart]
+  # errors; reads never do. Advertised in GET /v1/health as policy_mode. [restart]
   # policy_mode: "off"
 
   # Cap on any rule's look-back window, in seconds. [restart]

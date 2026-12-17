@@ -88,9 +88,10 @@ export async function resolveConflict(
 ): Promise<{
   resolved: boolean;
   affected_memory_ids: string[];
-  /** The namespace's conflicted count after the writes; absent from a server a release
-   *  behind, null when nothing was resolved. */
+  /** The namespace's conflicted rows, and its open conflicts as a person counts them, after the
+   *  writes (`openConflicts`); null when nothing was resolved or the count failed. */
   total?: number | null;
+  open_conflicts?: number | null;
 }> {
   const body: Record<string, unknown> = {
     org: id.org,
