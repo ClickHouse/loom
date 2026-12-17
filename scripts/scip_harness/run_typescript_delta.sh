@@ -288,6 +288,15 @@ JSONEOF
       fi
     else
       : >"$WORK/index.scip"
+      if [[ "$EVERY_MEMBER_REBUILT" == "1" ]]; then
+        # A config change rebuilt every member and each was skipped: no build at the head
+        # compiles a tracked file, so the delta retires the rows of each one itself, as a
+        # rebuild of the whole tree does, and an upload, whose apply reads no live paths,
+        # retires them too. A rebuild of fewer members lists none: nothing tells a skipped
+        # member's files from those of a member that did not run.
+        git_paths ls-files -z -- "${TS_GLOBS[@]}" >"$WORK/rebuilt.txt"
+        CONVERT_ARGS+=(--rebuilt-files "$WORK/rebuilt.txt")
+      fi
     fi
     return
   fi
@@ -469,6 +478,7 @@ has_config() {
 }
 
 CONFIG_ONLY_REBUILD=0
+EVERY_MEMBER_REBUILT=0
 if [[ "$BASE" != "--full" ]]; then
   require_base "$BASE"
   window_files "$WORK" "$BASE" "$HEAD_SHA" "${TS_GLOBS[@]}"
@@ -529,6 +539,7 @@ if [[ "$BASE" != "--full" ]]; then
       # longer emits (a failed member's files are listed as skipped, so its own rows
       # stay).
       CONVERT_ARGS+=(--full)
+      EVERY_MEMBER_REBUILT=1
     fi
     if [[ -s "$WORK/deleted.txt" ]]; then
       CONVERT_ARGS+=(--deleted-files "$WORK/deleted.txt")

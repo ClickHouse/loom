@@ -2063,12 +2063,81 @@ def test_a_member_the_umbrella_drops_has_its_files_retired(tmp_path: Path) -> No
     assert delta["deleted_files"] == ["packages/lib/src/b.ts"]
 
 
-def test_a_rebuild_that_skips_the_last_member_still_speaks_for_the_tier(tmp_path: Path) -> None:
+# Upload mode's reads of the server, stubbed: the identity query answers `FAKE_IDENT`, and
+# the upload is the real converter's --dry-run into `UPLOADED`, the delta the server's
+# apply would read. Every other helper runs for real.
+_UPLOAD_PYTHON = """#!/usr/bin/env bash
+case "${1-}" in
+  -)
+    cat >/dev/null
+    echo "$FAKE_IDENT"
+    exit 0
+    ;;
+  *scip_to_delta.py)
+    args=()
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --loom-url | --token | --org | --namespace) shift 2 ;;
+        *)
+          args+=("$1")
+          shift
+          ;;
+      esac
+    done
+    exec "$REAL_PYTHON" "${args[@]}" --dry-run "$UPLOADED"
+    ;;
+esac
+exec "$REAL_PYTHON" "$@"
+"""
+
+
+def _uploaded_status(
+    tmp_path: Path, repo: Path, watermark: str
+) -> subprocess.CompletedProcess[str]:
+    """An upload-mode pass over `repo`'s checked-out head, the tier's watermark at
+    `watermark`, with an index of each project's root files (`_FILES_WRITER`); the delta
+    it sends is written to `uploaded.json`."""
+    import shutil
+
+    bin_dir = tmp_path / "upload-bin"
+    bin_dir.mkdir()
+    for name, body in (("scip-typescript", _FAKE_SCIP_INDEXING), ("python", _UPLOAD_PYTHON)):
+        (bin_dir / name).write_text(body)
+        (bin_dir / name).chmod(0o755)
+    writer = tmp_path / "files_writer.py"
+    writer.write_text(_FILES_WRITER)
+    env = {
+        **os.environ,
+        "CALLS": str(tmp_path / "calls"),
+        "FAKE_IDENT": f"org ns {watermark}",
+        "LOOM_API_KEY": "k",
+        "PYTHON": str(bin_dir / "python"),
+        "REAL_PYTHON": shutil.which("python3") or "python3",
+        "SCIP_TYPESCRIPT": str(bin_dir / "scip-typescript"),
+        "SCIP_VENDOR": str(_SCRIPT.parent / "vendor"),
+        "SCIP_WRITER": str(writer),
+        "UPLOADED": str(tmp_path / "uploaded.json"),
+    }
+    for name in ("DELTA_OUT", "SCIP_TS_PROJECTS", "SCIP_STOP_ON_FAILED_DOCUMENT", "SCIP_TS_PATHS"):
+        env.pop(name, None)
+    return subprocess.run(
+        ["bash", str(_SCRIPT), str(repo), "http://loom", "org", "ns"],
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+
+@pytest.mark.parametrize("mode", ["worker", "upload"])
+def test_a_rebuild_that_skips_the_last_member_still_speaks_for_the_tier(
+    tmp_path: Path, mode: str
+) -> None:
     """The root's only reference names `app/build.json`, and the window deletes that
     config and keeps `app/src/a.ts`. The rebuild takes every member and skips the one it
-    finds missing, so its index holds no document and no file goes to the delta. The pass
-    still saw the whole tier: the delta is marked full, and the worker retires a.ts, which
-    no build at the head compiles, from the live paths the delta does not emit."""
+    finds missing, so its index holds no document. The pass still saw the whole tier: the
+    delta is marked full and lists a.ts, which no build at the head compiles, as deleted,
+    so an upload, whose apply reads no live paths, retires its rows as the worker does."""
     repo, base = _layout(
         tmp_path,
         {
@@ -2079,12 +2148,16 @@ def test_a_rebuild_that_skips_the_last_member_still_speaks_for_the_tier(tmp_path
     )
     (repo / "app/build.json").unlink()
     head = _commit(repo, "delete the last member's config")
-    proc = _compiled_status(tmp_path, repo, base, head)
+    if mode == "worker":
+        proc, out = _compiled_status(tmp_path, repo, base, head), tmp_path / "delta.json"
+    else:
+        proc, out = _uploaded_status(tmp_path, repo, base), tmp_path / "uploaded.json"
     assert proc.returncode == 0, proc.stderr
     assert "project app/build.json is not in the tree — skipped" in proc.stderr
-    delta = json.loads((tmp_path / "delta.json").read_text())
+    delta = json.loads(out.read_text())
+    assert delta["commit"] == head and delta["base"] == base
     assert delta["files"] == []
-    assert delta["deleted_files"] == []
+    assert delta["deleted_files"] == ["app/src/a.ts"]
     assert delta["skipped_files"] == []
     assert delta.get("features") == ["full"]
 
