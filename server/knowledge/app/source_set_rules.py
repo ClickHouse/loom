@@ -285,6 +285,7 @@ async def _require_live_copies(src: KnowledgeSource, docs: Sequence[Rule]) -> di
     """Each `document` rule's live copy of this source: one read. A resolved address that
     is no live copy (a tombstone in its restore window, another writer's document) has
     nothing to delete."""
+    # not served: the copies are read without their content
     if not docs:
         return {}
     addresses = [str(d.value["address"]) for d in docs]
@@ -457,6 +458,7 @@ async def _refusal_on_rules(
 ) -> Exception:
     """The refusal of a confirm whose rules or changes moved after its plan: an unreadable
     change, else `preview_stale` with the counts of the rules as they read now."""
+    # not served: the refusal answers counts only
     if not fresh.changes_readable:
         return source_controls._change_unreadable(fresh)
     ruleset, _ = source_rules.decoded(src, await _rule_rows(src))
