@@ -6823,14 +6823,19 @@ class StorageSettings(BaseModel):
     # then reads on and names `projection` in `skipped`. A write's wait to measure its
     # gap on ClickHouse's copy ends at LOOM_PG_ADMISSION_DEADLINE_MS instead.
     pg_projection_wait_ms: int = Field(default=2000, ge=0)
+    # Seconds a ClickHouse read of a security mirror waits for the orgs it reads to owe
+    # nothing more to it before answering 503 MIRROR_BEHIND, and an explicit write of a
+    # mirrored head waits for its row to land before answering 503 PUBLICATION_PENDING.
+    pg_mirror_wait_s: Annotated[float, LIVE] = Field(default=2.0, gt=0, allow_inf_nan=False)
     # The most deliveries one backlog reading counts per source (`loom.pg.backlog`, health's
     # `postgres.backlog`); past it the reading stops counting and says so (`capped`).
     pg_backlog_count_cap: int = Field(default=10000, ge=1)
     # Seconds each process keeps its own backlog reading for
     # `GET /v1/health?include=postgres`.
     pg_backlog_health_cache_seconds: float = Field(default=10.0, ge=0, allow_inf_nan=False)
-    # Ms between the starts of a publication lane's passes, at least 50: how long a
-    # commit can wait for its first send.
+    # Ms between the starts of a publication lane's passes, and of a security mirror
+    # sender's passes while none is due, at least 50: how long a commit can wait for its
+    # first send.
     pg_publish_interval_ms: Annotated[int, LIVE] = Field(default=100, ge=0, le=2000)
     # Publication lanes a cell runs, which publish every committed memory revision; a
     # process holds at most this many divided by the live processes, rounded up.
@@ -6848,29 +6853,32 @@ class StorageSettings(BaseModel):
     # session digest its delivery rows. At least 5, so a memory write waits at least 5
     # seconds before it answers PUBLICATION_PENDING.
     pg_publish_lease_seconds: int = Field(default=5, ge=5)
-    # Seconds the knowledge delivery worker holds a knowledge document's delivery before
-    # another may take it; also the lease of each publish job the delivery worker's publish
-    # loop claims, and half of it bounds that loop's pass; also the lease of a content
-    # send's delivery row (evidence, chunks, user corrections, search documents no delivery
-    # owes), which an erasure waits out when its sender stopped; also how long the conflict
-    # resolver sets aside a row whose flagged peer is not yet in ClickHouse.
+    # Seconds the knowledge delivery worker holds a knowledge document's delivery, and a
+    # security mirror's sender its claimed rows, before another may take them; also the
+    # lease of each publish job the delivery worker's publish loop claims, and half of it
+    # bounds that loop's pass; also the lease of a content send's delivery row (evidence,
+    # chunks, user corrections, search documents no delivery owes), which an erasure waits
+    # out when its sender stopped; also how long the conflict resolver sets aside a row
+    # whose flagged peer is not yet in ClickHouse.
     pg_delivery_lease_seconds: int = Field(default=30, ge=5)
     # Publication of committed memory revisions (the publication lanes, which every
-    # serving process runs) and knowledge documents a request did not publish (the
-    # pg_delivery and knowledge_pg_delivery workers). Off, a memory write's publication
-    # stays pending: memory.set and the other writes answer PUBLICATION_PENDING at their
-    # commit, a copy of a head (a pin, a restore) answers done, and the rows reach
-    # ClickHouse only when an admission or a search waiting on their namespace sends them.
-    # The retention sweep workers run whatever it says.
+    # serving process runs), of the security mirrors' rows (their senders) and of
+    # knowledge documents a request did not publish (the pg_delivery and
+    # knowledge_pg_delivery workers). Off, a memory write's publication stays pending:
+    # memory.set and the other writes answer PUBLICATION_PENDING at their commit, a copy
+    # of a head (a pin, a restore) answers done, and the rows reach ClickHouse only when an
+    # admission or a search waiting on their namespace sends them; a mirror's rows stay
+    # owed and its reads answer MIRROR_BEHIND. The retention sweep workers run whatever it
+    # says.
     pg_delivery_enabled: bool = True
     # Seconds between delivery and retention sweep passes while there is work.
     pg_delivery_interval_seconds: int = 2
     # Seconds between delivery and retention sweep passes that found nothing.
     pg_delivery_idle_interval_seconds: int = 10
-    # Deliveries one publication lane pass claims (a tenth in outage mode), the audit rows
-    # one delivery pass publishes, the jobs of each publish kind one round of its publish
-    # loop claims, the rows one retention sweep batch deletes, and the revisions one
-    # payload clearing batch checks.
+    # Deliveries one publication lane pass or security mirror sender pass claims (a tenth
+    # in outage mode), the audit rows one delivery pass publishes, the jobs of each publish
+    # kind one round of its publish loop claims, the rows one retention sweep batch
+    # deletes, and the revisions one payload clearing batch checks.
     pg_delivery_batch_rows: int = Field(default=500, ge=1)
     # Rows of a projection that one insert of the delivery worker's publish loop sends at
     # most; a round's rows go in as few inserts as it allows.
@@ -6901,7 +6909,9 @@ class StorageSettings(BaseModel):
     # holder it replaced may still insert it) is parked the same way
     # (`postgres.parked_audits`), and so is a knowledge document's row
     # (`postgres.parked_knowledge_deliveries`) and a task event in loom.task_outbox
-    # (`postgres.backlog.task_outbox`). An unavailable ClickHouse counts no attempt.
+    # (`postgres.backlog.task_outbox`). A security mirror's row ClickHouse refused alone
+    # is parked still owed, so its org's reads of the mirror answer MIRROR_BEHIND
+    # (`postgres.parked_mirror_deliveries`). An unavailable ClickHouse counts no attempt.
     # Publish jobs have no attempts cap and are never parked.
     pg_delivery_max_attempts: int = Field(default=10, ge=1)
     # Hours an erased memory's id, or an erased knowledge document's `doc_id`, is kept as

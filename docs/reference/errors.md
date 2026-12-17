@@ -818,6 +818,10 @@ Raised in `server/code/app/index/store_control/keeper/pin.py`.
 
 Raised in `server/code/app/index/store_control/keeper/pin.py`.
 
+#### `MIRROR_BEHIND`
+
+HTTP 503, raised as `server.core.pg_mirrors.MirrorBehindError`. 503 — a security mirror in ClickHouse does not yet hold every change its Postgres head committed for an org the read covers, so the read could admit what the change took away. Category `capacity`, retryable: yes for an idempotent op, no for another op once it ran unless the error says the call stored nothing.
+
 #### `MISDIRECTED_REQUEST`
 
 Raised in `server/main.py`.
