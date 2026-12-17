@@ -73,16 +73,18 @@ def _fresh(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 def _wired(monkeypatch: pytest.MonkeyPatch, store: dict[str, Any], *entries: Any) -> None:
     """One fake store behind the profile read and the reads `mentor.brief` makes, and
-    the code entries the server is configured with."""
+    the code entries the server is configured with, each listed to the caller as
+    readable."""
     ch = tm._CH({**tm._EVIDENCE_ROWS, tm.M_RETENTION: [{"retention_days": 0}], **store})
     monkeypatch.setattr(core_ch, "get_client", lambda: ch)
     monkeypatch.setattr(handler, "get_client", lambda: ch)
     monkeypatch.setattr(code_repos, "configured_repos", lambda: list(entries))
+    tm.gate_lists(monkeypatch)
 
 
 def _profile(org: str = "acme") -> mentor_rules.MentorProfile:
     """The profile of the agent in `org`, read and cached."""
-    profile = asyncio.run(m.mentor_profile(org, _NAMESPACE, _AGENT))
+    profile = asyncio.run(m.mentor_profile(org, _NAMESPACE, _AGENT, auth=None))
     assert profile is not None
     return profile
 
@@ -113,17 +115,12 @@ def _planes(out: MentorBriefOutput) -> dict[str, bool | None]:
 
 @pytest.fixture
 def code_profile(monkeypatch: pytest.MonkeyPatch) -> mentor_rules.MentorProfile:
-    """The cached profile of an agent two subjects called under. The org has one indexed
-    repository, in a code namespace that is not org-readable and that one of the two
-    subjects holds a grant on."""
+    """The cached profile of an agent. The org has one indexed repository, in a code
+    namespace that is not org-readable and that the gate lists to the caller as
+    readable."""
     _wired(
         monkeypatch,
-        tm._store(
-            tm._usage(memory__set=40, memory__search=30),
-            5,
-            subjects=["subject-a@acme.test", "subject-b@acme.test"],
-            granted=[_CODE_NAMESPACE],
-        ),
+        tm._store(tm._usage(memory__set=40, memory__search=30), 5),
         SimpleNamespace(
             org="acme",
             namespace=_CODE_NAMESPACE,
@@ -143,8 +140,8 @@ def test_a_profile_holds_no_repository_name_and_no_code_namespace_name(
     held = repr(code_profile)
     assert _REPO not in held and _CODE_NAMESPACE not in held and _NAMED not in held, held
     assert "repo_names" not in code_profile.facts
-    counted = {k: code_profile.facts[k] for k in ("repos", "repo_entries", "repos_total")}
-    assert counted == {"repos": 1, "repo_entries": 1, "repos_total": 1}
+    counted = {k: code_profile.facts[k] for k in ("repos", "repo_entries")}
+    assert counted == {"repos": 1, "repo_entries": 1}
 
 
 def test_the_code_index_hint_counts_the_repositories_and_points_at_code_repos(
@@ -221,7 +218,7 @@ def test_the_mentor_section_of_a_pack_names_no_repository(
 def test_the_handshake_mentor_line_names_no_repository(
     code_profile: mentor_rules.MentorProfile,
 ) -> None:
-    line = m.top_hint_line("acme", _NAMESPACE, _AGENT)
+    line = m.top_hint_line("acme", _NAMESPACE, _AGENT, auth=None)
     assert "`code_index_unused`: 1 indexed repo and 0 code.* calls" in line
     assert "code.repos" in line and _NAMED not in line
 
@@ -256,7 +253,7 @@ def test_a_registry_that_could_not_be_read_leaves_the_code_index_unknown(
     assert _planes(out)["code index"] is None
     assert out.skipped == ["repos: RegistryUnread"]
     assert "code_index_unused" not in {h.code for h in out.hints}
-    profile = m.cached_profile("acme", _NAMESPACE, _AGENT)
+    profile = m.cached_profile("acme", _NAMESPACE, _AGENT, auth=None)
     assert profile is not None and "repos" not in profile.facts
     # A search that abstains on an identifier is not pointed at the code index either.
     code, _text = _call("memory.search", {"query": "Ledger::merge"}, {"abstain": True})

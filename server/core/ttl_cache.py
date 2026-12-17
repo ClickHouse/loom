@@ -159,6 +159,7 @@ CACHE_NAMES = frozenset(
         "insights.incident_locks",
         "insights.incident_reads",
         "insights.mentor_profiles",
+        "insights.mentor_reads",
         "insights.mentor_sessions",
         "knowledge.anchor_check_states",
         "knowledge.anchor_write_stamps",
