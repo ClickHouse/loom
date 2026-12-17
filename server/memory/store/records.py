@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import uuid
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
@@ -19,19 +19,16 @@ from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.decision_schema import PROPOSED_TAG, SCHEMA_NAME
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON, ANONYMIZED_SHA
 from server.memory.domain.pr_block_select import KeyRowFacts
+from server.memory.domain.record_kinds import ASSESSED_FIELDS, ASSESSMENT
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.store.sql import _SEQUENTIAL
 
-# The records of a schema, and its active ones.
-_OF_SCHEMA = """org = {org:String}
+# The active records of a schema.
+_ACTIVE = """org = {org:String}
   AND namespace = {ns:String}
-  AND schema_name = {schema:String}"""
-_ACTIVE = (
-    _OF_SCHEMA
-    + """
+  AND schema_name = {schema:String}
   AND status = 'active'
   AND tombstoned_at IS NULL"""
-)
 
 # The FROM and WHERE every writer set below shares: each key's live rows of the kind whose
 # records are read, whose type is the schema's name.
@@ -138,20 +135,19 @@ _LIVE_WRITER_RECORD_AMONG = _live_writer_record(
 )
 
 
-# The key's newest record of those `records` selects; of one writer's with `_OF_WRITER`.
-def _record_row(records: str, writer: str = "") -> str:
+# The key's newest active record; of one writer's records with `_OF_WRITER`.
+def _active_record_row(writer: str = "") -> str:
     return f"""
 SELECT toString(record_id) AS rid, toString(memory_id) AS mid, record_json, created_at
 FROM loom.memory_records FINAL
-WHERE {records}
+WHERE {_ACTIVE}
   AND memory_key = {{key:String}}{writer}
 ORDER BY version DESC
 LIMIT 1"""
 
 
-_ACTIVE_RECORD_ROW = _record_row(_ACTIVE)
-_ACTIVE_RECORD_ROW_OF = _record_row(_ACTIVE, _OF_WRITER)
-_NEWEST_RECORD_ROW_OF = _record_row(_OF_SCHEMA, _OF_WRITER)
+_ACTIVE_RECORD_ROW = _active_record_row()
+_ACTIVE_RECORD_ROW_OF = _active_record_row(_OF_WRITER)
 
 # The newest active record of one schema of each named writer at its key: two writes of
 # one identity that race both close the older record and both insert, and `active_record`
@@ -236,6 +232,31 @@ PREWHERE org = {org:String}
   AND schema_name = {schema:String}
   AND record_id IN {ids:Array(UUID)}
 LIMIT {lim:UInt32}"""
+
+# The assessed fields of one record holding each experiment assessment id named, by the
+# id's field rows (the sort-key prefix plus the bloom index on value_string) and then
+# that record's rows. A closed or deleted record keeps its field rows until an erasure
+# or redaction purges them, and every record holding an id holds the fields it was minted
+# for (`records._with_assessment`), so one record an id tells them. No FINAL: a field row
+# is written once, with its record.
+_ASSESSMENT_ROWS = f"""
+SELECT toString(record_id) AS rec, field_name, value_string
+FROM loom.memory_record_fields
+WHERE org = {{org:String}}
+  AND namespace = {{ns:String}}
+  AND schema_name = {{schema:String}}
+  AND field_name IN {{names:Array(String)}}
+  AND record_id IN (
+    SELECT record_id
+    FROM loom.memory_record_fields
+    WHERE org = {{org:String}}
+      AND namespace = {{ns:String}}
+      AND schema_name = {{schema:String}}
+      AND field_name = '{ASSESSMENT}'
+      AND value_string IN {{ids:Array(String)}}
+    LIMIT 1 BY value_string
+  )
+LIMIT {{lim:UInt32}}"""
 
 
 # Every record version of the keys: the ordinal a link names (one record id per
@@ -500,30 +521,33 @@ async def active_record(
     return ActiveRecord(row["rid"], row["mid"], row["record_json"], row["created_at"])
 
 
-async def newest_record(
+async def assessed_fields(
     org: str,
     namespace: str,
     schema_name: str,
-    memory_key: str,
+    ids: Collection[str],
     *,
-    identity: tuple[str, str, str],
     ch: _CHClient | None = None,
-) -> ActiveRecord | None:
-    """The writer `identity`'s newest record at the key, active or closed (as a delete of
-    its kind row leaves it), or None."""
-    row = await (ch or _default_client()).query_one(
-        _NEWEST_RECORD_ROW_OF,
+) -> dict[str, dict[str, str]]:
+    """The assessed fields (`ASSESSED_FIELDS`) of a record of `schema_name` holding each
+    assessment id of `ids`, by id, whichever writer or key wrote it; an id no record holds
+    any more is missing."""
+    names = [ASSESSMENT, *ASSESSED_FIELDS]
+    rows = await (ch or _default_client()).query_all(
+        _ASSESSMENT_ROWS,
         params={
             "org": org,
             "ns": namespace,
             "schema": schema_name,
-            "key": memory_key,
-            **_writer(identity),
+            "names": names,
+            "ids": sorted(ids),
+            "lim": len(names) * len(ids),
         },
     )
-    if row is None:
-        return None
-    return ActiveRecord(row["rid"], row["mid"], row["record_json"], row["created_at"])
+    held: dict[str, dict[str, str]] = {}
+    for r in rows:
+        held.setdefault(str(r["rec"]), {})[str(r["field_name"])] = str(r["value_string"])
+    return {f[ASSESSMENT]: f for f in held.values() if f.get(ASSESSMENT)}
 
 
 async def active_kind_records(

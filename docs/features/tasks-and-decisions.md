@@ -929,9 +929,12 @@ hypothesis the call leaves out keeps its links. An outcome recorded again with t
 result writes nothing; a `done` experiment recorded again with a new `result` or
 `evidence_refs` ran again, so each outcome it names is a new assessment, dated now. Each
 link the record writes names in its `evidence`, beside `experiment.record`, the record's
-`assessment_id` after `assessed:`. The server sets that opaque id and keeps it while
-`result` and `evidence_refs` stay the same, so the same call sent again after its links
-failed to land still writes them, and a link holds no text of the result.
+`assessment_id` after `assessed:`. The server sets that opaque id and keeps it while the
+writer's `result` and `evidence_refs` stay the same, so a link holds no text of the result.
+Whether an outcome is new is read from the record holding the id its link names, whichever
+writer or key wrote it: another writer's record of the same result, or one at the key
+`memory.move` gave the experiment, writes nothing, and the same call sent again after its
+links failed to land still writes them. A link whose record was erased is written again.
 `memory.record.write` under the `experiment` schema refuses `assessment_id`. A
 `planned` experiment takes only `inconclusive`, and is refused over a live `supports`,
 `validates` or `refutes` link of its own (422 `planned_has_outcome`): remove that link

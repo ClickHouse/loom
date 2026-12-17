@@ -8156,8 +8156,9 @@ those tables in ClickHouse as before.
      an edge N-1 linked again at that link. N adds an optional `assessment_id` field to the
      `experiment` record schema of a namespace when it records an experiment there, and
      names it on the outcome edges it writes; an N-1 `memory.record.write` under that
-     schema writes a record without it, so N's next `experiment.record` of that experiment
-     restates each outcome it names as a new assessment. `memory.link`'s answer gains
+     schema writes a record without it, and N's next `experiment.record` of that experiment
+     gives its record a new id, restating an outcome only when the record the edge's id
+     names held another result or evidence. `memory.link`'s answer gains
      `status_set` and `status_deferred`, each left out when empty or false, so a link that
      writes no evidence edge answers N-1's JSON. **Rollback**: the status tags and the edges
      stay, and N-1

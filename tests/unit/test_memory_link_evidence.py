@@ -455,6 +455,44 @@ def test_a_re_link_of_a_live_evidence_edge_is_no_new_assessment(
     assert evidence.edge_reads == [True, True, True]
 
 
+def test_a_re_link_of_an_edge_declared_before_the_column_keeps_its_date(
+    evidence: _Evidence,
+) -> None:
+    # An edge written before `declared_at` existed holds NULL, which the status dates at
+    # the end of its write's second: the re-link keeps that time, not its own.
+    from datetime import datetime
+
+    from server.core.datetimes import end_of_second
+    from server.memory.app import kind_status
+    from server.memory.store import operator_edges
+    from tests.unit.kinds_rows import head
+
+    written = datetime(2026, 1, 1, 9, 30, 5)
+    stored = {
+        "from_key": "exp:a",
+        "to_key": "hyp:x",
+        "relation": "supports",
+        "evidence": [],
+        "author": "ana",
+        "run_id": "-",
+        "created_at": written,
+        "tombstoned_at": None,
+        "declared_at": None,
+    }
+    evidence.stored = [stored]
+    fake = _FakeCH()
+    _link(fake, from_key="exp:a", to_key="hyp:x", relation="supports")
+    assert fake.rows[0]["declared_at"] == end_of_second(written)
+    # The status reads one assessment time before and after the re-link.
+    hyp = head("hypothesis", memory_key="hyp:x", memory_id="m-h")
+    exp = head("experiment", memory_key="exp:a", memory_id="m-e")
+    dated = [
+        kind_status._winners([hyp], [operator_edges.as_edge(r)], [hyp, exp], [])["m-h"]
+        for r in (stored, fake.rows[0])
+    ]
+    assert dated[0] is not None and dated[1] is not None and dated[0].at == dated[1].at
+
+
 def test_a_relink_of_a_removed_evidence_edge_declares_it_again(evidence: _Evidence) -> None:
     fake = _FakeCH()
     evidence.stored = fake.rows

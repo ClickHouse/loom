@@ -39,8 +39,8 @@ def test_an_evidence_write_is_priced_by_its_shape() -> None:
     assert set(delete) == {"webhook", "kinds", "webhook_kinds"}
     # A delete that announces and recomputes is noted last as both, priced above either.
     assert delete["webhook_kinds"] >= max(delete["webhook"], delete["kinds"])
-    # Every write whose recompute `lifecycle.hear_kind_changes` prices, above its base by
-    # at least memory.delete's recompute.
+    # Writes that can reach the recompute `lifecycle.hear_kind_changes` prices, each above
+    # its base by at least memory.delete's recompute.
     recompute = delete["kinds"] - by_name["memory.delete"].budget_p99_ms
     for name in (
         "memory.set",
@@ -53,6 +53,8 @@ def test_an_evidence_write_is_priced_by_its_shape() -> None:
         "conflicts.resolve",
         "conflicts.bulk_accept",
         "memory.reject",
+        "memory.apply",
+        "memory.set_from_messages",
         "memory.outcome",
         "memory.dedup_resolve",
         "memory.proposal_decide",

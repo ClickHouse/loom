@@ -8811,12 +8811,15 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "memory.clear": {"kinds": 3300},
     "namespace.rollback": {"kinds": 12700},
     # "kinds" of these too, each over its base budget: a supersede, rejection, duplicate
-    # mark or its reversal, blacklist sweep, expiry or proposal accept of an experiment
-    # row, and a copy or snapshot restore of an experiment or hypothesis row, reach the
-    # liveness hook.
+    # mark or its reversal, blacklist sweep, expiry, proposal accept or delete through
+    # memory.apply of an experiment row, the delete of an experiment key a conversation
+    # asks memory.set_from_messages to forget, and a copy or snapshot restore of an
+    # experiment or hypothesis row, reach the liveness hook.
     "conflicts.resolve": {"kinds": 3200},
     "conflicts.bulk_accept": {"kinds": 7700},
     "memory.reject": {"kinds": 2850},
+    "memory.apply": {"kinds": 5700},
+    "memory.set_from_messages": {"kinds": 5400},
     "memory.outcome": {"kinds": 2900},
     "memory.dedup_resolve": {"kinds": 3100},
     "memory.proposal_decide": {"kinds": 3500},

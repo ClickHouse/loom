@@ -50,7 +50,6 @@ from server.memory.domain.record_values import FIELD_RE, _check_record_fields, c
 from server.memory.store import (
     ActiveRecord,
     active_record,
-    newest_record,
     next_version,
     supersede_active_record,
 )
@@ -403,19 +402,13 @@ def _keeping_stated(
     return input.model_copy(update={"fields": {**input.fields, **fields}})
 
 
-async def _with_assessment(
-    input: MemoryRecordWriteInput, memory_key: str, prior: ActiveRecord | None, *, ch: Any
+def _with_assessment(
+    input: MemoryRecordWriteInput, prior: ActiveRecord | None
 ) -> MemoryRecordWriteInput:
-    """`input`, an experiment record, with its assessment id: the one its writer's last
-    record at `memory_key` holds while the result and evidence references are unchanged,
-    else a new one, so the evidence edges that name it tell which result they assert
-    without holding it. With no active record (`prior`) the last is a closed one: a
-    delete of the experiment closed it, and its standing edges name its assessment."""
-    if prior is None and memory_key:
-        identity = (input.agent, input.user_id, input.session_id)
-        prior = await newest_record(
-            input.org, input.namespace, input.schema_name, memory_key, identity=identity, ch=ch
-        )
+    """`input`, an experiment record, with its assessment id: the one its writer's active
+    record (`prior`) holds while the result and evidence references are unchanged, else a
+    new one. The evidence edges `experiment.record` writes name it, so they tell which
+    result they assert without holding it."""
     try:
         before = json.loads(prior.record_json or "{}") if prior else {}
     except json.JSONDecodeError:
@@ -641,9 +634,10 @@ async def write_record(input: MemoryRecordWriteInput) -> MemoryRecordWriteOutput
     )
     if prior is not None and input.schema_name == KINDS["hypothesis"].schema:
         input = _keeping_stated(input, prior, field_map)
-    # A schema registered by hand under the name may lack the field.
+    # A schema registered by hand under the name may lack the field, which a record op
+    # adds first (`kind_records.ensure_kind_schema`) but memory.record.write does not.
     if input.schema_name == KINDS["experiment"].schema and ASSESSMENT in field_map:
-        input = await _with_assessment(input, memory_key, prior, ch=ch)
+        input = _with_assessment(input, prior)
     record_id = str(uuid.uuid4())
     now = naive_utc_now()
     version = next_version()

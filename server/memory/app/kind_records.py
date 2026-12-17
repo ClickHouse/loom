@@ -16,9 +16,10 @@ one insert, an evidence edge to each hypothesis it tests that the caller can rea
 (`supports`, `refutes`, or `tests` for an inconclusive outcome), removing any other
 evidence edge it held to that hypothesis, and recomputes the status of each hypothesis
 whose edge it wrote, or whose rows do not read an edge it restates, as after a recompute
-that failed. Each edge names a digest of the result and evidence it asserts, so a done
-experiment writes a live edge again, as a new assessment, only when either changed. A
-planned experiment supports or refutes nothing.
+that failed. Each edge names the record's assessment id (`record_kinds.ASSESSMENT`),
+which the record keeps while its result and evidence do, so a done experiment writes a
+live edge again, as a new assessment, only when either changed. A planned experiment
+supports or refutes nothing.
 
 `memory.set_aside` writes the set-aside tags, or with `restore` removes them, on every live
 row at a key that the caller may change: a team row or one of the caller's own user. The
@@ -76,6 +77,7 @@ from server.memory.app.upstream import RowRef
 from server.memory.domain.delete_marks import carried_trace, set_aside_trace
 from server.memory.domain.memory_types import KIND_TYPES
 from server.memory.domain.record_kinds import (
+    ASSESSED_FIELDS,
     ASSESSMENT,
     EVIDENCE,
     EVIDENCE_RELATIONS,
@@ -105,6 +107,7 @@ from server.memory.domain.sensitivity import HIGH, Sensitivity, attribute_tags
 from server.memory.domain.upstream import watches_upstream
 from server.memory.store import (
     MemoryRow,
+    assessed_fields,
     memory_rows_by_identity_keys,
     next_version,
     operator_edges,
@@ -695,14 +698,15 @@ def _reads_outcome(heads: Sequence[KindHead], key: str, experiment: str, relatio
 _ASSESSED: Final = "assessed:"
 
 
-def _asserts_again(evidence: Sequence[str], assessed: str, rerun: bool) -> bool:
-    """Whether a done experiment's live edge, whose evidence is `evidence`, is written
-    again as a new assessment: it names another assessment than this call's record
-    (`assessed`), or, naming none (memory.link wrote it) or with no id on the record (a
-    schema registered by hand), the record this call superseded held another result or
-    evidence (`rerun`)."""
-    stated = next((e for e in evidence if e.startswith(_ASSESSED)), None)
-    return rerun if stated is None or not assessed else stated != assessed
+def _assessment(evidence: Sequence[str]) -> str | None:
+    """The assessment id a live edge's `evidence` names; None for none, as on an edge
+    memory.link wrote."""
+    return next((e[len(_ASSESSED) :] for e in evidence if e.startswith(_ASSESSED)), None)
+
+
+def _assessed(fields: Mapping[str, Any]) -> tuple[str, ...]:
+    """What an assessment id stands for in an experiment record's `fields`."""
+    return tuple(fields.get(name) or "" for name in ASSESSED_FIELDS)
 
 
 async def handle_experiment_record(input: ExperimentRecordInput) -> ExperimentRecordOutput:
@@ -767,20 +771,34 @@ async def handle_experiment_record(input: ExperimentRecordInput) -> ExperimentRe
         edges={"depends_on": input.depends_on},
         status_tags=[f"{STATUS}{input.status}"],
     )
-    # A done experiment recorded again with a new result or new evidence ran again: each
-    # outcome it restates is a new assessment, declared now. Decided from the assessment
-    # the live edge names, which the record keeps while its result and evidence do, so a
-    # resend after a failed edge insert still restates; an edge that names none
-    # (memory.link wrote it) is compared with the record this call superseded.
-    aid = done.record_fields.get(ASSESSMENT)
-    assessed = f"{_ASSESSED}{aid}" if aid else ""
-    prior = done.prior_fields or {}
-    before = (prior.get("result") or "", prior.get("evidence_refs") or "")
-    after = (fields["result"], fields["evidence_refs"])
-    rerun = prior.get("status") == "done" and before != after
     with own_write_reads():
         heads = await kind_heads(org, namespace, tested, scope=request_scope())
     readable = {h.memory_key for h in heads}
+    # A done experiment recorded again with a new result or new evidence ran again: each
+    # outcome it restates is a new assessment, declared now. Decided from what the record
+    # holding the assessment a standing edge names held, whichever writer or key wrote it
+    # (an edge is its key pair's, and memory.move carries it), so a resend after a failed
+    # edge insert still restates and another writer's same result does not. An assessment
+    # no record holds any more (an erasure purged it) is restated; an edge that names none
+    # (memory.link wrote it) is compared with the record this call superseded.
+    stated: dict[str, str | None] = {}  # the assessment each standing outcome names, by key
+    if input.status == "done":
+        for t in input.tests:
+            want, live = OUTCOME_RELATION[t.outcome], held.get(t.key, {})
+            if t.key in readable and want in live:
+                stated[t.key] = _assessment(live[want])
+    aid, after = done.record_fields[ASSESSMENT], _assessed(fields)
+    prior = done.prior_fields or {}
+    rerun = prior.get("status") == "done" and _assessed(prior) != after
+    known = {aid: after}  # what each assessment id stands for
+    if prior.get(ASSESSMENT):
+        known[prior[ASSESSMENT]] = _assessed(prior)
+    if unknown := {a for a in stated.values() if a is not None and a not in known}:
+        # Read sequentially, as the edges were: a lagging replica could miss a record.
+        with own_write_reads():
+            read = await assessed_fields(org, namespace, spec.schema, unknown)
+        known |= {a: _assessed(f) for a, f in read.items()}
+    restated = {k for k, a in stated.items() if (rerun if a is None else known.get(a) != after)}
     author, run_id = edge_author(), named(input.run_id) or SENTINEL
     rows: list[dict[str, Any]] = []
     written: list[str] = []
@@ -789,9 +807,7 @@ async def handle_experiment_record(input: ExperimentRecordInput) -> ExperimentRe
         if t.key not in readable:
             continue
         want, live = OUTCOME_RELATION[t.outcome], held.get(t.key, {})
-        if want in live and not (
-            input.status == "done" and _asserts_again(live[want], assessed, rerun)
-        ):
+        if want in live and t.key not in restated:
             # The edge stands. A hypothesis that does not read it, as after this call's
             # recompute failed once the edge landed, has its status set again.
             if not _reads_outcome(heads, t.key, key, want):
@@ -805,7 +821,7 @@ async def handle_experiment_record(input: ExperimentRecordInput) -> ExperimentRe
                 to_key=t.key,
                 relation=rel,
                 explanation="",
-                evidence=["experiment.record", *([assessed] if assessed else [])],
+                evidence=["experiment.record", f"{_ASSESSED}{aid}"],
                 confidence=1.0,
                 run_id=run_id,
                 tombstone=rel != want,

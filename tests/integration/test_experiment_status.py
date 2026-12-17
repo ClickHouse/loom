@@ -3,7 +3,8 @@
 `experiment.record` sets the status of each hypothesis it supports or refutes, naming
 the experiment, and its writer reads it at once; a later experiment's assessment wins. A
 `refutes` link sets it only from an experiment, the same link again assesses nothing anew,
-and one from a planned experiment counts once the experiment is recorded done. Deleting,
+nor does the same result recorded by another writer or at a moved experiment's key, and
+one from a planned experiment counts once the experiment is recorded done. Deleting,
 clearing, retiring or retyping the experiment opens the hypothesis again, and recording a
 deleted one again answers the status it sets; moving it keeps the status under the new key, and a
 moved refuted hypothesis stays refuted. Erasing the experiment's writer opens it again.
@@ -178,6 +179,46 @@ async def test_linking_an_evidence_edge_again_is_no_new_assessment(ns: _Caller) 
     out = await ns.call("memory.link", from_key=EXP, to_key=HYP, relation="supports")
     assert "status_set" not in out
     assert await ns.state() == ("refuted", later)
+
+
+async def _refuted_then_supported(ns: _Caller) -> str:
+    """H refuted by the experiment with result "p99 80 ms", then supported by a later
+    one, whose key it returns."""
+    await ns.hypothesis()
+    await ns.experiment(tests=[{"key": HYP, "outcome": "refutes"}], result="p99 80 ms")
+    later = "exp:latency-rerun"
+    await ns.experiment(later, name="latency rerun", tests=[{"key": HYP, "outcome": "supports"}])
+    assert await ns.state() == ("supported", later)
+    return later
+
+
+async def test_another_writer_recording_the_same_result_assesses_nothing_anew(
+    ns: _Caller,
+) -> None:
+    later = await _refuted_then_supported(ns)
+    tests = [{"key": HYP, "outcome": "refutes"}]
+    # Writer b records the experiment with writer a's result: the same assessment.
+    for agent in ("b", "a", "b"):
+        out = await ns.experiment(tests=tests, result="p99 80 ms", agent=agent)
+        assert out["edges_written"] == 0 and out["status_set"] == [], (agent, out)
+        assert await ns.state() == ("supported", later)
+    # Another result is a new assessment, declared now.
+    out = await ns.experiment(tests=tests, result="p99 95 ms", agent="b")
+    assert out["edges_written"] == 1
+    assert await ns.state() == ("refuted", EXP)
+
+
+async def test_a_moved_experiment_recorded_with_the_same_result_assesses_nothing_anew(
+    ns: _Caller,
+) -> None:
+    later = await _refuted_then_supported(ns)
+    moved = "exp:latency-run-2"
+    await ns.call("memory.move", from_key=EXP, to_key=moved)
+    assert await ns.state() == ("supported", later)
+    tests = [{"key": HYP, "outcome": "refutes"}]
+    out = await ns.experiment(moved, tests=tests, result="p99 80 ms")
+    assert out["edges_written"] == 0 and out["status_set"] == []
+    assert await ns.state() == ("supported", later)
 
 
 async def test_an_outcome_edge_from_a_planned_experiment_counts_once_it_is_done(

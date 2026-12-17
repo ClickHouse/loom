@@ -13,7 +13,7 @@ from typing import Any
 
 from server.core import usage_counters, write_deadline
 from server.core.ch import own_write_reads
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import end_of_second, naive_utc_now
 from server.core.errors import RequestDeadlineError, ValidationError
 from server.core.naming import named
 from server.embedding.documents import document_vectors
@@ -768,17 +768,18 @@ async def handle_memory_link(input: MemoryLinkInput) -> MemoryLinkOutput:
         # No evidence edge takes this path: a re-affirm of one is refused before any write.
         return plan.answer(out)
     if evidence and not input.tombstone:
-        # A re-link of a live evidence edge keeps when it was declared, as a watched edge's
-        # does (`upstream_settle.plan_link`): the status dates an assessment by it, and the
-        # same edge again is no new evidence. Read sequentially: a lagging replica could
-        # miss the edge a retry repeats.
+        # A re-link of a live evidence edge keeps the time the status dates its assessment
+        # by: the same edge again is no new evidence. An edge declared before the column
+        # (NULL) is dated at the end of its write's second (`kind_status._winners`), never
+        # at this write's. Read sequentially: a lagging replica could miss the edge a retry
+        # repeats.
         with own_write_reads():
             stored = await operator_edges.edge_rows_out(
                 input.org, input.namespace, [from_key], relations=[relation]
             )
         for r in stored:
             if r["to_key"] == to_key and r["tombstoned_at"] is None:
-                row["declared_at"] = r["declared_at"]
+                row["declared_at"] = r["declared_at"] or end_of_second(r["created_at"])
     await link_edge(row)
     if relation == "contradicts" and not input.tombstone and from_key != to_key:
         out.conflict_opened = await _open_conflict_for_edge(

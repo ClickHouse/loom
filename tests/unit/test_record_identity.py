@@ -400,24 +400,6 @@ def test_an_experiment_record_with_no_assessment_before_gets_a_new_one() -> None
     assert "assessment_id" not in json.loads(ch.inserts[0][1][0]["record_json"])
 
 
-class _ClosedCH(_KindCH):
-    """Holds each writer's record closed, as a delete of its kind row leaves it."""
-
-    async def query_one(self, sql, params=None):
-        return None if "status = 'active'" in sql else await super().query_one(sql, params)
-
-
-def test_a_deleted_experiments_closed_record_keeps_its_assessment() -> None:
-    # Recorded again with the same result after a delete: the edges standing from before
-    # name the closed record's assessment, which the new record keeps.
-    held = {("agent-a", "-", "-"): {**EXP_RECORD, "assessment_id": "a-1"}}
-    out = _kind_write("experiment", "agent-a", EXP_RECORD, _ClosedCH(held), EXP_FIELDS)
-    assert out.superseded_record_id == "" and out._fields["assessment_id"] == "a-1"
-    changed = {**EXP_RECORD, "result": "p99 95 ms"}
-    out = _kind_write("experiment", "agent-a", changed, _ClosedCH(held), EXP_FIELDS)
-    assert out._fields["assessment_id"] != "a-1"
-
-
 def test_memory_record_write_refuses_an_experiments_assessment_id() -> None:
     from server.core.errors import ValidationError
 

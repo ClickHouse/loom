@@ -671,7 +671,8 @@ async def _kind_records(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A kind's record retired with its writer's row, a decision's superseded once none of
     its rows stands, and the record a live decision writer holds; under Postgres, against
     the live writers the authority holds (one, and none: an empty typed array) and by the
-    server's send deadline."""
+    server's send deadline. The assessed fields of the experiment records holding some
+    assessment ids."""
     from server.core import rmt_carry
     from server.memory.store import pg_memory, records
 
@@ -697,6 +698,7 @@ async def _kind_records(ch: RecordingCH, c: dict[str, Any]) -> None:
     finally:
         pg_memory.live_kind_writers = real  # type: ignore[assignment]
         rmt_carry.measured_send_deadline = deadline  # type: ignore[assignment]
+    await records.assessed_fields(ORG, NS, "experiment", {"a1", "a2"}, ch=ch)
 
 
 async def _resting_pages(ch: RecordingCH, c: dict[str, Any]) -> None:
