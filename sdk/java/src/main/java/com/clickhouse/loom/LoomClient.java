@@ -423,12 +423,12 @@ public final class LoomClient {
   }
 
   /**
-   * This agent's threads with a live message in the last {@code windowDays} days (1-365), most
-   * recently active first: at most {@code limit} (1-200) after skipping {@code offset}.
+   * Every agent's threads with a live message in the last {@code windowDays} days (1-365), most
+   * recently active first: at most {@code limit} (1-200) after skipping {@code offset}. One
+   * agent's threads: {@link #conversationThreads(Map)} with an {@code agent}.
    */
   public ConversationThreadsResult conversationThreads(int windowDays, int limit, int offset) {
-    return conversationThreads(
-        Map.of("window_days", windowDays, "limit", limit, "offset", offset, "agent", agent));
+    return conversationThreads(Map.of("window_days", windowDays, "limit", limit, "offset", offset));
   }
 
   /**
@@ -438,6 +438,11 @@ public final class LoomClient {
   public ConversationThreadsResult conversationThreads(Map<String, ?> extra) {
     return ConversationThreadsResult.of(
         call("conversation.threads", body("conversation.threads", extra)));
+  }
+
+  /** The agent this client writes as. */
+  String agent() {
+    return agent;
   }
 
   /**

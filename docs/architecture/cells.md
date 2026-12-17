@@ -1328,10 +1328,13 @@ read-only scope, lists any tenancy row the directory does not place.
   503, never a partial answer, and on `workers.status` leaves the repositories out.
   With no org admitted it answers empty without reading further; `revocations` then
   lists only the rows that name no org, and `workers.status` its workers with no
-  repository. The text of a worker's pass on `workers.status`, and a namespace's rate
-  limit, name no org and hold for every org: the text is served, and the limit set, only
-  where every org of the namespace directory admits the subject
-  (`admin_routes.every_org_admits`). A platform-admin read that names no org is a call
+  repository. The text of a worker's pass on `workers.status`, a namespace's rate
+  limit, a subject's own revocation and cutoff on `revoke_subject`, and the cutoff of
+  each owner an `sso.adopt` links when it applies without `keep_tokens`, name no org and
+  hold for every org: the text is served, the limit set and the revocation or cutoff
+  written only where every org of the namespace directory admits the subject
+  (`admin_routes.every_org_admits`); an end user's key, `<org>/user:<id>`, names its org
+  and is decided there and revoked alone. A platform-admin read that names no org is a call
   in no one org, so it keeps the rows of a suspended org that admits the subject, and
   the same read naming that org answers 403 `ORG_SUSPENDED`. Only those with no verified
   principal (a sign-up, an agent claim, a signed push, a provider's redirect) check the

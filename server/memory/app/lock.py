@@ -46,6 +46,11 @@ def _actor(requested: str) -> str:
 async def _head(input: MemoryLockInput | MemoryUnlockInput) -> MemoryRow | None:
     import server.memory.store as memory_repo
 
+    # The caller's user's rows only, as memory.delete reads them: under `*` another user's
+    # newer row of the key is not the one locked or unlocked.
+    scope = user_scope(input.user_id)
+    if scope is None:
+        return None
     return await memory_repo.get_by_key(
         memory_repo.Identity(
             org=input.org,
@@ -57,9 +62,7 @@ async def _head(input: MemoryLockInput | MemoryUnlockInput) -> MemoryRow | None:
         input.memory_key,
         fresh=True,  # a lock follows a set; a replica-lag miss is not 'not found'
         strong=True,  # a lock built on a stale head erases a newer write
-        # The caller's user's rows only, as memory.delete reads them: under `*` another
-        # user's newer row of the key is not the one locked or unlocked.
-        scope=user_scope(input.user_id),
+        scope=scope,
     )
 
 

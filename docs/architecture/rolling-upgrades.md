@@ -8273,16 +8273,23 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      does not check this rule.
 
 422. **An MCP `initialize` sent with a verified token draws its caller's rate limit on
-     N, and a caller keeps a share of the kept agents** (`POST /mcp`; no migration, no
+     N, and a holder keeps a share of the kept agents** (`POST /mcp`; no migration, no
      stored form): N charges each `initialize` entry sent with a verified token to a
      slot of its subject's own and to its org's bucket in the `default` rate class,
      before it assigns a session id or keeps an agent, and past the limit answers that
      entry a JSON-RPC error whose `data` holds `code: "RATE_LIMITED"`, `retry_after_s`
-     and `status: 429`. An `initialize` sent with no verified token draws nothing. N
-     keeps for one caller the agents of at most a sixty-fourth of the cap of its session
-     agent cache, and at least one (64 at the default cap), and drops that caller's own
-     least recently used sessions first. A session whose kept agent was dropped writes
-     as the agent its id names, else the default agent. The limiter's buckets are where
+     and `status: 429`. An `initialize` sent with no verified token draws nothing. A
+     holder is the token's org claim, the root of its chain (the person at the root of a
+     token, or the workload trust of an agent: the first of its `parent_subjects`, else
+     its `creator` claim, else its subject) and the end user it is pinned to: under the
+     same org claim a person's own token and every token minted from it are one, and so
+     are the agents of one workload trust. N keeps for one holder the agents of at most a
+     sixty-fourth of the cap of its session agent cache, and at least one (64 at the
+     default cap, which `LOOM_PROCESS_CACHE_ENTRIES` sets for `transport.mcp_agents`),
+     and drops that holder's own least recently used sessions first, so the agents of
+     one workload trust keep one share between them. A session whose kept agent was
+     dropped writes as the agent its id names, else the default agent, and one under an
+     id the server assigned loses nothing. The limiter's buckets are where
      the tool calls' buckets are and the kept agents are each process's own, so an
      `initialize` is charged and bounded by the process that answers it. A client that
      is refused sends `initialize` again after `retry_after_s`. No fleet gate, and a
@@ -8602,7 +8609,25 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      `tests/integration/test_erasure_legal_holds.py` check N's side; the mixed-version
      gate does not check this rule.
 
-437. **A call names a namespace of at most 128 characters and an org of at most 2,048
+437. **A subject's revocation is written for a caller every org admits**
+     (`POST /v1/admin/revoke_subject` and `POST /v1/admin/sso.adopt`; no migration): N
+     writes a subject's own revocation and its operator cutoff, which hold in every
+     org, only for a caller every org admits, and with auth off. Any other token
+     caller answers 403 `AUTH_INSUFFICIENT`, the same for every subject, and nothing
+     is written; the orgs or a decision that cannot be read answer 503. An end user's
+     key, `<org>/user:<id>`, is decided in the org it names and, on N, revoked alone;
+     N-1 also revokes the spellings the directory of that org pairs with it. An
+     `sso.adopt` with `apply` and without `keep_tokens` writes that cutoff for each
+     owner it links: N-1 applies it for a caller the orgs of its accounts admit, and N
+     only for a caller every org admits, answering any other the 403 before the plan
+     is read. A call is answered by the build of the replica it reaches, so this
+     holds for every call once every replica runs N. Both builds write rows of one
+     form and nothing else is stored, so a rollback needs no step.
+     `tests/unit/test_admin_revoke_subject.py` and
+     `tests/unit/test_admin_writes_answer_as_for_no_row.py` check N's side, and the
+     mixed-version gate does not check this rule.
+
+438. **A call names a namespace of at most 128 characters and an org of at most 2,048
      bytes** (no migration, no stored form): while both builds serve, an N-1 server
      admits a call that names a longer one and stores rows under it; N refuses the call
      (422 `VALIDATION_FAILED`), serves no call that names such a namespace or org, and

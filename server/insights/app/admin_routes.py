@@ -1412,10 +1412,10 @@ async def every_org_admits(info: AuthInfo | None) -> bool:
     """Whether every org of the namespace directory admits the subject the token acts for
     (`admitted_orgs`, whose verdict of each org this is); True with auth off, where there
     is no subject to check. What names no org and holds for every org, the text of a
-    worker's pass and a namespace's rate limit, is served or set only where this passes.
-    The orgs are asked `_ORG_CHECKS_AT_ONCE` at a time, and none after one that refuses.
-    The first check that cannot be read raises its 503, and so does a directory that
-    cannot be read."""
+    worker's pass, a namespace's rate limit and a subject's revocation, is served, set or
+    written only where this passes. The orgs are asked `_ORG_CHECKS_AT_ONCE` at a time,
+    and none after one that refuses. The first check that cannot be read raises its 503,
+    and so does a directory that cannot be read."""
     if info is None:
         return True
     try:
