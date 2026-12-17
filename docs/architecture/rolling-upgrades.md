@@ -590,7 +590,9 @@ full stop covers it.
       Name left empty, `loom token create` without `--name`). N has no
       `/v1/me/setup/mcp_config`, which N-1's dashboard calls. N refuses `saves_to` beside
       `*` and a collection before `*`, which N-1 mints (dropping `saves_to`). A retry once
-      the rollout ends works.
+      the rollout ends works. N also refuses a `roles` entry of `admin/token.mint` that is
+      not `viewer`, `writer` or `admin` as written, which N-1 serves; the name as written
+      works on both builds.
     - _A mint N-1 accepts._ A named list mint is saved by N-1, which answers without
       `saves_to`, `mcp_url`, `reads_everything`, `roles` and `clients`; N's dashboard
       fills those from the page (its own `/mcp`, the claim) and shows the token. A list

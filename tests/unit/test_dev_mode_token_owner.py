@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from server.auth.jwt import mint_token
 from server.operations.base import Role
 from server.settings import settings
+from tests.unit.claims_fake import MemoryClaims
 from tests.unit.revocation_fakes import revocation_read
 
 
@@ -445,10 +446,12 @@ OTHER_SPELLINGS = [
     ["WRITER"],
     [" writer "],
     ["writer\t"],
+    ["ADMIN"],
+    [" viewer "],
     ["admin", " Writer "],
     ["viewer", "WRITER"],
     # U+0131 upper-cases to I and lower-cases to itself.
-    ["wrıter"],
+    ["wr\u0131ter"],
 ]
 
 
@@ -459,21 +462,28 @@ def _role_refused_and_nothing_saved(
     namespaces: list[str],
     headers: dict[str, str],
 ) -> None:
+    from server.auth import grant_claims
     from server.auth import jwt as jwt_mod
 
     claims: dict[str, Any] = {}
     monkeypatch.setattr(jwt_mod, "mint_token", lambda **kw: claims.update(kw) or "jwt")
+    # Each name the mint claims, recorded by the stand-in the claim is taken through.
+    name_claims = MemoryClaims()
+    monkeypatch.setattr(grant_claims, "take", name_claims.take)
     body = {"name": "ci-bot", "org": "acme", "namespaces": namespaces, "roles": roles}
     r = client.post("/v1/admin/token.mint", json=body, headers=headers)
     assert r.status_code == 422, r.text
     assert r.json()["detail"]["code"] == "VALIDATION_FAILED"
     assert r.json()["detail"]["message"].startswith("unknown role ")
     store = client.app.state.token_store
+    # Refused before the name is claimed.
+    assert name_claims.taken == []
     assert claims == {} and store.writes == [] and store.rows == {}
-    # The name is not taken: the role as written mints under it.
+    # The name is not taken: the role as written mints under it, and claims it once.
     r = client.post("/v1/admin/token.mint", json={**body, "roles": ["writer"]}, headers=headers)
     assert r.status_code == 200, r.text
     assert claims["roles"] == ["writer"] and list(store.rows) == [("acme", "ci-bot")]
+    assert len(name_claims.taken) == 1
 
 
 @pytest.mark.parametrize("namespaces", [["home"], ["home", "*"]])
