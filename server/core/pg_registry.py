@@ -541,7 +541,8 @@ async def write(
     them, at the end of the enclosing `landing` block if any. `grants`: the claim cap reads
     account ties from these rows, so the org's grant maps and policy move in the same
     transaction, where ClickHouse-only calls `grant_cache.changed` after its insert.
-    `beside(conn)`: more statements that commit with the rows (a namespace's types)."""
+    `beside(conn)`: statements that commit with the rows, there for the types a register
+    declares (`namespace._write_registered`)."""
     if not rows:
         return
     async with grant_cache.writing() as w:

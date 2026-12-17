@@ -1,10 +1,11 @@
-"""A namespace's memory types in their Postgres table (`server.core.pg_namespace_types`), on a
-database of the test's own (LOOM_PG_DSN) with the test ClickHouse (LOOM_CH_*):
-`namespace.register`'s write commits the types with the namespace's row, the type reads,
-the conflict threshold and a new row's expiry answer from Postgres, a type Postgres cannot
-store rolls the namespace's row back, a restore, an export and an import carry the types
-through Postgres, the upgrade's copy takes ClickHouse's rows but those of an org deleting,
-and none of these paths sends a ClickHouse statement naming the table."""
+"""A namespace's memory types in their Postgres table (`server.core.pg_namespace_types`), on
+a database of the test's own (LOOM_PG_DSN) with the test ClickHouse (LOOM_CH_*):
+`namespace.register`'s write commits the types with the namespace's row, the type reads, the
+conflict threshold and a new row's expiry answer from Postgres, a memory.set whose type read
+fails answers 503 and commits no row, a type Postgres cannot store rolls the namespace's row
+back, a restore, an export and an import carry the types through Postgres, the upgrade's
+copy takes ClickHouse's rows but those of an org deleting, a type with a NUL among them, and
+none of these paths sends a ClickHouse statement naming the table."""
 
 from __future__ import annotations
 
@@ -163,6 +164,42 @@ async def test_register_commits_the_types_and_every_read_answers_from_postgres(
     assert sent and not [r for r in sent if "loom.namespace_types" in r["tables"]], sent
 
 
+async def test_a_memory_set_whose_type_read_fails_answers_503_and_commits_no_row(
+    dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A new row takes its expiry from its type: with the type unread the whole memory.set
+    answers 503 OVERLOADED, and Postgres holds no row of it. Its ClickHouse reads answer,
+    through this process's client as a server's, so only the type read stops it."""
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app import after_write
+    from server.memory.app.write import handle_memory_set
+
+    async def busy(*args: Any) -> Any:
+        raise pg.PgPoolBusyError("every pooled Postgres connection of this process is in use")
+
+    org = unique_org("types-busy")
+    monkeypatch.setattr(pg_namespace_types, "row", busy)
+    written = MemorySetInput(
+        org=org,
+        namespace="team",
+        agent="a",
+        memory_key="k",
+        memory_type="fact",
+        value="the deploy window is friday",
+    )
+    process = ch.get_client()
+    await process.connect()
+    try:
+        with pytest.raises(pg.PgPoolBusyError) as e:
+            await handle_memory_set(written)
+    finally:
+        await after_write.drain(timeout_s=60)
+        await process.disconnect()
+    assert (e.value.status_code, e.value.code) == (503, "OVERLOADED")
+    for table in ("memory_current", "memory_revisions"):
+        assert not await _fetch(dsn, f"SELECT 1 FROM loom.{table} WHERE org = $1", org), table
+
+
 async def test_a_type_postgres_cannot_store_rolls_the_namespace_row_back(
     dsn: str, client: CHClient
 ) -> None:
@@ -235,11 +272,15 @@ async def test_a_restore_an_export_and_an_import_carry_the_types_through_postgre
 
 
 async def test_the_copy_takes_the_clickhouse_rows_but_those_of_an_org_deleting(
-    dsn: str, client: CHClient
+    dsn: str, client: CHClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # One row a page, so each is the last of a full page and its key the stored cursor.
+    monkeypatch.setattr(namespace_types, "_COPY_PAGE", 1)
     kept, leaving = unique_org("types-copy"), unique_org("types-leaving")
     rows = [_type(org, "team", "fact") for org in (kept, leaving)]
     rows.append(_type(kept, "team", "note", dedup_threshold=None, conflict_policy=""))
+    # A type ClickHouse-only registered with a NUL, which a jsonb cursor cannot hold raw.
+    rows.append(_type(kept, "team", "odd\x00"))
     await client.insert("loom.namespace_types", rows, settings=_SYNC)
     await _fetch(
         dsn,
@@ -248,8 +289,9 @@ async def test_the_copy_takes_the_clickhouse_rows_but_those_of_an_org_deleting(
     )
     try:
         step = boot.MODE_STEPS[boot.COPY_TYPES](client, Unfinished())
-        assert await mode_steps.run_once(boot.COPY_TYPES, step) >= 2
-        assert await _types(dsn, kept, "team") == [_stored(rows[0]), _stored(rows[2])]
+        assert await mode_steps.run_once(boot.COPY_TYPES, step) >= 3
+        odd = _stored({**rows[3], "memory_type": "odd"})
+        assert await _types(dsn, kept, "team") == [_stored(rows[0]), _stored(rows[2]), odd]
         assert await _types(dsn, leaving, "team") == []
         # A second boot finds the step passed.
         again = boot.MODE_STEPS[boot.COPY_TYPES](client, Unfinished())

@@ -113,9 +113,9 @@ class _Conn:
         if sql.startswith("INSERT INTO loom.namespaces "):
             self.db.log.append("namespaces")
             return "INSERT 0 1"
-        assert sql in (pg_namespace_types._PUT, pg_namespace_types._COPY), sql
+        assert sql in (pg_namespace_types._PUT, pg_namespace_types._ADD), sql
         self.replace = sql == pg_namespace_types._PUT
-        self.db.log.append("put" if self.replace else "copy")
+        self.db.log.append("put" if self.replace else "add")
         added = 0
         for values in zip(*args, strict=True):
             row = dict(zip(pg_namespace_types.COLUMNS, values, strict=True))
@@ -199,12 +199,13 @@ def _done(cfg: WriteConfig) -> asyncio.Future[WriteConfig]:
     return task
 
 
-async def test_a_failed_type_read_refuses_the_expiry_and_so_the_write(
+async def test_a_failed_type_read_refuses_the_expiry(
     db: _Postgres, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The type's retention_days sets a new row's expiry: a busy pool answers 503 OVERLOADED
     before the row is built, both when the prefetch failed and the expiry reads the type
-    again and when the prefetch read another type (a retype)."""
+    again and when the prefetch read another type (a retype). The integration test sends a
+    whole memory.set and finds no row committed."""
     db.rows[("acme", "team", "fact")] = _type("acme", "team", "fact")
     _namespace_reads(monkeypatch)
     db.busy = True
@@ -239,7 +240,9 @@ async def test_a_failed_threshold_or_policy_read_falls_back_to_the_namespace(
     assert events == ["peer"]
 
 
-def test_clickhouse_only_falls_back_on_every_failed_read(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_clickhouse_only_falls_back_on_every_failed_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Main's behaviour, kept: a failed ClickHouse read is the empty row everywhere, the
     expiry path included, and no Postgres statement is sent."""
 
@@ -262,14 +265,9 @@ def test_clickhouse_only_falls_back_on_every_failed_read(monkeypatch: pytest.Mon
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(pg, "fetch", refused)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
-
-    async def run() -> None:
-        assert await namespace_types.get_type_config("a", "n", "fact") == namespace_types._EMPTY
-        assert await namespace_types.list_type_configs("a", "n") == []
-        cfg = WriteConfig()
-        assert await write._set_expiry(_new_row(), None, _done(cfg), "fact") is None
-
-    asyncio.run(run())
+    assert await namespace_types.get_type_config("a", "n", "fact") == namespace_types._EMPTY
+    assert await namespace_types.list_type_configs("a", "n") == []
+    assert await write._set_expiry(_new_row(), None, _done(WriteConfig()), "fact") is None
     flat = [" ".join(sql.split()) for sql in ch.sql]
     assert flat == [_CH_TYPE, _CH_TYPES, _CH_TYPE]
 
@@ -371,14 +369,16 @@ async def test_a_restore_writes_the_payloads_types_in_postgres(db: _Postgres) ->
 async def test_an_import_carries_the_types_into_postgres(
     db: _Postgres, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The types the target holds are read from Postgres and left as they are; the others
-    land there with the bundle's times. The other carried tables stay in ClickHouse."""
+    """The types land in Postgres with the bundle's times, in one insert that leaves each
+    type the target holds as it is, with no read first. The other carried tables stay in
+    ClickHouse."""
     from server.cli import instance_import as imp
     from server.cli.instance_plan import NsDecision
 
     db.rows[("t", "team", "held")] = _type("t", "team", "held", retention_days=1)
     queried: list[str] = []
     inserted: list[str] = []
+    counted: list[tuple[str, int]] = []
 
     async def query_all(sql: str, params: dict[str, Any]) -> list[Any]:
         queried.append(sql.split("FROM loom.", 1)[1].split()[0])
@@ -402,15 +402,16 @@ async def test_an_import_carries_the_types_into_postgres(
         bundle=SimpleNamespace(records=lambda t: iter(records[t])),
         types={"namespace_policies": {"org": "String", "namespace": "String"}},
         subject=lambda org, s: s,
-        count=lambda *_: None,
+        count=lambda d, table, n: counted.append((table, n)),
     )
     await imp._carry(run, NsDecision("s", "n", "t", "team", "create"))
     assert queried == ["namespace_policies", "namespace_guides", "entity_decisions"]
     assert inserted == ["loom.namespace_policies"]
+    assert db.log == ["begin", "add", "commit"]
+    assert counted == [("namespace_types", 1), ("namespace_policies", 1)]
     assert db.rows[("t", "team", "held")]["retention_days"] == 1
     fact = db.rows[("t", "team", "fact")]
     assert fact["created_at"] == fact["updated_at"] == _AT.replace(tzinfo=UTC)
-    assert ("list", "t", "team") in db.log and db.log.count("put") == 1
 
 
 # -- the upgrade's copy -----------------------------------------------------------------------
@@ -427,14 +428,14 @@ class _ClickHouse:
         assert "FROM loom.namespace_types FINAL" in sql
         assert "ORDER BY org, namespace, memory_type" in sql
         self.reads.append(params)
-        after = (params["o"], params["ns"], params["mt"]) if "o" in params else ("",)
+        after = (params["o"], params["ns"], params["mt"])
         found = [r for r in self.rows if (r["org"], r["namespace"], r["memory_type"]) > after]
         return found[: params["n"]]
 
 
 async def _run(step: Any, db: _Postgres) -> int:
-    """The pages of a step as `mode_steps.run_once` runs them, each in a transaction, the
-    cursor through JSON as the pass row keeps it."""
+    """The pages of a step as `mode_steps.run_once` runs them, each in a transaction that
+    stores its cursor in a jsonb column."""
     after, copied = None, 0
     while True:
         read = await step.page(after)
@@ -443,7 +444,8 @@ async def _run(step: Any, db: _Postgres) -> int:
                 copied += await read.insert(conn)
         if read.last is None:
             return copied
-        after = list(read.last)
+        assert not pg.unstorable(read.last)  # jsonb refuses a NUL
+        after = read.last
 
 
 async def test_the_copy_leaves_out_the_orgs_deleting_or_deleted(
@@ -476,8 +478,8 @@ async def test_the_copy_leaves_out_the_orgs_deleting_or_deleted(
     assert db.rows[("acme", "b", "fact")]["created_at"] == _AT.replace(tzinfo=UTC)
     assert db.rows[("zeta", "a", "fact")]["retention_days"] == 99
     # A cursor past each full page, and the retired orgs asked of each page's orgs.
-    assert [(r.get("o"), r.get("ns"), r.get("mt")) for r in ch.reads] == [
-        (None, None, None),
+    assert [(r["o"], r["ns"], r["mt"]) for r in ch.reads] == [
+        ("", "", ""),
         ("acme", "a", "note"),
         ("gone", "a", "fact"),
         ("zeta", "a", "fact"),
@@ -490,12 +492,27 @@ async def test_the_copy_leaves_out_the_orgs_deleting_or_deleted(
     ]
 
 
-async def test_a_copy_of_nothing_inserts_nothing(db: _Postgres) -> None:
-    async def none_retired(orgs: list[str]) -> list[str]:
-        return []
+async def test_a_memory_type_with_a_nul_ends_a_page_and_the_copy_goes_on(
+    db: _Postgres, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(namespace_types, "_COPY_PAGE", 2)
+    # A type ClickHouse-only registered with a NUL, last of the first full page.
+    ch = _ClickHouse(
+        [_type("acme", "a", "fact"), _type("acme", "a", "n\x00te"), _type("zeta", "a", "fact")]
+    )
+    copied = await _run(namespace_types.copy_step(ch, _none_retired), db)
+    assert copied == 3
+    assert sorted(db.rows) == [("acme", "a", "fact"), ("acme", "a", "nte"), ("zeta", "a", "fact")]
+    assert [r["mt"] for r in ch.reads] == ["", "n\x00te"]
 
-    assert await _run(namespace_types.copy_step(_ClickHouse([]), none_retired), db) == 0
+
+async def test_a_copy_of_nothing_inserts_nothing(db: _Postgres) -> None:
+    assert await _run(namespace_types.copy_step(_ClickHouse([]), _none_retired), db) == 0
     assert db.rows == {}
+
+
+async def _none_retired(orgs: list[str]) -> list[str]:
+    return []
 
 
 # -- the table --------------------------------------------------------------------------------
