@@ -21,7 +21,7 @@ from server.auth import authz
 from server.auth.authz import unwielded_note
 from server.core import pg
 from server.core.ch import set_query_tag
-from server.core.errors import AuthInsufficientError
+from server.core.errors import AuthInsufficientError, BackendUnavailableError, LoomServerError
 from server.core.logging_config import log_value
 from server.core.naming import RESERVED_REFUSED, is_reserved_name
 from server.core.paths import MIGRATIONS_DIR
@@ -265,8 +265,8 @@ async def admin_workers_status(
     A pass runs for every org, so the text it wrote can name any of them: `last_error`,
     `namespace` and the strings of `last_outcome` and `detail` are served where every org
     of the namespace directory admits the subject the token acts for, and with auth off.
-    Any other caller, and every caller while the orgs or one org's decision cannot be
-    read, gets each row without `last_error` and `namespace`, with `last_outcome` and
+    Any other caller, and every token caller while the orgs or one org's decision cannot
+    be read, gets each row without `last_error` and `namespace`, with `last_outcome` and
     `detail` cut to their numbers and flags; `last_error_kind`, the state and the counts
     are served to every caller.
     """
@@ -732,8 +732,8 @@ async def admin_ratelimit_set(
     A namespace override names no org: it applies to the namespace of that name in every
     org. It is installed or removed with auth off, or by a caller every org of the
     namespace directory admits; any other caller answers 403 `AUTH_INSUFFICIENT`, the
-    same for every name, and a decision that cannot be read answers 503. An org override
-    is decided in the org its body names.
+    same for every name, and the orgs or a decision that cannot be read answer 503. An
+    org override is decided in the org its body names.
     """
     from server.core import runtime_overrides as ro
     from server.core.ratelimit import Limit, get_limiter
@@ -1402,11 +1402,24 @@ async def every_org_admits(info: AuthInfo | None) -> bool:
     (`admitted_orgs`, whose verdict of each org this is); True with auth off, where there
     is no subject to check. What names no org and holds for every org, the text of a
     worker's pass and a namespace's rate limit, is served or set only where this passes.
-    The first check that cannot be read raises its 503."""
+    The orgs are asked `_ORG_CHECKS_AT_ONCE` at a time, and none after one that refuses.
+    The first check that cannot be read raises its 503, and so does a directory that
+    cannot be read."""
     if info is None:
         return True
-    orgs = set(await admin_repo.directory_orgs())
-    return len(await admitted_orgs(info, orgs)) == len(orgs)
+    try:
+        orgs = sorted(set(await admin_repo.directory_orgs()))
+    except LoomServerError:
+        raise
+    except Exception as e:  # whatever failed: answered as a decision that cannot be read
+        raise BackendUnavailableError(
+            "the orgs of the namespace directory cannot be read yet"
+        ) from e
+    for start in range(0, len(orgs), _ORG_CHECKS_AT_ONCE):
+        batch = orgs[start : start + _ORG_CHECKS_AT_ONCE]
+        if len(await admitted_orgs(info, batch)) != len(batch):
+            return False
+    return True
 
 
 async def hidden_namespaces(

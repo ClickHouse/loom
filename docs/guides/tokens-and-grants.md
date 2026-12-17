@@ -967,9 +967,9 @@ platform admin does the same from anywhere with `POST /v1/admin/revoke_subject`
 the revocations with `GET /v1/admin/revocations`, narrowed to one subject with
 `?subject=<subject>`. The route leaves out a row that names an org that refuses the caller
 (an org admin removal there, or a revocation of one of its end users) and a row of a bot
-registered in such an org, or of one of the bot's agents; a revoked service account's row
-(`sa:<name>-<6 hex>`) names no org and is listed. `loom revoke-token --list` on the host
-lists every row.
+registered in such an org, or of one of the bot's agents, whether the row's key or its
+revoker names the bot; a revoked service account's row (`sa:<name>-<6 hex>`) names no org
+and is listed. `loom revoke-token --list` on the host lists every row.
 
 Every process that verifies tokens keeps its own copy of the set, loaded at start-up and
 refreshed every `LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS` (default 30 s), so a revocation

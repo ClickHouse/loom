@@ -1484,6 +1484,9 @@ _ORG_OPTIONAL = {
     "/v1/auth/agent-signup POST": _SIGN_UP,
     "/v1/auth/self-signup POST": _SIGN_UP,
 }
+# The routes that serve or set what names no org and holds for every org (the text of a
+# worker's pass, a namespace's rate limit): only where every org admits the caller.
+_WHERE_EVERY_ORG_ADMITS = {"/v1/admin/ratelimit.set POST", "/v1/admin/workers.status GET"}
 
 
 def _routes(routes: list[Any], prefix: str = "") -> list[tuple[str, str]]:
@@ -1609,6 +1612,12 @@ def _assert_every_route_is_tenancy_checked_or_org_free() -> None:
     )
     unchecked = [key for key in every if not _checks(endpoints[key], {"admitted_orgs"})]
     assert not unchecked, f"these routes read every org but keep to none: {unchecked}"
+    unasked = [
+        key
+        for key in sorted(_WHERE_EVERY_ORG_ADMITS)
+        if not _checks(endpoints[key], {"every_org_admits"})
+    ]
+    assert not unasked, f"these routes hold for every org but ask not every org: {unasked}"
     # The tests that read every org with an org refusing the admin drive each such route.
     from tests.unit import test_admin_listings_keep_to_admitted_orgs as listings
 

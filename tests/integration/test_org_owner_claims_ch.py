@@ -171,9 +171,10 @@ async def test_removing_an_org_admin_ends_only_that_orgs_org_admin_tokens() -> N
 
 async def test_a_bots_revocations_follow_the_org_of_its_registry_row() -> None:
     """A bot's revocation keys name no org: the listing reads the org from the registry
-    row of the bot the subject names. Fails when a listing kept to another org lists a
-    row of the bot or of its agent, when one kept to the bot's org leaves it out, or
-    when an `sa:` subject the registry holds no row for is left out of any listing."""
+    row of the bot the subject names, and of the bot that revoked a row. Fails when a
+    listing kept to another org lists a row of the bot or of its agent, or one either of
+    them revoked; when one kept to the bot's org leaves such a row out; or when an `sa:`
+    subject the registry holds no row for is left out of any listing."""
     org, other = unique_org("botrows"), unique_org("other")
     name = f"ci-{uuid.uuid4().hex[:10]}"
     bot = account_admin.bot_from(
@@ -193,6 +194,17 @@ async def test_a_bots_revocations_follow_the_org_of_its_registry_row() -> None:
         assert await revocation.list_active(sub, orgs=[other]) == []
         listed = await revocation.list_active(sub, orgs=[org])
         assert [(r["kind"], r["jti"]) for r in listed] == [(kind, sub)]
+    # A token its holder ends is keyed by the token's id and names the holder as its
+    # revoker: the row follows the org of that bot as a row whose key names the bot does.
+    for by in (subject, agent):
+        ended = f"jti-{uuid.uuid4().hex}"
+        await revocation.revoke(ended, reason="logout", revoked_by=by)
+        assert await revocation.named_orgs(ended) == [org]
+        assert await revocation.list_active(ended, orgs=[other]) == []
+        listed = await revocation.list_active(ended, orgs=[org])
+        assert [(r["kind"], r["jti"], r["revoked_by"]) for r in listed] == [
+            ("revocation", ended, by)
+        ]
     # A person's own token is `sa:<name>-<6 hex>`, a name no bot takes: it names no org.
     own = f"sa:{name}-1a2b3c"
     await revocation.revoke(own, revoked_by="admin:ops")

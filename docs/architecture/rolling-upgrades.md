@@ -7945,16 +7945,19 @@ writes those tables in ClickHouse as before.
 408. **A platform-admin route names no org that refuses its caller** (no migration):
      N's `workers.status` serves the text of a worker's pass (`last_error`, `namespace`
      and the strings of `last_outcome` and `detail`) where every org of the namespace
-     directory admits the caller, and each worker's state, failure class, counts and
-     outcome numbers to every caller. N's `revocations` leaves out the rows of a bot, and
-     of its agents, registered in an org that refuses the caller. N's `bots.disable`,
-     `bots.provision_agent`, `sso.unlink`, `sso.password_link` and `sso.adopt` answer a
-     row found by name in such an org as a name nobody holds, and its `bots.create` over
-     a name held there answers a 403 that names the bot alone. N's `ratelimit.set` sets a
-     namespace's limit, which applies to that name in every org, only for a caller every
-     org admits. A call is answered by the build of the replica it reaches, so each of
-     these holds for every call once every replica runs N. Nothing is stored, so a
-     rollback needs no step. `tests/unit/test_admin_listings_keep_to_admitted_orgs.py` and
+     directory admits the caller, and with auth off, and each worker's state, failure
+     class, counts and outcome numbers to every caller. N's `revocations` leaves out the
+     rows of a bot, and of its agents, registered in an org that refuses the caller, and
+     the rows such a bot or agent revoked. N's `bots.disable`, `bots.provision_agent`,
+     `sso.unlink`, `sso.password_link` and `sso.adopt` answer a row found by name in such
+     an org as a name nobody holds, and its `bots.create` over a name held there answers
+     a 403 that names the bot alone. The 422 of N's `bots.create` and `sso.link` names
+     another trust or account only where its org admits the caller. N's `ratelimit.set`
+     sets a namespace's limit, which applies to that name in every org, only for a caller
+     every org admits, and with auth off. A call is answered by the build of the replica
+     it reaches, so each of these holds for every call once every replica runs N. Nothing
+     is stored, so a rollback needs no step.
+     `tests/unit/test_admin_listings_keep_to_admitted_orgs.py` and
      `tests/unit/test_admin_writes_answer_as_for_no_row.py` check N's side, and the
      mixed-version gate does not check this rule.
 

@@ -190,19 +190,27 @@ _KEYS = (
 _OF_A_BOT = frozenset(key for key, org in _KEYS if org and "sa:" in key.lower())
 
 
-def _stored(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, keys: Any = _KEYS) -> KeptCH:
+def _stored(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    keys: Any = _KEYS,
+    *,
+    by: dict[str, str] | None = None,
+    bots: Any = _BOTS,
+) -> KeptCH:
     """`loom.revoked_tokens` holding one unexpired row per key, each a second newer than
-    the one before it, and the bot registry holding the bots of `_BOTS`, as the client
-    the revocation reads use."""
+    the one before it and revoked by `by`'s value for its key (an admin, for a key `by`
+    does not hold), and the bot registry holding `bots`, as the client the revocation
+    reads use."""
     kept = KeptCH(tmp_path, ddl("revoked_tokens"), ddl("machine_identities"))
-    bots = [{"name": name, "org": org, "active": 1, "version": 1} for name, org in _BOTS]
-    asyncio.run(kept.insert("loom.machine_identities", bots))
+    registry = [{"name": name, "org": org, "active": 1, "version": 1} for name, org in bots]
+    asyncio.run(kept.insert("loom.machine_identities", registry))
     rows = [
         {
             "jti": key,
             "revoked_at": f"2026-01-01 00:00:{second:02d}.000",
             "expires_at": "2105-01-01 00:00:00.000",
-            "revoked_by": "admin:ops",
+            "revoked_by": (by or {}).get(key, "admin:ops"),
             "version": second + 1,
         }
         for second, (key, _) in enumerate(keys)
@@ -545,6 +553,131 @@ def test_named_orgs_include_the_org_of_each_bot_subject(
     assert sorted(asyncio.run(revocation.named_orgs())) == ["acme", "globex"]
 
 
+# Rows whose key names no bot, oldest first: (key, who revoked it, the org of the registered
+# bot the revoker is, '' for none). A bot and an agent that end their own token store its
+# id as the key and their subject as the revoker; an admin route stores `admin:` and an
+# op `process:` before the subject of the bot that called it.
+_REVOKED_BY = (
+    ("jti-1", "admin:ops", ""),
+    ("jti-acme", "sa:acme-ci", "acme"),
+    ("jti-globex", "sa:globex-ci", "globex"),
+    ("jti-agent", "sa:globex-old:builder", "globex"),
+    ("jti-case", "SA:Globex-CI", "globex"),
+    ("ann@acme.example", "admin:sa:globex-ci", "globex"),
+    (_OA + "acme/al@acme.example", "process:sa:globex-ci", "globex"),
+    # A person's own token is no registered bot's, and a session's row names no subject.
+    ("jti-own", "sa:deploy-1a2b3c", ""),
+    ("jti-2", "oauth", ""),
+)
+
+
+def _revokers(answer: Any) -> list[str]:
+    """Who revoked each listed row, in the answer's order."""
+    assert answer.status_code == 200, answer.text
+    return [r["revoked_by"] for r in answer.json()["revocations"]]
+
+
+def _stored_by(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rows: Any = _REVOKED_BY) -> None:
+    _stored(
+        tmp_path,
+        monkeypatch,
+        [(key, "") for key, _, _ in rows],
+        by={key: by for key, by, _ in rows},
+    )
+
+
+@needs_clickhouse
+def test_revocations_leave_out_a_row_a_refusing_orgs_bot_revoked(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when a row whose revoker is a bot registered in an org that refuses the
+    caller, or one of its agents, is listed: under a token id, a person's subject or an
+    org admin removal of an admitting org, in any letter case, after `admin:` or
+    `process:`; when a row an admitting org's bot revoked is left out; or when the rows
+    are left out after `limit` is applied."""
+    _stored_by(tmp_path, monkeypatch)
+    asked = _refusing(monkeypatch, "globex")
+    answer = _client().get("/v1/admin/revocations", headers=_as_admin())
+    kept = [by for _, by, org in reversed(_REVOKED_BY) if org in ("", "acme")]
+    assert _revokers(answer) == kept == ["oauth", "sa:deploy-1a2b3c", "sa:acme-ci", "admin:ops"]
+    assert "globex" not in answer.text.lower()
+    # The org of a revoker's bot is asked as the org a key names is.
+    assert asked == [None, "acme", "globex"]
+    assert sorted(asyncio.run(revocation.named_orgs())) == ["acme", "globex"]
+
+    # The three newest of the rows left: five newer rows name a bot of the refusing org.
+    page = _client().get("/v1/admin/revocations?limit=3", headers=_as_admin())
+    assert _revokers(page) == kept[:3]
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("auth", [True, False])
+def test_revocations_list_a_row_a_bot_revoked_where_its_org_admits_the_caller(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, auth: bool
+) -> None:
+    """Fails when a row a registered bot revoked is left out for a caller every org
+    admits, whose listing asks the org of each revoker's bot, or with auth off."""
+    monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: auth)
+    _stored_by(tmp_path, monkeypatch)
+    asked = _refusing(monkeypatch)
+    answer = _client().get("/v1/admin/revocations", headers=_as_admin() if auth else {})
+    assert _revokers(answer) == [by for _, by, _ in reversed(_REVOKED_BY)]
+    assert asked == ([None, "acme", "globex"] if auth else [])
+
+
+@needs_clickhouse
+def test_revocations_of_a_deployment_with_one_org_list_the_rows_its_bots_revoked(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when a deployment whose bots are all of one org, which admits the caller,
+    lists fewer rows than it stores."""
+    rows = (
+        ("jti-1", "admin:ops"),
+        ("jti-acme", "sa:acme-ci"),
+        ("sa:acme-ci", "admin:sa:acme-ci"),
+        ("jti-own", "sa:deploy-1a2b3c"),
+    )
+    _stored(
+        tmp_path,
+        monkeypatch,
+        [(key, "") for key, _ in rows],
+        by=dict(rows),
+        bots=(("acme-ci", "acme"),),
+    )
+    asked = _refusing(monkeypatch)
+    answer = _client().get("/v1/admin/revocations", headers=_as_admin())
+    assert _revokers(answer) == [by for _, by in reversed(rows)]
+    assert asked == [None, "acme"]
+
+
+@needs_clickhouse
+def test_the_listing_reads_a_revokers_bot_as_it_reads_a_subjects(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when the statement's bot of a stored revoker differs from the bot of the
+    subject it holds (`_BOT_OF`): bare, as a token that ends itself stores it, after
+    `admin:`, as the platform-admin routes store their caller, and as an op's actor
+    (`trust.actor_for`); a revoker that holds no subject names no bot."""
+    from types import SimpleNamespace
+
+    from server.memory.domain import trust
+
+    forms: dict[str, str] = {"oauth": "", "scim": "", "cli:root": "", "triage": ""}
+    forms[admin_account_routes._by(None)] = ""
+    for subject, bot in _BOT_OF.items():
+        forms[subject] = bot
+        forms[admin_account_routes._by(SimpleNamespace(subject=subject))] = bot  # type: ignore[arg-type]
+        for machine in (True, False):
+            forms[trust.actor_for(subject, is_service_account=machine)] = bot
+    by = {f"jti-{n}": form for n, form in enumerate(forms)}
+    kept = _stored(tmp_path, monkeypatch, [(key, "") for key in by], by=by)
+    read = kept.query_all(
+        f"SELECT revoked_by, {revocation._REVOKER_BOT} AS bot FROM loom.revoked_tokens FINAL",
+        revocation._REVOKER_BOT_PARAMS,
+    )
+    assert {r["revoked_by"]: r["bot"] for r in asyncio.run(read)} == forms
+
+
 # ---- workers.status --------------------------------------------------------------
 
 
@@ -857,10 +990,11 @@ def test_worker_status_cuts_the_text_while_it_cannot_tell(
 
 
 _MARK = "zq-marked-text"
-# Every key of a merged entry that `status_store._merge_one` sets or a registry row
-# carries, by what the cut form does with it: `dropped` and `numbers` hold what a pass
-# wrote; `kept` holds a number, a time, a word of a closed set, the class of a failure or
-# what the process stamps on its own rows.
+# Every key of a worker's entry in the route's answer, by what the cut form does with
+# it: `dropped` and `numbers` hold what a pass wrote; `kept` holds a number, a time, a
+# word of a closed set, a sentence of the build, the class of a failure or what the
+# process stamps on its own rows; `per org` is listed by its own rule, the repositories
+# of the orgs that admit the caller.
 _ENTRY_KEYS = {
     "last_error": "dropped",
     "namespace": "dropped",
@@ -886,7 +1020,21 @@ _ENTRY_KEYS = {
     "process": "kept",
     "build_commit": "kept",
     "source": "kept",
+    "enabled": "kept",
+    "effective": "kept",
+    "interval_seconds": "kept",
+    "idle_interval_seconds": "kept",
+    "disabled_reason": "kept",
+    "disabled_detail": "kept",
+    "outside_mode": "kept",
+    "description": "kept",
+    "state": "kept",
+    "counts": "kept",
+    "counts_28d": "kept",
+    "repositories": "per org",
 }
+# The keys an entry carries only for a pass that declared counts, which no pass here did.
+_ONLY_WITH_COUNTS = {"counts", "counts_28d"}
 
 
 def _marked_pass() -> dict[str, Any]:
@@ -901,21 +1049,19 @@ def test_the_cut_form_keeps_no_text_a_pass_wrote(
     """The census of the rule. Every free text a pass can write is a marker: a failed
     leg's label, an exception's message, the namespace, an outcome's strings and its
     nested values. Fails when the marker is in the cut answer, when a key the table calls
-    kept differs from the whole answer, or when a merged entry carries a key the table
-    does not class."""
+    kept differs from the whole answer, or when an entry of the route's answer carries a
+    key the table does not class."""
     stored = _stored_pass(monkeypatch, "knowledge_gaps", _marked_pass)
     registry.record_failure("embedding_worker", duration_ms=5, exc=RuntimeError(_MARK))
     registry.record_success(
         "code_graph_stats", duration_ms=5, outcome={"word": _MARK, "nested": {"key": _MARK}, "n": 2}
     )
-    merged = [status_store._merge_one({}, stored, {"label"})]
-    merged += [status_store._merge_one(dict(r), None, set()) for r in registry.snapshot().values()]
-    assert {key for entry in merged for key in entry} == set(_ENTRY_KEYS)
-
     _passes(monkeypatch, {}, stored=(stored,))
     _refusing(monkeypatch)
     whole = _client().get("/v1/admin/workers.status", headers=_as_admin())
     assert whole.text.count(_MARK) >= 7  # each text input reaches the whole answer
+    served = {key for entry in _workers(whole).values() for key in entry}
+    assert served | _ONLY_WITH_COUNTS == set(_ENTRY_KEYS)
     _refusing(monkeypatch, "globex")
     cut = _client().get("/v1/admin/workers.status", headers=_as_admin())
     assert _MARK not in cut.text
@@ -923,7 +1069,7 @@ def test_the_cut_form_keeps_no_text_a_pass_wrote(
         shown = _workers(cut)[name]
         assert _is_cut(shown)
         for key, value in entry.items():
-            if _ENTRY_KEYS.get(key, "kept") == "kept":
+            if _ENTRY_KEYS[key] == "kept":
                 assert shown[key] == value, (name, key)
     assert json.loads(_workers(cut)["knowledge_gaps"]["detail"]) == {"count": 3, "flag": True}
 
@@ -971,8 +1117,9 @@ def test_a_namespaces_rate_limit_is_set_only_by_a_caller_every_org_admits(
 ) -> None:
     """A namespace's limit names no org and applies to that name in every org. Fails when
     a caller one org refuses installs or clears one, when the refusal differs by the
-    namespace's name or names an org, when an unread decision answers anything but 503,
-    or when a caller every org admits, or one with auth off, is refused."""
+    namespace's name or names an org, when an unread decision or an unread directory
+    answers anything but 503, or when a caller every org admits, or one with auth off, is
+    refused."""
     from server.core.ratelimit import Limit, get_limiter
 
     limiter, client = get_limiter(), _client()
@@ -1001,7 +1148,19 @@ def test_a_namespaces_rate_limit_is_set_only_by_a_caller_every_org_admits(
     assert post(install, _as_admin()).status_code == 503
     assert limits == [] and limiter._ns_limit_for("triage", "memory") == before
 
+    async def unread(**_: Any) -> list[str]:
+        raise OSError("the statement failed")
+
     _refusing(monkeypatch)
+    monkeypatch.setattr(admin_routes.admin_repo, "directory_orgs", unread)
+    for body in (install, clear):  # a directory that cannot be read: 503, as a decision's
+        unknown = post(body, _as_admin())
+        code = unknown.json()["detail"]["code"]
+        assert (unknown.status_code, code) == (503, "BACKEND_UNAVAILABLE")
+        assert "statement failed" not in unknown.text
+    assert limits == [] and limiter._ns_limit_for("triage", "memory") == before
+
+    _directory(monkeypatch, "acme", "globex")
     assert post(install, _as_admin()).status_code == 200
     assert limiter._ns_overrides[("triage", "memory")] == Limit(2, 0)
     assert post(clear, _as_admin()).status_code == 200
@@ -1013,6 +1172,45 @@ def test_a_namespaces_rate_limit_is_set_only_by_a_caller_every_org_admits(
     _refusing(monkeypatch, "acme", "globex")
     assert post(install).status_code == 200 and post(clear).status_code == 200
     assert len(limits) == 4
+
+
+@pytest.mark.parametrize(
+    ("refusing", "unreadable", "asks", "status"),
+    [
+        (2, None, 8, 403),  # in the first eight: no second batch is asked
+        (9, None, 16, 403),
+        (19, None, 20, 403),
+        (None, 3, 8, 503),
+        (None, None, 20, 200),
+    ],
+)
+def test_the_directory_orgs_are_asked_eight_at_a_time_and_none_after_a_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+    limits: list[Any],
+    refusing: int | None,
+    unreadable: int | None,
+    asks: int,
+    status: int,
+) -> None:
+    """Fails when a caller's decision is asked in an org after one of an earlier batch
+    of eight refused it or could not be read, or when an org is left unasked before the
+    caller is admitted."""
+    orgs = [f"org-{n:02d}" for n in range(20)]
+    _directory(monkeypatch, *reversed(orgs))
+    asked = _refusing(
+        monkeypatch,
+        *([orgs[refusing]] if refusing is not None else []),
+        unreadable=orgs[unreadable] if unreadable is not None else "",
+    )
+    body = {"namespace": "triage", "op_class": "memory", "clear": True}
+    answer = _client().post("/v1/admin/ratelimit.set", json=body, headers=_as_admin())
+    assert answer.status_code == status, answer.text
+    assert asked[0] is None  # the gate's own check, which names no org
+    if unreadable is None:
+        assert sorted(asked[1:]) == orgs[:asks]
+    else:  # the check that cannot be read ends the others of its batch
+        assert set(asked[1:]) <= set(orgs[:asks])
+    assert len(limits) == (1 if status == 200 else 0)
 
 
 # ---- a suspended org -------------------------------------------------------------

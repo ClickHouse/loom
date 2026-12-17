@@ -46,6 +46,17 @@ def _admit(info: AuthInfo | None) -> account_admin.Admit:
     return admit
 
 
+def _may_name(info: AuthInfo | None) -> account_admin.Admit:
+    """Whether a refusal may name a row of an org the route does not act in: the decision
+    on the subject the token acts for there (`admitted_orgs`). What the cell refuses in
+    that org is not asked, since nothing is done in it."""
+
+    async def may_name(org: str) -> bool:
+        return bool(await admitted_orgs(info, [org]))
+
+    return may_name
+
+
 def _only_a_person(info: AuthInfo | None, done: str, on_host: str) -> None:
     """Only a human admin may create lasting credentials or change human sign-in. A
     third-party client's session never gets here: it does not wield platform_admin
@@ -85,10 +96,12 @@ async def sso_adopt(input: AdoptInput, info: Admin) -> dict[str, Any]:
     """The password accounts at a domain and why any is skipped; with `apply`,
     links the rest (see `loom sso adopt`).
 
-    With no `org` the plan holds the accounts of every org that admits the subject the
-    token acts for, as a call naming each of them would: an account in an org that
-    refuses it is neither listed nor counted in a skip reason, and a `skip` email only
-    such an org holds matches no account."""
+    With no `org` the plan lists the accounts of every org that admits the subject the
+    token acts for and reads its skip reasons over them together, so an address with
+    accounts in two of those orgs is skipped. An account in an org that refuses the
+    subject is not listed, and a `skip` email only such an org holds matches no account.
+    The reason that an address already signs in with SSO is read across the deployment
+    and names no org."""
     await admit_org(info, input.org, "adopt accounts in")
     if input.apply:
         _only_a_person(info, "accounts are adopted", "loom sso adopt")
@@ -125,12 +138,16 @@ class LinkInput(_Input):
 
 @router.post("/v1/admin/sso.link")
 async def sso_link(input: LinkInput, info: Admin) -> dict[str, Any]:
-    """Point one password account at the address its owner signs in with (see `loom sso link`)."""
+    """Point one password account at the address its owner signs in with (see `loom sso link`).
+
+    An address another account names is refused with a 422. It names that account where
+    the account's org admits the subject the token acts for, and the address alone where
+    it refuses."""
     await admit_org(info, input.org, "link an account in")
     _only_a_person(info, "an account is linked to an SSO address", "loom sso link")
     try:
         was, carried, elsewhere = await account_admin.link_account(
-            input.email, input.org, input.namespace, by=_by(info)
+            input.email, input.org, input.namespace, by=_by(info), admit=_admit(info)
         )
     except ValueError as e:
         raise _invalid(e) from None
@@ -204,7 +221,9 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
 
     A name held by a bot of an org that refuses the subject the token acts for answers
     403 `AUTH_INSUFFICIENT`, with or without `replace`: the message names the bot and no
-    org, and nothing is saved."""
+    org, and nothing is saved. The 422 of a name, or of a token, that another trust could
+    take names that trust where its org admits the subject, and no trust where it
+    refuses."""
     await admit_org(info, input.org, "register a bot in")
     if input.platform_admin:
         # A token that carries platform_admin must not mint itself a lasting
@@ -237,7 +256,13 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
     if private:
         answer["private_key_pem"] = private.decode()
     try:
-        await account_admin.create_bot(bot, by=_by(info), replace=input.replace, admitted=admitted)
+        await account_admin.create_bot(
+            bot,
+            by=_by(info),
+            replace=input.replace,
+            admitted=admitted,
+            may_name=_may_name(info),
+        )
     except ValueError as e:
         raise _invalid(e) from None
     except account_admin.SaveUnfinished as e:  # it may be saved: its only key must not be lost
@@ -419,10 +444,11 @@ async def revocations(
     end users, `<org>/user:<id>`) is left out when the subject the token acts for is
     refused in that org, before `limit` is applied. So is a row of a registered bot
     (`sa:<name>`) or of one of its agents (`sa:<name>:<agent>`), under its own key, an
-    operator cutoff's or SCIM's: its org is the one the bot is registered in. A row that
-    names no org is always listed, an `sa:` subject that is no registered bot's among
-    them (a person's own token, a subject minted by hand). A decision that cannot be read
-    in one org answers 503."""
+    operator cutoff's or SCIM's, and a row such a bot or agent revoked (its `revoked_by`):
+    a row is the org's whose bot its key or its revoker names, the org the bot is
+    registered in. A row that names no org and no registered bot is always listed, an
+    `sa:` subject that is no registered bot's among them (a person's own token, a subject
+    minted by hand). A decision that cannot be read in one org answers 503."""
     if since is not None and since.tzinfo is None:
         raise _invalid(ValueError("since needs its UTC offset (RFC 3339)"))
     narrowed = None if subject is None else subject.strip()

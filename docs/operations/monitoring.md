@@ -281,11 +281,13 @@ extracting a deferred batch, indexing a commit.
   `last_error`, `namespace` and the strings of `last_outcome` and `detail` with auth off,
   and to a caller that every org of the namespace directory admits. Any other caller
   (a platform admin who is not provisioned in every org of a cell that requires SCIM
-  provisioning), and every caller while the orgs or one org's decision cannot be read,
-  gets each row without `last_error` and `namespace`, its outcome and detail cut to
-  their numbers and flags; the state, `last_error_kind` and the counts are served to
-  everyone. The text is then in the server log alone: the supervisor logs each failed
-  pass under the worker's name.
+  provisioning), and every token caller while the orgs or one org's decision cannot be
+  read, gets each row without `last_error` and `namespace`, its outcome and detail cut
+  to their numbers and flags; the state, `last_error_kind` and the counts are served to
+  everyone. The error's text is then in the server log: the supervisor logs the error of
+  a failed pass, and the first failed leg of a pass that finished with one, under the
+  worker's name. The outcome's strings and the namespace are in `loom.worker_status` for
+  an operator with database access.
 - `/v1/health?include=workers` → `workers_leader.reason` says whether this process holds the
   deployment's workers lease (`workers_supervisor`, a KeeperMap key, or a `loom.leases` row
   under the Postgres authority; the reason names which, `keeper` or `row`).

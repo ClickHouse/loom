@@ -45,7 +45,12 @@ def calls(monkeypatch) -> list[tuple[str, Any]]:
         return "the-code", ["u-lee-1"]
 
     async def create_bot(
-        bot: machines.Machine, *, by: str, replace: bool, admitted: Any = None
+        bot: machines.Machine,
+        *,
+        by: str,
+        replace: bool,
+        admitted: Any = None,
+        may_name: Any = None,
     ) -> None:
         seen.append(("create", bot["name"]))
 
@@ -75,7 +80,7 @@ def calls(monkeypatch) -> list[tuple[str, Any]]:
         ]
 
     async def link_account(
-        email: str, org: str, namespace: str, *, by: str
+        email: str, org: str, namespace: str, *, by: str, admit: Any = None
     ) -> tuple[str, list[str], bool]:
         seen.append(("link", (email, org, namespace)))
         if email == "taken@acme.io":
@@ -174,7 +179,12 @@ def test_a_bots_longest_token_reaches_it_and_its_listing(calls, monkeypatch) -> 
     saved: list[machines.Machine] = []
 
     async def create_bot(
-        bot: machines.Machine, *, by: str, replace: bool, admitted: Any = None
+        bot: machines.Machine,
+        *,
+        by: str,
+        replace: bool,
+        admitted: Any = None,
+        may_name: Any = None,
     ) -> None:
         saved.append(bot)
 
@@ -210,7 +220,9 @@ def test_generating_a_key_and_giving_one_is_refused(calls) -> None:
 
 
 def test_a_late_failure_still_hands_back_the_generated_key(calls, monkeypatch) -> None:
-    async def half_done(bot: Any, *, by: str, replace: bool, admitted: Any = None) -> None:
+    async def half_done(
+        bot: Any, *, by: str, replace: bool, admitted: Any = None, may_name: Any = None
+    ) -> None:
         raise account_admin.SaveUnfinished(
             "t", RuntimeError("Keeper away after the save"), tokens_left=False
         )
@@ -299,7 +311,9 @@ def test_a_failure_with_no_key_to_hand_back_says_to_send_it_with_replace(
     in the log."""
     from server.core.errors import register_exception_handler
 
-    async def down(bot: Any, *, by: str, replace: bool, admitted: Any = None) -> None:
+    async def down(
+        bot: Any, *, by: str, replace: bool, admitted: Any = None, may_name: Any = None
+    ) -> None:
         raise account_admin.SaveUnfinished(
             "t", RuntimeError("ClickHouse at ch-7.internal away"), tokens_left=tokens_left
         )
@@ -381,7 +395,13 @@ def test_a_create_that_failed_before_its_save_hands_out_no_key(calls, monkeypatc
     ):
 
         async def not_had(
-            bot: Any, *, by: str, replace: bool, admitted: Any = None, refusal: Exception = refusal
+            bot: Any,
+            *,
+            by: str,
+            replace: bool,
+            admitted: Any = None,
+            may_name: Any = None,
+            refusal: Exception = refusal,
         ) -> None:
             raise refusal
 

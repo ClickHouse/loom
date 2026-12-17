@@ -777,10 +777,14 @@ export function WorkersPanel() {
                           ) : (
                             <>No pass reported yet</>
                           )}
-                          {/* The kind stands in for a text the server did not send. */}
+                          {/* The kind stands in for a text the server did not send, and a
+                              note in words says where that text is. */}
                           {(w.last_error || w.last_error_kind) && w.state !== "healthy" && (
                             <span className="block text-danger mt-0.5">
                               Error: {(w.last_error || w.last_error_kind || "").slice(0, 200)}
+                              {!w.last_error && (
+                                <span className="text-text-muted"> · {workerWords.ERROR_TEXT_IN_LOG}</span>
+                              )}
                             </span>
                           )}
                           {w.name === RETIRE_WORKER && <RetirementCounts w={w} />}
