@@ -399,7 +399,7 @@ stateDiagram-v2
     active --> superseded: newer write (newest_wins, refines, conflict resolver)
     superseded --> active: memory.restore
     active --> tombstoned: memory.delete, blacklist sweep, expiry
-    tombstoned --> active: memory.restore (automatic retirement, no refusal)
+    tombstoned --> active: memory.restore (automatic retirement, no refusal; or the status before the delete)
 ```
 
 Every arrow is a new version; the old one stays in `loom.memory_versions`.

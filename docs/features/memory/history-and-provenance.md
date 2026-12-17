@@ -233,9 +233,10 @@ comes back with the status it had before the delete, read from the version below
 tombstone that recorded `tombstoned` (`memory.dedup_resolve`, a blacklist sweep, a
 `conflicts.resolve` `contract`). A duplicate whose canonical is no longer served, and a
 `conflicted` row that no peer still in conflict lists back, come back `active`. A live row
-whose status is still `tombstoned` is restored the same way by a `memory.restore` call. If it
-was a duplicate whose `duplicate_of` is now empty, it comes back `active`. The dashboard
-lists such a row as live and offers no Restore for it.
+whose status is still `tombstoned` has no delete time, so a `memory.restore` call brings
+it back at any age, at its status before the delete. If it was a duplicate whose
+`duplicate_of` is now empty, it comes back `active`. The dashboard lists such a row as
+live and offers no Restore for it.
 
 `memory.history` lists a revision, a delete aside, only where a read of that version
 would serve it or answer with its marker, and returns its text only where that read

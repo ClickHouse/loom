@@ -6086,9 +6086,9 @@ async def test_under_postgres_the_status_before_a_retirement_is_read_from_the_au
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "status_before", _status_before)
-    # No ClickHouse read.
     skipping = ("superseded", "tombstoned")
-    assert await history.status_before(_retired_row(), skipping=skipping, ch=None) == ("conflicted")
+    # No ClickHouse read.
+    assert await history.status_before(_retired_row(), skipping=skipping, ch=None) == "conflicted"
     assert asked == [(("o", "n", "a", "u", "s", "k"), "mid", 9, skipping)]
 
 

@@ -8607,6 +8607,7 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      `tests/unit/test_knowledge_move.py`,
      `tests/unit/test_knowledge_move_erasure_waits.py` and
      `tests/integration/test_erasure_legal_holds.py` check N's side; the mixed-version
+     gate does not check this rule.
 
 437. **A restored row comes back at the status it held before its delete**
      (`memory.restore`; no migration, no stored form): N writes the restored row and its
@@ -8616,23 +8617,27 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      from the newest version below that is not `tombstoned` (`history.status_before`,
      from the journal under the Postgres authority). A duplicate whose canonical is no
      longer served, and a `conflicted` row that no peer still in conflict lists back,
-     come back `active`. A retired row comes back retired, keeping its `duplicate_of`,
-     and N's Undo of a retirement reads past a `tombstoned` version as it reads past a
-     `superseded` one. A restore is written by the build of the replica it reaches, so
-     while both builds serve:
+     come back `active`. A retired row a by-id tombstone deleted comes back retired,
+     keeping its `duplicate_of`, and N's Undo of a retirement reads past a `tombstoned`
+     version as it reads past a `superseded` one. A restore is written by the build of
+     the replica it reaches, so while both builds serve:
      - N-1 restores a by-id tombstone as `tombstoned` with no `tombstoned_at`:
        `memory.list` lists it, `memory.get` answers it `tombstoned`, search and every
        read of a served status leave it out, and a second restore answers
        `restored: false`.
      - N-1 restores a duplicate behind a deleted canonical as `duplicate`, and a
        `conflicted` row as `conflicted`, whatever its peers hold.
+     - N-1's Undo of a retired row that N restored from a sweep reads the sweep's
+       `tombstoned` version below it and brings the row back `active`, a retired
+       duplicate included.
 
      A row N-1 restored, while both builds serve or before the upgrade, stays
      `tombstoned` on N until a restore of its key reaches N. N then brings it back at
      the status before its delete, and a duplicate among them `active`, since N-1
      cleared its `duplicate_of`. Only a `memory.restore` call reaches such a row: the
-     dashboard lists it as live and offers no Restore. A rollback needs no step: N-1 reads a row N restored as
-     any row of its status. `tests/unit/test_restore_after_by_id_tombstone.py` and
+     dashboard lists it as live and offers no Restore. A rollback needs no step: N-1
+     reads a row N restored as any row of its status.
+     `tests/unit/test_restore_after_by_id_tombstone.py` and
      `tests/unit/test_restore_mirrors_all_types.py` check N's side; the mixed-version
      gate does not check this rule.
 
