@@ -672,6 +672,21 @@ async def _bots_named(where: str, params: dict[str, Any]) -> list[str]:
     return [str(r["bot"]) for r in rows if r["bot"]]
 
 
+async def _of_orgs(rows: list[dict[str, Any]], orgs: Sequence[str]) -> list[dict[str, Any]]:
+    """`rows` without those whose bot or revoker's bot (`bot`, `by_bot`) the Postgres
+    registry holds in an org not of `orgs`, each without those two columns."""
+    from server.auth import pg_machines
+
+    named = {r[column] for r in rows for column in ("bot", "by_bot")} - {""}
+    held = await pg_machines.orgs_of(sorted(named))
+    kept = []
+    for r in rows:
+        bots = (r.pop("bot"), r.pop("by_bot"))
+        if all(b not in held or held[b] in orgs for b in bots):
+            kept.append(r)
+    return kept
+
+
 async def named_orgs(subject: str | None = None, *, since: datetime | None = None) -> list[str]:
     """The orgs of the rows `list_active` reads for the same `subject` and `since`, for a
     caller that lists only the rows of the orgs it may read: the org a key names
@@ -734,30 +749,29 @@ async def list_active(
     from server.core.ch import get_client
 
     where, params = _active_where(subject, since)
+    columns = "jti, revoked_at, expires_at, reason, revoked_by, issued_before"
+    # Under the Postgres authority the bot registry is a Postgres table: the rows are read
+    # whole with their bots, then judged and cut to `limit` here, so the rows judged are
+    # the rows listed.
+    judged = orgs is not None and pg.enabled()
     if orgs is not None:
-        # The registered bots of the other orgs. Under the Postgres authority the registry
-        # is a Postgres table, asked for the bots the rows name.
-        others = (
-            "(SELECT name FROM loom.machine_identities FINAL WHERE org NOT IN {orgs:Array(String)})"
-        )
-        if pg.enabled():
-            from server.auth import pg_machines
-
-            bots = await pg_machines.orgs_of(await _bots_named(where, params))
-            params["others"] = sorted(n for n, org in bots.items() if org not in orgs)
-            others = "{others:Array(String)}"
-        where += (
-            f" AND ({_NAMED_ORG} = '' OR {_NAMED_ORG} IN {{orgs:Array(String)}})"
-            f" AND {_NAMED_BOT} NOT IN {others} AND {_REVOKER_BOT} NOT IN {others}"
-        )
+        where += f" AND ({_NAMED_ORG} = '' OR {_NAMED_ORG} IN {{orgs:Array(String)}})"
         params |= {**_NAMED_ORG_PARAMS, **_NAMED_BOT_PARAMS, **_REVOKER_BOT_PARAMS}
         params["orgs"] = list(orgs)
+        if judged:
+            columns += f", {_NAMED_BOT} AS bot, {_REVOKER_BOT} AS by_bot"
+        else:
+            others = (
+                "(SELECT name FROM loom.machine_identities FINAL"
+                " WHERE org NOT IN {orgs:Array(String)})"
+            )
+            where += f" AND {_NAMED_BOT} NOT IN {others} AND {_REVOKER_BOT} NOT IN {others}"
     bound = ""
-    if limit is not None:
+    if limit is not None and not judged:
         bound, params["lim"] = "LIMIT {lim:UInt32}", int(limit)
     rows = await get_client().query_all(
         f"""
-        SELECT jti, revoked_at, expires_at, reason, revoked_by, issued_before
+        SELECT {columns}
         FROM loom.revoked_tokens FINAL
         WHERE {where}
         ORDER BY revoked_at DESC
@@ -765,6 +779,8 @@ async def list_active(
         """,
         params=params,
     )
+    if judged and orgs is not None:
+        rows = (await _of_orgs(rows, orgs))[:limit]
     out = []
     for r in rows:
         key = str(r["jti"])

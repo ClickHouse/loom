@@ -653,8 +653,9 @@ async def test_a_bot_is_read_saved_and_found_by_issuer_in_postgres(
 async def test_the_admin_revocation_listing_reads_the_bots_orgs_from_postgres(
     postgres: _Recorder, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The bots the rows name come from ClickHouse and their orgs from Postgres, and a
-    listing kept to some orgs leaves out the other orgs' bots by name."""
+    """The bots the rows name come from ClickHouse and their orgs from Postgres. A listing
+    kept to some orgs reads its rows with their bots once and leaves out, before `limit`,
+    each row whose bot or revoker's bot Postgres holds in another org."""
     asked: list[list[str]] = []
 
     async def orgs_of(names: list[str]) -> dict[str, str]:
@@ -665,12 +666,21 @@ async def test_the_admin_revocation_listing_reads_the_bots_orgs_from_postgres(
     postgres.answers = {
         "arrayJoin": [{"bot": "ci"}, {"bot": ""}, {"bot": "triage"}],
         "AS org FROM": [{"org": "globex"}],
+        "AS by_bot": [
+            {"jti": "jti-1", "bot": "", "by_bot": ""},
+            {"jti": "sa:triage", "bot": "triage", "by_bot": ""},
+            {"jti": "sa:ci", "bot": "ci", "by_bot": ""},
+            {"jti": "jti-2", "bot": "", "by_bot": "triage"},
+            {"jti": "sa:own-1a2b3c", "bot": "own-1a2b3c", "by_bot": ""},
+        ],
     }
     assert await revocation.named_orgs() == ["acme", "globex", "other"]
-    await revocation.list_active(orgs=["acme"])
-    assert asked == [["ci", "triage"], ["ci", "triage"]]
-    assert "{others:Array(String)}" in postgres.statements[-1]
-    assert postgres.bound[-1]["others"] == ["triage"]
+    listed = await revocation.list_active(orgs=["acme"], limit=3)
+    assert asked == [["ci", "triage"], ["ci", "own-1a2b3c", "triage"]]
+    assert listed == [
+        {"jti": jti, "kind": "revocation"} for jti in ("jti-1", "sa:ci", "sa:own-1a2b3c")
+    ]
+    assert "LIMIT" not in postgres.statements[-1] and "lim" not in postgres.bound[-1]
 
 
 async def test_a_release_drops_the_namespace_from_every_bot_in_postgres(
