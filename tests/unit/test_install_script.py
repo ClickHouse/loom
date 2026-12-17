@@ -489,10 +489,10 @@ def test_the_install_says_adoption_telemetry_is_on_and_keeps_the_opt_out(install
         text = re.sub(r"(?m)^LOOM_ADOPTION_TELEMETRY_ENABLED=.*$", "", env_file.read_text())
         env_file.write_text(f"{text}LOOM_ADOPTION_TELEMETRY_ENABLED={value}\n")
         assert TELEMETRY_NOTICE not in run().stdout, value
-    # Turned back on, the notice returns. A value the server reads as a boolean is kept as
-    # true or false.
+    # Turned back on (any word the server reads as true), the notice returns and the switch's
+    # line goes: on is the default.
     on = run(LOOM_ADOPTION_TELEMETRY_ENABLED="Yes")
-    assert _env(target)["LOOM_ADOPTION_TELEMETRY_ENABLED"] == "true"
+    assert "LOOM_ADOPTION_TELEMETRY_ENABLED" not in _env(target)
     assert TELEMETRY_NOTICE in on.stdout
 
 
@@ -543,9 +543,13 @@ def test_the_telemetry_notice_comes_before_the_server_starts(
 
 def test_turning_telemetry_on_keeps_the_template_opt_out_the_one_line(install) -> None:
     run, target = install
+    env_file = target / ".env"
+    # Off appends the switch's line; on again removes it, wherever it is.
+    off_first = run(LOOM_ADOPTION_TELEMETRY_ENABLED="false")
+    assert off_first.returncode == 0, off_first.stderr
+    assert _env(target)["LOOM_ADOPTION_TELEMETRY_ENABLED"] == "false"
     on = run(LOOM_ADOPTION_TELEMETRY_ENABLED="true")
     assert on.returncode == 0, on.stderr
-    env_file = target / ".env"
     assert "LOOM_ADOPTION_TELEMETRY_ENABLED" not in _env(target)
     assert "\n# LOOM_ADOPTION_TELEMETRY_ENABLED=false\n" in env_file.read_text()
     # Uncommented, as the template says, it is the switch's one line, and the server reads it.

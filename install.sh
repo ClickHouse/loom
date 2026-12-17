@@ -435,15 +435,16 @@ main() {
     printf 'Loom will use its bundled ClickHouse\n'
   fi
   for key in $KEPT_SETTINGS; do
-    kept=$(given "$key")
-    [ -n "$kept" ] || continue
-    # On is the default: where .env has no line for the switch, a run that turns it on
-    # writes none, so the template's commented opt-out line stays the one to uncomment.
-    if [ "$key" = LOOM_ADOPTION_TELEMETRY_ENABLED ] && [ "$kept" = true ] \
-      && ! grep -q "^$key=" "$INSTALL_DIR/.env"; then
+    given_value=$(given "$key")
+    [ -n "$given_value" ] || continue
+    # On is the default: a run that turns it on removes the switch's line, so the
+    # template's commented opt-out line stays the one to uncomment.
+    if [ "$key" = LOOM_ADOPTION_TELEMETRY_ENABLED ] && [ "$given_value" = true ]; then
+      awk '!/^LOOM_ADOPTION_TELEMETRY_ENABLED=/' "$INSTALL_DIR/.env" >"$tmp_dir/env.updated"
+      mv "$tmp_dir/env.updated" "$INSTALL_DIR/.env"
       continue
     fi
-    set_env "$key" "$kept"
+    set_env "$key" "$given_value"
   done
   # A model server on this machine (Ollama) for Loom's model jobs, no key:
   # offered on a new install when Ollama answers here. An install already set up keeps
