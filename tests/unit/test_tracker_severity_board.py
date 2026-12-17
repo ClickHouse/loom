@@ -119,6 +119,45 @@ async def test_statement_is_one_grouped_read_behind_the_privacy_wall(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_a_source_without_has_test_leaves_untested_unknown(monkeypatch) -> None:
+    """A source without `github_issues.has_test` reads it as NULL on every row, which
+    would count every open issue untested: the board leaves the count out of its
+    statement, every cell's `untested` is None and the line names no untested issue."""
+    from server.tracker.app import contract as ct
+    from tests.unit.test_tracker_sources import _full_schema
+
+    described = _full_schema()
+    del described["github_issues"]["has_test"]
+    seen: list[str] = []
+
+    async def _q(sql, params=None, *, credential="qa", **kw):
+        if "system.columns" in sql:
+            return [
+                {"table": t, "name": c, "type": ty}
+                for t, cols in described.items()
+                for c, ty in cols.items()
+            ]
+        seen.append(" ".join(sql.split()))
+        # the default counts every open issue untested
+        return [
+            {k: v for k, v in {**r, "untested": r["open"]}.items() if f"AS {k}" in sql}
+            for r in BOARD
+        ]
+
+    monkeypatch.setattr(ct, "_enforce", True)
+    monkeypatch.setattr(qi, "query_rows", _q)
+    rows = await src.TrackerSource(ORG, PUB).open_issue_counts_by_severity(ORG, PUB)
+    assert len(seen) == 1 and "coalesce(has_test" not in seen[0] and "AS untested" not in seen[0]
+    assert [r["untested"] for r in rows] == [None] * len(BOARD)
+    assert [r["open"] for r in rows] == [r["open"] for r in BOARD]
+    sec = router.Section("severity_board", "Open issues", "public", {}, "", rows=rows)
+    assert router._render_board(sec, rows, 5)[1:] == [
+        "- MergeTree: 1 critical · 27 medium · 206 low; 1 flaky, 8 bisected",
+        "- Keeper: 3 unrated",
+    ]
+
+
+@pytest.mark.asyncio
 async def test_components_and_window_are_parameters(monkeypatch) -> None:
     up = _Upstream(BOARD[:3])
     monkeypatch.setattr(qi, "query_rows", up)

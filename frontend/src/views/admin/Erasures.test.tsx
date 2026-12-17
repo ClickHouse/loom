@@ -27,6 +27,15 @@ vi.mock("../../api/speakerErasure", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../api/speakerErasure")>();
   return { ...actual, speakerPreview: vi.fn(), requestSpeakerErasure: vi.fn() };
 });
+// The Words kept out panel has its own tests; here it is the heading Details goes to.
+vi.mock("./SpeakerSuppressions", async () => {
+  const { createElement } = await import("react");
+  return {
+    WORDS_KEPT_OUT_ID: "words-kept-out",
+    SpeakerSuppressions: () =>
+      createElement("h3", { id: "words-kept-out", tabIndex: -1 }, "Words kept out after erasures"),
+  };
+});
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true) }));
 vi.mock("../../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), ToastViewport: () => null }));
 import { toast } from "../../components/Toast";
@@ -787,7 +796,7 @@ describe("ErasuresPanel", () => {
       expect(await screen.findByText("Speaker · a person (2 emails, 1 name)")).toBeInTheDocument();
       expect(screen.getByText("22 documents, 312 turns, 9 decisions")).toBeInTheDocument();
       expect(screen.getByText("PRIV-4411")).toBeInTheDocument();
-      expect(screen.getAllByText("The person (hashed)").length).toBeGreaterThan(0);
+      expect(screen.getAllByText("the person (hashed)").length).toBeGreaterThan(0);
       expect(screen.queryByText(/person:abc/)).toBeNull();
     });
 
@@ -845,6 +854,27 @@ describe("ErasuresPanel", () => {
       ).toBeInTheDocument();
       expect(within(dialog).getByText("Deleted documents purged")).toBeInTheDocument();
       expect(within(dialog).getByText(/2 decisions that quote this person are in namespaces/)).toBeInTheDocument();
+      // A writer does not see the Words kept out panel, so Details does not link to it.
+      expect(within(dialog).queryByRole("button", { name: "Words kept out" })).toBeNull();
+    });
+
+    it("takes a namespace admin from a speaker erasure's Details to the words it keeps out", async () => {
+      signIn(["writer"], "admin");
+      const dialog = await openDetails(SPEAKER_ROW, { ...userStatus(), scope_type: "speaker", scope_value: scope });
+      await userEvent.click(within(dialog).getByRole("button", { name: "Words kept out" }));
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Erasure details" })).toBeNull());
+      await waitFor(() => expect(screen.getByRole("heading", { name: "Words kept out after erasures" })).toHaveFocus());
+    });
+
+    it("links no panel from a speaker erasure that did not reach the selected namespace", async () => {
+      signIn(["writer"], "admin");
+      const sales = JSON.stringify({ namespaces: ["sales"], identifiers: { emails: 1 } });
+      const dialog = await openDetails(
+        { ...SPEAKER_ROW, scope_value: sales },
+        { ...userStatus(), scope_type: "speaker", scope_value: sales },
+      );
+      expect(within(dialog).getByText("Speaker · a person (1 email)")).toBeInTheDocument();
+      expect(within(dialog).queryByRole("button", { name: "Words kept out" })).toBeNull();
     });
 
     it("offers an org admin the erase of the user once a speaker erasure started, its email filled in", async () => {
