@@ -23892,6 +23892,7 @@ class MemoryGetOutput(TypedDict, total=False):
     redaction_reason: NotRequired[Optional[str]]
     withheld: NotRequired[Optional[Literal["refused"]]]
     found: Required[bool]
+    next: NotRequired[str]
     coverage: NotRequired[Optional["Coverage"]]
     unchanged: NotRequired[bool]
     memory_id: NotRequired[str]
@@ -24845,6 +24846,7 @@ class MemoryDeleteOutput(TypedDict, total=False):
     tombstoned: Required[bool]
     version: Required[int]
     found: NotRequired[bool]
+    next: NotRequired[str]
     dependents_tombstoned: NotRequired[int]
     dependents_downgraded: NotRequired[int]
 
@@ -25448,7 +25450,7 @@ class RepositoryDocumentsOut(TypedDict, total=False):
 class MemoryGetInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
-    agent: Required[str]
+    agent: NotRequired[str]
     user_id: NotRequired[str]
     session_id: NotRequired[str]
     run_id: NotRequired[str]
@@ -29805,6 +29807,7 @@ class NamespaceListMineOutput(TypedDict, total=False):
 class MineEntry(TypedDict, total=False):
     namespace: Required[str]
     role: Required[str]
+    token_role: NotRequired[Optional[str]]
     status: NotRequired[str]
     pending_role: NotRequired[Optional[str]]
     pending_since: NotRequired[Optional[str]]

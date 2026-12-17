@@ -269,3 +269,25 @@ async def test_a_claim_lists_no_namespace_of_another_org(wired, monkeypatch) -> 
         NamespaceListMineInput(org="other", subject="jdoe")
     )
     assert other.rows == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", [Role.VIEWER, Role.WRITER, Role.ADMIN])
+async def test_a_claim_only_row_names_the_role_the_token_holds_there(
+    wired, monkeypatch, role: Role
+) -> None:
+    """A namespace the token names with no grant row behind it is listed as `jwt`, the
+    marker a client tells it by, with the role the gate admits the token at there."""
+    from server.identity.api.models import NamespaceListMineInput
+
+    fake = _FakeCH([], None)
+    auth = AuthInfo(
+        subject="jdoe", org=ORG, namespaces=("team",), roles=(role,), is_service_account=False
+    )
+    _install(monkeypatch, fake, auth)
+    mine = await membership.handle_namespace_list_mine(
+        NamespaceListMineInput(org=ORG, subject="jdoe")
+    )
+    assert [(r.namespace, r.role, r.token_role) for r in mine.rows] == [
+        ("team", "jwt", role.name.lower())
+    ]

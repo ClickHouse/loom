@@ -26,6 +26,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import served_content_sha256
+from server.core.naming import SENTINEL
 from server.core.past_time import Instants
 from server.embedding import get_embedder
 from server.identity.app.policy_gate import gate_row
@@ -368,6 +369,58 @@ def same_user(row: Any, identity: Any) -> bool:
     return str(getattr(row, "user_id", "") or "") == str(getattr(identity, "user_id", "") or "")
 
 
+def user_scope(user_id: str) -> ReadFilters:
+    """The request's read scope narrowed to `user_id`'s rows: a lookup under the `*` agent
+    then reads the newest row of that user, not of the namespace, so another user's newer
+    row of a key never hides the caller's own."""
+    requested = request_scope()
+    return ReadFilters(
+        scope=narrower(requested.scope, "own_user"),
+        user_id=user_id,
+        session_id=requested.session_id,
+    )
+
+
+def _for_user(user_id: str) -> str:
+    return "without a user_id" if user_id == SENTINEL else f"for user_id {user_id!r}"
+
+
+async def _held_by_another_user(identity: Any, memory_key: str) -> str:
+    """The user_id a live row of `memory_key` is held under, for a caller that named no
+    user and holds no row of the key; '' when it named one or no such row lies inside its
+    read scope. The read keeps the request's scope, so it names no row the caller could
+    not read by naming that user."""
+    import server.memory.store as memory_repo
+
+    if identity.user_id != SENTINEL:
+        return ""
+    wide = memory_repo.Identity(
+        org=identity.org,
+        namespace=identity.namespace,
+        agent="*",
+        user_id=identity.user_id,
+        session_id=identity.session_id,
+    )
+    row = await memory_repo.get_by_key(
+        wide, memory_key, fresh=True, include_expired=False, scope=request_scope()
+    )
+    held = str(getattr(row, "user_id", "") or "") if row is not None else ""
+    return held if held and held != identity.user_id else ""
+
+
+def _held_elsewhere(user_id: str, verb: str) -> str:
+    return (
+        f"No row of this key without a user_id; it is live under user_id {user_id!r}: "
+        f"send that user_id to {verb} it."
+    )
+
+
+async def _get_miss(identity: Any, memory_key: str) -> MemoryGetOutput:
+    """memory.get's answer for a key the caller's user holds no row of."""
+    held = await _held_by_another_user(identity, memory_key)
+    return MemoryGetOutput(found=False, next=_held_elsewhere(held, "read") if held else "")
+
+
 async def _point_lookup(
     identity: Any, input: MemoryGetInput, *, usage: bool, wide: bool = True
 ) -> Any:
@@ -410,7 +463,7 @@ async def _point_lookup(
             fresh=True,
             strong=strong,
             include_expired=False,
-            scope=request_scope(),
+            scope=user_scope(identity.user_id),
         )
     return row if row is not None and same_user(row, identity) else None
 
@@ -629,7 +682,7 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
     )
     row = await _point_lookup(identity, input, usage=True)
     if row is None:
-        return MemoryGetOutput(found=False)
+        return await _get_miss(identity, input.memory_key)
 
     # `follow` serves the canonical a duplicate points to.
     resolved_from: str | None = None
@@ -867,13 +920,17 @@ async def handle_memory_delete(
         session_id=input.session_id,
     )
     requested_scope = request_scope()
-    if requested_scope.narrowed and requested_scope.user_id != input.user_id:
-        return MemoryDeleteOutput(tombstoned=False, found=False, version=next_version())
-    delete_scope = ReadFilters(
-        scope=narrower(requested_scope.scope, "own_user"),
-        user_id=input.user_id,
-        session_id=requested_scope.session_id,
+    # Nothing found, in the words a key no row of the user holds gets.
+    none_found = MemoryDeleteOutput(
+        tombstoned=False,
+        found=False,
+        version=next_version(),
+        next=f"Nothing deleted. No live row of this key {_for_user(input.user_id)}, under "
+        "any agent or session (deleted already, or never written).",
     )
+    if requested_scope.narrowed and requested_scope.user_id != input.user_id:
+        return none_found
+    delete_scope = user_scope(input.user_id)
     with traced("ch.query.memory.precheck", op="tombstone_lookup"):
         # fresh: a delete right after a set must not no-op on a replica lag miss.
         existing = await memory_repo.get_by_key(
@@ -897,7 +954,14 @@ async def handle_memory_delete(
             existing = None  # the wide form ignores user_id; another user's row is not ours
     if existing is None:
         # Idempotent: deleting a non-existent row is a no-op — and says so.
-        return MemoryDeleteOutput(tombstoned=False, found=False, version=next_version())
+        held = (
+            ""
+            if expected_version is not None
+            else await _held_by_another_user(identity, input.memory_key)
+        )
+        if held:
+            none_found.next = "Nothing deleted. " + _held_elsewhere(held, "delete")
+        return none_found
     if expected_version is not None:
         assert_head_at(existing, expected_version)
     _lock.assert_unlocked(existing, "delete", op="memory.delete")

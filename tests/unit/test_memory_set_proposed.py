@@ -103,6 +103,23 @@ async def test_a_plain_write_that_is_not_a_proposal_lands_active(
     assert out.status == "" and announced == ["memory.written"]
 
 
+@pytest.mark.parametrize("memory_type", ["semantic", "episodic"])
+async def test_a_proposed_write_says_who_accepts_it(
+    store: MemoryStore, announced: list[str], memory_type: str
+) -> None:
+    """Fails when a proposal's answer leaves `next` empty: the writer must learn that an
+    admin of the namespace decides the row and no read recalls it until then."""
+    out = await _set("drinks", "likes oolong tea", memory_type=memory_type, proposed=True)
+    assert out.status == "proposed"
+    assert out.next == (
+        "status=proposed: an admin of namespace 'n' accepts or rejects this row "
+        "(memory.proposal_decide); no read recalls it until it is accepted, unless the "
+        "read asks for proposals."
+    )
+    plain = await _set("food", "likes oolong dumplings", memory_type=memory_type)
+    assert plain.next == ""
+
+
 async def _written_rows(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """The rows `memory.set` stores for three proposals that take the plain path and,
     beside each kind a read below serves, one write that is no proposal."""

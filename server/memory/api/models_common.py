@@ -186,6 +186,16 @@ def set_next_hint(
     return "verdict=merge: " + " ".join(hints) if hints else ""
 
 
+def proposal_next_hint(namespace: str) -> str:
+    """The `next` of a write stored as a proposal: who decides the row, and that no read
+    recalls it until then."""
+    return (
+        f"status=proposed: an admin of namespace {namespace!r} accepts or rejects this row "
+        "(memory.proposal_decide); no read recalls it until it is accepted, unless the read "
+        "asks for proposals."
+    )
+
+
 # What a time field on a point read means, as the tool listing shows it.
 KNOWN_AS_OF_HELP = "Record time: answer as a read at that instant would have."
 AS_OF_HELP = "World time: answer what held on that date."

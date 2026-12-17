@@ -22,7 +22,7 @@ from server.core.errors import ValidationError
 # The keys a projected payload always carries, per response model.
 # `resolved_from` too: an answer given by another row (a followed redirect, a chunk id's
 # parent) says so whatever the projection; it is absent on every other answer.
-GET_ALWAYS: frozenset[str] = frozenset({"found", "unchanged", "resolved_from"})
+GET_ALWAYS: frozenset[str] = frozenset({"found", "unchanged", "resolved_from", "next"})
 # An answer for another time (`memory.get` and each `memory.bulk_get` entry) also keeps
 # what says how to read it: the verdict, the coverage, `withheld` (why a `value` answer
 # has no text) and `since` (`deleted` on a served text whose key was deleted after it).
