@@ -4,9 +4,9 @@ writers branch on `pg.enabled()`). The upgrade's one-time step copies the ClickH
 of the same name into it, and that table stays as it was: no Postgres-mode statement reads
 it again.
 
-A row is written whole, as an insert replaces it in ClickHouse. No generation guards the
-reads: a write reads its own type by primary key, which a generation read would not make
-cheaper.
+A register or a restore writes a row whole, as its insert replaces it in ClickHouse; an
+import and the copy insert only a type not stored yet. No generation guards the reads: a
+write reads its own type by primary key, which a generation read would not make cheaper.
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ _PUT = (
     + "ON CONFLICT (org, namespace, memory_type) DO UPDATE SET "
     + ", ".join(f"{c} = EXCLUDED.{c}" for c in COLUMNS[3:])
 )
-_COPY = _INSERT + "ON CONFLICT (org, namespace, memory_type) DO NOTHING"
+_ADD = _INSERT + "ON CONFLICT (org, namespace, memory_type) DO NOTHING"
 _ROW = (
     "SELECT retention_days, dedup_threshold, hot_quota, conflict_policy "
     "FROM loom.namespace_types WHERE org = $1 AND namespace = $2 AND memory_type = $3"
@@ -79,21 +79,42 @@ def _columns(rows: Sequence[Mapping[str, Any]]) -> list[list[Any]]:
     return [list(c) for c in zip(*values, strict=True)]
 
 
+def _refuse_unstorable(rows: Sequence[Mapping[str, Any]]) -> None:
+    for r in rows:
+        pg.refuse_unstorable({k: r.get(k) or "" for k in ("memory_type", "conflict_policy")})
+
+
 async def put(conn: Any, rows: Sequence[Mapping[str, Any]]) -> None:
     """Write `rows` whole on `conn`, in its transaction (`namespace.register` commits them
     with the namespace's row). Of two rows of one type the last is kept, as ClickHouse keeps
     the last of one insert; text Postgres cannot store is refused (422) first."""
     last = {(r["org"], r["namespace"], r["memory_type"]): r for r in rows}
-    for r in last.values():
-        pg.refuse_unstorable({k: r.get(k) or "" for k in ("memory_type", "conflict_policy")})
+    _refuse_unstorable(list(last.values()))
     if last:
         await conn.execute(_PUT, *_columns(list(last.values())))
 
 
 async def write(rows: Sequence[Mapping[str, Any]]) -> None:
-    """`put` in a transaction of its own (snapshot restore, instance import)."""
+    """`put` in a transaction of its own (snapshot restore)."""
     async with pg.transaction() as conn:
         await put(conn, rows)
+
+
+async def add(rows: Sequence[Mapping[str, Any]]) -> int:
+    """Insert each of `rows` whose type is not stored yet, in a transaction of its own, and
+    return how many it inserted: an instance import leaves a type the target holds as it
+    is, one registered during the import too. Text Postgres cannot store is refused (422)
+    first."""
+    _refuse_unstorable(rows)
+    async with pg.transaction() as conn:
+        return await _add(conn, rows)
+
+
+async def _add(conn: Any, rows: Sequence[Mapping[str, Any]]) -> int:
+    if not rows:
+        return 0
+    status = await conn.execute(_ADD, *_columns(rows))
+    return int(status.split()[-1])
 
 
 async def row(org: str, namespace: str, memory_type: str) -> dict[str, Any] | None:
@@ -107,28 +128,20 @@ async def listed(org: str, namespace: str) -> list[dict[str, Any]]:
     return await pg.fetch_rows(_LIST, org, namespace)
 
 
-async def memory_types(org: str, namespace: str) -> set[str]:
-    """The names of the types the namespace declares."""
-    return {str(r["memory_type"]) for r in await listed(org, namespace)}
-
-
 async def in_orgs(orgs: Sequence[str]) -> list[dict[str, Any]]:
     """Every row of `orgs`, whole, its times naive UTC as a ClickHouse read returns them."""
     return await pg.fetch_rows(_IN_ORGS, list(orgs))
 
 
-async def copy_rows(conn: Any, found: Sequence[Mapping[str, Any]]) -> int:
+async def copy_rows(conn: Any, rows: Sequence[Mapping[str, Any]]) -> int:
     """Insert a page of the upgrade's copy, each type not stored yet. Text Postgres cannot
     store loses its NUL characters rather than the row."""
-    if not found:
-        return 0
-    rows = [
+    stored = [
         {
             **r,
             "memory_type": pg.storable_text(str(r["memory_type"])),
             "conflict_policy": pg.storable_text(str(r["conflict_policy"])),
         }
-        for r in found
+        for r in rows
     ]
-    status = await conn.execute(_COPY, *_columns(rows))
-    return int(status.split()[-1])
+    return await _add(conn, stored)

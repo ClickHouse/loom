@@ -906,9 +906,7 @@ async def type_config_for(cfg_task: Any, ident: Any, memory_type: str) -> Any:
         return cfg.type_config
     from server.memory.app.namespace_types import get_type_config
 
-    if pg.enabled():
-        return await get_type_config(ident.org, ident.namespace, memory_type, strict=True)
-    return await get_type_config(ident.org, ident.namespace, memory_type)
+    return await get_type_config(ident.org, ident.namespace, memory_type, strict=pg.enabled())
 
 
 async def auto_reinforce_peer(ident: Any, peer_id: str, *, ch: Any, cfg: Any = None) -> None:

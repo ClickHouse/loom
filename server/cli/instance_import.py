@@ -935,18 +935,17 @@ async def _carry(run: _Run, d: NsDecision) -> None:
     in any state, is left as it is, and a namespace that holds any guide revision takes
     none: a run writes them all in one insert, so one held is that insert's or its owners'
     guide. A resumed run never writes back what they changed."""
-    for table, c in _CARRIED.items():
-        # Under Postgres the types are there (`server.core.pg_namespace_types`).
-        in_postgres = table == "namespace_types" and pg.enabled()
-        if in_postgres:
-            held = await pg_namespace_types.memory_types(d.target_org, d.target)
-        else:
-            have = await run.ch.query_all(
-                f"SELECT DISTINCT toString({c.key}) AS k FROM loom.{table} "
-                "WHERE org = {org:String} AND namespace = {ns:String}",
-                params={"org": d.target_org, "ns": d.target},
-            )
-            held = {str(r["k"]) for r in have}
+    carried = dict(_CARRIED)
+    if pg.enabled():
+        del carried["namespace_types"]
+        await _carry_types(run, d)
+    for table, c in carried.items():
+        have = await run.ch.query_all(
+            f"SELECT DISTINCT toString({c.key}) AS k FROM loom.{table} "
+            "WHERE org = {org:String} AND namespace = {ns:String}",
+            params={"org": d.target_org, "ns": d.target},
+        )
+        held = {str(r["k"]) for r in have}
         if held and c.whole:
             continue
         rows = [
@@ -958,17 +957,26 @@ async def _carry(run: _Run, d: NsDecision) -> None:
             for col in c.writers:
                 actor = _actor(run, d.source_org, r[col])
                 r[col] = fold_principal(actor) if c.folded else actor
-        if not rows:
-            continue
-        if in_postgres:
-            await pg_namespace_types.write(rows)
-        else:
+        if rows:
             await run.ch.insert(
                 f"loom.{table}",
                 await _typed(run, table, rows),
                 settings={"async_insert": 0, "wait_for_async_insert": 1},
             )
-        run.count(d, table, len(rows))
+            run.count(d, table, len(rows))
+
+
+async def _carry_types(run: _Run, d: NsDecision) -> None:
+    """`_carry` of the types under Postgres, where they are a Postgres table
+    (`server.core.pg_namespace_types`): its insert leaves each type the target holds as it
+    is, so nothing is read first."""
+    rows = [
+        {**t, "org": d.target_org, "namespace": d.target}
+        for t in run.bundle.records("namespace_types")
+        if (t["org"], t["namespace"]) == (d.source_org, d.source)
+    ]
+    if added := await pg_namespace_types.add(rows):
+        run.count(d, "namespace_types", added)
 
 
 async def _blacklist(run: _Run, d: NsDecision, patterns: list[dict[str, Any]]) -> None:

@@ -79,6 +79,7 @@ from server.knowledge.app.sources import (
 )
 from server.knowledge.domain.legal_holds import HoldsUnreadable, unreadable_message
 from server.memory.app import namespace_retrieval_defaults as _rd
+from server.memory.app.namespace_types import type_row
 from server.memory.domain import code_change, curator, review_policy
 from server.observability import audit, budget
 from server.observability.budget_shape import note_budget_shape
@@ -740,25 +741,6 @@ def _reactivated(existing: dict[str, Any] | None, row: dict[str, Any]) -> dict[s
     return existing if existing.get("contact_email") else None
 
 
-def _type_rows(input: NamespaceRegisterInput, now: datetime) -> list[dict[str, Any]]:
-    """The rows of the call's per-tag config registry; the underlying column is
-    `memory_type`."""
-    return [
-        {
-            "org": input.org,
-            "namespace": input.namespace,
-            "memory_type": cfg.memory_type,
-            "retention_days": cfg.retention_days,
-            "dedup_threshold": cfg.dedup_threshold,
-            "hot_quota": cfg.hot_quota,
-            "conflict_policy": cfg.conflict_policy or "",
-            "created_at": now,
-            "updated_at": now,
-        }
-        for cfg in input.tag_registry
-    ]
-
-
 async def _write_registered(
     ch: CHClient,
     org: str,
@@ -773,11 +755,9 @@ async def _write_registered(
     from server.auth.authz import identity_write
 
     if pg.enabled():
-
-        async def with_types(conn: Any) -> None:
-            await pg_namespace_types.put(conn, types)
-
-        await pg_registry.write([row], grants=True, beside=with_types)
+        await pg_registry.write(
+            [row], grants=True, beside=lambda conn: pg_namespace_types.put(conn, types)
+        )
         return
     with identity_write(org):
         # A changed rule is in the table before the call answers: the next write, through
@@ -827,7 +807,8 @@ async def handle_namespace_register(
         await _refuse_warm_days_without_a_volume(input, ch)
         await _refuse_table_ttl_under_holds(input, existing)
         now = naive_utc_now_seconds()
-        types = _type_rows(input, now)
+        # The call's per-tag config registry; the underlying column is `memory_type`.
+        types = [type_row(input.org, input.namespace, cfg, now) for cfg in input.tag_registry]
         lowers, lengthens = await _judge_retention(input, existing, ch)
         row = registry_row(
             input, existing, now, retention_lowered=lowers, retention_lengthened=lengthens
