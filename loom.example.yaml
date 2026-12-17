@@ -1236,6 +1236,10 @@ settings:
   # [restart]
   # assistant_answer_ttl_s: 600
 
+  # Seconds within which an upstream refusal's error body is read: only its start names
+  # the error, so a stalled or trickled body never holds the failed answer. [restart]
+  # assistant_error_body_timeout_s: 5.0
+
   # The share of a namespace's daily model cost cap the assistant may spend, so
   # questions cannot spend what the capped workers and request steps need. [restart]
   # assistant_budget_share: 0.5
@@ -1427,6 +1431,24 @@ settings:
   # build. 0 builds every branch in full; 1 builds from the base whatever the distance.
   # [restart]
   # code_seed_max_differing_share: 0.1
+
+  # A `done` seed document of a namespace with no `git_head` is swept after this many
+  # seconds: the namespace was erased or never finished its first index and holds no
+  # copied rows (server/code/app/index/seed_state.py `_is_dead`). [restart]
+  # code_seed_done_grace_s: 3600
+
+  # How many namespaces' heads one sweep may read from ClickHouse before it stops
+  # checking and leaves the rest for the next window; each read is a point read.
+  # [restart]
+  # code_seed_head_query_budget: 32
+
+  # Seconds of one head-read budget window for the seed sweep. `0` would divide the
+  # sweep's window continuously; the bound keeps it a real pace. [restart]
+  # code_seed_head_query_window_s: 60
+
+  # Seconds a published namespace's live head answers the seed sweep's cache, so a sweep
+  # does not query ClickHouse for every done document on each pass. [restart]
+  # code_seed_head_check_ttl_s: 600.0
 
   # Seconds between re-reads of loom.code_repos. [restart]
   # code_repos_refresh_seconds: 30
@@ -6331,6 +6353,11 @@ settings:
   # Seconds between passes of the always-on sweep that deletes the KeeperMap keys
   # (leases, claims, graph slots) a stopped process left behind. [restart]
   # keeper_sweep_interval_seconds: 3600.0
+
+  # Seconds shutdown's stop write waits for the control-state sweep task to drain: past
+  # it the stop row is written whatever the sweep is still doing (a cancelled sweep
+  # stuck in its read). server/core/instances.py `stop`. [restart]
+  # control_state_sweep_drain_timeout_s: 5.0
 
   # auto mode: where the lease holder runs the workers. child = a separate process it
   # starts and stops with the lease, so the passes do not share the event loop that

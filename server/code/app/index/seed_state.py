@@ -44,6 +44,7 @@ from typing import Any
 from server.code.domain.index.seed_document import PREFIX, key_for, split_key
 from server.core import control_state as cs
 from server.core.ttl_cache import TtlCache
+from server.settings import settings
 
 CHOOSE, COPY, HEAL, EDGES, DEPENDENTS, FINISH = (
     "choose",
@@ -72,18 +73,17 @@ _STABLE = (
     "copy_mark",
     "payload_empty",
 )
-# A `done` document of a namespace with no `git_head` is swept after this long.
-_GRACE_S = 3600
-# How many namespaces' heads one sweep may read from ClickHouse before it stops checking
-# and leaves the rest for the next window; each read is a point read, and a published
-# namespace's head is cached for ten minutes so a sweep does not query every document.
-_HEAD_QUERY_BUDGET = 32
-_HEAD_QUERY_WINDOW_S = 60
-_HEAD_CHECK_TTL_S = 600.0
+# A `done` document of a namespace with no `git_head` is swept after
+# `settings.code_seed_done_grace_s` seconds; how many namespaces' heads one sweep may
+# read from ClickHouse per window and how long a published namespace's head is cached
+# are settings too (`code_seed_head_query_budget`, `code_seed_head_query_window_s`,
+# `code_seed_head_check_ttl_s`).
 _LIVE_HEADS: TtlCache[tuple[str, str], bool] = TtlCache(
-    _HEAD_CHECK_TTL_S, name="code.seed_live", maxsize=4096
+    settings.code_seed_head_check_ttl_s, name="code.seed_live", maxsize=4096
 )
-_HEAD_WINDOW = 0
+# The head-query window epoch (floor of the monotonic clock over the window) the
+# `_HEAD_QUERIES` count belongs to; 0 before the first read.
+_HEAD_QUERY_EPOCH = 0
 _HEAD_QUERIES = 0
 
 
@@ -407,22 +407,26 @@ async def count_namespaces(
 
 
 def _head_query_allowed(now: float) -> bool:
-    global _HEAD_WINDOW, _HEAD_QUERIES
-    window = int(now // _HEAD_QUERY_WINDOW_S)
-    if window != _HEAD_WINDOW:
-        _HEAD_WINDOW, _HEAD_QUERIES = window, 0
-    if _HEAD_QUERIES >= _HEAD_QUERY_BUDGET:
+    global _HEAD_QUERY_EPOCH, _HEAD_QUERIES
+    window = int(now // settings.code_seed_head_query_window_s)
+    if window != _HEAD_QUERY_EPOCH:
+        _HEAD_QUERY_EPOCH, _HEAD_QUERIES = window, 0
+    if _HEAD_QUERIES >= settings.code_seed_head_query_budget:
         return False
     _HEAD_QUERIES += 1
     return True
 
 
 async def _is_dead(doc: cs.Versioned) -> bool:
-    """A `done` document of a namespace that holds no index head, untouched for an hour: the
-    namespace was erased or never finished its first index, and its seed names no rows. A
-    live namespace's head is cached and the fresh head reads are bounded per minute, so a
-    sweep does not query ClickHouse once per done document every time."""
-    if doc.body.get("phase") != DONE or time.time() - int(doc.body.get("at") or 0) < _GRACE_S:
+    """A `done` document of a namespace that holds no index head, untouched for
+    `settings.code_seed_done_grace_s` seconds: the namespace was erased or never finished
+    its first index, and its seed names no rows. A live namespace's head is cached and the
+    fresh head reads are bounded per window, so a sweep does not query ClickHouse once per
+    done document every time."""
+    if (
+        doc.body.get("phase") != DONE
+        or time.time() - int(doc.body.get("at") or 0) < settings.code_seed_done_grace_s
+    ):
         return False
     org, ns = split_key(doc.key)
     if _LIVE_HEADS.get((org, ns)):
@@ -445,6 +449,6 @@ cs.register_dead(PREFIX, _is_dead)
 
 def reset() -> None:
     """Test hook: clear the head cache."""
-    global _HEAD_WINDOW, _HEAD_QUERIES
+    global _HEAD_QUERY_EPOCH, _HEAD_QUERIES
     _LIVE_HEADS.clear()
-    _HEAD_WINDOW, _HEAD_QUERIES = 0, 0
+    _HEAD_QUERY_EPOCH, _HEAD_QUERIES = 0, 0

@@ -933,6 +933,19 @@ async def _heal_phase(
             in_scope=in_scope,
             unindexable=unindexable,
         )
+        if found.truncated:
+            # Commits past `code_reconcile_max_commits` were never compared: the stale set
+            # is a floor, so zero owed here is not nothing owed — publishing would serve
+            # copied rows that do not match the head. Take the full build, which loses no
+            # path, before any batch or publication.
+            await _give_up(
+                repo,
+                cfg,
+                "the history scan is truncated",
+                expect=(HEAL,),
+                epoch=str((await seed_state.body(cfg.org, cfg.namespace)).get("epoch") or ""),
+            )
+            return None
         given_up = {p for p, n in tries.items() if n >= _HEAL_TRIES}
         spent = sorted((given_up & (set(found.stale) | set(found.missing))) - retired)
         if spent:

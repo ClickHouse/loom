@@ -304,12 +304,21 @@ async def _rewrite_owed(
 async def enqueue_pending(
     repo: Any, org: str, ns: str, overflow: list[str], *, head: str, pending_max: int
 ) -> tuple[int, int, int]:
-    """Merge `overflow` into the queue; (queued now, queue size, dropped now)."""
+    """Merge `overflow` into the queue; (queued now, queue size, dropped now).
+
+    Entries already queued are inherited work this step did not derive and must not be
+    evicted: the queue keeps them first and fills its remaining room with the new
+    overflow, dropping only the overflow with no room. A caller whose overflow was
+    dropped reports `dropped` (the full build follows), and the owed record keeps the
+    work recovery replays."""
     existing, detail = await read_pending(repo, org, ns)
-    merged = sorted(set(existing) | set(overflow))
-    dropped = max(0, len(merged) - int(pending_max))
-    merged = merged[: int(pending_max)]
-    queued = len(set(merged) - set(existing))
+    kept = sorted(set(existing))
+    new = sorted(set(overflow) - set(kept))
+    room = max(0, int(pending_max) - len(kept))
+    take, dropped_paths = new[:room], new[room:]
+    merged = sorted(set(kept) | set(take))
+    queued = len(take)
+    dropped = len(dropped_paths)
     await write_pending(
         repo,
         org,

@@ -312,7 +312,7 @@ GENERIC_SQL_EXCLUSIONS = {
         ("delete_by_memory_ids", "DELETE FROM", "{TABLE}"): 1,
         ("delete_by_review_ids", "DELETE FROM", "{TABLE}"): 1,
     },
-    # A namespace erasure's source exclusion rules, over the rules table.
+    # A namespace erasure's source exclusion rules, on `TABLE`, loom.knowledge_source_rules.
     "server/knowledge/store/source_rules.py": {("delete_namespaces", "DELETE FROM", "{TABLE}"): 1},
     "server/knowledge/store/document_removals.py": {
         ("delete_finished", "DELETE FROM", "{TABLE}"): 1
@@ -331,14 +331,6 @@ GENERIC_SQL_EXCLUSIONS = {
     # those three tables.
     "server/knowledge/store/source_controls.py": {
         ("delete_namespaces", "DELETE FROM", "{table}"): 1
-    },
-    # A namespace erasure's exclusion rules, on `TABLE`, loom.knowledge_source_rules.
-    "server/knowledge/store/source_rules.py": {("delete_namespaces", "DELETE FROM", "{TABLE}"): 1},
-    # A decision's review records on `TABLE`, loom.decision_reviews: an upgrade record an
-    # erasure reached after it was stored, and every record of a purged decision.
-    "server/memory/store/decision_reviews.py": {
-        ("delete_by_review_ids", "DELETE FROM", "{TABLE}"): 1,
-        ("delete_by_memory_ids", "DELETE FROM", "{TABLE}"): 1,
     },
     # A user erasure's alias map rows: a mention whose canonical name the erasure removes
     # is mapped as itself first (`_KEEP_MEMBERS`, a module constant).

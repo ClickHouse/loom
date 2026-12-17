@@ -25,6 +25,7 @@ server/code/app/bisect.py::_time_window::1                                      
 server/code/app/branch_diff.py::_definitions_outside_head::timeout::1                  fail_closed  # a source blob read past the divergence budget counts as an unfinished publish: heads_stable is false
 server/code/app/commit_cache.py::CommitCache._read::1                                  cache_fallback
 server/code/app/commit_cache.py::CommitCache._write::1                                 write
+server/code/app/common.py::_run_after::1                                             write  # a memo write after a complete read; the answer is whole
 server/code/app/common.py::_trace_as_of::1                                             telemetry
 server/code/app/common.py::answer_args::1                                              telemetry
 server/code/app/common.py::as_of_columns::1                                            telemetry

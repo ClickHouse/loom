@@ -1362,6 +1362,40 @@ async def test_a_dropped_dependents_caller_takes_the_full_build(
     assert repo.discarded == ["code-feat"], "the copy goes with it"
 
 
+async def test_a_truncated_history_scan_takes_the_full_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Threads 4958324352 and 4960389386: a capped commit walk visits only the commits
+    inside `code_reconcile_max_commits`; the unchecked commits' paths were never compared,
+    so a zero owed count was not nothing owed — the heal published copied rows under the
+    new head. A truncated scan takes the full build before any batch or publication."""
+    import importlib
+
+    reconcile = importlib.import_module("server.code.app.index.reconcile")
+
+    repo = _HealRepo(["src/a.py", "src/legacy.py"])
+    await _heal_world(monkeypatch, repo)
+
+    async def truncated(*_a: Any, **_k: Any) -> Any:
+        return reconcile.ReconcileResult(
+            head="c" * 40, stale=[], missing={}, gone=[], tree_ok=True, truncated=True
+        )
+
+    batches: list[int] = []
+
+    async def batch(*_a: Any, **_k: Any) -> tuple[list[str], dict[str, str], int]:
+        batches.append(1)
+        return [], {}, 0
+
+    monkeypatch.setattr(reconcile, "find_stale_paths", truncated)
+    monkeypatch.setattr(seed, "_heal_batch", batch)
+    progress = await seed._heal_phase(repo, _cfg(), "c" * 40, {"base": "code-main"}, None, None)
+    assert progress is None, "a truncated history scan takes the full build"
+    assert batches == [], "no partial heal published over unchecked commits"
+    assert _doc()["phase"] == seed_state.DONE and "truncated" in str(_doc().get("full") or "")
+    assert await repo.get_state(_ORG, "code-feat", "git_head") == "", "no head published"
+
+
 async def test_a_stale_head_under_a_healing_build_is_repaired(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2436,7 +2470,7 @@ async def test_a_give_up_under_a_running_full_build_discards_and_resets_the_curs
 
 class _StateRepo(_Repo):
     """The state rows read the way `state_values_for_keys` reads them: every namespace's
-    row for each key asked, as one table."""
+    row for each key asked, as one table; `state_details` answers the rows' details."""
 
     async def state_values_for_keys(self, keys: list[str]) -> dict[str, dict[tuple[str, str], str]]:
         out: dict[str, dict[tuple[str, str], str]] = {k: {} for k in keys}
@@ -2444,6 +2478,17 @@ class _StateRepo(_Repo):
             for key in keys:
                 if key in rows:
                     out[key][(_ORG, ns)] = str((rows[key] or {}).get("value") or "")
+        return out
+
+    async def state_details(
+        self, pairs: list[tuple[str, str]], keys: list[str]
+    ) -> dict[tuple[str, str], dict[str, str]]:
+        out: dict[tuple[str, str], dict[str, str]] = {pair: {} for pair in pairs}
+        for org, ns in pairs:
+            rows = self.state.get(ns, {})
+            for key in keys:
+                if key in rows:
+                    out[(org, ns)][key] = str((rows[key] or {}).get("detail") or "")
         return out
 
 
@@ -4563,6 +4608,29 @@ async def test_the_edge_pass_without_a_copy_mark_stops(seed_control: Any) -> Non
     _hold(seed.HEAL, base="code-main")
     with pytest.raises(seed_state.SeedMoved):
         await seed._edges_phase(_Repo(), _cfg(), "c" * 40, {"base": "code-main"}, None)
+
+
+@pytest.mark.parametrize("phase", ["heal", "finish"], ids=["heal", "finish"])
+async def test_a_refresh_leaves_a_seed_whose_head_a_manual_reindex_moved(
+    seed_control: Any, phase: str
+) -> None:
+    """Thread 4960819457: `code.reindex` moved the watermark while the seed was open; the
+    head's detail names the manual move, not a build publication. Refresh must not settle
+    the running phase or complete the finish over it: the seed keeps its chunk-id seed
+    until the build heals and publishes its own head."""
+    from server.code.app.index import id_seed
+
+    head = "c" * 40
+    _hold(phase, base="code-main", chunk_id_seed="code-main", head=head)
+    repo = _StateRepo(
+        {"code-feat": {"git_head": {"value": head, "detail": "code.reindex (was bbbbbbbbbbbb)"}}}
+    )
+    id_seed.reset()
+    await id_seed.refresh(repo)
+    assert _doc()["phase"] == phase, "the manual watermark did not settle the seed"
+    assert _doc()["chunk_id_seed"] == "code-main", "the inherited seed was not discarded"
+    assert id_seed.seed_for(_ORG, "code-feat") == "code-main"
+    id_seed.reset()
 
 
 async def test_a_finish_completion_that_fails_is_taken_by_the_next_refresh(

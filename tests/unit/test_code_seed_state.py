@@ -11,6 +11,7 @@ import pytest
 from server.code.app.index import seed_state
 from server.core import control_state as cs
 from server.core import election_fence
+from server.settings import settings
 
 pytestmark = pytest.mark.asyncio
 
@@ -266,7 +267,7 @@ async def test_the_sweep_caches_live_heads_and_bounds_head_reads(
     assert await cs.sweep_dead(term=election_fence.UNFENCED) == 0
     fresh = calls[before:]
     assert "code-live" not in fresh
-    assert 0 < len(fresh) <= seed_state._HEAD_QUERY_BUDGET
+    assert 0 < len(fresh) <= settings.code_seed_head_query_budget
 
 
 async def test_the_sweep_resumes_at_the_key_the_head_budget_deferred(

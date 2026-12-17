@@ -20,10 +20,10 @@ from server.observability.provider_health import recording
 from server.settings import settings
 
 log = logging.getLogger(__name__)
-# How much of an error body is read, and for how long: a local server's 404 (a missing model
-# or a wrong path) and a refusal's error fields are at its start.
+# How much of an error body is read: a local server's 404 (a missing model or a wrong
+# path) and a refusal's error fields are at its start; the read's deadline is
+# `settings.assistant_error_body_timeout_s`.
 _ERROR_BODY_BYTES = 4096
-_ERROR_BODY_S = 5.0
 
 
 def anthropic_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -268,7 +268,7 @@ async def _body_prefix(response: httpx.Response) -> bytes:
     so a stalled or trickled body never holds the failed answer."""
     body = b""
     with contextlib.suppress(httpx.HTTPError, httpx.StreamError, TimeoutError):
-        async with asyncio.timeout(_ERROR_BODY_S):
+        async with asyncio.timeout(settings.assistant_error_body_timeout_s):
             async for chunk in response.aiter_bytes():
                 body += chunk
                 if len(body) >= _ERROR_BODY_BYTES:

@@ -335,10 +335,30 @@ def test_cap_queues_overflow_merges_and_bounds_the_pending_queue() -> None:
     assert [p for p, _ in seen] == ["src/00.cpp", "src/01.cpp"], "deterministic head"
     assert deps.candidates == 6 and deps.reingested == 2
     detail = json.loads(repo.state[d.PENDING_KEY]["detail"])
-    assert detail["paths"] == ["src/02.cpp", "src/03.cpp", "src/04.cpp", "src/05.cpp"]
+    assert detail["paths"] == ["src/02.cpp", "src/03.cpp", "src/04.cpp", "src/zz.cpp"]
     assert repo.state[d.PENDING_KEY]["value"] == "4"
-    assert deps.queued == 4 and deps.pending_total == 4 and deps.dropped == 1
+    assert deps.queued == 3 and deps.pending_total == 4 and deps.dropped == 1
     assert detail["dropped_total"] == 3 and detail["head"] == SHA[:12]
+
+
+@pytest.mark.asyncio
+async def test_an_inherited_queued_caller_is_kept_when_the_queue_fills() -> None:
+    """Thread 4960819467: a pending caller inherited from an earlier pass (`src/z.py`)
+    must not be evicted by the current step's overflow (`src/a.py`). The queue keeps the
+    inherited entry and drops only the new overflow, which the step reports as dropped so
+    the owed record stays for the full build; the inherited caller still drains."""
+    repo = _Repo()
+    repo.state[d.PENDING_KEY] = {
+        "value": "1",
+        "detail": json.dumps({"paths": ["src/z.py"], "dropped_total": 0}),
+    }
+    queued, total, dropped = await d.enqueue_pending(
+        repo, "o", "n", ["src/a.py"], head=SHA, pending_max=1
+    )
+    detail = json.loads(repo.state[d.PENDING_KEY]["detail"])
+    assert (queued, total, dropped) == (0, 1, 1)
+    assert detail["paths"] == ["src/z.py"], "the inherited caller is not evicted"
+    assert detail["dropped_total"] == 1, "only the new overflow was dropped"
 
 
 def test_reextract_skips_missing_paths_and_counts_failures() -> None:

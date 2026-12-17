@@ -123,7 +123,7 @@ SWEEP_DEAD_MAX_DELETES = 8  # not a setting: bounds abandoned deletes across pas
 # set), and a key whose predicate is still outstanding is not examined again.
 SWEEP_DEAD_MAX_PREDICATES = 8  # not a setting: bounds abandoned predicates across passes
 # A shutdown's drain gives an abandoned delete this long to die after its cancel.
-SWEEP_DRAIN_DELETE_S = 2.0  # not a setting: inside instances.SWEEP_DRAIN_S's whole drain
+SWEEP_DRAIN_DELETE_S = 2.0  # not a setting: inside the sweep drain setting's whole window
 
 
 def key_exists(e: BaseException) -> bool:
@@ -683,7 +683,7 @@ async def drain_dead_deletes() -> None:
     this drain they outlive shutdown and run into a closed pool. Each gets a cancel and
     `SWEEP_DRAIN_DELETE_S` to land; a task that swallows the cancel is left to finish on
     its own with its result collected — the whole drain is bounded by
-    `instances.SWEEP_DRAIN_S` above this call."""
+    `settings.control_state_sweep_drain_timeout_s` above this call."""
     tasks = [*_sweep_deletes.values(), *_sweep_fetches.values(), *_sweep_predicates.values()]
     if not tasks:
         return
