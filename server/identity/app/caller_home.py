@@ -56,13 +56,16 @@ def home_namespace(accessible: list[str], subject: str, fallback: str = "") -> s
 async def search_home(auth: Any, org: str, fanout: list[str], default: str) -> str:
     """Where an unaddressed `all_mine` search is addressed among its fan-out: the caller's
     own namespace, else `default` (the one filled in), else the first (`home_namespace`).
-    A platform admin's fan-out also lists names the role alone opens, so for such a token
-    a pick other than `default` stands only where the gate lets them read it without
-    platform reach, as for the default; else the search stays on `default`."""
-    from server.auth.authz import CachedGate
+    A platform admin's fan-out, or an org admin's in its own org (`authz.org_reach`), also
+    lists names the role alone opens, so for such a token a pick other than `default`
+    stands only where the gate lets them read it without that reach, as for the default;
+    else the search stays on `default`."""
+    from server.auth.authz import CachedGate, org_reach
 
     pick = home_namespace(fanout, str(getattr(auth, "subject", "") or ""), default)
-    if pick == default or auth is None or not auth.has_role(Role.PLATFORM_ADMIN):
+    if pick == default or auth is None:
+        return pick
+    if not (auth.has_role(Role.PLATFORM_ADMIN) or org_reach(auth, org)):
         return pick
     reads = await CachedGate(auth, org).admits_without_reach(pick, Role.VIEWER)
     return pick if reads else default

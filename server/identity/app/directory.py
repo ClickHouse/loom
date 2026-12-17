@@ -85,10 +85,18 @@ class IdentityDirectory:
         from server.code.app.index import repo_registry
 
         configured = {cfg.namespace for cfg in repos.config_entries() if cfg.org == org}
+        read = repositories_read()
         try:
-            registered = await repo_registry.registered_namespaces(org, self_service_off_too=True)
+            if read is not None and org in read:
+                registered = read[org]
+            else:
+                registered = await repo_registry.registered_namespaces(
+                    org, self_service_off_too=True
+                )
         except Exception as e:  # an unread registry hides the org's rollups, never widens them
             raise _registry_unread(org, "*", e) from e
+        if read is not None:
+            read[org] = registered
         return frozenset(configured) | registered
 
     def restricted_code_namespaces(self, org: str) -> set[str]:

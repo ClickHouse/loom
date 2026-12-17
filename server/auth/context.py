@@ -421,24 +421,35 @@ async def repositories_hidden(auth: AuthInfo, org: str) -> list[str]:
     return [ns for ns in sorted(names) if not await gate.admits_without_reach(ns, Role.VIEWER)]
 
 
+async def org_wide_read_hidden(org: str) -> list[str]:
+    """What an org-wide read by the current caller leaves out by name: the restricted
+    namespaces hidden from it (`restricted_namespaces_hidden_from`) and the repositories
+    its reach does not cover (`repositories_hidden`), sorted; `["*"]` when either cannot be
+    told. An erasure's own check keeps the repositories: deleting a user's rows reads
+    none of them."""
+    hidden = await restricted_namespaces_hidden_from(org)
+    auth = current_auth()
+    if hidden == ["*"] or auth is None:
+        return hidden
+    repositories = await repositories_hidden(auth, org)
+    return ["*"] if repositories == ["*"] else sorted(set(hidden) | set(repositories))
+
+
 async def every_namespace_scope(org: str, *, column: str = "namespace") -> OrgScopeFilter:
     """WHERE fragment for a caller that reads every namespace of `org` (an org
     admin, or a flat `*` claim): all of them EXCEPT the restricted namespaces
-    it holds no grant + claim for, the namespaces its claim names that the
-    gate refuses (a claim capped at a revoked grant), the repositories an org
-    admin's reach leaves out (`repositories_hidden`), the collections it
+    it holds no grant + claim for and the repositories an org admin's reach
+    leaves out (`org_wide_read_hidden`), the namespaces its claim names that the
+    gate refuses (a claim capped at a revoked grant), the collections it
     cannot read, and every mirror and code store."""
-    hidden = await restricted_namespaces_hidden_from(org)
+    hidden = await org_wide_read_hidden(org)
     if hidden == ["*"]:
         return OrgScopeFilter(accessible=False, where="", params={})
     auth = current_auth()
     if auth is not None:
-        repositories = await repositories_hidden(auth, org)
-        if repositories == ["*"]:
-            return OrgScopeFilter(accessible=False, where="", params={})
         named = named_claims(auth, org)
         refused = set(named) - set(await readable_named_claims(auth, org))
-        hidden = sorted(set(hidden) | refused | set(repositories))
+        hidden = sorted(set(hidden) | refused)
     where, params = await collection_clause(org, column)
     where += _not_reserved_sql(column)
     if hidden:
@@ -533,6 +544,7 @@ __all__ = [
     "delegated_reach",
     "every_namespace_scope",
     "named_claims",
+    "org_wide_read_hidden",
     "readable_named_claims",
     "reads_every_namespace",
     "resolve_my_namespaces",

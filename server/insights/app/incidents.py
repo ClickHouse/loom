@@ -217,7 +217,7 @@ async def _reads_org_whole(org: str) -> OrgRead:
     try:
         hidden, unverified = await restricted_hidden(org)
         if hidden != ["*"]:
-            hidden += await repositories_hidden(auth, org)
+            hidden = [*hidden, *await repositories_hidden(auth, org)]
     except LoomServerError as e:
         return _org_unread(error_kind(e))
     if "*" in hidden:  # the restricted set or the repository registry is unread

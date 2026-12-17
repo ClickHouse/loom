@@ -583,6 +583,41 @@ async def test_an_org_admin_with_a_restricted_namespace_hidden_reads_no_counts(
     assert ch.statements("sli_minute") == ch.statements("loom.code_index_state") == []
 
 
+@pytest.mark.asyncio
+async def test_an_org_admin_reading_by_its_reach_reads_counts_only_with_no_repository_hidden(
+    monkeypatch,
+) -> None:
+    """An org admin signed in itself reads the org whole by its reach, which covers no
+    repository: the counts would include a repository it cannot read, so with one hidden
+    none are read; an unread registry is `unread`, named in `degraded`; with none hidden
+    the counts are read."""
+    ch = _ch(monkeypatch, sli=[_calls("code", 1618, 1618)])
+    repositories = AsyncMock(return_value=["code-closed"])
+    monkeypatch.setattr("server.auth.context.repositories_hidden", repositories)
+    own = _token(namespaces=("team",), roles=(Role.ORG_ADMIN,), subject="ann")
+
+    out = await _incidents(auth=own)
+    assert (out.incidents, out.requests, out.sources.read) == ([], "not_permitted", "not_permitted")
+    assert degradations.current() == []
+    assert ch.statements("sli_minute") == ch.statements("loom.code_index_state") == []
+
+    repositories.return_value = ["*"]  # the repository registry is unread
+    out = await _incidents(auth=own)
+    assert (out.incidents, out.requests, out.sources.read) == ([], "unread", "unread")
+    assert degradations.current() == [
+        "ops.incidents: requests_unread (ClassificationUnavailable)",
+        "ops.incidents: sources_unread (ClassificationUnavailable)",
+    ]
+    assert ch.statements("sli_minute") == ch.statements("loom.code_index_state") == []
+
+    degradations.begin()
+    repositories.return_value = []
+    out = await _incidents(auth=own)
+    assert [i.subject for i in out.incidents] == ["code"] and out.requests == "read"
+    assert out.sources.read == "read"
+    assert [call.args[1] for call in repositories.await_args_list] == ["acme"] * 3
+
+
 # What the sources statement answers: the sample, each row with the total.
 _FAILING = [
     {"namespace": "team", "source_name": "decks", "status": "credential_invalid", "failing": 7},

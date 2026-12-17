@@ -235,9 +235,13 @@ The reach holds on the token its principal uses itself: a password, dashboard or
 `loom login` sign-in. A delegated or scoped token minted from it, a token used for another
 subject, and a third-party MCP client's OAuth session keep their claim and grants on
 namespaces, and cannot change the org's org admins, its sign-in connection, its token
-issuers or its email domains, erase or export across the org, list its legal holds, adopt
-an orphaned namespace or push its SCIM groups. They keep the role for the org's other
-settings, and the org-wide views show them what their claim and grants reach. The account menu names the role a token carries, **Org admin** or
+issuers or its email domains, erase or export across the org or erase a namespace outside
+their claim and grants, preview a speaker's rows across namespaces, list its legal holds,
+adopt an orphaned namespace or push its SCIM groups. They keep the role for the org's other
+settings, and the org-wide views show them what their claim and grants reach. The org-wide
+reads of an org admin's own token leave out each restricted namespace and repository its
+claim or a grant does not reach; its erasure of a user still reaches every namespace that
+holds the user's rows. The account menu names the role a token carries, **Org admin** or
 **Platform admin** ([what an org admin reaches](../architecture/security.md#what-an-org-admin-reaches)).
 
 ## Namespace access

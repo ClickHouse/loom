@@ -1326,6 +1326,37 @@ def test_a_search_home_the_gate_cannot_answer_stays_on_the_default(
     assert arguments["namespace"] == "team"
 
 
+def test_an_org_admins_search_home_stands_only_where_it_reads_without_its_reach(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An org admin's own reach opens every standard namespace of its org, so its search
+    home, as a platform admin's, stands only where the gate admits it without that reach
+    (a claim capped at a revoked grant); a writer's pick asks no gate."""
+    import dataclasses
+
+    from server.auth.authz import CachedGate
+
+    asked: list[str] = []
+
+    async def _refused(self: Any, namespace: str, required_role: Role) -> bool:
+        asked.append(namespace)
+        return False
+
+    monkeypatch.setattr(CachedGate, "admits_without_reach", _refused)
+    admin = AuthInfo(
+        subject="alice@example.com",
+        org="o",
+        namespaces=("alice", "team"),
+        roles=(Role.ORG_ADMIN,),
+        is_service_account=False,
+    )
+    assert asyncio.run(home.search_home(admin, "o", ["alice", "team"], "team")) == "team"
+    assert asked == ["alice"]
+    writer = dataclasses.replace(admin, roles=(Role.WRITER,))
+    assert asyncio.run(home.search_home(writer, "o", ["alice", "team"], "team")) == "alice"
+    assert asked == ["alice"]
+
+
 @pytest.mark.parametrize("role", [Role.WRITER, Role.PLATFORM_ADMIN])
 def test_a_service_accounts_claim_holds_through_its_creators_grant_once_its_own_is_revoked(
     _inputs, monkeypatch: pytest.MonkeyPatch, role: Role

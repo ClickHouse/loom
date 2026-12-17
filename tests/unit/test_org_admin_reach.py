@@ -219,3 +219,26 @@ def test_an_org_admin_signed_in_itself_or_a_platform_admin_has_the_authority():
     for auth in (_org_admin(org="other"), _org_admin(org="*"), _org_admin(roles=(Role.ADMIN,))):
         with acting_as(auth), pytest.raises(AuthInsufficientError):
             own_authority(ORG)
+
+
+async def test_ops_health_reads_a_namespace_only_where_the_gate_admits_the_caller(org, monkeypatch):
+    """`ops.health` with a `namespace` reads that namespace's counts, so the gate decides
+    it: an org admin signed in itself is refused a restricted namespace and a repository,
+    and its third-party client's session every namespace past its claim, before any read."""
+    from server.core.errors import AuthInsufficientError
+    from server.insights.api.models_ops import OpsHealthInput
+    from server.insights.app import ops
+    from tests.unit.principals import acting_as
+
+    def no_client():
+        raise AssertionError("the health checks read ClickHouse")
+
+    monkeypatch.setattr("server.core.ch.get_client", no_client)
+    refusals = [(_org_admin(), SECRET), (_org_admin(), REPO)]
+    refusals.append((_org_admin(session_id="client-session"), STANDARD))
+    for auth, namespace in refusals:
+        with acting_as(auth), pytest.raises(AuthInsufficientError):
+            await ops.handle_ops_health(OpsHealthInput(org=ORG, namespace=namespace))
+    # Its own reach admits the standard namespace: the checks go on to read.
+    with acting_as(_org_admin()), pytest.raises(AssertionError, match="checks read"):
+        await ops.handle_ops_health(OpsHealthInput(org=ORG, namespace=STANDARD))
