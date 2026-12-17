@@ -348,6 +348,8 @@ Set the org's default retention.
 
 ## `org.sso.delete`
 
+Remove one of the org's OIDC sign-in connections; a platform admin, or an org admin of the org on a token of their own, may call it.
+
 `POST /v1/org.sso.delete` · MCP `loom_org_sso_delete` · role `org_admin` · idempotent · audited · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
@@ -361,6 +363,8 @@ Set the org's default retention.
 | `takes_effect_within_s` | `float` | Seconds within which every process stops using it. |
 
 ## `org.sso.get`
+
+The org's own OIDC sign-in connections, each with whether it signs people in now and never its client secret; for the org's admins.
 
 `POST /v1/org.sso.get` · MCP `loom_org_sso_get` · role `org_admin` · idempotent · not listed under the MCP `all` toolset
 

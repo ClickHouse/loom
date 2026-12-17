@@ -97,16 +97,19 @@ async with Agent(org="acme", namespace="eng-tooling", agent="setup") as agent:
 
 Two settings decide how the namespace's documents anchor code. `document_repo` names the
 repository its documents describe when they name none themselves (no `repo:` tag, no
-`loom-repo:` frontmatter): a repository id, `owner/name` or a remote URL the
-administrator reads,
+`loom-repo:` frontmatter): the id, `owner/name`, `host/owner/name`, a code namespace
+or a remote URL of a repository the administrator reads,
 [read without its user info](code-index/repositories.md#how-loom-reads-a-repository-reference);
 one they cannot read is refused as an unknown one is, and `''` clears it.
 `document_auto_anchors: false` turns off the
 [automatic anchors](knowledge.md#automatic-anchors) of every document here; the anchors
 it removes close their open marks in the administrator's name. Each is kept when left
 out, and the answer carries the stored rules in `document_rules`, which `namespace.get`
-serves too: the repository's name only to a caller who reads it, and the reference as
-the administrator wrote it to every member.
+serves too: the repository's name only to a caller who reads it, and to every member
+the name the administrator used for it, when the code registry holds that name for the
+repository, else an empty text. Such a name is its id; its host, a port that is not the
+default, and path; its `owner/name`; or one of its code namespaces. To store a name
+again, send the id, the `owner/name` or a code namespace of the repository.
 
 `protected_prefixes` lists the address prefixes under which agents may not change a
 document ([protected prefixes](living-documents.md#protected-prefixes)); only a person

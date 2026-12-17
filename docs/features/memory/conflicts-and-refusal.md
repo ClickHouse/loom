@@ -309,9 +309,10 @@ memory that [rests on it](../../concepts/memory.md#when-what-a-fact-rests-on-cha
 reads `superseded`, naming the kept row as its successor. `memory.restore` serves the peer
 again at any time, recorded as an [Undo](#undo) that the conflict resolver honours while
 the row holds that value. The row a `contract` tombstones is an ordinary tombstone, which
-`memory.restore` revives within 14 days. A locked memory is never retired: a `revise` or
-`contract` that would supersede or tombstone one answers 423 `LOCKED` and changes
-nothing, and `allow` still settles the pair.
+`memory.restore` revives within 14 days, `active` unless a peer still in conflict lists
+it back. A locked memory is never retired: a `revise` or `contract` that would supersede
+or tombstone one answers 423 `LOCKED` and changes nothing, and `allow` still settles the
+pair.
 
 A resolve decides a row that `conflicts.list` shows. On a row that is not flagged, or on
 a proposal awaiting review, it answers `resolved: false` and changes nothing. A resolve
@@ -735,6 +736,10 @@ duplicate's slot, `memory.list` skips duplicates, and `memory.get` names the can
 | `memory.consolidate_apply`         | writer | Write the clusters chosen from a `memory.consolidate` `dry_run`, each as previewed and named by its `cluster_hash`; no LLM call.                                                                          |
 
 `keep_both` only clears the duplicate's tag, so a later write can flag the pair again.
+`memory.restore` brings back the side that `keep_canonical` or `keep_duplicate` deleted,
+within 14 days. A restored duplicate is a duplicate of its canonical again, back in
+`memory.dedup_list`, while the canonical is served. Once the canonical is gone, it comes
+back `active`.
 `memory.consolidate` makes one LLM call per cluster, skips rows younger than
 `min_age_seconds` (default one hour), and records lineage ([history and provenance](./history-and-provenance.md#lineage)).
 A `dry_run` call makes the same LLM call per cluster, writes no memory and records no
