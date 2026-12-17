@@ -7,11 +7,12 @@ delete and erasure, the tombstones of the deletes a writer asked for, of blackli
 and of an earlier apply's carry, the redactions, an earlier apply's kept heads among them,
 the live blacklist patterns, the completed erasures and the grant revocations, each with
 its time. It holds no memory value, but unsalted SHA-256 digests of deleted and redacted
-values, of the value the head of a redacted version's key serves when the version's row
-or the head has no hash, and of the evidence, rejection reason and terms that head holds
-when it may serve the version's value, which give away a short or guessable one to
-enumeration, and in clear the keys, the ids of the typed records the store holds of a
-redacted version's key whose head may serve its value, user ids, erasure scopes,
+values, of the value the head of a redacted version's key, or the live head a move of
+that key leads to, serves when the version's row or the head has no hash, and of the
+evidence, rejection reason and terms that head holds when it may serve the version's
+value, which give away a short or guessable one to enumeration, and in clear the keys,
+the ids of the typed records the store holds of a redacted version's key whose head may
+serve its value, user ids, erasure scopes and the references requests named,
 blacklist patterns, grant subjects, the actors and requesters of the removals and the
 reasons given for redactions and patterns, because issuing them again needs them: it is
 written owner-only.
@@ -99,12 +100,10 @@ _DELETES = (
 # or restored from a snapshot entry without one) in a scope with a point refusal: the
 # delete's refusal holds the hash of the value, matched in `_unhashed`. A redaction of
 # one replaces the value the refusal's hash names, and keeps the empty hash: it is read
-# as a delete whatever its value. So is one `memory.move` wrote, whose value the row it
-# moved to may serve, or a later delete of that row may have refused: the redacted
-# tombstone cannot tell them apart, and its `duplicate_of` is not followed, since a memory
-# id is not unique across namespaces and a destination moved again reads as gone. An
-# apply removes more than the store did rather than serve what it removed. An apply's
-# tombstone and a sweep's are read by `_DELETES`.
+# as a delete whatever its value, unless the row it moved to or duplicated (`moved_to`)
+# leads to a live head the store still serves (`_moved_heads`). An apply removes more than
+# the store did rather than serve what it removed. An apply's tombstone and a sweep's are
+# read by `_DELETES`.
 _UNHASHED = (
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
     "'' AS swept, tombstoned_at, source_trace, {served} AS served, "
@@ -123,10 +122,10 @@ _UNHASHED = (
     "LIMIT {{page:UInt32}}"
 )
 # The rows of each namespace with each memory id a move named (`duplicate_of`): whether
-# one is a live head, which serves its value, with its key, its hash, the value it serves
-# and the digests of what it holds beside it, or else the row it moved to in turn.
+# one is a live head, which serves its value, with its hash, the value it serves and the
+# digests of what it holds beside it, or else the row it moved to in turn.
 _MOVED_TO = (
-    "SELECT namespace, toString(memory_id) AS mid, agent, user_id, session_id, memory_key, "
+    "SELECT namespace, toString(memory_id) AS mid, "
     "isNull(tombstoned_at) AND isNull(redacted_at) AS live, "
     "toStringCutToZero(content_sha256) AS sha, {served} AS served, {quotes} AS quotes, "
     "{terms} AS terms, duplicate_of AS moved_to FROM loom.memory FINAL "
@@ -362,23 +361,26 @@ _SESSION_OF = (
 # The session erasures an `erasure.started` row names that no receipt closes: a saga that
 # never completed, or a receipt that was lost. Each run of the saga writes a start before
 # its steps (`saga.run_saga`), and each start is closed on its own, by a row that shows
-# its run deletes no more: its run's own `erasure.completed` or `erasure.failed` row,
-# which names the run (`run`), or an apply's receipt from after it, which names none: the
-# apply runs with every process stopped. Another run's receipt does not close it, whatever
-# its census: a run paused after its start may delete after that census. A start that
-# names no run, an older build's, is closed by a receipt that names none no later than its
-# census, or its own time when it names none, and by one whose census is later than the
-# start by more than the erasure ledger's bound on the clocks' skew (`skew`): that build
-# writes a start at the request alone. So does another request's receipt of the session
-# from `run_days` after the start on, once the started saga deletes no more: one before
-# then may be followed by its resumed deletes. A run again is not bounded by the first
-# start: an apply's rerun names its own time as the request's (`_rerun`), which its later
-# runs read. A session is its parsed namespace and id, however its scope was spelled; one
-# with no completion row reads as completed at 1970 (`join_use_nulls = 0`). `run_open`
-# tells a saga with an open start that names a run. Starts from `since`, from where the
-# audit log holds every row (`audit_retention.kept_from`), on, or every start the log
-# holds when its record is not whole: expired rows go at each part's own TTL merge, so a
-# start past it may have left while its saga still deleted (`sessions_from`).
+# what its run deleted is carried: its run's own `erasure.completed` row, which names the
+# run (`run`); its own `erasure.failed` row, after which it deletes no more, once a
+# receipt of the saga names a census later than that row by more than the erasure ledger's
+# bound on the clocks' skew (`skew`), which the record carries; or a receipt the apply
+# wrote in its own process after it (`restore_carry`), with every other process stopped.
+# Another run's receipt does not close it, whatever its census: a run paused after its
+# start may delete after that census. A start that names no run, an older build's, is
+# closed by a receipt that names none no later than its census, or its own time when it
+# names none, and by one whose census is later than the start by more than that bound:
+# that build writes a start at the request alone. Either is also closed by another
+# request's receipt of the session from `run_days` after the start on, once the started
+# saga deletes no more: one before then may be followed by its resumed deletes. A run
+# again is not bounded by the first start: an apply's rerun names its own time as the
+# request's (`_rerun`), which its later runs read. A session is its parsed namespace and
+# id, however its scope was spelled; one with no completion row reads as completed at 1970
+# (`join_use_nulls = 0`). `run_open` tells a saga with an open start that names a run.
+# Starts from `since`, from where the audit log holds every row
+# (`audit_retention.kept_from`), on, or every start the log holds when its record is not
+# whole: expired rows go at each part's own TTL merge, so a start past it may have left
+# while its saga still deleted (`sessions_from`).
 _SESSION_RECEIPTS = (
     "FROM loom.audit_log WHERE event_type = 'erasure.completed' "
     "AND JSONExtractString(subject, 'scope_type') = 'session'"
@@ -388,7 +390,9 @@ _SESSIONS_OPEN = (
     "max(ts) AS last_started, max(open AND run != '') AS run_open FROM (SELECT s.id AS id, "
     "s.org AS org, s.ns AS ns, s.sid AS sid, s.scope_value AS scope_value, s.ts AS ts, "
     "s.run AS run, c.done_at < s.ts + INTERVAL {run_days:UInt32} DAY "
-    "AND NOT has(f.runs, s.run) AND NOT arrayExists(x -> if(s.run != '', "
+    "AND NOT arrayExists(y -> y.1 = s.run AND arrayExists("
+    "x -> x.3 >= y.2 + INTERVAL {skew:UInt32} SECOND, r.runs), f.runs) "
+    "AND NOT arrayExists(x -> if(s.run != '', "
     "x.1 = s.run OR x.4 >= s.ts, (x.1 = '' AND x.2 >= s.ts) "
     "OR x.3 >= s.ts + INTERVAL {skew:UInt32} SECOND), r.runs) AS open "
     "FROM (SELECT JSONExtractString(subject, 'erasure_id') AS id, org, "
@@ -399,19 +403,20 @@ _SESSIONS_OPEN = (
     f"LEFT JOIN (SELECT org, {_SESSION_OF}, max(ts) AS done_at {_SESSION_RECEIPTS} "
     "GROUP BY org, ns, sid) AS c ON s.org = c.org AND s.ns = c.ns AND s.sid = c.sid "
     # Each receipt of the saga as (the run it names, the census it names or its own time,
-    # the census it names or 1970, its own time when an apply wrote it naming no run or
-    # 1970): `x.1` to `x.4` above.
+    # the census it names or 1970, its own time when the apply wrote it in its own process
+    # or 1970): `x.1` to `x.4` above.
     "LEFT JOIN (SELECT org, JSONExtractString(subject, 'erasure_id') AS id, "
     "groupArray((JSONExtractString(subject, 'run'), ifNull(census, toDateTime64(ts, 6, "
-    "'UTC')), ifNull(census, toDateTime64(0, 6, 'UTC')), if(JSONExtractString(subject, "
-    "'run') = '' AND startsWith(actor, {applier:String}), toDateTime64(ts, 6, 'UTC'), "
+    "'UTC')), ifNull(census, toDateTime64(0, 6, 'UTC')), "
+    "if(JSONExtractBool(subject, 'restore_carry'), toDateTime64(ts, 6, 'UTC'), "
     "toDateTime64(0, 6, 'UTC')))) AS runs FROM (SELECT *, "
     "parseDateTime64BestEffortOrNull(JSONExtractString(subject, 'verified_at'), 6, 'UTC') "
     f"AS census {_SESSION_RECEIPTS}) GROUP BY org, id) AS r "
     "ON s.org = r.org AND s.id = r.id "
-    # The runs of the saga whose failed row landed, which delete no more.
+    # The runs of the saga whose failed row landed, which delete no more after it, as
+    # (the run, the row's time): `y.1` and `y.2` above.
     "LEFT JOIN (SELECT org, JSONExtractString(subject, 'erasure_id') AS id, "
-    "groupArray(JSONExtractString(subject, 'run')) AS runs FROM loom.audit_log "
+    "groupArray((JSONExtractString(subject, 'run'), ts)) AS runs FROM loom.audit_log "
     "WHERE event_type = 'erasure.failed' AND JSONExtractString(subject, 'run') != '' "
     "GROUP BY org, id) AS f ON s.org = f.org AND s.id = f.id"
     ") GROUP BY id, org, ns, sid HAVING max(open) "
@@ -716,12 +721,11 @@ async def _redaction_entries(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]
         if (head := moved_heads.get(to)) is not None:
             r |= {"head_sha": head["sha"], "head_served": head["served"]}
             r |= {"head_quotes": head["quotes"], "head_terms": head["terms"]}
-        entry, _ = _redaction_entry(org, r)
-        if head is None or not (entry["head_keeps"] or entry["head_value"]):
-            yield entry
+        entry, key = _redaction_entry(org, r)
+        if entry["head_keeps"] or entry["head_value"]:
+            serving.append((entry, key))
         else:
-            # The typed records went with the move: the head's key holds them.
-            serving.append((entry, _record_key(dict(head))))
+            yield entry
     heads = _KEPT_HEADS.format(served=SERVED_VALUE, quotes=QUOTES_DIGEST, terms=TERMS_DIGEST)
     async for r in stream_rows(ch, heads, {"org": org, "reason": KEPT_REASON}):
         key = _record_key(r)
@@ -970,9 +974,11 @@ async def _open_sessions(
     of a session saga writes an `erasure.started` row before any step (`begin_erasure`,
     `run_saga`), and one whose receipt failed until the recovery worker abandoned it, or
     that the ledger dropped unfinished, has no `erasure.completed` row after its last
-    start. A start is closed by its own run's receipt or failed row, or an apply's
-    receipt, and another request's receipt stands for it only once it deletes no more
-    (`_SESSIONS_OPEN`): a run stopped before either row, or paused, stays open. An older
+    start. A start is closed by its own run's receipt, by its own run's failed row once a
+    later census of the saga follows it, or by a receipt the apply wrote, and another
+    request's receipt stands for it only once it deletes no more (`_SESSIONS_OPEN`): a
+    run stopped before either row, or paused, stays open, and so does one whose failed
+    row no receipt follows. An older
     build's start names no run, and is also closed by a receipt whose census is later
     than it by more than the erasure ledger's bound on the clocks' skew
     (`LEDGER_CLOCK_MARGIN_S` and a second); so are a saga's when every start of it left
@@ -983,7 +989,6 @@ async def _open_sessions(
     from server.core import org_names
     from server.erasure.app.ledger_reads import CENSUS_AFTER_START_S
     from server.erasure.domain.ledger_sql import SESSION_RUN_DAYS
-    from server.erasure.store.ledger import APPLY_ACTOR_PREFIX
 
     # The export refused an unfinished one: each is completed, by its last run's census.
     census = {str(r["id"]): _at(r["census_at"]) for r in held if r["census_at"]}
@@ -1001,7 +1006,6 @@ async def _open_sessions(
         "since": to_naive_utc(since),
         "run_days": SESSION_RUN_DAYS,
         "skew": CENSUS_AFTER_START_S,
-        "applier": APPLY_ACTOR_PREFIX,
     }
     return [
         {**r, "state": states.get(str(r["org"]))}
@@ -1132,9 +1136,10 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
         if open_ := await _open_sessions(ch, erasures, kept, await _starts_from(ch, record)):
             listed = ", ".join(_start_line(r) for r in open_)
             print(
-                "loom restore-carry: refused: session erasures have a start that no "
-                "erasure.completed or erasure.failed audit row of its own run, and no "
-                f"receipt of an apply, closes: {listed}. "
+                "loom restore-carry: refused: session erasures have a start that neither "
+                "the erasure.completed audit row of its own run, its erasure.failed row "
+                "followed by a receipt of the saga, nor a receipt of an apply closes: "
+                f"{listed}. "
                 "Start the deployment, resume a suspended org, send `erasure.request` for "
                 "each session again until it completes from the time named on, when the "
                 "started saga deletes no more (for one that completed, it also removes the "
@@ -2230,7 +2235,11 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     and its receipt and completed row are written (`saga.complete_session_carried`). A
     completed row of a session saga from before the point stands only for its last run
     (`_last_run_in_copy`)."""
-    from server.erasure.app.saga import audit_namespace, complete_session_carried
+    from server.erasure.app.saga import (
+        audit_namespace,
+        complete_session_carried,
+        restore_carry_apply,
+    )
     from server.erasure.store.ledger import trusted_row
 
     org, erasure_id = str(e["org"]), str(e["id"])
@@ -2254,7 +2263,8 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     input_obj, row = _ledger_row(e, run.actor)
     namespace = audit_namespace(input_obj.scope_type, input_obj.scope_value)
     if verified_at is not None:
-        await complete_session_carried(input_obj, row, erasure_id, to_naive_utc(verified_at))
+        with restore_carry_apply():
+            await complete_session_carried(input_obj, row, erasure_id, to_naive_utc(verified_at))
         await _audit("erasure.request", org, namespace, input_obj)
         return f"{ISSUED}, {_UNRUN}"
     out = await _rerun(input_obj, row, done)
@@ -2298,10 +2308,12 @@ def _last_run_in_copy(run: _Apply, e: dict[str, Any], trusted: dict[str, Any]) -
     turns written since. The copy holds its deletes when its completed row is that run's,
     its census the last receipt's, to the second as the ledger stores it: the row follows
     the census, which saw the deletes land, and `trusted_row` reads it from before the
-    point as it does every saga's. It holds them too when the last census is before the
-    point less the clocks' skew. With no census time in the file (a receipt of it names
-    none, or the audit log holds no receipt of a saga the ledger holds), the erasure's
-    time there, which follows every census, stands for it."""
+    point as it does every saga's, with no margin for the clocks' skew: a process clock
+    that trails the backup's by up to that margin, or two runs whose censuses fall in one
+    second, can let a copy that lacks the last deletes pass. It holds them too when the
+    last census is before the point less the clocks' skew. With no census time in the
+    file (a receipt of it names none, or the audit log holds no receipt of a saga the
+    ledger holds), the erasure's time there, which follows every census, stands for it."""
     if e["scope_type"] != "session":
         return True
     census = e.get("verified_at")
@@ -2359,17 +2371,18 @@ def _ledger_row(e: dict[str, Any], actor: str) -> tuple[Any, Any]:
 
 async def _rerun(input_obj: Any, row: Any, done: set[str]) -> Any:
     """The saga of the request `input_obj` run past the steps `done` and those
-    `_not_restored`, its ledger rows as `row`."""
-    from server.erasure.app.saga import run_saga, saga_session
+    `_not_restored`, its ledger rows as `row`, its receipt the apply's own."""
+    from server.erasure.app.saga import restore_carry_apply, run_saga, saga_session
 
-    async with saga_session():
-        return await run_saga(
-            input=input_obj,
-            row=row,
-            erasure_id=str(row["id"]),
-            requested_at=row["requested_at"],
-            previously_completed=done | _not_restored(),
-        )
+    with restore_carry_apply():
+        async with saga_session():
+            return await run_saga(
+                input=input_obj,
+                row=row,
+                erasure_id=str(row["id"]),
+                requested_at=row["requested_at"],
+                previously_completed=done | _not_restored(),
+            )
 
 
 async def _grant_heads(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:

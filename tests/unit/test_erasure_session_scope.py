@@ -631,7 +631,8 @@ async def test_a_carried_session_saga_completes_with_no_step_after_its_receipt(
     and no census, which would count the turns written since and reopen the steps. A
     checkpoint of every step under the apply's actor, with the census's time, comes first,
     then the receipt, which names that time; one not written raises, and no completed row
-    follows."""
+    follows. Written in the apply's own process, the receipt says so (`restore_carry`),
+    and a run of the saga from that checkpoint elsewhere does not."""
     ran = _recorded_steps(monkeypatch)
     written: list[tuple[str, Any]] = []
     down = [True]
@@ -666,6 +667,11 @@ async def test_a_carried_session_saga_completes_with_no_step_after_its_receipt(
     down[0] = False
     written.clear()
     await saga.complete_session_carried(input, row, "e-carried", verified)
+    assert "restore_carry" not in written[1][1]
+    written.clear()
+    with saga.restore_carry_apply():
+        await saga.complete_session_carried(input, row, "e-carried", verified)
+    assert written[1][1]["restore_carry"] is True
     kinds = [kind for kind, _ in written]
     assert ran == [] and kinds == ["in_progress", "erasure.completed", "completed"]
     (_, running), (_, receipt), (_, done) = written

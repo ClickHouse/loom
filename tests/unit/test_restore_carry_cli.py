@@ -2408,8 +2408,9 @@ def test_the_export_refuses_a_session_erasure_no_receipt_follows(
     assert asyncio.run(restore_carry.export(ch, out, orgs={"o"})) == 2
     err = capsys.readouterr().err
     assert (
-        "session erasures have a start that no erasure.completed or erasure.failed audit row "
-        "of its own run, and no receipt of an apply, closes" in err
+        "session erasures have a start that neither the erasure.completed audit row of its own "
+        "run, its erasure.failed row followed by a receipt of the saga, nor a receipt of an "
+        "apply closes" in err
     )
     started = (
         "started 2000-01-01T00:00:05+00:00, closed by a receipt from 2000-01-08T00:00:05+00:00"
@@ -2439,9 +2440,7 @@ def test_the_export_refuses_a_session_erasure_no_receipt_follows(
         assert not out.exists()
     (read,) = ch.statements("event_type = 'erasure.started'")
     assert read.kind == "raw_stream"
-    applier = erasure_ledger.APPLY_ACTOR_PREFIX
-    bounds = {"run_days": 7, "skew": 61, "applier": applier}
-    assert read.params == {"since": PROVED.replace(tzinfo=None), **bounds}
+    assert read.params == {"since": PROVED.replace(tzinfo=None), "run_days": 7, "skew": 61}
 
     # A record not whole bounds nothing: every start the log holds is read, from the epoch.
     for changes in ([], [_change(NOW - timedelta(days=2), LANDED, 0, held=0)]):
@@ -2833,7 +2832,8 @@ def test_a_carried_session_erasure_runs_again(
     apply's time, for a later apply to read. Its run writes its own start row (`run_saga`
     with `started` unset), as a recovery run does, and skips no step the copy shows done:
     the saga fences no write, so the copy holds the turns written after a step ran, which
-    its last run deleted."""
+    its last run deleted. Its receipt is the apply's own (`restore_carry_apply`)."""
+    from server.erasure.app import saga as saga_app
     from server.erasure.app.saga_steps import SESSION_STEPS, authority_steps
 
     ledger = _ledger("in_progress", [n for n, _ in authority_steps(SESSION_STEPS)]) | {
@@ -2843,6 +2843,13 @@ def test_a_carried_session_erasure_runs_again(
         monkeypatch,
         _copy(RecordingCH().on("AND (last_checkpoint_at < {before:DateTime}", [ledger])),
     )
+    issue = saga_app.run_saga
+
+    async def in_apply(**kwargs: Any) -> Any:
+        assert saga_app._IN_APPLY.get()
+        return await issue(**kwargs)
+
+    monkeypatch.setattr(saga_app, "run_saga", in_apply)
     old = {"requested_at": _iso(NOW - timedelta(days=20))}
     entry = _erasure(AFTER) | _SESSION | old
     path = _record(tmp_path, entry)
@@ -2881,6 +2888,7 @@ def test_a_session_erasure_whose_last_census_is_before_the_point_runs_no_step(
     unrun: list[tuple[Any, ...]] = []
 
     async def complete(*args: Any) -> None:
+        assert saga._IN_APPLY.get()  # its receipt is the apply's own
         unrun.append(args)
 
     monkeypatch.setattr(saga, "complete_session_carried", complete)
@@ -3547,9 +3555,10 @@ def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows(
     earlier one, one before then, or another org's does not, and another scope's start is
     no session's. A run again writes another start, which only its own receipt after it
     closes, or another request's from 7 days after it. A start that names its run is
-    closed by that run's receipt or failed row, or an apply's receipt after it, and by no
-    other run's receipt, whatever its census: a run paused after its start may delete
-    after that census. One that names no run, an older build's, is closed by a receipt
+    closed by that run's receipt, by its failed row once a receipt names a census more
+    than the clocks' skew after that row, or by a receipt the apply wrote in its own
+    process after it, and by no other run's receipt, whatever its census: a run paused
+    after its start may delete after that census. One that names no run, an older build's, is closed by a receipt
     that names none no later than its census, or by one whose census is later than the
     start by more than the clocks' skew. A start row as a request writes it is read the
     same way."""
@@ -3572,7 +3581,7 @@ def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows(
         kind: str = "session",
         value: str | None = None,
         actor: str = "human:a",
-        **more: str,
+        **more: Any,
     ) -> str:
         shown = value or scope(session)
         subject = {"erasure_id": erasure_id, "scope_type": kind, "scope_value": shown, **more}
@@ -3581,6 +3590,7 @@ def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows(
         return _insert("audit_log", json.dumps(row | {"ts": at}, default=str))
 
     applier = f"{erasure_ledger.APPLY_ACTOR_PREFIX}x"
+    own = {"actor": applier, "restore_carry": True}  # an apply's, in its own process
     setup = [
         clickhouse_local.ddl("audit_log"),
         # Completed, with its receipt.
@@ -3679,15 +3689,15 @@ def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows(
             run="c",
             verified_at="2026-01-02T00:01:12+00:00",
         ),
-        # An apply's receipt names no run: it closes the backup's starts, which a stopped
-        # process wrote, whatever its census, and not one after it.
+        # An apply's receipt, written in its own process, closes the backup's starts,
+        # which a stopped process wrote, whatever its census, and not one after it.
         audit("erasure.started", "e-27", "2026-01-02 00:00:00", "s19", run="a"),
         audit(
             "erasure.completed",
             "e-27",
             "2026-01-03 00:00:00",
             "s19",
-            actor=applier,
+            **own,
             run="",
             verified_at="2026-01-01T00:00:05+00:00",
         ),
@@ -3697,11 +3707,34 @@ def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows(
             "e-28",
             "2026-01-03 00:00:00",
             "s20",
-            actor=applier,
+            **own,
             run="",
             verified_at="2026-01-03T00:00:05+00:00",
         ),
-        # Another receipt that names no run does not close a start that names one.
+        # So does its rerun's, which names a run of its own.
+        audit("erasure.started", "e-32", "2026-01-02 00:00:00", "s24", run="a"),
+        audit("erasure.started", "e-32", "2026-01-03 00:00:00", "s24", run="z", actor=applier),
+        audit(
+            "erasure.completed",
+            "e-32",
+            "2026-01-03 00:00:05",
+            "s24",
+            **own,
+            run="z",
+            verified_at="2026-01-03T00:00:02+00:00",
+        ),
+        # A receipt under the apply's actor that the recovery worker wrote, beside the
+        # deployment, does not close it; nor does another receipt that names no run.
+        audit("erasure.started", "e-33", "2026-01-02 00:00:00", "s25", run="a"),
+        audit(
+            "erasure.completed",
+            "e-33",
+            "2026-01-03 00:00:00",
+            "s25",
+            actor=applier,
+            run="",
+            verified_at="2026-01-02T12:00:00+00:00",
+        ),
         audit("erasure.started", "e-30", "2026-01-02 00:00:00", "s22", run="a"),
         audit(
             "erasure.completed",
@@ -3712,7 +3745,8 @@ def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows(
             verified_at="2026-01-02T12:00:00+00:00",
         ),
         # The request's run fails and writes its failed row; the recovery worker's run
-        # completes.
+        # completes, its census more than the skew after that row: what the failed run
+        # deleted is in the record.
         audit("erasure.started", "e-29", "2026-01-02 00:00:00", "s21", run="e-29"),
         audit("erasure.failed", "e-29", "2026-01-02 00:00:03", "s21", run="e-29"),
         audit("erasure.started", "e-29", "2026-01-02 00:10:00", "s21", run="r"),
@@ -3724,8 +3758,23 @@ def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows(
             run="r",
             verified_at="2026-01-02T00:10:01+00:00",
         ),
-        # The same, but the request's run stopped before its failed row, or another
-        # run's failed row: its start stays open.
+        # A failed row that no receipt follows, as when every receipt failed until the
+        # worker abandoned the saga, or one whose census is within the skew of it.
+        audit("erasure.started", "e-34", "2026-01-02 00:00:00", "s26", run="e-34"),
+        audit("erasure.failed", "e-34", "2026-01-02 00:00:03", "s26", run="e-34"),
+        audit("erasure.started", "e-35", "2026-01-02 00:00:00", "s27", run="e-35"),
+        audit("erasure.failed", "e-35", "2026-01-02 00:00:03", "s27", run="e-35"),
+        audit("erasure.started", "e-35", "2026-01-02 00:00:30", "s27", run="r"),
+        audit(
+            "erasure.completed",
+            "e-35",
+            "2026-01-02 00:01:05",
+            "s27",
+            run="r",
+            verified_at="2026-01-02T00:01:00+00:00",
+        ),
+        # The request's run stopped before its failed row, or another run's failed row:
+        # its start stays open.
         audit("erasure.started", "e-31", "2026-01-02 00:00:00", "s23", run="e-31"),
         audit("erasure.failed", "e-31", "2026-01-02 00:00:03", "s23", run="q"),
         audit("erasure.started", "e-31", "2026-01-02 00:10:00", "s23", run="r"),
@@ -3755,7 +3804,6 @@ def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows(
     setup.append(audit("erasure.completed", "e-13", "2026-01-08 00:07:00", "s9"))
     # e-11 is older: its receipt may have left.
     bounds = {"run_days": SESSION_RUN_DAYS, "skew": CENSUS_AFTER_START_S}
-    bounds["applier"] = erasure_ledger.APPLY_ACTOR_PREFIX
     since = {"since": datetime(2025, 12, 2), **bounds}
     rows = clickhouse_local.run(setup, restore_carry._SESSIONS_OPEN, since)
     got = [(r["id"], r["org"], r["scope_value"], r["started_at"][:19]) for r in rows]
@@ -3771,10 +3819,14 @@ def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows(
         ("e-25", "o", scope("s17"), "2026-01-02 00:00:00"),
         ("e-30", "o", scope("s22"), "2026-01-02 00:00:00"),
         ("e-31", "o", scope("s23"), "2026-01-02 00:00:00"),
+        ("e-33", "o", scope("s25"), "2026-01-02 00:00:00"),
+        ("e-34", "o", scope("s26"), "2026-01-02 00:00:00"),
+        ("e-35", "o", scope("s27"), "2026-01-02 00:00:00"),
         ("e-26", "o", scope("s18"), "2026-01-02 00:00:12"),
         ("e-28", "o", scope("s20"), "2026-01-03 00:00:10"),
     ]
-    assert all(r["run_open"] for r in rows if r["id"] in ("e-24", "e-25", "e-26", "e-31"))
+    named = ("e-24", "e-25", "e-26", "e-31", "e-33", "e-34", "e-35")
+    assert all(r["run_open"] for r in rows if r["id"] in named)
     assert not any(r["run_open"] for r in rows if r["id"] in ("e-2", "e-3", "e-18"))
     (again,) = [r for r in rows if r["id"] == "e-20"]
     assert again["last_started"][:19] == "2026-01-31 00:30:00"
@@ -4094,7 +4146,7 @@ def test_a_key_moved_to_a_live_row_is_kept_through_its_redacted_tombstone(
     the move's tombstone too: a backup from before the move holds k6 v2 as the only copy
     of the text the store serves at k6-new. The export carries no delete of k6, and the
     redaction of v2 compares a copy's head with k6-new, which serves its text: the copy
-    keeps the value, and the typed records are read at k6-new, where the move took them."""
+    keeps the value."""
     from server.cli import instance_export
     from server.memory.domain.redaction_lineage import REDACTED_VALUE
     from tests.unit import clickhouse_local

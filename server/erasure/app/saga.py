@@ -17,8 +17,9 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from contextlib import AsyncExitStack, asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -350,8 +351,8 @@ async def begin_erasure(
         if session:
             # Before its checkpoint, so no session delete runs without a lasting record:
             # the ledger drops the saga's rows 7 days after its request, and
-            # `loom restore-carry export` refuses a session this row names that no
-            # receipt closes (`restore_carry._SESSIONS_OPEN`).
+            # `loom restore-carry export` refuses a session this row names that no row of
+            # its run, receipt or failed row, closes (`restore_carry._SESSIONS_OPEN`).
             await audit_started(input, row, erasure_id, erasure_id, strict=True)
         await checkpoint(
             row=row,
@@ -514,9 +515,9 @@ class _Run:
     completed: set[str]
     # What the census counts: the scope, a `namespace_list`'s names once parsed.
     scope_value: str | Sequence[str]
-    # The id its start and receipt name (`audit_started`): the request's for the run that
-    # follows `begin_erasure`, a fresh one for a run again. Never empty: a receipt naming
-    # none is an older build's or an apply's (`restore_carry._SESSIONS_OPEN`).
+    # The id its start, receipt and failed row name (`audit_started`): the request's for
+    # the run that follows `begin_erasure`, a fresh one for a run again. Never empty: a
+    # receipt naming none is an older build's or an apply's (`restore_carry._SESSIONS_OPEN`).
     run_id: str
     # A run again of a saga the recovery worker abandoned (`run_saga`).
     resumes_abandoned: bool = False
@@ -886,6 +887,23 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
     )
 
 
+# Set while `loom restore-carry apply` runs or completes a saga in its own process, which
+# runs with every other process stopped: its receipt says so (`restore_carry`), and closes
+# the session starts before it (`restore_carry._SESSIONS_OPEN`). A run the recovery worker
+# resumes from the apply's rows runs beside the deployment, and its receipt says nothing.
+_IN_APPLY: ContextVar[bool] = ContextVar("erasure_in_restore_carry_apply", default=False)
+
+
+@contextmanager
+def restore_carry_apply() -> Iterator[None]:
+    """The scope of `loom restore-carry apply`'s runs of sagas (`_IN_APPLY`)."""
+    token = _IN_APPLY.set(True)
+    try:
+        yield
+    finally:
+        _IN_APPLY.reset(token)
+
+
 async def _audit_completed(
     input: ErasureRequestInput,
     row: RequestRow,
@@ -902,7 +920,7 @@ async def _audit_completed(
     raises when its row is not written. `verified_at` is when the census found the scope
     empty: a session's turns written after it stay (`restore_carry._erasure`). `run_id`
     names the run whose start it closes (`audit_started`); an apply's, which ran no step,
-    names none."""
+    names none. One the apply wrote in its own process says so (`restore_carry_apply`)."""
     receipt: dict[str, Any] = {
         "erasure_id": erasure_id,
         "scope_type": input.scope_type,
@@ -916,6 +934,8 @@ async def _audit_completed(
         "verified_at": as_aware_utc(verified_at).isoformat() if verified_at else None,
         "run": run_id,
     }
+    if _IN_APPLY.get():
+        receipt["restore_carry"] = True
     emit = audit.emit_strict if strict else audit.emit
     await emit(
         event_type="erasure.completed",

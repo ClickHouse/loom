@@ -828,7 +828,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   through each later move in its namespace, is a live head the store still serves: a copy
   from before the move keeps the key. One whose row leads to no live head, deleted or
   gone, is read as a delete. A redaction of a version whose key's head moved compares the
-  copy's head with the live head the move leads to, and reads its typed records there.
+  copy's head with the live head the move leads to.
   It holds each redaction, the live blacklist patterns, the completed erasures
   of the ledger's last 89 days and the grant revocations, each with its time. In a copy
   an earlier apply wrote to, it also holds as a redaction each head that apply kept with
@@ -854,13 +854,16 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   stopped before its first checkpoint, as long as the audit log keeps the row. Each run of
   the saga writes a start row before its steps, a resumed one too, and one not written
   fails the run before any delete, and each start must be closed. A resumed run writes its
-  `in_progress` row after its start. Only a row that shows the run deletes no more closes
-  its start: the `erasure.completed` or `erasure.failed` row of the run that wrote it,
-  which names the run, or a receipt `loom restore-carry apply` wrote after it, since the
-  apply runs with every process stopped. Another run's receipt or completed ledger row
-  does not, whatever its census: a run paused after its start may delete after it. A run
-  stopped before its failed row, such as a process killed or a run handed off at its
-  call's deadline, leaves its start open. A start an older build wrote names no run: a
+  `in_progress` row after its start. Only a row that shows what the run deleted is carried
+  closes its start: the `erasure.completed` row of the run that wrote it, which names the
+  run; its `erasure.failed` row, after which it deletes no more, once a receipt of the
+  saga names a census more than the erasure ledger's 60-second clock bound and its second
+  after that row; or a receipt `loom restore-carry apply` wrote in its own process after
+  it, since the apply runs with every other process stopped. Another run's receipt or
+  completed ledger row does not, whatever its census: a run paused after its start may
+  delete after it. A run stopped before its failed row, such as a process killed or a run
+  handed off at its call's deadline, leaves its start open, and so does a failed run no
+  such receipt follows. A start an older build wrote names no run: a
   receipt that names none closes it no later than its census, or its own time when it
   names none, and so does a receipt or the completed ledger row of the saga whose census
   is later than the start by more than the erasure ledger's 60-second clock bound and its
@@ -909,11 +912,13 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   before those 89 days is not in it:
   restore a backup younger than that less the longest an erasure runs. It holds no
   memory value, but it holds unsalted SHA-256 digests of the deleted and redacted values,
-  of the value the head of a redacted version's key serves when the version's row or the
-  head has no hash, and of the evidence, rejection reason and extracted terms that head
+  of the value the head of a redacted version's key, or the live head a move of that key
+  leads to, serves when the version's row or the head has no hash, and of the evidence,
+  rejection reason and extracted terms that head
   holds when it may serve the version's value, which give away a short or guessable value
   to anyone who hashes the candidates, and in clear the keys, the ids of the typed
-  records the store holds of such a key, user ids, erasure scopes,
+  records the store holds of such a key, user ids, erasure scopes and the reference
+  (ticket id) a request named,
   blacklist patterns, grant subjects, the actors and requesters of the removals and the
   reasons given for redactions and patterns: keep it as you keep the blacklist, off the
   machine with the backup.
@@ -947,7 +952,8 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   A later census, a copy without that checkpoint, or no `verified_at` runs every step
   again, which deletes a turn written since that the copy holds. A completed row of the
   saga that the copy holds from before `--point` is trusted only when it is the last
-  run's, its census that `verified_at` to the second, or when that census, or with no
+  run's, its census that `verified_at` to the second, read against `--point` with no
+  margin for the clocks' skew as every saga's checkpoint is, or when that census, or with no
   `verified_at` the erasure's time in the file, is as far before `--point`: the recovery
   worker can resume a saga it listed before a run completed it, and that later run
   deleted the turns written since. The apply
