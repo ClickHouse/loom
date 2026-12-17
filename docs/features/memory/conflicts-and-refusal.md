@@ -309,8 +309,8 @@ memory that [rests on it](../../concepts/memory.md#when-what-a-fact-rests-on-cha
 reads `superseded`, naming the kept row as its successor. `memory.restore` serves the peer
 again at any time, recorded as an [Undo](#undo) that the conflict resolver honours while
 the row holds that value. The row a `contract` tombstones is an ordinary tombstone, which
-`memory.restore` revives within 14 days, `active`, since the resolve set its peer
-`active`. A locked memory is never retired: a `revise` or `contract` that would supersede
+`memory.restore` revives within 14 days, `active` unless a peer still in conflict lists
+it back. A locked memory is never retired: a `revise` or `contract` that would supersede
 or tombstone one answers 423 `LOCKED` and changes nothing, and `allow` still settles the
 pair.
 

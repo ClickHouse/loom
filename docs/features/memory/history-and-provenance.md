@@ -232,7 +232,9 @@ reverse an automatic tombstone within 14 days when no permanent refusal exists. 
 comes back with the status it had before the delete, read from the version below a
 tombstone that recorded `tombstoned` (`memory.dedup_resolve`, a blacklist sweep, a
 `conflicts.resolve` `contract`). A duplicate whose canonical is no longer served, and a
-`conflicted` row that no peer still in conflict lists back, come back `active`.
+`conflicted` row that no peer still in conflict lists back, come back `active`. A live row
+whose status is still `tombstoned` is restored the same way. If it was a duplicate whose
+`duplicate_of` is now empty, it comes back `active`.
 
 `memory.history` lists a revision, a delete aside, only where a read of that version
 would serve it or answer with its marker, and returns its text only where that read

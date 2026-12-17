@@ -188,16 +188,18 @@ async def test_a_swept_row_is_restored_at_the_status_it_held(
     store: MemoryStore, status: str
 ) -> None:
     """A blacklist sweep tombstones a live row of any status; a restore once the pattern is
-    removed brings it back as it stood, a retired row still retired."""
+    removed brings it back as it stood, a retired row still retired, with the stamp of its
+    retirement even when the sweep came within the same second."""
+    when = naive_utc_now()
     over: dict[str, Any] = {"status": status}
     if status == "superseded":
-        over["superseded_by"] = CANON
+        over.update(superseded_by=CANON, invalid_at=when)
     _seed(store, str(uuid.uuid4()), "writer-3", "Invoices are due in 45 days.", **over)
     before = _head(store, "writer-3")
     await mr.tombstone_cascade_by_ids(
         ORG,
         [str(before["memory_id"])],
-        when=naive_utc_now(),
+        when=when,
         update=lambda _e: {"expire_reason": f"{SWEEP_REASON_PREFIX}p1"},
         namespace=NS,
     )
@@ -206,6 +208,27 @@ async def test_a_swept_row_is_restored_at_the_status_it_held(
 
     assert head["status"] == status
     _unchanged(head, before)
+
+
+async def test_a_duplicate_a_status_keeping_tombstone_removed_comes_back_active_behind_no_canonical(
+    store: MemoryStore,
+) -> None:
+    """memory.delete, memory.move and a consolidation keep the row's status on their
+    tombstone: a duplicate restored once its canonical is gone comes back `active` too."""
+    before = _head(store, "writer-2")
+    tombstone = {**before, "tombstoned_at": naive_utc_now()}
+    tombstone["version"] = mr.version_over(store._hydrate(before))
+    store.insert("loom.memory", [tombstone])
+    await mr.tombstone_by_id(ORG, CANON, namespace=NS)
+
+    out = await restore_mod.handle_memory_restore(
+        MemoryRestoreInput(org=ORG, namespace=NS, agent="writer-2", memory_key=KEY)
+    )
+
+    assert out.restored
+    head = _head(store, "writer-2")
+    assert (head["status"], head["duplicate_of"], head["tombstoned_at"]) == ("active", "", None)
+    _unchanged(head, before, "status", "duplicate_of")
 
 
 @pytest.mark.parametrize("peer_status", ["conflicted", "active"])
@@ -250,3 +273,38 @@ async def test_a_conflicted_row_comes_back_conflicted_only_while_its_peer_lists_
 
     assert head["status"] == peer_status
     _unchanged(head, before, "status", *noted)
+
+
+@pytest.mark.parametrize("deleted_by", ["dedup", "sweep"])
+async def test_a_row_an_earlier_restore_left_tombstoned_is_restored_at_its_status(
+    store: MemoryStore, deleted_by: str
+) -> None:
+    """A build that copied a by-id tombstone's `tombstoned` forward left the row live with
+    that status, which no served read admits, and its `duplicate_of` cleared: a restore
+    brings it back at the status before the delete, a duplicate `active`, since the pointer
+    to its canonical is gone."""
+    if deleted_by == "dedup":
+        agent, status = "writer-2", "active"
+        before = _head(store, agent)
+        await _resolve("keep_canonical")
+    else:
+        agent, status = "writer-3", "proposed"
+        _seed(store, str(uuid.uuid4()), agent, "Invoices are due in 45 days.", status=status)
+        before = _head(store, agent)
+        await mr.tombstone_cascade_by_ids(
+            ORG, [str(before["memory_id"])], when=naive_utc_now(), namespace=NS
+        )
+    tombstone = _head(store, agent)
+    stranded = {**tombstone, "tombstoned_at": None, "duplicate_of": ""}
+    stranded["version"] = mr.version_over(store._hydrate(tombstone))
+    store.insert("loom.memory", [stranded])
+
+    out = await restore_mod.handle_memory_restore(
+        MemoryRestoreInput(org=ORG, namespace=NS, agent=agent, memory_key=KEY)
+    )
+
+    assert out.restored and out.from_status == "tombstoned"
+    head = _head(store, agent)
+    assert head["version"] == out.version > stranded["version"]
+    assert (head["status"], head["duplicate_of"], head["tombstoned_at"]) == (status, "", None)
+    _unchanged(head, before, "status", "duplicate_of")
