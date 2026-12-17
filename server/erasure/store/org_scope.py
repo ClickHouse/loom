@@ -429,10 +429,17 @@ def _owned(org: str) -> Any:
 
 
 async def delete_objects(org: str) -> None:
-    """Every original of `org` in the document bucket; none with no bucket."""
+    """Every original of `org` in the document bucket and, under the Postgres authority,
+    every part of its compiler-tier uploads there; none with no bucket."""
     if settings.document_s3_bucket:
         await object_store.delete_under(
             settings.document_s3_bucket, [bucket_prefix(org)], _owned(org)
+        )
+    if bucket := object_store.scip_bucket():
+        await object_store.delete_under(
+            bucket,
+            [object_store.scip_org_prefix(org)],
+            lambda key: object_store.in_scip_scope(key, org),
         )
 
 
@@ -443,6 +450,16 @@ async def object_residue(org: str) -> int:
         return 0
     page = await object_store.list_page(bucket, bucket_prefix(org))
     return sum(1 for o in page.objects if _owned(org)(o.key))
+
+
+async def part_residue(org: str) -> int:
+    """The compiler-tier upload parts of `org` on the first listing page under its prefix;
+    none outside the Postgres authority, which keeps them in ClickHouse."""
+    bucket = object_store.scip_bucket()
+    if not bucket:
+        return 0
+    page = await object_store.list_page(bucket, object_store.scip_org_prefix(org))
+    return sum(1 for o in page.objects if object_store.in_scip_scope(o.key, org))
 
 
 def _batch_sql(batch: Batch, after: Sequence[str] | None) -> str:
