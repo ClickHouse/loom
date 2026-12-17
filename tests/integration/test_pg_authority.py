@@ -9171,7 +9171,8 @@ _COVERED = ("namespace.audit", "namespace.validate")
 def _unread(op: str, answer: dict[str, Any]) -> set[str]:
     """What a report's answer names as not read: its `skipped` lines, the worklist's
     kinds that are not listed, the inventory's incomplete sections and populations, or
-    the sections of `curator.status` that say why they are unavailable."""
+    the sections of `curator.status` that say why they are unavailable and the
+    prerequisites its `degraded` lines name as unread."""
     if op == "namespace.worklist":
         return {json.dumps(kind, sort_keys=True) for kind in answer["not_listed"]}
     if op == "namespace.inventory":
@@ -9180,7 +9181,8 @@ def _unread(op: str, answer: dict[str, Any]) -> set[str]:
         return {name for name, row in rows if not row["complete"]}
     if op == "curator.status":
         sections = {k: v for k, v in answer.items() if isinstance(v, dict)}
-        return {name for name, section in sections.items() if section.get("unavailable")}
+        unavailable = {name for name, s in sections.items() if s.get("unavailable")}
+        return unavailable | set(answer.get("degraded") or [])
     return {str(line) for line in answer["skipped"]}
 
 

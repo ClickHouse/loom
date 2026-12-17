@@ -27,6 +27,8 @@ from pathlib import Path
 
 import pytest
 
+from server.erasure.app import saga_steps
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
 sys.path.insert(0, str(ROOT))
@@ -815,13 +817,17 @@ async def test_a_session_erasure_removes_one_session_and_keeps_its_facts(
     )
     assert out["status"] == "completed", out
     assert out["residue_count"] == 0 and out["verified_at"]
-    assert [s["step"] for s in out["steps"]] == [
+    # The Postgres authority's own steps run under that authority only.
+    named = (
+        "pg_cell_jobs.delete",
+        "pg_threads.delete",
         "conversations.tombstone",
         "raw_evidence.delete",
         "link_suggestions.delete",
         "run_ledger.delete",
         "instance_transfers.drop",
-        "verify.residue",
-    ]
+    )
+    ran = [name for name, _ in saga_steps.authority_steps(tuple((n, None) for n in named))]
+    assert [s["step"] for s in out["steps"]] == [*ran, "verify.residue"]
     assert _session_rows(ch_client, ns) == {"conversations:s2": 1, "memory_evidence:s2": 1}
     assert (await admin_agent.memory.get("fact"))["value"] == {"likes": "tea"}
