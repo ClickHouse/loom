@@ -28,7 +28,7 @@ def test_the_condition_cache_is_safe_from_26_12(version: str) -> None:
 @pytest.mark.parametrize(
     ("replicas", "turned_off"),
     [
-        (["26.8.1.1", "26.4.1.2509"], True),
+        (["26.12.1.1", "26.11.22.26", "27.1.1.1"], True),
         (["26.11.22.26"], True),
         (["26.12.1.1"], False),
         (None, True),
