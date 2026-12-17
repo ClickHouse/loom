@@ -8273,16 +8273,23 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      does not check this rule.
 
 422. **An MCP `initialize` sent with a verified token draws its caller's rate limit on
-     N, and a caller keeps a share of the kept agents** (`POST /mcp`; no migration, no
+     N, and a holder keeps a share of the kept agents** (`POST /mcp`; no migration, no
      stored form): N charges each `initialize` entry sent with a verified token to a
      slot of its subject's own and to its org's bucket in the `default` rate class,
      before it assigns a session id or keeps an agent, and past the limit answers that
      entry a JSON-RPC error whose `data` holds `code: "RATE_LIMITED"`, `retry_after_s`
-     and `status: 429`. An `initialize` sent with no verified token draws nothing. N
-     keeps for one caller the agents of at most a sixty-fourth of the cap of its session
-     agent cache, and at least one (64 at the default cap), and drops that caller's own
-     least recently used sessions first. A session whose kept agent was dropped writes
-     as the agent its id names, else the default agent. The limiter's buckets are where
+     and `status: 429`. An `initialize` sent with no verified token draws nothing. A
+     holder is the token's org claim, the root of its chain (the person at the root of a
+     token, or the workload trust of an agent: the first of its `parent_subjects`, else
+     its `creator` claim, else its subject) and the end user it is pinned to: under the
+     same org claim a person's own token and every token minted from it are one, and so
+     are the agents of one workload trust. N keeps for one holder the agents of at most a
+     sixty-fourth of the cap of its session agent cache, and at least one (64 at the
+     default cap, which `LOOM_PROCESS_CACHE_ENTRIES` sets for `transport.mcp_agents`),
+     and drops that holder's own least recently used sessions first, so the agents of
+     one workload trust keep one share between them. A session whose kept agent was
+     dropped writes as the agent its id names, else the default agent, and one under an
+     id the server assigned loses nothing. The limiter's buckets are where
      the tool calls' buckets are and the kept agents are each process's own, so an
      `initialize` is charged and bounded by the process that answers it. A client that
      is refused sends `initialize` again after `retry_after_s`. No fleet gate, and a
@@ -8590,6 +8597,24 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      `tests/unit/test_coverage_watches_pg.py` and
      `tests/integration/test_code_coverage_watches_pg.py` check the paths; the
      mixed-version gate does not check this rule.
+
+436. **No document moves from or to an address an erasure waits on** (`knowledge.move`;
+     no migration, no stored form): N's move reads the `waiting` rows of
+     `loom.erasure_hold_waits` at the document's address and at the address it would take,
+     where it reads the erasure ledger, and answers `erased` when a waiting row names
+     either address (503 `HOLDS_UNREADABLE` for a document whose waiting rows cannot be
+     read): the release leg runs a waiting erasure at the waiting address alone. An N-1
+     server does not read the waiting rows and moves such a document. No migration marks
+     the build, so no gate waits for it: release a hold, or remove a target from one
+     (`knowledge.legal_hold.update`), whose dry run names erasures (`would_run.erasures`)
+     only once every server runs N. Until then move no document into a namespace whose
+     holds list waiting erasures (`waiting_erasures`): a document an N-1 server moved to
+     an address an erasure waits on is deleted with that address when its hold lets go.
+     Nothing is stored in a new shape, and a rollback needs no step.
+     `tests/unit/test_knowledge_move.py`,
+     `tests/unit/test_knowledge_move_erasure_waits.py` and
+     `tests/integration/test_erasure_legal_holds.py` check N's side; the mixed-version
+     gate does not check this rule.
 
 ## What checks them
 

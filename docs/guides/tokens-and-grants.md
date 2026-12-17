@@ -562,7 +562,14 @@ TOKEN_NAME_TAKEN`, which does not say whose it is), free again once the token is
   or has expired; names starting `agent · ` are agents' own, and a name holds no `:`;
 - `parents` (every ancestor's token id, and the sign-in session of a third-party MCP
   client that minted it), `parent_subjects` (every ancestor's `sub`),
-  `parent_iats` (every ancestor's `iat`) and `creator` (the person at the root).
+  `parent_iats` (every ancestor's `iat`) and `creator` (the person at the root). Over MCP
+  a delegated token's sessions count toward the
+  [share of the kept session agents](../reference/mcp.md#sessions-and-identity) of the
+  root of its chain, the first of its `parent_subjects`: the person at the root of a
+  token, or the workload trust of an agent. The agents of one workload trust keep one
+  share between them in each server process, a sixty-fourth of the cap
+  `LOOM_PROCESS_CACHE_ENTRIES` sets for `transport.mcp_agents`, and a session under an id
+  the server assigned loses nothing.
 
 On every request the gate rechecks a delegated token: the person's live grant must still
 reach the role, inside the token's own claim (the token subject's own grants do not widen

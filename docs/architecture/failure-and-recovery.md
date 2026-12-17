@@ -1137,7 +1137,13 @@ registered since: one may have passed the copy, this move's or an earlier move's
 takes back a copy this move wrote, leaves an earlier move's copy to the erasure, and answers
 `erased` without deleting the source, so an `erased` document always stays where it was.
 Under the Postgres authority a delete over a document an erasure removed meanwhile answers
-`erased` too. The first read comes just before the original is stored in the new place, so
+`erased` too. At both reads the move also reads the erasures that wait on a legal hold at
+either address (`legal_holds.erasure_owed`, the `waiting` rows of
+`loom.erasure_hold_waits`) and answers `erased` for one, since the release leg runs such
+an erasure at the waiting address alone
+([erasures and legal holds](legal-holds.md#erasures-and-legal-holds)); waiting rows it
+cannot read refuse that document with 503 `HOLDS_UNREADABLE`. The first read comes just
+before the original is stored in the new place, so
 an erasure whose originals step could miss it must register in the moment between that read
 and the store; the re-read before the delete then answers `erased`, and that original, named
 by no row, is the sweep's after `document_blob_min_age_seconds`, as any original whose row

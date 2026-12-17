@@ -4987,7 +4987,7 @@ Each source answers on its own: `moved: true`, or a `reason`:
 | `exists`     | Another document with this source is live in `to_namespace`; nothing is overwritten.                                                                                                                                                                                                                             |
 | `synced`     | A [document source](#document-sources) wrote it, and its next sync would write it back.                                                                                                                                                                                                                          |
 | `busy`       | Another write of the source or the place holds it or took it since it was read, a publication or an ingest of it is still to land, its original was refused by the object store, its claim was cut off, or its copy did not finish and was taken back; a cut-off can leave it in both places; try again shortly. |
-| `erased`     | An erasure that has not finished may reach the document or the place it goes; the document stays where it was.                                                                                                                                                                                                   |
+| `erased`     | An erasure that has not finished may reach the document or the place it goes, or an erasure that skipped a document under legal hold still waits on the document's address or on the one it would take ([documents under legal hold](#documents-under-legal-hold)); the document stays where it was.             |
 | `suppressed` | The place it goes keeps out a person's words this meeting or chat holds ([a speaker erasure](memory/retention-and-erasure.md#erasing-a-persons-words)): the copy would need its text or title changed, which a move cannot do. `suppression_entry` names the entry; the document stays where it was.             |
 
 A move takes the source's claim in both namespaces, as a restore does in one. It writes the
@@ -5028,6 +5028,8 @@ document:
   `knowledge.move` whose copy would replace a held deleted document at the same address
   in the destination without that document's `source:<name>` tags answers 423 too, and
   its message names the deleted document and the destination, as `detail.namespace` does.
+  One that keeps the tags answers `erased` for a document whose address in the
+  destination an erasure waits on.
 - A sync leaves a held document that is gone from its source as it is, and a removed
   source's retirement skips held documents.
 - An interrupted `knowledge.restore` of a held document stays restored.
@@ -5040,6 +5042,14 @@ A move checks again under each document's claims. A hold placed while it runs, o
 it can't read then, refuses that document alone: the call answers 423 or 503 for it, its
 words count what moved, and every other document it moved stays moved, named in
 `detail.moved`.
+
+An erasure that skipped a held document waits on its address
+([erasures](./memory/retention-and-erasure.md#legal-holds)). Once no hold keeps the
+document, the erasure runs for it within 15 minutes; until it has, `knowledge.move`
+answers `erased` for that document unless a hold refuses the call first (423), and for
+one that would take its address from another namespace, and each stays where it was. When
+the waiting erasures can't be read, the move answers 503 `HOLDS_UNREADABLE` for that
+document alone, with the documents it moved in `detail.moved`.
 
 ## Collection document counts
 

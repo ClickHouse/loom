@@ -154,8 +154,8 @@ async def _run(args: argparse.Namespace, base_url: str | None, top: str | None) 
             if agent.transport.has_credential:
                 raise
             server = server_shown(agent.transport.base_url)
-            login = cli_output.printed_command(["loom", "login"], cli_output.login_words(args))
-            print(f"loom: not signed in to {_line(server)}; run {login}", file=sys.stderr)
+            hint = cli_output.sign_in(args, quoted=False)
+            print(f"loom: not signed in to {_line(server)}; {hint}", file=sys.stderr)
             return 5
         print(json.dumps(reply, indent=2))
         return _EXIT.get(str(reply.get("verdict")), 3)

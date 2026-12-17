@@ -474,11 +474,11 @@ def test_a_repository_pass_leaves_out_a_former_document_an_erasure_waits_on(
     from server.knowledge.store import legal_holds as store
 
     uris = ["docs://a/1", "docs://free", "docs://contract.pdf", "docs://none"]
-    asked: list[tuple[str, str, list[str]]] = []
+    asked: list[tuple[str, list[str], list[str]]] = []
     failing: list[Exception] = []
 
-    async def waiting(org: str, ns: str, addresses: list[str]) -> dict[str, str]:
-        asked.append((org, ns, list(addresses)))
+    async def waiting(org: str, nss: list[str], addresses: list[str]) -> dict[str, str]:
+        asked.append((org, list(nss), list(addresses)))
         if failing:
             raise failing[0]
         return {"docs://free": "erasure-1", "docs://a/1": "erasure-1"}
@@ -486,7 +486,7 @@ def test_a_repository_pass_leaves_out_a_former_document_an_erasure_waits_on(
     monkeypatch.setattr(store, "waiting_erasure_of", waiting)
     with caplog.at_level("INFO", logger=address_copies.__name__):
         assert asyncio.run(address_copies.unheld(ORG, NS, uris)) == ["docs://none"]
-        assert asked == [(ORG, NS, uris)] and not caplog.text
+        assert asked == [(ORG, [NS], uris)] and not caplog.text
         failing.append(ConnectionError("clickhouse is down"))
         assert asyncio.run(address_copies.unheld(ORG, NS, uris)) == []
     assert f"documents of {ORG}/{NS} held: HOLDS_UNREADABLE" in caplog.text

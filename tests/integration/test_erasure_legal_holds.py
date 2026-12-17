@@ -4,7 +4,8 @@ through `knowledge.legal_hold.place` keeps its documents out of a namespace's an
 user's erasure, which completes, reports the documents it skipped and passes its census;
 releasing the hold lets the release leg finish the erasure, after which nothing of the
 documents is left and the census passes again. A user's name on a held document someone
-else wrote stays until the release, as the document does. A hold this build cannot read
+else wrote stays until the release, as the document does, and the document moves to
+another namespace only once the release leg ran for it. A hold this build cannot read
 refuses the erasure with nothing recorded, and a held namespace refuses its removal.
 Who reads the hold fields is the cross-principal leakage suite's case: these parts run
 with auth off.
@@ -15,8 +16,10 @@ namespace only, so another test's waits are left alone. Skips without LOOM_CH_HO
 
 from __future__ import annotations
 
+import contextlib
 import time
 import uuid
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Any
 
@@ -274,16 +277,41 @@ async def test_a_users_erasure_skips_their_held_upload_and_finishes_when_release
     assert _left(await _census(org, "user_id", user)) == {}
 
 
+@contextlib.asynccontextmanager
+async def _as_person(
+    org: str, namespaces: tuple[str, ...], user: str, op: str
+) -> AsyncIterator[None]:
+    """This process's stores, with `user` signed in as a person who writes `namespaces`
+    and calls `op`."""
+    from server.auth.context import current_auth, set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.observability import invocation
+    from server.operations.base import Role
+
+    async with stores():
+        before = current_auth()
+        set_current_auth(
+            AuthInfo(
+                subject=user,
+                org=org,
+                namespaces=namespaces,
+                roles=(Role.WRITER,),
+                is_service_account=False,
+            )
+        )
+        try:
+            with invocation.http_call({}, op):
+                yield
+        finally:
+            set_current_auth(before)
+
+
 async def _protect(org: str, ns: str, user: str, uris: list[str], monkeypatch: Any) -> None:
     """`user` protects the documents at `uris`, in this process: protection is a person's
     act on a server that requires sign-in, which these parts' server does not."""
-    from server.auth.context import current_auth, set_current_auth
-    from server.auth.jwt import AuthInfo
     from server.knowledge.api.models_knowledge import KnowledgeUpdateMetadataInput
     from server.knowledge.app import document_rules
     from server.knowledge.app.writes import handle_knowledge_update_metadata
-    from server.observability import invocation
-    from server.operations.base import Role
     from server.settings import settings
 
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda _s: True)
@@ -293,28 +321,27 @@ async def _protect(org: str, ns: str, user: str, uris: list[str], monkeypatch: A
 
     monkeypatch.setattr(document_rules, "fleet_at", fleet_at)
 
-    async with stores():
-        before = current_auth()
-        set_current_auth(
-            AuthInfo(
-                subject=user,
-                org=org,
-                namespaces=(ns,),
-                roles=(Role.WRITER,),
-                is_service_account=False,
+    async with _as_person(org, (ns,), user, "knowledge.update_metadata"):
+        for uri in uris:
+            out = await handle_knowledge_update_metadata(
+                KnowledgeUpdateMetadataInput(org=org, namespace=ns, source_uri=uri, protected=True)
             )
+            assert out.protected_by == f"human:{user}", out
+
+
+async def _move(org: str, ns: str, to: str, user: str, uri: str) -> tuple[bool, str]:
+    """`user` moves the document at `uri` from `ns` to `to`, in this process as `_protect`
+    protects: only a person moves a protected document. (moved, reason)."""
+    from server.knowledge.api.models_knowledge import KnowledgeMoveInput
+    from server.knowledge.app.move import handle_knowledge_move
+
+    async with _as_person(org, (ns, to), user, "knowledge.move"):
+        out = await handle_knowledge_move(
+            KnowledgeMoveInput(org=org, namespace=ns, to_namespace=to, source_uris=[uri])
         )
-        try:
-            with invocation.http_call({}, "knowledge.update_metadata"):
-                for uri in uris:
-                    out = await handle_knowledge_update_metadata(
-                        KnowledgeUpdateMetadataInput(
-                            org=org, namespace=ns, source_uri=uri, protected=True
-                        )
-                    )
-                    assert out.protected_by == f"human:{user}", out
-        finally:
-            set_current_auth(before)
+    assert out.found, out
+    (result,) = out.results
+    return result.moved, result.reason
 
 
 async def _protected_docs(
@@ -366,6 +393,40 @@ async def test_a_users_name_on_a_held_document_stays_until_the_hold_is_released(
     assert _protector(api, held) == "<erased>"
     assert "waiting_on_holds" not in api.ok("erasure.status", erasure_id=out["erasure_id"])
     assert _left(await _census(api.org, "user_id", user)) == {}
+
+
+@pytest.mark.slow
+async def test_a_document_an_erasure_waits_on_moves_only_after_the_release_leg(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Between a hold's release and the release leg, the held document still names the
+    erased user, and the leg rewrites only its address: `knowledge.move` answers `erased`
+    and leaves it there. Once the leg ran the move goes through, and no document row of
+    the org names the user."""
+    api, ns, user, held, _free = await _protected_docs(
+        control_plane_url, mint_test_token, monkeypatch, "eraseheldm"
+    )
+    to, mover = f"{ns}-to", "ana@acme.com"
+    out = api.ok("erasure.request", scope_type="user_id", scope_value=user, requester="ops")
+    assert out["status"] == "completed", out
+    _release(api, "H-1")
+
+    assert await _move(api.org, ns, to, mover, held) == (False, "erased")
+    assert _protector(api, held) == f"human:{user}"
+    # The refused move leaves nothing of the document where it would have gone.
+    for table in ("loom.documents", "loom.chunks"):
+        assert _rows(ch_client, table, api.org, to, held) == 0, table
+
+    assert await _leg(api.org, ns) == 1
+    assert _protector(api, held) == "<erased>"
+    assert await _move(api.org, ns, to, mover, held) == (True, "")
+    there = _admin(control_plane_url, mint_test_token, api.org, to)
+    assert _protector(there, held) == "<erased>"
+    assert _left(await _census(api.org, "user_id", user)) == {}
+    assert ch_client.query(
+        "SELECT count() FROM loom.documents WHERE org = {o:String} AND protected_by = {p:String}",
+        parameters={"o": api.org, "p": f"human:{user}"},
+    ).result_rows == [(0,)]
 
 
 @pytest.mark.slow
