@@ -39,6 +39,7 @@ def test_the_counted_worker_is_the_retirement_pass() -> None:
         WORKER,
         "audit_verifier",
         "decision_cascade",
+        "doc_decision_links",
         "oauth_signin_state_sweep",
         "code_pr_history",
         "code_pr_decisions",
