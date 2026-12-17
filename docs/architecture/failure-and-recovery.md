@@ -413,11 +413,11 @@ namespace bucket (`LOOM_RATELIMIT_ACTOR_FRACTION`, 1.0 = off). For the two worke
 calling agent, op class) divides the org's limit among the trust domains active in the
 last minute; it is drawn and given back with the org bucket
 ([many sources in one org](document-sources.md#many-sources-in-one-org)). A draw that
-names no namespace (a session end, a handshake, a worker's poll, a refusal's lookup)
-draws a slot where the namespace's bucket would be: a tier of its own per (org, kind of
-call, the token's org and subject, op class), at the namespace limit of the class, which
-no call that names a namespace draws and no override sizes. A call must pass
-every bucket, and a refusal decrements none.
+names no namespace (a session end, a handshake, the poll of a worker subject that is no
+agent's, a refusal's lookup) draws a slot where the namespace's bucket would be: a tier
+of its own per (org, kind of call, the token's org and subject, op class), at the
+namespace limit of the class, which no call that names a namespace draws and no override
+sizes. A call must pass every bucket, and a refusal decrements none.
 
 A call draws its buckets in two charges:
 

@@ -8241,7 +8241,7 @@ those tables in ClickHouse as before.
 422. **An MCP `initialize` sent with a verified token draws its caller's rate limit on
      N, and a caller keeps a share of the kept agents** (`POST /mcp`; no migration, no
      stored form): N charges each `initialize` entry sent with a verified token to a
-     slot of its subject's own and to its org's bucket in the `default` rate class,
+     slot of its caller's own and to its org's bucket in the `default` rate class,
      before it assigns a session id or keeps an agent, and past the limit answers that
      entry a JSON-RPC error whose `data` holds `code: "RATE_LIMITED"`, `retry_after_s`
      and `status: 429`. An `initialize` sent with no verified token draws nothing. N
