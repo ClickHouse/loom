@@ -361,9 +361,9 @@ _WORKERS: tuple[_Worker, ...] = (
         runs_under="postgres",
     ),
     # Postgres retention: idempotency keys, deletion evidence, settled deliveries,
-    # delete-version check jobs, expired ingestion jobs and attempt counts. Always on under
-    # the Postgres authority, whatever pg_delivery_enabled says: switching delivery off must
-    # not stop retention.
+    # delete-version check jobs, expired ingestion jobs, attempt counts and sign-in state.
+    # Always on under the Postgres authority, whatever pg_delivery_enabled says: switching
+    # delivery off must not stop retention.
     _Worker(
         "pg_retention_sweep",
         "server.memory.workers.pg_retention_sweep",
@@ -961,14 +961,16 @@ _WORKERS: tuple[_Worker, ...] = (
         "task_event_send_interval_seconds",
         runs_under="postgres",
     ),
-    # oauth_signin_state_sweep: always-on; drops loom.oauth_signin_state keys past
-    # their credential's expiry.
+    # oauth_signin_state_sweep: always-on under ClickHouse-only; drops the KeeperMap's
+    # loom.oauth_signin_state keys past their credential's expiry. Under the Postgres
+    # authority auth_pg_retention_sweep drops the Postgres table's.
     _Worker(
         "oauth_signin_state_sweep",
         "server.auth.claims",
         None,
         "oauth_signin_state_sweep_interval_seconds",
         pass_attr="sweep",
+        runs_under="clickhouse",
     ),
     _Worker(
         "mcp_session_run_sweep",

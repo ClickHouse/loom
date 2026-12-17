@@ -37,7 +37,7 @@ from server.code.domain.draft_doc import DecisionLine, DocText, Fact, IndexEntry
 from server.code.domain.index import citations as cit
 from server.code.domain.index.remote import written_ref
 from server.code.store.index import CodeRepo
-from server.core import ch, cursors
+from server.core import ch, cursors, request_work
 from server.core.background import bounded_gather
 from server.core.datetimes import iso_utc_ms
 from server.core.errors import (
@@ -50,6 +50,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import sha256_document_text
+from server.identity.app.policy_gate import gate_row
 from server.identity.domain import join_policy
 from server.knowledge.app import code_drafts, document_rules
 from server.knowledge.app import drafts as drafts_app
@@ -153,6 +154,7 @@ async def handle_code_draft_doc(input: CodeDraftDocInput) -> CodeDraftDocOutput:
     # plane's default, which is no target here.
     target = input.named_namespace or trunk
     await _require_target(org, target, rr=rr)
+    await gate_row("code.draft_doc")
     try:
         path = dd.normalize_path(input.path)
     except ValueError as e:
@@ -218,7 +220,9 @@ async def _require_gate() -> None:
 async def _require_target(org: str, target: str, *, rr: repo_scope.ReadableRepository) -> None:
     """Refuse a target that is another code index, or that the caller may not write, in
     the target's own role words: a repository's trunk needs a maintainer (its admin: a
-    code namespace has no writer role), any other namespace a writer."""
+    code namespace has no writer role), any other namespace a writer. A target the caller
+    may write is the namespace the call's ledger row is filed in and whose history rules
+    judge it (`request_work.note_row_namespace`)."""
     trunk, label = rr.repository.code_namespace, rr.repository.name
     tag = repo_scope.namespace_repo_tag(org, target)
     if tag and target != trunk:
@@ -248,6 +252,7 @@ async def _require_target(org: str, target: str, *, rr: repo_scope.ReadableRepos
                 f"you write>, or ask an admin of {target}."
             )
         raise AuthInsufficientError(msg, reason="namespace_role", namespace=target) from None
+    request_work.note_row_namespace(org, target)
 
 
 def _model() -> LLMClient | None:
