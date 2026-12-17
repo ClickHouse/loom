@@ -66,8 +66,9 @@ end of this section are the exceptions. The plugin sends:
   observation, run record and session brief; the branch and `HEAD` commit go with each
   brief, and the absolute working directory with the run record. Observations and session
   memory are tagged with the checkout's directory name and a hash of the repository, and
-  observations also carry the working subdirectory. A remote's URL is read without any
-  user info it holds (`user:password@`), so none of it is sent, stored or shown;
+  observations also carry the working subdirectory. A remote's URL is read as
+  [Loom reads a repository reference](../code-index/repositories.md#how-loom-reads-a-repository-reference),
+  so none of the user info it holds is sent, stored or shown;
 - prompts: the first 2,000 characters (20,000 to the code index), to fetch recalled memories for them
   (`context.pack`) and, where this Loom holds the checkout's own repository in its code
   index, to search that index (`code.search`; `prompt_pack=off` stops it);
@@ -1291,7 +1292,9 @@ destination.
 (`LOOM_PROJECT_NAME` overrides it). With the default `LOOM_PROJECT_SCOPE=tag`, every
 project writes to one namespace and each row carries a `project:<name>` tag.
 `LOOM_PROJECT_SCOPE=namespace` makes the project name the namespace instead. Rows also
-carry `repo:<id>`, a hash of a remote's normalised URL: the remote the checkout's index
+carry `repo:<id>`, a hash of a remote's normalised URL, read as
+[Loom reads a repository reference](../code-index/repositories.md#how-loom-reads-a-repository-reference):
+the remote the checkout's index
 matched, else `upstream`, else `origin`, else the first remote (`LOOM_REPO_REMOTE`
 overrides the remote), and the file-context hook asks by the checkout's `repo:` tags (the
 override's alone when it is set) and not by the project tag, so two clones of different

@@ -76,11 +76,12 @@ const HOST_ALIASES = {
 
 /** `host/path` of a git remote's URL, lower-cased, without scheme, user, port
  *  or `.git`: `git@host:owner/name.git`, `ssh://git@host:7999/owner/name` and
- *  `https://host/owner/name` give one answer. The host is the one the URL
- *  spells: an alias of the SSH configuration is not resolved. "" for a local
- *  path and for anything that names no host. */
+ *  `https://host/owner/name` give one answer. The remote is read by
+ *  `withoutUserInfo`, as every other field of a candidate is. The host is the
+ *  one the URL spells: an alias of the SSH configuration is not resolved. ""
+ *  for a local path and for anything that names no host. */
 export function remoteAt(remoteUrl) {
-  const url = String(remoteUrl || "").trim();
+  const url = withoutUserInfo(remoteUrl);
   // `[user@]host:path`; a host of one letter is a Windows drive.
   const scp = url.includes("://") ? null : url.match(/^(?:[^@/\s]+@)?([^:/@\s]{2,}):([^\s]+)$/);
   let host = scp ? scp[1] : "";

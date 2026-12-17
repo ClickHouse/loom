@@ -328,12 +328,12 @@ function tokenFileToken() {
   }
 }
 
-/** The Loom bearer token and the lookup that supplied it (`kind`: "env",
- *  "agent", "option", "config", "file", or "" for none), in this order: env,
- *  an agent's exchanged token, the install option, the file
+/** The first token the sources hold and the lookup that supplied it (`kind`:
+ *  "env", "agent", "option", "config", "file", or "" for none), in this order:
+ *  env, an agent's exchanged token, the install option, the file
  *  LOOM_API_KEY_FILE names, ~/.loom/config.json, and with that variable
  *  unset ~/.loom/token. */
-export function tokenLookup() {
+function foundToken() {
   const fromEnv = (process.env.LOOM_API_KEY || "").trim();
   if (fromEnv) return { token: fromEnv, kind: "env" };
   // An agent signs in as itself or not at all: never as a credential a person left here.
@@ -354,6 +354,31 @@ export function tokenLookup() {
   return { token: fromFile, kind: fromFile ? "file" : "" };
 }
 
+// Whether this process has written a refusal line to standard error.
+let _refusalWritten = false;
+
+/** The Loom bearer token and the lookup that supplied it: `{ token, kind }`
+ *  for the first source that holds one (`foundToken`), `kind` "" for none.
+ *  That source decides: a token a header cannot carry (`tokenRefusal`) is
+ *  answered as `{ token: "", kind, refusal }`, and no later source stands in.
+ *  The refusal line goes to standard error once a process. A host's process
+ *  (markHostProcess) writes nothing: its standard error is the host's own
+ *  screen and its lookup runs at every tool call. */
+export function tokenLookup() {
+  const found = foundToken();
+  const refusal = tokenRefusal(found.token, found.kind);
+  if (!refusal) return found;
+  if (!_hostProcess && !_refusalWritten) {
+    _refusalWritten = true;
+    try {
+      process.stderr.write(`${refusal}\n`);
+    } catch {
+      // nowhere to say it: the caller still gets the refusal
+    }
+  }
+  return { token: "", kind: found.kind, refusal };
+}
+
 export function resolveToken() {
   return tokenLookup().token;
 }
@@ -363,6 +388,20 @@ export function tokenSourceName(kind) {
   if (kind === "config") return loomConfigPath();
   if (kind === "file") return loomTokenPath();
   return { env: "LOOM_API_KEY", agent: "the workload-token exchange", option: "the plugin's install option" }[kind];
+}
+
+/** The line that refuses `token`, which the lookup `kind` found, as a header
+ *  value: it names the source and holds no part of the token. "" for a token
+ *  whose every character is U+0020 to U+007E, and for no token. Nothing is
+ *  stripped here: a lookup answers a token without the white space at its
+ *  ends. A control character in the path of a source is written escaped. */
+export function tokenRefusal(token, kind) {
+  if (/^[\x20-\x7e]*$/.test(String(token || ""))) return "";
+  const source = String(tokenSourceName(kind)).replace(
+    /[\x00-\x1f\x7f-\x9f\u2028\u2029]/g,
+    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+  return `Loom: the token from ${source} must be printable ASCII: it holds a line break or another character outside printable ASCII`;
 }
 
 // --- an agent with no Loom token of its own ------------------------------------

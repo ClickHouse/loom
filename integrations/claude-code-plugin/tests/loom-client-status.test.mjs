@@ -290,6 +290,52 @@ test("for Claude Code's plugin the script compares LOOM_API_KEY with the saved t
   assert.deepEqual(source(await statusProcess("claude-code-plugin", config, { LOOM_API_KEY: live(60) })), named);
 });
 
+const REFUSED_ENV =
+  "Loom: the token from LOOM_API_KEY must be printable ASCII: " +
+  "it holds a line break or another character outside printable ASCII";
+
+test("a token that is not printable ASCII fails the token check with its source, names no source line and asks the server nothing with it", async () => {
+  const { calls, fetchImpl } = responses();
+  const result = await clientStatus({
+    serverUrl,
+    token: "",
+    tokenKind: "env",
+    tokenRefused: REFUSED_ENV,
+    scope,
+    now,
+    fetchImpl,
+  });
+  assert.equal(result.ok, false);
+  assert.deepEqual(
+    result.checks.map((c) => [c.name, c.grade, c.detail]),
+    [
+      ["server", "PASS", `${serverUrl} answers; build abc123`],
+      ["token", "FAIL", REFUSED_ENV],
+      ["auth", "WARN", "skipped until server and token pass"],
+      ["flush", "PASS", "no stale capture jobs"],
+    ],
+  );
+  assert.deepEqual(
+    calls.map((c) => c.url),
+    [`${serverUrl}/v1/health`],
+  );
+});
+
+test("as a process the script refuses a token of JWT shape that holds a tab, and prints no part of it", async () => {
+  const odd = `${token(Math.floor(Date.now() / 1000) + 3600)}\tup-key`;
+  const out = await statusProcess("claude-code-plugin", {}, { LOOM_API_KEY: odd });
+  const checks = JSON.parse(out).checks;
+  assert.deepEqual(
+    checks.filter((c) => c.name === "token"),
+    [{ name: "token", grade: "FAIL", detail: REFUSED_ENV }],
+  );
+  assert.deepEqual(
+    checks.filter((c) => c.name === "source"),
+    [],
+  );
+  assert.equal(out.includes("up-key") || out.includes(odd.split(".")[1]), false);
+});
+
 test("status names a prompt-recall value that names no mode, from the variable or the option a session saved", async () => {
   const run = (unknownRecall) =>
     clientStatus({ serverUrl, token: token(), scope, now, fetchImpl: responses().fetchImpl, unknownRecall });

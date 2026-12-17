@@ -84,6 +84,10 @@ export async function clientStatus({
   token,
   scope,
   tokenKind = "",
+  // The line that refuses the token the lookup found (`tokenLookup().refusal`),
+  // "" for none: the `token` check fails with it, and nothing is said of a
+  // source or asked of the server with a token no header carries.
+  tokenRefused = "",
   // Where the MCP header helper is not given LOOM_API_KEY (`helperEnvHidden`):
   // the token it sends (`helperToken`) and the `url` saved beside a config
   // token. Unset where the `source` line compares nothing.
@@ -158,7 +162,9 @@ export async function clientStatus({
 
   const claims = decodeTokenClaims(token);
   const validJwt = Boolean(token && token.split(".").length === 3 && Object.keys(claims).length);
-  if (!token && agentMode()) {
+  if (tokenRefused) {
+    add("token", "FAIL", tokenRefused);
+  } else if (!token && agentMode()) {
     add(
       "token",
       "FAIL",
@@ -171,7 +177,7 @@ export async function clientStatus({
   } else {
     add("token", "PASS", `${claims.sub || "unknown subject"} @ ${claims.org || "unknown org"}`);
   }
-  if (tokenKind) {
+  if (tokenKind && !tokenRefused) {
     // The MCP header helper sends the saved token to this server, whatever
     // the lookup here resolved: another token than this check's, none, or a
     // config token saved for another server.
@@ -310,7 +316,7 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
     const serverUrl = fixed ? exchangeUrl : statusServerUrl();
     const envHidden = helperEnvHidden(process.env, ranAsPlugin());
     const config = loomConfig();
-    const { token, kind } = tokenLookup();
+    const { token, kind, refusal } = tokenLookup();
     const root = gitToplevel(process.cwd());
     const mode = installMode();
     const setting = setupPointers(process.env, installPointers());
@@ -323,6 +329,7 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
       token,
       scope,
       tokenKind: kind,
+      tokenRefused: refusal,
       mcpToken: envHidden ? helperToken(config.token) : undefined,
       configUrl: !fixed && (envHidden || kind === "config") && String(config.token || "").trim() ? config.url : "",
       exchangeUrl,
