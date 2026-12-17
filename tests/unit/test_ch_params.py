@@ -5,6 +5,8 @@ in order. A parameter is sent only when UTF-8 can encode every string it holds."
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable
+from typing import Any
 
 import pytest
 from clickhouse_connect.driver.binding import format_bind_value
@@ -18,6 +20,11 @@ from server.core.ch_params import (
     has_one_of,
     none_of,
     one_of,
+)
+from tests.unit import clickhouse_local
+
+_binary = pytest.mark.skipif(
+    clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed"
 )
 
 
@@ -190,3 +197,112 @@ def test_pairs_are_bound_as_tuples_in_parameters_that_each_fit() -> None:
         "(org, namespace) NOT IN {ns_hidden:Array(Tuple(String, String))}",
         {"ns_hidden": pairs[:2]},
     )
+
+
+# The three forms: the helper, one term's text for the parameter `{}`, the connective.
+_Form = tuple[Callable[..., tuple[str, dict[str, list[Any]]]], str, str]
+_FORMS: list[_Form] = [
+    (none_of, "c NOT IN {{{}:Array(String)}}", "AND"),
+    (one_of, "c IN {{{}:Array(String)}}", "OR"),
+    (has_one_of, "hasAny(c, {{{}:Array(String)}})", "OR"),
+]
+_FORM_IDS = ["none_of", "one_of", "has_one_of"]
+
+# A name renders as its characters, two quotes and the `, ` or the bracket that follows
+# it: 963 names of 64 characters and one of 48 are a whole field, to the byte.
+_WHOLE_FIELD = [f"{i:04d}".ljust(64, "n") for i in range(963)] + ["z" * 48]
+
+
+@pytest.mark.parametrize("form", _FORMS, ids=_FORM_IDS)
+def test_a_list_that_fills_one_field_to_its_last_byte_is_one_term(form: _Form) -> None:
+    """Fails when a list one parameter carries is bound in two, or under another text
+    than the bare term, and when a list one byte longer is bound in one."""
+    helper, term, word = form
+    assert _bytes(_WHOLE_FIELD) == FIELD_BYTES and fits(_WHOLE_FIELD)
+    assert helper("c", _WHOLE_FIELD, "p") == (term.format("p"), {"p": _WHOLE_FIELD})
+    longer = [*_WHOLE_FIELD[:-1], "z" * 49]
+    assert _bytes(longer) == FIELD_BYTES + 1
+    sql, params = helper("c", longer, "p")
+    assert list(params) == ["p", "p_1"] and all(fits(part) for part in params.values())
+    assert [name for part in params.values() for name in part] == longer
+    assert sql == f"({term.format('p')} {word} {term.format('p_1')})"
+
+
+# 2,200 names of 64 characters: three parameters.
+_THREE_FIELDS = [f"{i:04d}".ljust(64, "m") for i in range(2200)]
+
+
+@pytest.mark.parametrize("form", _FORMS, ids=_FORM_IDS)
+def test_a_list_of_three_parameters_is_one_term_for_each_inside_one_pair_of_parentheses(
+    form: _Form,
+) -> None:
+    """Fails when a parameter past the second gets no name or no term, when the cut
+    drops, repeats or reorders a name, or when the terms are joined another way."""
+    helper, term, word = form
+    sql, params = helper("c", _THREE_FIELDS, "p")
+    assert list(params) == ["p", "p_1", "p_2"]
+    assert all(fits(part) for part in params.values())
+    assert [name for part in params.values() for name in part] == _THREE_FIELDS
+    assert sql == "(" + f" {word} ".join(term.format(name) for name in params) + ")"
+
+
+def _answers(names: list[str], probes: list[str]) -> dict[str, tuple[bool, bool, bool]]:
+    """For each probe, on the `clickhouse` binary: whether `none_of`, `one_of` and
+    `has_one_of` over `names` hold for it."""
+    none, params = none_of("name", names, "p")
+    one, same = one_of("name", names, "p")
+    has, also = has_one_of("[name]", names, "p")
+    assert params == same == also
+    rows = clickhouse_local.run(
+        [],
+        f"SELECT name, {none} AS none, {one} AS one, {has} AS has "
+        "FROM (SELECT arrayJoin({probes:Array(String)}) AS name)",
+        {**params, "probes": probes},
+    )
+    return {r["name"]: (bool(r["none"]), bool(r["one"]), bool(r["has"])) for r in rows}
+
+
+@_binary
+def test_a_name_of_the_first_the_middle_and_the_last_parameter_is_left_out() -> None:
+    """Fails when a statement tests a name against some of the parameters only: a name
+    of each parameter is left out by `none_of` and kept by `one_of` and `has_one_of`,
+    and a name of none of them the other way round."""
+    first, middle, last = (part[len(part) // 2] for part in chunks(_THREE_FIELDS))
+    answers = _answers(_THREE_FIELDS, [first, middle, last, "readable"])
+    assert answers == {
+        first: (False, True, True),
+        middle: (False, True, True),
+        last: (False, True, True),
+        "readable": (True, False, False),
+    }
+
+
+# Names the driver escapes: 30 quotes and 30 backslashes each, two bytes rendered for
+# every one of them, so the list is two parameters where its characters are one.
+_ESCAPED = [f"{i:04d}".ljust(34, "'").ljust(64, "\\") for i in range(600)]
+
+
+def test_names_the_driver_escapes_are_cut_as_rendered() -> None:
+    """Fails when the cut measures a name's characters and not its escaped rendering, or
+    drops or repeats a name that holds a quote or a backslash."""
+    assert fits([name.replace("'", "q").replace("\\", "b") for name in _ESCAPED])
+    sql, params = none_of("namespace", _ESCAPED, "ns_hidden")
+    assert list(params) == ["ns_hidden", "ns_hidden_1"]
+    assert all(fits(part) for part in params.values())
+    assert [name for part in params.values() for name in part] == _ESCAPED
+    assert sql == (
+        "(namespace NOT IN {ns_hidden:Array(String)}"
+        " AND namespace NOT IN {ns_hidden_1:Array(String)})"
+    )
+
+
+@_binary
+def test_a_statement_leaves_out_exactly_the_names_that_hold_a_quote_or_a_backslash() -> None:
+    """Fails when a name that holds a quote or a backslash reaches the statement as
+    another string: the names bound are left out, and a name that differs from one of
+    them by a quote or a backslash is kept."""
+    first, last = _ESCAPED[0], _ESCAPED[-1]
+    near = [first[:-1], last[:-1], first.replace("'", "''", 1), last.replace("\\", "/"), "plain"]
+    answers = _answers(_ESCAPED, [first, last, *near])
+    assert {name for name, (kept, _, _) in answers.items() if kept} == set(near)
+    assert {name for name, (_, one, has) in answers.items() if one and has} == {first, last}

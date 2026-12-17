@@ -77,9 +77,10 @@ def _terms[T](
     values: Sequence[T], name: str, of: str, before: str, after: str = ""
 ) -> tuple[list[str], dict[str, list[T]]]:
     """`{before}{parameter}{after}` for each parameter's worth of `values`, and the
-    parameters: `name`, then `name_1`, `name_2`, ... The cut is `chunks`, so one list is
-    bound the same way on every call."""
-    parts = list(chunks(values)) or [[]]
+    parameters: `name`, then `name_1`, `name_2`, ... A list that fits one parameter
+    (`fits`) is bound whole, the empty list included; a longer one is cut by `chunks`. One
+    list is bound the same way on every call."""
+    parts = [list(values)] if fits(values) else list(chunks(values))
     names = [name, *(f"{name}_{i}" for i in range(1, len(parts)))]
     terms = [f"{before}{{{n}:Array({of})}}{after}" for n in names]
     return terms, dict(zip(names, parts, strict=True))
@@ -99,9 +100,9 @@ def none_of[T](
     A list that fits one form field is one term, `column NOT IN {name:Array(of)}`; an
     empty list binds one empty parameter, which keeps every row. A longer list is one
     term a parameter (`name`, `name_1`, ...) joined with `AND` inside parentheses: the
-    parameters hold the list in its order, each value once. ClickHouse takes 1,000 form
-    fields a request by default, so a statement that names the term once or twice
-    carries about 60 MB of values."""
+    parameters hold the list in its order, each value once. ClickHouse bounds the form
+    fields of a request, and a statement past the bound is refused, so the call fails
+    and shows nothing."""
     terms, params = _terms(values, name, of, f"{column} NOT IN ")
     return _joined(terms, "AND"), params
 
