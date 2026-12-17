@@ -34,6 +34,12 @@ TABLE_CLASSES: Mapping[str, str] = {
     "memory_deliveries": "empty by design",
     "memory_unconfirmed": "empty by design",
     "memory_journal": "empty by design",
+    # A finished build's document is a watermark: empty by design. A PENDING one names
+    # rows the copy already holds that no reader may see until the build publishes, and
+    # the Postgres authority starts without that document: its reconciliation reads a
+    # missing document as published, so the rows would stay in ClickHouse with nothing
+    # left to retire them. The move therefore refuses while one is live — in this
+    # build the pre-copy pass itself (`authority_mover.check_pending_seeds`).
     "control_state": "empty by design",
     "memory_journal_floor": "empty by design",
     "memory_vector_stage": "empty by design",
@@ -116,6 +122,21 @@ FORGOTTEN_TABLES = tuple(
     for t, c in TABLE_CLASSES.items()
     if c in ("copied, scope unit", "copied, org unit") and t != "memory_refusals"
 )
+
+# The control-state keys of in-flight base builds (`seed/<org>:<namespace>`), and the
+# phases whose document names copied rows no reader may see until the build publishes
+# (the seed build's own UNPUBLISHED set, `server/code/app/index/seed_state.py`): a copy
+# paused before its first watermark sits in `copy`. `choose` and `done` are not pending:
+# a `choose` document has copied nothing, a `done` one is a published branch's watermark.
+SEED_PREFIX = "seed/"
+PENDING_SEED_PHASES = ("copy", "heal", "edges", "dependents", "finish", "giving_up")
+
+
+def pending_seed_documents(docs: Sequence[Any]) -> list[Any]:
+    """The `read_prefix(SEED_PREFIX)` documents whose phase is pending: the switch
+    refuses the move while this is not empty (`authority_mover.check_pending_seeds`)."""
+    return [d for d in docs if str(d.body.get("phase") or "") in PENDING_SEED_PHASES]
+
 
 # A mover row an erasure or a redaction marked: its namespace is copied again by the next
 # pass. Not a verified fingerprint, so its partitions are read again.
