@@ -52,9 +52,10 @@ _NOT_HOOK_READ = (
 )
 # The `code.*` calls a model makes itself, over MCP, in a code namespace. Such a call names
 # no agent, so the agent's rows (`_LEDGER_AGENT`) never hold it: it is known by the verified
-# token subject. A plugin hook's `code.*` calls carry the same subject over HTTP, every
-# session, whatever the model does: counted, they would hide that the model never asks the
-# code index.
+# token subject, and with authentication off, where no subject is recorded, by carrying
+# none. A plugin hook's `code.*` calls carry the same subject over HTTP, every session,
+# whatever the model does: counted, they would hide that the model never asks the code
+# index.
 _CODE_CALL = "startsWith(operation, 'code.') AND transport = 'mcp'"
 # A session the client named. '-' and '*' are what the transports write
 # when a call names none; a week of such calls is not one session.
@@ -139,19 +140,24 @@ class ProfileReads:
         )
         return {str(r["operation"]): int(r["n"]) for r in rows}
 
-    async def code_calls(self, namespaces: list[str]) -> dict[str, int]:
+    async def code_calls(self, namespaces: list[str], *, no_subject: bool) -> dict[str, int]:
         """The `code.*` calls made in these code namespaces by the subjects the agent
-        called under in the window (at most 8), by operation. The agent's own namespace
-        and name are left out: `op_counts` holds those rows."""
+        called under in the window, the first 8 by name, by operation. `no_subject`: the
+        caller is bound to no principal (authentication off, or the server's own command
+        line), and the agent's rows that carry no subject count as one more subject, so
+        where none is recorded the calls made over MCP are the caller's own. The agent's
+        own namespace and name are left out: `op_counts` holds those rows."""
         rows = await self._rows(
             f"SELECT operation, count() AS n FROM {MASKED_EVENTS} "
             "WHERE org = {org:String} AND namespace IN {code_ns:Array(String)} "
-            f"AND subject IN (SELECT DISTINCT subject {_LEDGER_AGENT} AND subject != '' LIMIT 8) "
+            f"AND subject IN (SELECT DISTINCT subject {_LEDGER_AGENT} "
+            "AND (subject != '' OR {no_subject:Bool}) ORDER BY subject LIMIT 8) "
             f"AND {_CODE_CALL} AND {_WIN} "
             f"AND kind != 'worker' AND {_AGENT_CALL} "
             "AND NOT (namespace = {ns:String} AND agent = {agent:String}) "
             "GROUP BY operation ORDER BY n DESC LIMIT 400",
             code_ns=namespaces,
+            no_subject=no_subject,
         )
         return {str(r["operation"]): int(r["n"]) for r in rows}
 

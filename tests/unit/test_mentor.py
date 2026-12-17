@@ -39,6 +39,7 @@ from server.transport import mcp_call, mcp_op, mcp_outcome, mcp_primer, mcp_tool
 from server.transport.mcp_op import OP_MENTION
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 from tests.unit.loom_op_marks import assert_marked_once_outside_parentheses
+from tests.unit.mentor_seed import seed_profile
 
 # The requests the plugin's hooks send for their two rows (the plugin's tests hold the hooks
 # to them).
@@ -855,7 +856,7 @@ def test_a_warm_up_that_was_not_started_caches_nothing(monkeypatch: pytest.Monke
 
     asyncio.run(_scenario())
     assert len(started) == 8 and len(m._cache) == 8
-    assert all((*identity, m.WINDOW_SECONDS_DEFAULT, None) in m._cache for identity in started)
+    assert all((*identity, m.WINDOW_SECONDS_DEFAULT, None, "") in m._cache for identity in started)
 
 
 @pytest.mark.parametrize(("pool", "limit"), [(64, 8), (8, 1), (4, 1), (0, 8)])
@@ -969,7 +970,7 @@ def test_the_pack_section_names_ops_for_the_mcp_listing_rendered_whole() -> None
 
 def test_top_hint_line_reads_only_the_cache() -> None:
     assert m.top_hint_line("o", "ns", "a", auth=None) == ""
-    m._cache_put(("o", "ns", "a"), 10**12, _fake_profile(_h("code_index_unused")))
+    seed_profile(("o", "ns", "a"), 10**12, _fake_profile(_h("code_index_unused")))
     assert "code_index_unused text" in m.top_hint_line("o", "ns", "a", auth=None)
     assert "mentor.brief" in m.top_hint_line("o", "ns", "a", auth=None)
 
@@ -1017,7 +1018,7 @@ def test_the_startup_recall_gets_no_call_hint_and_uses_none_up() -> None:
 
     from server.observability.consumer import mark_startup_recall
 
-    m._cache_put(("o", "ns", "a"), 10**12, _fake_profile(_h("code_index_unused")))
+    seed_profile(("o", "ns", "a"), 10**12, _fake_profile(_h("code_index_unused")))
 
     def recall() -> tuple[str, str] | None:
         mark_startup_recall()
@@ -1202,10 +1203,10 @@ def test_run_over_budget_says_nothing_about_a_closed_run(status: str) -> None:
 def test_search_abstain_points_at_the_plane_the_namespace_has() -> None:
     # No cached profile: nothing to say, and a background read is scheduled (not run here).
     assert _call("memory.search", {"query": "q"}, {"abstain": True, "hits": []}) is None
-    m._cache_put(("o", "ns", "a"), 10**12, _fake_profile(facts={"repos": 2, "documents": 0}))
+    seed_profile(("o", "ns", "a"), 10**12, _fake_profile(facts={"repos": 2, "documents": 0}))
     hint = _call("memory.search", {"query": "q"}, {"abstain": True}, session="s2")
     assert hint is not None and hint[0] == "search_abstain_code" and "code.symbol" in hint[1]
-    m._cache_put(("o", "ns", "a"), 10**12, _fake_profile(facts={"repos": 0, "documents": 7}))
+    seed_profile(("o", "ns", "a"), 10**12, _fake_profile(facts={"repos": 0, "documents": 7}))
     hint = _call("memory.search", {"query": "q"}, {"abstain": True}, session="s3")
     assert hint is not None and hint[0] == "search_abstain_knowledge" and "7 documents" in hint[1]
     # A search that answered says nothing.
@@ -1215,7 +1216,7 @@ def test_search_abstain_points_at_the_plane_the_namespace_has() -> None:
 def test_profile_hints_ride_calls_once_each_up_to_the_session_cap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    m._cache_put(("o", "ns", "a"), 10**12, _fake_profile(*[_h(f"r{i}") for i in range(8)]))
+    seed_profile(("o", "ns", "a"), 10**12, _fake_profile(*[_h(f"r{i}") for i in range(8)]))
     monkeypatch.setattr(settings, "mentor_max_hints_per_session", 3, raising=False)
     seen = []
     for _ in range(6):
@@ -1433,7 +1434,7 @@ def test_a_call_whose_namespace_the_gate_did_not_check_is_told_nothing_and_holds
     assert op.skip_namespace_authz and "namespace" in op.input_model.model_fields
     warmed: list[tuple[str, ...]] = []
     monkeypatch.setattr(m, "warm_profile", lambda *identity, **_k: warmed.append(identity))
-    m._cache_put(("o", "ns", "a"), 10**12, _fake_profile(_h("code_index_unused")))
+    seed_profile(("o", "ns", "a"), 10**12, _fake_profile(_h("code_index_unused")))
     by_id = {"org": "o", "namespace": "ns", "agent": "a", "memory_id": "m1"}
 
     def admitted_under_no_namespace() -> tuple[list[tuple[str, str] | None], str]:
@@ -1462,7 +1463,7 @@ def test_a_call_whose_namespace_the_gate_checked_is_told_its_hints(transport: st
     from server.operations.registry import OPERATIONS_BY_NAME
 
     assert not OPERATIONS_BY_NAME["memory.list"].skip_namespace_authz
-    m._cache_put(("o", "ns", "a"), 10**12, _fake_profile(_h("code_index_unused")))
+    seed_profile(("o", "ns", "a"), 10**12, _fake_profile(_h("code_index_unused")))
     here = {"org": "o", "namespace": "ns", "agent": "a"}
     try:
         of_the_profile = _told(transport, "memory.list", here, {"items": []})
@@ -2122,13 +2123,13 @@ def test_shape_detectors() -> None:
 
 
 def test_stack_trace_written_as_a_memory_is_pointed_at_the_plane_the_namespace_has() -> None:
-    m._cache_put(
+    seed_profile(
         ("o", "ns", "a"), 10**12, _fake_profile(facts={"repos": 1, "tracker_sources": ["qa"]})
     )
     hint = _call("memory.set", {"memory_key": "crash/1", "value": _CH_TRACE}, {"memory_id": "1"})
     assert hint is not None and hint[0] == "set_stack_trace"
     assert "code.trace" in hint[1] and "tracker.similar" in hint[1]
-    m._cache_put(("o", "ns", "a"), 10**12, _fake_profile(facts={"repos": 0, "tracker_sources": []}))
+    seed_profile(("o", "ns", "a"), 10**12, _fake_profile(facts={"repos": 0, "tracker_sources": []}))
     hint = _call(
         "memory.set", {"memory_key": "crash/2", "value": _TRACE}, {"memory_id": "1"}, session="s2"
     )
@@ -2141,12 +2142,12 @@ def test_stack_trace_written_as_a_memory_is_pointed_at_the_plane_the_namespace_h
 
 
 def test_an_issue_number_in_a_write_points_at_tracker_item_or_records() -> None:
-    m._cache_put(("o", "ns", "a"), 10**12, _fake_profile(facts={"tracker_sources": ["qa"]}))
+    seed_profile(("o", "ns", "a"), 10**12, _fake_profile(facts={"tracker_sources": ["qa"]}))
     hint = _call(
         "memory.set", {"memory_key": "pr-81234", "value": "CI red on #81234"}, {"memory_id": "1"}
     )
     assert hint is not None and hint[0] == "set_issue_reference" and "tracker.item" in hint[1]
-    m._cache_put(("o", "ns", "a"), 10**12, _fake_profile(facts={"tracker_sources": []}))
+    seed_profile(("o", "ns", "a"), 10**12, _fake_profile(facts={"tracker_sources": []}))
     hint = _call(
         "memory.set",
         {"memory_key": "note", "value": "see /pull/512"},
@@ -2170,7 +2171,7 @@ def test_an_issue_number_in_a_write_points_at_tracker_item_or_records() -> None:
 
 
 def test_an_identifier_query_to_memory_is_redirected_when_the_index_exists() -> None:
-    m._cache_put(("o", "ns", "a"), 10**12, _fake_profile(facts={"repos": 2}))
+    seed_profile(("o", "ns", "a"), 10**12, _fake_profile(facts={"repos": 2}))
     hint = _call(
         "memory.search", {"query": "StorageSharedMergeTree::merge"}, {"abstain": False, "hits": []}
     )
@@ -2196,7 +2197,7 @@ def test_an_identifier_query_to_memory_is_redirected_when_the_index_exists() -> 
         is None
     )
     # No index: the abstain rule speaks instead, or nothing.
-    m._cache_put(("o", "ns", "a"), 10**12, _fake_profile(facts={"repos": 0, "documents": 0}))
+    seed_profile(("o", "ns", "a"), 10**12, _fake_profile(facts={"repos": 0, "documents": 0}))
     assert (
         _call("memory.search", {"query": "handle_memory_set"}, {"abstain": True}, session="s4")
         is None
@@ -2284,7 +2285,7 @@ def test_call_hint_ops_cover_every_per_call_code() -> None:
 
 
 def test_a_profile_hint_is_said_once_per_agent_not_once_per_session() -> None:
-    m._cache_put(
+    seed_profile(
         ("o", "ns", "a"), 10**12, _fake_profile(_h("duplicates_written"), _h("runs_unused", "info"))
     )
     first = _call("memory.list", {}, {"items": []}, session="s1")
@@ -2295,7 +2296,7 @@ def test_a_profile_hint_is_said_once_per_agent_not_once_per_session() -> None:
     )  # the next code, not the same one again
     assert _call("memory.list", {}, {"items": []}, session="s3") is None
     # A recomputed profile starts a fresh "already said" set.
-    m._cache_put(("o", "ns", "a"), 10**12, _fake_profile(_h("duplicates_written")))
+    seed_profile(("o", "ns", "a"), 10**12, _fake_profile(_h("duplicates_written")))
     again = _call("memory.list", {}, {"items": []}, session="s4")
     assert again is not None and again[0] == "duplicates_written"
     # Per-call rules stay per session.
@@ -2304,7 +2305,7 @@ def test_a_profile_hint_is_said_once_per_agent_not_once_per_session() -> None:
 
 
 def test_profile_hints_ride_only_calls_about_the_agents_work() -> None:
-    m._cache_put(("o", "ns", "a"), 10**12, _fake_profile(_h("facts_graph_unused", "info")))
+    seed_profile(("o", "ns", "a"), 10**12, _fake_profile(_h("facts_graph_unused", "info")))
     assert _call("ui.vitals", {}, {"ok": True}, session="t1") is None
     assert _call("cost.budget_status", {}, {"ok": True}, session="t1") is None
     assert _call("grants.pending_for_me", {}, {"rows": []}, session="t1") is None
@@ -2313,7 +2314,7 @@ def test_profile_hints_ride_only_calls_about_the_agents_work() -> None:
 
 
 def test_the_dashboards_own_traffic_is_never_mentored() -> None:
-    m._cache_put(("o", "ns", "loom-ui"), 10**12, _fake_profile(_h("documents_as_memories")))
+    seed_profile(("o", "ns", "loom-ui"), 10**12, _fake_profile(_h("documents_as_memories")))
     assert (
         m.call_hint(
             "memory.get",
@@ -2353,7 +2354,7 @@ def test_handshake_warms_the_profile_when_nothing_is_cached(
     monkeypatch.setattr(mcp_primer, "_caller_defaults", _defaults)
     assert asyncio.run(mcp_primer._mentor_line(None)) == ""
     assert warmed == [("o", "ns", "a")]
-    m._cache_put(("o", "ns", "a"), 10**12, _fake_profile(_h("code_index_unused")))
+    seed_profile(("o", "ns", "a"), 10**12, _fake_profile(_h("code_index_unused")))
     line = asyncio.run(mcp_primer._mentor_line(None))
     assert "code_index_unused" in line and len(warmed) == 1
 
@@ -2422,7 +2423,7 @@ def test_the_initialize_instructions_mark_each_op_once_with_a_mentor_line(
 
     monkeypatch.setattr(mcp_primer, "_caller_defaults", _defaults)
     text = "keep it with working_memory.set" + mentor_rules._unlisted(("working_memory.set",))
-    m._cache_put(("o", "ns", "a"), 10**12, _fake_profile(_h("scratch_unused", text=text)))
+    seed_profile(("o", "ns", "a"), 10**12, _fake_profile(_h("scratch_unused", text=text)))
     joined = asyncio.run(mcp_primer._initialize_instructions(None, "core"))
     assert "keep it with working_memory.set" in joined
     assert (
@@ -2525,7 +2526,7 @@ def test_the_handshake_mentor_line_names_ops_for_its_listing(
     note = mentor_rules._unlisted(("working_memory.set",))
     assert note
     text = "keep it with working_memory.set" + note
-    m._cache_put(("o", "ns", "a"), 10**12, _fake_profile(_h("scratch_unused", text=text)))
+    seed_profile(("o", "ns", "a"), 10**12, _fake_profile(_h("scratch_unused", text=text)))
     core = asyncio.run(mcp_primer._mentor_line(None, None, "core"))
     coding = asyncio.run(mcp_primer._mentor_line(None, None, "coding"))
     assert "keep it with working_memory.set (via loom_op)" in core and "(call " not in core
@@ -2761,8 +2762,11 @@ def test_the_models_code_calls_in_a_readable_code_namespace_count_as_use(
     params = ch.params[ch.sqls.index(sql)]
     assert "namespace IN {code_ns:Array(String)}" in sql
     # The subjects are the agent's, read inside the statement: the process holds none.
-    assert "subject IN (SELECT DISTINCT subject FROM " in sql and "subject != '' LIMIT 8)" in sql
-    assert "subjects" not in params
+    # The first eight by name; the rows that carry no subject count for a caller bound to
+    # no principal, as this one is.
+    assert "subject IN (SELECT DISTINCT subject FROM " in sql
+    assert "AND (subject != '' OR {no_subject:Bool}) ORDER BY subject LIMIT 8)" in sql
+    assert "subjects" not in params and params["no_subject"] is True
     assert "LIMIT 400" in sql and "ts >= now() - INTERVAL" in sql
     # A hook's calls come over HTTP: only the model's own, over MCP, are counted.
     assert "AND transport = 'mcp'" in sql
@@ -2845,7 +2849,7 @@ def test_an_expired_profile_starts_its_warm_up_again(monkeypatch) -> None:
         read.append(agent)
 
     monkeypatch.setattr(m, "mentor_profile", profile)
-    m._cache_put(("o", "ns", "a"), 3600, _fake_profile())
+    seed_profile(("o", "ns", "a"), 3600, _fake_profile())
 
     async def call() -> None:
         _call("memory.get", {"memory_key": "k"}, {"found": False})
@@ -2863,13 +2867,13 @@ def test_the_least_recently_read_profile_leaves_with_its_shown_codes(monkeypatch
     with it: the agent's next profile starts a fresh set."""
     monkeypatch.setattr(m._cache, "_maxsize", 2)
     shown = {"shown_codes": ["x"]}
-    m._cache_put(("o", "ns", "a1"), 3600, _fake_profile(agent="a1", facts=shown))
-    m._cache_put(("o", "ns", "a2"), 3600, _fake_profile(agent="a2", facts=shown))
+    seed_profile(("o", "ns", "a1"), 3600, _fake_profile(agent="a1", facts=shown))
+    seed_profile(("o", "ns", "a2"), 3600, _fake_profile(agent="a2", facts=shown))
     assert m.cached_profile("o", "ns", "a1", auth=None) is not None  # a2 is now the least recent
-    m._cache_put(("o", "ns", "a3"), 3600, _fake_profile(agent="a3", facts=shown))
+    seed_profile(("o", "ns", "a3"), 3600, _fake_profile(agent="a3", facts=shown))
     assert m.cached_profile("o", "ns", "a2", auth=None) is None
     assert [m._kept("o", "ns", a, None).shown for a in ("a1", "a3")] == [{"x"}, {"x"}]  # type: ignore[union-attr]
-    m._cache_put(("o", "ns", "a2"), 3600, _fake_profile(agent="a2"))
+    seed_profile(("o", "ns", "a2"), 3600, _fake_profile(agent="a2"))
     assert m._kept("o", "ns", "a2", None).shown == set()  # type: ignore[union-attr]
 
 

@@ -6,7 +6,8 @@ the agent called under made over MCP in those code namespaces and in no other. A
 keeps the agent's read once per agent and, under each token's claims, the profile as
 that token is told it, so no outlet serves a token an entry kept under other claims: a
 response's hint, the `mentor` section of `context.pack`, the MCP handshake line and
-`mentor.brief`. A count the listing's gate could not decide is unknown.
+`mentor.brief`. A token's entry is kept for the host its request came in on. A count
+the listing's gate could not decide, or one that rests on a read that failed, is unknown.
 
 Three configured entries: `code-api` (standard, readable by the whole org), `code-vault`
 (restricted, join rule closed) and `code-closed` (standard, closed). subject-b holds a
@@ -17,7 +18,9 @@ One case runs the calls statement on clickhouse-local and skips without the bina
 
 from __future__ import annotations
 
+import ast
 import asyncio
+import inspect
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
@@ -28,6 +31,7 @@ from fastapi import Response
 import server.auth.authz as authz
 import server.identity.app.namespace_classification as nc
 import tests.unit.test_mentor as tm
+from server.auth import fail_closed, org_host, service_accounts
 from server.auth.jwt import AuthInfo
 from server.code.api.models_repos import CodeReposInput
 from server.code.app import index_status
@@ -101,17 +105,24 @@ _TOKENS = {
 
 class _Ledger(tm._CH):
     """The fake store of `tests.unit.test_mentor`, whose calls statement answers with the
-    `code.*` calls held by the code namespaces it is asked for."""
+    `code.*` calls held by the code namespaces it is asked for, or fails as `calls` says.
+    A ledger written with authentication off records no subject (`subjects` False): its
+    calls are counted only by a statement that takes the calls that carry none."""
 
     def __init__(self, by_marker: dict[str, Any], calls: dict[str, dict[str, int]]) -> None:
         super().__init__(by_marker)
-        self.calls = calls
+        self.calls: dict[str, dict[str, int]] | Exception = calls
+        self.subjects = True
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
         if tm.M_CODE_CALLS not in sql:
             return await super().query_all(sql, params)
         self.sqls.append(sql)
         self.params.append(params or {})
+        if isinstance(self.calls, Exception):
+            raise self.calls
+        if not self.subjects and not (params or {}).get("no_subject"):
+            return []
         totals: dict[str, int] = {}
         for namespace in (params or {}).get("code_ns", []):
             for op, n in self.calls.get(namespace, {}).items():
@@ -146,7 +157,7 @@ class _World:
             tm.M_RETENTION: [{"retention_days": 0}],
             **tm._store(own, 5),
         }
-        self.ch.by_marker, self.ch.calls = answers, dict(calls or {})
+        self.ch.by_marker, self.ch.calls, self.ch.subjects = answers, dict(calls or {}), True
         self.ch.sqls.clear()
         self.ch.params.clear()
         return self.ch
@@ -318,6 +329,18 @@ def test_a_tokens_repository_count_is_what_code_repos_lists_readable_to_it(
     assert facts["repos"] == readable and facts["repo_entries"] == len(listed)
 
 
+def test_the_repository_count_reads_the_callers_org_alone(world: _World) -> None:
+    """Another org's entry in a code namespace of the same name holds another repository:
+    it is not among the caller's."""
+    world.entries.append(
+        repo_config(
+            org="other", namespace=API, repo="other/api", git_branch="main", org_readable=True
+        )
+    )
+    facts = _profile(TOKEN_A).facts
+    assert (facts["repos"], facts["repo_entries"]) == (1, 1)
+
+
 def _over_http(auth: AuthInfo) -> str:
     resp = Response()
     with acting_as(auth):
@@ -404,6 +427,88 @@ def test_a_token_that_reads_no_repository_is_told_no_code_hint(world: _World) ->
     assert ch.sent(tm.M_CODE_CALLS) == [] and ch.statements() == _AGENT_READ
 
 
+# --- the hint codes a brief lists as shown -----------------------------------------------
+
+# Counts and calls that fire each rule that reads the repository count, by the rule's name.
+_WEEK = {"memory.set": 46, "memory.search": 30}
+_ABSTAINED = {"abstain": True, "hits": []}
+_TRACE = (
+    "Traceback (most recent call last):\n"
+    '  File "app/jobs.py", line 41, in run\n'
+    '  File "app/store.py", line 12, in load\n'
+    '  File "app/rows.py", line 7, in window\n'
+    "KeyError: 'window'\n"
+)
+_READS_THE_COUNT: dict[str, tuple[str, dict[str, Any], dict[str, Any]]] = {
+    "_rule_set_stack_trace": ("memory.set", {"memory_key": "crash/1", "value": _TRACE}, {}),
+    "_rule_search_identifier": ("memory.search", {"query": "Storage::merge"}, _ABSTAINED),
+    "_rule_search_abstain": ("memory.search", {"query": "why postgres"}, _ABSTAINED),
+}
+
+
+def _told_at(rule: str, repos: int | None) -> set[str]:
+    """The hint codes the rule `rule` tells at this repository count (None: unknown)."""
+    facts: dict[str, Any] = {"documents": 7} if repos is None else {"documents": 7, "repos": repos}
+    if rule == "_rules_planes":
+        counts = mentor_rules._Ctx(usage=dict(_WEEK), sessions=5, facts=facts)
+        mentor_rules._rules_planes(counts)
+        return {h.code for h in counts.hints}
+    op, args, result = _READS_THE_COUNT[rule]
+    state: dict[str, Any] = {"shown": set(), "count": 0, "set_keys": {}}
+    told = getattr(mentor_rules, rule)(op, args, result, facts, state)
+    return {told[0]} if told else set()
+
+
+def test_the_codes_told_only_on_a_repository_count_above_none_are_named_beside_the_rules() -> None:
+    """`REPO_COUNT_CODES` holds each hint code a rule tells at a repository count above
+    none and not at none or at an unknown one. A rule that reads the count is run here."""
+    rules = {*_READS_THE_COUNT, "_rules_planes"}
+    source = ast.parse(inspect.getsource(mentor_rules))
+    reading = {
+        fn.name
+        for fn in source.body
+        if isinstance(fn, ast.FunctionDef)
+        and any(isinstance(n, ast.Constant) and n.value == "repos" for n in ast.walk(fn))
+    }
+    assert reading == rules
+    only_above_none: set[str] = set()
+    for rule in sorted(rules):
+        told = _told_at(rule, 2)
+        assert told, rule
+        only_above_none |= told - _told_at(rule, 0)
+        only_above_none |= told - _told_at(rule, None)
+    assert only_above_none == mentor_rules.REPO_COUNT_CODES
+
+
+def test_a_brief_lists_a_code_told_on_a_repository_count_only_to_a_caller_that_reads_one(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`adoption` holds every hint code shown to the agent, and a code told only on a
+    repository count above none (`REPO_COUNT_CODES`) for a caller whose own count is
+    above none. An unknown count is none."""
+    world.entries[0] = _entry(API, "acme/api")  # read through a grant only, which nobody holds
+    ch = world.store()
+    shown = sorted([*mentor_rules.REPO_COUNT_CODES, "get_miss", "set_stack_trace"])
+    ch.by_marker = {
+        "min(ts) AS first_ts": [
+            {"session_id": f"s{i}", "code": code, "first_ts": 10} for i, code in enumerate(shown)
+        ],
+        "max(ts) AS last_ts": [],
+        **ch.by_marker,
+    }
+    theirs = _brief(TOKEN_B_NAMING)
+    assert _plane(theirs).available is True
+    assert sorted(a.code for a in theirs.adoption) == shown
+    mine = _brief(TOKEN_A)
+    assert _plane(mine).available is False
+    assert sorted(a.code for a in mine.adoption) == ["get_miss", "set_stack_trace"]
+    m.reset_cache()
+    _gate_notes_an_unchecked_entry(monkeypatch)
+    unknown = _brief(TOKEN_B_NAMING)
+    assert _plane(unknown).available is None
+    assert sorted(a.code for a in unknown.adoption) == ["get_miss", "set_stack_trace"]
+
+
 # --- the calls ---------------------------------------------------------------------------
 
 
@@ -456,10 +561,62 @@ def test_the_calls_statement_counts_the_agents_subjects_in_the_namespaces_asked(
         row("ns", "claude-code", SUBJECT_A, "code.callers", "mcp"),
     ]
     reads = tm._ledger_reads(rows)
-    assert asyncio.run(reads.code_calls([API, VAULT])) == {"code.search": 14, "code.symbol": 3}
-    assert asyncio.run(reads.code_calls([API])) == {"code.symbol": 3}
-    assert asyncio.run(reads.code_calls([VAULT])) == {"code.search": 14}
-    assert asyncio.run(reads.code_calls(["ns", API])) == {"code.symbol": 3}
+
+    def counted(*namespaces: str) -> dict[str, int]:
+        return asyncio.run(reads.code_calls(list(namespaces), no_subject=False))
+
+    assert counted(API, VAULT) == {"code.search": 14, "code.symbol": 3}
+    assert counted(API) == {"code.symbol": 3}
+    assert counted(VAULT) == {"code.search": 14}
+    assert counted("ns", API) == {"code.symbol": 3}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_with_no_principal_bound_the_calls_statement_counts_the_calls_that_carry_no_subject() -> (
+    None
+):
+    """With authentication off the ledger records no subject, so the `code.*` calls made
+    over MCP in the namespaces asked count as the caller's own. A token's statement counts
+    no call that carries no subject, and the server command line's counts them only for an
+    agent that called under none."""
+    row = _ledger_row
+    unsigned = [
+        *[row("ns", "claude-code", "", "memory.set", "http")] * 3,
+        *[row(VAULT, "-", "", "code.search", "mcp")] * 14,
+        *[row(API, "-", "", "code.symbol", "mcp")] * 3,
+        # Not counted: a plugin hook's calls over HTTP.
+        *[row(API, "-", "", "code.grep", "http")] * 7,
+    ]
+    reads = tm._ledger_reads(unsigned)
+    assert asyncio.run(reads.code_calls([API, VAULT], no_subject=True)) == {
+        "code.search": 14,
+        "code.symbol": 3,
+    }
+    assert asyncio.run(reads.code_calls([API, VAULT], no_subject=False)) == {}
+    # A ledger that records subjects: the agent called under one, never under none.
+    signed = [
+        *[row("ns", "claude-code", SUBJECT_A, "memory.set", "http")] * 3,
+        *[row(API, "-", SUBJECT_A, "code.symbol", "mcp")] * 3,
+        *[row(API, "-", "", "code.search", "mcp")] * 5,
+    ]
+    reads = tm._ledger_reads(signed)
+    assert asyncio.run(reads.code_calls([API], no_subject=True)) == {"code.symbol": 3}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_calls_statement_counts_the_first_eight_subjects_in_order() -> None:
+    """An agent that called under nine subjects: the eight counted are the first by
+    name, the same at every run. Subject `i` made `2 ** (i - 1)` calls, so the sum says
+    which were counted."""
+    rows = []
+    for i in range(1, 10):
+        subject = f"s{i}@acme.test"
+        rows += [_ledger_row("ns", "claude-code", subject, "memory.set", "http")] * (10 - i)
+        rows += [_ledger_row(API, "-", subject, "code.symbol", "mcp")] * 2 ** (i - 1)
+    reads = tm._ledger_reads(rows)
+    first_eight = {"code.symbol": 2**8 - 1}
+    assert asyncio.run(reads.code_calls([API], no_subject=False)) == first_eight
+    assert asyncio.run(reads.code_calls([API], no_subject=False)) == first_eight
 
 
 # --- one entry a token -------------------------------------------------------------------
@@ -485,6 +642,24 @@ def test_one_tokens_entry_is_not_served_to_another(world: _World) -> None:
     assert theirs.facts["repos"] == 3 and theirs.usage["code.search"] == 2
     assert m.cached_profile(ORG, NS, AGENT, auth=TOKEN_B) is None
     assert len(ch.sqls) == len(_AGENT_READ) + 2
+
+
+def test_a_tokens_entry_is_kept_for_the_host_its_request_came_in_on(world: _World) -> None:
+    """The listing's gate reads the request's host org, so an entry built with no host
+    bound is not served under a bound host org: each host's entry is built there."""
+    ch = world.store(_CALLS)
+    mine = _profile(TOKEN_A)
+    bound = org_host.bind(ORG)
+    try:
+        assert m.cached_profile(ORG, NS, AGENT, auth=TOKEN_A) is None
+        there = _profile(TOKEN_A)
+        assert there is not mine and there.facts["repos"] == 1
+        assert m.cached_profile(ORG, NS, AGENT, auth=TOKEN_A) is there
+    finally:
+        org_host.unbind(bound)
+    assert m.cached_profile(ORG, NS, AGENT, auth=TOKEN_A) is mine
+    # One read of the agent; each host's entry added its own calls statement.
+    assert ch.statements() == [*_AGENT_READ, tm.M_CODE_CALLS, tm.M_CODE_CALLS]
 
 
 def test_a_call_whose_token_has_no_entry_is_told_no_profile_hint_and_starts_its_read(
@@ -628,16 +803,25 @@ def test_the_agents_read_runs_outside_the_callers_context(
 
 
 def test_the_handshake_line_and_a_background_read_are_for_the_token_handed_in(
-    world: _World, monkeypatch: pytest.MonkeyPatch
+    world: _World,
 ) -> None:
-    _profile(TOKEN_B_NAMING)
-    started: list[tuple[tuple[str, ...], dict[str, Any]]] = []
-    monkeypatch.setattr(m, "warm_profile", lambda *agent, **kw: started.append((agent, kw)))
-    # No principal is bound at the handshake.
-    assert _quotes(3) in _handshake(TOKEN_B_NAMING)
-    assert started == []
-    assert _handshake(TOKEN_A) == ""
-    assert started == [((ORG, NS, AGENT), {"auth": TOKEN_A})]
+    """No principal is bound at the handshake: the line and the read it starts are the
+    handed token's, and the caller with no principal gets no entry from it."""
+    agent = (ORG, NS, AGENT)
+
+    async def handshakes() -> None:
+        await m.mentor_profile(*agent, auth=TOKEN_B_NAMING)
+        assert _quotes(3) in await mcp_primer._mentor_line(TOKEN_B_NAMING, dict(_HERE), None)
+        assert not m._inflight
+        assert await mcp_primer._mentor_line(TOKEN_A, dict(_HERE), None) == ""
+        (read,) = m._inflight.values()
+        await read
+        mine = m.cached_profile(*agent, auth=TOKEN_A)
+        assert mine is not None and mine.facts["repos"] == 1
+        assert m.cached_profile(*agent, auth=None) is None
+        assert _quotes(1) in await mcp_primer._mentor_line(TOKEN_A, dict(_HERE), None)
+
+    asyncio.run(handshakes())
 
 
 # --- a gate that could not decide --------------------------------------------------------
@@ -687,6 +871,99 @@ def test_an_undecided_gate_leaves_the_count_unknown_and_the_entry_short_lived(
     assert _plane(_brief(TOKEN_A)).available is None
 
 
+def _the_account_row_read_fails_once(monkeypatch: pytest.MonkeyPatch) -> AuthInfo:
+    """A general token, whose gate reads its account's row; the row names no creator."""
+    failed: list[str] = []
+
+    async def _row(org: str, sa_subject: str, **_k: Any) -> dict[str, Any] | None:
+        if not failed:
+            failed.append(sa_subject)
+            raise RuntimeError("the store is down")
+        return None
+
+    monkeypatch.setattr(service_accounts, "_creator_row", _row)
+    return AuthInfo(
+        subject="sa:general",
+        org=ORG,
+        namespaces=(NS,),
+        roles=(Role.WRITER,),
+        is_service_account=True,
+    )
+
+
+def _a_grant_read_fails_once(monkeypatch: pytest.MonkeyPatch) -> AuthInfo:
+    """The gate's own grant read for the restricted entry: where it fails it finds no
+    grant and marks the refusal as resting on a read that failed."""
+    held = authz.grant_role_for
+    failed: list[str] = []
+
+    async def _grant(org: str, namespace: str, subject: str) -> Role | None:
+        if not failed:
+            failed.append(namespace)
+            fail_closed.note_unreadable()
+            return None
+        return await held(org, namespace, subject)
+
+    monkeypatch.setattr(authz, "grant_role_for", _grant)
+    return TOKEN_B_NAMING
+
+
+@pytest.mark.parametrize(
+    ("fails_once", "readable"),
+    [(_the_account_row_read_fails_once, 1), (_a_grant_read_fails_once, 3)],
+    ids=["the_account_row_read", "a_grant_read"],
+)
+def test_a_count_that_rests_on_a_read_that_failed_is_unknown_until_the_entry_ends(
+    world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    clock: list[float],
+    fails_once: Any,
+    readable: int,
+) -> None:
+    ch = world.store(_CALLS)
+    auth = fails_once(monkeypatch)
+
+    async def read() -> tuple[mentor_rules.MentorProfile | None, bool]:
+        return await m.mentor_profile(ORG, NS, AGENT, auth=auth), fail_closed.unreadable()
+
+    profile, marked = asyncio.run(read())
+    assert profile is not None
+    assert "repos" not in profile.facts and "repo_entries" not in profile.facts
+    assert [s for s in profile.skipped if s.startswith(f"{m.REPOS_FACT}:")]
+    assert CODE_HINT not in tm._codes(profile) and ch.sent(tm.M_CODE_CALLS) == []
+    # The mentor's read leaves the caller's request as verified as it was.
+    assert marked is False
+    # The entry is kept `FAILURE_TTL_SECONDS` at most; the next read decides the count.
+    clock[0] += m.FAILURE_TTL_SECONDS - 1
+    assert m.cached_profile(ORG, NS, AGENT, auth=auth) is profile
+    clock[0] += 2
+    assert m.cached_profile(ORG, NS, AGENT, auth=auth) is None
+    again = _profile(auth)
+    assert again.facts["repos"] == readable and again.skipped == ()
+
+
+def test_a_calls_statement_that_failed_leaves_the_entry_short_lived_and_tells_no_unused_hint(
+    world: _World, clock: list[float]
+) -> None:
+    """The repository count is decided and the `code.*` calls are not read: the hint
+    that quotes both is not told, and the entry lives `FAILURE_TTL_SECONDS` at most."""
+    ch = world.store()
+    ch.calls = RuntimeError("the store is down")
+    profile = _profile(TOKEN_A)
+    assert profile.facts["repos"] == 1 and "code_calls: RuntimeError" in profile.skipped
+    assert CODE_HINT not in tm._codes(profile)
+    assert _plane(_brief(TOKEN_A)).available is True
+    clock[0] += m.FAILURE_TTL_SECONDS - 1
+    assert m.cached_profile(ORG, NS, AGENT, auth=TOKEN_A) is profile
+    clock[0] += 2
+    assert m.cached_profile(ORG, NS, AGENT, auth=TOKEN_A) is None
+    # The next read counts the calls: none were made, and the hint says so.
+    ch.calls = {}
+    again = _profile(TOKEN_A)
+    assert again.skipped == () and again.hints[0].code == CODE_HINT
+    assert _quotes(1) in again.hints[0].text
+
+
 def test_a_tokens_entry_ends_with_the_agents_read_it_was_built_from(
     world: _World, clock: list[float]
 ) -> None:
@@ -707,17 +984,24 @@ def test_a_tokens_entry_ends_with_the_agents_read_it_was_built_from(
 # --- a caller that reads every code namespace --------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "auth",
-    [TOKEN_B_NAMING, None],
-    ids=["a_token_admitted_on_every_entry", "authentication_off"],
-)
+# caller -> its principal, and whether the ledger it reads records a subject
+_READS_EVERY_ENTRY: dict[str, tuple[AuthInfo | None, bool]] = {
+    "a_token_admitted_on_every_entry": (TOKEN_B_NAMING, True),
+    "authentication_off": (None, False),
+    "the_server_command_line": (None, True),
+}
+
+
+@pytest.mark.parametrize("caller", sorted(_READS_EVERY_ENTRY))
 def test_a_token_that_reads_every_code_namespace_counts_every_entry_and_call(
-    world: _World, auth: AuthInfo | None
+    world: _World, caller: str
 ) -> None:
-    """With authentication off every entry is counted, which is also how the server
-    command line's `loom mentor` is answered: it binds no principal."""
+    """With no principal bound every entry is counted. Authentication is off, where the
+    ledger records no subject and the `code.*` calls made over MCP count as the caller's
+    own; or the server command line's `loom mentor` asks, on a ledger that records them."""
+    auth, subjects = _READS_EVERY_ENTRY[caller]
     ch = world.store(_CALLS)
+    ch.subjects = subjects
     profile = _profile(auth)
     assert (profile.facts["repos"], profile.facts["repo_entries"]) == (3, 3)
     assert profile.usage == {
@@ -729,5 +1013,5 @@ def test_a_token_that_reads_every_code_namespace_counts_every_entry_and_call(
     assert [h.code for h in profile.hints] == ["no_session_pack", "runs_unused"]
     assert ch.statements() == [*_AGENT_READ, tm.M_CODE_CALLS]
     (asked,) = ch.sent(tm.M_CODE_CALLS)
-    assert asked["code_ns"] == [API, CLOSED, VAULT]
+    assert asked["code_ns"] == [API, CLOSED, VAULT] and asked["no_subject"] is (auth is None)
     assert profile.skipped == ()

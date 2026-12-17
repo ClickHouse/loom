@@ -180,6 +180,17 @@ async def _adoption(profile: mentor_rules.MentorProfile) -> list[MentorAdoption]
     ]
 
 
+def _listed_to_caller(
+    profile: mentor_rules.MentorProfile, adoption: list[MentorAdoption]
+) -> list[MentorAdoption]:
+    """`adoption` as the caller of this brief is listed it: a code told only on a
+    repository count above none (`REPO_COUNT_CODES`) is listed only where the caller's
+    own count, in `profile`, is above none. An unknown count is none."""
+    if int(profile.facts.get("repos") or 0) > 0:
+        return adoption
+    return [a for a in adoption if a.code not in mentor_rules.REPO_COUNT_CODES]
+
+
 async def _named_keys(profile: mentor_rules.MentorProfile) -> dict[str, dict[str, str]]:
     """The key and the key prefix two hints are about, read at each brief; a failed
     read names none, noted."""
@@ -345,7 +356,7 @@ async def handle_mentor_brief(inp: MentorBriefInput) -> MentorBriefOutput:
         # Read here, not in the profile every call refreshes: the split names content hashes.
         conflict_backlog=await _conflict_backlog(profile.org, profile.namespace),
         hints=hints,
-        adoption=await _adoption(profile),
+        adoption=_listed_to_caller(profile, await _adoption(profile)),
         usage_evidence=ladder.rungs,
         ledger_from=ladder.ledger_from,
         ledger_retention_days=ladder.retention_days,
