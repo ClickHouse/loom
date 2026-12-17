@@ -1063,7 +1063,7 @@ HTTP 503, raised as `server.core.errors.OverloadedError`. 503 — too busy, retr
 
 #### `OVERRIDE_NOT_STORED`
 
-HTTP 409, raised as `server.core.runtime_overrides.OverrideNotStoredError`. 409 — ClickHouse refused to store the override (a read-only user, for example), so no process changed; the server log has the reason. Category `configuration`, retryable: no.
+HTTP 409, raised as `server.core.runtime_overrides.OverrideNotStoredError`. 409 — the store refused the override (a read-only user, for example), so no process changed; the server log has the reason. Category `configuration`, retryable: no.
 
 #### `OWNER_CLAIM_SPENT`
 

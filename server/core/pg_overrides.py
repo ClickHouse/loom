@@ -1,24 +1,15 @@
 """The runtime overrides under the Postgres authority: `loom.runtime_overrides` is a Postgres
-table (`server.core.runtime_overrides` branches on `pg.enabled()`). The first boot of this
-build copies the ClickHouse table of the same name into it, and that table stays as it was:
-no Postgres-mode statement reads it again.
-
-A write upserts its row, versioned by Postgres under the row lock, and bumps the
-deployment's `config` generation in the same transaction. A reader reads the generation
-first and the table only when the generation moved, so a write that commits between the
-two reads is seen at the next read, never lost. No notice is sent: the workers child and
-the CLI run no listener, and every process polls the one generation row.
+table (`server.core.runtime_overrides` branches on `pg.enabled()`), and a write bumps the
+deployment's `config` generation, which every process polls (why:
+docs/architecture/storage-layout.md#cache-generations). The first boot copies the
+ClickHouse table of the same name, which then stays as it was.
 """
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 from server.core import pg, pg_generations
-from server.core.logging_config import log_value
-
-log = logging.getLogger(__name__)
 
 # A copied row's version is the floor of its next write, which takes Postgres's clock in
 # nanoseconds, the unit of the ClickHouse versions.
@@ -45,10 +36,6 @@ async def write(kind: str, key: str, value: str, *, deleted: bool) -> int:
     return int(version)
 
 
-async def generation() -> int:
-    return await pg_generations.current(pg_generations.CONFIG)
-
-
 async def rows() -> list[dict[str, Any]]:
     return [dict(r) for r in await pg.fetch(_ROWS)]
 
@@ -57,20 +44,14 @@ async def copy_rows(conn: Any, found: list[dict[str, Any]]) -> int:
     """Insert a page of the first boot's copy (`runtime_overrides.copy_step`), each row
     not stored yet, and bump `config` when it added one: a process that read the table
     before the copy (a command started before the first boot) reads it again."""
-    kept = []
-    for r in found:
-        row = (str(r["kind"]), str(r["key"]), str(r["value"]))
-        if pg.unstorable(row):
-            log.warning(
-                "the runtime override copy skips %s %s: Postgres cannot store it",
-                log_value(row[0]),
-                log_value(row[1]),
-            )
-            continue
-        kept.append((*row, bool(int(r["deleted"])), int(r["version"])))
-    if not kept:
-        return 0
-    status = await conn.execute(_COPY, *(list(column) for column in zip(*kept, strict=True)))
+    status = await conn.execute(
+        _COPY,
+        [str(r["kind"]) for r in found],
+        [str(r["key"]) for r in found],
+        [str(r["value"]) for r in found],
+        [bool(int(r["deleted"])) for r in found],
+        [int(r["version"]) for r in found],
+    )
     copied = int(status.split()[-1])
     if copied:
         await pg_generations.bump(conn, "", [pg_generations.CONFIG])

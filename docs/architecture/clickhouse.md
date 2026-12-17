@@ -67,9 +67,9 @@ originals are rows of `document_blobs`, addressed per namespace by SHA-256
 (`server/knowledge/store/blobs.py`); with `LOOM_DOCUMENT_OBJECT_STORE=s3` each row is
 the catalog entry of an object in an S3-compatible bucket, which holds the bytes
 ([knowledge](../features/knowledge.md#where-originals-are-stored)). The token signing
-keys (`signing_keys`) and sign-in attempt counts (`auth_attempts`), both kept in Postgres
-instead under the Postgres authority, admin runtime overrides of rate limits, latency
-budgets and live settings (`runtime_overrides`), graph-walk marks (`graph_projections`: the
+keys (`signing_keys`), sign-in attempt counts (`auth_attempts`) and admin runtime overrides
+of rate limits, latency budgets and live settings (`runtime_overrides`), all three kept in
+Postgres instead under the Postgres authority, graph-walk marks (`graph_projections`: the
 projections in flight and each namespace's last graph write, kept in Postgres instead under
 the Postgres authority), the write keys (`namespace_write_keys`: when a namespace's identity
 decisions last changed, and on ClickHouse alone its last write) and, on ClickHouse alone,

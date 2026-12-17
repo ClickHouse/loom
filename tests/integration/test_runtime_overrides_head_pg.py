@@ -2,12 +2,10 @@
 test's own (LOOM_PG_DSN): a write stores its row, versioned by Postgres above the row it
 replaces, and moves the deployment's `config` generation; a second process applies it at
 its next read, and a process whose generation did not move reads no row. With the test
-ClickHouse (LOOM_CH_*), the first boot's copy takes ClickHouse's rows, cleared ones too,
-which are served after it, a second boot copies nothing, and the paths send no ClickHouse
-statement on the table.
-
-The rows here are of kinds no adopter takes (`it.`), so a server sharing the ClickHouse
-table changes nothing when it reads them."""
+ClickHouse (LOOM_CH_*), the first boot's copy takes the rows of a ClickHouse table of the
+production definition in a database of the test's own, cleared ones too, a page at a time;
+they are served after it, a second boot copies nothing, and the paths send no ClickHouse
+statement on the table."""
 
 from __future__ import annotations
 
@@ -26,7 +24,6 @@ from server.core.ch import CHClient, query_tag
 from server.erasure.domain.scopes import Unfinished
 from server.settings import settings
 from tests.integration._pg_database import own_database
-from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
 
@@ -117,14 +114,28 @@ async def test_a_second_process_reads_the_table_again_only_once_config_moved(
 
 
 @pytest.fixture
-async def client(dsn: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[CHClient]:
-    conn = CHClient()
-    await conn.connect()
-    monkeypatch.setattr(ch, "get_client", lambda: conn)
+async def client(
+    dsn: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[CHClient]:
+    """A connected client, with `ro.TABLE` a table of the production definition in a
+    ClickHouse database of the test's own."""
+    from tests.unit.clickhouse_local import ddl
+
+    database = f"loom_it_overrides_{uuid.uuid4().hex[:10]}"
+    ch_client.command(f"CREATE DATABASE {database}")
     try:
-        yield conn
+        table = f"{database}.runtime_overrides"
+        ch_client.command(ddl("runtime_overrides").replace(ro.TABLE, table, 1))
+        monkeypatch.setattr(ro, "TABLE", table)
+        conn = CHClient()
+        await conn.connect()
+        monkeypatch.setattr(ch, "get_client", lambda: conn)
+        try:
+            yield conn
+        finally:
+            await conn.disconnect()
     finally:
-        await conn.disconnect()
+        ch_client.command(f"DROP DATABASE IF EXISTS {database} SYNC")
 
 
 async def _statements(client: CHClient, tag: str) -> list[dict[str, Any]]:
@@ -138,39 +149,35 @@ async def _statements(client: CHClient, tag: str) -> list[dict[str, Any]]:
 
 @pytest.mark.usefixtures("ch_target_required")
 async def test_the_copy_takes_every_clickhouse_row_and_they_are_served_after_it(
-    dsn: str, client: CHClient, monkeypatch: pytest.MonkeyPatch
+    dsn: str, client: CHClient, ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    org = unique_org("overrides-copy")
     rows = [
-        {"kind": KIND, "key": json.dumps([org, "a"]), "value": "3", "deleted": 0, "version": 11},
-        {"kind": KIND, "key": json.dumps([org, "b"]), "value": "null", "deleted": 1, "version": 12},
+        {"key": json.dumps(["acme", "a"]), "value": "3", "deleted": 0, "version": 11},
+        {"key": json.dumps(["acme", "b"]), "value": "null", "deleted": 1, "version": 12},
     ]
-    await client.insert(ro.TABLE, rows, settings={"async_insert": 0})
-    try:
-        step = boot.MODE_STEPS[boot.COPY_OVERRIDES](client, Unfinished())
-        assert await mode_steps.run_once(boot.COPY_OVERRIDES, step) >= 2
-        for source in rows:
-            head = await _row(dsn, tuple(json.loads(source["key"])))
-            assert head["value"] == source["value"] and head["version"] == source["version"]
-            assert head["deleted"] is bool(source["deleted"])
-        assert await _config(dsn) >= 1
-        # A second boot finds the step passed.
-        again = boot.MODE_STEPS[boot.COPY_OVERRIDES](client, Unfinished())
-        assert await mode_steps.run_once(boot.COPY_OVERRIDES, again) == 0
+    ch_client.insert(ro.TABLE, [[KIND, *r.values()] for r in rows], column_names=["kind", *rows[0]])
+    # A page a row: the cursor goes through `loom.mode_step_passes` between pages.
+    monkeypatch.setattr(ro, "_COPY_PAGE", 1)
+    step = boot.MODE_STEPS[boot.COPY_OVERRIDES](client, Unfinished())
+    assert await mode_steps.run_once(boot.COPY_OVERRIDES, step) == 2
+    for source in rows:
+        head = await _row(dsn, tuple(json.loads(source["key"])))
+        assert head["value"] == source["value"] and head["version"] == source["version"]
+        assert head["deleted"] is bool(source["deleted"])
+    assert await _config(dsn) == 2
+    # A second boot finds the step passed.
+    again = boot.MODE_STEPS[boot.COPY_OVERRIDES](client, Unfinished())
+    assert await mode_steps.run_once(boot.COPY_OVERRIDES, again) == 0
 
-        # The copied rows are served, and a later write versions above the copied one.
-        _another_process(monkeypatch)
-        tag = f"it.runtime_overrides.{uuid.uuid4().hex}"
-        with query_tag(tag):
-            assert (await ro.load()).get(KIND, {}).get((org, "a")) == 3
-            await ro.put(KIND, (org, "a"), 4)
-            await ro.clear(KIND, (org, "b"))
-            assert (await ro.load())[KIND][(org, "a")] == 4
-            await client.query_one("SELECT 1 AS one")  # the tag reaches the log
-        assert (await _row(dsn, (org, "a")))["version"] > 11
-        sent = await _statements(client, tag)
-        assert [r["tables"] for r in sent] == [["system.one"]], sent
-    finally:
-        await client.execute(
-            f"DELETE FROM {ro.TABLE} WHERE kind = {{kind:String}}", params={"kind": KIND}
-        )
+    # The copied rows are served, and a later write versions above the copied one.
+    _another_process(monkeypatch)
+    tag = f"it.runtime_overrides.{uuid.uuid4().hex}"
+    with query_tag(tag):
+        assert (await ro.load()).get(KIND, {}).get(("acme", "a")) == 3
+        await ro.put(KIND, ("acme", "a"), 4)
+        await ro.clear(KIND, ("acme", "b"))
+        assert (await ro.load())[KIND][("acme", "a")] == 4
+        await client.query_one("SELECT 1 AS one")  # the tag reaches the log
+    assert (await _row(dsn, ("acme", "a")))["version"] > 11
+    sent = await _statements(client, tag)
+    assert [r["tables"] for r in sent] == [["system.one"]], sent
