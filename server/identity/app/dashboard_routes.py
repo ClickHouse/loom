@@ -33,7 +33,7 @@ MAX_ASSET_PATH_CHARS = 1024  # not a setting: longer than any bundle path
 # and `library`, bookmarked addresses the dashboard answers: it opens the assistant over the
 # account's landing page, the page a `help` address names on the docs site, or Documents
 # for a `library` address, which every link the server builds names
-# (docs/architecture/rolling-upgrades.md, rules 46, 71 and 433).
+# (docs/architecture/rolling-upgrades.md, rules 46, 71 and 434).
 PAGE_SEGMENTS = frozenset(
     {
         "admin",
