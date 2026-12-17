@@ -980,7 +980,8 @@ async def test_a_reported_document_is_listed_only_while_the_namespace_holds_it(
 ) -> None:
     """Fails when a document the namespace holds, deleted or not, is not listed with its
     open reports, or when the address of a mirrored copy or of a document the namespace
-    never held is in the answer or is not counted as not listed."""
+    never held is in the answer or is not counted as not listed, or when an open removal
+    request is not counted."""
     held, never_held, mirrored = "wiki://runbook", "wiki://never-held", "drive://plan"
     await space.call("knowledge.add", {"source_uri": held, "content": "Restart the worker."})
     copy = f"acl-0123456789abcdef01234567/{uuid.uuid4()}"
@@ -996,6 +997,7 @@ async def test_a_reported_document_is_listed_only_while_the_namespace_holds_it(
                     ("rep-own-2", "incorrect", held, "", "human:bea"),
                     ("rep-gone", "incorrect", never_held, "", "human:ann"),
                     ("rep-copy", "incorrect", mirrored, copy, "human:ann"),
+                    ("rep-remove", "remove", held, "", "human:cy"),
                 ]
             )
         ],
@@ -1019,8 +1021,8 @@ async def test_a_reported_document_is_listed_only_while_the_namespace_holds_it(
         assert flagged["items"] == []
         reports = flagged["reports"]
         assert reports["documents"] == [{"source_uri": held, "count": 2, "ref": "rep-own-2"}]
-        counts = ("incorrect", "outdated", "remove", "not_listed")
-        assert tuple(reports[k] for k in counts) == (3, 1, 0, 2)
+        counts = {k: reports[k] for k in ("incorrect", "outdated", "remove", "not_listed")}
+        assert counts == {"incorrect": 3, "outdated": 1, "remove": 1, "not_listed": 2}
         served = str(flagged)
         assert not [
             kept for kept in (never_held, mirrored, copy, "steps changed") if kept in served
