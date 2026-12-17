@@ -8600,6 +8600,7 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      `tests/unit/test_knowledge_move.py`,
      `tests/unit/test_knowledge_move_erasure_waits.py` and
      `tests/integration/test_erasure_legal_holds.py` check N's side; the mixed-version
+     gate does not check this rule.
 
 437. **A rate limit draw that names no namespace is keyed by its caller on N** (no
      migration, no stored form): N draws the session end of `DELETE /mcp`, an MCP
