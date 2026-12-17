@@ -9071,6 +9071,18 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      checks that N serves a decision's record as `memory.chain`'s seed
      (`decision_schema_across`).
 
+450. **The Review queue's badge and tab counts read one `namespace.worklist` answer** (no
+     migration): N's dashboard counts the rail's badge and each Review queue tab from one
+     `count_only` `namespace.worklist` answer, where N-1's read a count per tab. While
+     both builds serve:
+     - N's dashboard, answered by N-1, shows the Duplicates, Meetings and chat and
+       Learnings queues with no count and leaves them out of the badge, and counts
+       conflicted rows where N counts open conflicts (`open_conflicts`).
+     - A dashboard bundle of N-1 reads the counts it read before, which N still serves.
+
+     A rollback leaves nothing behind. `frontend/src/api/reviewWork.test.ts` checks N's
+     side. The mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -553,18 +553,16 @@ export function pathnameView(): View | null {
  *  sign-in link brought that it refused is "refused"; a first visit carries null. */
 export type GateReason = "expired" | "ended" | "refused" | null;
 
-/** One namespace's admin badge answer: its open conflicts, pending proposals, and skill
- *  and document drafts that wait (each null or absent when that count is unknown), whether
- *  it is over its LLM cap, and the agents new in the last 24 h. */
+/** One namespace's admin badge answer: the Review queue decisions waiting, whether it is
+ *  over its LLM cap, and the agents new in the last 24 h. */
 export interface AdminBadges {
-  conflicts: number | null;
-  proposals?: number | null;
-  skillDrafts?: number | null;
-  documentDrafts?: number | null;
+  /** The Review queue decisions the caller's role settles (`reviewBadge`); null or absent
+   *  when not known. */
+  review?: number | null;
+  /** Open conflicts the role decides wait: the Review queue entry warns. */
+  conflicts?: boolean;
   overCap: boolean;
   newAgents: number;
-  /** Upstream notes wait in the namespace: the Review queue entry's dot. */
-  upstreamFlagged?: boolean;
 }
 
 /** A speaker erasure started from a removal request: the request's namespace, the
@@ -988,6 +986,12 @@ export const useStore = create<AppState>((set, get) => ({
       return { sidebarCollapsed: next };
     }),
 }));
+
+/** Says a Review queue decision was made: the sidebar's badge and the queue's counts read
+ *  again now. */
+export function reviewDecided(): void {
+  useStore.setState((s) => ({ reviewDecisions: s.reviewDecisions + 1 }));
+}
 
 /** Save a namespace pick: in this browser, and as the server-side default, which steers the
  *  person's agent calls that name no namespace. A platform admin's pick becomes that default

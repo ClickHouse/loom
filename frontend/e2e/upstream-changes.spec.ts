@@ -80,17 +80,16 @@ function linked(call: Record<string, unknown>, rows: Entry[]) {
   };
 }
 
-/** memory.health's upstream counts, as the tab's probe reads them. */
-const counted = (flagged: number | null, lowerBound: boolean, edges: boolean | null) => ({
-  upstream_flagged: flagged,
-  upstream_flagged_lower_bound: lowerBound,
-  upstream_edges: edges,
-});
+/** namespace.worklist's count of the changed upstreams, as the Review queue's counts read it:
+ *  `groups` upstreams, or a kind the server does not know (null). */
+const counted = (groups: number | null) =>
+  groups === null
+    ? { kinds: [], unknown_kinds: [KIND] }
+    : { kinds: [{ kind: KIND, total: groups, groups_total: groups, settle_role: "writer" }] };
 
-/** Notes wait (the probe), each read of the tab's list answers `list(n, body)` with n
- *  counting those reads from 1, and memory.link settles what `rows` lists. The bodies of
- *  both are recorded. Another kind's worklist read (the badge's draft count) falls through
- *  to the fixture. */
+/** Each read of the tab's list answers `list(n, body)` with n counting those reads from 1,
+ *  and memory.link settles what `rows` lists. The bodies of both are recorded. The Review
+ *  queue's counts (`count_only`) fall through to the fixture. */
 async function serveTab(
   page: Page,
   list: (n: number, body: Record<string, unknown>) => unknown,
@@ -98,10 +97,9 @@ async function serveTab(
 ): Promise<{ reads: Record<string, unknown>[]; links: Record<string, unknown>[] }> {
   const reads: Record<string, unknown>[] = [];
   const links: Record<string, unknown>[] = [];
-  await page.route("**/v1/memory.health", (r) => r.fulfill({ json: { staleness: counted(2, false, true) } }));
   await page.route("**/v1/namespace.worklist", async (r) => {
     const body = posted(r);
-    if (!(Array.isArray(body.kinds) && body.kinds.includes(KIND))) return r.fallback();
+    if (body.count_only || !(Array.isArray(body.kinds) && body.kinds.includes(KIND))) return r.fallback();
     reads.push(body);
     await r.fulfill({ json: await list(reads.length, body) });
   });
@@ -115,22 +113,23 @@ async function serveTab(
 
 const panelOf = (page: Page) => page.getByRole("tabpanel", { name: /Upstream changes/ });
 
-// The tab shows while notes wait (a count above 0, a count cut short, a null count) and
-// whenever the address names it; it is hidden when none waits.
+// The tab shows while notes wait (a count above 0, or a count not known) and whenever the
+// address names it; it is hidden when none waits.
 const PROBES: [string, ReturnType<typeof counted>, string, boolean][] = [
-  ["notes wait", counted(3, false, true), "", true],
-  ["the count was cut short", counted(0, true, true), "", true],
-  ["the count is null", counted(null, false, null), "", true],
-  ["the address names it", counted(0, false, false), "?tab=upstream", true],
-  ["none waits", counted(0, false, true), "", false],
+  ["notes wait", counted(3), "", true],
+  ["the count is not known", counted(null), "", true],
+  ["the address names it", counted(0), "?tab=upstream", true],
+  ["none waits", counted(0), "", false],
 ];
-for (const [when, staleness, query, shown] of PROBES) {
+for (const [when, answer, query, shown] of PROBES) {
   test(`the Upstream changes tab ${shown ? "shows" : "is hidden"} when ${when}`, async ({ page }) => {
     await installApi(page);
-    await page.route("**/v1/memory.health", (r) => r.fulfill({ json: { staleness } }));
-    const probed = page.waitForResponse("**/v1/memory.health");
+    await page.route("**/v1/namespace.worklist", (r) =>
+      posted(r).count_only ? r.fulfill({ json: answer }) : r.fallback(),
+    );
+    const counts = page.waitForResponse("**/v1/namespace.worklist");
     await page.goto(`/admin/review_queue${query}`);
-    await probed;
+    await counts;
     const tab = page.getByRole("tab", { name: /Upstream changes/ });
     if (!shown) {
       await page.waitForLoadState("networkidle");

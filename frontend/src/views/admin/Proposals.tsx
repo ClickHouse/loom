@@ -22,7 +22,7 @@ import {
   type Scope,
 } from "../../api";
 import { type CuratorRequest, curatorStatus, type OpinionOnProposal, opinionsByProposal } from "../../api/curator";
-import { setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
+import { reviewDecided, setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { callReason, roleReason } from "../../lib/callReason";
 import { useAbortableEffect } from "../../lib/hooks";
@@ -318,7 +318,8 @@ function flaggedTotal(proposal: MemoryProposal): number {
  *  reads the page after the rows listed. A caller who can decide ticks rows and rejects or
  *  accepts them in one batch, from a plan that shows what is sent. The Mine switch lists only
  *  the session memories waiting for the caller's review, which it keeps or drops; it is on
- *  when the panel opens where the namespace is the caller's own, and for a writer elsewhere. */
+ *  when the panel opens where the namespace is the caller's own, so the list opens on what
+ *  the Review queue's count holds. */
 export function ProposalsPanel() {
   const identity = useIdentity();
   const scope = { org: identity.org, namespace: identity.namespace };
@@ -380,12 +381,14 @@ export function ProposalsPanel() {
   const reviewer = independent ? subject : "";
 
   // The Mine switch is offered where the namespace is the caller's own, whatever the role,
-  // and to a writer elsewhere, and it is on until the person turns it off. Null until the
-  // role and `own` are read: the list waits for it, so it is read once.
+  // and to a writer elsewhere. It is on where the namespace is the caller's own until the
+  // person turns it off; elsewhere the list opens on every proposal, as the tab's count
+  // holds them. Null until the role and `own` are read: the list waits for it, so it is
+  // read once.
   const offersMine = own === null || roleRead.loading ? null : own || roleRead.role === "writer";
   // The person's choice, kept while the panel is open; null until they flip the switch.
   const [mineChoice, setMineChoice] = useState<boolean | null>(null);
-  const mine = offersMine === null ? null : offersMine && (mineChoice ?? true);
+  const mine = offersMine === null ? null : offersMine && (mineChoice ?? own === true);
   // A server a release behind ignored `mine`: the switch went off. The next flip clears it.
   const [mineIgnored, setMineIgnored] = useState(false);
   const words = DECISION_WORDS[mine ? "mine" : "all"];
@@ -704,7 +707,7 @@ export function ProposalsPanel() {
       // A row decided from its review leaves a selection that held it.
       if (r.decided > 0) selection.drop([review.proposal.memory_id]);
       // The sidebar reads its counts again now, not at its next minute.
-      useStore.setState((s) => ({ reviewDecisions: s.reviewDecisions + 1 }));
+      reviewDecided();
       if (r.decided === 0)
         // Not a proposal any more (rejected by the policy, or decided by someone else first),
         // or not one this caller decides here: the words of a code this build knows, else
@@ -842,7 +845,7 @@ export function ProposalsPanel() {
   const batchAnswered = (decided: string[]) => {
     // Decided rows leave the selection at once; the rows left pending stay selected.
     selection.drop(decided);
-    useStore.setState((s) => ({ reviewDecisions: s.reviewDecisions + 1 }));
+    reviewDecided();
     setReading(true);
     setReload((n) => n + 1);
   };

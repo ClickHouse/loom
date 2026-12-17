@@ -226,8 +226,8 @@ const BUDGET: Record<
     mine: [memoryRow(NS), memoryRow("factory"), memoryRow("bench")],
     allow: { "/v1/task.counts": 1 },
   },
-  // The queue reads its rows and counts them fresh; the sidebar's badge takes that count
-  // instead of asking again. The restate flags are one audit read.
+  // The page and the sidebar's badge share one count of every queue (`namespace.worklist`).
+  // The first queue reads its rows and counts them; the restate flags are one audit read.
   "Review queue + Sidebar": {
     render: () => (
       <>
@@ -239,23 +239,15 @@ const BUDGET: Record<
     allow: {
       "/v1/conflicts.list": 2,
       "/v1/audit.list": 1,
-      "/v1/learnings.list": 1,
-      "/v1/conflicts.allowlist_list": 1,
-      // Whether the Auto-resolved tab has a row: the page asks, the sidebar does not.
-      "/v1/memory.auto_retirements": 1,
-      "/v1/skill.list": 1,
       "/v1/cost.budget_status": 1,
       "/v1/agents.connected": 1,
-      // Whether upstream notes wait: one events-only health read the tab and the dot share.
+      // The deployment's policy mode, which lists Policies in the admin drawer.
+      "/v1/health": 1,
+      // Whether the namespace holds a watched edge, on the agents badge's ticks.
       "/v1/memory.health": 1,
       // The Runs rail badge: the viewer's runs that need them, in every namespace they read.
       "/v1/run.active": 1,
-      // The Meetings and chat tab's count: one probe of the queue (`limit: 1`).
-      "/v1/decision.review_queue": 1,
-      // The Review queue badge's count of the document drafts that wait: a number, no rows.
       "/v1/namespace.worklist": 1,
-      // The deployment's policy mode, which lists Policies in the admin drawer.
-      "/v1/health": 1,
     },
   },
   "Sidebar + Header (every page)": {
@@ -268,14 +260,11 @@ const BUDGET: Record<
     view: "memories",
     // The task inbox bell asks for counts once per two minutes.
     allow: {
-      "/v1/conflicts.list": 1,
-      // The Review queue badge's count of the skill drafts that wait: a number, no rows.
-      "/v1/skill.list": 1,
-      // The same badge's count of the document drafts that wait.
+      // The Review queue badge's count: one count of every queue, no rows.
       "/v1/namespace.worklist": 1,
       "/v1/cost.budget_status": 1,
       "/v1/agents.connected": 1,
-      // The Review queue's upstream dot, on the agents badge's ticks.
+      // Whether the namespace holds a watched edge, on the agents badge's ticks.
       "/v1/memory.health": 1,
       "/v1/grants.pending_for_me": 1,
       "/v1/code.repos": 1,
@@ -329,7 +318,7 @@ describe("call budget: each page asks each question once on load", () => {
       await settle();
       const pinnedUser = read_scope === "own_user" && read_user_pinned;
       expect(calls().has("/v1/memory.list")).toBe(pinnedUser);
-      expect(calls().has("/v1/conflicts.list")).toBe(pinnedUser);
+      expect(calls().has("/v1/conflicts.list")).toBe(false);
       expect(calls().has("/v1/cost.budget_status")).toBe(true);
       for (const op of ["memory.health", "skill.list", "namespace.worklist", "agents.connected"]) {
         expect(calls().has(`/v1/${op}`), op).toBe(false);

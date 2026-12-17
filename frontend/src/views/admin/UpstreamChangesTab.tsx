@@ -15,7 +15,7 @@ import { UpstreamCompare } from "../../components/UpstreamCompare";
 import { Unavailable } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
 import { useAbortableEffect } from "../../lib/hooks";
-import { setViewParam, useIdentity, useStore } from "../../lib/state";
+import { reviewDecided, setViewParam, useIdentity, useStore } from "../../lib/state";
 import * as U from "../../lib/upstream";
 import { useOpReason } from "../../lib/useOpReason";
 import { useUrlParam } from "../../lib/useUrlParam";
@@ -172,6 +172,7 @@ export function UpstreamChangesPanel() {
       }),
     );
     announce(U.resultLine(kind, done.size, refused.length));
+    if (done.size > 0) reviewDecided();
     focusAt.current = at;
     setRunning(false);
     relist();

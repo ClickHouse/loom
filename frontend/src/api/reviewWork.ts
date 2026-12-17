@@ -1,0 +1,98 @@
+// What waits in the Review queue: one namespace.worklist answer that counts every kind and
+// lists none (`count_only`). The sidebar's badge and the Review queue's tabs both read it, so
+// they say the same numbers. Apart from `api/assistant.ts`: the badge loads at boot, and
+// the badge importing the assistant's client would put all of it in the boot chunk.
+import { post } from "../api";
+import type { Identity } from "../api";
+import { RANK, type MinRole } from "../lib/canCall";
+import type { NamespaceRole } from "../lib/namespaceRole";
+
+/** Every kind the Review queue counts, in the worklist's order. A server a release behind
+ *  names the kinds it does not know in `unknown_kinds`. */
+export const REVIEW_KINDS = [
+  "conflict",
+  "definition_dispute",
+  "user_contradicted",
+  "evidence_changed",
+  "upstream_changed",
+  "stale_section",
+  "report",
+  "stale_verification",
+  "review",
+  "discussion_decision",
+  "proposal",
+  "duplicate",
+  "learning",
+  "curator_draft",
+  "skill_draft",
+  "document_draft",
+  "suite_draft",
+  "question",
+  "correction",
+];
+
+/** One kind's count: its decisions, whether the count is a floor, and the role that settles
+ *  one. The decisions are the open conflicts (`open_conflicts`: two conflicted rows that
+ *  name each other are one conflict), the changed upstreams (`groups_total`), else the
+ *  rows (`total`); a server a release behind sends no `open_conflicts`, so there its
+ *  conflicted rows count. */
+export interface KindCount {
+  n: number;
+  capped: boolean;
+  settleRole: string;
+}
+
+export interface ReviewWork {
+  counts: Record<string, KindCount>;
+  /** The kinds not shown to the caller's role: nothing says whether any waits. */
+  hidden: string[];
+  /** The kinds whose count is not known: the read failed, or the server does not know the
+   *  kind. */
+  unknown: string[];
+}
+
+interface Answer {
+  kinds?: {
+    kind: string;
+    total: number;
+    capped?: boolean;
+    groups_total?: number | null;
+    open_conflicts?: number | null;
+    settle_role?: string;
+  }[];
+  not_listed?: { kind: string; cause: string }[];
+  unknown_kinds?: string[];
+}
+
+export async function readReviewWork(id: Pick<Identity, "org" | "namespace">): Promise<ReviewWork> {
+  const r = await post<Answer>("/v1/namespace.worklist", {
+    org: id.org,
+    namespace: id.namespace,
+    kinds: REVIEW_KINDS,
+    count_only: true,
+  });
+  const counts: Record<string, KindCount> = {};
+  for (const k of r.kinds ?? [])
+    counts[k.kind] = {
+      n: k.open_conflicts ?? k.groups_total ?? k.total,
+      capped: k.capped === true,
+      settleRole: k.settle_role ?? "",
+    };
+  const notListed = r.not_listed ?? [];
+  return {
+    counts,
+    hidden: notListed.filter((k) => k.cause === "role").map((k) => k.kind),
+    unknown: [...notListed.filter((k) => k.cause !== "role").map((k) => k.kind), ...(r.unknown_kinds ?? [])],
+  };
+}
+
+/** Whether `role` settles a kind whose settling role is `settleRole`. */
+export function settles(role: NamespaceRole | null, settleRole: string): boolean {
+  return role !== null && Object.hasOwn(RANK, settleRole) && RANK[role] >= RANK[settleRole as MinRole];
+}
+
+/** What the badge counts: the decisions of every kind `role` settles. A role that settles
+ *  none counts 0. */
+export function reviewBadge(work: ReviewWork, role: NamespaceRole | null): number {
+  return Object.values(work.counts).reduce((n, k) => n + (settles(role, k.settleRole) ? k.n : 0), 0);
+}

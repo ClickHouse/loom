@@ -28,7 +28,9 @@ test("the sidebar toggle keeps the focus when Enter collapses and expands the ra
 test("the collapsed rail reads the review-queue and new-clients counts in the link names", async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("loom_sidebar_collapsed", "1"));
   await installApi(page);
-  await page.route("**/v1/conflicts.list", (r) => r.fulfill({ json: { rows: [], total: 3 } }));
+  await page.route("**/v1/namespace.worklist", (r) =>
+    r.fulfill({ json: { kinds: [{ kind: "conflict", total: 5, groups_total: 3, settle_role: "writer" }] } }),
+  );
   await page.route("**/v1/agents.connected", (r) => r.fulfill({ json: { new_count: 2 } }));
   await page.goto("/memories");
   await expect(page.getByRole("link", { name: "Review queue, 3" })).toBeVisible();

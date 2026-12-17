@@ -30,7 +30,7 @@ import { fmtInt } from "../../lib/format";
 import { countAdded } from "../../lib/invisibleChars";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { notAPerson } from "../../lib/reviewPolicy";
-import { useStore } from "../../lib/state";
+import { reviewDecided, useStore } from "../../lib/state";
 import { AnswerText } from "../assistant/AnswerText";
 
 // The server's bound of a decision note (`NOTE_CHARS_MAX`).
@@ -297,8 +297,8 @@ export function DraftReview({
       if (!mounted.current) return;
       toast(decidedToast(r), "ok");
       setNote("");
-      // The sidebar's Review queue badge counts again.
-      useStore.setState((st) => ({ reviewDecisions: st.reviewDecisions + 1 }));
+      // The Review queue's counts are read again.
+      reviewDecided();
       onDecided?.(r.outcome);
       setReloads((n) => n + 1);
     } catch (e) {

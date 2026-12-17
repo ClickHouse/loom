@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
-import type { DecisionQuote } from "../../api";
+import { ApiError, type DecisionQuote } from "../../api";
 import { listReviewQueue, type QueueQuote, type QueueRow, type ReviewQueueFilters } from "../../api/reviewQueue";
 import {
   CheckFlagChips,
@@ -80,9 +80,44 @@ interface Listed {
   degraded: string[];
 }
 
-/** The Meetings and chat tab. `probe` is the tab's count (`limit: 1`, default filters): its
- *  participant count turns the participant filter on, and "N others wait" is its total
- *  less that count. `onReviewed` follows each review made here, so the count is read again. */
+export const MEETINGS_UNAVAILABLE = "Available once every Loom replica runs this version.";
+
+/** The Meetings and chat tab: its count read first (`limit: 1`, default filters), then the
+ *  list, and the count read again after each review. A fleet mid-upgrade (503 OVERLOADED)
+ *  shows the tab closed; another failed count opens the list with none. */
+export function DiscussionReviewTab({ onReviewed }: { onReviewed?: () => void }) {
+  const identity = useIdentity();
+  const [reviews, setReviews] = useState(0);
+  const [probe, setProbe] = useState<{ total: number; participant_items: number } | "unavailable" | null>(null);
+  useAbortableEffect(
+    (signal, live) => {
+      listReviewQueue(identity, { limit: 1 }, { signal })
+        .then((p) => {
+          if (live()) setProbe({ total: p.total, participant_items: p.participant_items });
+        })
+        .catch((e) => {
+          const unavailable = e instanceof ApiError && e.status === 503 && e.code === "OVERLOADED";
+          if (live()) setProbe(unavailable ? "unavailable" : { total: 0, participant_items: 0 });
+        });
+    },
+    [identity.org, identity.namespace, reviews],
+  );
+  if (probe === "unavailable") return <p className="m-0 text-sm text-text-muted">{MEETINGS_UNAVAILABLE}</p>;
+  if (probe === null) return <TableSkeleton label="Loading decisions" />;
+  return (
+    <DiscussionReviewPanel
+      probe={probe}
+      onReviewed={() => {
+        setReviews((n) => n + 1);
+        onReviewed?.();
+      }}
+    />
+  );
+}
+
+/** The Meetings and chat tab's list. `probe` is the tab's count: its participant count
+ *  turns the participant filter on, and "N others wait" is its total less that count.
+ *  `onReviewed` follows each review made here, so the count is read again. */
 export function DiscussionReviewPanel({
   probe,
   onReviewed,
