@@ -50,11 +50,30 @@ async def _slice_done(repo: Any, org: str, ns: str, slice_key: str) -> int | Non
     return int(n) if key == slice_key and n.isdigit() else 0
 
 
-async def clear_slice(repo: Any, org: str, ns: str) -> None:
-    """Clear the cursor of an entry whose watermark is at the branch head. No commit is in
-    flight then, so a set cursor names one that landed or one the branch dropped."""
-    if await repo.get_state(org, ns, SLICE_KEY):
-        await repo.set_state(org, ns, SLICE_KEY, "")
+# Cursors of commits the pass will not resume, newest first, joined by ';': their rows may
+# differ from the head's until `ingest_pass` reads those paths again and clears the row
+ABANDONED_KEY = "abandoned_slice"
+
+
+async def settle_slice(repo: Any, org: str, ns: str, head: str, *, keep: str = "") -> None:
+    """Settle a cursor left set where no commit is in flight past `head`, the watermark the
+    pass keeps. One that names `head` landed, and only its clear was lost: it is cleared.
+    One that names any other commit, but `keep` (the commit the pass resumes), may have
+    left rows of the files it made durable: it joins `ABANDONED_KEY` first, which keeps the
+    index unsettled until those paths are read again, then the cursor is cleared."""
+    from server.core.ch import own_write_reads
+
+    with own_write_reads():
+        raw = str(await repo.get_state(org, ns, SLICE_KEY) or "")
+    key = raw.rpartition(":")[0]
+    if not raw or (keep and key == keep):
+        return
+    if key.partition("..")[2] != head:
+        with own_write_reads():
+            prior = str(await repo.get_state(org, ns, ABANDONED_KEY) or "")
+        cursors = dict.fromkeys([raw, *(c for c in prior.split(";") if c)])
+        await repo.set_state(org, ns, ABANDONED_KEY, ";".join(cursors))
+    await repo.set_state(org, ns, SLICE_KEY, "")
 
 
 _fake_llm_warned = False
@@ -192,6 +211,7 @@ class CommitStream:
             return False
         skip = done_files
         if done_files == 0:  # in progress before its first row, one round or many
+            await settle_slice(self.repo, org, ns, self.base, keep=slice_key)
             await self.repo.set_state(org, ns, SLICE_KEY, f"{slice_key}:0")
         commit_started = time.monotonic()
         cost_accumulator.begin_op()

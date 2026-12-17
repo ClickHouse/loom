@@ -208,18 +208,20 @@ async def _published_heads(
 ) -> tuple[tuple[str, ...], bool]:
     """Each namespace's `git_head`, and whether any is partway through publishing a
     commit: an incremental pass writing a commit on top of `git_head` (its slice cursor
-    names that base), or a bootstrap between its slices (its index cursor set). The
-    writer sets the slice cursor before the commit's first row and clears it only after
-    `git_head` moves, so while it names the current head the rows may hold files that
-    head does not; a cursor naming another base is one a pass left behind after moving
-    `git_head`. Each state write lands past its key's newest row whatever the writer's
-    clock (`set_state`), and the read is sequentially consistent, so a worker on a slower
-    clock than the last one, or a replica behind the writer's, still shows the cursor. A
-    writer of an earlier build sets no cursor for a commit of one round and clears it
-    before `git_head` moves, so a missing cursor proves nothing alone: `_settled` reads
-    the rows too. One read of the namespaces' state rows."""
+    names that base), a bootstrap between its slices (its index cursor set), or a commit
+    that left the branch with rows the head may not hold until a pass reads them again
+    (`abandoned_slice` set). The writer sets the slice cursor before the commit's first
+    row and clears it only after `git_head` moves, so while it names the current head
+    the rows may hold files that head does not; a cursor naming another base is one a
+    pass left behind after moving `git_head`. Each state write lands past its key's
+    newest row whatever the writer's clock (`set_state`), and the read is sequentially
+    consistent, so a worker on a slower clock than the last one, or a replica behind the
+    writer's, still shows the cursor. A writer of an earlier build sets no cursor for a
+    commit of one round and clears it before `git_head` moves, so a missing cursor
+    proves nothing alone: `_settled` reads the rows too. One read of the namespaces'
+    state rows."""
     from server.code.app.index.bootstrap import CURSOR_KEY
-    from server.code.app.index.pass_stream import SLICE_KEY
+    from server.code.app.index.pass_stream import ABANDONED_KEY, SLICE_KEY
     from server.core.ch import own_write_reads
 
     with own_write_reads():
@@ -231,7 +233,11 @@ async def _published_heads(
 
     def busy(state: IndexState) -> bool:
         base, dots, _ = value(state, SLICE_KEY).partition("..")
-        return bool(value(state, CURSOR_KEY)) or (bool(dots) and base == value(state, "git_head"))
+        return (
+            bool(value(state, CURSOR_KEY))
+            or bool(value(state, ABANDONED_KEY))
+            or (bool(dots) and base == value(state, "git_head"))
+        )
 
     return tuple(value(s, "git_head") for s in sides), any(busy(s) for s in sides)
 

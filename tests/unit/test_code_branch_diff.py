@@ -526,6 +526,16 @@ async def test_a_bootstrap_between_slices_on_against_is_not_a_stable_diff(world)
 
 
 @pytest.mark.asyncio
+async def test_a_commit_that_left_the_branch_unsettled_is_not_a_stable_diff(world) -> None:
+    """FEATURE's slice cursor is clear, but a commit that left the branch after a flushed
+    round waits in `abandoned_slice`: its rows may hold files FEATURE's head does not."""
+    fake, _ = world
+    fake.state[FEATURE] = {"abandoned_slice": f"{H[FEATURE]}..{'e' * 40}:1"}
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert not out.heads_stable
+
+
+@pytest.mark.asyncio
 async def test_a_slice_that_pauses_during_the_read_is_flagged(world) -> None:
     from server.code.app.index.pass_stream import SLICE_KEY
 

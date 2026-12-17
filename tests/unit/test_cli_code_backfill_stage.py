@@ -100,6 +100,23 @@ def test_a_limited_first_backfill_writes_no_watermark_and_leaves_queued(
     assert store.state[STAGE_KEY] == "queued"
 
 
+@pytest.mark.parametrize("limit", [0, 1], ids=["full", "sample"])
+def test_only_a_full_backfill_clears_the_commits_that_left_the_branch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, limit: int
+) -> None:
+    """A full run reads every file at the head again, so no row an abandoned commit left
+    stays and `abandoned_slice` clears. A `--limit` sample leaves files out and keeps it."""
+    store, _plan = _harness(monkeypatch, tmp_path, ["a.py", "b.py"])
+    _sample_of_two_files(monkeypatch)
+    abandoned = f"{'e' * 40}..{'d' * 40}:3"
+    store.state["git_head"] = "e" * 40
+    store.state["abandoned_slice"] = abandoned
+    _coverage(store, embeddable=0, embedded=0)
+    assert _backfill(limit=limit) == 0
+    assert store.state["git_head"] == "f" * 40
+    assert store.state["abandoned_slice"] == ("" if not limit else abandoned)
+
+
 def test_a_limited_backfill_of_an_indexed_entry_keeps_its_stage(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:

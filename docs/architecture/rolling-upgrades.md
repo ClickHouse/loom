@@ -7708,6 +7708,18 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      each entry that names no producer, the excluded ones included, and the list and the
      column stay, unread, until N runs again. The mixed-version gate does not check this
      rule.
+397. **A commit that left the branch keeps the index unsettled** (`abandoned_slice` in
+     `code_index_state`; no migration): where N's ingest pass finds the slice cursor of a
+     commit it will not resume (the branch moved back to the watermark or past the
+     commit, or a watermark reset), it adds that cursor to `abandoned_slice` before it
+     clears or replaces it. N's prose discovery and `code.branch.diff` then read the index
+     as unsettled until N's next pass at the head has read each path those commits left
+     a wrong row for again, or a full `loom code backfill` ran, and the row is cleared.
+     N-1 neither writes nor reads the row: it keeps such a cursor at the head, replaces it
+     with the next commit's, and reads the index as settled once that commit lands, as
+     before. After a rollback the row stays, unread, until N's next pass clears it.
+     `tests/unit/test_code_repo_indexing_knobs.py` checks each writer; the mixed-version
+     gate does not check this rule.
 
 ## What checks them
 

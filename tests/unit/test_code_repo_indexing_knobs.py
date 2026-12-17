@@ -89,6 +89,10 @@ async def test_tree_producers_reads_root_markers_then_a_go_mod_below() -> None:
     repo2.live_paths_named.assert_not_awaited()
 
 
+# The state row an abandoned commit's cursor moves to (`pass_stream.ABANDONED_KEY`)
+ABANDONED = "abandoned_slice"
+
+
 def _Entry(**kw: Any) -> Any:
     return repo_config(**{"org": "o", "namespace": "n", "scip_producer": "", **kw})
 
@@ -288,12 +292,13 @@ async def test_no_reader_sees_a_head_the_commit_walk_moved_without_its_tree(
 
 
 @pytest.mark.asyncio
-async def test_a_landed_commit_clears_the_cursor_an_abandoned_slice_left(
+async def test_a_commit_that_replaces_an_abandoned_cursor_keeps_it_for_the_settle(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A watermark reset abandoned a sliced commit and its cursor stayed. The next commit
-    to land in one round clears it, so a reader that waits on a set cursor (prose
-    discovery) does not wait for good."""
+    replaces the cursor with its own and lands, and the replaced cursor waits for the
+    settle in `abandoned_slice` instead of being lost: its five durable files may hold
+    rows the head does not."""
     import server.workers.cost_event as cost_event
     from server.code.app.index import pass_stream
     from server.code.app.index.pass_budget import CodeIngestResult
@@ -316,15 +321,17 @@ async def test_a_landed_commit_clears_the_cursor_an_abandoned_slice_left(
     stream._ctx = {}
     assert await stream.step() is True
     assert state["git_head"] == c and state[pass_stream.SLICE_KEY] == ""
+    assert state.get(ABANDONED, "") == f"{'e' * 40}..{'f' * 40}:5"
 
 
 @pytest.mark.asyncio
-async def test_a_pass_with_nothing_to_ingest_clears_the_cursor_of_the_landed_head(
+async def test_a_pass_with_nothing_to_ingest_clears_the_landed_cursor_and_keeps_an_abandoned_one(
     tmp_path: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A pass stopped after `git_head` named the commit and before it cleared the cursor.
     The next pass has nothing to ingest and clears it, so prose discovery does not wait for
-    another commit. A cursor that names a commit the branch dropped goes too."""
+    another commit. A cursor that names a commit the branch dropped after five durable
+    files is cleared too, and moves to `abandoned_slice` for the settle."""
     from server.code.app.index import bootstrap, gitrepo, ingest_pass, pass_stream, registry
     from server.code.app.index.pass_budget import CodeIngestResult
     from server.code.store import index as store_index
@@ -347,20 +354,23 @@ async def test_a_pass_with_nothing_to_ingest_clears_the_cursor_of_the_landed_hea
     monkeypatch.setattr(pi, "publish_tree", AsyncMock())
     cfg = _Entry(git_dir=str(tmp_path))
     await ingest_pass._run_repo(cfg, CodeIngestResult())
-    assert state[pass_stream.SLICE_KEY] == ""
+    assert state[pass_stream.SLICE_KEY] == "" and state.get(ABANDONED, "") == ""
     state[pass_stream.SLICE_KEY] = f"{c}..{d}:5"
     await ingest_pass._run_repo(cfg, CodeIngestResult())
     assert state[pass_stream.SLICE_KEY] == ""
+    assert state.get(ABANDONED, "") == f"{c}..{d}:5"
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("rewound", [True, False], ids=["rewound", "reset"])
-async def test_a_commit_that_failed_before_its_first_round_and_left_the_branch_leaves_no_cursor(
+async def test_a_commit_that_failed_before_its_first_round_and_left_the_branch_leaves_its_cursor_to_the_settle(
     rewound: bool, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Index a, start b, and b fails before its first round, which leaves `a..b:0`. The branch
     then rewinds to a, or moves to c off a's line (a watermark reset). No commit is in flight,
-    so the next pass clears the cursor and prose discovery stops waiting."""
+    so the next pass clears the cursor. A `:0` cursor does not prove no row was written (a
+    round writes rows before its count is saved), so it moves to `abandoned_slice` for the
+    settle."""
     import server.workers.cost_event as cost_event
     from server.code.app.index import bootstrap, gitrepo, ingest_pass, pass_stream, registry
     from server.code.app.index.pass_budget import CodeIngestResult
@@ -399,6 +409,200 @@ async def test_a_commit_that_failed_before_its_first_round_and_left_the_branch_l
     await ingest_pass._run_repo(cfg, CodeIngestResult())
     assert state["git_head"] == head
     assert state[pass_stream.SLICE_KEY] == ""
+    assert state.get(ABANDONED, "") == f"{a}..{b}:0"
+
+
+async def _rewound_entry(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, cursor: str = ""
+) -> tuple[Any, Any, dict[str, str], str, str]:
+    """a holds x.py; b changes x.py and adds new.py, and the pass made one of b's files
+    durable (`a..b:1`, or `cursor`). The branch then rewinds to a, b staying an object in
+    the mirror, and the next pass runs with nothing to ingest."""
+    from server.code.app.index import bootstrap, gitrepo, ingest_pass, pass_stream, registry
+    from server.code.app.index.pass_budget import CodeIngestResult
+    from server.code.store import index as store_index
+
+    a = _commit(tmp_path, {"x.py": "x = 1\n"})
+    b = _commit(tmp_path, {"x.py": "x = 2\n", "new.py": "n = 1\n"})
+    _rewind(tmp_path, a)
+    state = {"git_head": a, pass_stream.SLICE_KEY: cursor or f"{a}..{b}:1"}
+    repo = AsyncMock()
+    repo.get_state.side_effect = lambda org, ns, key: state.get(key, "")
+    repo.get_states.side_effect = lambda org, ns, keys: {k: state.get(k, "") for k in keys}
+    repo.set_state.side_effect = lambda org, ns, key, value, detail="": state.__setitem__(
+        key, value
+    )
+    monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
+    monkeypatch.setattr(registry, "ensure_registered", AsyncMock(return_value=False))
+    monkeypatch.setattr(bootstrap, "restrict_if_restricted", AsyncMock())
+    monkeypatch.setattr(ingest_pass, "fetch_entry", AsyncMock(return_value=True))
+    monkeypatch.setattr(ingest_pass.tier_lags, "publish", AsyncMock())
+    monkeypatch.setattr(ingest_pass, "_publish_clone_head", AsyncMock())
+    monkeypatch.setattr(gitrepo, "head_sha", AsyncMock(return_value=a))
+    monkeypatch.setattr(pi, "publish_tree", AsyncMock())
+    cfg = _Entry(git_dir=str(tmp_path / ".git"))
+    await ingest_pass._run_repo(cfg, CodeIngestResult())
+    return cfg, repo, state, a, b
+
+
+def _rewind(work: Any, sha: str) -> None:
+    """The branch moves back to `sha`; the commits past it stay objects of the repository."""
+    import subprocess
+
+    subprocess.run(["git", "reset", "-q", "--hard", sha], cwd=work, check=True)
+
+
+def _blob(work: Any, rev: str) -> str:
+    import subprocess
+
+    run = subprocess.run(["git", "rev-parse", rev], cwd=work, check=True, capture_output=True)
+    return run.stdout.decode().strip()
+
+
+@pytest.mark.asyncio
+async def test_a_rewind_after_a_flushed_round_keeps_the_index_unsettled(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """b's first round made x.py durable and the branch rewound to a, the watermark. The
+    pass clears the cursor, which names no commit in flight, and keeps it in
+    `abandoned_slice`: b's rows of x.py are still live, so the index is not settled at a."""
+    from server.code.app.index import pass_stream
+
+    _, _, state, a, b = await _rewound_entry(tmp_path, monkeypatch)
+    assert state[pass_stream.SLICE_KEY] == ""
+    assert state.get(ABANDONED, "") == f"{a}..{b}:1"
+
+
+def _manifest(live: dict[str, str]) -> Any:
+    async def file_manifest(
+        org: str, ns: str, *, paths: list[str] | None = None, deleted: bool = False, **_: Any
+    ) -> dict[str, tuple[str, str]]:
+        rows = {} if deleted else live
+        return {p: (blob, "") for p, blob in rows.items() if paths is None or p in paths}
+
+    return file_manifest
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("partial", [False, True], ids=["healed", "cut"])
+async def test_the_settle_reads_again_only_the_paths_the_abandoned_commit_left_wrong(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, partial: bool
+) -> None:
+    """After the rewind, the index holds b's x.py and b's new.py live. The settle reads x.py
+    again at a, tombstones new.py, which a lacks, and clears the row. A heal the budget cut
+    leaves the row for the next pass. The row is read as this pass wrote it (the pass may
+    have just moved a cursor there), never from a replica behind that write. The dependents
+    of the paths it writes are owed first, as every reconcile writer does."""
+    import contextlib
+
+    from server.code.app.index import dependents, ingest_pass, reconcile
+    from server.code.app.index.pass_budget import CodeIngestResult
+    from server.core import ch
+    from server.settings import settings
+
+    cfg, repo, state, a, b = await _rewound_entry(tmp_path, monkeypatch)
+    own = {"reads": False}
+
+    @contextlib.contextmanager
+    def own_write_reads() -> Any:
+        own["reads"] = True
+        try:
+            yield
+        finally:
+            own["reads"] = False
+
+    def get_states(org: str, ns: str, keys: list[str]) -> dict[str, str]:
+        assert ABANDONED not in keys or own["reads"], "abandoned_slice read off a replica"
+        return {k: state.get(k, "") for k in keys}
+
+    monkeypatch.setattr(ch, "own_write_reads", own_write_reads)
+    repo.get_states.side_effect = get_states
+    live = {"x.py": _blob(tmp_path, f"{b}:x.py"), "new.py": _blob(tmp_path, f"{b}:new.py")}
+    repo.file_manifest.side_effect = _manifest(live)
+    writes: list[str] = []
+
+    async def symbol_keys(repo: Any, org: str, ns: str, paths: list[str]) -> dict[str, Any]:
+        writes.append(f"owe {','.join(paths)}")
+        return {p: [] for p in paths}
+
+    async def healed(*args: Any, **kw: Any) -> Any:
+        writes.append("heal")
+        return reconcile.HealResult(files=1, attempted=1, partial=partial)
+
+    heal = AsyncMock(side_effect=healed)
+    gone = AsyncMock(side_effect=lambda repo, cfg, head, paths: [object() for _ in paths])
+    repo.all_state.return_value = {}  # nothing owed yet
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
+    monkeypatch.setattr(reconcile, "symbol_keys", symbol_keys)
+    monkeypatch.setattr(dependents, "owe", AsyncMock())
+    monkeypatch.setattr(reconcile, "heal", heal)
+    monkeypatch.setattr(ingest_pass, "_tombstone_gone", gone)
+    result = CodeIngestResult()
+    await ingest_pass._settle_abandoned(repo, cfg, a, result)
+    assert result.errors == []
+    # the dependents of every path it writes are owed before the first write
+    assert writes == ["owe x.py,new.py", "heal"]
+    assert heal.await_args.args[2:4] == (a, ["x.py"])
+    if partial:
+        assert state[ABANDONED] == f"{a}..{b}:1" and gone.await_count == 0
+    else:
+        assert gone.await_args.args[2:4] == (a, ["new.py"])
+        assert state[ABANDONED] == ""
+
+
+@pytest.mark.asyncio
+async def test_the_settle_reads_the_paths_of_every_abandoned_commit(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two commits left the branch, b and then c, each off a. The settle reads again the
+    paths of both diffs: x.py, at the blob c left, and the files only they added."""
+    from server.code.app.index import dependents, ingest_pass, pass_stream, reconcile
+    from server.code.app.index.pass_budget import CodeIngestResult
+
+    cfg, repo, state, a, b = await _rewound_entry(tmp_path, monkeypatch)
+    c = _commit(tmp_path, {"x.py": "x = 3\n", "other.py": "o = 1\n"})
+    _rewind(tmp_path, a)
+    state[pass_stream.SLICE_KEY] = f"{a}..{c}:2"
+    await ingest_pass._run_repo(cfg, CodeIngestResult())
+    assert state[ABANDONED] == f"{a}..{c}:2;{a}..{b}:1"
+    live = {
+        "new.py": _blob(tmp_path, f"{b}:new.py"),
+        "other.py": _blob(tmp_path, f"{c}:other.py"),
+        "x.py": _blob(tmp_path, f"{c}:x.py"),
+    }
+    repo.file_manifest.side_effect = _manifest(live)
+    repo.all_state.return_value = {}  # nothing owed yet
+    heal = AsyncMock(return_value=reconcile.HealResult(files=1, attempted=1))
+    gone = AsyncMock(side_effect=lambda repo, cfg, head, paths: [object() for _ in paths])
+    monkeypatch.setattr(reconcile, "symbol_keys", AsyncMock(return_value={}))
+    monkeypatch.setattr(dependents, "owe", AsyncMock())
+    monkeypatch.setattr(reconcile, "heal", heal)
+    monkeypatch.setattr(ingest_pass, "_tombstone_gone", gone)
+    await ingest_pass._settle_abandoned(repo, cfg, a, CodeIngestResult())
+    assert heal.await_args.args[3] == ["x.py"]
+    assert gone.await_args.args[3] == ["new.py", "other.py"]
+    assert state[ABANDONED] == ""
+
+
+@pytest.mark.asyncio
+async def test_an_abandoned_commit_the_mirror_lacks_waits_for_a_full_backfill(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The row names a commit this mirror never held (a fresh clone after a force-push).
+    Its paths cannot be listed, so the row stays and the pass names the fix."""
+    from server.code.app.index import ingest_pass, reconcile
+    from server.code.app.index.pass_budget import CodeIngestResult
+
+    lost = f"{'1' * 40}..{'9' * 40}:3"
+    cfg, repo, state, a, _ = await _rewound_entry(tmp_path, monkeypatch, cursor=lost)
+    assert state[ABANDONED] == lost
+    repo.file_manifest.side_effect = _manifest({})
+    heal = AsyncMock()
+    monkeypatch.setattr(reconcile, "heal", heal)
+    result = CodeIngestResult()
+    await ingest_pass._settle_abandoned(repo, cfg, a, result)
+    assert state[ABANDONED] == lost and heal.await_count == 0
+    assert "loom code backfill" in result.note
 
 
 @pytest.mark.asyncio

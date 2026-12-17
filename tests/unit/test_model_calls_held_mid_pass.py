@@ -393,6 +393,9 @@ def test_a_held_commit_ends_the_entrys_pass_with_no_error(monkeypatch, error) ->
     state: dict[str, str] = {}
 
     class _Repo:
+        async def get_state(self, org: str, ns: str, key: str) -> str:
+            return state.get(key, "")
+
         async def set_state(self, org: str, ns: str, key: str, value: str, **k: Any) -> None:
             state[key] = value
 

@@ -594,6 +594,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
             record_backfill_stamps,
             settle_embedding_stage,
         )
+        from server.code.app.index.pass_stream import ABANDONED_KEY
         from server.code.app.index.producer_inference import publish_tree
 
         # A full run publishes the stage before the watermark: that is the evidence a
@@ -603,6 +604,9 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         # The tree before the head: no reader sees the new head without its tree
         await publish_tree(repo, cfg, head)
         await repo.set_state(org, ns, "git_head", head, detail="backfill")
+        if not sample:
+            # A full run read every file at the head again: no abandoned commit's row is left
+            await repo.set_state(org, ns, ABANDONED_KEY, "")
         await record_backfill_stamps(repo, org, ns)
         if embedding:
             await settle_embedding_stage(repo, org, ns)
