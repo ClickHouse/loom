@@ -236,6 +236,7 @@ that moves it.
 | `loom.auth_attempts`                    | `(kind, key_sha256, bucket)`                               | the sign-in, sign-up and workload-token attempts of each kind and hashed key per 10 seconds, on the Postgres clock, copied from ClickHouse at the upgrade's boot; deleted once past the longest window the kind counts over ([retention sweeps](#retention-sweeps))                                                                                                                                                  |
 | `loom.auth_attempt_slots`               | `kind`                                                     | the new keys each attempt kind admitted over its last 16 slots, which bound the rows keys with no attempt in the window write                                                                                                                                                                                                                                                                                        |
 | `loom.oauth_signin_state`               | `claim_key`                                                | sign-in state spent or moved once (codes, device grants, each session's current refresh token), each key with its expiry, copied from the ClickHouse KeeperMap at the upgrade's boot; deleted once expired ([retention sweeps](#retention-sweeps))                                                                                                                                                                   |
+| `loom.signing_keys`                     | `kid`                                                      | the token signing keys, each sealed under the root secret, and the root secret's own record (kid `default`), on the Postgres clock; copied from ClickHouse at the upgrade's boot, which then deletes the rows it copied there ([security](security.md))                                                                                                                                                              |
 
 A head is the row `loom.memory FINAL` would serve: a commit replaces it only when its
 version is not older, as `ReplacingMergeTree(version)` decides. Holding the row
@@ -3135,7 +3136,7 @@ authority, chosen where the server starts (`control_state()`, `pg.enabled()`):
    Keeper runs everywhere and chDB embeds one (`server/core/chdb.py`). A ClickHouse-authority
    server imports no Postgres backend and opens no Postgres connection.
 2. Postgres authority: `pg_control_state.PgControlState`, a row of the table of the same name
-   (pg migration 080) written by `UPDATE … WHERE key = $1 AND rev = $2 AND gen = $3`, imported only under
+   (pg migration 081) written by `UPDATE … WHERE key = $1 AND rev = $2 AND gen = $3`, imported only under
    `pg.enabled()`.
 
 `tests/integration/test_control_state_live_ch.py` holds every backend to the same promises and

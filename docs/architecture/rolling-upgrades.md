@@ -44,8 +44,10 @@ the new build's first boot copies each one's live ClickHouse rows before the pro
 or leads workers (rule 335, [how a table moves](storage-layout.md#how-a-table-moves)). The
 KeeperMap `oauth_signin_state` is read by one streamed statement cut into pages, since every
 read of it lists the whole table in Keeper, and each page's keys are dropped from Keeper
-once Postgres holds them, so a step cut short reads only the keys not yet moved.
-ClickHouse-only reads and writes those tables in ClickHouse as before.
+once Postgres holds them, so a step cut short reads only the keys not yet moved. Once the
+signing keys are copied, their ClickHouse rows are deleted, so no key sealed under a root a
+later reseal retires stays where the reseal no longer reaches. ClickHouse-only reads and
+writes those tables in ClickHouse as before.
 
 ## The rules
 
@@ -6565,7 +6567,7 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      a process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names nine steps: `queue_carried:delete_version_checks`,
+     the start runs them first. N names ten steps: `queue_carried:delete_version_checks`,
      which carries the owed delete_version checks into Postgres jobs (rule 323),
      `run_claims_copied`, which copies the run id claims (rule 343),
      `queue_carried:knowledge_uploads`, which copies the knowledge uploads (rule 356),
@@ -6575,13 +6577,14 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      383), `table_copied:auth_attempts`, which copies the attempt counts each kind still
      counts into Postgres `auth_attempts`, `table_copied:oauth_signin_state`, which copies
      the KeeperMap's unexpired sign-in keys into Postgres and drops every key from Keeper,
-     and `queue_carried:memory_extraction_queue`, which copies the deferred extraction
-     requests (rule 402). A step may be added only by a release whose upgrade is a full
-     stop: a process of the build before it would run sagas while the step copies. N is the
-     first release after 1.4, whose upgrade is a full stop, so no N-1 process runs beside
-     N's first boot.
-     Under the ClickHouse authority N runs no step and reads no record. A rollback is the
-     full stop's restore; N-1 ignores the table. `tests/unit/test_mode_steps.py` and
+     `queue_carried:memory_extraction_queue`, which copies the deferred extraction requests
+     (rule 402), and `table_copied:signing_keys`, which copies every signing key, retirement
+     and the root's record into Postgres and deletes the copied rows from ClickHouse. A step
+     may be added only by a release whose upgrade is a full stop: a process of the build
+     before it would run sagas while the step copies. N is the first release after 1.4,
+     whose upgrade is a full stop, so no N-1 process runs beside N's first boot. Under the
+     ClickHouse authority N runs no step and reads no record. A rollback is the full stop's
+     restore; N-1 ignores the table. `tests/unit/test_mode_steps.py` and
      `tests/integration/test_mode_steps_pg.py` check the steps and the gate; the
      mixed-version gate does not check this rule.
 
