@@ -23,6 +23,7 @@ from server.cli.login import SDK_COMMANDS
 from server.code.api.models_navigation import CodeOutlineOutput
 from server.code.api.models_symbol import CodeCallersOutput, CodeEdgeWire, CodeSymbolOutput
 from server.code.app.symbol.outline import outline_entry
+from server.code.app.symbol.resolve import _parse_location
 from server.code.domain.units import unit_from_symbol
 from tests.unit.test_cli_curator import _wired
 
@@ -64,12 +65,10 @@ def _edges(edges: list[CodeEdgeWire], seeds: list[str], **fields: Any) -> dict[s
     return CodeCallersOutput(edges=edges, seed_symbols=seeds, **fields).model_dump(mode="json")
 
 
-def _outline(rows: list[dict[str, Any]], **fields: Any) -> dict[str, Any]:
+def _outline(path: str, rows: list[dict[str, Any]], **fields: Any) -> dict[str, Any]:
     entries = [outline_entry(r) for r in rows]
     counts = {"total": len(entries), "returned": len(entries), "elided": 0}
-    return CodeOutlineOutput(path="src/parser.py", entries=entries, **counts, **fields).model_dump(
-        mode="json"
-    )
+    return CodeOutlineOutput(path=path, entries=entries, **counts, **fields).model_dump(mode="json")
 
 
 class _Server:
@@ -131,6 +130,14 @@ def test_def_of_an_ambiguous_name_prints_each_and_exits_3(wired, capsys) -> None
 def test_def_of_a_name_the_index_lacks_exits_4(wired, capsys) -> None:
     wired(_symbols(candidates=[{"path": "README.md"}]))
     assert _run(capsys, "def", "nope") == (4, "", "no definition of that name in the index\n")
+    assert _run(capsys, "def", "a.py:9") == (4, "", "no definition at that line in the index\n")
+
+
+def test_def_of_a_name_a_dependency_defines_names_the_namespace(wired, capsys) -> None:
+    # The server's text reaches the terminal with its control characters escaped.
+    wired(_symbols(summary={"present": ["code-lib\x1b[2J", "code-core"]}, resolved_by="dependency"))
+    lines = "no definition of that name in the index\ndefined in: code-lib\\x1b[2J, code-core\n"
+    assert _run(capsys, "def", "nope") == (4, "", lines)
 
 
 def test_callers_prints_one_call_site_a_line_and_asks_for_bound_calls(wired, capsys) -> None:
@@ -193,20 +200,137 @@ def test_a_name_with_a_colon_and_digits_is_no_path_and_line(wired, capsys) -> No
 def test_a_signature_that_is_no_parameter_text_follows_the_name_after_a_space(
     wired, capsys
 ) -> None:
-    table = {**PARSE, "path": "schema.sql", "qualified_name": "db.events", "kind": "table"}
-    wired(_outline([{**table, "signature": "table db.events"}]))
+    query = {**PARSE, "qualified_name": "q1", "kind": "statement", "signature": "SELECT 1"}
+    wired(_outline("schema.sql", [query]))
+    assert _run(capsys, "outline", "schema.sql")[1] == "schema.sql:40  statement  q1 SELECT 1\n"
+
+
+def test_an_outline_leaves_out_a_signature_that_restates_kind_and_name(wired, capsys) -> None:
+    # A SQL object's signature is its kind and its name as written: quoted, or under a
+    # database the file names with a macro.
+    named = {
+        "mod::db.events": "table db.events",
+        "mod::Users": 'table "Users"',
+        "mod::t": "table {CLICKHOUSE_DATABASE:Identifier}.t",
+    }
+    rows = [
+        {**PARSE, "qualified_name": name, "kind": "table", "signature": signature}
+        for name, signature in named.items()
+    ]
+    wired(_outline("schema.sql", rows))
     out = _run(capsys, "outline", "schema.sql")[1]
-    assert out == "src/parser.py:40  table  db.events table db.events\n"
+    assert out.splitlines() == [f"schema.sql:40  table  {name}" for name in named]
 
 
 def test_callers_names_a_definition_that_is_not_the_one_asked_for(wired, capsys) -> None:
+    # A base declaration an override stands for, then a member of a class. The walk's
+    # note names wire fields and is left out: the line's `-> definition` says the same.
     edges = [_edge("src/main.py", 12, "main", "Base::run"), _edge("src/b.py", 3, "go", "Sub::run")]
-    wired(_edges(edges, ["Sub::run"], note="includes callers of the base declaration\x1b[2J"))
-    code, out, err = _run(capsys, "callers", "Sub::run")
+    server = wired(_edges(edges, ["Sub::run"], note="callers of the base are included"))
+    lines = "src/main.py:12  main  -> Base::run\nsrc/b.py:3  go\n"
+    assert _run(capsys, "callers", "Sub::run") == (0, lines, "")
+    member = _edge("src/main.py", 7, "main", "Sub::run")
+    server.reply = _edges([member], ["Sub"], note="tagged via: member")
+    assert _run(capsys, "callers", "Sub") == (0, "src/main.py:7  main  -> Sub::run\n", "")
+
+
+def test_a_class_and_its_own_constructor_are_one_name(wired, capsys) -> None:
+    seeds = ["DB::Widget", "DB::Widget::Widget"]
+    server = wired(_edges([_edge("src/w.cpp", 11, "DB::use", seeds[1])], seeds))
+    line = "src/w.cpp:11  DB::use  -> DB::Widget::Widget\n"
+    assert _run(capsys, "callers", "Widget") == (0, line, "")
+    rows = [{**PARSER, "qualified_name": name} for name in seeds]
+    server.reply = _symbols(*rows, ambiguous=True)
+    assert _run(capsys, "def", "Widget")[0] == 0
+    # A name joined with a dot is a second name: a table under a database of its name.
+    dotted = ["mod::test", "mod::test.test"]
+    server.reply = _edges([_edge("a.sql", 11, "mod::v", dotted[1])], dotted)
+    assert _run(capsys, "callers", "test")[0] == cli_lookup.AMBIGUOUS
+    server.reply = _symbols(*({**PARSER, "qualified_name": n} for n in dotted), ambiguous=True)
+    assert _run(capsys, "def", "test")[0] == cli_lookup.AMBIGUOUS
+    # A class beside another class's constructor is still two names.
+    other = ["DB::Gadget", "DB::Widget::Widget"]
+    server.reply = _edges([_edge("src/w.cpp", 11, "DB::use", other[1])], other)
+    code, _, err = _run(capsys, "callers", "x")
+    assert code == cli_lookup.AMBIGUOUS
+    assert err.splitlines() == ["ambiguous: the callers of", *(f"  {name}" for name in other)]
+    # Two classes with their constructors are named once each.
+    both = ["A::W", "A::W::W", "B::W", "B::W::W"]
+    server.reply = _edges([_edge("src/w.cpp", 11, "DB::use", both[1])], both)
+    assert _run(capsys, "callers", "W")[2].splitlines()[1:] == ["  A::W", "  B::W"]
+
+
+def test_def_of_a_registered_name_is_one_answer(wired, capsys) -> None:
+    rows = [{**PARSE, "qualified_name": f"DB::SumMap::{m}"} for m in ("create", "execute")]
+    wired(_symbols(*rows, ambiguous=True, resolved_by="registration"))
+    assert _run(capsys, "def", "sumMap")[0] == 0
+
+
+def test_def_of_two_names_the_server_calls_one_answer_exits_0(wired, capsys) -> None:
+    # A `path:line` inside a nested function answers that function and the one around it.
+    wired(_symbols(PARSE, {**PARSE, "qualified_name": "Parser::parse::inner"}))
+    assert _run(capsys, "def", "src/parser.py:44")[0] == 0
+
+
+def test_def_of_overloads_of_one_name_is_one_answer(wired, capsys) -> None:
+    wired(_symbols(PARSE, {**PARSE, "start_line": 70, "signature": "(self)"}, ambiguous=True))
+    code, out, _ = _run(capsys, "def", "Parser::parse")
     assert code == 0
-    assert out.splitlines() == ["src/main.py:12  main  -> Base::run", "src/b.py:3  go"]
-    # The server's text reaches the terminal with its control characters escaped.
-    assert err == "includes callers of the base declaration\\x1b[2J\n"
+    assert out.splitlines() == [
+        "src/parser.py:40  Parser::parse(self, text)",
+        "src/parser.py:70  Parser::parse(self)",
+    ]
+
+
+def test_callers_says_why_the_lines_are_a_floor(wired, capsys) -> None:
+    # The walk's note is not printed; its caveats are worded from the answer's fields.
+    floor = {"unresolved_calls": 2, "ambiguous_calls": 1, "note": "3 call site(s) were declined"}
+    causes = ["unresolved_calls", "scip_stale_files", "ctor_edges_absent"]
+    server = wired(_edges([_edge("src/main.py", 12, "main")], ["Parser::parse"], **floor))
+    code, out, err = _run(capsys, "callers", "Parser::parse")
+    assert (code, out) == (0, "src/main.py:12  main\n")
+    assert err == "call sites that name it and were left unbound: 3. Search the name too\n"
+    server.reply = _edges([], ["DB::Widget", "DB::Widget::Widget"], causes=causes)
+    code, out, err = _run(capsys, "callers", "Widget")
+    assert (code, out) == (4, "")
+    assert err.splitlines() == [
+        "files changed since their calls were read: a caller in them may be missing or stale "
+        "(see --json)",
+        "calls of a constructor through a factory may be missing: search the class name too",
+        "no caller recorded in the index",
+    ]
+
+
+def test_several_definitions_with_no_recorded_caller_exit_4(wired, capsys) -> None:
+    wired(_edges([], ["Parser::parse", "Lexer::parse"]))
+    code, out, err = _run(capsys, "callers", "parse")
+    assert (code, out) == (4, "") and err.endswith("no caller recorded in the index\n")
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "src/a.py:3",
+        "Foo:12",
+        "a/b.c:x",
+        "pages/[id]/index.ts:9",
+        "@scope/x.js:1",
+        "x.py:1:2",
+        "",
+        " src\\a.py:3 ",
+        "././src/a.py:3",
+        "/src/a.py:3",
+        "./.py:3",
+        "ns::f",
+    ],
+)
+def test_a_path_and_line_is_what_the_server_reads_as_one(target: str) -> None:
+    assert cli_lookup._at_line(target) == bool(_parse_location(target))
+
+
+def test_a_path_with_backslashes_is_a_path_and_line(wired, capsys) -> None:
+    wired(_edges([_edge("src/main.py", 12, "main")], ["Parser::parse::inner", "Parser::parse"]))
+    assert _run(capsys, "callers", " src\\parser.py:44")[0] == 0
 
 
 def test_callers_with_none_recorded_exits_4(wired, capsys) -> None:
@@ -220,6 +344,8 @@ def test_callers_of_a_name_the_index_lacks_exits_4_with_the_refusal(wired, capsy
     code, out, err = _run(capsys, "callers", "nope")
     assert (code, out) == (4, "")
     assert err == "loom lookup: [RESOURCE_NOT_FOUND] symbol not found: nope\n"
+    # With --json too: the refusal is no answer to print.
+    assert _run(capsys, "callers", "nope", "--json") == (4, "", err)
 
 
 @pytest.mark.parametrize(
@@ -238,7 +364,7 @@ def test_any_other_404_is_a_refusal_and_exits_1(wired, capsys, lookup, answer) -
 
 
 def test_outline_prints_one_declaration_a_line_with_its_name(wired, capsys) -> None:
-    server = wired(_outline([PARSER, PARSE]))
+    server = wired(_outline("src/parser.py", [PARSER, PARSE]))
     code, out, err = _run(capsys, "outline", "./src/parser.py")
     assert (code, err) == (0, "")
     assert out.splitlines() == [
@@ -249,10 +375,18 @@ def test_outline_prints_one_declaration_a_line_with_its_name(wired, capsys) -> N
     assert (op, body["path"]) == ("code.outline", "./src/parser.py")
 
 
-def test_outline_of_a_file_the_index_lacks_exits_4(wired, capsys) -> None:
-    wired(_outline([], indexed=False, verdict="not_covered"))
-    line = "none of those declarations of that file in the index: not_covered\n"
+def test_an_empty_outline_says_why_and_exits_4(wired, capsys) -> None:
+    server = wired(_outline("x.py", [], indexed=False, verdict="not_covered"))
+    assert _run(capsys, "outline", "x.py") == (4, "", "the index does not hold that file\n")
+    server.reply = _outline("x.md", [], verdict="no_indexed_paths")
+    line = "the index lists none of those declarations for that path\n"
     assert _run(capsys, "outline", "x.md") == (4, "", line)
+    server.reply = _outline("x.py", [], verdict="no_match")
+    line = "the index could not read that file's declarations\n"
+    assert _run(capsys, "outline", "x.py") == (4, "", line)
+    # A reference fixture answers its head and no verdict.
+    server.reply = _outline("x.json", [], head="1\n")
+    assert _run(capsys, "outline", "x.json") == (4, "", "the outline is empty\n")
 
 
 def test_json_prints_the_answer_and_keeps_the_exit_code(wired, capsys) -> None:
