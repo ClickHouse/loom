@@ -399,7 +399,10 @@ than `namespace`:
   rather than run as user `-`. Under `own_session`, ops with no session field
   (`cost.summary`, `memory.outcome`) are therefore always refused. The code-index ops
   (`code.*`) carry a user for attribution only and are admitted; a memory read inside
-  them is refused. The agent-use ops (`code.agent_use`, `code.agent_sessions`,
+  them is refused or not made: `code.history` and `code.review_brief` list no linked
+  run, and the `rationale` of `code.review_brief` reads no decision or constraint row
+  ([runs linked to a PR](../features/code-index/history-and-prs.md#runs-linked-to-a-pr)).
+  The agent-use ops (`code.agent_use`, `code.agent_sessions`,
   `code.session_timeline` and the hook's `code.hook_events`) are refused: their rows
   belong to a principal, not to one user. So are `code.repo.remove` and
   `code.repo.remove_all`: retiring an index erases every user's rows in its namespace.

@@ -1373,11 +1373,11 @@ namespace, an assigned source's copies are queued the same way.
 
 A namespace admin sets how many days a source keeps each document after the item's own
 time: a meeting's start on a `recording` source, a file's or page's last change on
-`gdrive`, `notion` and `linear`. A document past it is deleted for good with the
-decisions mined only from it (a decision a person kept stays, marked 'Source gone'),
-cannot be restored, and is never fetched again. A document with no item time is never
-deleted by retention. Retention applies to a shared source, whose copies live in the
-namespace; Slack sources take none yet.
+`gdrive`, `notion` and `linear`, a thread's last message on `slack`. A document past it is
+deleted for good with the decisions mined only from it (a decision a person kept stays,
+marked 'Source gone'), cannot be restored, and is never fetched again. A document with no
+item time is never deleted by retention. Retention applies to a shared source, whose
+copies live in the namespace.
 
 What it reaches is its scope: `discussions` (meeting transcripts; the default on
 `gdrive`, where it reaches Meet transcripts and leaves other files) or `all` (every
@@ -1498,13 +1498,16 @@ the source never fetches an item it matches. A rule matches by kind:
 - `title_contains`: a title holding the text, 3 to 64 characters, compared without case
   or punctuation. On a Zoom source it reads the meeting topic only, never Loom's
   `Meeting <id> <time>` title, so a transcript without a topic is reported as not
-  checked (`no_topic`) and never matched.
+  checked (`no_topic`) and never matched. On a Slack source it reads the first 200
+  characters of a thread's first message, never stored.
 - `participant`: an attendee by email, or by the name shown in the meeting, which
-  matches anyone shown with it (`name_only`). Zoom needs the participants read scope
-  (`RULE_UNCHECKABLE` otherwise); a Drive Meet transcript's attendees are read for the
-  check and never stored.
+  matches anyone shown with it (`name_only`), and on Slack a member by `slack_user_id`.
+  Zoom needs the participants read scope, Slack `users:read.email` for an email and
+  `users:read` for a name (`RULE_UNCHECKABLE`, naming the scope, otherwise); a Drive Meet
+  transcript's attendees are read for the check and never stored.
 - `meeting` (a Zoom series by its meeting ID) and `occurrence` (one day of it in a time
   zone, read as a UTC window).
+- `thread`: one Slack thread by its link, or by `channel_id` and `thread_ts`.
 - `document`: one stored copy by its address, or a Drive or Slack link the server
   resolves to it (`unknown_document` when no document of the namespace has that address
   or link, `not_a_copy` when the document it names is not a live copy of this source).
@@ -1525,11 +1528,11 @@ source row's **Cancel**) removes the rule and deletes nothing. A `document` rule
 its copy at once, or when the legal hold that covers it is released. Removing a rule
 needs the source's name and reads again, at the next sync, what it excluded and the
 store still lists (`returns_now`); what it deleted comes back only if the store still
-has it. A preview's `partial` stays 0 in this build: no source here stores an item that
-holds several conversations.
+has it. On a Slack source a preview counts the stored channel-days whose every message
+matches in `matches`, and those it would only shorten in `partial`.
 
-Rules apply to Zoom, Drive, Notion and Linear sources added with a shared credential;
-Slack takes none in this build. `knowledge.source.list` and `inspect` answer every reader
+Rules apply to Zoom, Drive, Notion, Linear and Slack sources added with a shared
+credential. `knowledge.source.list` and `inspect` answer every reader
 `rule_counts` and `excluded_items` (items kept out of the store's current listing, by
 rule kind), and a namespace admin `rules` with their values and notes. A rule is deleted
 with the namespace and never by a user erasure, since it is what keeps a person's
@@ -2401,6 +2404,35 @@ never confirm for a person.
 `add` and `update` of a `slack` source answer 503 `OVERLOADED` (`retry_after_s` 30)
 until every live Loom process runs the build that knows the kind.
 
+**Retention, rules and holds.** A Slack source takes [retention](#retention-of-a-source)
+and [exclusion rules](#exclusion-rules), each checked on what Slack lists before a thread
+is read. Retention counts from a thread's last message; a channel-day is kept or removed
+whole, and a channel's daily read starts no earlier than the retention's cut-off. A
+thread that started before the cut-off is not read; a thread Loom removed for retention
+that gets a new reply is read again within one 7-day round, for 120 days after its
+removal, and a thread Loom never held is not. A rule leaves the matching messages out of
+a channel-day: a message Loom has not stored at once, one the stored day holds once the
+rule is an hour old and can no longer be cancelled; the day is removed once every message
+matches. A removal of a held document waits for the hold's end. Speaker erasure finds a
+person by Slack member ID or email in each document's turn map, and replaces their
+messages at every write.
+
+**The opt-out reaction.** `optout_reaction` on `update` (an emoji name; `""` clears it)
+keeps out every thread whose first message carries that reaction, from anyone, and every
+unthreaded message that carries it; Loom removes the ones it holds, with their decisions,
+at each channel's next read, within a day. The token needs `reactions:read`
+(`BAD_CONFIG`, `reason` `scope_missing`). A new reaction needs `confirm`, the source's
+name: without it the update answers `CONFIRM_REQUIRED` with the source's `documents`,
+since Loom cannot count the threads that carry it before it reads Slack. The update
+answers `optout_reaction`, the reaction it stored (`""` when it cleared one), or null
+when the reaction was already that, and its audit row names the reaction only when it
+changed. A removal a legal hold defers is cancelled if the reaction is cleared before the
+hold ends, and still happens if the source was removed. Clearing it brings removed threads
+back at their channel's next read. The notice names the reaction once set, and `list` and
+`inspect` answer it to every reader as `optout_reaction`; Source details lists it as the
+last row of **Excluded**. MCP refuses `optout_reaction` with `OP_NOT_ON_MCP`; a person sets
+it in the dashboard or with `loom sources optout-reaction` from the clickhouse-loom CLI.
+
 **Documents.** A thread with replies is one document, at
 `slack://<team>/<channel>/<thread ts>`, titled `#design · thread started 14:02 UTC · 3 Dec
 2026`. A day's messages that started no thread are one channel-day document, at
@@ -2464,7 +2496,7 @@ it. A Slack turn's calls take at most a quarter of the pass's 450-second start w
 and each source on one app token turns after the other, so a deployment past about 5
 sources per token, or 80 in all, falls behind ([sizing](../guides/slack-channels.md#sizing)).
 Documents are written as the sync worker (`user_id` `-`), so erasing one user's data does
-not reach them.
+not reach them; speaker erasure does.
 
 ### Syncing a project's documents
 

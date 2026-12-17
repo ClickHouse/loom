@@ -24,6 +24,7 @@ from server.transport.lean_results import (
     lean_result,
     lean_search_result,
 )
+from server.transport.mcp_runs import caller_session
 
 # A representative loom_search payload, cut down: two fact hits, one episodic chunk, the reader paragraph, the
 # retrieval accounting. The answer is one word.
@@ -649,7 +650,9 @@ def test_search_text_starts_with_coverage_sentence() -> None:
     sentence, which names the namespace and that only it was searched; with no time
     field the text starts as before."""
     full = _past_search()
-    answer = mcp_tools.search_answer(copy.deepcopy(full), {"query": "plan"}, "team", "")
+    answer = mcp_tools.search_answer(
+        copy.deepcopy(full), {"query": "plan"}, "team", caller_session(None, "")
+    )
     text = answer["content"][0]["text"]
     summary = full["coverage"]["summary"]
     assert text.startswith(summary) and "namespace team" in summary
@@ -657,7 +660,8 @@ def test_search_text_starts_with_coverage_sentence() -> None:
     assert answer["structuredContent"]["coverage"] == full["coverage"]
     today = SearchOutput().model_dump(mode="json")
     assert "coverage" not in today
-    text = mcp_tools.search_answer(today, {"query": "plan"}, "team", "")["content"][0]["text"]
+    answer = mcp_tools.search_answer(today, {"query": "plan"}, "team", caller_session(None, ""))
+    text = answer["content"][0]["text"]
     assert text.startswith("loom_search 'plan':")
 
 
