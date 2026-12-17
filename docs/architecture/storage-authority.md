@@ -1405,9 +1405,9 @@ ClickHouse retrieves and ranks; Postgres says what is current
 
 ## Delivery
 
-A delivery row is created with the commit, unsent (token 0) and due 50 ms later; a writer
-that writes ClickHouse rows of its own holds it under token 1 for
-`LOOM_PG_PUBLISH_LEASE_SECONDS`, until it hands it over ([publication](#publication)). A
+A delivery row is created with the commit, unsent (token 0) and due 50 ms after the commit's
+transaction began; a writer that writes ClickHouse rows of its own holds it under token 1
+for `LOOM_PG_PUBLISH_LEASE_SECONDS`, until it hands it over ([publication](#publication)). A
 delivery whose lease ran out is taken under the next token, with `FOR UPDATE SKIP LOCKED`,
 by:
 

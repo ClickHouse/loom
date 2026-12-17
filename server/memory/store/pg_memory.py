@@ -567,6 +567,9 @@ class Committed:
     # time.monotonic() past which this holder's lease may have run out: it sends
     # nothing more (an erasure waits out only the leases it removed).
     deadline: float = 0.0
+    # time.monotonic() by which its deliveries are due, DUE_AFTER_S after its transaction
+    # began, unless its writer holds them for follow-ups.
+    due: float = 0.0
 
 
 # The scope names of the policy generations, which no namespace may take.
@@ -1578,19 +1581,18 @@ async def commit_versions(
     committed state and the jobs the rows cause (`caused`, enqueued after the heads,
     the lock order), in one transaction.
 
-    The deliveries are unsent (`UNSENT_TOKEN`) and due `DUE_AFTER_S` later, for the
-    publication lanes. With `follow_ups` the writer makes ClickHouse writes of its own
-    under the commit's lease (`Committed.deadline`): it holds the deliveries for
-    LOOM_PG_PUBLISH_LEASE_SECONDS as their first holder (`FIRST_TOKEN`), and hands them
-    over when it is done (`hand_over`). Raises AdmissionMoved when
-    a generation the admission captured has moved over rows its gap check does not clear,
-    and AdmissionContendedError when commits keep landing in the rows' namespaces between
-    its judgement and its write past LOOM_PG_ADMISSION_DEADLINE_MS; the admission's
-    `recheck` raises whatever refusal the head at commit calls for. `writer` and `rules`:
-    who the request writes as and the review rules read for the rows' namespaces before
-    this call, which the admission judges under each head's lock
-    (`review_policy.enforce_policy`). What the refused-value check answers is raised
-    after the admission (`_held_refusal`)."""
+    The deliveries are unsent (`UNSENT_TOKEN`) and due `DUE_AFTER_S` after the transaction
+    began (`Committed.due`), for the publication lanes. With `follow_ups` the writer makes
+    ClickHouse writes of its own under the commit's lease (`Committed.deadline`): it holds
+    the deliveries for LOOM_PG_PUBLISH_LEASE_SECONDS as their first holder (`FIRST_TOKEN`),
+    and hands them over when it is done (`hand_over`). Raises AdmissionMoved when a
+    generation the admission captured has moved over rows its gap check does not clear, and
+    AdmissionContendedError when commits keep landing in the rows' namespaces between its
+    judgement and its write past LOOM_PG_ADMISSION_DEADLINE_MS; the admission's `recheck`
+    raises whatever refusal the head at commit calls for. `writer` and `rules`: who the
+    request writes as and the review rules read for the rows' namespaces before this call,
+    which the admission judges under each head's lock (`review_policy.enforce_policy`). What
+    the refused-value check answers is raised after the admission (`_held_refusal`)."""
     started = time.monotonic()
     stored = [encode_row(r) for r in rows]
     if any(r["namespace"] in POLICY_SCOPE_NAMES for r in stored):
@@ -1603,6 +1605,8 @@ async def commit_versions(
     # commit takes no client, so the process's own reads them.
     required = await suite_gate.read(stored, None)
     async with pg.transaction() as conn:
+        # After the BEGIN returned: no earlier than the `now()` the deliveries count from.
+        opened = time.monotonic()
         from server.memory.store import refusals
 
         # It also bounds this transaction's later lock waits.
@@ -1688,6 +1692,7 @@ async def commit_versions(
         seqs=seqs,
         targets=owed,
         deadline=lease_deadline(settings.pg_publish_lease_seconds, started),
+        due=opened + DUE_AFTER_S,
     )
 
 
