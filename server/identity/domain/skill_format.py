@@ -448,8 +448,9 @@ _CONTROL_RULE = (
     "feed, or half of a surrogate pair"
 )
 _HIDDEN_RULE = (
-    "a character that hides or reorders text: a tag character, an explicit bidirectional "
-    "control, or a variation selector that follows no CJK ideograph"
+    "a character that hides or reorders text: a tag character outside the England, "
+    "Scotland or Wales flag, an explicit bidirectional control, or a variation selector "
+    "that follows no CJK ideograph"
 )
 
 

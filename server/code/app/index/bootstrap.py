@@ -904,7 +904,19 @@ async def finish_first_index(
             raise seed_state.SeedMoved(f"{ns}: another pass published over this finish's watermark")
     else:
         await repo.set_state(org, ns, "git_head", head, detail="seeded" if seeded else "bootstrap")
-    await repo.set_state(org, ns, CURSOR_KEY, "")
+    if hold_ownership is not None:
+        # The head CAS landing does not make the slice cursor this finish's to blank:
+        # a rewind may have landed after the head write, and its new build's cursor is
+        # its own to blank at its own finish. The blank is a compare-and-set pinned to
+        # the cursor row this finish read (value and version), rechecked once more.
+        observed_cursor, cursor_version = await repo.get_state_row(org, ns, CURSOR_KEY)
+        await hold_ownership()
+        if not await repo.set_state_if(
+            org, ns, CURSOR_KEY, observed_cursor, "", expect_version=cursor_version
+        ):
+            raise seed_state.SeedMoved(f"{ns}: the finish lost the cursor it read")
+    else:
+        await repo.set_state(org, ns, CURSOR_KEY, "")
     logger.info(
         "bootstrap: %s/%s initial index complete at %s (%d files) → %s",
         org,

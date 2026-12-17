@@ -163,7 +163,7 @@ def test_a_failing_runner_leaves_every_row_of_the_call_waiting(w: World) -> None
 
 
 def test_a_scope_type_without_a_runner_waits(w: World) -> None:
-    w.rows = [_row("doc://a", scope_type="speaker")]
+    w.rows = [_row("doc://a", scope_type="session")]
     assert _run() == (0, False) and w.runs == [] and w.written == []
 
 

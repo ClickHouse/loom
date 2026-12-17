@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import string
 import warnings
 from collections.abc import Mapping
 
@@ -38,6 +39,9 @@ SCHEMES: tuple[str, ...] = ("bearer", "basic", "token")
 
 _BEARER_RE = re.compile(rf"(?i)\b({'|'.join(SCHEMES)})\s+([A-Za-z0-9._~+/=-]{{8,}})")
 
+# The characters of an HTTP token, which is what a header name is made of.
+_TOKEN_CHARS = "!#$%&'*+-.^_`|~" + string.digits + string.ascii_letters
+
 
 def redact_secret(secret: str) -> str:
     secret = secret.strip()
@@ -48,6 +52,14 @@ def _after_scheme(scheme: str, secret: str) -> str:
     """`secret` behind its scheme word. A Basic credential decodes to a user name and a
     password, so no character of it is shown."""
     return f"{scheme} …" if scheme.lower() == "basic" else f"{scheme} {redact_secret(secret)}"
+
+
+def is_header_name(name: object) -> bool:
+    """Whether `name` is a header name a request can carry: text of one or more HTTP token
+    characters. A `bytes` name is read one character a byte."""
+    if isinstance(name, bytes):
+        name = name.decode("latin-1")
+    return isinstance(name, str) and name != "" and not name.strip(_TOKEN_CHARS)
 
 
 def is_credential_header(name: object) -> bool:

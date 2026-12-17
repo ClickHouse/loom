@@ -517,9 +517,18 @@ async def _give_up(
             # read, and a cursor a resumed build wrote after that read is not its to
             # blank. The recheck runs between the read and the write; the write's own
             # filter closes what is left between them.
-            observed_cursor = await repo.get_state(cfg.org, cfg.namespace, SLICE_KEY)
+            observed_cursor, cursor_version = await repo.get_state_row(
+                cfg.org, cfg.namespace, SLICE_KEY
+            )
             await _hold()
-            if not await repo.set_state_if(cfg.org, cfg.namespace, SLICE_KEY, observed_cursor, ""):
+            if not await repo.set_state_if(
+                cfg.org,
+                cfg.namespace,
+                SLICE_KEY,
+                observed_cursor,
+                "",
+                expect_version=cursor_version,
+            ):
                 raise seed_state.SeedMoved(f"{cfg.namespace}: the give-up lost the cursor it read")
             await _clear_watermark(repo, cfg.org, cfg.namespace, hold_ownership=_hold)
             # The watermark read and its clear were two awaits: a second pass that
@@ -916,14 +925,24 @@ async def _carry(
     for key in sorted(set(owed) | stale):
         value, detail = owed.get(key, ("", ""))
         if hold_ownership is not None:
-            observed = await repo.get_state(cfg.org, cfg.namespace, key)
+            observed, row_version = await repo.get_state_row(cfg.org, cfg.namespace, key)
             # The recheck runs after the read and before the write: a pause inside the
             # read returns to a row a resumed build just wrote, and a value that happens
             # to match what this pass read is not its to clear — the reservation check,
-            # not the value match, is what stops the stale write.
-            # The generation it read also re-pins the marker clear below.
+            # not the value match, is what stops the stale write. The write pins the
+            # row's version too: a resumed build from the same base legitimately carries
+            # the same value, and only the version tells that row from the one read.
+            # The generation the recheck read also re-pins the marker clear below.
             pinned = await hold_ownership()
-            if not await repo.set_state_if(cfg.org, cfg.namespace, key, observed, value, detail):
+            if not await repo.set_state_if(
+                cfg.org,
+                cfg.namespace,
+                key,
+                observed,
+                value,
+                detail,
+                expect_version=row_version,
+            ):
                 raise seed_state.SeedMoved(
                     f"{cfg.namespace}: the give-up's drop lost the row it read"
                 )

@@ -300,7 +300,7 @@ def _cmd_demo(args: argparse.Namespace) -> int:
     base_url = args.base_url.rstrip("/")
 
     status, health = _get_json(f"{base_url}/v1/health", token)
-    if status == 0 or not health:
+    if status != 200 or not health:
         print(f"✗ {_explain_http('GET /v1/health', status, health, base_url)}", file=sys.stderr)
         return 1
     fake_llm = bool(health.get("fake_llm"))

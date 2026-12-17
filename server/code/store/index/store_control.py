@@ -21,7 +21,7 @@ from server.core.ch import sequential_reads
 from server.core.control_state import ControlStore, Versioned, control_state, mutate, write
 from server.core.datetimes import naive_utc_now
 
-# The keys of the stores in loom.control_state (migration 261; the store state lives in
+# The keys of the stores in loom.control_state (migration 267; the store state lives in
 # the control-state table, server/core/control_state.py).
 STORE_KEY_PREFIX = "code_store/"
 # The key revisions each live process has read: one document per process in loom.control_state.

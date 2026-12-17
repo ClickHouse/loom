@@ -17,7 +17,7 @@ import asyncio
 import logging
 import time
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from itertools import batched, groupby
@@ -703,9 +703,13 @@ async def _cited_names(p: _Pass, rows: Sequence[AnchorRow]) -> dict[SectionOf, l
     return out
 
 
-async def repository_rows() -> list[dict[str, Any]]:
+async def repository_rows(
+    readable: Callable[[Iterable[str]], Awaitable[Iterable[str]]] | None = None,
+) -> list[dict[str, Any]]:
     """One row per trunk with a pass detail for `workers.status`: failing first, then by
-    lag, at most REPOSITORY_ROWS_MAX, with the marks raised and cleared in a day."""
+    lag, at most REPOSITORY_ROWS_MAX, with the marks raised and cleared in a day. With
+    `readable`, only the trunks of the orgs it answers for the orgs of the pass details:
+    the others are dropped before the cut, so it and the mark counts cover listed rows."""
     rows, _ = await code.state_rows_for_keys([PASS_KEY])
     now = naive_utc_now()
     listed: list[dict[str, Any]] = []
@@ -731,6 +735,9 @@ async def repository_rows() -> list[dict[str, Any]]:
             }
         )
     listed.sort(key=lambda r: (r["state"] != "failed", -r["lag_s"]))
+    if readable is not None:
+        kept = set(await readable({r["org"] for r in listed}))
+        listed = [r for r in listed if r["org"] in kept]
     listed = listed[:REPOSITORY_ROWS_MAX]
     counts = await document_marks.repository_counts(
         [(r["org"], r["repo_id"]) for r in listed if r["repo_id"]], since_s=86_400

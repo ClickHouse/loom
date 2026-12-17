@@ -158,3 +158,14 @@ async def test_the_conditional_watermark_writes_land_and_refuse_on_clickhouse(
     # the clear the finish read lands: the empty value replaces the head it read
     await repo.clear_state_if(org, ns, "git_head", h1)
     assert await repo.get_state(org, ns, "git_head") == "", "the tombstone is the newest row"
+    # QA D6 on the real store: a same-value row rewritten since the read is a NEWER
+    # version — a version-pinned write refuses it where the value match alone would pass
+    assert await repo.set_state_if(org, ns, "git_head", "", h1, detail="seeded")
+    value, version = await repo.get_state_row(org, ns, "git_head")
+    assert value == h1 and version > 0
+    await repo.clear_state_if(org, ns, "git_head", h1)  # same value lands again
+    _, newer = await repo.get_state_row(org, ns, "git_head")
+    assert newer > version, "the rewrite moved the version"
+    assert not await repo.set_state_if(
+        org, ns, "git_head", "", h2, detail="stale", expect_version=version
+    ), "the stale pass's same-value write is refused by the version pin"

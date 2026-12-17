@@ -345,7 +345,7 @@ async def test_the_answer_cache_and_originals_never_wait_for_a_session_saga(
 async def test_a_session_saga_never_holds_back_a_collection_write() -> None:
     class _Conn:
         async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
-            assert "scope_type NOT IN ('user_id', 'session')" in sql
+            assert "scope_type NOT IN ('user_id', 'session', 'speaker')" in sql
             return [{"scope_type": "session", "scope_value": _scope()}]
 
     assert not await ledger_reads.namespace_erasure_open_on(_Conn(), ORG, NS)

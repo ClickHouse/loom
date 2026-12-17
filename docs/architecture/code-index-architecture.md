@@ -310,7 +310,7 @@ to the member rows, `doc_lines`); an older
 build ignores them and keeps serving every row it wrote. A store is created, a plain
 member added and a member unpinned only while every live process reads stores
 (`store_control/keeper/fleet.py`: `machines.fleet_at` at migration 266; the control-state
-table is the contract's `261_control_state.sql`); until then the call answers
+table is the contract's `267_control_state.sql`); until then the call answers
 `OVERLOADED`. A pinned member is never held, since its rows are plain: an older build reads
 it correctly. The rollback past this build is
 [rule 269](rolling-upgrades.md).

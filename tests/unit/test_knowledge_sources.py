@@ -2236,6 +2236,28 @@ def test_an_update_asks_the_next_turn_for_a_full_listing(fake: _Store, fleet: An
     assert detail["full"] is True and detail["requested_at"]
 
 
+def test_an_unknown_repo_is_quoted_without_any_part_of_its_user_info(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the `repo` of a source, sent as a URL whose user name holds an `@`, is
+    resolved with its user info or quoted with a part of it in the refusal for a
+    repository this server does not know."""
+    asked: list[str] = []
+
+    async def unknown(org: str, ref: str) -> None:
+        asked.append(ref)
+
+    monkeypatch.setattr(app, "readable_repo", unknown)
+    sent = "https://ci@corp.example:made-up@git.example/acme/api.git"
+    with pytest.raises(BadConfigError) as refused:
+        asyncio.run(app.handle_knowledge_source_add(_add(repo=sent)))
+    assert refused.value.message == (
+        "repo: git.example/acme/api is unknown to this server, or you cannot read it"
+    )
+    assert asked == ["https://git.example/acme/api.git"]
+    assert fake.probes == [] and fake.rows == {}
+
+
 def test_a_filter_names_no_person() -> None:
     # An owner email would stay in the registry after the person's erasure.
     with pytest.raises(BadConfigError, match="unknown"):

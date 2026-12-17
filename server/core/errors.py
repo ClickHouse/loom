@@ -54,7 +54,9 @@ class ValidationError(LoomServerError):
     `memory.reject` answers it with `reason` `use_decision_review` for a decision the
     decision extractor mined, which `decision.review` marks wrong. `decision.record`
     answers it with `reason` `supersedes_proposed` for `supersedes` sent with stage
-    `proposed`."""
+    `proposed`. `erasure.request` answers it with `reason` `preview_mismatch` for a
+    speaker scope whose `preview_sha256` is not the hash of its selection and preview
+    turns: build the request from the preview answer and send it unchanged."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -505,6 +507,11 @@ class PreconditionFailedError(LoomServerError):
     the new counts to the person and preview again.
     `code.draft_doc` answers it with `reason: "index_not_ready"` for a repository with no
     indexed head yet: draft once its first index finishes (`code.index_status`).
+    `erasure.request` with a `speaker` scope answers it with `reason: "preview_stale"` and
+    `documents` (each `{namespace, source_uri}`) when the person's words in a selected
+    document changed since the preview: show the person's documents again and preview
+    again; and with `reason: "suppressions_full"` when a namespace already keeps 10,000
+    erased people out of later syncs: remove entries no longer needed, then erase again.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 
@@ -1134,27 +1141,28 @@ class OverloadedError(LoomServerError):
     rule on while a live replica lacks the rule's column (`retry_after_s` 30); a write the
     review rule checks while the namespace's rule cannot be read (`retry_after_s` 1); a
     session erasure or `conversation.delete` while a live replica lacks the session scope
-    (`retry_after_s` 30); a `conversation.delete` while the caller has three session deletes
-    unfinished (`retry_after_s` 60); a write of a knowledge document whose source's claim
-    another write held past its 10 s wait (`reason: "source_busy"`, `retry_after_s` 2;
-    nothing was written); a `knowledge.grep` call while every grep slot of the process
-    stayed busy past `ch_pool_wait_ms` (`reason: "grep_busy"`); an agent's document change
-    while its namespace's review rules cannot be read (`reason: "rules_unread"`,
-    `retry_after_s` 5; nothing was written); turning protection on while a live replica runs
-    a build that does not enforce it (`reason: "rollout_incomplete"`, `retry_after_s` 30);
-    `decision.review` while a live replica lacks the review records table (`retry_after_s`
-    30), while another review of the decision is being saved (`retry_after_s` 1), or while
-    a namespace erasure runs or the erasure ledger cannot be read when an attestation no
-    record explains must be recorded first (`retry_after_s` 2; nothing was written);
-    `session.brief_save` while another save of the same session brief held its claim past
-    the 10 s wait (`retry_after_s` 2; nothing was written); `code.repo.set_pr_decisions`
-    while another save of the same trunk's switches held its claim past the 5 s wait
-    (`retry_after_s` 1; nothing was written); the fleet gate of a workstream
-    brief's close (`session.brief_close`) while a live replica lacks the workstream marks
-    table (`retry_after_s` 30); a `memory.move` of a requirement, hypothesis, experiment or
-    decision row that holds kind status or set-aside tags while a live replica runs a build
-    that drops them, and a `hypothesis.record` or `requirement.record` while one does
-    (`retry_after_s` 30; nothing was written).
+    (`retry_after_s` 30); a speaker erasure, or an erasure request with a `reference`, while
+    a live replica lacks the speaker scope (`retry_after_s` 30); a `conversation.delete`
+    while the caller has three session deletes unfinished (`retry_after_s` 60); a write of a
+    knowledge document whose source's claim another write held past its 10 s wait (`reason:
+    "source_busy"`, `retry_after_s` 2; nothing was written); a `knowledge.grep` call while
+    every grep slot of the process stayed busy past `ch_pool_wait_ms` (`reason:
+    "grep_busy"`); an agent's document change while its namespace's review rules cannot be
+    read (`reason: "rules_unread"`, `retry_after_s` 5; nothing was written); turning
+    protection on while a live replica runs a build that does not enforce it (`reason:
+    "rollout_incomplete"`, `retry_after_s` 30); `decision.review` while a live replica lacks
+    the review records table (`retry_after_s` 30), while another review of the decision is
+    being saved (`retry_after_s` 1), or while a namespace erasure runs or the erasure ledger
+    cannot be read when an attestation no record explains must be recorded first
+    (`retry_after_s` 2; nothing was written); `session.brief_save` while another save of the
+    same session brief held its claim past the 10 s wait (`retry_after_s` 2; nothing was
+    written); `code.repo.set_pr_decisions` while another save of the same trunk's switches
+    held its claim past the 5 s wait (`retry_after_s` 1; nothing was written); the fleet
+    gate of a workstream brief's close (`session.brief_close`) while a live replica lacks
+    the workstream marks table (`retry_after_s` 30); a `memory.move` of a requirement,
+    hypothesis, experiment or decision row that holds kind status or set-aside tags while a
+    live replica runs a build that drops them, and a `hypothesis.record` or
+    `requirement.record` while one does (`retry_after_s` 30; nothing was written).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 
