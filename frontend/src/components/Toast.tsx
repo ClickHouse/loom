@@ -155,7 +155,8 @@ const KIND_ICON: Record<ToastKind, { name: IconName; color: string }> = {
  *  press landed on the toasts, which sit over every dialog; a dialog closed by a press on a
  *  toast, or on the expired session's card, would lose what was typed into it. */
 export function keepOpenOnToasts(e: Event): boolean {
-  if (!(e.target instanceof Element) || !e.target.closest("[data-toast-viewport]")) return false;
+  // Undo can detach the card from the viewport before the dialog handles the press.
+  if (!(e.target instanceof Element) || !e.target.closest("[data-toast-viewport], [data-toast-kind]")) return false;
   e.preventDefault();
   return true;
 }

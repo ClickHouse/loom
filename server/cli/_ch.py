@@ -489,14 +489,16 @@ def run_connected[T](
 
 
 def run_postgres_migrations() -> int:
-    """Under Postgres, `loom migrate`'s step after the ClickHouse preflight, as at boot:
-    Postgres's pending files, once `LOOM_PG_DSN` is checked against the deployment
-    ClickHouse records (`pg_profile.check_recorded_deployment`). They take no lease; the
-    provider configuration lock that fences ClickHouse's files is a row of a table they
-    create, in the database this step checked."""
+    """Under Postgres, `loom migrate`'s step after the ClickHouse preflight, as at a boot
+    that migrates: Postgres's pending files, once `LOOM_PG_DSN` is checked against the
+    deployment ClickHouse records (`pg_profile.check_recorded_deployment`), then the
+    journal readied (`pg_journal.start`), so a server that boots without migrating finds
+    it done. They take no lease; the provider configuration lock that fences ClickHouse's
+    files is a row of a table they create, in the database this step checked."""
     from server.core import pg, pg_profile
     from server.core.ch import get_client
     from server.core.schema import pg_migrate
+    from server.memory.store import pg_journal
 
     async def _go() -> int:
         ch = get_client()
@@ -508,6 +510,7 @@ def run_postgres_migrations() -> int:
         try:
             await pg_profile.check_recorded_deployment(ch)
             applied = await pg_migrate.migrate()
+            await pg_journal.start(migrating=True)
         except pg.AuthorityMismatch as e:
             print(f"  ✗ {e}", file=sys.stderr)
             return 1

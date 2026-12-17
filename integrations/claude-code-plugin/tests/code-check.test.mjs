@@ -434,6 +434,26 @@ test("run from a terminal, the plugin's check takes the server and mode its hook
   });
 });
 
+test("a token that is not printable ASCII: nothing is looked up, and the principal line names the source that holds it", async (t) => {
+  const { dir } = repository(t);
+  const write = process.stderr.write;
+  process.stderr.write = () => true;
+  t.after(() => (process.stderr.write = write));
+  const line =
+    "Loom: the token from LOOM_API_KEY must be printable ASCII: " +
+    "it holds a line break or another character outside printable ASCII";
+  // A token of JWT shape, which names a subject, with a tab in its last part.
+  await session(t, { env: { LOOM_API_KEY: `${TOKEN}\tup-key` } }, async ({ seen }) => {
+    const r = await codeCheck({ cwd: dir });
+    assert.equal(r.lookup.reason, "no_token");
+    assert.deepEqual(r.principal, { subject: "", delegatedBy: "", source: "env", refusal: line });
+    assert.deepEqual(seen, [], "no request carries the token, and none goes without a bearer");
+    const l = lines(r);
+    assert.deepEqual(l.principal, ["WARN", line]);
+    assert.equal(l.checkout[0], "WARN");
+  });
+});
+
 test("loom-code-check.mjs --json prints parseable JSON and exits 0 without a token", (t) => {
   const { dir } = repository(t);
   const home = temp(t, "loom-check-home-");

@@ -1,7 +1,8 @@
-"""The timeline benchmark's task list is the one its pre-registration states, and neither file changes."""
+"""The timeline benchmark's task list is the one its pre-registration states, and no sealed file changes."""
 
 import hashlib
 import json
+import re
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
@@ -16,12 +17,55 @@ BY_REPO = {r: [t for t in TASKS if t["repository"] == r] for r in {t["repository
 SEALED = {
     "preregistration.txt": "489014dd21dc3fa83d24547b924c9b8029d729b700ec2eea4109699b8a74de4a",
     "tasks.json": "ee3e5c5f0b9795cc5eb4b5b1ef7baa0e52a37f2d7a0d26c386e0b1433879e6d5",
+    "preregistration-errata.txt": "d4bb1eddf54981eb2b8ceffd2029f621d545f6ce8d372622f08fd6bdd44da2e4",
 }
 
 
 def test_the_files_are_the_sealed_ones() -> None:
     for name, digest in SEALED.items():
         assert hashlib.sha256((HERE / name).read_bytes()).hexdigest() == digest, name
+
+
+def test_the_errata_cites_lines_that_hold_what_it_quotes() -> None:
+    lines = (HERE / "preregistration.txt").read_text(encoding="utf-8").splitlines()
+    errata = " ".join((HERE / "preregistration-errata.txt").read_text(encoding="utf-8").split())
+    assert errata.startswith("Errata to preregistration.txt, written before any session ran")
+    for number, words in (
+        (49, "chat turns"),
+        (50, "only the note stores anything"),
+        (64, "there is no"),
+        (65, "warm-up: the first session"),
+        (66, "Rows a hook can hand to a later"),
+        (69, "one row for each tool call"),
+        (70, "the turns the session sent"),
+        (80, "The two caches"),
+        (81, "the server is started again between the"),
+        (82, "repetitions."),
+        (87, "A dollar no"),
+        (89, "all tasks, and to no subset"),
+        (95, "the server has stored what those"),
+        (96, "sessions handed over"),
+        (114, "the spend stops is not valid"),
+        (115, "is started again"),
+        (116, "is never run again"),
+        (118, "is left out of every figure"),
+        (122, "a read of the code host's history"),
+        (138, "started anew for each reading"),
+        (160, "from the same draws"),
+        (167, "the rows a namespace held at the start"),
+        (169, "the sessions' own records"),
+        (170, "handed a row"),
+        (189, "The dollars counted"),
+        (191, "A run is stopped when"),
+        (192, "with the spend of each arm"),
+        (193, "no verdict word is given"),
+        (208, "the summary"),
+        (209, "Of the rows a hook hands on"),
+        (210, "gathers along a timeline here is the fix records"),
+    ):
+        assert words in lines[number - 1], number
+        # Cited as a line of the sealed text, not a number that only happens to be in a sentence.
+        assert re.search(rf"[Ll]ines? (\d+(, | to | and ))*{number}\b", errata), number
 
 
 def test_counts_are_the_stated_ones() -> None:

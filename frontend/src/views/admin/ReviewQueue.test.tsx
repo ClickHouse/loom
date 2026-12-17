@@ -72,7 +72,7 @@ vi.mock("../../api/decisionReview", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/decisionReview")>()),
   reviewDecision: vi.fn(),
 }));
-// The page's yes/no probe is shared with the sidebar and lives in api/audit.
+// The page's yes/no probe of the Auto-resolved tab lives in api/audit.
 vi.mock("../../api/audit", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/audit")>()),
   hasAutoResolved: vi.fn(),
