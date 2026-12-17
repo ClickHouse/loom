@@ -317,7 +317,7 @@ def load_tree(checkout: Path, typescript: str | None = None) -> _Tree:
         named = {
             ref
             for entry in configs.values()
-            if not entry["errors"]
+            if not _fatal_errors(entry)
             for ref in entry["projectReferences"]
             if ref.endswith(".json") and ref not in configs and (checkout / ref).is_file()
         }
@@ -566,21 +566,50 @@ def _fallback_entries(checkout: Path, configs: list[str]) -> dict[str, dict[str,
     return out
 
 
+_BENIGN_DIAGNOSTIC = "No inputs were found in config file"
+
+
+def _fatal_errors(entry: dict[str, Any]) -> list[str]:
+    """The diagnostics that stop the compiler reading the config; the empty
+    program diagnostic (`No inputs were found in config file`) is benign."""
+    return [error for error in entry["errors"] if not error.startswith(_BENIGN_DIAGNOSTIC)]
+
+
+def _member_file_names(tree: _Tree, checkout: Path | None, member: str) -> set[str] | None:
+    """The parsed file set of the config a member names; None when unknown."""
+    if tree.fallback:
+        return None
+    entry = tree.entry(_member_config(member, checkout))
+    if entry is None or not entry["parsed"] or _fatal_errors(entry) or not entry["fileNames"]:
+        return None
+    return set(entry["fileNames"])
+
+
+def _covered_names(tree: _Tree, checkout: Path, members: list[str]) -> set[str]:
+    """The union of members' parsed file sets: coverage by membership, never by
+    directory prefix."""
+    covered: set[str] = set()
+    for member in members:
+        covered.update(_member_file_names(tree, checkout, member) or ())
+    return covered
+
+
 def _is_solution_entry(entry: dict[str, Any]) -> bool:
     """A config the compiler loads with references and no files of its own,
     read from the fields `extends` never rewrites."""
-    return bool(entry["projectReferences"]) and not entry["declaresFiles"] and not entry["errors"]
+    return (
+        bool(entry["projectReferences"]) and not entry["declaresFiles"] and not _fatal_errors(entry)
+    )
 
 
 def _covered_umbrella(disc: _Discovery, entry: dict[str, Any], seen: set[str]) -> list[str] | None:
     """The members beneath an ancestor whose parsed files reach them; None
     when the ancestor is a regular project. A member is a parsed config under
-    the ancestor's directory whose directory holds one of the ancestor's
-    files (its `include` reaches it and its `exclude` does not drop it), or a
+    the ancestor's directory whose parsed file set intersects the ancestor's
+    (its `include` reaches it and its `exclude` does not drop it), or a
     solution-style config beneath the ancestor expanding to reached members.
-    A file no member covers is residual: only a checkout-root ancestor may
-    keep those files as a member of its own."""
-    if entry["errors"] or not entry["fileNames"]:
+    A file no member's parsed file set covers is residual."""
+    if _fatal_errors(entry) or not entry["fileNames"]:
         return None
     scope = _config_dir(entry["path"])
     deeper = sorted(
@@ -596,26 +625,21 @@ def _covered_umbrella(disc: _Discovery, entry: dict[str, Any], seen: set[str]) -
     members: list[str] = []
 
     def reached(other: dict[str, Any]) -> bool:
-        directory = (
-            posix_path(str(PurePosixPath(other["path"]).parent))
-            if other["path"].endswith("tsconfig.json")
-            else other["path"]
-        )
-        return any(project_owns(directory, name) for name in entry["fileNames"])
+        names = set(other["fileNames"])
+        return any(name in names for name in entry["fileNames"])
+
+    def reference_reached(other: dict[str, Any], ref: str) -> bool:
+        project = _reference_project(other["path"], ref)
+        names = _member_file_names(disc.tree, disc.checkout, project)
+        return names is not None and any(name in names for name in entry["fileNames"])
 
     for other in deeper:
-        if other["path"] in seen or other["errors"]:
+        if other["path"] in seen or _fatal_errors(other):
             continue
         if _is_solution_entry(other):
             if not any(
-                _under(
-                    _config_dir(other["path"]),
-                    _reference_project(other["path"], ref),
-                )
-                and any(
-                    project_owns(_reference_project(other["path"], ref), name)
-                    for name in entry["fileNames"]
-                )
+                _under(_config_dir(other["path"]), _reference_project(other["path"], ref))
+                and reference_reached(other, ref)
                 for ref in other["projectReferences"]
             ):
                 continue
@@ -635,9 +659,8 @@ def _covered_umbrella(disc: _Discovery, entry: dict[str, Any], seen: set[str]) -
         )
         if member not in members:
             members.append(member)
-    if not any(
-        any(project_owns(member, name) for member in members) for name in entry["fileNames"]
-    ):
+    covered = _covered_names(disc.tree, disc.checkout, members)
+    if not any(name in covered for name in entry["fileNames"]):
         return None  # nothing beneath covers any of the ancestor's files
     return members
 
@@ -665,6 +688,11 @@ def _expand_references(disc: _Discovery, config: str, seen: set[str]) -> None:
             disc.expanded.add(member_config)
             for member_path in covered:
                 disc.add(member_path)
+            # the nested umbrella's own residual files: what no member's
+            # parsed file set covers stays with the referenced project
+            covered_files = _covered_names(disc.tree, disc.checkout, covered)
+            if any(name not in covered_files for name in member["fileNames"]):
+                disc.add(project)
             continue
         disc.add(project)
 
@@ -692,7 +720,7 @@ def discover_umbrella_projects(
     entry = tree.entry(root_rel)
     if entry is None:
         return []
-    if entry["errors"]:
+    if _fatal_errors(entry):
         _log(f"root tsconfig is not readable: {root} ({'; '.join(entry['errors'])})")
         return []
     disc = _Discovery(checkout, tree)
@@ -729,7 +757,7 @@ def _fallback_discover(
     except ValueError:
         return []
     entry = tree.entry(root_rel)
-    if entry is None or entry["errors"] or not _is_solution_entry(entry):
+    if entry is None or _fatal_errors(entry) or not _is_solution_entry(entry):
         return []
     disc = _Discovery(checkout, tree)
     _expand_references(disc, root_rel, set())
@@ -895,7 +923,7 @@ def _dropped_reference(path: str, base: dict[str, Any], entry: dict[str, Any] | 
     if not base_refs:
         return False
     head_refs = (
-        set(entry["projectReferences"]) if entry is not None and not entry["errors"] else set()
+        set(entry["projectReferences"]) if entry is not None and not _fatal_errors(entry) else set()
     )
     return not base_refs.issubset(head_refs)
 
@@ -916,6 +944,136 @@ def _competing_emitters(
         for other in projects
         if other != project and held.intersection(membership.get(other, []))
     ]
+
+
+def _config_relative_path(config: str, entry: str) -> str:
+    """A path written in `config`, resolved against the config's directory."""
+    return posix_path(os.path.normpath(posix_path(str(PurePosixPath(_config_dir(config)) / entry))))
+
+
+def _explicit_config_files(config: str, data: dict[str, Any]) -> set[str] | None:
+    """The config's file set when it is a plain explicit `files` list: no
+    `extends`, no include patterns. None when the BASE/HEAD file set depends
+    on include globs the raw JSON cannot resolve without the compiler."""
+    if data.get("extends"):
+        return None
+    include = data.get("include")
+    if include is not None:
+        if not isinstance(include, list) or not all(isinstance(item, str) for item in include):
+            return None
+        if include:
+            return None
+    files = data.get("files")
+    if not isinstance(files, list) or not all(isinstance(item, str) for item in files):
+        return None
+    return {_config_relative_path(config, item) for item in files}
+
+
+def _head_file_names(
+    path: str,
+    tree: _Tree | None,
+    checkout: Path | None,
+    membership: dict[str, list[str]] | None,
+    project: str,
+    head_data: dict[str, Any] | None,
+) -> set[str] | None:
+    """The project's parsed file set at HEAD, or None when the oracle cannot tell."""
+    if membership is not None and project in membership:
+        return set(membership[project])
+    if tree is not None and not tree.fallback:
+        entry = tree.entry(_member_config(project, checkout))
+        if entry is not None and entry["parsed"] and not _fatal_errors(entry):
+            return set(entry["fileNames"])
+    if head_data is not None:
+        return _explicit_config_files(path, head_data)
+    return None
+
+
+def _raw_field_set(data: dict[str, Any], key: str) -> tuple[bool, set[str] | None]:
+    value = data.get(key)
+    if value is None:
+        return True, None
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return True, set(value)
+    return False, None
+
+
+def _only_grows(base: dict[str, Any], head: dict[str, Any]) -> bool:
+    """Whether HEAD's raw membership fields can only add files over BASE: no
+    `extends` change, no base `files`/`include` entry removed, no `exclude`
+    entry added, and no include introduced where BASE used the default glob."""
+    if base.get("extends") != head.get("extends"):
+        return False
+    ok_base_files, base_files = _raw_field_set(base, "files")
+    ok_head_files, head_files = _raw_field_set(head, "files")
+    if not ok_base_files or not ok_head_files:
+        return False
+    if base_files is not None and (head_files is None or not base_files <= head_files):
+        return False
+    ok_base_inc, base_inc = _raw_field_set(base, "include")
+    ok_head_inc, head_inc = _raw_field_set(head, "include")
+    if not ok_base_inc or not ok_head_inc:
+        return False
+    if base_inc is None:
+        if head_inc is not None:
+            return False
+    elif head_inc is None or not base_inc <= head_inc:
+        return False
+    ok_base_exc, base_exc = _raw_field_set(base, "exclude")
+    ok_head_exc, head_exc = _raw_field_set(head, "exclude")
+    if not ok_base_exc or not ok_head_exc:
+        return False
+    if base_exc is None:
+        if head_exc is not None:
+            return False
+    elif head_exc is not None and not head_exc <= base_exc:
+        return False
+    return True
+
+
+def _dropped_project_files(
+    path: str,
+    base: dict[str, Any],
+    tree: _Tree | None,
+    checkout: Path | None,
+    membership: dict[str, list[str]] | None,
+    project: str,
+    head_data: dict[str, Any] | None,
+) -> tuple[list[str], bool]:
+    """(files BASE compiled that HEAD no longer includes, unknown). `unknown`
+    is True when the BASE file set cannot be computed and the membership
+    fields changed in a way that may have dropped files: only the full member
+    set is then safe."""
+    no_head_context = checkout is None and membership is None and (tree is None or tree.fallback)
+    base_names = _explicit_config_files(path, base)
+    if base_names is not None:
+        if no_head_context:
+            return [], False
+        head_names = _head_file_names(path, tree, checkout, membership, project, head_data)
+        if head_names is None:
+            return [], True
+        return sorted(base_names - head_names), False
+    if head_data is None:
+        if no_head_context:
+            return [], False  # no HEAD context to compare against
+        return [], True
+    if all(
+        base.get(key) == head_data.get(key) for key in ("files", "include", "exclude", "extends")
+    ):
+        return [], False
+    if _only_grows(base, head_data):
+        return [], False
+    return [], True
+
+
+def _head_config_data(checkout: Path | None, path: str) -> dict[str, Any] | None:
+    """HEAD's raw config content for a changed config path, or None."""
+    if checkout is None:
+        return None
+    try:
+        return load_tsconfig(checkout / path)
+    except (OSError, ValueError):
+        return None
 
 
 def _closure_holds(
@@ -1024,7 +1182,7 @@ def _config_selection(
     if tree.fallback:
         return None  # without the compiler, any deeper config may have been walked
     owner = _owner_of(projects, path)
-    if entry is None or entry["errors"]:
+    if entry is None or _fatal_errors(entry):
         # a deleted or unparsable config owns nothing at HEAD: its directory's
         # project, else the full set — an unparsable file names no references,
         # so only a config that parsed and kept references may have been walked
@@ -1083,6 +1241,27 @@ def select_projects_for_delta(
             narrow = _config_selection(projects, path, tree, base_configs, expanded, checkout)
             if narrow is None:
                 return keep_all()
+            if base_configs is not None:
+                base = base_configs.get(path)
+                if base is not None:
+                    head_data = _head_config_data(checkout, path)
+                    for owner in [p for p in projects if _member_stop_config(p) == path]:
+                        dropped, unknown = _dropped_project_files(
+                            path, base, tree, checkout, membership, owner, head_data
+                        )
+                        if unknown:
+                            return keep_all()
+                        if dropped and membership is None:
+                            return keep_all()
+                        for name in dropped:
+                            for other in projects:
+                                if (
+                                    membership is not None
+                                    and other != owner
+                                    and name in membership.get(other, [])
+                                    and other not in narrow
+                                ):
+                                    narrow.append(other)
             if membership is not None:
                 for project in list(narrow):
                     narrow += [
@@ -1160,7 +1339,7 @@ def member_emits_outside(tree: _Tree, checkout: Path, member: str, relpath: str)
         ):
             return False  # the generated config reads only the member's directory
         return True  # a config that exists but could not be read may emit anything
-    if entry["errors"]:
+    if _fatal_errors(entry):
         return True
     return relpath in entry["fileNames"] and not project_owns(member, relpath)
 
@@ -1217,7 +1396,7 @@ def _walk_references(
         # the indexer fails on it, as it does inside a member's process
         yield root, False
         return
-    if entry is not None and entry["errors"]:
+    if entry is not None and _fatal_errors(entry):
         # the diagnostics ride on a config the compiler still parsed, so its
         # references are walked and its own project still runs, as before
         references = [_reference_project(rel, ref) for ref in entry["projectReferences"]]
@@ -1301,11 +1480,8 @@ def _files_stay_in(tree: _Tree, checkout: Path, config: Path) -> bool:
     entry = tree.entry(_checkout_rel(checkout, config))
     if entry is None or not entry["parsed"]:
         return False  # an unreadable config proves nothing: the caller keeps its run
-    # a diagnostic other than "the program is empty" (an unknown option, an
-    # unresolvable extends) says the compiler could not read the whole chain:
-    # where its files land is not proved, so the caller keeps the run
-    if any(not e.startswith("No inputs were found in config file") for e in entry["errors"]):
-        return False
+    if _fatal_errors(entry):
+        return False  # an unreadable config proves nothing: the caller keeps its run
     directory = _checkout_rel(checkout, config.parent)
     # the parsed include globs resolve at the directory of the config that
     # declared them: one outside this project's directory may put documents
@@ -1353,24 +1529,38 @@ def _is_root_member(target: str) -> bool:
     return posix_path(target).rstrip("/") in (".", "")
 
 
+def _scope_beneath(scope: str, other: str) -> bool:
+    """Whether `other`'s scope is strictly below `scope`; the root scope owns
+    everything beneath it."""
+    other_scope = project_scope(other)
+    if other_scope in ("", ".") or other_scope == scope:
+        return False
+    return _under(scope, other_scope)
+
+
 def _residual_files(
     tree: _Tree, checkout: Path, known: list[str], member: str
 ) -> tuple[str, ...] | None:
-    """The files the root's own member keeps for itself: its parsed file set
-    minus every file a more specific member's directory covers. None when the
-    oracle cannot tell, or nothing is covered — the run then reads the root's
-    own config as a regular member."""
-    if tree.fallback or not _is_root_member(member):
+    """The files a covered umbrella member keeps for itself: its parsed file
+    set minus every file its child members' parsed file sets hold. None when
+    the oracle cannot tell, when the member has no child members (and is not
+    the checkout root), or when nothing is left for a non-root member."""
+    if tree.fallback:
         return None
     entry = tree.entry(_checkout_rel(checkout, _indexer_config(checkout, member)))
-    if entry is None or entry["errors"] or not entry["fileNames"]:
+    if entry is None or _fatal_errors(entry) or not entry["fileNames"]:
         return None
-    others = [other for other in known if project_scope(other) != "."]
-    return tuple(
-        name
-        for name in entry["fileNames"]
-        if not any(project_owns(other, name) for other in others)
-    )
+    scope = project_scope(member)
+    others = [other for other in known if other != member and _scope_beneath(scope, other)]
+    if not others and not _is_root_member(member):
+        return None
+    covered: set[str] = set()
+    for other in others:
+        covered.update(_member_file_names(tree, checkout, other) or ())
+    residual = tuple(name for name in entry["fileNames"] if name not in covered)
+    if not residual and not _is_root_member(member):
+        return None
+    return residual
 
 
 def plan_project_runs(
@@ -1406,12 +1596,13 @@ def plan_project_runs(
     merge: list[tuple[int, str]] = []
     for target in targets:
         residual = _residual_files(tree, checkout, known, target)
-        if residual is not None and _is_root_member(target):
-            # The root's own member: its run reads the generated config that
-            # lists exactly these files, so its walk is its own project alone,
-            # and ownership never drops its documents — they are the ones no
-            # member owns. It never ran alone before, so its empty is a real
-            # empty, and its failure is the pass's, not one member's.
+        if residual is not None:
+            # A covered umbrella's own member (the root's or a nested one's):
+            # its run reads the generated config that lists exactly these
+            # files, so its walk is its own project alone, and ownership never
+            # drops its documents — they are the ones no member owns. It never
+            # ran alone before, so its empty is a real empty, and its failure
+            # is the pass's, not one member's.
             config = _indexer_config(checkout, target)
             if not config.is_file():
                 continue
@@ -1490,6 +1681,15 @@ def _write_without_references(config: Path) -> Path:
     return _write_generated(config, NO_REFERENCES_PREFIX, {"extends": f"./{config.name}"})
 
 
+def _config_relative_files(checkout: Path, config: Path, names: tuple[str, ...]) -> tuple[str, ...]:
+    """Checkout-relative parsed file names as entries of `config`'s generated
+    sibling: `files` resolve against the generated config's directory."""
+    return tuple(
+        posix_path(os.path.relpath(os.path.join(str(checkout), name), str(config.parent)))
+        for name in names
+    )
+
+
 def _write_root_member(config: Path, files: tuple[str, ...]) -> Path:
     """Create the covered umbrella's own member beside `config`: it extends
     the umbrella (no references) and lists exactly the files no member covers,
@@ -1525,7 +1725,10 @@ def write_plan(
         for i, run in enumerate(runs):
             target = run.target
             if run.residual_files is not None:
-                generated = _write_root_member(run.config, run.residual_files)
+                generated = _write_root_member(
+                    run.config,
+                    _config_relative_files(checkout, run.config, run.residual_files),
+                )
                 written.append(generated)
                 records.append(("config", str(generated)))
                 target = str(generated.relative_to(checkout))

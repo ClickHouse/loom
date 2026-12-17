@@ -457,6 +457,202 @@ def test_filter_drops_names_that_are_not_utf8(tmp_path: Path) -> None:
     assert rc.stderr.count(b"warning: skipping a path that is not UTF-8") == 1
 
 
+def test_a_nested_include_umbrella_keeps_its_own_residual_files(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """A referenced include-style umbrella compiles files no child covers:
+    it gets its own residual member attached to the referenced project."""
+    _write(
+        tmp_path, "tsconfig.json", json.dumps({"files": [], "references": [{"path": "packages"}]})
+    )
+    _write(tmp_path, "packages/tsconfig.json", json.dumps({"include": ["app", "extra"]}))
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(tmp_path, "packages/app/src/a.ts", "export const a = 1;\n")
+    _write(tmp_path, "packages/extra/x.ts", "export const x = 1;\n")
+    _init_repo(tmp_path)
+    _stub_oracle(
+        monkeypatch,
+        [
+            _entry("tsconfig.json", [], refs=["packages"]),
+            _entry(
+                "packages/tsconfig.json",
+                ["packages/app/src/a.ts", "packages/extra/x.ts"],
+                declares=True,
+            ),
+            _entry("packages/app/tsconfig.json", ["packages/app/src/a.ts"]),
+        ],
+    )
+    members = discover_umbrella_projects(tmp_path)
+    assert members == ["packages/app", "packages"]
+    records = write_plan(tmp_path, members, members)
+    generated = [record[1] for record in records if record[0] == "config"]
+    assert len(generated) == 1
+    config_path = Path(generated[0])
+    assert config_path.parent == tmp_path / "packages"
+    config = json.loads(config_path.read_text())
+    assert config["extends"] == "./tsconfig.json"
+    assert config["files"] == ["extra/x.ts"]
+    for path in generated:
+        Path(path).unlink()
+
+
+def test_ancestor_compiled_files_a_child_excludes_stay_in_residual(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Coverage is the child's parsed fileNames, not its directory prefix:
+    the ancestor's excluded file stays in the root member's generated config."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["sub"]}))
+    _write(
+        tmp_path,
+        "sub/tsconfig.json",
+        json.dumps({"include": ["*.ts"], "exclude": ["excluded.ts"]}),
+    )
+    _write(tmp_path, "sub/compiled.ts", "export const c = 1;\n")
+    _write(tmp_path, "sub/excluded.ts", "export const e = 1;\n")
+    _init_repo(tmp_path)
+    _stub_oracle(
+        monkeypatch,
+        [
+            _entry("tsconfig.json", ["sub/compiled.ts", "sub/excluded.ts"], declares=True),
+            _entry("sub/tsconfig.json", ["sub/compiled.ts"], declares=True),
+        ],
+    )
+    assert discover_umbrella_projects(tmp_path) == ["sub", "."]
+    records = write_plan(tmp_path, ["sub", "."], ["sub", "."])
+    generated = [record[1] for record in records if record[0] == "config"]
+    assert len(generated) == 1
+    config = json.loads(Path(generated[0]).read_text())
+    assert config["files"] == ["sub/excluded.ts"]
+    for path in generated:
+        Path(path).unlink()
+
+
+def test_a_child_config_not_compiling_the_ancestor_file_does_not_cover_it(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """A nested config whose parsed fileNames miss the ancestor's file is not a
+    member covering it, even though the file lies under its directory."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["a", "b"]}))
+    _write(tmp_path, "a/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "a/a.ts", "export const a = 1;\n")
+    _write(tmp_path, "b/tsconfig.json", json.dumps({"include": ["other.ts"]}))
+    _write(tmp_path, "b/b.ts", "export const b = 1;\n")
+    _write(tmp_path, "b/other.ts", "export const o = 1;\n")
+    _init_repo(tmp_path)
+    _stub_oracle(
+        monkeypatch,
+        [
+            _entry("tsconfig.json", ["a/a.ts", "b/b.ts"], declares=True),
+            _entry("a/tsconfig.json", ["a/a.ts"], declares=True),
+            _entry("b/tsconfig.json", ["b/other.ts"], declares=True),
+        ],
+    )
+    assert discover_umbrella_projects(tmp_path) == ["a", "."]
+    records = write_plan(tmp_path, ["a", "."], ["a", "."])
+    generated = [record[1] for record in records if record[0] == "config"]
+    assert len(generated) == 1
+    config = json.loads(Path(generated[0]).read_text())
+    assert config["files"] == ["b/b.ts"]
+    for path in generated:
+        Path(path).unlink()
+
+
+def test_benign_diagnostics_do_not_block_umbrella_expansion(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """`No inputs were found in config file` is a benign diagnostic: root and
+    nested solution configs still expand, and the walk does not index them."""
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": "packages"}]}),
+    )
+    _write(
+        tmp_path,
+        "packages/tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": "app"}]}),
+    )
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(tmp_path, "packages/app/src/a.ts", "export const a = 1;\n")
+    _init_repo(tmp_path)
+    benign = "No inputs were found in config file 'x'. Specified 'include' paths were '[]'."
+    root = _entry("tsconfig.json", [], refs=["packages"])
+    root["errors"] = [benign]
+    packages = _entry("packages/tsconfig.json", [], refs=["packages/app"])
+    packages["errors"] = [benign]
+    _stub_oracle(
+        monkeypatch,
+        [
+            root,
+            packages,
+            _entry("packages/app/tsconfig.json", ["packages/app/src/a.ts"]),
+        ],
+    )
+    assert discover_umbrella_projects(tmp_path) == ["packages/app"]
+    assert expanded_config_paths(tmp_path) == {"packages/tsconfig.json"}
+    tree = _MOD.load_tree(tmp_path)
+    walked = {
+        _MOD._indexer_config(tmp_path, str(root_path))
+        for root_path, _has_references in _MOD._walk_references(tmp_path, tree, ".", set())
+    }
+    assert tmp_path / "tsconfig.json" not in walked
+    assert tmp_path / "packages/tsconfig.json" not in walked
+    assert tmp_path / "packages/app/tsconfig.json" in walked
+
+
+def test_a_config_dropping_a_shared_file_pulls_in_the_competing_emitter(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Remove `../shared.ts` from `a`'s files list: `b` still compiles it, so a
+    partial rebuild must include `b` to replace the document `a` dropped."""
+    _write(tmp_path, "a/tsconfig.json", json.dumps({"files": ["local.ts", "../shared.ts"]}))
+    _write(tmp_path, "a/local.ts", "export const a = 1;\n")
+    _write(tmp_path, "b/tsconfig.json", json.dumps({"files": ["local.ts", "../shared.ts"]}))
+    _write(tmp_path, "b/local.ts", "export const b = 1;\n")
+    _write(tmp_path, "shared.ts", "export const s = 1;\n")
+    _init_repo(tmp_path)
+    _stub_oracle(
+        monkeypatch,
+        [
+            _entry("a/tsconfig.json", ["a/local.ts"]),
+            _entry("b/tsconfig.json", ["b/local.ts", "shared.ts"]),
+        ],
+    )
+    base = {"files": ["local.ts", "../shared.ts"]}
+    assert select_projects_for_delta(
+        ["a", "b"],
+        ["a/tsconfig.json"],
+        {"a/tsconfig.json": base},
+        checkout=tmp_path,
+    ) == ["a", "b"]
+
+
+def test_a_config_change_with_an_unknown_old_file_set_rebuilds_every_member(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """The BASE file set is not computable (a narrowed include glob): only the
+    full member set is safe, as the change may have dropped a shared file."""
+    _write(tmp_path, "a/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(tmp_path, "a/src/a.ts", "export const a = 1;\n")
+    _write(tmp_path, "b/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(tmp_path, "b/src/b.ts", "export const b = 1;\n")
+    _init_repo(tmp_path)
+    _stub_oracle(
+        monkeypatch,
+        [
+            _entry("a/tsconfig.json", ["a/src/a.ts"]),
+            _entry("b/tsconfig.json", ["b/src/b.ts", "shared.ts"]),
+        ],
+    )
+    base = {"include": ["src", "../shared"]}
+    assert select_projects_for_delta(
+        ["a", "b"],
+        ["a/tsconfig.json"],
+        {"a/tsconfig.json": base},
+        checkout=tmp_path,
+    ) == ["a", "b"]
+
+
 # ---------------------------------------------------------------------------
 # the plan
 # ---------------------------------------------------------------------------

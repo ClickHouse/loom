@@ -1697,3 +1697,35 @@ def test_delta_hub_inside_a_member_reindexes_every_member(tmp_path: Path) -> Non
     convert_args = _convert_args(log)
     assert "--full" in convert_args
     assert "--changed-files" not in convert_args
+
+
+def test_delta_config_dropping_a_shared_file_indexes_the_competing_member(
+    tmp_path: Path,
+) -> None:
+    """Projects `a` and `b` both list `../shared.ts`; removing it from `a`'s
+    files list drops the document `a` used to emit. The partial rebuild must
+    include `b`, whose copy a full merge would choose, not `a` alone."""
+    repo = tmp_path / "repo"
+    files = {
+        "tsconfig.json": json.dumps({"files": [], "references": [{"path": "a"}, {"path": "b"}]}),
+        "a/tsconfig.json": json.dumps({"files": ["local.ts", "../shared.ts"]}),
+        "a/local.ts": "export const a = 1;\n",
+        "b/tsconfig.json": json.dumps({"files": ["local.ts", "../shared.ts"]}),
+        "b/local.ts": "export const b = 1;\n",
+        "shared.ts": "export const s = 1;\n",
+    }
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _git(tmp_path, "init", "-q", str(repo))
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "a/tsconfig.json").write_text(json.dumps({"files": ["local.ts"]}))
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "drop shared")
+    head = _git(repo, "rev-parse", "HEAD")
+    log = _run(tmp_path, repo, base, head)
+    assert _targets(_runs(log)) == ["a", "b"]
+    assert (tmp_path / "delta.json").is_file()
