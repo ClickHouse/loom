@@ -554,13 +554,16 @@ def _all_families_but_one() -> str:
     return _table([("Memories", f"`loom {name}`", "") for name in families[1:]])
 
 
-def _worklist_sample_of(kinds: tuple[Any, ...], reasons: dict[str, str] | None = None) -> str:
+def _worklist_sample_of(
+    kinds: tuple[Any, ...], reasons: dict[str, str] | None = None, idle: str = ""
+) -> str:
     """A page whose worklist sample is what the command prints for `kinds`, each with
-    one row waiting and its own reason, or the one `reasons` gives its name."""
+    one row waiting, but the kind `idle` names with none, and its own reason, or the one
+    `reasons` gives its name."""
     answered = [
         {
             "kind": kind.kind,
-            "total": 1,
+            "total": 0 if kind.kind == idle else 1,
             "reason": (reasons or {}).get(kind.kind, kind.reason),
             "settle_op": kind.settle_op,
             "settle_role": kind.settle_role,
@@ -574,8 +577,16 @@ def _worklist_sample_of(kinds: tuple[Any, ...], reasons: dict[str, str] | None =
 def _idle_kind_misspelled() -> str:
     """A sample whose last kind waits on nothing and is misspelled on the line that names
     the kinds with nothing waiting."""
-    idle = f"nothing waiting: {KINDS[-1].kind}s (-v prints each)"
-    return _worklist_sample_of(KINDS[:-1]).replace("\n```\n", f"\n{idle}\n```\n")
+    last = KINDS[-1].kind
+    sample = _worklist_sample_of(KINDS, idle=last)
+    return sample.replace(f"nothing waiting: {last} ", f"nothing waiting: {last}s ")
+
+
+def test_a_kind_on_the_nothing_waiting_line_is_read_as_none_waiting(tmp_path: Path) -> None:
+    page = tmp_path / "page.md"
+    page.write_text(_worklist_sample_of(KINDS, idle=KINDS[-1].kind), encoding="utf-8")
+    assert "\nnothing waiting: " in page.read_text(encoding="utf-8")
+    assert not worklist_faults(page)
 
 
 @pytest.mark.parametrize(
