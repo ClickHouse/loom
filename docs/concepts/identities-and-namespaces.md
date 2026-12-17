@@ -368,6 +368,14 @@ than `namespace`:
   narrowed scope. It reports a coverage gap only when a memory inside the scope names
   the repository's PRs or issues, or when no memory can be checked yet (the org indexes
   no repository, or the link worker is off).
+- Whether a session memory has ended (`fact_scope_ended` on `memory.search`,
+  `memory.list` and `loom_search` with `include_scoped`, the `(session ended)` label of
+  a search hit, `memory.list`'s `applies: "ended"`, and the `scoped_ended` count of a
+  session-start `context.pack`) is judged from the runs inside the scope: the scope's
+  user's runs in the memory's session lineage, under `own_session` that user's runs in
+  the request's session alone. A lineage with no run inside the scope has not ended, and
+  a session id two users write under is one lineage for each of them and one lineage for
+  a caller that reads the whole namespace.
 - `namespace.inventory` counts memories and runs, and the agents, authors and subjects on
   its memory rows, inside the scope; documents and members namespace-wide (as `knowledge.*`
   and `grants.list` read them), and lists records (one per key, whoever wrote it last)

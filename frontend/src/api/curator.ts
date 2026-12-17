@@ -107,6 +107,8 @@ export interface CuratorReports {
   missing: number;
   incorrect: number;
   outdated: number;
+  /** Open removal requests; absent from a server one release behind. */
+  remove?: number;
   /** When the oldest open report was filed, in UTC; null when none is open. */
   oldest_at?: string | null;
   documents: CuratorReportedDocument[];

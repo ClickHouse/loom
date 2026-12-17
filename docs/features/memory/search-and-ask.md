@@ -346,7 +346,12 @@ search could not read the writer). An undecided memory's line names both,
 
 A session memory ends once its session lineage has had no run open for
 `LOOM_MEMORY_SESSION_SCOPE_IDLE_SECONDS` (a day by default); a run opened again in the
-lineage reopens it. A branch memory ends when a pull request from its branch merges at or
+lineage reopens it. For a request narrowed to one user or session the runs that count are
+the ones inside its
+[read scope](../../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace):
+that user's runs in the lineage, and under `own_session` that user's runs in that
+session; a session memory whose lineage has no run inside the scope has not ended. A
+branch memory ends when a pull request from its branch merges at or
 after it was written, as the code namespace's pull request history records it; a pull
 request from a fork ends nothing. An ended memory
 keeps its content and history. The automatic surfaces stop serving a branch memory on
@@ -355,7 +360,7 @@ with `include_scoped` mark it with `fact_scope_ended`, and a search hit, in `rea
 too, reads `(session ended)` or `(branch feat/x merged)`; another session's memory that
 has not ended reads
 `(applies to: session of 12 Dec, "fix flaky test")`, with the goal of that session's
-newest run when the run is on the record and the caller may read that user's rows.
+newest run inside the request's read scope when the run is on the record.
 `memory.list` takes `applies: "ended"` to list the ended ones, and the coding plugins
 say once a week at session start how many of your session and branch notes ended. A
 branch whose repository you cannot read reads as never merged.
