@@ -354,7 +354,8 @@ P_KEPT: tuple[Kept, ...] = (
     ),
     *_kept(
         ("knowledge.restore",),
-        _seq("knowledge.app.restore._restore", "chunks", "chunk_supersessions"),
+        # The chunks a delete retired, and the audit row that says whether a move did.
+        _seq("knowledge.app.restore._restore", "chunks", "chunk_supersessions", "audit_log"),
         _CH_ROWS,
     ),
     # The namespace's active legal holds, which ClickHouse holds in both modes: a delete's

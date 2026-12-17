@@ -69,9 +69,9 @@ those tables in ClickHouse as before.
    A moved document's row is a new key (its new namespace). A move N-1 makes after N's
    migration added a `loom.documents` column fills that column from the new key's newest row
    (a document deleted there, or the column's default), not from the source's: the copy
-   lacks that value for good, and a restore of the source, whose deleted row keeps it,
-   brings it back there. A move N makes builds the row with every column; its chunks and
-   table rows are copied with `SELECT *` and keep every column.
+   lacks that value for good, which the source's deleted row keeps. A move N makes builds
+   the row with every column; its chunks and table rows are copied with `SELECT *` and
+   keep every column.
    - Each process checks `loom._migrations` and the carried tables' metadata time
      in the background each time it renews its acknowledgement (every 7.5 s, below),
      and then re-reads the column lists.
@@ -6537,7 +6537,7 @@ those tables in ClickHouse as before.
      process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names fourteen steps:
+     the start runs them first. N names fifteen steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `queue_carried:knowledge_uploads`, which copies the knowledge uploads (rule
@@ -6552,13 +6552,14 @@ those tables in ClickHouse as before.
      the root's record into Postgres and deletes the copied rows from ClickHouse,
      `heads_copied:working_memory`, which copies the live working-memory blocks and keeps
      the ClickHouse table (rule 410), `queue_carried:code_scip_batches`, which carries the
-     compiler-tier batches still to apply (rule 408), and `heads_copied:document_catalog`
-     and `heads_copied:document_uploaders`, the document catalog's and upload records'
-     copies (rule 417). A step may be added only by a release whose upgrade is a full stop:
-     a process of the build before it would run sagas while the step copies. N is the first
-     release after 1.4, whose upgrade is a full stop, so no N-1 process runs beside N's
-     first boot. Under the ClickHouse authority N runs no step and reads no record. A
-     rollback is the full stop's restore; N-1 ignores the table.
+     compiler-tier batches still to apply (rule 408), `heads_copied:document_catalog` and
+     `heads_copied:document_uploaders`, the document catalog's and upload records' copies
+     (rule 417), and `queue_carried:memory_projection_failures`, which copies the active and
+     abandoned projection failures (rule 423). A step may be added only by a release whose
+     upgrade is a full stop: a process of the build before it would run sagas while the step
+     copies. N is the first release after 1.4, whose upgrade is a full stop, so no N-1
+     process runs beside N's first boot. Under the ClickHouse authority N runs no step and
+     reads no record. A rollback is the full stop's restore; N-1 ignores the table.
      `tests/unit/test_mode_steps.py` and `tests/integration/test_mode_steps_pg.py` check the
      steps and the gate; the mixed-version gate does not check this rule.
 
@@ -7959,9 +7960,13 @@ those tables in ClickHouse as before.
      and of each batch that failed, which `loom code scip-retry` can still apply; their
      parts stay in `code_scip_parts`. An applied batch is not carried, and
      `code.scip_status` answers 404 for it, as for a batch past its 30 days. After the step
-     N reads no `code_scip_batches` row. Under the ClickHouse authority the tables, the
-     statements and the worker are N-1's. A rollback leaves the jobs, which N-1 does not
-     read: batches uploaded to N are uploaded again.
+     N reads no `code_scip_batches` row. With `document_object_store=s3` N keeps a new
+     job's parts in the document bucket under `<document_s3_prefix>-scip/`, each hash row
+     naming the put that stored its part (Postgres migration `088_job_part_hash_puts.sql`,
+     `put_id`); N-1 reads none of them. Under the ClickHouse authority the tables, the
+     statements and the worker are N-1's, with or without a bucket. A rollback leaves the
+     jobs and their objects, which N-1 does not read: batches uploaded to N are uploaded
+     again, and the bucket's lifecycle rule expires the objects.
 
 409. **A namespace's release keeps a bot's claim until its save of that bot has landed
      or stopped** (no migration, no stored form): N's release holds the claim of each
@@ -8249,7 +8254,74 @@ those tables in ClickHouse as before.
      and `tests/unit/test_mcp_session_runs.py` check N's side. The mixed-version gate
      does not check this rule.
 
-423. **A session erasure's audit rows around its ledger rows** (migration
+423. **Projection failures are jobs under the Postgres authority** (no migration): N records
+     a projection failure as a job of kind `projection_repair` in `loom.jobs`, its id the
+     failure id and its payload under each user it names (its writer, or the user of each
+     row a retirement names), an intent due 20 seconds later (a follow or owed-facts intent
+     10 minutes later), which its writer's flush withdraws first; the `projection_repair`
+     worker claims one due failure a statement, renews its lease while the replay runs, ends
+     the job by the outcome and sweeps the resolved jobs 30 days after they were resolved;
+     `ops.projection_failures.list`, `ops.projection_failures.resolve` and
+     `ops.projection_failures.retry` read and write the jobs, and a namespace's erasure
+     deletes them and a user's erasure takes out what names that user (the step
+     `pg_cell_jobs.delete`). N's first boot runs the step
+     `queue_carried:memory_projection_failures`, which copies the active and abandoned
+     failures from `loom.memory_projection_failures` at their ids and creation times, an
+     abandoned one failed with its reason, and then deletes every row of the ClickHouse
+     table but those in the namespace or naming a user of an unfinished erasure, which it
+     does not copy and that erasure's ClickHouse step deletes. The step refuses to run while
+     an unfinished erasure's scope cannot be read. N-1 records and replays in ClickHouse
+     alone, where N neither reads nor claims: N is the first release after 1.4, whose
+     upgrade is a full stop, so no N-1 process runs beside N. Under the ClickHouse authority
+     N records and replays in ClickHouse with the statements N-1 runs. A rollback is the
+     full stop's restore; N-1 ignores the jobs, so a failure recorded on N is not replayed
+     by N-1. `tests/unit/test_projection_repair_jobs.py` and
+     `tests/integration/test_projection_repairs_pg.py` check the paths; the mixed-version
+     gate does not check this rule.
+
+424. **The open conflicts a count answers in `open_conflicts`** (no migration): N answers
+     `conflicts.list` with `count_only`, and `conflicts.resolve`, with `open_conflicts`
+     beside `total`. `total` stays the conflicted rows; `open_conflicts` counts two
+     conflicted rows that name each other once, and a conflicted row that no conflicted row
+     names back once. N-1 answers no `open_conflicts`. N's dashboard counts its Conflicts
+     tab and the rail's badge from `open_conflicts`, and from `total` on an answer without
+     it, so while both builds serve, a count an N-1 replica answers shows conflicted rows,
+     up to twice the conflicts, until a later read reaches N. N-1's dashboard reads `total`
+     alone and shows rows. Nothing is written, so a rollback leaves nothing behind.
+     `tests/unit/test_conflict_pair_count_sql.py` checks N's count; the mixed-version gate
+     does not check this rule.
+425. **`/v1/health` says the deployment's policy mode** (`GET /v1/health`; no migration):
+     N answers `policy_mode` (`off`, `shadow` or `enforce`, from `LOOM_POLICY_MODE`), and
+     N's dashboard lists its Policies page only while the mode is `shadow` or `enforce`.
+     N-1 answers no such key, and N's dashboard reads a missing key as `off`: while both
+     builds serve, a dashboard whose health read reaches N-1 leaves Policies out of the
+     admin drawer, and its address still opens it. Nothing is stored, so a rollback
+     needs no step. `tests/unit/test_policy_gate.py` checks N's side. The mixed-version
+     gate does not check this rule.
+
+426. **A moved document is restored where it went, on N only** (`knowledge.restore`
+     reason `moved`, `moved_to` on the restore answer and on `knowledge.list`
+     `deleted_only` rows; no migration, no stored form): N answers a restore at an
+     address a move emptied with `moved` and restores nothing, and counts an address's
+     audit rows only from its tombstone, a move's row first. While both builds serve:
+     - N-1 restores a moved document where it was, so it stands live in both places, as
+       after a cut-off move; a move back or a delete of either copy settles it.
+     - N-1's deleted list counts the transport's row of a move in the source, which names
+       every document the call asked for, so a document a person deleted reads as moved
+       there, and a later delete call's row hides a move.
+     - N's dashboard and `loom docs deleted`, reading a list N-1 answered that calls a
+       person's delete `moved`, offer no Restore for that row; the list N answers, or a
+       `knowledge.restore` call, restores it.
+     - A dashboard bundle of N-1 answered by N toasts "was not restored: undefined" for
+       `moved`, which its refusal texts do not name; a reload loads N's bundle.
+     - A client built from a closed enum of reasons reads `moved` once regenerated; an
+       older Rust client fails to parse the restore answer that carries it.
+
+     A rollback leaves nothing behind. `tests/unit/test_knowledge_restore.py` and
+     `tests/unit/test_removal_events_sql.py` check N's side. The mixed-version gate does
+     not check this rule.
+
+427. **A session erasure's audit rows around its ledger rows** (migration
      `265_session_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
      from N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, another before the

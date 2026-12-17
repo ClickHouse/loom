@@ -549,6 +549,12 @@ def _document_uploaders(ch: Any, unfinished: Unfinished) -> Step:
     return blobs_boot.uploaders_step(ch, unfinished)
 
 
+def _memory_projection_failures(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import projection_repair_boot
+
+    return projection_repair_boot.mode_step(ch, unfinished)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order a boot runs
 # them: each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, importing its plane's module itself. The CLI refuses
@@ -579,6 +585,9 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
     "queue_carried:code_scip_batches": _code_scip_batches,
     "heads_copied:document_catalog": _document_catalog,
     "heads_copied:document_uploaders": _document_uploaders,
+    # The active and abandoned projection failures, then the ClickHouse rows deleted but for
+    # the unfinished erasures'.
+    "queue_carried:memory_projection_failures": _memory_projection_failures,
 }
 
 

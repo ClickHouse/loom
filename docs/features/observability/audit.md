@@ -275,8 +275,8 @@ async with Agent(org="acme", namespace="support", agent="auditor") as admin:
 ```
 
 The admin drawer's **Audit log** view reads the same op. It hides server events
-(`budget.violated`, `ratelimit.exceeded`, `worker.failed`) behind a toggle and shows the
-erasure roll-up beside the list.
+(`budget.violated`, `ratelimit.exceeded`, `worker.failed`) behind a toggle. Erasures are
+listed on the **Holds and erasures** page, beside the legal holds they wait on.
 
 To follow one request across the ledger and the audit trail:
 

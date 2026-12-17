@@ -109,7 +109,7 @@ export function ErasuresPanel() {
   // The email whose speaker erasures the table lists; '' lists every erasure.
   const [personEmail, setPersonEmail] = useState("");
   // Namespace admins see the words speaker erasures keep out, under the table.
-  const keptOutShown = useOpReason("erasure.suppressions_list", identity.namespace) === null;
+  const keptOutShown = useOpReason("erasure.suppressions_list", identity.namespace) === null && !!identity.namespace;
 
   const orgWide: ScopeKind[] = hasOrgAdminClaim(whoami) ? ["user_id"] : [];
   // With no namespace picked there is no namespace to name: only the org-wide scope is left.

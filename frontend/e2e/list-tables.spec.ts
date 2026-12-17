@@ -3,7 +3,7 @@ import { violations } from "./axe";
 import { codeReposFixture, dockAssistant, installApi } from "./fixtures";
 
 // The pages whose rows are columns of comparable fields are Click UI Tables (Runs, Users,
-// Agents, Audit log, Usage, the review queue, Health's workers); the long ones page with
+// Usage's Clients, Audit log, Usage, the review queue, Health's workers); the long ones page with
 // Click UI's Pagination bar or load more at the bottom. At desktop and phone width each
 // has rows, stays clean under axe, and never scrolls the page sideways (under 769 px Click
 // UI lays a table out as a list of cards).
@@ -375,7 +375,7 @@ async function withAdminRows(page: Page) {
 const ADMIN_COUNTS: [string, "search" | "group", string, string][] = [
   ["/admin/users", "group", "Filters and count", "1–50 of 60"],
   ["/admin/activity", "search", "Filter audit events", "30 events"],
-  ["/admin/agents", "group", "Time window and count", "2 clients"],
+  ["/admin/usage?tab=clients", "group", "Time window and count", "2 clients"],
   ["/admin/usage", "group", "Usage breakdown", "2 rows"],
   ["/admin/health", "group", "Workers status", "2 workers"],
 ];

@@ -133,7 +133,10 @@ Run it from your home directory, or another
 The installer starts Loom and ClickHouse, applies migrations and prints the dashboard URL:
 **http://localhost:7777/**; on a new install it then checks that a memory saves and reads
 back. On a terminal it also offers to connect Claude Code, Codex and the VS Code editor
-profile when it finds them and, on a new install, opens the dashboard. The image includes
+profile when it finds them and, on a new install, opens the dashboard. It says
+[adoption telemetry](./docs/features/observability/telemetry.md#self-hosted-adoption) is
+on before the server starts; `LOOM_ADOPTION_TELEMETRY_ENABLED=false` in front of
+`sh loom-install.sh` installs with it off. The image includes
 the server, workers, dashboard and Python, TypeScript and Go compiler indexers, plus the
 C++ one on `amd64`; TypeScript dependencies are prepared automatically.
 [Quickstart and pinned releases](./docs/getting-started/quickstart.md)
@@ -263,9 +266,12 @@ minutes: an installation UUID, the Loom, ClickHouse and Postgres versions and ho
 labels, request and active-user counts, and the email domains of namespace contact
 addresses with their activity. That domain activity feeds the public
 [adoption page](https://loom.clickhouse.com/adoption). Full email addresses, names,
-customer content and credentials are not sent. To turn it off, add
-`LOOM_ADOPTION_TELEMETRY_ENABLED=false` to `~/.loom/.env` and recreate the server
-(`docker compose --project-directory "$HOME/.loom" up -d --force-recreate loom`).
+customer content and credentials are not sent. The installer says so before the server
+starts. To install with it off, put `LOOM_ADOPTION_TELEMETRY_ENABLED=false` in front of
+`sh loom-install.sh`, which keeps it in `~/.loom/.env`. On a running install, add that
+line to `~/.loom/.env` and recreate the server
+(`docker compose --project-directory "$HOME/.loom" up -d --force-recreate loom`): running
+the install command again would also install the release it names.
 [What is sent and how to disable it](./docs/features/observability/telemetry.md#self-hosted-adoption).
 
 ### 2. Configure models and API keys

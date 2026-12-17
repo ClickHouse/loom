@@ -1,4 +1,4 @@
-import { act, render, screen, within } from "../test/rtl";
+import { act, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 
 /** The badge reads leave after paint + idle. This wait goes through the same `afterPaint`,
@@ -249,6 +249,50 @@ describe("Sidebar admin drawer", () => {
     expect(countNewAgents).not.toHaveBeenCalled();
   });
 
+  // Fails if the poll stops reading the deployment's policy mode: Policies would keep the
+  // listing the sign-in read gave it after an operator turns policies on or off.
+  it("lists Policies by the policy mode each poll reads, and keeps it when no answer comes", async () => {
+    let mode = "shadow";
+    let up = true;
+    let reads = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (!String(url).endsWith("/v1/health")) return new Response("{}", { status: 500 });
+        reads += 1;
+        return up
+          ? new Response(JSON.stringify({ policy_mode: mode }), { status: 200 })
+          : new Response("{}", { status: 500 });
+      }),
+    );
+    try {
+      seed({ ...viewer, roles: ["WRITER"] }, [row("team-a", "admin")]);
+      useStore.setState({ view: "admin:health", policiesOn: false });
+      render(<Sidebar />);
+      await painted();
+      await waitFor(() => expect(screen.getByRole("link", { name: "Policies" })).toBeInTheDocument());
+      // The next poll after the shared minute reads the mode again.
+      mode = "off";
+      invalidateShared("health");
+      act(() => useStore.setState({ whoami: { ...viewer, roles: ["WRITER"] } }));
+      await painted();
+      await waitFor(() => expect(screen.queryByRole("link", { name: "Policies" })).toBeNull());
+      // A failed read keeps the mode as it was.
+      up = false;
+      mode = "enforce";
+      useStore.setState({ policiesOn: true });
+      invalidateShared("health");
+      act(() => useStore.setState({ whoami: { ...viewer, roles: ["WRITER"] } }));
+      await painted();
+      await waitFor(() => expect(reads).toBe(3));
+      await act(async () => {});
+      expect(useStore.getState().policiesOn).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+      useStore.setState({ policiesOn: false });
+    }
+  });
+
   it("an admin claim polls even when list_mine failed", async () => {
     seed({ ...viewer, roles: ["ADMIN"] }, null);
     render(<Sidebar />);
@@ -260,16 +304,16 @@ describe("Sidebar admin drawer", () => {
 
   // A badge belongs to the namespace it was read for: a switch must not carry the previous
   // namespace's numbers onto the new one's entries, nor into its session cache.
-  it("a namespace switch reads the new namespace's agents count on its first read", async () => {
+  it("a namespace switch reads the new namespace's new-clients count on its first read", async () => {
     sessionStorage.clear();
     vi.mocked(countNewAgents).mockResolvedValueOnce(3).mockResolvedValueOnce(1);
     const admin: WhoAmI = { ...viewer, roles: ["WRITER"] };
     seed(admin, [row("team-a", "admin"), row("team-b", "admin")]);
-    useStore.setState({ view: "admin:agents" });
+    useStore.setState({ view: "admin:usage" });
     render(<Sidebar />);
     await painted();
-    expect(screen.getByRole("link", { name: /Agents/ })).toHaveTextContent("3");
-    // Two more reads in team-a; the agents count is asked only every fifth one.
+    expect(screen.getByRole("link", { name: /Usage/ })).toHaveTextContent("3");
+    // Two more reads in team-a; the new-clients count is asked only every fifth one.
     for (let i = 0; i < 2; i++) {
       act(() => useStore.setState({ whoami: { ...admin } }));
       await painted();
@@ -279,7 +323,7 @@ describe("Sidebar admin drawer", () => {
     await painted();
     expect(countNewAgents).toHaveBeenCalledTimes(2);
     expect(countNewAgents).toHaveBeenLastCalledWith(expect.objectContaining({ namespace: "team-b" }));
-    expect(screen.getByRole("link", { name: /Agents/ })).toHaveTextContent("1");
+    expect(screen.getByRole("link", { name: /Usage/ })).toHaveTextContent("1");
     const cached: unknown = JSON.parse(sessionStorage.getItem("loom_badge_v1:badges:dev/team-b") ?? "null");
     expect(cached).toMatchObject({ v: { newAgents: 1 } });
   });
@@ -324,6 +368,19 @@ describe("Sidebar admin drawer", () => {
     expect(countReview).toHaveBeenCalledTimes(1);
     expect(countReview).toHaveBeenCalledWith({ org: "dev", namespace: "team-a" }, { fresh: false });
     expect(screen.getByRole("link", { name: /Review queue/ })).toHaveTextContent("5");
+  });
+
+  // Fails when the badge counts conflicted rows: two rows that name each other are one
+  // conflict to decide.
+  it("counts open conflicts in pairs, not rows", async () => {
+    sessionStorage.clear();
+    vi.mocked(countReview).mockResolvedValueOnce({ total: 6, open_conflicts: 3, proposals: 0 });
+    seed({ ...viewer, roles: ["WRITER"] }, [row("team-a", "admin")]);
+    useStore.setState({ view: "admin:health" });
+    render(<Sidebar />);
+    await painted();
+    expect(screen.getByRole("link", { name: /Review queue/ })).toHaveTextContent("3");
+    expect(useStore.getState().adminBadges?.conflicts).toBe(3);
   });
 
   it("shows proposals waiting alone, with no open conflict", async () => {
@@ -625,7 +682,7 @@ describe("the admin list on every width", () => {
     render(<MobileNav />);
     await userEvent.setup().click(screen.getByRole("button", { name: "More" }));
     const sheet = await screen.findByRole("dialog", { name: "More" });
-    const admin = within(sheet).getAllByRole("navigation", { name: /^(Review|Observe|Access|Deployment)$/ });
+    const admin = within(sheet).getAllByRole("navigation", { name: /^(Rules|Observe|Access|Deployment)$/ });
     expect(admin.flatMap(hrefs)).toEqual(sidebar);
     const context = within(sheet).getByRole("navigation", { name: "Context" });
     expect(within(context).getByRole("link", { name: /Review queue/ })).toHaveTextContent("3");
@@ -703,16 +760,24 @@ describe("the admin list on every width", () => {
     expect(screen.getByRole("link", { name: /Review queue/ })).not.toHaveTextContent("3");
   });
 
-  it("draws Usage's warning dot and the Agents count on the More sheet", async () => {
+  // Over the cap, Usage draws the warning dot; under it, the count of the clients new in the
+  // last 24 hours, with the count's name.
+  it("draws Usage's warning dot or its new-clients count on the More sheet", async () => {
     seed({ ...viewer, roles: ["WRITER"] }, [row("team-a", "admin")]);
     useStore.setState({ adminBadges: { conflicts: null, overCap: true, newAgents: 2 } });
-    render(<MobileNav />);
-    await userEvent.setup().click(screen.getByRole("button", { name: "More" }));
-    const sheet = await screen.findByRole("dialog", { name: "More" });
-    const admin = within(sheet).getByRole("navigation", { name: "Observe" });
-    const usage = within(admin).getByRole("link", { name: /Usage/ });
+    const { unmount } = render(<MobileNav />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "More" }));
+    const observe = async () =>
+      within(await screen.findByRole("dialog", { name: "More" })).getByRole("navigation", { name: "Observe" });
+    const usage = within(await observe()).getByRole("link", { name: /Usage/ });
     expect(within(usage).getByRole("img", { name: "Attention required" })).toBeInTheDocument();
-    expect(within(admin).getByRole("link", { name: /Agents/ })).toHaveTextContent("2");
+    unmount();
+    useStore.setState({ adminBadges: { conflicts: null, overCap: false, newAgents: 2 } });
+    render(<MobileNav />);
+    await user.click(screen.getByRole("button", { name: "More" }));
+    expect(within(await observe()).getByRole("link", { name: /Usage/ })).toHaveTextContent("2");
+    expect(screen.getByRole("img", { name: "2 clients new in the last 24 hours" })).toBeInTheDocument();
   });
 
   it("writes nothing once unmounted while a read is out", async () => {
@@ -753,7 +818,7 @@ describe("the admin list on every width", () => {
     expect(screen.getByRole("link", { name: /Review queue/ })).not.toHaveTextContent("3");
     await act(async () => settle(2));
     expect(screen.getByRole("link", { name: /Review queue/ })).toHaveTextContent("3");
-    expect(screen.getByRole("link", { name: /Agents/ })).toHaveTextContent("2");
+    expect(screen.getByRole("link", { name: /Usage/ })).toHaveTextContent("2");
   });
 });
 

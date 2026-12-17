@@ -465,6 +465,9 @@ async def health(
         # Who sees a run's presence outside its namespace (`maintainers`, `readers`,
         # `off`), for a coding plugin's notice; a plugin reads a missing key as `off`.
         "run_presence_scope": settings.run_presence_scope,
+        # Whether history policies are checked (`off`, `shadow`, `enforce`): the dashboard
+        # lists its Policies page only while they are; a missing key (an older server) is off.
+        "policy_mode": str(settings.policy_mode),
         **prov,
     }
     if pg.enabled():

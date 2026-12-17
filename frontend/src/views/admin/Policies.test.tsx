@@ -74,6 +74,23 @@ describe("Policies mode badge", () => {
   });
 });
 
+// Fails if a deployment that checks no rule shows rules, a dry run and a ledger that do
+// nothing, or does not say how an operator turns policies on.
+describe("Policies while the deployment's mode is off", () => {
+  it("says policies are off and how an operator turns them on, in place of the rules", async () => {
+    vi.mocked(api.listPolicies).mockResolvedValueOnce({ rules: [], mode: "off" });
+    render(<Policies />);
+    const note = await screen.findByText(/Policies are off on this deployment/);
+    expect(note).toHaveTextContent(
+      "Policies are off on this deployment: rules are stored but never checked. To turn them on, an operator sets LOOM_POLICY_MODE to shadow, which records what a rule would block without blocking it, or to enforce, which blocks it.",
+    );
+    expect(screen.getByText("mode: off")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add rule" })).toBeNull();
+    expect(screen.queryByText("0 rules")).toBeNull();
+    expect(screen.queryByText("Dry run")).toBeNull();
+  });
+});
+
 describe("Policies condition summary", () => {
   it("reads an array where a condition node or args_equal belongs as not an object", async () => {
     vi.mocked(api.listPolicies).mockResolvedValueOnce({
