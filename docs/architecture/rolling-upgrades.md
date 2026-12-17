@@ -48,8 +48,9 @@ once Postgres holds them, so a step cut short reads only the keys not yet moved.
 signing keys are copied, their ClickHouse rows are deleted, so no key sealed under a root a
 later reseal retires stays where the reseal no longer reaches. The conversation threads are
 copied once too, by `loom migrate` or that boot, into Postgres heads that ClickHouse's table
-then projects (`server/knowledge/app/threads_boot.py`). ClickHouse-only reads and writes
-those tables in ClickHouse as before.
+then projects (`server/knowledge/app/threads_boot.py`). Service-account tokens and bots are
+copied whole, revoked and disabled ones too, since a revocation still reaches what their
+tokens made. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 ## The rules
 
@@ -6538,7 +6539,7 @@ those tables in ClickHouse as before.
      process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names sixteen steps:
+     the start runs them first. N names nineteen steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `tasks_copied`, which copies the live tasks and empties the lease KeeperMap
@@ -6554,16 +6555,20 @@ those tables in ClickHouse as before.
      the root's record into Postgres and deletes the copied rows from ClickHouse,
      `heads_copied:working_memory`, which copies the live working-memory blocks and keeps
      the ClickHouse table (rule 410), `queue_carried:code_scip_batches`, which carries the
-     compiler-tier batches still to apply (rule 408), `heads_copied:document_catalog` and
+     compiler-tier batches still to apply (rule 408), `table_copied:service_accounts` and
+     `table_copied:machine_identities`, which copy every service-account token and bot into
+     Postgres, revoked and disabled ones too, `heads_copied:document_catalog` and
      `heads_copied:document_uploaders`, the document catalog's and upload records' copies
-     (rule 417), and `queue_carried:memory_projection_failures`, which copies the active and
-     abandoned projection failures (rule 423). A step may be added only by a release whose
-     upgrade is a full stop: a process of the build before it would run sagas while the step
-     copies. N is the first release after 1.4, whose upgrade is a full stop, so no N-1
-     process runs beside N's first boot. Under the ClickHouse authority N runs no step and
-     reads no record. A rollback is the full stop's restore; N-1 ignores the table.
-     `tests/unit/test_mode_steps.py` and `tests/integration/test_mode_steps_pg.py` check the
-     steps and the gate; the mixed-version gate does not check this rule.
+     (rule 417), `queue_carried:memory_projection_failures`, which copies the active and
+     abandoned projection failures (rule 423), and `queue_carried:memory_webhook_outbox`,
+     which copies the webhook events of the last 3 days not yet delivered (rule 432). A step
+     may be added only by a release whose upgrade is a full stop: a process of the build
+     before it would run sagas while the step copies. N is the first release after 1.4,
+     whose upgrade is a full stop, so no N-1 process runs beside N's first boot. Under the
+     ClickHouse authority N runs no step and reads no record. A rollback is the full stop's
+     restore; N-1 ignores the table. `tests/unit/test_mode_steps.py` and
+     `tests/integration/test_mode_steps_pg.py` check the steps and the gate; the
+     mixed-version gate does not check this rule.
 
 336. **Decision marks and `rests_on` links are read before they are written** (migration
      `255_decision_mark_cause.sql`): the migration appends `decision` to the mark `cause`
@@ -7889,6 +7894,16 @@ those tables in ClickHouse as before.
      written as an escape, and as `(name not shown)` when the pair cannot be listed or
      its quoted form is past the same bound; N-1 names it bare and always. N words the
      refusal of a claim capped at its subject's grant `the reach of this token on …`.
+     The role refusals of the operations the
+     [error reference](../reference/errors.md#the-error-envelope-over-http) names
+     read as the gates' do: N writes the org and namespace of its check, a
+     namespace alone, the caller and the session id of `conversation.delete` quoted or
+     as `(name not shown)`, N-1 bare or as `repr` writes them, with the same codes,
+     statuses and fields; N words the refusal of a schedule whose owner lost access
+     `the grants of its owner` and `the claims of a token`. N's refusal of a code
+     operation that checks several namespaces at once gives the count of the refused
+     namespaces when they cannot be listed together, where N-1 lists them. N's code or
+     tracker index refusal over MCP writes the token's subject quoted, N-1 bare.
      `IDENTITY_INCOMPLETE`, `RATE_LIMITED`, `UNKNOWN_BRANCH`, the refusal of branches
      that could not be checked and the transports' own errors that quote a name the
      caller sent read the same on both builds for a name that can be listed, holds no
@@ -7901,8 +7916,9 @@ those tables in ClickHouse as before.
      never the words. The ledger row's error text is built from the text each build
      answers, within the same 200 characters, so the same refused call can read
      differently on the two builds. No fleet gate, and a rollback leaves nothing
-     behind. `tests/unit/test_refusal_scope_names.py` checks N's answers. The
-     mixed-version gate does not check this rule.
+     behind. `tests/unit/test_refusal_scope_names.py` and
+     `tests/unit/test_handler_refusal_names.py` check N's answers. The mixed-version
+     gate does not check this rule.
 
 406. **The conflict resolver releases a distilled event's pairs** (no migration: a new
      value of `memory_embeddings.conflict_checked_at`): N never judges an event
@@ -8485,7 +8501,22 @@ those tables in ClickHouse as before.
      `tests/integration/test_webhook_jobs_pg.py` check the paths; the mixed-version gate
      does not check this rule.
 
-433. **A delegated token's default asks the gate about a candidate when its pick reaches
+433. **The marked calls a `breadth_within` leaf keyed by agent, user or session reads**
+     (no migration, no stored form): on N such a leaf is unknown when the trace of the
+     rule's namespace holds a marked call in the leaf's window, among its operations
+     where it names any, under the label the judged call's exposure rows carry or under
+     the label the call's ledger row is filed under, and for a call judged in its
+     handler under the label its ledger row is filed under alone; where the two are
+     equal the leaf reads one label. An enforcing rule then refuses the call, a read
+     included, with 403 `POLICY_FORBIDDEN` and the reason
+     `protected history unavailable`, and a shadow rule records the reason. A call is
+     judged by the build of the replica it reaches, so this holds for every call once
+     every replica runs N, and while two builds serve one call can be refused by one
+     replica and served by another. Nothing is stored in a new shape, and a rollback
+     needs no step. `tests/unit/test_policy_breadth.py` checks N's side; the
+     mixed-version gate does not check this rule.
+
+434. **A delegated token's default asks the gate about a candidate when its pick reaches
      it** (no migration): for a token with a creator, N-1 asks the gate about every
      candidate of the default (the token's named claims and, under `*`, each namespace
      its creator holds a live grant on) at viewer, and about each one it reads at writer,

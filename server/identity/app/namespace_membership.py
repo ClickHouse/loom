@@ -17,6 +17,7 @@ from server.auth.grant_claims import admins_change, grant_change
 from server.auth.sharing import collection_kind, is_collection, owns_personal
 from server.core.ch import get_client, own_write_reads
 from server.core.grant_sql import LIVE_GRANT
+from server.core.listed_names import quoted_name
 from server.identity.api.models import (
     NamespaceCancelRequestInput,
     NamespaceCancelRequestOutput,
@@ -224,7 +225,8 @@ async def _join(
         raise ValidationError(ceiling, code="ROLE_CEILING")
     if decision == "closed":
         raise AuthInsufficientError(
-            f"namespace {input.namespace!r} is closed to self-join; ask an admin for a grant",
+            f"namespace {quoted_name(input.namespace)} is closed to self-join; "
+            "ask an admin for a grant",
             join_policy=policy,
         )
     # A restricted namespace grants nothing by itself, whatever its rule says.

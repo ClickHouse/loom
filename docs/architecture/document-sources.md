@@ -2034,7 +2034,9 @@ History predicates cannot use a marked call's outcome or projected arguments. A
 potentially matching marked event in a rule's identity, operation and time scope makes
 that leaf unknown before success or argument filters run. This includes an unresolved
 argument reference and a negated condition. Breadth rules check marked participation
-under the same principal pin because marked reads write no exposure row. The compiler
+because marked reads write no exposure row: a leaf keyed by `actor` under the same
+principal pin, and a leaf keyed by agent, user or session under the label the judged
+call's exposure rows carry and the label its ledger row is filed under. The compiler
 reads coarse participation and the ordinary aggregate in one statement. Protected
 unknown carries one fixed reason and no count or timestamp; every affected enforcing
 operation refuses, reads included. Shadow rules retain their non-enforcing behavior.
