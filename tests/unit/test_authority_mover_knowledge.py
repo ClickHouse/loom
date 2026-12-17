@@ -249,9 +249,9 @@ async def test_a_key_too_long_for_an_index_refuses_naming_the_rows_that_can_be_i
     ]
     assert mover.overlong(("o", "n"), rows) == named
     then = (
-        "delete the document under the ClickHouse authority, and change or remove a source "
-        "that writes it there (to keep it, add it first at another address, with a key that "
-        "fits)"
+        "to keep the document, add it first at another address with a key that fits; then "
+        "change or remove a source that writes it there, and delete it under the ClickHouse "
+        "authority once no legal hold keeps it"
     )
     error = 'index row size 2720 exceeds btree version 4 maximum 2704 for index "k"'
     key = "a document's key is longer than a Postgres index entry holds"
@@ -675,11 +675,14 @@ async def test_a_refusal_key_too_long_for_an_index_refuses_naming_the_org_and_th
     with pytest.raises(mover.Refused) as refused:
         await mover.copy_refusals(ch, "o", {}, 1, mover.ServerPin())
     text = str(refused.value)
-    assert text.startswith("org o: index row size 2912"), text
-    named = f"identity {'s' * 100!r} of user {'u' * 100!r} (2,605 bytes of index text)"
+    error = 'index row size 2912 exceeds btree version 4 maximum 2704 for index "k"'
     key = "a refusal's key is longer than a Postgres index entry holds"
-    assert f"; {key}; it is among {named}; the Postgres authority cannot keep it" in text, text
-    assert "2,600 bytes" not in text
+    named = f"identity {'s' * 100!r} of user {'u' * 100!r} (2,605 bytes of index text)"
+    kept = (
+        "the Postgres authority cannot keep it, and only the org's deletion removes a refusal, so "
+        "the deployment stays on the ClickHouse authority while it stands"
+    )
+    assert text == f"org o: {error}; {key}; it is among {named}; {kept}", text
 
 
 @needs_clickhouse
