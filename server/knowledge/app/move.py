@@ -427,8 +427,8 @@ async def _claimed(
     except BaseException as e:  # a cancel too: a copy whose source stays live goes
         if copy is not None:
             await _take_back_held(copy)
-            # Unread waiting erasures count as one owed; of a cancel or another failure
-            # nothing says an erasure is owed, so it requests no reset.
+            # Unread waiting erasures count as an erasure owed. A cancel or another
+            # failure requests no reset: nothing says an erasure is owed.
             if isinstance(e, HoldsUnreadableError):
                 await chunk_writes.reset_after_erasure(org, dst)
         raise
