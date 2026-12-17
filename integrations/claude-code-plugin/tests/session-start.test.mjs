@@ -2867,10 +2867,10 @@ test("a sentence in place of a bundle stays in a primer cut to what Claude Code 
   }
 });
 
-/** A pack at its fullest: the home sections at the default 1,200-token budget, the
+/** A pack past the limit: the home sections at the default 1,200-token budget, the
  *  pins of the namespaces the user took up, three guides of 2,000 characters each and
  *  the taken-up namespaces' rows. */
-function fullestPack() {
+function packPastTheLimit() {
   const rows = (name, chars) =>
     Array.from({ length: chars / 160 }, (_, i) => `- [${name}:${i}] ${"word ".repeat(40)}`.slice(0, 160)).join("\n");
   const guide = (ns) =>
@@ -2885,7 +2885,7 @@ function fullestPack() {
 }
 
 test("a primer past what Claude Code shows whole loses whole trailing lines of its pack and says so", () => {
-  const rendered = fullestPack();
+  const rendered = packPastTheLimit();
   assert.ok(rendered.length > PRIMER_TEXT_MAX, String(rendered.length));
   const out = renderPrimer({ project: "app", rendered });
   assert.ok(out.length <= PRIMER_TEXT_MAX, String(out.length));
@@ -2914,8 +2914,17 @@ test("a primer of non-ASCII text is cut to the limit in UTF-8 bytes, as Codex co
   assert.ok(out.endsWith(`">\n\n${PRIMER_CUT_LINE}\n`), out.slice(-200));
 });
 
+test("a primer whose own lines already pass the limit keeps its memory primer whole", () => {
+  // No cut of the memory primer brings it under: the host spills the text, memory included.
+  const parts = { project: "app", rendered: "Deploys go out on Tuesdays.", codeBlock: "x".repeat(11000) };
+  const out = renderPrimer(parts);
+  assert.ok(Buffer.byteLength(out) > PRIMER_TEXT_MAX);
+  assert.match(out, /<loom-recalled-data [^\n]+\n[^\n]+\nDeploys go out on Tuesdays\.\n<\/loom-recalled-data /);
+  assert.equal(out.includes(PRIMER_CUT_LINE), false);
+});
+
 test("a primer within what Claude Code shows whole is not cut", () => {
-  const rendered = fullestPack().slice(0, 6000);
+  const rendered = packPastTheLimit().slice(0, 6000);
   const out = renderPrimer({ project: "app", rendered, recordingLine: "Recording is on." });
   assert.ok(out.length <= PRIMER_TEXT_MAX, String(out.length));
   assert.equal(out.includes(PRIMER_CUT_LINE), false);

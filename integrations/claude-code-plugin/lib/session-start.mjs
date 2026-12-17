@@ -222,7 +222,8 @@ export function repoTagLine(repo, { ownEntry = false } = {}) {
  * gives way to BUNDLE_PAST_TEXT_LINE; a sentence no longer than that line, which
  * stands in for a bundle, stays. A primer still past PRIMER_TEXT_MAX loses whole
  * trailing lines of the pack text, the same way, and PRIMER_CUT_LINE follows the
- * block: the hook's own lines are kept whole.
+ * block: the hook's own lines are kept whole. When those lines alone pass it, no
+ * cut brings the text under, and it is printed uncut.
  */
 export function renderPrimer(parts) {
   const text = primerText(parts);
@@ -267,6 +268,8 @@ function primerText({
     dropLastLine(packLines);
     text = render(packLines.join("\n"));
   }
+  // Lines that pass the limit with no memory primer: no cut of it brings the text under.
+  if (Buffer.byteLength(render("", attention, PRIMER_CUT_LINE)) > textMax) return text;
   while (packLines.length && Buffer.byteLength(text) > textMax) {
     dropLastLine(packLines);
     text = render(packLines.join("\n"), attention, PRIMER_CUT_LINE);
@@ -555,8 +558,8 @@ export function groupsLine(status) {
 // Not a setting: Claude Code shows a hook's text whole up to 10,000 characters
 // and a longer one only as a saved file and its first 2,000 (bench/agent_arms.py
 // HOOK_PREVIEW_CHARS); Codex spills hook text over 2,500 tokens, about 4 bytes
-// each, to a file. renderPrimer holds the primer within it in UTF-8 bytes, which
-// are never fewer than its characters.
+// each, to a file. renderPrimer cuts the memory primer to keep the text within it,
+// counted in UTF-8 bytes, which are never fewer than its characters, when a cut can.
 export const PRIMER_TEXT_MAX = 10_000;
 
 /** The line after a memory primer cut to PRIMER_TEXT_MAX, under a prefix the server
