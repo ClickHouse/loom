@@ -5577,6 +5577,36 @@ The reporter, the read checks, the states and their erasure are in
 reports, facts or documents records the investigation as a
 [correction](../architecture/corrections.md) with `knowledge.corrections.open`.
 
+### Asking to remove a meeting, a thread or your words
+
+A person who reads a meeting transcript, a chat thread or a decision mined from one asks
+the namespace's admins to remove it with `knowledge.reports.request_removal`, which takes
+the viewer role: `remove_what` `item` keeps the meeting or thread out of Loom, and
+`my_words` removes the requester's words from it. The target is the item's address, a
+Slack or Drive link to it, or a decision's memory id, read as the caller reads it; one
+they cannot read answers as not found. The request is a report of kind `remove`, and it
+reaches the admins with the requester's name and verified email. Asking again returns
+the same request, and a declined one opens again with the new note.
+
+An admin resolves it with what was done, sent as `resolution_action` on
+`knowledge.reports.update`: `excluded`, `deleted_for_good`, `rule_added` (with the rule's
+id) or `speaker_erasure` (with the erasure's id), or declines it with a reason the
+requester reads. A request reads `taken` until what was done has finished: the item is
+removed, or the erasure completes with nothing waiting on a legal hold. A speaker erasure
+started with `report_id` takes the request until it finishes. The requester reads what
+was done in **Reports you filed**, and never reads why it waits
+([removal requests](../architecture/knowledge-reports.md#removal-requests)).
+
+From a terminal, `loom reports request-removal --namespace <ns> --document <address or
+link> --remove my_words` files a request (`--memory-id` for a decision, `--note` for the
+admins), `loom reports resolve <id> --namespace <ns> --removal rule_added --removal-ref
+r_12` records what was done, `loom reports dismiss <id> --namespace <ns> --reason ...` on
+a removal request declines it, and `loom erasure speaker erase --report <id>` starts a
+speaker erasure that answers one. In the dashboard, **Ask to remove…** sits in the
+Library's preview of the namespace's own copy of a meeting or a thread, in the row menu
+of a transcript of one of the namespace's recording sources and of a Slack thread, and in
+a decision's **More** menu.
+
 ## Settings
 
 | Setting                                                                                                                                                                            | Effect                                                                                                                                                                                                                                                                                |

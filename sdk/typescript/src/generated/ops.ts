@@ -4609,6 +4609,7 @@ export interface CuratorReports {
   missing?: number;
   incorrect?: number;
   outdated?: number;
+  remove?: number;
   oldest_at?: string | null;
   documents?: CuratorReportedDocument[];
   not_listed?: number;
@@ -5327,6 +5328,8 @@ export interface ErasureRequestInput {
   preview_sha256?: string;
   /** The request's ticket id, shown in erasure.list and erasure.status; never a name or an email. */
   reference?: string;
+  /** For scope_type speaker: the removal request this erasure answers; it reads taken until the erasure finishes. Refused for every other scope. */
+  report_id?: string;
 }
 
 export interface ErasureStepResult {
@@ -8726,7 +8729,7 @@ export interface KnowledgeReportsGetInput {
 export interface KnowledgeReportDetail {
   report_id: string;
   version: number;
-  kind: "missing" | "incorrect" | "outdated";
+  kind: "missing" | "incorrect" | "outdated" | "remove";
   state: "open" | "taken" | "needs_evidence" | "resolved" | "dismissed";
   target_kind?: "" | "memory" | "document";
   target_key?: string;
@@ -8736,6 +8739,10 @@ export interface KnowledgeReportDetail {
   assignee?: string;
   created_at: string; // date-time
   updated_at: string; // date-time
+  /** For a removal request: item (the meeting or thread) or my_words. */
+  remove_what?: string;
+  /** For a removal request: what was done, or why it was declined; none while nothing was. */
+  resolution_action?: ResolutionActionWire | null;
   target_changed?: boolean;
   problem: string;
   suggested_correction?: string;
@@ -8762,6 +8769,19 @@ export interface KnowledgeReportDetail {
   target_session_id?: string;
   /** For a report with no target: the search its reporter named; none when they named none. */
   search?: KnowledgeReportSearchServed | null;
+  /** To the namespace's admins, for a removal request: the reporter's verified email; empty when they have none. */
+  requester_email?: string;
+  /** To the namespace's admins, for a removal request about a decision: the address of the meeting or thread it cites; empty when it cites none. */
+  cited_document?: string;
+}
+
+export interface ResolutionActionWire {
+  /** excluded (out of Loom's reads, restorable), deleted_for_good (a document rule), rule_added (a meeting or thread rule), speaker_erasure, or declined. */
+  kind: "excluded" | "deleted_for_good" | "rule_added" | "speaker_erasure" | "declined";
+  /** The rule id (r_<n>) for rule_added and, optionally, deleted_for_good; the erasure id for speaker_erasure; empty otherwise. */
+  ref?: string;
+  /** For declined: why, shown to the requester. */
+  reason?: string;
 }
 
 export interface KnowledgeReportSearchServed {
@@ -8795,7 +8815,7 @@ export interface KnowledgeReportsListInput {
   org: string;
   namespace: string;
   states?: Array<"open" | "taken" | "needs_evidence" | "resolved" | "dismissed">;
-  kinds?: Array<"missing" | "incorrect" | "outdated">;
+  kinds?: Array<"missing" | "incorrect" | "outdated" | "remove">;
   target_kind?: "" | "memory" | "document";
   target_key?: string;
   assignee?: string;
@@ -8814,7 +8834,7 @@ export interface KnowledgeReportsListInput {
 export interface KnowledgeReport {
   report_id: string;
   version: number;
-  kind: "missing" | "incorrect" | "outdated";
+  kind: "missing" | "incorrect" | "outdated" | "remove";
   state: "open" | "taken" | "needs_evidence" | "resolved" | "dismissed";
   target_kind?: "" | "memory" | "document";
   target_key?: string;
@@ -8824,6 +8844,10 @@ export interface KnowledgeReport {
   assignee?: string;
   created_at: string; // date-time
   updated_at: string; // date-time
+  /** For a removal request: item (the meeting or thread) or my_words. */
+  remove_what?: string;
+  /** For a removal request: what was done, or why it was declined; none while nothing was. */
+  resolution_action?: ResolutionActionWire | null;
 }
 
 export interface KnowledgeReportTarget {
@@ -8851,6 +8875,28 @@ export interface KnowledgeReportsListOutput {
   targets?: KnowledgeReportTarget[];
   /** True when more reports, or with `group_by` more reported revisions, match than `limit`; narrow the filters to see the rest. */
   truncated?: boolean;
+}
+
+export interface RemovalTarget {
+  /** A transcript's or thread's address, or a Slack or Drive link to it. */
+  source_uri?: string;
+  /** A discussion decision's memory id. */
+  memory_id?: string;
+}
+
+export interface KnowledgeReportsRequestRemovalInput {
+  org: string;
+  namespace: string;
+  target: RemovalTarget;
+  /** item keeps the meeting or thread out of Loom; my_words removes your words from it. */
+  remove_what: "item" | "my_words";
+  /** An optional note for the admins. */
+  note?: string;
+}
+
+export interface KnowledgeReportsRequestRemovalOutput {
+  report_id: string;
+  state: "open" | "taken" | "needs_evidence" | "resolved" | "dismissed";
 }
 
 export interface KnowledgeReportSearch {
@@ -8928,6 +8974,8 @@ export interface KnowledgeReportsUpdateInput {
   resolution_key?: string;
   /** With resolution_kind memory: the agent the row is stored under. */
   resolution_agent?: string;
+  /** For a removal request: what was done; resolves it with no revision. Kind declined goes with action dismiss. */
+  resolution_action?: ResolutionActionWire | null;
   /** Report ids to link. */
   related?: string[];
   /** Refuse when the report changed since this version. */
@@ -20538,6 +20586,7 @@ export type OpName =
   | "knowledge.reports.evidence"
   | "knowledge.reports.get"
   | "knowledge.reports.list"
+  | "knowledge.reports.request_removal"
   | "knowledge.reports.submit"
   | "knowledge.reports.update"
   | "knowledge.restore"
@@ -21083,6 +21132,7 @@ export interface OpMap {
   "knowledge.reports.evidence": { input: KnowledgeReportsEvidenceInput; output: KnowledgeReportsEvidenceOutput };
   "knowledge.reports.get": { input: KnowledgeReportsGetInput; output: KnowledgeReportsGetOutput };
   "knowledge.reports.list": { input: KnowledgeReportsListInput; output: KnowledgeReportsListOutput };
+  "knowledge.reports.request_removal": { input: KnowledgeReportsRequestRemovalInput; output: KnowledgeReportsRequestRemovalOutput };
   "knowledge.reports.submit": { input: KnowledgeReportsSubmitInput; output: KnowledgeReportsSubmitOutput };
   "knowledge.reports.update": { input: KnowledgeReportsUpdateInput; output: KnowledgeReportsUpdateOutput };
   "knowledge.restore": { input: KnowledgeRestoreInput; output: KnowledgeRestoreOutput };
@@ -21628,6 +21678,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.reports.evidence", group: "knowledge", method: "reportsEvidence", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "knowledge.reports.get", group: "knowledge", method: "reportsGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: true },
   { name: "knowledge.reports.list", group: "knowledge", method: "reportsList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
+  { name: "knowledge.reports.request_removal", group: "knowledge", method: "reportsRequestRemoval", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.reports.submit", group: "knowledge", method: "reportsSubmit", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.reports.update", group: "knowledge", method: "reportsUpdate", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "knowledge.restore", group: "knowledge", method: "restore", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false, clientTimeoutMs: 300000 },

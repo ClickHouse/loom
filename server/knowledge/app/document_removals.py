@@ -17,6 +17,7 @@ from typing import Any
 
 from server.core.datetimes import utc_now
 from server.core.errors import HoldsUnreadableError, LegalHoldError
+from server.core.logging_config import log_value
 from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeBulkDeleteInput
 from server.knowledge.app import document_state, legal_holds, writes
@@ -69,6 +70,8 @@ MAX_ADDRESSES = 1000  # not a setting: the addresses one removal call takes
 MAX_CANDIDATES = 10_000  # not a setting: the addresses one candidate count takes
 TOMBSTONE_PAGE = 500  # not a setting: the addresses one bulk delete names
 REVIEW_ROUTE = "internal:privacy-removal"  # the document's owner removes it: never refused
+# The states a record settles a removal request in: done, or no longer pending.
+_SETTLING_STATES = frozenset({"removed", "purged", "cancelled"})
 
 
 @dataclass(slots=True)
@@ -254,6 +257,9 @@ async def privacy_remove(
         pass_id=pass_id,
         actor=actor,
     )
+    await _after_removals(
+        org, namespace, [store.removal(r) for r in rows if r["state"] == "removed"]
+    )
     return result
 
 
@@ -388,10 +394,12 @@ async def cancel_candidates(org: str, namespace: str, change_id: str) -> int:
     while page := await store.removals_where(
         org, namespace, state="candidate", change_id=change_id, limit=store.WHERE_MAX
     ):
-        cancelled += len(
-            await store.rewrite(
-                org, namespace, page, state="cancelled", hold_ids=None, pass_id=None
-            )
+        written = await store.rewrite(
+            org, namespace, page, state="cancelled", hold_ids=None, pass_id=None
+        )
+        cancelled += len(written)
+        await _after_removals(
+            org, namespace, [r for r in page if (r.address_sha256, r.removal_id) in written]
         )
         if len(page) < store.WHERE_MAX:
             break
@@ -478,7 +486,28 @@ async def set_state(
         hold_ids=list(hold_ids) if state == "deferred" else None,
         pass_id=pass_id or None,
     )
-    return [r for r in removals if (r.address_sha256, r.removal_id) in written]
+    changed = [r for r in removals if (r.address_sha256, r.removal_id) in written]
+    if state in _SETTLING_STATES:
+        await _after_removals(org, namespace, changed)
+    return changed
+
+
+async def _after_removals(org: str, namespace: str, removals: Sequence[Removal]) -> None:
+    """The removal requests waiting on these records settle
+    (`removal_requests.after_removals`). A failure is logged: the removal stands."""
+    if not removals:
+        return
+    from server.knowledge.app import removal_requests  # in-body: it imports this module
+
+    try:
+        await removal_requests.after_removals(org, namespace, removals)
+    except Exception as e:  # noqa: BLE001 — a document removal never fails on its report
+        log.warning(
+            "removal requests on %d records of %s not settled: %s",
+            len(removals),
+            log_value(namespace),
+            type(e).__name__,
+        )
 
 
 async def defer_restorable(

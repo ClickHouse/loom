@@ -331,7 +331,8 @@ async def _abandon(
     ABANDONED_REASON_PREFIX. The checkpoint lands last because it is what
     stops `list_unabandoned_exhausted` from returning the saga: a failure
     between the two re-runs both next pass (an audit row may repeat; one is
-    never missing)."""
+    never missing). A speaker saga then hands back the removal requests it took
+    (`speaker_saga.after_abandoned`)."""
     from server.erasure.app.saga import (
         RECOVERY_WORKER_ACTOR,
         audit_namespace,
@@ -392,6 +393,10 @@ async def _abandon(
             await pg_ledger.abandon(str(row["org"]), erasure_id, abandoned_at)
         except Exception as e:  # noqa: BLE001 — `pg_ledger.backfill` copies it next pass
             pass_context.note_failure(e, "erasure.ledger")
+    if row["scope_type"] == "speaker":
+        from server.erasure.app import speaker_saga
+
+        await speaker_saga.after_abandoned(str(row["org"]), erasure_id)
 
 
 __all__ = ["RecoveryConfig", "RecoveryResult", "run_pass"]

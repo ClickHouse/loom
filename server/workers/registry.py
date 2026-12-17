@@ -951,6 +951,16 @@ _WORKERS: tuple[_Worker, ...] = (
         "task_lease_sweep_interval_seconds",
         idle_interval="task_lease_sweep_idle_interval_seconds",
     ),
+    # Always on under the Postgres authority: sends the task events committed in
+    # loom.task_outbox to ClickHouse. Every task event cursor waits at its scope's oldest
+    # event not sent, so there is no switch that would stop them all.
+    _Worker(
+        "task_event_send",
+        "server.tasks.workers.task_event_send",
+        None,
+        "task_event_send_interval_seconds",
+        runs_under="postgres",
+    ),
     # oauth_signin_state_sweep: always-on; drops loom.oauth_signin_state keys past
     # their credential's expiry.
     _Worker(
@@ -1413,6 +1423,10 @@ ORG_PICKS: dict[str, OrgPicks] = {
         ("server.tasks.app.sweep.sweep_once", "server.tasks.app.sweep.reconcile_leases"),
     ),
     "mcp_session_run_sweep": _picks("server.tasks.app.run._close_each"),
+    "task_event_send": _picks(
+        "server.tasks.store.pg_task_outbox.claim",
+        "server.tasks.workers.task_event_send.send_once",
+    ),
     "task_webhook_deliver": _picks("server.tasks.workers.webhook_deliver.deliver_once"),
     "memory_webhook_deliver": _picks("server.memory.workers.webhook_deliver.deliver_once"),
     "tracker_links": _picks("server.tracker.workers.links._run"),
@@ -1492,10 +1506,15 @@ LEADER_WRITES: dict[str, tuple[str, ...]] = {
     # In the instance_transfers worker's pass (`_clear_leftovers`).
     "server.identity.store.pg_transfers.sweep": ("server.cli.instance_jobs",),
     "server.core.jobs.sweep_expired": ("server.identity.store.pg_transfers",),
-    "server.core.jobs.sweep": ("server.memory.store.pg_delete_checks",),
+    "server.core.jobs.sweep": (
+        "server.memory.store.pg_delete_checks",
+        "server.workers.pg_publish_jobs",
+    ),
     "server.core.jobs.sweep_enqueued": ("server.memory.store.pg_delete_checks",),
     "server.memory.store.pg_delete_checks.sweep_finished": _MEMORY_RETENTION,
     "server.memory.store.pg_delete_checks.sweep_expired": _MEMORY_RETENTION,
+    # Each publish kind's sweep of its finished jobs.
+    "server.workers.pg_publish_jobs.sweep": _MEMORY_RETENTION,
     "server.core.usage_counts.uncount": ("server.identity.workers.org_usage_recount",),
     "server.identity.store.org_replica.require": ("server.identity.workers.org_backfill",),
     "server.identity.store.org_replica.mark_backfilled": ("server.identity.workers.org_backfill",),
@@ -1559,4 +1578,7 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
     "server.tasks.store.pg_tasks._DELETE_ENDED": (
         "(b) each row's lock: an overlapping pass skips the rows this one deletes"
     ),
+    "server.tasks.store.pg_task_outbox.claim": "(b) a SKIP LOCKED claim and its lease",
+    "server.tasks.store.pg_task_outbox.delete_sent": "(b) matches the lease `claim` set",
+    "server.tasks.store.pg_task_outbox.count_refusal": "(b) matches the lease `claim` set",
 }

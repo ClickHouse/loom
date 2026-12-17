@@ -235,6 +235,9 @@ export const PAGE_OP_MIN_ROLE = {
   "knowledge.reports.get": "viewer",
   "knowledge.reports.update": "admin",
   "knowledge.reports.evidence": "writer",
+  // Ask to remove… on a meeting, a thread or a decision from one: any reader of the item
+  // asks its namespace's admins.
+  "knowledge.reports.request_removal": "viewer",
   // The Review queue's Corrections tab reads the list on open and one correction when it is
   // opened; its opener or an administrator cancels an open one.
   "knowledge.corrections.list": "writer",
