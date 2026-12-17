@@ -81,8 +81,9 @@ def test_provider_request_uses_explicit_streaming_tools_without_temperature(monk
     monkeypatch.setattr(agent_http.customer, "require", customer)
     monkeypatch.setattr(agent_http.gateway, "bearer", bearer)
     monkeypatch.setattr(agent_http, "provider_key", lambda _: "fixture-key")
-    for field in ("openai_base_url", "anthropic_base_url", "local_llm_base_url"):
+    for field in ("openai_base_url", "local_llm_base_url"):
         monkeypatch.setattr(settings, field, "https://provider.invalid/v1")
+    monkeypatch.setattr(settings, "anthropic_base_url", "https://provider.invalid")
 
     async def scenario():
         async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
@@ -116,7 +117,7 @@ def test_provider_request_uses_explicit_streaming_tools_without_temperature(monk
     assert paths == [
         {
             "openai": "/v1/responses",
-            "anthropic": "/v1/v1/messages",
+            "anthropic": "/v1/messages",
             "local": "/v1/chat/completions",
         }[provider]
     ]
@@ -258,6 +259,23 @@ def test_a_responses_stream_yields_tool_calls_in_output_order_with_usage():
         ),
         ([*_DONE, {"type": "response.output_text.delta", "delta": "x"}], "after its terminal"),
         ([_OPENED, _OPENED], "repeated or exceeded"),
+        ([{"type": "response.completed", "response": {"status": "completed"}}], "usage"),
+        (
+            [
+                {
+                    "type": "response.completed",
+                    "response": {
+                        "status": "completed",
+                        "usage": {
+                            "input_tokens": 1,
+                            "input_tokens_details": {"cached_tokens": 2},
+                            "output_tokens": 1,
+                        },
+                    },
+                }
+            ],
+            "cache usage",
+        ),
         (
             [_OPENED, {**_DELTA, "delta": "x" * 20001}],
             "oversized tool request",
@@ -318,10 +336,10 @@ def test_a_provider_refusal_logs_the_refused_field_not_its_message(monkeypatch, 
     assert "sk-ab" not in caplog.text
 
 
-@pytest.mark.parametrize("body", [b"[1, 2]", b"null", b'"busy"', b"<html>busy</html>", b""])
-def test_a_refusal_body_that_names_no_error_object_keeps_the_status_error(
-    monkeypatch, caplog, body
-):
+def _refused_by(monkeypatch, response: httpx.Response) -> None:
+    """Ask the `openai` route one question that `response` refuses; its status error is
+    raised within two seconds."""
+
     async def customer():
         return Customer()
 
@@ -333,17 +351,55 @@ def test_a_refusal_body_that_names_no_error_object_keeps_the_status_error(
     monkeypatch.setattr(agent_http, "provider_key", lambda _: "k")
 
     async def scenario():
-        transport = httpx.MockTransport(lambda _: httpx.Response(502, content=body))
-        async with httpx.AsyncClient(transport=transport) as client:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: response)) as client:
             monkeypatch.setattr(agent_http, "get_model_client", lambda: client)
             model = agent_http.HTTPAgentModel("openai", "gpt-6-luna")
-            async for _ in model.stream([{"role": "system", "content": "r"}], [], 10, Turn()):
-                pass
+            async with asyncio.timeout(2):
+                async for _ in model.stream([{"role": "system", "content": "r"}], [], 10, Turn()):
+                    pass
 
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("body", [b"[1, 2]", b"null", b'"busy"', b"<html>busy</html>", b""])
+def test_a_refusal_body_that_names_no_error_object_keeps_the_status_error(
+    monkeypatch, caplog, body
+):
     with caplog.at_level("WARNING", logger=agent_http.__name__):
-        with pytest.raises(httpx.HTTPStatusError):
-            asyncio.run(scenario())
-    assert "(HTTP 502) {}" in caplog.text
+        _refused_by(monkeypatch, httpx.Response(400, content=body))
+    assert "(HTTP 400) {}" in caplog.text
+
+
+class _ErrorBody(httpx.AsyncByteStream):
+    """An error body that stalls after its headers, or streams far more than its start."""
+
+    def __init__(self, stalled: bool) -> None:
+        self.stalled, self.chunks, self.closed = stalled, 0, False
+
+    async def __aiter__(self):
+        if self.stalled:
+            await asyncio.Event().wait()
+        for _ in range(8):
+            self.chunks += 1
+            yield b"x" * 65536
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+@pytest.mark.parametrize("stalled", [True, False])
+def test_a_refusal_body_is_read_only_to_its_start_and_within_its_deadline(
+    monkeypatch, caplog, stalled
+):
+    # The body only names the error: a stalled one never holds the failed answer for the
+    # model timeout, and an endless one is cut at its first bytes.
+    monkeypatch.setattr(agent_http, "_ERROR_BODY_S", 0.05)
+    body = _ErrorBody(stalled)
+    with caplog.at_level("WARNING", logger=agent_http.__name__):
+        _refused_by(monkeypatch, httpx.Response(400, stream=body))
+    assert "(HTTP 400) {}" in caplog.text and body.closed
+    assert body.chunks == (0 if stalled else 1)
 
 
 @pytest.mark.parametrize(

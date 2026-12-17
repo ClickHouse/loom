@@ -37,10 +37,13 @@ mesh mTLS or an egress proxy that injects a key, is yours to declare: set
 `LOOM_ASSISTANT_PRICE_MODEL` for it.
 The `openai` provider answers through the Responses API (`LOOM_OPENAI_BASE_URL` +
 `/responses`), as Loom's other OpenAI calls do: Chat Completions refuses function tools
-beside a reasoning model's default effort. A `local` server answers through Chat
+beside some reasoning models' default effort. A `local` server answers through Chat
 Completions, so an endpoint that serves only Chat Completions answers as `local`: set
-`LOOM_ASSISTANT_PROVIDER=local` and point `LOOM_LOCAL_LLM_BASE_URL` at it. A refused
-request logs the field the provider named (its `error.param`).
+`LOOM_ASSISTANT_PROVIDER=local` and point `LOOM_LOCAL_LLM_BASE_URL` at it. The `local`
+route sends no `OPENAI_API_KEY` (only an inference workload token, or userinfo in the URL
+as basic auth) and asks for `max_tokens`, so an endpoint that needs a bearer key, or
+forwards to a model that refuses `max_tokens`, has no assistant route. A refused request
+logs the field the provider named (its `error.param`).
 With `LOOM_ASSISTANT_PROVIDER=vertex`, select a Gemini model such as
 `LOOM_ASSISTANT_MODEL=gemini-3.1-flash-lite`. The general LLM provider
 (`LOOM_LLM_PROVIDER`) is independent. Bedrock and Vertex answer only over their direct

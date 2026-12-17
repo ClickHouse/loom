@@ -115,8 +115,9 @@ class HTTPAgentModel:
             if self.provider == "local"
             else settings.openai_base_url
         ).rstrip("/")
-        # OpenAI's Chat Completions refuses function tools beside a reasoning model's default
-        # effort, so OpenAI is asked through the Responses API, as Loom's other OpenAI calls are.
+        # OpenAI's Chat Completions refuses function tools beside some reasoning models'
+        # default effort, so OpenAI is asked through the Responses API, as Loom's other OpenAI
+        # calls are.
         url = root + {"anthropic": "/v1/messages", "openai": "/responses"}.get(
             self.provider, "/chat/completions"
         )

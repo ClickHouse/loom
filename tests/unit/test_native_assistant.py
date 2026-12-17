@@ -584,7 +584,9 @@ def test_budget_refusal_sends_no_model(
         run()
 
 
-def _openai(text: str = "answer", stop: str = "stop", usage: bool = True) -> ChatCompletionsStream:
+def _chat_completions(
+    text: str = "answer", stop: str = "stop", usage: bool = True
+) -> ChatCompletionsStream:
     turn = model.Turn()
     parser = ChatCompletionsStream(turn)
     parser.feed({"choices": [{"delta": {"content": text}, "finish_reason": stop}]})
@@ -604,8 +606,8 @@ def _openai(text: str = "answer", stop: str = "stop", usage: bool = True) -> Cha
     return parser
 
 
-def test_openai_requires_terminal_marker_and_preserves_usage() -> None:
-    parser = _openai()
+def test_chat_completions_requires_terminal_marker_and_preserves_usage() -> None:
+    parser = _chat_completions()
     with pytest.raises(AssistantUpstreamError, match="terminal"):
         parser.finish()
     parser.feed(None)
@@ -615,18 +617,18 @@ def test_openai_requires_terminal_marker_and_preserves_usage() -> None:
 
 @pytest.mark.parametrize("stop", ["length", "content_filter", "refusal", "", "unknown"])
 def test_provider_partial_stops_refuse_completion(stop: str) -> None:
-    parser = _openai(stop=stop)
+    parser = _chat_completions(stop=stop)
     parser.feed(None)
     with pytest.raises(AssistantUpstreamError):
         parser.finish()
 
 
 def test_missing_or_repeated_usage_fails_closed() -> None:
-    parser = _openai(usage=False)
+    parser = _chat_completions(usage=False)
     parser.feed(None)
     with pytest.raises(AssistantUpstreamError, match="usage"):
         parser.finish()
-    parser = _openai()
+    parser = _chat_completions()
     with pytest.raises(AssistantUpstreamError, match="repeated usage"):
         parser.feed({"choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 1}})
 
