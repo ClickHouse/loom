@@ -119,8 +119,8 @@ tells you to sign in names the whole command in its text, such as
 `loom login --server https://loom.example.com --profile team`: the login's
 server and profile. A profile that cannot be read when the client is built names
 the address given to `.base_url(...)`, else the profile alone, and
-`<server-url>` stands for an address the client does not accept. Match on the
-error variant, not on the text. On HTTP 401, the SDK asks
+`<server-url>` stands for an address the client does not accept or that holds
+an `@`. Match on the error variant, not on the text. On HTTP 401, the SDK asks
 the provider to replace the rejected token and resends once only if it changed.
 Fixed API keys are not refreshed. These rules apply to both clients and to routes
 outside the op registry. See the

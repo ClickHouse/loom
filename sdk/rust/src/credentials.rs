@@ -394,7 +394,7 @@ fn login_required(sign_in: &str) -> Error {
     }
 }
 
-/// What a sign-in line shows for a server address the client does not accept.
+/// What a sign-in line shows for a server address it does not repeat.
 const SERVER_PLACEHOLDER: &str = "<server-url>";
 
 /// The `loom login` that signs `profile` in at `server`, as an error names it:
