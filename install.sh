@@ -492,7 +492,7 @@ main() {
     elif [ "$SKIP_START" = 1 ]; then
       printf 'If the server of this install has not run before, no report has gone out: to turn it off before it starts, run the install command again with LOOM_ADOPTION_TELEMETRY_ENABLED=false in front of `sh loom-install.sh`.'
     else
-      printf 'If the server of this install has not run before, its first report goes out once it starts. To keep it from going out, stop this run with Ctrl-C before the server starts and run the install command again with LOOM_ADOPTION_TELEMETRY_ENABLED=false in front of `sh loom-install.sh`.'
+      printf 'If the server of this install has not run before, its first report goes out once it starts. To keep it from going out, stop this run with Ctrl-C while the images download, before Compose starts the server, and run the install command again with LOOM_ADOPTION_TELEMETRY_ENABLED=false in front of `sh loom-install.sh`.'
     fi
     printf ' What is sent: https://github.com/%s/blob/main/docs/features/observability/telemetry.md#self-hosted-adoption\n' "$REPOSITORY"
   fi

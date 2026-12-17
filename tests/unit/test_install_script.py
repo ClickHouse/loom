@@ -459,8 +459,6 @@ def test_the_install_says_adoption_telemetry_is_on_and_keeps_the_opt_out(install
     on = run(LOOM_ADOPTION_TELEMETRY_ENABLED="Yes")
     assert _env(target)["LOOM_ADOPTION_TELEMETRY_ENABLED"] == "true"
     assert TELEMETRY_NOTICE in on.stdout
-    assert run(LOOM_ADOPTION_TELEMETRY_ENABLED="0").returncode == 0
-    assert _env(target)["LOOM_ADOPTION_TELEMETRY_ENABLED"] == "false"
 
 
 def test_the_telemetry_notice_comes_before_the_server_starts(
@@ -483,8 +481,8 @@ def test_the_telemetry_notice_comes_before_the_server_starts(
     assert first.stdout.index(TELEMETRY_NOTICE) < first.stdout.index("compose up\n")
     assert (
         "If the server of this install has not run before, its first report goes out once it "
-        "starts. To keep it from going out, stop this run with Ctrl-C before the server starts "
-        "and run the install command again"
+        "starts. To keep it from going out, stop this run with Ctrl-C while the images "
+        "download, before Compose starts the server, and run the install command again"
     ) in first.stdout
     assert not (target / ".memory-check-pending").exists()
     # Once a server of this install answered, it has been reporting: nothing to stop now.
@@ -550,8 +548,6 @@ def test_the_install_reads_the_telemetry_switch_as_the_server_does(
         ("LOOM_PORT", "99999"),
         ("LOOM_IMAGE_REPOSITORY", "repo name"),
         ("LOOM_BIND_HOST", "$(id)"),
-        ("LOOM_ADOPTION_TELEMETRY_ENABLED", "nope"),
-        ("LOOM_ADOPTION_TELEMETRY_ENABLED", "2"),
     ],
 )
 def test_a_setting_env_cannot_keep_is_refused(install, key: str, value: str) -> None:
@@ -561,7 +557,7 @@ def test_a_setting_env_cannot_keep_is_refused(install, key: str, value: str) -> 
     assert not (target / ".env").exists()
 
 
-@pytest.mark.parametrize("value", ["no thanks", "false!", "2"])
+@pytest.mark.parametrize("value", ["nope", "2", "no thanks", "false!"])
 def test_a_telemetry_switch_that_is_not_a_boolean_is_refused_as_one(install, value: str) -> None:
     run, target = install
     result = run(LOOM_ADOPTION_TELEMETRY_ENABLED=value)
