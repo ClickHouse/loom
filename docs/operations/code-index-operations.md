@@ -2764,9 +2764,9 @@ the batch's watermark as it is. In such a full run a module this host cannot bui
 as one whose private dependency only the uploading producer can fetch, has every file with
 compiler rows marked stale until its next batch applies. A native pass and a batch of its
 tier never write the entry's compiler rows at once, on one host or on two: from its first
-apply, or from before its first read of the marks when it applies nothing, or before its
-restamp reads the pending batches when it finds its tier current, to the end of its run
-the pass holds them, through the lease `scip_rows:<watermark>:<org>/<namespace>`
+apply, or from before its first read of the marks when it applies nothing, or, when it
+finds its tier current and no batch of the tier pending, from before its restamp writes,
+to the end of its run the pass holds them, through the lease `scip_rows:<watermark>:<org>/<namespace>`
 (a key of `loom._migration_lock`, or a `loom.leases` row under the Postgres authority), so
 a batch waits for a later `code_scip_apply` pass (`batches_held` in its outcome), and while
 a batch holds the lease to apply and move the watermark the pass's first apply waits for

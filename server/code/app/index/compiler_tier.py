@@ -887,12 +887,12 @@ async def restamp_current(
     names the batch, which vouches only for the modules it holds), stays as it is, and so
     does one an uploaded batch waits to move (`pending_scip_producers`): it may have
     applied the edges of its commit to files whose rows the restamp would read current.
-    It reads the batches again once it claims the tier's rows, as a build's first apply
-    does (`claim_tier_rows`), which it takes only when the first read finds none: no batch
+    It claims the tier's rows only when that read finds none (`claim_tier_rows`, as a
+    build's first apply does), and reads the batches again under the claim: no batch
     applies from there to the write, the claim finds the row read unmoved or gives the
     restamp up (`BuildSuperseded`), and a batch whose apply began before the claim, whose
-    move waits, holds it (`BatchPending`). The
-    caller took and gave up the file-rows fence after it chose `stamp`
+    move waits, holds it (`BatchPending`). The caller took and gave up the file-rows
+    fence after it chose `stamp`
     (`settle_file_rows`), so the rows stamped before it have landed, and the reads see
     them on any replica (`own_write_reads`). The restamp keeps the entry's detail and
     writes one version past the entry it read (`set_state`'s `past`): a batch that
@@ -922,7 +922,7 @@ async def restamp_current(
         if await repo.paths_written_after(*key, limit=1, other_than=target):
             return
         if await _batch_waits(repo, org, ns, watermark):
-            return  # a claim would wait for its apply, then give the restamp up
+            return  # a claim would wait out its apply, or hold it off, only to give up
     await claim_tier_rows(repo, org, ns)
     with own_write_reads():
         if await _batch_waits(repo, org, ns, watermark):

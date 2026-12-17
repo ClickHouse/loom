@@ -1063,14 +1063,15 @@ async def test_a_pass_builds_nothing_past_a_batch_of_its_tier_whose_apply_began(
 
 
 class _Restamping(_Applying):
-    """The watermark at the target, stamped before the pass's stamp, a file row of the
-    target newer than it, and no batch a read of the pending ones finds. With `upload`, a
-    batch of the tier takes the rows while the restamp reads them, names itself under the
-    `applying_key` before its first row, and is held before its move."""
+    """The watermark at the target, stamped before the pass's stamp, and a file row of the
+    target newer than it. `pending` answers the reads of the pending batches in turn, its
+    last answer again after it. With `upload`, a batch of the tier takes the rows right
+    after the first of them, names itself under the `applying_key` before its first row,
+    and is held before its move."""
 
-    def __init__(self, *, upload: bool, waiting: bool = False) -> None:
+    def __init__(self, *, upload: bool = False, pending: list[set[str]] | None = None) -> None:
         super().__init__("scip_commit_ts_applying", "", "pending", 2, total=2)
-        self.upload, self.waiting = upload, waiting
+        self.upload, self.pending = upload, list(pending or [set()])
 
     async def get_state_entry(self, org: str, ns: str, key: str) -> dict[str, Any] | None:
         from datetime import datetime
@@ -1081,29 +1082,44 @@ class _Restamping(_Applying):
         return {"value": "b" * 40, "version": 5, "detail": "", "updated_at": stamped}
 
     async def paths_written_after(self, *a: Any, limit: int, other_than: str = "") -> list[str]:
-        from server.code.app.index import entry_lock as el
-
-        if self.upload and not self.batch:
-            async with el.batch_held("typescript", "o", "n"):
-                self.batch = "b1"
         return [] if other_than else ["a.ts"]
 
     async def pending_scip_producers(self, org: str, ns: str) -> set[str]:
-        return {"typescript"} if self.waiting else set()
+        from server.code.app.index import entry_lock as el
+
+        answer = self.pending.pop(0) if len(self.pending) > 1 else self.pending[0]
+        if self.upload and not self.batch:
+            async with el.batch_held("typescript", "o", "n"):
+                self.batch = "b1"
+        return answer
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("upload", [False, True], ids=["quiet", "upload-while-it-reads"])
-async def test_a_restamp_claims_its_tiers_rows_before_it_writes(upload: bool) -> None:
-    """A current pass restamps its watermark under its tier's claim: an upload whose apply
-    began while the restamp read the rows, and whose move waits, holds the restamp, which
-    would read the batch's older edges current. Without one the restamp writes, one
-    version past the row it read, and a batch waits for the run's end."""
+@pytest.mark.parametrize(
+    ("upload", "pending", "claimed", "written"),
+    [
+        (False, [set()], True, True),
+        (True, [set()], True, False),
+        (False, [{"typescript"}], False, False),
+        (False, [set(), {"typescript"}], True, False),
+    ],
+    ids=["quiet", "upload-after-the-first-read", "pending", "complete-under-the-claim"],
+)
+async def test_a_restamp_claims_its_tiers_rows_before_it_writes(
+    upload: bool, pending: list[set[str]], claimed: bool, written: bool
+) -> None:
+    """A current pass restamps its watermark under its tier's claim, which it takes once
+    its first read of the pending batches finds none of its tier. An upload whose apply
+    began after that read, and whose move waits, holds the restamp, which would read the
+    batch's older edges current. A batch pending at the first read returns it before the
+    claim, which would wait out the batch only to give up, and one whose last part
+    arrived since is found by the read under the claim. Without one the restamp writes,
+    one version past the row it read, and a batch waits for the run's end."""
     from datetime import datetime
 
     from server.code.app.index import entry_lock as el
 
-    repo = _Restamping(upload=upload)
+    repo = _Restamping(upload=upload, pending=pending)
     cfg = repo_config(org="o", namespace="n")
     stamp, target = datetime(2026, 1, 2), "b" * 40
     async with el.tier_rows("scip_commit_ts", "o", "n"):
@@ -1118,36 +1134,10 @@ async def test_a_restamp_claims_its_tiers_rows_before_it_writes(upload: bool) ->
         )
         with pytest.raises(el.BatchPending) if upload else contextlib.nullcontext():
             await restamp
-        with pytest.raises(EntryLockHeld):
+        with pytest.raises(EntryLockHeld) if claimed else contextlib.nullcontext():
             async with el.batch_held("typescript", "o", "n"):
                 pass
-    assert repo.writes == ([] if upload else [("scip_commit_ts", target, 5)])
-
-
-@pytest.mark.asyncio
-async def test_a_restamp_that_finds_a_batch_pending_returns_before_it_claims() -> None:
-    """A batch of the tier pending with every part in would hold the claim while it
-    applies, then give the restamp up: the restamp returns at its first read of the
-    pending batches, takes no claim, and a batch applies at once."""
-    from datetime import datetime
-
-    from server.code.app.index import entry_lock as el
-
-    repo = _Restamping(upload=False, waiting=True)
-    cfg = repo_config(org="o", namespace="n")
-    async with el.tier_rows("scip_commit_ts", "o", "n"):
-        await compiler_tier.read_watermark(repo, cfg, "scip_commit_ts")  # type: ignore[arg-type]
-        await compiler_tier.restamp_current(
-            repo,  # type: ignore[arg-type]
-            cfg,
-            "typescript",
-            "scip_commit_ts",
-            "b" * 40,
-            datetime(2026, 1, 2),
-        )
-        async with el.batch_held("typescript", "o", "n"):
-            pass
-    assert repo.writes == []
+    assert repo.writes == ([("scip_commit_ts", target, 5)] if written else [])
 
 
 @pytest.mark.asyncio
