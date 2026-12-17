@@ -287,9 +287,11 @@ _KEPT_HEADS = (
 )
 # The reason a kept head's entry names: the apply's row holds the caller's as a digest.
 KEPT_REASON = "restore-carry"
+# The copy's versions of the entries, each as its newest row holds it: a row written again
+# without the mark serves its text again, which any() over the rows would read as marked.
 _COPY_VERSIONS = (
     "SELECT toString(memory_id) AS mid, version, any(redacted_at) AS redacted_at "
-    "FROM loom.memory_versions WHERE org = {org:String} "
+    "FROM loom.memory_versions FINAL WHERE org = {org:String} "
     "AND (memory_id, version) IN {pairs:Array(Tuple(UUID, UInt64))} GROUP BY memory_id, version"
 )
 # The live heads among those versions, with the value each serves and, of what it holds

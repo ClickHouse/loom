@@ -2322,6 +2322,28 @@ def test_the_export_carries_a_head_an_earlier_apply_kept_with_what_it_cleared(
     __import__("tests.unit.clickhouse_local", fromlist=["CLICKHOUSE"]).CLICKHOUSE is None,
     reason="clickhouse binary not installed",
 )
+def test_the_copy_s_version_read_takes_each_version_s_newest_row() -> None:
+    """On clickhouse-local. A version written again without the mark, which serves its
+    text again, reads unmarked, and one whose newest row holds the mark reads marked."""
+    from tests.unit import clickhouse_local
+
+    s = "a" * 64
+    text, marked = (
+        _version_row("ns1", "k1", _M, 2, s, **cols)
+        for cols in ({}, {"redacted_at": "2026-01-02 00:00:00"})
+    )
+    params = {"org": "o", "pairs": [(_M, 2)]}
+    for rows, want in (((marked, text), None), ((text, marked), "2026-01-02 00:00:00")):
+        setup = [clickhouse_local.ddl("memory_versions")]
+        setup += [_insert("memory_versions", r) for r in rows]
+        (got,) = clickhouse_local.run(setup, restore_carry._COPY_VERSIONS, params)
+        assert (got["version"], got["redacted_at"]) == (2, want)
+
+
+@pytest.mark.skipif(
+    __import__("tests.unit.clickhouse_local", fromlist=["CLICKHOUSE"]).CLICKHOUSE is None,
+    reason="clickhouse binary not installed",
+)
 def test_the_kept_heads_read_names_the_versions_an_apply_s_row_names() -> None:
     """On clickhouse-local. A version an apply's `memory.redact` row names, unmarked, is
     read from its history row with its digests, which equal those the copy's heads read
