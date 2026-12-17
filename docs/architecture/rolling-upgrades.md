@@ -7603,7 +7603,19 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_mcp_claimed_run.py` check N's answers. The mixed-version gate
      does not check this rule.
 
-392. **The names an org-wide listing leaves out are bound in as many parameters as they
+392. **The rationale of `code.review_brief` reads no row for a narrowed request** (no
+     migration, no stored form): on N `code.review_brief` reads no decision or constraint
+     row for a request narrowed to one user or session and answers
+     `rationale.verdict: unknown` with the cause `read_scope_narrowed` where the read is
+     reached (a repository and a stored changed path); the brief's `verdict` is then never
+     `covered_no_gaps` or `nothing_to_check`, and is `unsettled` with `rationale:unknown`
+     where it would be one of the two. A process answers by its own build, so this holds
+     for every such brief once every process runs N.
+     `tests/unit/test_review_brief_rationale.py` and
+     `tests/unit/test_review_brief_runs.py` check N's side, and the mixed-version gate
+     does not check this rule.
+
+393. **The names an org-wide listing leaves out are bound in as many parameters as they
      need** (no migration): N's `namespace.list`, `namespace.browse` with `query`,
      `admin.users`, `erasure.list`, `erasure.export`, the `sources_without_reader` of
      `erasure.status`, the rollups scoped to every namespace of an org and the
