@@ -694,7 +694,7 @@ async def handle_memory_restore(input: MemoryRestoreInput) -> MemoryRestoreOutpu
     Within the 14-day grace window, a restorable tombstone is copied forward with
     a higher version and tombstoned_at=NULL on memory and its search mirror, at the
     status it held before its delete (`_status_before_delete`); so is a live head still
-    at `tombstoned` (`_deleted`).
+    at `tombstoned` (`_deleted`), at any age.
     An older tombstone answers expired=True. Explicit deletion or clearing leaves
     permanent refusal, so its content cannot be republished.
 
