@@ -122,7 +122,9 @@ document's own text. A section anchored in two repositories shows the parts of t
 the caller reads in full and the other's redacted, and the mark's commits only to a
 caller who reads both. Where a sentence names a repository to such a caller, it names it
 as the document declares it (its `loom-repo:` value or its tag), never by an id the
-document does not hold.
+document does not hold. Under the default of a namespace, it names the repository by
+the name the administrator used for it, when the code registry holds that name for the
+repository, else as `this namespace's default repository`.
 
 ## When Loom cannot check a repository
 

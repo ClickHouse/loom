@@ -8225,9 +8225,10 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      mixed-version gate does not check this rule.
 
 421. **A repository reference that is not read as a URL and may hold user info is
-     refused** (no migration): N refuses the `repo`, `repos`, `repo_name`,
-     `document_repo` and `source.repo` an op takes when the value does not start
-     with a URL scheme (after any remote-helper prefix), holds an `@` and, after
+     refused, and the stored reference of a namespace's document rules is answered only
+     as a name the code registry holds** (no migration): N refuses the `repo`, `repos`,
+     `repo_name`, `document_repo` and `source.repo` an op takes when the value does not
+     start with a URL scheme (after any remote-helper prefix), holds an `@` and, after
      that prefix, holds `://` or a `:` followed by an `@` with no `/`, `\` or `:`
      between them: a 422 `VALIDATION_FAILED` whose text holds no part of the value.
      `--repo` of `loom decisions extract` exits 2 for such a value and for one over
@@ -8253,12 +8254,13 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      `tests/unit/test_session_brief.py`, `tests/unit/test_skill_save_refusals.py` and
      `tests/unit/test_instructions_sync.py` the stored values.
      A namespace's document rules name their repository by a name the code registry
-     holds for it. For a `document_repo` that resolves, N stores `document_repo_ref` as
-     the `repo:<id>` or id, the host and path, the `owner/name` or the code namespace
-     the value named, and `""` for a value that is none of them; N-1 stores a value
-     that holds `://` or an `@` reduced to `host/owner/name`, and any other value as
-     written. N answers a stored `document_repo_ref`
-     (`namespace.get`, `namespace.register`, `collection.document_rules_set`), hands it
+     holds for it. In this half of the rule, N-1 is the build before the half. For a
+     `document_repo` that resolves, N stores `document_repo_ref` as the `repo:<id>` or
+     id, the key (host, a port that is not the default, and path), the `owner/name` or
+     the code namespace the value named, and `""` for a value that is none of them; N-1
+     stores a value that holds `://` or an `@` reduced to `host/owner/name`, and any
+     other value as written. N answers a stored `document_repo_ref` (`namespace.get`,
+     `namespace.register`, `collection.document_rules_set`, `collection.list`), hands it
      to a parse and copies it to a new collection only as such a name of the row's
      repository, else as `""`, also while the registry is unread; N-1 answers and
      copies the stored text. A set on N that names the repository a row already holds
@@ -8274,10 +8276,14 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      unchanged write by a reader does not parse again a record whose warning N stored,
      and a write that changes the text does. N words the refusal of an unknown
      repository (`document_repo`, a source's `repo`, `code.draft_doc`,
-     `code.draft_targets`) with no reference when the value's reduction to
-     `host/owner/name` holds an `@`. A parse record's rules digest holds no reference,
-     so neither build parses the other's records again, and no stored row is
-     rewritten. `tests/unit/test_collection_document_rules.py`,
+     `code.draft_targets`) with no reference when any part of the reduction of the
+     value to `host/owner/name` holds an `@`, also one past the three shown, and when
+     the value holds a `?` or a `#`: a refusal names no reference that holds one. A
+     parse record's rules digest holds no reference, so neither build parses the
+     other's records again, and no stored row is rewritten. After a rollback N-1 reads
+     an empty `document_repo_ref`, `scope_ref` and `declared` as one never set, and
+     answers the stored text of a row N did not rewrite.
+     `tests/unit/test_collection_document_rules.py`,
      `tests/unit/test_automatic_anchor_switches.py`, `tests/unit/test_marks_read.py`,
      `tests/unit/test_anchoring.py` and `tests/unit/test_code_remote_spec.py` check
      N's side. The mixed-version gate does not check this rule.

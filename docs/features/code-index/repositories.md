@@ -695,14 +695,16 @@ is read as `https://v2.git`, which names no repository.
 What Loom stores, matches and answers is the value read, and the repository id it
 derives from a remote is the id of that remote without its user info. A namespace's
 document rules (`document_repo`) store and show their repository under a name the code
-registry holds for it, in the form the value takes: its `repo:<id>` or id, its host and
-path, its `owner/name` or one of its code namespaces. A value that resolves and is none
-of these is stored with the repository's id and no name, and a stored text that is no
-such name is shown as an empty text. A refusal for a repository this server does not
-know, or the caller cannot read, names a value that holds neither `://` nor an `@` as
-written and any other as `host/owner/name`, or as much of that as the value holds, and
-only when no part of that reduction holds an `@`: the text before one can be a part of a
-user info, so the refusal then names no reference.
+registry holds for it, in the form the value takes: its `repo:<id>` or id; its host, a
+port that is not the default, and path; its `owner/name`; or one of its code namespaces.
+A value that resolves and is none of these is stored with the repository's id and no
+name, and a stored text that is no such name is shown as an empty text: to store a name
+again, send the id, the `owner/name` or a code namespace of the repository. A refusal
+for a repository this server does not know, or the caller cannot read, names a value
+that holds neither `://` nor an `@` as written and any other as `host/owner/name`, or as
+much of that as the value holds. It names no reference when any part of the reduction
+of the value holds an `@`, also one past the three shown, since the text before an `@`
+can be a part of a user info; and it names no reference that holds a `?` or a `#`.
 A reference of more than 1,024 characters is refused, and so is one that is not read as
 a URL and may hold user info. The second refusal reads
 `a repository reference that may hold user info is written as a URL that starts with its scheme, such as ssh://login@host/path`,

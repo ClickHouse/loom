@@ -432,7 +432,10 @@ export interface DocumentRulesOut {
   document_repo: string;
   /** That repository's owner/name, for a caller who reads it. */
   document_repo_name?: string;
-  /** The name of the code registry the administrator named the repository by; "" for none. */
+  /**
+   * The name the administrator used for the repository, when the code registry holds
+   * that name for it; "" otherwise.
+   */
   document_repo_ref?: string;
   document_auto_anchors: boolean;
   protected_prefixes: ProtectedPrefix[];

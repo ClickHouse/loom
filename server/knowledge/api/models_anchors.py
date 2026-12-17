@@ -114,9 +114,9 @@ class DocumentRulesOut(BaseModel):
     document_repo: str = ""
     # That repository's owner/name, for a caller who reads it; '' otherwise.
     document_repo_name: str = ""
-    # The name of the code registry the administrator named the repository by (its id,
-    # its host and path, its owner/name or one of its code namespaces), for every member;
-    # '' when the registry holds no such name for it.
+    # The name the administrator used for the repository, when the code registry holds
+    # that name for it, for every member: its id, its key (host, a port that is not the
+    # default, and path), its owner/name or one of its code namespaces. '' otherwise.
     document_repo_ref: str = ""
     # Whether the names repository-scope documents here write as code become anchors.
     document_auto_anchors: bool = True
