@@ -656,10 +656,12 @@ async def sweep_repairs() -> int:
     they were resolved, and withdrawn or cancelled ones once no run can still send under
     them. Abandoned ones stay until an erasure of their scope deletes them, as the
     ClickHouse rows do. Returns how many."""
-    resolved = await jobs.sweep(
+    resolved, _ = await jobs.sweep(
         pg_repairs.KIND, _KEEP_RESOLVED_S, limit=_SWEEP_PER_PASS, states=("done",)
     )
-    cancelled = await jobs.sweep(pg_repairs.KIND, 0, limit=_SWEEP_PER_PASS, states=("cancelled",))
+    cancelled, _ = await jobs.sweep(
+        pg_repairs.KIND, 0, limit=_SWEEP_PER_PASS, states=("cancelled",)
+    )
     return resolved + cancelled
 
 

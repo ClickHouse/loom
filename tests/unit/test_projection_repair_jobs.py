@@ -81,6 +81,7 @@ def _job(**kw: Any) -> jobs.Job:
         },
         "attempts": 1,
         "token": 4,
+        "created_at": datetime.now(UTC),
         "deadline": time.monotonic() + 600,
         "agent": "a",
         "user_id": "u1",
@@ -487,7 +488,13 @@ async def test_the_pass_claims_past_every_waiting_org_then_sweeps(
     async def erasing(**_: Any) -> list[str]:
         return ["e"]
 
-    swept = _calls(monkeypatch, jobs, "sweep")
+    swept: list[Any] = []
+
+    async def sweep(kind: str, keep_s: float, **kw: Any) -> tuple[int, None]:
+        swept.append((kind, keep_s, kw["states"]))
+        return len(swept), None
+
+    monkeypatch.setattr(jobs, "sweep", sweep)
     monkeypatch.setattr(jobs, "claim", claim)
     monkeypatch.setattr(pf, "_run_job", run)
     monkeypatch.setattr(pf, "_served_last", None)
@@ -503,10 +510,11 @@ async def test_the_pass_claims_past_every_waiting_org_then_sweeps(
         {"limit": 1, "lease_s": 120, "after": "o", "refused": ["e", "r", "s"]},
     ]
     assert (result.scanned, result.resolved) == (1, 1)
-    assert [(args[1], kw["states"]) for _, args, kw in swept] == [
-        (pf._KEEP_RESOLVED_S, ("done",)),
-        (0, ("cancelled",)),
+    assert swept == [
+        (pg_repairs.KIND, pf._KEEP_RESOLVED_S, ("done",)),
+        (pg_repairs.KIND, 0, ("cancelled",)),
     ]
+    assert result.swept == 3
     assert not postgres.calls
 
 
@@ -694,6 +702,27 @@ async def test_the_org_scope_reads_the_same_in_postgres(
     monkeypatch.setattr("server.auth.context.restricted_namespaces_hidden_from", hidden)
     terms = (await every_namespace_scope("o")).pg_terms(bind)
     assert terms == [NOT_RESERVED_PG, "NOT (namespace = ANY($5::text[]))"]
+
+
+async def test_hidden_names_past_one_parameter_are_one_array_in_postgres(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    names = [f"secret-{n:03}-" + "x" * 1000 for n in range(100)]
+
+    async def hidden(org: str) -> list[str]:
+        return names
+
+    monkeypatch.setattr("server.auth.context.restricted_namespaces_hidden_from", hidden)
+    scope = await every_namespace_scope("o")
+    assert "ns_hidden_1" in scope.params
+    args: list[Any] = []
+
+    def bind(value: Any) -> str:
+        args.append(value)
+        return f"${len(args)}"
+
+    assert scope.pg_terms(bind) == [NOT_RESERVED_PG, "NOT (namespace = ANY($1::text[]))"]
+    assert args == [names]
 
 
 @pytest.mark.parametrize(

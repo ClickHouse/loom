@@ -318,8 +318,20 @@ def _not_reserved_sql(column: str) -> str:
     return f" AND {not_reserved_sql(column)}"
 
 
-def _hidden_sql(column: str) -> str:
-    return f" AND {column} NOT IN {{ns_hidden:Array(String)}}"
+def _hidden_sql(column: str, hidden: Sequence[str]) -> tuple[str, dict[str, list[str]]]:
+    term, bound = none_of(column, hidden, "ns_hidden")
+    return f" AND {term}", bound
+
+
+def _hidden_of(params: dict[str, list[str]]) -> list[str]:
+    """The hidden names `_hidden_sql` bound in `params`, in order: `ns_hidden`, then
+    `ns_hidden_1`, ... for a list one parameter does not carry."""
+    hidden = list(params.get("ns_hidden", []))
+    part = 1
+    while f"ns_hidden_{part}" in params:
+        hidden += params[f"ns_hidden_{part}"]
+        part += 1
+    return hidden
 
 
 async def collection_clause(org: str, column: str = "namespace") -> tuple[str, dict[str, Any]]:
@@ -379,9 +391,9 @@ class OrgScopeFilter:
                 )
             where += _not_reserved_sql("namespace")
             terms.append(NOT_RESERVED_PG)
-            if "ns_hidden" in self.params:
-                where += _hidden_sql("namespace")
-                terms.append(f"NOT (namespace = ANY({bind(self.params['ns_hidden'])}::text[]))")
+            if hidden := _hidden_of(self.params):
+                where += _hidden_sql("namespace", hidden)[0]
+                terms.append(f"NOT (namespace = ANY({bind(hidden)}::text[]))")
         if where != self.where:
             raise ValueError("pg_terms: the org scope's filter holds a term it does not render")
         return terms
@@ -415,8 +427,8 @@ async def every_namespace_scope(org: str, *, column: str = "namespace") -> OrgSc
     where, params = await collection_clause(org, column)
     where += _not_reserved_sql(column)
     if hidden:
-        term, bound = none_of(column, hidden, "ns_hidden")
-        where += f" AND {term}"
+        term, bound = _hidden_sql(column, hidden)
+        where += term
         params.update(bound)
     return OrgScopeFilter(accessible=True, where=where, params=params)
 
