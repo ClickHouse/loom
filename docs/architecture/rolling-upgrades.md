@@ -7885,6 +7885,29 @@ writes those tables in ClickHouse as before.
      no guard and no sender, as N-1. A rollback is the full stop's restore; N-1 does not
      read the table. The mixed-version gate does not check this rule.
 
+405. **A refusal of the gates names the scope a request sent as one quoted name** (no
+     migration, no stored form): N's role gate, collection gate, member claim, history
+     policy and code or tracker index refusals name the org and namespace the request
+     sent as `'<org>/<namespace>'`, between single quotes with each quote mark,
+     backslash, control character, separator and character that renders as nothing
+     written as an escape, and as `(name not shown)` when the pair cannot be listed or
+     its quoted form is past the same bound; N-1 names it bare and always. N words the
+     refusal of a claim capped at its subject's grant `the reach of this token on …`.
+     `IDENTITY_INCOMPLETE`, `RATE_LIMITED`, `UNKNOWN_BRANCH`, the refusal of branches
+     that could not be checked and the transports' own errors that quote a name the
+     caller sent read the same on both builds for a name that can be listed, holds no
+     quote mark and no character that renders as nothing, and whose quoted form is
+     within the bound; N writes a name that holds one by the same rule, and
+     `(name not shown)` for one that cannot be listed or whose quoted form is past
+     the bound. Codes, statuses and fields are the same on both builds, except for a
+     name that cannot be listed: N's index refusal has no `namespace` field and N's
+     `UNKNOWN_BRANCH` has an empty `branch`. A client reads the code and the fields,
+     never the words. The ledger row's error text is built from the text each build
+     answers, within the same 200 characters, so the same refused call can read
+     differently on the two builds. No fleet gate, and a rollback leaves nothing
+     behind. `tests/unit/test_refusal_scope_names.py` checks N's answers. The
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

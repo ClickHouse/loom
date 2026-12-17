@@ -597,7 +597,8 @@ async def test_a_reopen_commits_the_postgres_head_and_search_reads_it_active(
         hits = team.call(
             "memory.search", ANA, agent="*", query="We ship the export on Friday.", top_k=5
         )["results"]
-        return next((h for h in hits if h["memory_id"] == row["memory_id"]), None)
+        # A search hit names its row by key: it serves no memory_id.
+        return next((h for h in hits if h["memory_key"] == team.key), None)
 
     hit = wait_until(served, max_wait=60, description="the reopened decision in search")
     assert hit is not None and hit.get("status", "active") == "active", hit

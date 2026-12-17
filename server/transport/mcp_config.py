@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from server import __version__
-from server.transport.arg_check import shown_name
+from server.core.listed_names import shown_name
 
 MCP_PROTOCOL_VERSION = "2025-11-25"
 SERVER_INFO = {"name": "loom", "version": __version__}

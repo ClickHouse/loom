@@ -21,10 +21,10 @@ from server.core.errors import (
     cut_text,
     listed_errors,
 )
+from server.core.listed_names import NAME_NOT_SHOWN
 from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS
 from server.transport._common import errors_more, validation_errors
-from server.transport.arg_check import NAME_NOT_SHOWN
 from tests.unit.nesting_transports import IDENT, Transports, arrays, probe, wire
 
 _REAL = {op.name: op for op in ALL_OPERATIONS}

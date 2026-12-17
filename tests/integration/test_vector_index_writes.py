@@ -217,7 +217,9 @@ async def test_a_move_into_the_namespace_copies_the_index_rows(
             "/v1/knowledge.move",
             {"org": ORG, "namespace": src, "to_namespace": dst, "source_uris": [uri]},
         )
-    assert out["results"] == [{"source_uri": uri, "moved": True, "reason": ""}]
+    assert out["results"] == [
+        {"source_uri": uri, "moved": True, "reason": "", "suppression_entry": ""}
+    ]
     keys = _same_keys_in_both_tables(ch_client, dst)
     # the same chunks by the same author, under the version the move gave them
     assert [(k[1], k[2], *k[4:]) for k in keys] == [(k[1], k[2], *k[4:]) for k in before]

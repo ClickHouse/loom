@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.core import grant_cache
 from server.core.errors import BACKEND_NOT_NOW
+from server.core.listed_names import quoted_scope
 from server.core.principals import (
     COLLECTION_PREFIX,
     EVERYONE,
@@ -356,15 +357,19 @@ async def check(auth: AuthorizationClaims, required_role: Role, org: str, namesp
 
     if auth.has_role(Role.PLATFORM_ADMIN):
         return
-    # The same words whether or not the collection exists, so they confirm nothing.
-    # "collection" comes from the reserved prefix this gate runs on, not from a lookup.
-    words = f"principal {auth.subject!r} cannot access the collection {org}/{namespace}"
+
+    def words() -> str:
+        # The same words whether or not the collection exists, so they confirm nothing.
+        # "collection" comes from the reserved prefix this gate runs on, not from a lookup.
+        # Built where a refusal is raised: an admitted call measures no name.
+        where = quoted_scope(org, namespace)
+        return f"principal {auth.subject!r} cannot access the collection {where}"
+
     noted = authz.wielding_admits(auth)  # it passes any collection wielded
-    bare = PermissionError(authz.unwielded_note(words, noted, auth))
     # Another org's caller, and someone else's personal collection (which takes no grant),
     # get the short refusal: the advice below could not work for them.
     if not authz.may_act_in_org(auth, org):
-        raise bare
+        raise PermissionError(authz.unwielded_note(words(), noted, auth))
     try:
         have = await role(auth, org, namespace)
     except BACKEND_NOT_NOW:
@@ -373,11 +378,11 @@ async def check(auth: AuthorizationClaims, required_role: Role, org: str, namesp
         note_unreadable()
         # Unverified, not refused for a missing grant: the short words, so a caller that holds
         # one retries rather than asking for it.
-        raise bare from e
+        raise PermissionError(authz.unwielded_note(words(), noted, auth)) from e
     if have is not None and have.value >= required_role.value:
         return
     if is_personal(namespace):
-        raise bare
+        raise PermissionError(authz.unwielded_note(words(), noted, auth))
     role_name = required_role.name.lower()
     # Read from the token alone, never from the grants: what the caller's grants reach on a
     # collection it cannot see would confirm the collection exists. A token its claim caps is
@@ -396,7 +401,7 @@ async def check(auth: AuthorizationClaims, required_role: Role, org: str, namesp
         authz.unwielded_note(
             # The gate knows no transport: the MCP screen says how its connection reaches
             # the op.
-            f"{words}: {', and '.join(notes)}; collection.list (or the dashboard's Library) "
+            f"{words()}: {', and '.join(notes)}; collection.list (or the dashboard's Library) "
             "lists the ones you can read",
             noted,
             auth,
