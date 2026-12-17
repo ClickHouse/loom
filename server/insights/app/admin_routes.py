@@ -1545,6 +1545,17 @@ async def admin_namespace_adopt(
 
     info = await require_org_admin(request)
     await admit_org(info, input.org, "adopt a namespace in")
+    if info is not None and not authz.org_wide_admin(info, input.org):
+        # Adoption makes a namespace's admin: an org admin's own token only, never a
+        # delegated or impersonated one or a third-party client's session.
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "AUTH_INSUFFICIENT",
+                "message": f"adopting a namespace of org {input.org!r} needs an org admin "
+                "of it signed in itself, or a platform admin",
+            },
+        )
     actor = info.subject if info is not None else (single_user_subject() or "dev-admin")
 
     from server.auth.sharing import is_collection

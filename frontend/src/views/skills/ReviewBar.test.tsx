@@ -262,7 +262,8 @@ describe("The decision bar", () => {
     {
       who: "a server without sign-in",
       whoami: { authenticated: false },
-      reason: /^This server runs without sign-in, so skills saved here stay drafts\.$/,
+      reason:
+        /^This server runs without sign-in, so a skill saved here stays a draft until an administrator publishes it with a token\.$/,
     },
     {
       who: "a service account",
@@ -302,6 +303,17 @@ describe("The decision bar", () => {
     if (publish) await waitFor(() => expect(publish).toHaveAccessibleDescription(reason));
     else expect(within(decision).getByText(reason)).toBeVisible();
     expect(vi.mocked(decideSkill)).not.toHaveBeenCalled();
+  });
+
+  // Fails if the author is kept from a publish the server answered they may make: where the
+  // namespace does not require independent review, an administrator publishes their own.
+  it("lets the author publish where the server answers they may", async () => {
+    useStore.setState({ whoami: person("bob") });
+    reads(() => ({ ...DRAFT, self_publish: true }));
+    render(<Skills />);
+    const decision = await bar();
+    await waitFor(() => expect(live(publishButton(decision))).toBe(true));
+    expect(within(decision).queryByText(/You wrote this revision/)).toBeNull();
   });
 
   // Fails if a draft that is no longer the latest revision keeps a live Publish.
@@ -730,7 +742,7 @@ describe("The decision bar", () => {
   const NO_OTHER_ADMIN =
     "No other administrator of ns holds a grant, so this draft may have nobody to publish it. Grant the admin role to a second person; an administrator whose token carries the role can publish it now.";
   const SIGN_IN_OFF =
-    "Nobody can publish this draft: the server runs without sign-in, so no caller is a person. Turn sign-in on.";
+    "Nobody can publish this draft without a token: the server runs without sign-in, so a call without one is no person.";
   const historyReads = () => vi.mocked(getSkill).mock.calls.filter((call) => call[2]?.history).length;
 
   // Fails if the sentence or the control is absent, or if the code takes Publish or Send
@@ -801,7 +813,7 @@ describe("The decision bar", () => {
     expect(live(publish)).toBe(false);
     if (publish) await waitFor(() => expect(publish).toHaveAccessibleDescription(SIGN_IN_OFF));
     expect(decision.textContent?.split(SIGN_IN_OFF)).toHaveLength(2);
-    expect(decision.textContent).not.toContain("stay drafts");
+    expect(decision.textContent).not.toContain("stays a draft");
     expect(within(decision).queryByRole("button", { name: "Members…" })).toBeNull();
   });
 

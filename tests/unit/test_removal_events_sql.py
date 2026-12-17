@@ -1,6 +1,6 @@
 """The removal-events statement on clickhouse-local over `loom.audit_log`: each address's
-newest delete or move that counts for its tombstone, a move counted only by its own row,
-written where the documents went, which names where they went."""
+move row, else its newest delete row, that counts for its tombstone, a move counted only by
+its own row, written where the documents went, which names where they went."""
 
 from __future__ import annotations
 
@@ -71,6 +71,24 @@ _ROWS = [
         "human:bo",
     ),
     _row("2030-01-01 00:20:41", "knowledge.delete", "team", {"source_uri": "r.md"}, "human:ana"),
+    # Moved at 00:37 by a call that kept going, moved back, deleted at 00:39; the first
+    # call's row, had it waited for the call's end, lands at 00:41.
+    _row("2030-01-01 00:39:00", "knowledge.delete", "team", {"source_uri": "l.md"}, "human:ana"),
+    _row(
+        "2030-01-01 00:41:00",
+        "knowledge.move",
+        "col-q3",
+        {"from_namespace": "team", "source_uris": ["l.md"]},
+        "human:bo",
+    ),
+    # A move's own row half a minute after one tombstone and 61 s after another.
+    _row(
+        "2030-01-01 00:50:30",
+        "knowledge.move",
+        "col-q3",
+        {"from_namespace": "team", "source_uris": ["w.md"]},
+        "human:bo",
+    ),
 ]
 _T = datetime(2030, 1, 1, tzinfo=UTC)
 _MOVED = ("knowledge.move", "human:bo", "col-q3")
@@ -95,10 +113,25 @@ def test_a_move_counts_only_by_its_own_row_and_names_where_it_went() -> None:
 def test_a_move_outranks_a_later_delete_call() -> None:
     """Fails when a delete call that found the document already gone, here half a minute
     after the move, counts over the move: `knowledge.restore` then brings the document back
-    beside the moved copy. A move's own row, written once all its documents moved, counts
-    however long after the tombstone it lands."""
+    beside the moved copy."""
     assert _events({"m.md": _T + timedelta(minutes=1)}) == {"m.md": _MOVED}
-    assert _events({"m.md": _T - timedelta(minutes=3)}) == {"m.md": _MOVED}
+
+
+def test_a_move_row_long_after_a_later_tombstone_is_not_read() -> None:
+    """Fails when a move row counts with no bound after the tombstone: a call's row that
+    lands after the document was moved back and deleted outranks that delete, so the source
+    reads `moved` and each place points at the other. A move's row lands right after its
+    own tombstone."""
+    assert _events({"l.md": _T + timedelta(minutes=39)}) == {
+        "l.md": ("knowledge.delete", "human:ana", "")
+    }
+
+
+def test_a_move_row_counts_until_a_minute_after_its_tombstone() -> None:
+    """Fails when the move row's upper bound moves: a row half a minute after its tombstone
+    is the move, one 61 s after it is not."""
+    assert _events({"w.md": _T + timedelta(minutes=50)}) == {"w.md": _MOVED}
+    assert _events({"w.md": _T + timedelta(minutes=49, seconds=29)}) == {}
 
 
 def test_a_bulk_delete_that_ran_long_keeps_its_row() -> None:
