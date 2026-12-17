@@ -228,7 +228,11 @@ by its version, and the drawer shows who wrote each, when, its source and the pe
 stood for, then the difference of the two texts, or why a side has none.
 
 A tombstone is a version too, so a delete shows in history. `memory.restore` can
-reverse an automatic tombstone within 14 days when no permanent refusal exists.
+reverse an automatic tombstone within 14 days when no permanent refusal exists. The row
+comes back with the status it had before the delete, read from the version below a
+tombstone that recorded `tombstoned` (`memory.dedup_resolve`, a blacklist sweep, a
+`conflicts.resolve` `contract`). A duplicate whose canonical is no longer served, and a
+`conflicted` row that no peer still in conflict lists back, come back `active`.
 
 `memory.history` lists a revision, a delete aside, only where a read of that version
 would serve it or answer with its marker, and returns its text only where that read

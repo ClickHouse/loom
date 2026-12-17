@@ -147,6 +147,19 @@ class MemoryStore:
             key=lambda r: int(r["version"]),
         )
 
+    def status_before(self, p: dict[str, Any]) -> dict[str, Any] | None:
+        """`history.status_before`'s read of memory_versions: the newest version of the
+        key and memory id below `version` whose status is not the one skipped."""
+        key = (p["org"], p["ns"], p["a"], p["u"], p["s"], p["k"])
+        rows = [
+            r
+            for r in self.history(str(p["id"]))
+            if sort_key(r) == key
+            and int(r["version"]) < int(p["version"])
+            and r["status"] != p["skipping"]
+        ]
+        return {"version": rows[-1]["version"], "was": rows[-1]["status"]} if rows else None
+
     def _hydrate(self, row: dict[str, Any]) -> mr.MemoryRow:
         return mr._hydrate({**row, "value_text": row["value"]})
 
@@ -266,8 +279,8 @@ class MemoryStore:
 
 class StoreClient:
     """The ClickHouse client the handlers get: inserts land in the store. It
-    answers the blacklist cache's two reads (patterns, version watermark); any
-    other read returns no rows."""
+    answers the blacklist cache's two reads (patterns, version watermark) and the
+    status-before read of the version history; any other read returns no rows."""
 
     def __init__(self, store: MemoryStore) -> None:
         self.store = store
@@ -276,11 +289,13 @@ class StoreClient:
     async def insert(self, table: str, rows: list[dict[str, Any]], **_: Any) -> None:
         self.store.insert(table, rows)
 
-    async def query_one(self, sql: str, *_: Any, **__: Any) -> dict[str, Any] | None:
+    async def query_one(self, sql: str, params: Any = None, **__: Any) -> dict[str, Any] | None:
         self.queries.append(sql)
         if "FROM loom.blacklist_version" in sql:
             v = self.store.blacklist_versions
             return {"n": len(v), "s": sum(v)}
+        if "status AS was FROM loom.memory_versions" in sql:
+            return self.store.status_before(params)
         return None
 
     async def query_all(self, sql: str, params: Any = None, **__: Any) -> list[dict[str, Any]]:
@@ -430,7 +445,7 @@ def stub_status_before(monkeypatch: pytest.MonkeyPatch, status: str = "") -> lis
     answered `status`."""
     asked: list[mr.MemoryRow] = []
 
-    async def before(row: mr.MemoryRow, *, ch: Any = None) -> str:
+    async def before(row: mr.MemoryRow, *, skipping: str, ch: Any = None) -> str:
         asked.append(row)
         return status
 

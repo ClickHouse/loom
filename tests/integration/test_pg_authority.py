@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -3619,8 +3620,9 @@ async def test_the_status_before_a_version_is_read_from_the_authoritys_journal(
     call: Any, pg_conn: Any, org: str
 ) -> None:
     """The status of the newest revision below the version, of this key and id, that is not
-    `superseded`: an Undo skips its retirement and brings back what the key held before it.
-    A revision under another org, key part, id or namespace does not count."""
+    the status skipped: an Undo skips its retirement and brings back what the key held
+    before it, and a restore of a by-id tombstone skips `tombstoned`. A revision under
+    another org, key part, id or namespace does not count."""
     from server.core import pg
     from server.memory.store import pg_memory
 
@@ -3689,17 +3691,20 @@ async def test_the_status_before_a_version_is_read_from_the_authoritys_journal(
     )
     key = (org, ns, "a", "u", "s", "k")
     above = newest + 1
+    retirement = functools.partial(pg_memory.status_before, skipping="superseded")
     try:
-        assert await pg_memory.status_before(key, mid, above) == (
-            int(active["version"]),
-            "active",
+        assert await retirement(key, mid, above) == (int(active["version"]), "active", True)
+        before_active = await retirement(key, mid, int(active["version"]))
+        assert before_active == (int(reviewed["version"]), "conflicted", True)
+        assert await retirement(key, mid, int(reviewed["version"])) is None
+        elsewhere_key = (org, elsewhere, *key[2:])
+        assert (await retirement(elsewhere_key, mid, above) or ())[1] == "duplicate"
+        # Skipping `tombstoned` instead, the retirement is the newest revision below.
+        assert await pg_memory.status_before(key, mid, above, skipping="tombstoned") == (
+            int(retired["version"]),
+            "superseded",
             True,
         )
-        before_active = await pg_memory.status_before(key, mid, int(active["version"]))
-        assert before_active == (int(reviewed["version"]), "conflicted", True)
-        assert await pg_memory.status_before(key, mid, int(reviewed["version"])) is None
-        elsewhere_key = (org, elsewhere, *key[2:])
-        assert (await pg_memory.status_before(elsewhere_key, mid, above) or ())[1] == "duplicate"
     finally:
         await pg.close_pool()
 

@@ -626,7 +626,9 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.earliest_version_in_namespace(ORG, NS, **window, ch=ch)
     await M.fetch_version_rows(ORG, NS, [("k1", 1)], ch=ch)
     await M.status_before(
-        memory_head(org=ORG, namespace=NS, agent=AGENT, memory_key="k1", version=7), ch=ch
+        memory_head(org=ORG, namespace=NS, agent=AGENT, memory_key="k1", version=7),
+        skipping="superseded",
+        ch=ch,
     )
     await M.rollback_change_rows(
         ORG, NS, 5, memory_keys=["k1"] if c["vector"] else None, **window, ch=ch

@@ -6076,16 +6076,21 @@ async def test_under_postgres_the_status_before_a_retirement_is_read_from_the_au
     (its publication owed): the status is read from the authority, by the row's key."""
     from server.memory.store import history
 
-    asked: list[tuple[Any, str, int]] = []
+    asked: list[tuple[Any, str, int, str]] = []
 
-    async def _status_before(key: Any, memory_id: str, version: int) -> tuple[int, str, bool]:
-        asked.append((key, memory_id, version))
+    async def _status_before(
+        key: Any, memory_id: str, version: int, *, skipping: str
+    ) -> tuple[int, str, bool]:
+        asked.append((key, memory_id, version, skipping))
         return 8, "conflicted", True
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "status_before", _status_before)
-    assert await history.status_before(_retired_row(), ch=None) == "conflicted"  # no ClickHouse
-    assert asked == [(("o", "n", "a", "u", "s", "k"), "mid", 9)]
+    # No ClickHouse read.
+    assert await history.status_before(_retired_row(), skipping="superseded", ch=None) == (
+        "conflicted"
+    )
+    assert asked == [(("o", "n", "a", "u", "s", "k"), "mid", 9, "superseded")]
 
 
 @pytest.mark.parametrize(
@@ -6108,21 +6113,22 @@ async def test_under_postgres_a_status_the_journal_may_lack_is_read_from_clickho
     and the newer of the two answers wins."""
     from server.memory.store import history
 
-    sent: list[str] = []
+    sent: list[tuple[str, dict[str, Any]]] = []
 
-    async def _status_before(key: Any, memory_id: str, version: int) -> Any:
+    async def _status_before(key: Any, memory_id: str, version: int, *, skipping: str) -> Any:
         return journal
 
     class _CH:
         async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any] | None:
-            sent.append(sql)
+            sent.append((sql, params))
             return delivered
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "status_before", _status_before)
-    assert await history.status_before(_retired_row(), ch=_CH()) == status
-    [sql] = sent
+    assert await history.status_before(_retired_row(), skipping="tombstoned", ch=_CH()) == status
+    [(sql, params)] = sent
     assert "select_sequential_consistency" not in sql
+    assert params["skipping"] == "tombstoned"
 
 
 @pytest.mark.parametrize(
@@ -6144,7 +6150,7 @@ async def test_on_clickhouse_the_status_before_a_retirement_is_read_by_the_rows_
             return found
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    assert await history.status_before(_retired_row(), ch=_CH()) == status
+    assert await history.status_before(_retired_row(), skipping="superseded", ch=_CH()) == status
     [(sql, params)] = sent
     # Every clause but the row limit and sequential consistency is also shown against real
     # rows (`test_undo_ch.py`); all stay pinned here so the check runs without a ClickHouse.
@@ -6157,7 +6163,7 @@ async def test_on_clickhouse_the_status_before_a_retirement_is_read_by_the_rows_
         "memory_key = {k:String}",
         "memory_id = {id:UUID}",
         "version < {version:UInt64}",
-        "status != 'superseded'",
+        "status != {skipping:String}",
         "ORDER BY version DESC LIMIT 1",
         "select_sequential_consistency = 1",
     )
@@ -6165,7 +6171,7 @@ async def test_on_clickhouse_the_status_before_a_retirement_is_read_by_the_rows_
         assert clause in sql
     key = (params["org"], params["ns"], params["a"], params["u"], params["s"], params["k"])
     assert key == ("o", "n", "a", "u", "s", "k")
-    assert (params["id"], params["version"]) == ("mid", 9)
+    assert (params["id"], params["version"], params["skipping"]) == ("mid", 9, "superseded")
 
 
 @pytest.mark.usefixtures("no_blacklisted_values")

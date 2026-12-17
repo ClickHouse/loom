@@ -320,7 +320,12 @@ async def _restore_live(
         ):
             await blacklist_guard.enforce_rows([build_memory_version_row(existing)])
             await _restore_embedding_mirror(
-                ch, input, existing, row["memory_type"], version=existing.version
+                ch,
+                input,
+                existing,
+                row["memory_type"],
+                version=existing.version,
+                status=str(existing.status or "active"),
             )
             return MemoryRestoreOutput(
                 restored=True,
@@ -496,8 +501,33 @@ async def _status_before_retirement(row: MemoryRow, *, ch: Any) -> str:
     original is still served; `active` otherwise."""
     import server.memory.store as memory_repo
 
-    was = await memory_repo.status_before(row, ch=ch)
-    if was == "duplicate" and row.duplicate_of:
+    was = await memory_repo.status_before(row, skipping="superseded", ch=ch)
+    status = await _standing(row, was, ch=ch)
+    return status if status in ("duplicate", "conflicted") else "active"
+
+
+async def _status_before_delete(row: MemoryRow, *, ch: Any) -> str:
+    """The status a restore of the deleted `row` brings back: the one it held before its
+    delete, as it stands now (`_standing`). memory.delete leaves it on the tombstone; a
+    by-id tombstone (memory.dedup_resolve, a blacklist sweep, a resolve's `contract`)
+    stamps `tombstoned` instead, so it is read from the version below."""
+    import server.memory.store as memory_repo
+
+    was = str(row.status or "active")
+    if was == "tombstoned":
+        was = await memory_repo.status_before(row, skipping="tombstoned", ch=ch) or "active"
+    return await _standing(row, was, ch=ch)
+
+
+async def _standing(row: MemoryRow, was: str, *, ch: Any) -> str:
+    """`was`, a status `row` held before it was deleted or retired, as reads can serve it
+    now: a duplicate whose original is no longer served, and a conflicted row no peer
+    still in conflict lists back, come back `active`."""
+    import server.memory.store as memory_repo
+
+    if was == "duplicate":
+        if not row.duplicate_of:
+            return "active"
         # Still hidden behind the row it repeats, unless that one is gone.
         original = await memory_repo.get_by_id(
             row.duplicate_of,
@@ -511,8 +541,8 @@ async def _status_before_retirement(row: MemoryRow, *, ch: Any) -> str:
         # Reads only stand the original in for it while it is served and not ended.
         return "duplicate" if original is not None and served_now(original) else "active"
     if was != "conflicted":
-        return "active"
-    # A peer deleted or resolved while this row was retired leaves nothing to review.
+        return was
+    # A peer deleted or resolved while this row was away leaves nothing to review.
     for peer_id in row.conflict_with:
         peer = await memory_repo.get_by_id(
             peer_id,
@@ -549,10 +579,10 @@ def _invalid_at_after_restore(existing: MemoryRow) -> datetime | None:
 
 
 async def _restore_embedding_mirror(
-    ch: Any, input: Any, existing: MemoryRow, memory_type: str, *, version: int
+    ch: Any, input: Any, existing: MemoryRow, memory_type: str, *, version: int, status: str
 ) -> None:
     """Propagate a restore to memory_embeddings, for every memory type (delete's mirror),
-    at the restore's `version`, which is above the delete's search tombstone.
+    at the restore's `version`, which is above the delete's search tombstone, as `status`.
     A 'high' row gets none: its key's last rows are a retired vector or a fence, and
     reviving either would serve it."""
     import server.memory.store as memory_repo
@@ -630,7 +660,7 @@ async def _restore_embedding_mirror(
             files=list(getattr(existing, "files", None) or []),
             content_sha256=served_content_sha256(existing.value),
             concepts=list(getattr(existing, "concepts", None) or []),
-            status=str(existing.status or "active"),
+            status=status,
             temporal_anchor=existing.temporal_anchor,
             temporal_confidence=getattr(existing, "temporal_confidence", 0.0),
             valid_at=existing.valid_at,
@@ -655,7 +685,8 @@ async def handle_memory_restore(input: MemoryRestoreInput) -> MemoryRestoreOutpu
     """Reverse an automatic tombstone or supersession when consent permits it.
 
     Within the 14-day grace window, a restorable tombstone is copied forward with
-    a higher version and tombstoned_at=NULL on memory and its search mirror.
+    a higher version and tombstoned_at=NULL on memory and its search mirror, at the
+    status it held before its delete (`_status_before_delete`).
     An older tombstone answers expired=True. Explicit deletion or clearing leaves
     permanent refusal, so its content cannot be republished.
 
@@ -722,21 +753,29 @@ async def handle_memory_restore(input: MemoryRestoreInput) -> MemoryRestoreOutpu
                 version=int(existing.version),
                 redacted=True,
             )
+        status = await _status_before_delete(existing, ch=ch)
         new_version = version_over(existing, drawn)
         restore_row = memory_repo.build_memory_version_row(
             existing,
             version=new_version,
             updated_at=memory_repo.written_now(),
+            status=status,
             tombstoned_at=None,
             invalid_at=_invalid_at_after_restore(existing),
             expires_at=None,
             # A move's tombstone names the row it moved to; the restored row stays at its
-            # key. A deleted duplicate keeps naming its original.
-            duplicate_of=existing.duplicate_of if existing.status == "duplicate" else "",
+            # key. A restored duplicate keeps naming its original.
+            duplicate_of=existing.duplicate_of if status == "duplicate" else "",
         )
         # Its search document mirrors the delete's logic, for every memory type.
         mirror = functools.partial(
-            _restore_embedding_mirror, ch, input, existing, row["memory_type"], version=new_version
+            _restore_embedding_mirror,
+            ch,
+            input,
+            existing,
+            row["memory_type"],
+            version=new_version,
+            status=status,
         )
 
         # Announced once the row is live, before anything else can fail: a retry finds
