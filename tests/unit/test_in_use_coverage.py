@@ -257,7 +257,7 @@ def _keyed_by_name(sql: str) -> set[str]:
 def test_a_namespace_column_an_alter_table_adds_keys_its_table() -> None:
     sql = (
         "CREATE TABLE IF NOT EXISTS loom.a (\n    id text\n);\n"
-        "-- as ALTER TABLE loom.other did\n"
+        "-- ALTER TABLE loom.other ADD COLUMN ns_owner text;\n"
         "ALTER TABLE loom.a ADD COLUMN IF NOT EXISTS row_namespace text, ADD COLUMN note text;\n"
         'ALTER TABLE IF EXISTS ONLY "loom"."b" ADD COLUMN note text, ADD COLUMN "ns_owner" text;\n'
         "ALTER TABLE loom.c ADD COLUMN note text;\n"
@@ -271,7 +271,7 @@ def test_a_namespace_column_an_alter_table_adds_keys_its_table() -> None:
 def test_a_namespace_column_added_outside_a_statement_read_here_fails() -> None:
     with pytest.raises(AssertionError, match="outside a statement read here"):
         _keyed_by_name("EXECUTE 'ALTER TABLE ' || t || ' ADD COLUMN row_namespace text';")
-    with pytest.raises(AssertionError, match="0 of .'row_namespace'. placed"):
+    with pytest.raises(AssertionError, match=r"0 of \['row_namespace'\] placed"):
         _keyed_by_name(
             "ALTER TABLE loom.a ADD COLUMN row_namespace text\n"
             "ALTER TABLE loom.b ADD COLUMN note text;\n"
