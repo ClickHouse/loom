@@ -340,7 +340,11 @@ def _glob_to_regex(pattern: str, guarded: bool = False) -> re.Pattern[str]:
             # with a wildcard: `*.ts` skips `.a.ts`, `index*.ts` reaches
             # `index.ts`, and a `**/` span never names a dot directory.
             if guarded and (i == 0 or pattern[i - 1] == "/") and not pattern.startswith("**", i):
-                out.append(r"(?!\.)")
+                # TypeScript replaces every wildcard with a matcher that
+                # names neither a dot-prefixed nor a node_modules segment;
+                # an include that NAMES one (`node_modules/pkg/**/*.ts`)
+                # still reaches it — only the wildcard is guarded.
+                out.append(r"(?!node_modules(?:/|$))(?!\.)")
             if pattern.startswith("**/", i):
                 out.append(span)
                 i += 3
@@ -362,11 +366,18 @@ def _matchers(data: dict[str, Any], key: str) -> list[re.Pattern[str]]:
     if key == "exclude" and not isinstance(patterns, list):
         patterns = list(DEFAULT_EXCLUDE)
     guarded = key == "include"
-    return [
-        _glob_to_regex(entry, guarded)
-        for entry in (patterns or [])
-        if isinstance(entry, str) and entry
-    ]
+    matchers = []
+    for entry in patterns or []:
+        if not isinstance(entry, str) or not entry:
+            continue
+        if guarded and entry.startswith(_CONFIG_DIR_EXACT):
+            # TypeScript substitutes the template with the config's own
+            # directory; member paths resolve there too, so a bare
+            # `${configDir}` names the whole tree and `${configDir}/src`
+            # is the literal `src`.
+            entry = posix_path(entry[len(_CONFIG_DIR_EXACT) :].lstrip("/"))
+        matchers.append(_glob_to_regex(entry, guarded))
+    return matchers
 
 
 def _reaches(matchers: list[re.Pattern[str]], rel: str, files: list[str]) -> bool:

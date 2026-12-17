@@ -988,6 +988,62 @@ def test_a_wildcard_include_never_descends_into_dot_or_node_modules_dirs(
     assert discover_umbrella_projects(tmp_path) == ["packages/app", "."]
 
 
+def test_a_single_star_include_segment_never_names_node_modules(
+    tmp_path: Path,
+) -> None:
+    """TypeScript replaces every wildcard in an include with a matcher that
+    never names `node_modules`, at any segment position:
+    `include: ["packages/*/**/*.ts"]` reaches `packages/app/a.ts` and
+    `packages/xy/x.ts` but not the member `packages/node_modules` the `*`
+    would otherwise span (tsc 5.9.3 lists only the two sources)."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["packages/*/**/*.ts"]}))
+    for name in ("app", "xy", "node_modules"):
+        _write(tmp_path, f"packages/{name}/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+        _write(tmp_path, f"packages/{name}/a.ts", "export const a = 1;\n")
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["packages/app", "packages/xy", "."]
+
+
+def test_a_wildcard_include_never_names_a_direct_node_modules_member(
+    tmp_path: Path,
+) -> None:
+    """The same rule at the include's trailing wildcard: `packages/**/*`
+    spans `packages/app/` but its final `*` never names `node_modules`, so
+    the member whose tsconfig sits directly in it is not selected (tsc
+    5.9.3 lists only `packages/app/a.ts`)."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["packages/**/*"]}))
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "packages/app/a.ts", "export const a = 1;\n")
+    _write(tmp_path, "packages/app/node_modules/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "packages/app/node_modules/a.ts", "export const a = 1;\n")
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["packages/app", "."]
+
+
+def test_an_include_naming_node_modules_reaches_through_it() -> None:
+    """TypeScript guards the WILDCARD, not the path: an include that names
+    `node_modules` explicitly (`node_modules/pkg/**/*.ts`) still indexes
+    the file below it (tsc 5.9.3 lists `node_modules/pkg/a.ts`). A guard
+    test, green before and after the R8 fix."""
+    matchers = _MOD._matchers({"include": ["node_modules/pkg/**/*.ts"]}, "include")
+    assert _MOD._reaches(matchers, "node_modules/pkg", ["node_modules/pkg/a.ts"])
+
+
+def test_a_bare_config_dir_include_names_the_config_directory(
+    tmp_path: Path,
+) -> None:
+    """TypeScript substitutes the `${configDir}` template even when it
+    stands alone, and reads the bare directory as a subtree: the member
+    `src` is a member and its file is in the root's program (tsc 5.9.3
+    lists `src/a.ts`), as the literal `["src"]` include already reads."""
+    for include in ("${configDir}", "${configDir}/src"):
+        _write(tmp_path, "tsconfig.json", json.dumps({"include": [include]}))
+        _write(tmp_path, "src/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+        _write(tmp_path, "src/a.ts", "export const a = 1;\n")
+        _commit(tmp_path)
+        assert discover_umbrella_projects(tmp_path) == ["src", "."], include
+
+
 def test_an_include_wildcard_never_reaches_a_final_node_modules_directory(
     tmp_path: Path,
 ) -> None:
