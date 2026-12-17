@@ -413,7 +413,7 @@ async def _compute(org: str, namespace: str, agent: str, window_seconds: int) ->
     )
 
 
-async def _read_agent(identity: tuple[str, str, str], window_seconds: int) -> _AgentRead:
+async def _read_and_keep(identity: tuple[str, str, str], window_seconds: int) -> _AgentRead:
     """Read the agent and keep the read; a failed one is remembered for
     `FAILURE_TTL_SECONDS` at most. Its statements carry their own tag and the org's
     quota key. Never raises."""
@@ -444,7 +444,7 @@ async def _agent_read(identity: tuple[str, str, str], window_seconds: int) -> _A
     # Every token of the agent is told from this read: no caller's context, so no
     # caller's deadline or cut is kept as everyone's answer.
     return await _reading.run(
-        key, lambda: _read_agent(identity, window_seconds), context=contextvars.Context()
+        key, lambda: _read_and_keep(identity, window_seconds), context=contextvars.Context()
     )
 
 
