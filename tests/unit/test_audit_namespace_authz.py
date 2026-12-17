@@ -212,6 +212,20 @@ def _note_access(monkeypatch) -> list[tuple[str, str, str]]:
     return noted
 
 
+async def _served(auth: AuthInfo, namespace: str):
+    """`audit.list` naming `namespace` as a transport runs its handler for `auth`: the
+    handler, then the restricted-access row of the namespace its check admitted the
+    caller on (`gates.handled`)."""
+    from server.core import request_work
+    from server.insights.api.models_audit import AuditListInput
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
+
+    request_work.begin()
+    body = AuditListInput(org="dev", namespace=namespace)
+    return await gates.handled(OPERATIONS_BY_NAME["audit.list"], auth, None, body, transport="http")
+
+
 def _restrict(monkeypatch, *namespaces: str) -> None:
     """Classify `namespaces` restricted in the directory, CH-free."""
     from server.identity.app import namespace_classification as nc
@@ -234,11 +248,11 @@ async def test_restricted_namespace_is_hidden_when_named(monkeypatch, roles) -> 
     explicitly must not be the way round that — a `*` token or an org admin
     gets the same empty page an inaccessible namespace gets."""
     import server.auth.context as ctx
-    from server.insights.api.models_audit import AuditListInput
     from server.insights.app import audit as h
 
     _restrict(monkeypatch, "secret-ns")
-    monkeypatch.setattr(ctx, "current_auth", lambda: _auth("svc", ("*",), roles))
+    svc = _auth("svc", ("*",), roles)
+    monkeypatch.setattr(ctx, "current_auth", lambda: svc)
 
     async def _mine(org, subject=None):
         return []
@@ -251,7 +265,7 @@ async def test_restricted_namespace_is_hidden_when_named(monkeypatch, roles) -> 
 
     monkeypatch.setattr(h, "get_client", lambda: _Raise())
     noted = _note_access(monkeypatch)
-    out = await h.handle_audit_list(AuditListInput(org="dev", namespace="secret-ns"))
+    out = await _served(svc, "secret-ns")
     assert out.rows == [] and out.next_cursor is None
     assert noted == []
 
@@ -261,11 +275,11 @@ async def test_restricted_namespace_reads_for_a_named_token_with_a_grant(monkeyp
     """The two-factor reader (token names it + direct grant) still reads it."""
     import server.auth.authz as authz
     import server.auth.context as ctx
-    from server.insights.api.models_audit import AuditListInput
     from server.insights.app import audit as h
 
     _restrict(monkeypatch, "secret-ns")
-    monkeypatch.setattr(ctx, "current_auth", lambda: _auth("ann", ("secret-ns",), (Role.VIEWER,)))
+    ann = _auth("ann", ("secret-ns",), (Role.VIEWER,))
+    monkeypatch.setattr(ctx, "current_auth", lambda: ann)
 
     async def _grant(org, namespace, subject):
         return Role.VIEWER
@@ -274,9 +288,9 @@ async def test_restricted_namespace_reads_for_a_named_token_with_a_grant(monkeyp
     noted = _note_access(monkeypatch)
     ch = _CH()
     monkeypatch.setattr(h, "get_client", lambda: ch)
-    await h.handle_audit_list(AuditListInput(org="dev", namespace="secret-ns"))
+    await _served(ann, "secret-ns")
     assert ch.queried is True
-    assert noted == [("secret-ns", "audit.list", "op")]  # the access row a read of it writes
+    assert noted == [("secret-ns", "audit.list", "http")]  # the access row a read of it writes
 
 
 @pytest.mark.asyncio
@@ -355,14 +369,18 @@ def _mapped(ns_roles: dict[str, str]) -> AuthInfo:
     )
 
 
-async def _named(ch: _Capture, namespace: str) -> str | None:
+async def _named(ch: _Capture, namespace: str, served_for: AuthInfo | None = None) -> str | None:
     """The namespace `audit.list` bound for a call naming `namespace`; None when it
-    answered the empty page and ran no statement."""
+    answered the empty page and ran no statement. With `served_for`, the call runs as a
+    transport runs it for that token (`_served`)."""
     from server.insights.api.models_audit import AuditListInput
     from server.insights.app import audit as h
 
     ch.sql, ch.params = "", {}
-    out = await h.handle_audit_list(AuditListInput(org="dev", namespace=namespace))
+    if served_for is not None:
+        out = await _served(served_for, namespace)
+    else:
+        out = await h.handle_audit_list(AuditListInput(org="dev", namespace=namespace))
     assert out.rows == [] and out.next_cursor is None
     assert (ch.sql == "") == ("ns" not in ch.params)
     return ch.params.get("ns")
@@ -445,7 +463,8 @@ async def test_a_scoped_token_reads_a_restricted_namespace_its_map_names_only_wi
     await h.handle_audit_list(AuditListInput(org="dev"))
     assert ch.params["ns_list"] == (["own-ns", "secret-ns"] if granted else ["own-ns"])
     assert noted == []
-    assert await _named(ch, "secret-ns") == ("secret-ns" if granted else None)
-    assert noted == ([("secret-ns", "audit.list", "op")] if granted else [])
+    bound = await _named(ch, "secret-ns", served_for=mapped)
+    assert bound == ("secret-ns" if granted else None)
+    assert noted == ([("secret-ns", "audit.list", "http")] if granted else [])
     # The other namespace of the map is read either way.
     assert await _named(ch, "own-ns") == "own-ns"

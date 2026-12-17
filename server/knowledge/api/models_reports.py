@@ -11,7 +11,13 @@ from server.core.input_bounds import ClosedModel
 from server.core.naming import named
 from server.memory.api.models_common import IdentityName
 
-ReportKindWire = Literal["missing", "incorrect", "outdated"]
+ReportKindWire = Literal["missing", "incorrect", "outdated", "remove"]
+# knowledge.reports.submit files these; a removal request comes from request_removal.
+SubmitKindWire = Literal["missing", "incorrect", "outdated"]
+RemoveWhatWire = Literal["item", "my_words"]
+ResolutionActionKindWire = Literal[
+    "excluded", "deleted_for_good", "rule_added", "speaker_erasure", "declined"
+]
 ReportStateWire = Literal["open", "taken", "needs_evidence", "resolved", "dismissed"]
 TargetKindWire = Literal["", "memory", "document"]
 ReportActionWire = Literal["take", "release", "request_evidence", "resolve", "dismiss", "reopen"]
@@ -109,7 +115,7 @@ class KnowledgeReportsSubmitInput(BaseModel):
         max_length=128,
         description="The run that hit the problem; '-' and the empty string both mean no run.",
     )
-    kind: ReportKindWire
+    kind: SubmitKindWire
     target_kind: TargetKindWire = Field(
         default="", description="memory or document; empty for a missing-knowledge report."
     )
@@ -175,6 +181,24 @@ class KnowledgeReportsGetInput(BaseModel):
     report_id: str = Field(min_length=1, max_length=64)
 
 
+class ResolutionActionWire(ClosedModel):
+    """What an admin did about a removal request."""
+
+    kind: ResolutionActionKindWire = Field(
+        description="excluded (out of Loom's reads, restorable), deleted_for_good (a"
+        " document rule), rule_added (a meeting or thread rule), speaker_erasure, or declined."
+    )
+    ref: str = Field(
+        default="",
+        max_length=128,
+        description="The rule id (r_<n>) for rule_added and, optionally, deleted_for_good;"
+        " the erasure id for speaker_erasure; empty otherwise.",
+    )
+    reason: str = Field(
+        default="", max_length=500, description="For declined: why, shown to the requester."
+    )
+
+
 class KnowledgeReport(BaseModel):
     report_id: str
     version: int
@@ -190,6 +214,15 @@ class KnowledgeReport(BaseModel):
     assignee: str = ""
     created_at: datetime
     updated_at: datetime
+    remove_what: str = Field(
+        default="",
+        description="For a removal request: item (the meeting or thread) or my_words.",
+    )
+    resolution_action: ResolutionActionWire | None = Field(
+        default=None,
+        description="For a removal request: what was done, or why it was declined; none"
+        " while nothing was.",
+    )
 
     @model_validator(mode="after")
     def _target_version_text(self) -> KnowledgeReport:
@@ -282,6 +315,16 @@ class KnowledgeReportDetail(KnowledgeReport):
         default=None,
         description="For a report with no target: the search its reporter named; none"
         " when they named none.",
+    )
+    requester_email: str = Field(
+        default="",
+        description="To the namespace's admins, for a removal request: the reporter's"
+        " verified email; empty when they have none.",
+    )
+    cited_document: str = Field(
+        default="",
+        description="To the namespace's admins, for a removal request about a decision: the"
+        " address of the meeting or thread it cites; empty when it cites none.",
     )
 
 
@@ -411,7 +454,8 @@ class KnowledgeReportsUpdateInput(BaseModel):
     """A maintainer takes, releases, asks for evidence on, resolves, dismisses or reopens
     a report, or links related reports. dismiss, request_evidence and reopen need a
     reason. resolve names the published revision that corrected the target; a report with
-    no target is resolved by naming the memory or document that now holds the knowledge."""
+    no target is resolved by naming the memory or document that now holds the knowledge;
+    a removal request is resolved or declined with resolution_action."""
 
     org: str
     namespace: str
@@ -439,6 +483,11 @@ class KnowledgeReportsUpdateInput(BaseModel):
         max_length=256,
         description="With resolution_kind memory: the agent the row is stored under.",
     )
+    resolution_action: ResolutionActionWire | None = Field(
+        default=None,
+        description="For a removal request: what was done; resolves it with no revision."
+        " Kind declined goes with action dismiss.",
+    )
     related: list[str] = Field(
         default_factory=list, description="Report ids to link.", fail_fast=True
     )
@@ -451,6 +500,46 @@ class KnowledgeReportsUpdateOutput(BaseModel):
     report_id: str
     state: ReportStateWire
     version: int
+
+
+class RemovalTarget(ClosedModel):
+    """The meeting transcript, chat thread or discussion decision a removal request is
+    about: exactly one of the two fields."""
+
+    source_uri: str = Field(
+        default="",
+        max_length=512,
+        description="A transcript's or thread's address, or a Slack or Drive link to it.",
+    )
+    memory_id: str = Field(
+        default="", max_length=64, description="A discussion decision's memory id."
+    )
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> RemovalTarget:
+        if bool(self.source_uri.strip()) == bool(self.memory_id.strip()):
+            raise ValueError("send exactly one of `source_uri` and `memory_id`")
+        return self
+
+
+class KnowledgeReportsRequestRemovalInput(BaseModel):
+    """Ask this namespace's admins to remove a meeting or thread, or your words in it. Your
+    request reaches them with your name and email; you see what they did under Reports
+    you filed. Asking again returns the same request; a declined one opens again."""
+
+    org: str
+    namespace: str
+    target: RemovalTarget
+    remove_what: RemoveWhatWire = Field(
+        description="item keeps the meeting or thread out of Loom; my_words removes your"
+        " words from it."
+    )
+    note: str = Field(default="", max_length=2000, description="An optional note for the admins.")
+
+
+class KnowledgeReportsRequestRemovalOutput(BaseModel):
+    report_id: str
+    state: ReportStateWire
 
 
 class KnowledgeReportsEvidenceInput(BaseModel):

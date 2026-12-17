@@ -15,6 +15,7 @@ from pydantic import (
     model_serializer,
 )
 
+from server.code.domain.index.remote import OptionalRepoReference, RepoReference
 from server.core.input_bounds import ClosedModel
 from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_knowledge import DocumentChecksHeld
@@ -58,6 +59,34 @@ class RetentionByType(BaseModel):
     other_document: int = 0
 
 
+class StoreCheck(BaseModel):
+    """A recording source's Zoom check: Loom asked Zoom about each transcript it holds, the
+    evidence follow-the-store is turned on against."""
+
+    state: Literal["none", "running", "done", "failed", "stale"] = Field(
+        ...,
+        description="none: never checked; running; done; failed (error says why); stale: done "
+        "more than 7 days ago, so it no longer turns follow_store on.",
+    )
+    check_id: str = Field(
+        "",
+        description="The check's id, as the next.check_id of the store_check change confirmed "
+        "against it names it; '' when no check ran.",
+    )
+    checked: int = Field(0, description="Transcripts the check has asked Zoom about.")
+    total: int = Field(0, description="Transcripts Loom held when the check started.")
+    missing_at_store: int = Field(
+        0,
+        description="Transcripts Zoom answered it no longer has, while it still shows the meeting.",
+    )
+    started_at: AwareDatetime | None = Field(None, description="When the check started, UTC.")
+    finished_at: AwareDatetime | None = Field(None, description="When it finished, UTC.")
+    usable_until: AwareDatetime | None = Field(
+        None, description="Until when a done check turns follow_store on, UTC."
+    )
+    error: str = Field("", description="Why a failed check stopped; '' otherwise.")
+
+
 class WouldDelete(BaseModel):
     """What a retention change deletes for good when it applies, counted as of `as_of`."""
 
@@ -98,6 +127,11 @@ class WouldDelete(BaseModel):
     )
     preview_sha256: str = Field(
         "", description="The hash a confirming call sends; only a dry run answers one."
+    )
+    store_check: StoreCheck | None = Field(
+        None,
+        description="Turning follow_store on: the Zoom check these documents come from; null "
+        "otherwise.",
     )
 
 
@@ -153,13 +187,20 @@ class SourceRetentionInput(BaseModel):
         "unset: the kind's default (discussions on gdrive, all elsewhere; notion and linear "
         "need all).",
     )
+    follow_store: bool | None = Field(
+        None,
+        description="Recording sources: delete copies of transcripts Zoom deleted, on from the "
+        "first sync pass (a new source stores nothing to check); unset: off.",
+    )
 
 
 class KnowledgeSourceSetRetentionInput(BaseModel):
     """Set, preview or cancel one source's retention: a partial update. A change that
     deletes stored documents needs `confirm` equal to the source's name and the
     `preview_sha256` of an unexpired dry run, and waits one hour as a pending change that
-    `cancel_pending` cancels. Namespace admin; not served on MCP."""
+    `cancel_pending` cancels. Turning `follow_store` on takes two steps: `start_store_check`
+    first, then, once the check is done, a dry run and a confirm of the transcripts it found
+    Zoom deleted. Namespace admin; not served on MCP."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -191,13 +232,34 @@ class KnowledgeSourceSetRetentionInput(BaseModel):
     preview_sha256: str = Field(
         "", max_length=64, description="The hash of an unexpired dry run of the same values."
     )
+    follow_store: bool | None = Field(
+        None,
+        description="Recording sources: delete copies of transcripts Zoom deleted; turning it "
+        "on needs a finished store check; unset leaves it.",
+    )
+    start_store_check: bool = Field(
+        False,
+        description="Recording sources: start a store check, or answer the one running; "
+        "writes nothing else; default false.",
+    )
 
 
 class RetentionValues(BaseModel):
     retention_days: int
     retention_scope: str
+    follow_store: bool = False
 
 
+_FOLLOW_STORE = (
+    "Recording sources: whether Loom deletes its copies of transcripts Zoom deleted; false "
+    "for every other kind, whose documents deleted at the store are always removed."
+)
+_STORE_CHECK = (
+    "Recording sources, namespace admins only: the Zoom check follow_store is turned on "
+    "against; absent for everyone else and for another kind."
+)
+# The fields a source read answers only to a namespace admin, dropped when None.
+_ADMIN_FIELDS = (*HOLD_FIELDS, "store_check")
 _RETENTION_UNREADABLE = (
     "True when Loom could not read the source's stored retention: retention_days and "
     "retention_scope then show the defaults, not the stored values, and the source stays "
@@ -227,6 +289,14 @@ class KnowledgeSourceSetRetentionOutput(BaseModel):
     )
     restored: str = Field("", description="What a cancel kept, as a sentence.")
     retention_unreadable: bool = Field(False, description=_RETENTION_UNREADABLE)
+    follow_store: bool = Field(
+        False, description="Whether copies of transcripts Zoom deleted are deleted, in force now."
+    )
+    store_check: StoreCheck | None = Field(
+        None,
+        description="The source's Zoom check, answered to a call that starts one or turns "
+        "follow_store on; null otherwise.",
+    )
 
 
 # ---------------------------------------------------------------------------------------
@@ -451,6 +521,11 @@ _MISSING_SCOPE = "With participants `unavailable`: the scope the credential lack
 _RECORDING_LINKS = (
     "Recording source only: whether citations of its transcripts carry the meeting's Zoom "
     "share link with no passcode; false for other kinds."
+)
+_OPTOUT_REACTION = (
+    "slack only: the emoji name whose reaction on a thread's first message keeps the "
+    "thread out of Loom; '' when none is set, for other kinds, and when the source's "
+    "controls cannot be read."
 )
 
 
@@ -910,7 +985,10 @@ class KnowledgeSourceEntry(BaseModel):
         "has passed; previous, next and confirmed_by for namespace admins only.",
     )
     retention_unreadable: bool = Field(False, description=_RETENTION_UNREADABLE)
+    follow_store: bool = Field(False, description=_FOLLOW_STORE)
+    store_check: StoreCheck | None = Field(None, description=_STORE_CHECK)
     recording_links: bool = Field(default=False, description=_RECORDING_LINKS)
+    optout_reaction: str = Field(default="", description=_OPTOUT_REACTION)
     participants: _PARTICIPANTS = Field(default="", description=_SOURCE_PARTICIPANTS)
     missing_scope: str = Field(default="", description=_MISSING_SCOPE)
     rule_counts: dict[str, int] = Field(
@@ -935,8 +1013,8 @@ class KnowledgeSourceEntry(BaseModel):
     )
 
     @model_serializer(mode="wrap")
-    def _omit_hold_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        return omit_none(handler(self), HOLD_FIELDS)
+    def _omit_admin_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        return omit_none(handler(self), _ADMIN_FIELDS)
 
 
 class KnowledgeSourceListInput(BaseModel):
@@ -1128,7 +1206,7 @@ class KnowledgeSourceAddInput(BaseModel):
         "documents for decisions; false writes the documents and mines none. Default true. "
         "A connected or crawl source is mirrored and never mined.",
     )
-    repo: str = Field(
+    repo: RepoReference = Field(
         "",
         max_length=256,
         description="Shared credential only: the repository the source's documents describe "
@@ -1213,8 +1291,9 @@ class KnowledgeSourceAddOutput(BaseModel):
 class KnowledgeSourceUpdateInput(BaseModel):
     """Add items to a registered document source or remove them, change a gdrive
     source's file kinds, turn a shared source's decision mining on or off
-    (`mine_decisions`), or a recording source's recording links (`recording_links`,
-    turned on with `confirm`). A namespace admin may for a shared source, and its owner, with
+    (`mine_decisions`), a recording source's recording links (`recording_links`,
+    turned on with `confirm`), or a Slack source's opt-out reaction (`optout_reaction`,
+    set with `confirm`). A namespace admin may for a shared source, and its owner, with
     writer, for a connected one. The added items are probed with the source's credential
     or its owner's connection (every one, or the 20 given last) before anything is
     stored, and a changed `include` probes the file items the source keeps; a probe that
@@ -1286,7 +1365,7 @@ class KnowledgeSourceUpdateInput(BaseModel):
         description="Worker source only: true pauses it and false resumes it; default "
         "unchanged. Sent with no other change; refused (BAD_CONFIG) for any other source.",
     )
-    repo: str | None = Field(
+    repo: OptionalRepoReference = Field(
         None,
         max_length=256,
         description="Shared source only: the repository its documents describe, as add takes "
@@ -1307,6 +1386,15 @@ class KnowledgeSourceUpdateInput(BaseModel):
         "now, each with its backfill_days before; after a channel turned private, was shared, "
         "deleted, archived or the app was removed. Needs members_notified.",
     )
+    optout_reaction: str | None = Field(
+        None,
+        max_length=100,
+        description="slack only: an emoji name; a thread whose first message carries it from "
+        "anyone is not read, and removed with its decisions if stored; an unthreaded message "
+        "that carries it is left out of its day. A new non-empty name needs confirm = the "
+        "source name. '' clears it; default unchanged. Needs the reactions:read scope. A "
+        "non-empty name is refused on MCP: a person sets it.",
+    )
     recording_links: bool | None = Field(
         default=None,
         description="Recording source only: whether citations of its transcripts carry the "
@@ -1318,7 +1406,7 @@ class KnowledgeSourceUpdateInput(BaseModel):
         default="",
         max_length=200,
         description="The source's name, to confirm a change that exposes or lets content "
-        "back in (turning recording links on).",
+        "back in (turning recording links on), or to set a Slack source's `optout_reaction`.",
     )
 
 
@@ -1359,6 +1447,11 @@ class KnowledgeSourceUpdateOutput(BaseModel):
     # Slack only: the notice to post in each channel as it reads after the update, so a
     # client can tell when it changed; '' for other kinds, and when it could not be built.
     notice: str = ""
+    optout_reaction: str | None = Field(
+        default=None,
+        description="Slack only: the opt-out reaction this call stored, '' when it cleared "
+        "one; null when the call left the reaction as it was, and for other kinds.",
+    )
     recording_links: bool = Field(
         default=False,
         description="Recording source only: whether citations of its transcripts carry the "
@@ -1585,7 +1678,10 @@ class KnowledgeSourceInspectOutput(BaseModel):
         "has passed; previous, next and confirmed_by for namespace admins only.",
     )
     retention_unreadable: bool = Field(False, description=_RETENTION_UNREADABLE)
+    follow_store: bool = Field(False, description=_FOLLOW_STORE)
+    store_check: StoreCheck | None = Field(None, description=_STORE_CHECK)
     recording_links: bool = Field(default=False, description=_RECORDING_LINKS)
+    optout_reaction: str = Field(default="", description=_OPTOUT_REACTION)
     participants: _PARTICIPANTS = Field(default="", description=_SOURCE_PARTICIPANTS)
     missing_scope: str = Field(default="", description=_MISSING_SCOPE)
     time_precision_counts: dict[str, int] = Field(
@@ -1619,8 +1715,8 @@ class KnowledgeSourceInspectOutput(BaseModel):
     decisions: SourceDecisions = Field(default_factory=SourceDecisions)
 
     @model_serializer(mode="wrap")
-    def _omit_hold_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        return omit_none(handler(self), HOLD_FIELDS)
+    def _omit_admin_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        return omit_none(handler(self), _ADMIN_FIELDS)
 
 
 class KnowledgeSourceCheckInput(BaseModel):

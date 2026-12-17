@@ -334,6 +334,22 @@ async def test_an_unknown_or_unreadable_repository_reads_as_missing(world: World
         await handler.handle_code_draft_doc(CodeDraftDocInput(org="acme"))
 
 
+async def test_the_missing_repository_is_named_without_any_part_of_its_user_info(
+    world: World,
+) -> None:
+    """Fails when the refusal for a URL whose user name holds an `@` names a part of its
+    user info as the host, the owner or the name."""
+    with pytest.raises(NotFoundError) as missing:
+        await handler.handle_code_draft_doc(
+            CodeDraftDocInput(
+                org="acme", repo="https://ci@corp.example:made-up@git.example/acme/api.git"
+            )
+        )
+    assert missing.value.message == (
+        "No repository git.example/acme/api here, or you can't read it."
+    )
+
+
 async def test_a_branch_index_is_no_target(world: World) -> None:
     with pytest.raises(ValidationError, match="code-shop-feature is a branch index of acme/shop"):
         await _call(path="svc", namespace="code-shop-feature")
@@ -461,6 +477,27 @@ async def test_skipped_and_edited_rows_name_the_one_path_command(world: World) -
 
 
 # ---- the purpose model ----
+
+
+async def test_the_purpose_model_is_the_configured_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a Purpose is asked of another model than `code_draft_doc_model` (the
+    deployment's own model when it is empty), or of a provider whose key is missing."""
+    client = SimpleNamespace(provider="anthropic")
+    asked: list[str | None] = []
+
+    def _client_for(model: str | None) -> Any:
+        asked.append(model)
+        return client
+
+    monkeypatch.setattr(handler, "get_llm_client_for_model", _client_for)
+    monkeypatch.setattr(handler, "provider_key_missing", lambda provider: False)
+    monkeypatch.setattr(handler.settings, "code_draft_doc_model", "purpose-model")
+    assert handler._model() is client
+    monkeypatch.setattr(handler.settings, "code_draft_doc_model", "")
+    assert handler._model() is client
+    assert asked == ["purpose-model", None]
+    monkeypatch.setattr(handler, "provider_key_missing", lambda provider: True)
+    assert handler._model() is None
 
 
 async def test_purpose_model_is_skipped_over_the_cost_cap(

@@ -26,6 +26,9 @@ ABANDONED_REASON_PREFIX = "max_attempts ("
 # since the reconcile owns it and a resumed saga's census would count the user's writes
 # made after the erasure. A completed run replaces it; one that failed leaves it.
 REPLAY_PENDING_REASON = "replay after a restore pending: run loom reconcile again"
+# A speaker saga's run that stopped before its budget ran out: the recovery worker
+# resumes the row at its next pass, whatever its age.
+SPEAKER_HANDED_OFF = "speaker run handed off; the next erasure_recovery pass resumes it"
 # What separates an abandoned saga's head from the last reason it failed with.
 LAST_REASON_SEP = "; last: "
 

@@ -31,6 +31,7 @@ import re
 from collections.abc import Set
 from typing import Any
 
+from server.core.invisible_chars import json_literal
 from server.observability import invocation
 from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME, retains_no_payload
@@ -333,6 +334,10 @@ _INSTEAD: dict[str, str] = {
         "and retention… → Exclusion rules) or with `loom sources rules` (the SDK CLI): tell "
         "the user, and read the counts with knowledge.source.inspect"
     ),
+    "erasure.suppressions_remove": (
+        "a namespace admin removes a words-kept-out entry on the Erasures page, under Words "
+        "kept out after erasures, or with `loom erasure suppressions remove`: tell the user"
+    ),
     "memory.search": "call loom_search (memory, profile, knowledge and conversations in one call)",
     "memory.recall": "call conversation.search with phrase or thread_id, or loom_search",
     "namespace.list": "call namespace.list_mine",
@@ -407,6 +412,11 @@ _PERSON_FIELD_INSTEAD = {
         "`loom knowledge source add --members-notified`. Show the person the notice from a "
         f"dry run (members_notified false) and ask them. {_NO_WORKAROUND}"
     ),
+    "optout_reaction": (
+        "A person sets the opt-out reaction, in the dashboard (Privacy and retention… → "
+        "Exclusion rules) or with `loom sources optout-reaction --reaction` (the "
+        f"clickhouse-loom CLI, signed in with `loom login`). {_NO_WORKAROUND}"
+    ),
 }
 
 
@@ -459,8 +469,6 @@ def _envelope_refusal(keys: list[str], reads: str, hint: str) -> dict[str, Any]:
 
 
 def _result(req_id: Any, body: dict[str, Any], *, error: bool = False) -> dict[str, Any]:
-    import json
-
     from server.core.errors import classified
 
     # The text block is the body as JSON, so it carries the error's class too.
@@ -469,7 +477,7 @@ def _result(req_id: Any, body: dict[str, Any], *, error: bool = False) -> dict[s
     return _ok(
         req_id,
         {
-            "content": [{"type": "text", "text": json.dumps(body, default=str)}],
+            "content": [{"type": "text", "text": json_literal(body, default=str)}],
             "isError": error,
             "structuredContent": body,
         },

@@ -1,9 +1,12 @@
 /**
  * Privacy and retention… of one source whose copies live in its namespace, for a namespace
  * admin: its retention, previewed and confirmed with the source's name when it deletes
- * stored documents, its exclusion rules (`SourceRulesSection`), and a Zoom source's
- * recording links, confirmed with the name when they turn on. It reads the source as it
- * opens, so it never edits a list row's older values. Loaded on first use, behind `lazy()`.
+ * stored documents, a Zoom source's deletion of what Zoom deleted (`StoreSection`), its
+ * exclusion rules (`SourceRulesSection`), a Slack source's opt-out reaction and a Zoom
+ * source's recording links, each confirmed with the name when it removes or exposes
+ * content. A change that rewrote a Slack source's notice shows the new text to post. It
+ * reads the source as it opens, so it never edits a list row's older values. Loaded on
+ * first use, behind `lazy()`.
  */
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
@@ -15,6 +18,7 @@ import {
   setSourceRetention,
   setSourceRules,
   updateKnowledgeSource,
+  type KnowledgeSourceUpdateResult,
   type SetRetentionBody,
 } from "../api/knowledgeSources";
 import { toast } from "../components/Toast";
@@ -34,6 +38,11 @@ import {
   kindLabel,
   linksConfirmLine,
   linksToast,
+  okChannelNames,
+  optoutConfirmBody,
+  optoutConfirmTitle,
+  optoutName,
+  OPTOUT_WORDS,
   previewDeletes,
   previewSentences,
   PRIVACY_WORDS,
@@ -45,6 +54,7 @@ import {
   retentionOffToast,
   retentionSavedToast,
   STOP_DELETION,
+  STORE_WORDS,
   waitingLine,
   type KnowledgeSource,
   type KnowledgeSourceDetail,
@@ -54,7 +64,9 @@ import {
 } from "../lib/knowledgeSources";
 import { notApplied } from "../lib/notApplied";
 import { RetentionFields } from "./RetentionFields";
+import { NoticeChanged } from "./SlackNotice";
 import { SourceRulesSection } from "./SourceRulesSection";
+import { StoreSection } from "./StoreSection";
 import { CancelButton, ErrorNote } from "./TaskDialogFrame";
 
 /** The `retry_after_s` of the server's controls fleet gate (`require_controls_fleet`). */
@@ -74,6 +86,7 @@ export function retentionErrorLine(e: unknown): string {
     if (e.code === "PRECONDITION_FAILED" && reason === "change_unreadable") return PRIVACY_WORDS.changeUnreadable;
     if (e.code === "CONFIRM_REQUIRED") return PRIVACY_WORDS.typeName;
     if (e.code === "HOLDS_UNREADABLE") return PRIVACY_WORDS.holds;
+    if (e.code === "PRECONDITION_FAILED" && reason === "store_check_required") return STORE_WORDS.required;
     if (e.code === "BAD_CONFIG" && e.serverMessage) return e.serverMessage;
   }
   return humanizeError(e);
@@ -152,8 +165,9 @@ export function SourcePrivacyDialog({
   /** `confirm` when it opens over Source details. */
   layer?: "dialog" | "confirm";
   /** Opens at the Exclusion rules section: `rule` names the rule whose Remove… takes the
-   *  focus; "" (or a rule no longer listed) the section's heading. */
-  openAt?: { rule: string };
+   *  focus, "" (or a rule no longer listed) the section's heading; `setting` the field of a
+   *  Slack source's opt-out reaction. */
+  openAt?: { rule: string } | { setting: "optout_reaction" };
   /** The server took a change: the list is read again. */
   onChanged: () => void;
   onClose: () => void;
@@ -175,7 +189,9 @@ export function SourcePrivacyDialog({
   const [changeIds, setChangeIds] = useState<string[] | null>(null);
   // Where the Exclusion rules section takes the focus when it is drawn: the rule asked for,
   // then its heading once a rule change read the source again.
-  const [rulesAt, setRulesAt] = useState(openAt);
+  const [rulesAt, setRulesAt] = useState(openAt && "rule" in openAt ? openAt : undefined);
+  // A Slack source's notice a retention change rewrote, to post again.
+  const [changedNotice, setChangedNotice] = useState("");
   useAbortableEffect(
     async (signal, live) => {
       setDetail(null);
@@ -230,10 +246,24 @@ export function SourcePrivacyDialog({
     go(stay);
   };
 
-  const finish = (sentence: string) => {
+  const finish = async (sentence: string) => {
     toast(sentence, "ok");
     onChanged();
-    onClose();
+    if (detail?.kind !== "slack") return onClose();
+    // A Slack source's notice names its retention: a rewritten one is shown to post.
+    let fresh: KnowledgeSourceDetail;
+    try {
+      fresh = await inspectKnowledgeSource(id, name);
+    } catch {
+      return onClose(); // the saved change stands; Source details shows the notice
+    }
+    if (!mounted.current) return;
+    const notice = fresh.notice ?? "";
+    if (!notice || notice === (detail.notice ?? "")) return onClose();
+    setDetail(fresh);
+    setDraft(draftOf(fresh));
+    setChangedNotice(notice);
+    go({ kind: "edit" });
   };
 
   const preview = async (body: SetRetentionBody, stale = false) => {
@@ -258,7 +288,7 @@ export function SourcePrivacyDialog({
       const out = await setSourceRetention(id, name, body);
       if (!mounted.current) return;
       const days = body.retention_days ?? detail?.retention_days ?? 0;
-      finish(days === 0 ? retentionOffToast(name) : retentionSavedToast(days, out.pending_change));
+      await finish(days === 0 ? retentionOffToast(name) : retentionSavedToast(days, out.pending_change));
     } catch (e) {
       if (!mounted.current) return;
       // The counts moved since the preview, or a quiet change found documents to delete:
@@ -373,32 +403,47 @@ export function SourcePrivacyDialog({
         <div className="mt-3 space-y-6">
           <section className="space-y-3">
             <SectionHeading label="Retention" level={3} id={step.kind === "edit" ? stepId : undefined} focusable />
-            <RetentionStep
-              detail={detail}
-              draft={draft}
-              step={step}
-              stepId={stepId}
-              typed={typed}
-              busy={busy}
-              refusedKind={refusedKind}
-              changeLine={
-                changeIds !== null ||
-                (detail.sync.reason === "retention_unreadable" && detail.retention_unreadable !== true)
-              }
-              onDraft={(next) => {
-                setError(null);
-                setRefusedKind("");
-                setDraft(next);
-              }}
-              onTyped={setTyped}
-              onSave={save}
-              onBack={back}
-              onSend={(body) => void send(body, step)}
-              onStop={(change) => void stop(change)}
-              onCancelUnreadable={() => void cancelUnreadable()}
-            />
+            {changedNotice ? (
+              <NoticeChanged notice={changedNotice} names={okChannelNames(detail.channels)} onDone={onClose} />
+            ) : (
+              <RetentionStep
+                detail={detail}
+                draft={draft}
+                step={step}
+                stepId={stepId}
+                typed={typed}
+                busy={busy}
+                refusedKind={refusedKind}
+                changeLine={
+                  changeIds !== null ||
+                  (detail.sync.reason === "retention_unreadable" && detail.retention_unreadable !== true)
+                }
+                onDraft={(next) => {
+                  setError(null);
+                  setRefusedKind("");
+                  setDraft(next);
+                }}
+                onTyped={setTyped}
+                onSave={save}
+                onBack={back}
+                onSend={(body) => void send(body, step)}
+                onStop={(change) => void stop(change)}
+                onCancelUnreadable={() => void cancelUnreadable()}
+              />
+            )}
             {error && <ErrorNote>{error}</ErrorNote>}
           </section>
+          <StoreSection
+            org={org}
+            namespace={namespace}
+            detail={detail}
+            errorLine={retentionErrorLine}
+            onChanged={() => {
+              onChanged();
+              setNonce((n) => n + 1);
+            }}
+            onPending={(change) => go({ kind: "waiting", change })}
+          />
           {detail.rules && (
             <SourceRulesSection
               org={org}
@@ -410,7 +455,21 @@ export function SourcePrivacyDialog({
                 onChanged();
                 reload();
               }}
-            />
+            >
+              {detail.kind === "slack" && (
+                <OptoutField
+                  org={org}
+                  namespace={namespace}
+                  detail={detail}
+                  focus={!!openAt && "setting" in openAt}
+                  onSaved={(out, reaction) => {
+                    setDetail((d) => (d ? { ...d, optout_reaction: reaction, notice: out.notice ?? d.notice } : d));
+                    onChanged();
+                  }}
+                  onDone={onClose}
+                />
+              )}
+            </SourceRulesSection>
           )}
           {detail.kind === "recording" && (
             <LinksSection
@@ -562,7 +621,7 @@ function RetentionStep({
           <StepHeading id={stepId}>
             Turn off automatic deletion for <span className="font-mono">{name}</span>?
           </StepHeading>
-          <p className="text-sm">{keptWithoutRetention(kind)}</p>
+          <p className="text-sm">{keptWithoutRetention(kind, detail.follow_store === true)}</p>
           {effective && <p className="text-sm text-text-muted">{effective}</p>}
           {actions(
             <>
@@ -773,5 +832,189 @@ function LinksSection({
       )}
       {error && <ErrorNote>{error}</ErrorNote>}
     </section>
+  );
+}
+
+/** A Slack source's opt-out reaction, the last field of Exclusion rules: cleared at once,
+ *  a new name set once the person types the source's name under the count of documents
+ *  the source holds, since Loom cannot count the threads with the reaction before it reads
+ *  Slack. A change that rewrote the notice shows the new text to post. */
+function OptoutField({
+  org,
+  namespace,
+  detail,
+  focus,
+  onSaved,
+  onDone,
+}: {
+  org: string;
+  namespace: string;
+  detail: KnowledgeSourceDetail;
+  /** Opened from Source details' Open the setting: the field takes the focus. */
+  focus: boolean;
+  /** The server took the reaction it answered. */
+  onSaved: (out: KnowledgeSourceUpdateResult, reaction: string) => void;
+  /** Done under a rewritten notice: the dialog closes. */
+  onDone: () => void;
+}) {
+  const { name } = detail;
+  const mounted = useMounted();
+  const helpId = useId();
+  const scopeId = useId();
+  const askId = useId();
+  const field = useRef<HTMLDivElement>(null);
+  const [value, setValue] = useState(detail.optout_reaction ?? "");
+  // The reaction the server asked the name for, and the documents it counted.
+  const [asked, setAsked] = useState<{ reaction: string; documents: number } | null>(null);
+  const [typed, setTyped] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [scopeMissing, setScopeMissing] = useState(false);
+  const [cleared, setCleared] = useState(false);
+  const [notice, setNotice] = useState("");
+  useEffect(() => {
+    if (!focus) return;
+    const input = field.current?.querySelector("input");
+    input?.scrollIntoView?.({ block: "nearest" });
+    input?.focus();
+  }, [focus]);
+  useEffect(() => {
+    if (asked) document.getElementById(askId)?.focus();
+  }, [asked, askId]);
+  const reaction = optoutName(value);
+  const saved = detail.optout_reaction ?? "";
+  const save = async (next: string, confirm = "") => {
+    setBusy(true);
+    setError(null);
+    setScopeMissing(false);
+    setCleared(false);
+    try {
+      const out = await updateKnowledgeSource(
+        { org, namespace },
+        name,
+        confirm ? { optout_reaction: next, confirm } : { optout_reaction: next },
+      );
+      if (!mounted.current) return;
+      // A replica a release behind names the field it did not apply: the field stays.
+      if (notApplied(out, ["optout_reaction"]).length) {
+        setError(OPTOUT_WORDS.notApplied);
+        return;
+      }
+      setAsked(null);
+      setTyped("");
+      setValue(next);
+      if (next) toast(`Set the opt-out reaction of ${name} to :${next}:.`, "ok");
+      else setCleared(true);
+      const text = out.notice ?? "";
+      if (text && text !== (detail.notice ?? "")) setNotice(text);
+      onSaved(out, next);
+    } catch (e) {
+      if (!mounted.current) return;
+      // The server's message is never shown for the name it asks: the step words it.
+      if (e instanceof ApiError && e.code === "CONFIRM_REQUIRED" && next && !confirm) {
+        setTyped("");
+        setAsked({
+          reaction: next,
+          documents: typeof e.detail.documents === "number" ? e.detail.documents : 0,
+        });
+      } else if (e instanceof ApiError && e.code === "BAD_CONFIG" && e.detail.reason === "scope_missing") {
+        setAsked(null);
+        setScopeMissing(true);
+      } else if (e instanceof ApiError && e.code === "AUTH_INSUFFICIENT") setError(PRIVACY_WORDS.adminOnly);
+      else setError(retentionErrorLine(e));
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
+  };
+  if (notice)
+    return (
+      <div className="space-y-2">
+        {cleared && <p className="text-sm">{OPTOUT_WORDS.cleared}</p>}
+        <NoticeChanged notice={notice} names={okChannelNames(detail.channels)} onDone={onDone} />
+      </div>
+    );
+  return (
+    <div className="space-y-3">
+      <div ref={field}>
+        <TextField
+          label={OPTOUT_WORDS.label}
+          value={value}
+          placeholder={OPTOUT_WORDS.placeholder}
+          autoComplete="off"
+          disabled={busy || asked !== null}
+          onChange={(v) => {
+            setValue(v);
+            setError(null);
+            setScopeMissing(false);
+            setCleared(false);
+          }}
+          aria-describedby={scopeMissing ? `${helpId} ${scopeId}` : helpId}
+        />
+        <p id={helpId} className="mt-1 text-xs text-text-muted">
+          {OPTOUT_WORDS.help}
+        </p>
+        {scopeMissing && (
+          <p id={scopeId} className="mt-1 text-xs text-danger">
+            {OPTOUT_WORDS.scope}
+          </p>
+        )}
+      </div>
+      {cleared && (
+        <p role="status" className="text-sm">
+          {OPTOUT_WORDS.cleared}
+        </p>
+      )}
+      {asked ? (
+        <div className="space-y-3">
+          <StepHeading id={askId}>{optoutConfirmTitle(asked.reaction)}</StepHeading>
+          <p className="text-sm">{optoutConfirmBody(asked.reaction, asked.documents)}</p>
+          <TextField
+            label={
+              <>
+                Type <span className="font-mono">{name}</span> to confirm
+              </>
+            }
+            value={typed}
+            autoComplete="off"
+            onChange={setTyped}
+          />
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button
+              type="secondary"
+              htmlType="button"
+              disabled={busy}
+              onClick={() => {
+                setAsked(null);
+                setError(null);
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="danger"
+              htmlType="button"
+              loading={busy}
+              disabled={typed.trim() !== name}
+              onClick={() => void save(asked.reaction, typed.trim())}
+            >
+              {OPTOUT_WORDS.set}
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button
+            type="secondary"
+            htmlType="button"
+            loading={busy}
+            disabled={busy || reaction === saved}
+            onClick={() => void save(reaction)}
+          >
+            {OPTOUT_WORDS.save}
+          </Button>
+        </div>
+      )}
+      {error && <ErrorNote>{error}</ErrorNote>}
+    </div>
   );
 }

@@ -753,7 +753,7 @@ async def test_an_absent_table_is_the_contracts_answer_not_a_fallback() -> None:
         raise RuntimeError("Code: 60. DB::Exception: Table db.t does not exist. (UNKNOWN_TABLE)")
 
     degradations.begin()
-    assert await contract.describe("c", "db", query=_query) == {}
+    assert await contract.describe("c", "db", query=_query) == ({}, [], [])
     assert degradations.current() == []
 
 

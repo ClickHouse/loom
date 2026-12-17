@@ -11,8 +11,10 @@ update that adds channels or reads one again (`--read-again`) needs `--members-n
 without it the command prints the notice to post in each channel and the command that
 confirms it, and writes nothing; a field an older server did not apply ends the command
 with 1. `add --retention-days` and `--retention-scope` set the retention a source starts
-with, and `add --rule-json` the exclusion rules; the SDK CLI's `loom sources retention`
-and `loom sources rules` change them later. `update --pause` and
+with, `add --rule-json` the exclusion rules, and `--follow-store` makes a recording
+source delete what Zoom deleted, read back with `knowledge.source.inspect` after the add;
+the SDK CLI's `loom sources retention` and `loom sources rules` change them later.
+`update --pause` and
 `--resume` pause and resume a worker source. `sync-now` records a sync request and
 prints when its sync pass starts; `list` names on stderr each source whose sync pass held
 a retirement, which `sync-now --accept-absent` accepts, and for a Slack source how far it
@@ -53,6 +55,7 @@ from urllib.parse import urljoin
 from server.cli._client import (
     UNDECLARED_HINT,
     add_client_options,
+    answered_detail,
     connect,
     declares,
     detail_line,
@@ -284,6 +287,12 @@ def _register_add(ssub: Any) -> None:
         metavar="R",
         help='An exclusion rule in force before the first sync pass, as JSON: {"kind": '
         '"title_contains", "value": {"text": "[privileged]"}}; repeat for more; default none',
+    )
+    p_add.add_argument(
+        "--follow-store",
+        action="store_true",
+        help="recording: delete Loom's copies of transcripts Zoom deletes, from the first "
+        "sync pass; default off",
     )
     p_add.add_argument("--dry-run", action="store_true", help="Probe and store nothing")
     p_add.add_argument("--no-mining", action="store_true", help=_NO_MINING)
@@ -792,8 +801,7 @@ def _call(
             # detail is an object with a code.
             print(unserved, file=sys.stderr)
             return 2
-        # A string detail here is another server's page (a proxy's), never printed.
-        line = detail_line(status, phrase, None if isinstance(detail, str) else detail)
+        line = detail_line(status, phrase, answered_detail(out))
         refusal = detail if isinstance(detail, dict) else {}
         code = str(refusal.get("code") or "")
         lines = [f"{op} → {line}"] if refused is None else refused(args, f"{op} → {line}", refusal)
@@ -1080,12 +1088,36 @@ _RULES_NOT_ADDED = (
     "This server can't apply exclusion rules yet. Add them after the upgrade with the SDK "
     "CLI's `sources rules add`."
 )
+_FOLLOW_NOT_ADDED = (
+    "This server can't apply follow-the-store yet. Turn it on in Privacy and retention… "
+    "after the upgrade."
+)
 
 
 def _retention(args: argparse.Namespace) -> dict[str, Any]:
-    """The `retention` an add sends: the keys given, none when neither flag was."""
-    given = {"retention_days": args.retention_days, "retention_scope": args.retention_scope}
+    """The `retention` an add sends: the keys given, none when no flag was."""
+    given = {
+        "retention_days": args.retention_days,
+        "retention_scope": args.retention_scope,
+        "follow_store": True if args.follow_store else None,
+    }
     return {key: value for key, value in given.items() if value is not None}
+
+
+def _follow_store_read(args: argparse.Namespace) -> int:
+    """After an add with `--follow-store`: the source read back, and 1 with a line when it
+    does not follow the store, which an older server drops without naming it (the field
+    is nested in `retention`)."""
+    answered: dict[str, Any] = {}
+    code = _call(
+        args, "knowledge.source.inspect", {"name": args.name}, show=answered.update, whole=True
+    )
+    if code:
+        return code
+    if answered.get("follow_store") is not True:
+        print(_FOLLOW_NOT_ADDED, file=sys.stderr)
+        return 1
+    return 0
 
 
 def _retention_flags(args: argparse.Namespace) -> list[str]:
@@ -1166,7 +1198,10 @@ def _cmd_add(args: argparse.Namespace) -> int:
         return _slack_dry_run(args, body)
     then = {"retention": f"  {_retention_command(args)}"} if retention else {}
     check = _AppliedCheck(body, then)
-    return check.exit_code(_call(args, "knowledge.source.add", body, show=check, whole=True))
+    code = check.exit_code(_call(args, "knowledge.source.add", body, show=check, whole=True))
+    if code or args.dry_run or not args.follow_store:
+        return code
+    return _follow_store_read(args)
 
 
 def _cmd_rotate(args: argparse.Namespace) -> int:

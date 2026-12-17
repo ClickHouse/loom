@@ -6,6 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from server.memory.api.models_loom_search import LiveSearchResults, SearchInput, SearchOutput
+from server.transport.mcp_runs import caller_session
 
 
 def _hit() -> dict[str, str]:
@@ -86,7 +87,7 @@ def test_mcp_declares_and_renders_the_separate_live_section() -> None:
     assert descriptor["outputSchema"]["properties"]["live"]["type"] == "object"
 
     payload = _output().model_dump(mode="json")
-    answer = search_answer(payload, {"query": "question"}, "scope", "")
+    answer = search_answer(payload, {"query": "question"}, "scope", caller_session(None, ""))
     text = answer["content"][0]["text"]
     assert "Live source hits:" in text
     for field in ("title", "url", "content"):
@@ -103,7 +104,10 @@ def test_mcp_body_none_omits_live_excerpts_without_mutating_the_payload() -> Non
     before = deepcopy(payload)
     for explain in (False, True):
         answer = search_answer(
-            payload, {"query": "question", "bodies": "none", "explain": explain}, "scope", ""
+            payload,
+            {"query": "question", "bodies": "none", "explain": explain},
+            "scope",
+            caller_session(None, ""),
         )
         text = answer["content"][0]["text"]
         assert _hit()["content"] not in text

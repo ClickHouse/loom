@@ -1373,11 +1373,11 @@ namespace, an assigned source's copies are queued the same way.
 
 A namespace admin sets how many days a source keeps each document after the item's own
 time: a meeting's start on a `recording` source, a file's or page's last change on
-`gdrive`, `notion` and `linear`. A document past it is deleted for good with the
-decisions mined only from it (a decision a person kept stays, marked 'Source gone'),
-cannot be restored, and is never fetched again. A document with no item time is never
-deleted by retention. Retention applies to a shared source, whose copies live in the
-namespace; Slack sources take none yet.
+`gdrive`, `notion` and `linear`, a thread's last message on `slack`. A document past it is
+deleted for good with the decisions mined only from it (a decision a person kept stays,
+marked 'Source gone'), cannot be restored, and is never fetched again. A document with no
+item time is never deleted by retention. Retention applies to a shared source, whose
+copies live in the namespace.
 
 What it reaches is its scope: `discussions` (meeting transcripts; the default on
 `gdrive`, where it reaches Meet transcripts and leaves other files) or `all` (every
@@ -1498,16 +1498,22 @@ the source never fetches an item it matches. A rule matches by kind:
 - `title_contains`: a title holding the text, 3 to 64 characters, compared without case
   or punctuation. On a Zoom source it reads the meeting topic only, never Loom's
   `Meeting <id> <time>` title, so a transcript without a topic is reported as not
-  checked (`no_topic`) and never matched.
+  checked (`no_topic`) and never matched. On a Slack source it reads the first 200
+  characters of a thread's first message, never stored.
 - `participant`: an attendee by email, or by the name shown in the meeting, which
-  matches anyone shown with it (`name_only`). Zoom needs the participants read scope
-  (`RULE_UNCHECKABLE` otherwise); a Drive Meet transcript's attendees are read for the
-  check and never stored.
+  matches anyone shown with it (`name_only`), and on Slack a member by `slack_user_id`.
+  Zoom needs the participants read scope, Slack `users:read.email` for an email and
+  `users:read` for a name (`RULE_UNCHECKABLE`, naming the scope, otherwise); a Drive Meet
+  transcript's attendees are read for the check and never stored.
 - `meeting` (a Zoom series by its meeting ID) and `occurrence` (one day of it in a time
   zone, read as a UTC window).
+- `thread`: one Slack thread by its link, or by `channel_id` and `thread_ts`.
 - `document`: one stored copy by its address, or a Drive or Slack link the server
   resolves to it (`unknown_document` when no document of the namespace has that address
   or link, `not_a_copy` when the document it names is not a live copy of this source).
+  The dashboard adds one from the Library's **Exclude from its source…**, with the
+  document's title as the note, and on a Zoom transcript offers a `meeting` rule for its
+  series from the dry run's `meeting_id`.
 
 ```bash
 loom sources rules add --namespace legal --name board-calls --title-contains "[privileged]" --dry-run
@@ -1522,11 +1528,11 @@ source row's **Cancel**) removes the rule and deletes nothing. A `document` rule
 its copy at once, or when the legal hold that covers it is released. Removing a rule
 needs the source's name and reads again, at the next sync, what it excluded and the
 store still lists (`returns_now`); what it deleted comes back only if the store still
-has it. A preview's `partial` stays 0 in this build: no source here stores an item that
-holds several conversations.
+has it. On a Slack source a preview counts the stored channel-days whose every message
+matches in `matches`, and those it would only shorten in `partial`.
 
-Rules apply to Zoom, Drive, Notion and Linear sources added with a shared credential;
-Slack takes none in this build. `knowledge.source.list` and `inspect` answer every reader
+Rules apply to Zoom, Drive, Notion, Linear and Slack sources added with a shared
+credential. `knowledge.source.list` and `inspect` answer every reader
 `rule_counts` and `excluded_items` (items kept out of the store's current listing, by
 rule kind), and a namespace admin `rules` with their values and notes. A rule is deleted
 with the namespace and never by a user erasure, since it is what keeps a person's
@@ -1977,7 +1983,7 @@ of the first.
 | `active`                   | Verified notifications ask for the source's turn.                                       | None.                                                                                                         |
 | `expired`                  | A `gdrive` channel passed its expiry without a renewal.                                 | Call `push_configure` again, and check in the worker status that `knowledge_source_push` runs.                |
 | `obsolete`                 | The source's credential or items changed after the setup.                               | Call `push_configure` again; for `linear` and `notion`, give the provider the new address.                    |
-| any, with `enabled: false` | The deployment's switch is off: no callback is answered.                                | An operator sets `LOOM_KNOWLEDGE_SOURCE_PUSH_ENABLED=true`. A setup can still be read and disabled meanwhile. |
+| any, with `enabled: false` | The deployment's switch is off: every callback is refused (403).                        | An operator sets `LOOM_KNOWLEDGE_SOURCE_PUSH_ENABLED=true`. A setup can still be read and disabled meanwhile. |
 
 Three bounds limit the turns and the documents that notifications cost, however many a
 provider sends:
@@ -2239,7 +2245,10 @@ meeting it is checked again whenever a listing has it, at none of the pass bound
 its transcript is written once the store has one; after that it is given up on, like a
 refused file, and checked once more on each periodic full listing and on a full sync
 request. A transcript whose download link is not on the store's own hosts is given up
-on under `transcript_off_host`, and the token is never sent there.
+on under `transcript_off_host`, and the token is never sent there. A link that answers a
+redirect to another of the store's hosts is read there once, without the token; a redirect
+off the store's hosts, and a second redirect to another address, leaves the transcript
+unread until a later pass.
 
 | `provider` | `ids`               | Credential                                                                                                                                                                   | A recording                                                                                                                           |
 | ---------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
@@ -2332,8 +2341,10 @@ links. While the source's controls cannot be read, no link is served. While link
 off, the Library says so on the transcript's row and in its turn list. The SDK CLI's
 `loom sources links --name NAME --on|--off` sets it; `loom sources show` prints it.
 
-A recording its store no longer lists retires nothing: the store deletes recordings
-and transcripts on its own retention schedule, so absence is not the writer asking. A recording's document goes with
+A recording no longer listed is never retired, unless follow-the-store is on: then Loom
+asks Zoom about each stored transcript and removes those Zoom deleted
+([below](#following-zooms-deletions)). Zoom lists only recent meetings, so absence from a
+listing is not deletion. Without it, a recording's document goes with
 `remove(delete_documents=true)` or `knowledge.delete`; while the store still lists it, a
 full listing writes it again. At `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` a source holds
 back every new recording until the setting is raised or some of its documents are
@@ -2357,6 +2368,62 @@ one such pass over one namespace's sources now, in-process, and leaves a manual
 request, as `sync_now(full=true)` does; run again while that request is unfinished, it
 goes on with it, so repeated runs work through a large folder rather than starting
 over.
+
+#### Following Zoom's deletions
+
+Zoom deletes cloud recordings after the account's retention period. A namespace admin can
+have Loom delete its copies of those too, with the decisions mined only from them:
+**Delete transcripts Zoom has deleted** in **Privacy and retention…**, or `follow_store:
+true` on `knowledge.source.set_retention`. Other kinds take no switch: a document deleted
+in Google Drive, Notion, Linear or Slack is always removed.
+
+Turning it on takes two steps. First a store check asks Zoom about each transcript the
+source holds, one request per transcript, and changes nothing: `start_store_check: true`,
+sent alone, or **Check Zoom now**. The `knowledge_store_check` worker runs it whether or
+not anyone watches, in up to 6 hours for 10,000 transcripts. A transcript counts as
+deleted only on Zoom's word: Zoom answers that the recording or its transcript file is
+gone while the meeting's series is still visible to the source's credential. A refused
+request, a rate limit, a server error or a meeting the credential no longer sees is no
+evidence, and the transcript stays.
+
+`store_check` on `knowledge.source.list`, `inspect` and the `set_retention` answer
+carries the check's state, for namespace admins only:
+
+| State     | Meaning                                                                                                                                      |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `none`    | no check yet                                                                                                                                 |
+| `running` | `checked` of `total` transcripts asked so far                                                                                                |
+| `done`    | finished: Zoom no longer has `missing_at_store` of them; turning on deletion from it is possible until `usable_until`, 7 days after it ended |
+| `failed`  | stopped, with `error`, such as "Zoom refused the credential: rotate it."                                                                     |
+| `stale`   | done more than 7 days ago; check again                                                                                                       |
+
+Second, from a done check, turning it on is previewed and confirmed like a retention
+change: the dry run counts the transcripts the check found missing, the confirm takes the
+source's name and the hash, and the deletion waits the pending hour. With nothing missing
+it is on at once. While it is on, Loom asks Zoom about the transcripts of the last 30 days
+every day and about every stored transcript every week, and the governance pass removes
+those Zoom deleted, with no further confirm. Turning it off is in force at once and stops
+the removals not yet made, except for held transcripts the confirmed check found: those
+are deleted when their hold is released.
+
+```bash
+loom sources retention --namespace legal --name board-calls --check-store
+loom sources show --namespace legal --name board-calls
+loom sources retention --namespace legal --name board-calls --follow-store --dry-run
+loom sources retention --namespace legal --name board-calls --follow-store \
+  --confirm board-calls --preview-sha256 <the hash the dry run printed>
+loom sources retention --namespace legal --name board-calls --no-follow-store
+```
+
+The switch is a retention setting: it is saved in a change of its own, and while a
+retention change is pending, a change of it answers `change_pending`. A new source holds
+nothing yet, so `retention.follow_store` on `knowledge.source.add` (`loom knowledge
+source add --follow-store`, or the switch in the Zoom add form) is on at once. A source
+that follows the store takes no check: its sweeps ask Zoom, and `start_store_check`
+answers `BAD_CONFIG`. Until then the source's row shows the check while it runs, when it
+is done (with **Review and turn on…**), and when it failed or went stale (with **Check
+again**). The design is
+[follow-the-store](../architecture/source-governance.md#follow-the-store).
 
 ### A Slack source
 
@@ -2397,6 +2464,35 @@ never confirm for a person.
 
 `add` and `update` of a `slack` source answer 503 `OVERLOADED` (`retry_after_s` 30)
 until every live Loom process runs the build that knows the kind.
+
+**Retention, rules and holds.** A Slack source takes [retention](#retention-of-a-source)
+and [exclusion rules](#exclusion-rules), each checked on what Slack lists before a thread
+is read. Retention counts from a thread's last message; a channel-day is kept or removed
+whole, and a channel's daily read starts no earlier than the retention's cut-off. A
+thread that started before the cut-off is not read; a thread Loom removed for retention
+that gets a new reply is read again within one 7-day round, for 120 days after its
+removal, and a thread Loom never held is not. A rule leaves the matching messages out of
+a channel-day: a message Loom has not stored at once, one the stored day holds once the
+rule is an hour old and can no longer be cancelled; the day is removed once every message
+matches. A removal of a held document waits for the hold's end. Speaker erasure finds a
+person by Slack member ID or email in each document's turn map, and replaces their
+messages at every write.
+
+**The opt-out reaction.** `optout_reaction` on `update` (an emoji name; `""` clears it)
+keeps out every thread whose first message carries that reaction, from anyone, and every
+unthreaded message that carries it; Loom removes the ones it holds, with their decisions,
+at each channel's next read, within a day. The token needs `reactions:read`
+(`BAD_CONFIG`, `reason` `scope_missing`). A new reaction needs `confirm`, the source's
+name: without it the update answers `CONFIRM_REQUIRED` with the source's `documents`,
+since Loom cannot count the threads that carry it before it reads Slack. The update
+answers `optout_reaction`, the reaction it stored (`""` when it cleared one), or null
+when the reaction was already that, and its audit row names the reaction only when it
+changed. A removal a legal hold defers is cancelled if the reaction is cleared before the
+hold ends, and still happens if the source was removed. Clearing it brings removed threads
+back at their channel's next read. The notice names the reaction once set, and `list` and
+`inspect` answer it to every reader as `optout_reaction`; Source details lists it as the
+last row of **Excluded**. MCP refuses `optout_reaction` with `OP_NOT_ON_MCP`; a person sets
+it in the dashboard or with `loom sources optout-reaction` from the clickhouse-loom CLI.
 
 **Documents.** A thread with replies is one document, at
 `slack://<team>/<channel>/<thread ts>`, titled `#design · thread started 14:02 UTC · 3 Dec
@@ -2461,7 +2557,7 @@ it. A Slack turn's calls take at most a quarter of the pass's 450-second start w
 and each source on one app token turns after the other, so a deployment past about 5
 sources per token, or 80 in all, falls behind ([sizing](../guides/slack-channels.md#sizing)).
 Documents are written as the sync worker (`user_id` `-`), so erasing one user's data does
-not reach them.
+not reach them; speaker erasure does.
 
 ### Syncing a project's documents
 
@@ -3109,11 +3205,12 @@ A rerank is one more model call per search: `builtin:openai` adds about two seco
 it is off unless asked for.
 
 **Fan-out and private-first.** Under `all_mine` the namespaces are the caller's
-memory-kind namespaces (`LOOM_MEMORY_SEARCH_FANOUT_KINDS`; code and tracker indexes are
-reached by name or their own tools), up to `LOOM_MEMORY_SEARCH_FANOUT_MAX_NAMESPACES`
-besides the addressed one. The addressed namespace and the private ones are searched
-first, whatever the addressed one's visibility; public team namespaces are searched only
-when no hit in that first pass reaches a similarity of 0.30.
+namespaces of the kinds in `LOOM_KNOWLEDGE_SEARCH_FANOUT_KINDS` (default
+`memory,collection,personal`; code and tracker indexes are reached by name or their own
+tools), up to `LOOM_KNOWLEDGE_SEARCH_MAX_NAMESPACES` (default 10,000) besides the
+addressed one; the rest come back in `namespaces_skipped`. The addressed namespace and
+the private ones are searched first, whatever the addressed one's visibility; public team
+namespaces are searched only when no hit in that first pass reaches a similarity of 0.30.
 
 **Noise sections.** Each section is labelled at ingest, with no model call. A section
 that records a decision ("Agreed: drop the cache, its memory cost is too high") is
@@ -4243,9 +4340,10 @@ default 20) bounds the listed documents and every finding's samples.
   `extractor_configured` are this server's settings (`LOOM_KNOWLEDGE_INGEST_ENABLED`,
   `LOOM_DOCUMENT_EXTRACTOR_URL` or `LOOM_DOCUMENT_EXTRACTORS_JSON`); the jobs show what
   the deployment did. Under the Postgres authority these counts and the listed jobs read
-  ClickHouse's copy of each job, and `skipped` counts the compared jobs whose latest
-  state that copy does not hold yet
-  ([storage authority](../architecture/storage-authority.md#ingestion-jobs)).
+  ClickHouse's copy of each job, with the cancels Postgres holds, and `skipped` counts the
+  compared jobs whose latest state that copy does not hold; a job that ended before its last
+  state reached that copy shows its earlier state until it expires ([storage
+  authority](../architecture/storage-authority.md#ingestion-jobs)).
 - **`extraction`**: the live documents an extraction published, how many are incomplete,
   and per capability the artifact's `coverage.lost` names (`sql_structure`, `exact_keys`,
   ...), the documents that lost it.
@@ -4280,15 +4378,11 @@ default 20) bounds the listed documents and every finding's samples.
   - `ingest_missing_access` (`system_state`): the stored original could not be read
     (`original_gone`), or the extractor refused the server's credential (401, 403 or
     407).
-  - `ingest_content_rejected` (`contract_violation`): the extractor refused the file, or
-    the server refused what it made of it (`incomplete_extraction` without
-    `allow_partial`, `no_text`, `too_large`, or `unstorable_text`: under the Postgres
-    authority, a source URI or writer's id holding a NUL character or a lone surrogate,
-    in a job an older build queued; `knowledge.ingest` refuses such a key with 422
-    `VALIDATION_FAILED` before queueing it).
-    `resource_limit`: the extractor passed its own memory or output limit, or its
-    artifact was over `LOOM_DOCUMENT_EXTRACTOR_MAX_ARTIFACT_BYTES`. The earlier
-    revision, if any, still serves.
+  - `ingest_content_rejected` (`contract_violation`): the extractor refused the file, or the
+    server refused what it made of it (`incomplete_extraction` without `allow_partial`,
+    `no_text` or `too_large`). `resource_limit`: the extractor passed its own memory or
+    output limit, or its artifact was over `LOOM_DOCUMENT_EXTRACTOR_MAX_ARTIFACT_BYTES`. The
+    earlier revision, if any, still serves.
   - `ingest_failed_on_server` (`system_state`): the job failed on the server's side,
     neither the file's nor the extractor's fault: a store or embedder outage that used up
     `knowledge_ingest_max_attempts`, runs cut off before they finished (both
@@ -4705,7 +4799,8 @@ removed it, so the restored document has none) or `none`. Otherwise `reason` say
 | `purged`            | The document was removed for privacy and its versions and copies deleted for good; `purge_cause` says why.         |
 
 With `purged`, `purge_cause` names what removed the document (`retention`,
-`store_deleted`, `rule`, `channel_change`, `optout` or `erasure`), `purged_at` when it
+`store_deleted`, `rule`, `channel_change`, `optout` or `erasure`, as a speaker erasure
+purges a deleted transcript that held the person), `purged_at` when it
 was purged (when it was removed, while the purge is still to run), and `doc_id` the
 removed document. Restore answers it whether or not the purge has run yet,
 and before `not_found` when no row is left. A removal a legal hold deferred answers
@@ -4880,13 +4975,14 @@ back (beside the moved copy).
 
 Each source answers on its own: `moved: true`, or a `reason`:
 
-| `reason`    | Meaning                                                                                                                                                                                                                                                                                                          |
-| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `not_found` | No live document has this source in `namespace` (one already moved answers this on a retry).                                                                                                                                                                                                                     |
-| `exists`    | Another document with this source is live in `to_namespace`; nothing is overwritten.                                                                                                                                                                                                                             |
-| `synced`    | A [document source](#document-sources) wrote it, and its next sync would write it back.                                                                                                                                                                                                                          |
-| `busy`      | Another write of the source or the place holds it or took it since it was read, a publication or an ingest of it is still to land, its original was refused by the object store, its claim was cut off, or its copy did not finish and was taken back; a cut-off can leave it in both places; try again shortly. |
-| `erased`    | An erasure that has not finished may reach the document or the place it goes; the document stays where it was.                                                                                                                                                                                                   |
+| `reason`     | Meaning                                                                                                                                                                                                                                                                                                          |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `not_found`  | No live document has this source in `namespace` (one already moved answers this on a retry).                                                                                                                                                                                                                     |
+| `exists`     | Another document with this source is live in `to_namespace`; nothing is overwritten.                                                                                                                                                                                                                             |
+| `synced`     | A [document source](#document-sources) wrote it, and its next sync would write it back.                                                                                                                                                                                                                          |
+| `busy`       | Another write of the source or the place holds it or took it since it was read, a publication or an ingest of it is still to land, its original was refused by the object store, its claim was cut off, or its copy did not finish and was taken back; a cut-off can leave it in both places; try again shortly. |
+| `erased`     | An erasure that has not finished may reach the document or the place it goes; the document stays where it was.                                                                                                                                                                                                   |
+| `suppressed` | The place it goes keeps out a person's words this meeting or chat holds ([a speaker erasure](memory/retention-and-erasure.md#erasing-a-persons-words)): the copy would need its text or title changed, which a move cannot do. `suppression_entry` names the entry; the document stays where it was.             |
 
 A move takes the source's claim in both namespaces, as a restore does in one. It writes the
 new place first and deletes the old one last, so a move cut off between the two leaves the
@@ -4899,7 +4995,10 @@ A source whose own move fails (its claim held or cut off, a write of it meanwhil
 original refused by the object store) answers `busy`, and the others still move; a failure
 of the call itself is answered once every source has. An erasure registered while a move
 runs takes the copy back before the delete and answers `erased`: an `erased` document is
-always still where it was. The SDKs retry `knowledge.move` after a lost answer with the same
+always still where it was. A meeting or chat moved into a namespace with speaker
+suppression entries gets the entries applied to its turn map; one whose text or title they
+would change answers `suppressed`, and one a legal hold there covers moves whole, with a
+wait row for the hold's release. The SDKs retry `knowledge.move` after a lost answer with the same
 Idempotency-Key, and the server replays the first answer; a retry without the key, or one
 the replay cache cannot answer under the ClickHouse authority, runs the move again, and a
 document that moved the first time answers `not_found`. Under the Postgres authority each of
@@ -5539,13 +5638,43 @@ The reporter, the read checks, the states and their erasure are in
 reports, facts or documents records the investigation as a
 [correction](../architecture/corrections.md) with `knowledge.corrections.open`.
 
+### Asking to remove a meeting, a thread or your words
+
+A person who reads a meeting transcript, a chat thread or a decision mined from one asks
+the namespace's admins to remove it with `knowledge.reports.request_removal`, which takes
+the viewer role: `remove_what` `item` keeps the meeting or thread out of Loom, and
+`my_words` removes the requester's words from it. The target is the item's address, a
+Slack or Drive link to it, or a decision's memory id, read as the caller reads it; one
+they cannot read answers as not found. The request is a report of kind `remove`, and it
+reaches the admins with the requester's name and verified email. Asking again returns
+the same request, and a declined one opens again with the new note.
+
+An admin resolves it with what was done, sent as `resolution_action` on
+`knowledge.reports.update`: `excluded`, `deleted_for_good`, `rule_added` (with the rule's
+id) or `speaker_erasure` (with the erasure's id), or declines it with a reason the
+requester reads. A request reads `taken` until what was done has finished: the item is
+removed, or the erasure completes with nothing waiting on a legal hold. A speaker erasure
+started with `report_id` takes the request until it finishes. The requester reads what
+was done in **Reports you filed**, and never reads why it waits
+([removal requests](../architecture/knowledge-reports.md#removal-requests)).
+
+From a terminal, `loom reports request-removal --namespace <ns> --document <address or
+link> --remove my_words` files a request (`--memory-id` for a decision, `--note` for the
+admins), `loom reports resolve <id> --namespace <ns> --removal rule_added --removal-ref
+r_12` records what was done, `loom reports dismiss <id> --namespace <ns> --reason ...` on
+a removal request declines it, and `loom erasure speaker erase --report <id>` starts a
+speaker erasure that answers one. In the dashboard, **Ask to remove…** sits in the
+Library's preview of the namespace's own copy of a meeting or a thread, in the row menu
+of a transcript of one of the namespace's recording sources and of a Slack thread, and in
+a decision's **More** menu.
+
 ## Settings
 
 | Setting                                                                                                                                                                            | Effect                                                                                                                                                                                                                                                                                |
 | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `LOOM_KNOWLEDGE_CHUNK_SIZE`, `…_CHUNK_STRIDE`                                                                                                                                      | How documents are split ([Knowledge → Chunking](../reference/configuration.md#chunking)). `loom rechunk --org O --namespace N --apply` re-chunks existing documents after a change.                                                                                                   |
-| `LOOM_MEMORY_SEARCH_FANOUT_KINDS`                                                                                                                                                  | Which namespace kinds an `all_mine` search spans ([MemorySearch](../reference/configuration.md#memorysearch)).                                                                                                                                                                        |
-| `LOOM_MEMORY_SEARCH_FANOUT_MAX_NAMESPACES`                                                                                                                                         | How many of the caller's namespaces an `all_mine` search reads besides the addressed one ([MemorySearch](../reference/configuration.md#memorysearch)).                                                                                                                                |
+| `LOOM_KNOWLEDGE_SEARCH_FANOUT_KINDS`                                                                                                                                               | Which namespace kinds an `all_mine` search spans ([Knowledge → Search](../reference/configuration.md#search)).                                                                                                                                                                        |
+| `LOOM_KNOWLEDGE_SEARCH_MAX_NAMESPACES`                                                                                                                                             | How many of the caller's namespaces an `all_mine` search reads besides the addressed one ([Knowledge → Search](../reference/configuration.md#search)).                                                                                                                                |
 | `LOOM_KNOWLEDGE_NOISE_FILTER`                                                                                                                                                      | Whether [noise sections](#searching) rank below the hits close to the query and stay out of `context.pack` and `memory.stack` ([Knowledge](../reference/configuration.md#knowledge)).                                                                                                 |
 | `LOOM_MCP_LOOM_SEARCH_KNOWLEDGE_MIN_SIMILARITY`                                                                                                                                    | The floor for knowledge hits in `loom_search` ([Mcp](../reference/configuration.md#mcp)).                                                                                                                                                                                             |
 | `LOOM_MEMORY_ASK_KNOWLEDGE_TOP_K`, `LOOM_MEMORY_ASK_SYNTHESIZE_ROUTE_MAX_DOCS`                                                                                                     | Whether and how `memory.ask` reads knowledge ([MemoryAsk](../reference/configuration.md#memoryask)).                                                                                                                                                                                  |

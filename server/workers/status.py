@@ -135,8 +135,23 @@ PUBLIC_COUNTS: dict[str, frozenset[str]] = {
     "decision_cascade": frozenset(
         {"retired", "deleted", "kept", "backfilled", "namespaces", "review_records_backfilled"}
     ),
+    "doc_decision_links": frozenset(
+        {
+            "links_checked",
+            "marks_opened",
+            "marks_updated",
+            "parts_closed",
+            "namespaces",
+            "namespaces_skipped_quiet",
+            "namespaces_behind",
+            "oldest_unchecked_s",
+            "targets_failing",
+            "low_water_age_s",
+        }
+    ),
     "knowledge_document_purge": frozenset({"purged", "deferred", "left", "records_cleared"}),
     "discussion_turn_backfill": frozenset({"turn", "marker", "section", "pending"}),
+    "knowledge_store_check": frozenset({"checked", "missing", "failed"}),
     "knowledge_source_governance": frozenset(
         {
             "released",
@@ -162,6 +177,24 @@ PUBLIC_COUNTS: dict[str, frozenset[str]] = {
             "trailers_ambiguous",
             "pr_reads_queued",
             "prs_unchanged",
+        }
+    ),
+    "code_pr_decisions": frozenset(
+        {
+            "prs_read",
+            "prs_skipped_too_short",
+            "prs_skipped_daily_cap",
+            "prs_skipped_cost_cap",
+            "prs_skipped_no_model",
+            "prs_skipped_switch_off",
+            "prs_skipped_replaced",
+            "prs_retries_over",
+            "decisions_written",
+            "decisions_already_in_block",
+            "decisions_already_recorded",
+            "decisions_revised",
+            "decisions_retired",
+            "cost_micro_usd",
         }
     ),
 }

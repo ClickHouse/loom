@@ -615,6 +615,11 @@ module ClickHouse
       CODE = "MAPPING_FAILED"
     end
 
+    # `MIRROR_BEHIND`: HTTP 503. 503 — a security mirror in ClickHouse does not yet hold every change its Postgres head committed for an org the read covers, so the read could admit what the change took away.
+    class MirrorBehind < Error
+      CODE = "MIRROR_BEHIND"
+    end
+
     # `MISDIRECTED_REQUEST`: Server code
     class MisdirectedRequest < Error
       CODE = "MISDIRECTED_REQUEST"
@@ -938,6 +943,11 @@ module ClickHouse
     # `PROJECTION_BEHIND`: HTTP 503. 503 — earlier commits in this namespace are not yet in ClickHouse, so a read of ClickHouse that must see every write the namespace committed would miss them.
     class ProjectionBehind < Error
       CODE = "PROJECTION_BEHIND"
+    end
+
+    # `PROVIDER_REFUSED`: HTTP 503. 503 — a model or embedding provider refused the call as configured: 401 or 403 for the deployment's credentials, 404 for a model it does not serve.
+    class ProviderRefused < Error
+      CODE = "PROVIDER_REFUSED"
     end
 
     # `PROVIDER_UNAVAILABLE`: HTTP 503. 503 — a model or embedding provider did not answer after the client's own retries.
@@ -1474,6 +1484,7 @@ module ClickHouse
       "LOCKED" => Locked,
       "MAIL_UNAVAILABLE" => MailUnavailable,
       "MAPPING_FAILED" => MappingFailed,
+      "MIRROR_BEHIND" => MirrorBehind,
       "MISDIRECTED_REQUEST" => MisdirectedRequest,
       "MISSING_IDENTITY_FIELD" => MissingIdentityField,
       "MISSING_REQUIRED_FIELD" => MissingRequiredField,
@@ -1539,6 +1550,7 @@ module ClickHouse
       "PROBE_UNREACHABLE" => ProbeUnreachable,
       "PROCESS_STOPPING" => ProcessStopping,
       "PROJECTION_BEHIND" => ProjectionBehind,
+      "PROVIDER_REFUSED" => ProviderRefused,
       "PROVIDER_UNAVAILABLE" => ProviderUnavailable,
       "PUBLICATION_PENDING" => PublicationPending,
       "QUESTION_ANSWERED" => QuestionAnswered,

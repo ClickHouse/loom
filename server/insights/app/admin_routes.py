@@ -147,6 +147,7 @@ async def admin_schema_status() -> SchemaStatusOutput:
     Missing and extra objects are the differences between the expected and live sets.
     """
 
+    from server.core.schema import link_queue_view
     from server.core.schema.journal import live_objects
     from server.core.schema.migrate_lease import RUNNER_TABLES
     from server.insights.domain.analysis import EVENT_VIEWS
@@ -159,6 +160,9 @@ async def admin_schema_status() -> SchemaStatusOutput:
 
     # Skip internal MV inner_id.* tables — repo helper filters them.
     present = set(await admin_repo.list_loom_tables())
+    if pg.enabled() and link_queue_view.VIEW not in present:
+        # The Postgres authority drops it once the code-link worker's first pass has run.
+        expected.discard(link_queue_view.VIEW)
     missing = sorted(expected - present)
     extra = sorted(present - expected)
     return SchemaStatusOutput.model_validate(
@@ -172,17 +176,23 @@ async def admin_schema_status() -> SchemaStatusOutput:
     )
 
 
-async def _add_anchor_repositories(merged: dict[str, dict[str, Any]]) -> None:
+async def _add_anchor_repositories(
+    merged: dict[str, dict[str, Any]], auth: AuthInfo | None
+) -> None:
     """`repositories` under the document anchor worker's entry: each trunk's last pass,
-    failing first, then by lag. Absent when it cannot be read."""
+    failing first, then by lag, of the orgs `admitted_orgs` passes `auth` in (every org
+    with auth off). Absent when it cannot be read, or one org's decision cannot."""
     from server.knowledge.app import anchor_pass
 
     entry = merged.get("code_doc_anchors")
     if entry is None:
         return
+    readable = None if auth is None else (lambda orgs: admitted_orgs(auth, orgs))
     try:
-        entry["repositories"] = await anchor_pass.repository_rows()
+        entry["repositories"] = await anchor_pass.repository_rows(readable)
     except Exception as e:  # noqa: BLE001 — the status answers without the repositories
+        # The 503 of a per-org decision that cannot be read lands here too: worker health
+        # answers, and no repository is listed for an org that was not decided.
         log.warning("workers.status: anchor repositories not read (%s)", type(e).__name__)
 
 
@@ -216,7 +226,9 @@ async def _add_public_counts(
 
 
 @admin_router.get("/v1/admin/workers.status")
-async def admin_workers_status() -> WorkersStatusOutput:
+async def admin_workers_status(
+    auth: Annotated[Any, Depends(require_admin)] = None,
+) -> WorkersStatusOutput:
     """Each background worker's configuration, state and most recent pass.
     `outside_mode` names the mode a disabled worker runs under when this process is not
     in it.
@@ -234,6 +246,9 @@ async def admin_workers_status() -> WorkersStatusOutput:
     sentence for). A row whose fresher report is a stored pass carries that pass's six
     counts: `items_planned`, `items_done`, `rows_written`, `llm_calls`, `spent_usd` and
     `partial_failures`.
+
+    `repositories` under the document anchor worker lists the repositories of the orgs
+    the caller may read, and is absent while one org's decision cannot be read.
     """
     from server.core.datetimes import utc_now
     from server.workers import status_store
@@ -272,7 +287,7 @@ async def admin_workers_status() -> WorkersStatusOutput:
         out[name] = {**base, **snapshot.get(name, {})}
     merged = status_store.merge_status(out, store_rows)
     await _add_public_counts(merged, store_rows)
-    await _add_anchor_repositories(merged)
+    await _add_anchor_repositories(merged, auth)
     # One clock read for the whole answer, so two rows are never judged at two times.
     now = utc_now()
     for row in merged.values():
@@ -307,7 +322,14 @@ def _refuse_reserved(namespace: str | None) -> None:
 async def admin_audit_summary(
     input: AuditSummaryInput, auth: Annotated[Any, Depends(require_admin)] = None
 ) -> AuditSummaryOutput:
-    """Aggregate audit_log by event_type in a window, over the orgs the caller may read."""
+    """Aggregate audit_log by event_type in a window, over the orgs the caller may read;
+    a namespace the body names is counted only where the caller may read it.
+
+    A call that names no namespace counts every row, those of restricted namespaces
+    included, and asks for no restricted set. A call that names a namespace counts none
+    of an org's rows of it where it is restricted and the caller may not read it, as for
+    a namespace with no audit rows, and answers 503 when the restricted set of an org it
+    counts cannot be read."""
     _refuse_reserved(input.namespace)
     if input.org:
         await admit_org(auth, input.org, "read the audit of")
@@ -319,6 +341,11 @@ async def admin_audit_summary(
     if not input.org:
         readable = set(await admitted_orgs(auth, (r["org"] for r in rows)))
         rows = [r for r in rows if r["org"] in readable]
+    if input.namespace:
+        # A count keyed by nothing inside a namespace is whole; one the body names is the
+        # namespace's own, and a caller the restricted gate refuses there counts none.
+        hidden = set(await hidden_namespaces(auth, (r["org"] for r in rows)))
+        rows = [r for r in rows if (r["org"], input.namespace) not in hidden]
     by_type: dict[str, dict[str, Any]] = {}
     for r in rows:
         t = by_type.setdefault(
@@ -354,7 +381,12 @@ async def admin_audit_summary(
 async def admin_events_tail(
     input: EventsTailInput, auth: Annotated[Any, Depends(require_admin)] = None
 ) -> EventsTailOutput:
-    """Recent rows from `loom.agent_events` for live debugging."""
+    """Recent rows from `loom.agent_events` for live debugging, of the orgs and
+    namespaces the caller may read.
+
+    The rows of a restricted namespace the caller may not read are left out before
+    `limit` is applied, so a call that names one answers as for a namespace with no
+    events. A restricted set that cannot be read in an org the call reads answers 503."""
     _refuse_reserved(input.namespace)
     orgs = await _orgs_to_read(
         auth, input.org, "read the events of", lambda: admin_repo.event_orgs(input.since_seconds)
@@ -370,6 +402,7 @@ async def admin_events_tail(
         input.since_seconds,
         input.limit,
         orgs=orgs,
+        hidden=await hidden_namespaces(auth, orgs),
         filters=filters,
         operator=_raw_event_diagnostics(auth),
     )
@@ -407,7 +440,12 @@ async def admin_budget_violations(
     input: BudgetViolationsInput, auth: Annotated[Any, Depends(require_admin)] = None
 ) -> BudgetViolationsOutput:
     """Aggregate recent `budget.violated` events (loom.events): a sampled
-    per-namespace drill-down of the requests over their latency budget."""
+    per-namespace drill-down of the requests over their latency budget, in the orgs and
+    namespaces the caller may read.
+
+    The events of a restricted namespace the caller may not read are left out before
+    they are counted or `limit` is applied. A restricted set that cannot be read in an
+    org the call reads answers 503."""
     since_seconds = input.since_seconds
     orgs = await _orgs_to_read(
         auth,
@@ -415,7 +453,9 @@ async def admin_budget_violations(
         "read the budget violations of",
         lambda: admin_repo.budget_violation_orgs(since_seconds),
     )
-    rows = await admin_repo.budget_violations(since_seconds, input.limit, orgs=orgs)
+    rows = await admin_repo.budget_violations(
+        since_seconds, input.limit, orgs=orgs, hidden=await hidden_namespaces(auth, orgs)
+    )
 
     total = sum(int(r["violations"]) for r in rows)
     out_rows = [
@@ -462,7 +502,12 @@ async def admin_consumers(
 ) -> ConsumersOutput:
     """Per-consumer calls, error rate, p50, spend and outcome feedback over
     each requested window — read-only aggregates over
-    agent_events and code_search_outcome, joined by consumer name."""
+    agent_events and code_search_outcome, joined by consumer name, of the orgs and
+    namespaces the caller may read.
+
+    The requests, outcome feedback and tagging of a restricted namespace the caller may
+    not read are left out before they are counted. A restricted set that cannot be read
+    in an org the call reads answers 503."""
     from server.observability.budgets import get_overrides
 
     # The longest window reads every org a shorter one does.
@@ -472,20 +517,20 @@ async def admin_consumers(
         "read the consumers of",
         lambda: admin_repo.consumer_orgs(max(input.windows_seconds)),
     )
+    hidden = await hidden_namespaces(auth, orgs)
+    operator = _raw_event_diagnostics(auth)
     windows: list[ConsumersWindow] = []
     for since in input.windows_seconds:
         rows, outcomes = await asyncio.gather(
-            admin_repo.consumers(
-                since, input.limit, orgs=orgs, operator=_raw_event_diagnostics(auth)
-            ),
-            admin_repo.consumer_outcomes(since, input.limit, orgs=orgs),
+            admin_repo.consumers(since, input.limit, orgs=orgs, hidden=hidden, operator=operator),
+            admin_repo.consumer_outcomes(since, input.limit, orgs=orgs, hidden=hidden),
         )
         # Tagged / untagged per token identity; additive, so a
         # failed read leaves the window's rows intact.
         tagging_rows: list[dict[str, Any]] = []
         try:
             tagging_rows = await admin_repo.consumer_tagging(
-                since, input.limit, orgs=orgs, operator=_raw_event_diagnostics(auth)
+                since, input.limit, orgs=orgs, hidden=hidden, operator=operator
             )
         except Exception as e:  # noqa: BLE001 — the split is additive
             log.warning("admin/consumers: tagging read failed (non-fatal): %s", e)
@@ -890,15 +935,29 @@ async def admin_settings_history(input: SettingsHistoryInput) -> SettingsHistory
 async def admin_fleet_cost(
     input: FleetCostInput, auth: Annotated[Any, Depends(require_admin)] = None
 ) -> FleetCostOutput:
-    """Top-N tenants by attributed cost over a window, over the orgs the caller may read."""
+    """Top-N tenants by attributed cost over a window, over the orgs the caller may read
+    and, grouped by namespace or agent, the namespaces the caller may read.
+
+    Grouped by namespace or agent, the events of a restricted namespace the caller may
+    not read are left out before any sum or `top_n`, and a restricted set that cannot be
+    read in an org the call reads answers 503. Grouped by org, each row is the org's
+    whole cost, its restricted namespaces included, and no restricted set is asked for."""
     since_seconds = input.since_seconds
     top_n = input.top_n
     group_by = input.group_by
     # An org's agents and namespaces, with their cost, are its data as much as its own
     # row, so a refused org's events are left out before any grouping.
     orgs = await _orgs_to_read(auth, None, "", lambda: admin_repo.event_orgs(since_seconds))
+    # An org's own row is its whole cost: a total that lacked some namespaces would be a
+    # wrong number. A namespace's or an agent's row is the namespace's data.
+    hidden = [] if group_by == "org" else await hidden_namespaces(auth, orgs)
     rows = await admin_repo.fleet_cost(
-        since_seconds, top_n, group_by, orgs=orgs, operator=_raw_event_diagnostics(auth)
+        since_seconds,
+        top_n,
+        group_by,
+        orgs=orgs,
+        hidden=hidden,
+        operator=_raw_event_diagnostics(auth),
     )
     return FleetCostOutput.model_validate(
         {
@@ -1108,7 +1167,7 @@ async def admin_token_mint(
     name = tokens.token_name(input.name)
     for role in input.roles:
         delegable_role(role)
-    requested: dict[str, str | None] = {ns: input.requested_role_for(ns) for ns in input.namespaces}
+    requested = input.requested_roles()
     asked = asked_saves_to(input.saves_to, everything="*" in requested)
 
     jti = new_jti()
@@ -1278,6 +1337,56 @@ async def admitted_orgs(info: AuthInfo | None, orgs: Iterable[str]) -> list[str]
         for check in checks:  # a done check ignores it
             check.cancel()
     return [org for org in spanned if passed[named(org)]]
+
+
+async def hidden_namespaces(
+    info: AuthInfo | None, orgs: Iterable[str] | None
+) -> list[tuple[str, str]]:
+    """The `(org, namespace)` pairs a platform-admin diagnostic leaves out of `orgs`: each
+    restricted namespace, by its directory row or its repository configuration, that the
+    restricted gate refuses `info` at viewer (`authz.restricted_verdict`), one whose grant
+    could not be read included. A repository whose org the cell check refuses a platform
+    read in is hidden too. Empty with auth off and for no org. The orgs are asked
+    `_ORG_CHECKS_AT_ONCE` at a time; a restricted set that cannot be read raises a 503
+    and ends the others, so the read never answers for part of its orgs."""
+    from server.auth.directory import ClassificationUnavailable, directory
+    from server.code.domain.index.repos import derived_once
+    from server.core.errors import BackendUnavailableError, LoomServerError
+
+    spanned = sorted(set(orgs or ()))
+    if info is None or not spanned:
+        return []
+    at_once = asyncio.Semaphore(_ORG_CHECKS_AT_ONCE)
+
+    async def hidden_in(org: str) -> list[tuple[str, str]]:
+        async with at_once:
+            try:
+                names = directory().restricted_code_namespaces(org)
+                names |= set(await directory().restricted_set(org))
+            except ClassificationUnavailable as e:
+                raise BackendUnavailableError(
+                    "the restricted namespaces of an org cannot be read yet"
+                ) from e
+            hidden = []
+            for name in sorted(names):
+                try:
+                    admitted = await authz.restricted_verdict(info, Role.VIEWER, org, name)
+                except LoomServerError as e:
+                    if e.status_code >= 500:
+                        raise
+                    admitted = False  # the cell refuses the org of a platform repository read
+                if not admitted:
+                    hidden.append((org, name))
+            return hidden
+
+    with derived_once():  # the gate is asked of each restricted namespace
+        checks = [asyncio.create_task(hidden_in(org)) for org in spanned]
+        try:
+            found = await asyncio.gather(*checks)
+        finally:
+            for check in checks:  # a done check ignores it
+                check.cancel()
+    return [pair for pairs in found for pair in pairs]
 
 
 async def _orgs_to_read(

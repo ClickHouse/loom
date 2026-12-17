@@ -424,11 +424,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "A person's own namespace takes only `off`."
     ),
     "namespace.list": (
-        "Enumerate every namespace the caller can see (own + granted + "
-        "public). Use this when the user wants the full inventory with "
-        "metadata; prefer namespace.list_mine when they only want what "
-        "they're a member of, or namespace.browse when they're looking "
-        "for namespaces to join."
+        "List the org's namespaces with their settings, but for the "
+        "collections and the restricted namespaces the caller cannot "
+        "read. Use this when the user wants every namespace they may "
+        "read, with metadata; prefer namespace.list_mine when they only "
+        "want what they're a member of, or namespace.browse when they're "
+        "looking for namespaces to join."
     ),
     "namespace.get": (
         "Fetch one namespace's metadata + settings (owner, visibility, "
@@ -1063,6 +1064,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "requirement.record": (
         "Record a standing requirement with its reasons, source and exception. Not a run's "
         "requirement (run.begin): this one stays until it is revised or deleted."
+    ),
+    "memory.set_aside": (
+        "Set aside a requirement, hypothesis, experiment or decision the team no longer "
+        "pursues, with a reason (priority, constraint, scope, premise, other) and a note. The "
+        "row stays served and findable with a set-aside label; it is not deleted and not "
+        "refuted. restore: true takes it back."
     ),
     "decision.precedents": (
         "BEFORE deciding, ask what was decided in similar situations: "

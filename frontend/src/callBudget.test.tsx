@@ -249,6 +249,8 @@ const BUDGET: Record<
       "/v1/run.active": 1,
       // The Meetings and chat tab's count: one probe of the queue (`limit: 1`).
       "/v1/decision.review_queue": 1,
+      // The Review queue badge's count of the document drafts that wait: a number, no rows.
+      "/v1/namespace.worklist": 1,
     },
   },
   "Sidebar + Header (every page)": {
@@ -266,6 +268,8 @@ const BUDGET: Record<
       "/v1/memory.auto_retirements": 1,
       // The Review queue badge's count of the skill drafts that wait: a number, no rows.
       "/v1/skill.list": 1,
+      // The same badge's count of the document drafts that wait.
+      "/v1/namespace.worklist": 1,
       "/v1/cost.budget_status": 1,
       "/v1/agents.connected": 1,
       // The Review queue's upstream dot, on the agents badge's ticks.

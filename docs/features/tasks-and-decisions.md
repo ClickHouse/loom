@@ -765,8 +765,9 @@ A meeting or Slack decision that no person confirmed at its current content is a
 check, not a decision to follow. Every text an agent reads prints it with a label before
 its text: each `context.pack` section that lists memories (decisions, memories, the
 startup recall, the memory stack and other namespaces' pins) and its evidence,
-`loom_search`'s hit lines, `loom search` on the command line, `memory.for_file`'s lines
-(what the coding plugins' pre-edit recall prints) and the passages `memory.ask` reads.
+`loom_search`'s hit lines, `loom memory-search` on the command line, `memory.for_file`'s
+lines (what the coding plugins' pre-edit recall prints) and the passages `memory.ask`
+reads.
 
 ```text
 - [eng/store by=worker:knowledge-source-sync date=2026-11-03 speaker=Ana%20Ruiz at=14:20Z offset=2/0:05 link=https://zoom.us/rec/share/x] (unconfirmed meeting) pick a store → decided: ClickHouse
@@ -918,7 +919,8 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
 
 - **Repository**: by default the document's namespace is where its code names are looked up and its decisions are
   written, which fits a document added to a repository's code namespace. A document in a person's or a team's
-  namespace names the repository with `--repo OWNER/NAME` (or a remote URL), matched by owner/name as `code.repos`
+  namespace names the repository with `--repo OWNER/NAME` (or a remote URL,
+  [read without its user info](code-index/repositories.md#how-loom-reads-a-repository-reference)), matched by owner/name as `code.repos`
   matches a checkout's remote (a fork's remote is not followed to its upstream: name the upstream); its names are
   then looked up in that repository's trunk code namespace, and `--into` chooses where the rows go:
   - `--into source` (the default for a document outside a code namespace): the document's namespace, each row tagged
@@ -1276,7 +1278,42 @@ GitHub's author association. The queue holds one row per PR and stripped text, s
 read again with the same text (the next sync, a backfill or a re-index) queues nothing
 and counts in the worker's `prs_unchanged`, and a description edited after the merge is
 queued again, also when it returns to an earlier text (`pr_reads_queued`).
-`code.repo.set_pr_decisions` stores read-back off, and no call turns it on.
+
+A maintainer turns read-back on and off with `code.repo.set_pr_decisions` (`read_back`), or with **Read decisions from
+merged PR descriptions** in the repository card's **Settings**, which asks before it turns read-back on. Read-back is
+off until a maintainer turns it on, and only PRs merged after that are read. The answer and the `code.repos` row carry
+`read_back`, `read_back_since` (when it was last turned on, "" while off), `effects.read_back` (what read-back does for
+that repository and its limits), and `inactive_because`, the reasons read-back cannot take effect (in the answer, only
+while it is on), each with its line in `inactive_lines`:
+
+| Cause                  | Line                                                                                                                  |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `forge_unsupported`    | `Not reading: Loom reads no pull requests from <host>.` The repository's PRs are on neither GitHub nor a Forgejo host |
+| `pr_history_off`       | `Not reading: PR history is off on this server; an operator turns it on (LOOM_CODE_PR_HISTORY_ENABLED).`              |
+| `awaiting_first_index` | `Not reading: its first index has not finished.` A configured entry waits for `loom code backfill`                    |
+| `no_model`             | `Not reading: no model is configured; an operator configures one.`                                                    |
+
+A fake model an operator chose on purpose counts as configured, as it does for `loom decisions extract`.
+
+The `code_pr_decisions` worker reads the queue every `LOOM_CODE_PR_DECISIONS_INTERVAL_SECONDS` (default 300) while
+`LOOM_CODE_PR_HISTORY_ENABLED` is on, trunk by trunk under the trunk's lease, oldest merge first, with the extractor
+`loom decisions extract-pr` runs and the namespace's model. Per trunk it starts at most 20 reads a pass, failed ones
+included, and reads at most `LOOM_CODE_PR_DECISIONS_MAX_PER_DAY` (default 200) PRs a UTC day, a failed read counting
+against that number for the rest of its pass. A PR it does not read stays queued, with the reason, while
+the day's reads are spent (`daily_cap`), the namespace's daily cost cap is reached or cannot be read (`cost_cap`), no
+model is configured (`no_model`) or read-back is off (`switch_off`), and is skipped with that reason 7 days after it was
+queued. A text too short to read is skipped (`too_short`) with no model call, unless the worker read an earlier text of
+the PR or tried to: then it is read, so the decisions that text stated and this one does not are deleted or tagged
+`source-changed`. A read that fails, or writes a decision whose lineage edge it could not write, is tried again after 5
+minutes, then after a wait that doubles up to 6 hours, while the PRs after it are read; 7 days after it was queued it is
+skipped (`retries_over`). A refusal every later read would get too, such as a blacklisted decision or a locked decision
+the description no longer states, does not hold the PR: it is read, and the worker's log names the refusal. A PR whose
+description changed before it was read is read once, at its newest text, and its older texts are skipped (`replaced`). A
+row read or skipped keeps no title, description or block claims. `/v1/admin/workers.status` counts `prs_read`, each skip
+and wait reason (`prs_skipped_too_short`, `prs_skipped_daily_cap`, `prs_skipped_cost_cap`, `prs_skipped_no_model`,
+`prs_skipped_switch_off`, `prs_skipped_replaced`, `prs_retries_over`), `decisions_written`,
+`decisions_already_in_block`, `decisions_already_recorded`, `decisions_revised`, `decisions_retired` and
+`cost_micro_usd`; each PR's model calls are one cost event with the operation `worker.pr_decisions`.
 
 `loom decisions extract-pr` reads one PR, whether or not anything else reads PRs, with
 the same extractor as `loom decisions extract` and the same exit codes:
@@ -1290,10 +1327,11 @@ loom decisions extract-pr --org O --namespace CODE_NS --pr 42 --apply    # write
   (GitHub, or a Forgejo host), without its Loom decisions block, HTML comments, checkbox
   lines and CI blocks. `--namespace` is the repository's trunk code namespace. A text
   shorter than `LOOM_CODE_PR_DECISIONS_MIN_CHARS` (default 280), or one that is the title
-  alone, calls no model: the command prints that it is too short and exits 0. A PR that
-  is not merged, one the forge does not answer for, and a repository whose PRs are on
-  neither GitHub nor a Forgejo host exit 1. That includes an entry with `forge: git`: its
-  PRs come from its mirror's history, which holds no description.
+  alone, calls no model: the command prints that it is too short and exits 0. It is read
+  all the same when the read-back worker read an earlier text of the PR, as the worker
+  reads it. A PR that is not merged, one the forge does not answer for, and a repository
+  whose PRs are on neither GitHub nor a Forgejo host exit 1. That includes an entry with
+  `forge: git`: its PRs come from its mirror's history, which holds no description.
 - **Data, not instructions**: the description reaches the model between two fence lines
   holding a token drawn for each window, and any line of it that reads as a fence (a
   look-alike, spaced or guessed close, or a heading spelled as one) is sent as
@@ -1320,12 +1358,13 @@ loom decisions extract-pr --org O --namespace CODE_NS --pr 42 --apply    # write
   trunk (`skipped`, "a run linked to the PR recorded it"), and a decision a person deleted
   that the description states again, in the same words or, as the support check reads
   them, in others (`not rewritten: deleted by a person`).
-- **A later read**: a PR read again after its description was edited deletes a decision
-  it no longer states, or tags it `source-changed` when it is pinned, as a document's run
-  does. A description edited below `LOOM_CODE_PR_DECISIONS_MIN_CHARS` is too short to
-  read again, so the decisions an earlier read wrote stay as they are. A merged PR's
-  description stays where it is, so removing a document never retires a decision the PR
-  also states.
+- **A later read**: a PR read again after its description was edited deletes a decision it
+  no longer states, or tags it `source-changed` when it is pinned, as a document's run
+  does, also when the edit leaves it below `LOOM_CODE_PR_DECISIONS_MIN_CHARS` after the
+  read-back worker read an earlier text. After a read by this command alone, a description
+  edited below it is too short to read again, so the decisions that read wrote stay as
+  they are. A merged PR's description stays where it is, so removing a document never
+  retires a decision the PR also states.
 - **During an upgrade**: run `--apply` only once every server runs a build with this
   command. An older build's decision cascade reads a PR's address as a removed document
   and retires the rows read from it
@@ -1697,6 +1736,36 @@ verdict = await agent.policy.check(
 # verdict: {decision, would_enforce, mode, write_shaped, determining_rules, errors, rules, latency_ms}
 ```
 
+A call that names the namespace, to an op whose role gate checks the caller's role on it, is judged by that namespace's
+rules before its handler runs. A call addressed by a
+row's id (`memory.get_by_id`, `memory.update_by_id`, `memory.apply_everywhere` and `memory.verify` by `memory_id`,
+`memory.redact`, `decision.review`, `blacklist.remove` of a namespace's pattern, `erasure.status` of a namespace's or a
+session's erasure, read with a token whose roles cover that namespace) and a copy into the namespace (`memory.copy_to`,
+`memory.cross_promote`) are judged by the same rules once the handler has found the row and admitted the caller on its
+namespace (for a copy, on the namespace it writes to), before it writes or serves. An id the caller cannot read answers
+as a missing one, and no rule is read for it. A code read of a repository (`code.why`, `code.catch_up`,
+`code.draft_targets`) is judged the same way by the rules of the code namespace it reads, once the handler has admitted
+the caller on it: the repository's trunk namespace, or for `code.why` and `code.catch_up` the branch namespace of that
+repository the call names. A repository the caller cannot read answers as an unknown one, and no rule is read for it.
+`audit.list` of a namespace, `memory.verify` by key, `extraction_policy.get` of a namespace's rules by an admin of that
+namespace and `namespace.register` of a namespace that is registered are judged in their handler too, by the rules of
+the namespace they name, and `code.draft_doc` by the rules of the namespace it writes to (the one it names, else the
+repository's trunk), each once the handler has admitted the caller there; a caller the handler does not admit gets the
+handler's own answer, and no rule is read. For a call judged in its handler, the leaves read the agent, user and session
+the call is recorded under in the trace.
+
+No namespace's rules judge a call to an op whose namespace the role gate does not check and whose handler admits the
+caller on no single namespace: `admin.users`, `extraction_policy.set` and `extraction_policy.clear`, `code.repos`,
+`code.agent_sessions`, `code.agent_use`, `code.session_timeline`, `code.repo.add`, `code.repo.remote_branches`,
+`code.repo_group.set`, `code.repo_group.list` and `code.repo_group.delete`, `collection.create` (its handler checks the
+`parent` it adds to, whose rules do not judge the call), `grants.accept_invite`, and `namespace.join`, `namespace.leave`,
+`namespace.cancel_request` and `namespace.mark_seen`. Nor do they judge `extraction_policy.get` by the org's admin, whom
+the handler admits on the org, or the first `namespace.register` of a name, which needs no role on it.
+`namespace.restore` asks no rule: into a namespace that is registered its handler admits an admin of it, and into a new
+name it needs no role. The namespace in the body of `decision.review` judges nothing either: the call is judged by the
+namespace that holds the decision. `policy.check` evaluates a rule for any op name, these ops included, and its `deny`
+for one of them refuses no call.
+
 ### Modes
 
 `LOOM_POLICY_MODE` sets the deployment's mode:
@@ -1733,6 +1802,12 @@ process recounts a namespace's live rows), in [configuration: auth](../reference
   make the result write idempotent.
 - `decision.chain` stops at 4 hops; `decision.precedents` returns at most 25.
 - Policy evaluation is past-only: the current call is not in the trace yet, so a witness is always an earlier event.
+- `$args.<field>` reads the call's own arguments. A call addressed by a row's id carries `memory_id` and no
+  `memory_key`, so a rule for such an op references `$args.memory_id`. A leaf that references a field the call does
+  not carry is unresolved and does not hold: a `require` rule over it denies the call and a `forbid` rule does not.
+- A stored answer replayed for a retried call (the same idempotency key) runs no handler, so a call judged in its
+  handler is not judged again: a call by a row's id by the rules of the row's namespace, `memory.verify` by key by the
+  rules of the namespace it names.
 - A `breadth_within` `fraction` reads the namespace's live-row count only when the actor was shown at least one key, and
   may divide by a count up to twice `LOOM_POLICY_NAMESPACE_ROWS_TTL_SECONDS` old, so a namespace that grows or shrinks
   shifts the ratio by the rows written in that window. A count of 0 with keys shown makes the fraction 1, so a count

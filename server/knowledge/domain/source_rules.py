@@ -45,6 +45,7 @@ KINDS_OF: dict[str, frozenset[str]] = {
     "gdrive": frozenset({"title_contains", "participant", "document"}),
     "notion": frozenset({"title_contains", "document"}),
     "linear": frozenset({"title_contains", "document"}),
+    "slack": frozenset({"title_contains", "participant", "thread", "document"}),
 }
 # The fields of each kind's value; a participant takes exactly one identifier and a thread
 # one of two forms.

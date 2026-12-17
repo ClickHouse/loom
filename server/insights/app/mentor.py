@@ -25,11 +25,12 @@ the ledger as `out_hint_code` through `hint_context`, so whether hints are
 followed is a query.
 
 A profile counts the calls every user made under the agent, and its hints quote
-a repository name and counts from them. So it reaches only a call that reads the
+counts from them. So it reaches only a call that reads the
 whole namespace. A call narrowed to one user or session gets no `mentor` section
 and only the hints fired by its own arguments and result, and its session's
-earlier calls for the same user. A token narrowed to one user or session gets no
-mentor line at the MCP handshake and is refused `mentor.brief`.
+earlier calls for the same user, and none of those that points at an op the read
+scope list refuses to a token narrowed to one user or session. Such a token gets
+no mentor line at the MCP handshake and is refused `mentor.brief`.
 
 Nothing here writes, refuses or rewrites a call. The rules are the checks a
 reviewer would run; when a rule is wrong it is edited, not re-prompted.
@@ -49,7 +50,9 @@ from server.core.background import create_deferred_task
 from server.core.diagnostics import public_diagnostics
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.identity.app.request_scope import request_narrowed
+from server.identity.domain.read_scope import honours_read_scope
 from server.insights.app.mentor_rules import (
+    CALL_HINT_OPS,
     CALL_RULES,
     GETS,
     HUGE_VALUE_CHARS,
@@ -318,7 +321,9 @@ class _Read:
         inherits its creator's live grants (auth.context). Counted as
         DISTINCT repositories: nine release tiers of one repo are one repo."""
         if not self.code_entries:
-            self.facts["repos"] = 0
+            # An org with no entry reads none; a registry that was not read leaves it unknown.
+            if "repos_total" in self.facts:
+                self.facts["repos"] = 0
             return
         subjects = await self.store.subjects()
         granted = await self.store.granted_namespaces(subjects) if subjects else set()
@@ -326,7 +331,6 @@ class _Read:
         names = list(dict.fromkeys(str(getattr(c, "repo", "")) for c in readable))
         self.facts["repos"] = len(names)
         self.facts["repo_entries"] = len(readable)
-        self.facts["repo_names"] = names[:3]
         self.code_subjects = subjects
         self.code_namespaces = list(
             dict.fromkeys(str(getattr(c, "namespace", "")) for c in readable)
@@ -345,7 +349,7 @@ class _Read:
 
     def in_process_facts(self) -> None:
         # Indexed repos in the org (which of them this agent may read is
-        # `code_access`, a ledger + grants read) and the tracker source registry.
+        # `code_access`, a ledger + grants read) and the tracker org's sources.
         try:
             from server.code.domain.index.repos import configured_repos
 
@@ -358,7 +362,8 @@ class _Read:
         try:
             from server.tracker.domain import sources
 
-            eps = sources.endpoints()
+            # The sources belong to `tracker_org`; an empty setting matches no org.
+            eps = sources.endpoints() if self.org == str(settings.tracker_org) else {}
             names = [n for n in sorted(eps) if sources.credential_configured(n)]
             self.facts["tracker_sources"] = names
         except Exception as exc:  # noqa: BLE001 — optional fact source: named in skipped
@@ -585,6 +590,13 @@ def _max_per_session() -> int:
     return int(settings.mentor_max_hints_per_session)
 
 
+def _narrowed_may_follow(code: str) -> bool:
+    """Whether no op the per-call hint `code` points at is refused to a token narrowed
+    to one user or session. A code the table does not name counts as refused."""
+    ops = CALL_HINT_OPS.get(code)
+    return ops is not None and all(honours_read_scope(op) for op in ops)
+
+
 def call_hint(
     op_name: str,
     arguments: dict[str, Any],
@@ -603,9 +615,11 @@ def call_hint(
     none); a profile hint at most once per agent per profile TTL, and only on
     a call about the agent's work. A call narrowed to one user or session
     (`request_narrowed`) is handed no profile: no profile hint, no profile fact
-    for a per-call rule, and no profile read is started for it. Cheap: the
-    call's own arguments and result, plus the cached profile — never a read.
-    Never raises."""
+    for a per-call rule, and no profile read is started for it. Such a call is
+    told no per-call hint that points at an op refused to a token narrowed to
+    one user or session (`_narrowed_may_follow`); the next rule that fires
+    takes its turn. Cheap: the call's own arguments and result, plus the
+    cached profile — never a read. Never raises."""
     try:
         if not public_diagnostics():
             return None
@@ -634,6 +648,8 @@ def call_hint(
         candidate: tuple[str, str] | None = None
         for rule in CALL_RULES:
             candidate = rule(op_name, arguments, res, facts, st)
+            if candidate is not None and narrowed and not _narrowed_may_follow(candidate[0]):
+                candidate = None
             if candidate is not None:
                 break
         if candidate is None and profile is not None and op_name.startswith(_CARRIES_PROFILE_HINTS):

@@ -23,9 +23,23 @@ vi.mock("../../api", async (importOriginal) => {
     exportErasureScope: vi.fn(async () => exportOf()),
   };
 });
+vi.mock("../../api/speakerErasure", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../api/speakerErasure")>();
+  return { ...actual, speakerPreview: vi.fn(), requestSpeakerErasure: vi.fn() };
+});
+// The Words kept out panel has its own tests; here it is the heading Details goes to.
+vi.mock("./SpeakerSuppressions", async () => {
+  const { createElement } = await import("react");
+  return {
+    WORDS_KEPT_OUT_ID: "words-kept-out",
+    SpeakerSuppressions: () =>
+      createElement("h3", { id: "words-kept-out", tabIndex: -1 }, "Words kept out after erasures"),
+  };
+});
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true) }));
 vi.mock("../../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), ToastViewport: () => null }));
 import { toast } from "../../components/Toast";
+import { requestSpeakerErasure, speakerPreview } from "../../api/speakerErasure";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { ApiError } from "../../lib/errors";
 import { NO_NAMESPACE_PICKED } from "../../lib/namespaceRole";
@@ -145,7 +159,7 @@ describe("ErasuresPanel", () => {
       within(dialog)
         .getAllByRole("radio")
         .map((r) => r.getAttribute("aria-label")),
-    ).toEqual(["This namespace", "Preview a person's words in meetings and chats"]);
+    ).toEqual(["This namespace", "A person's words in meetings and chats"]);
     expect(within(dialog).getByRole("radio", { name: "This namespace" })).toBeChecked();
     expect(within(dialog).queryByRole("checkbox")).toBeNull();
     await userEvent.click(within(dialog).getByRole("button", { name: "Erase" }));
@@ -223,12 +237,10 @@ describe("ErasuresPanel", () => {
     render(<ErasuresPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "Erase data" }));
     const dialog = await screen.findByRole("dialog", { name: "Erase data" });
-    await userEvent.click(
-      within(dialog).getByRole("radio", { name: "Preview a person's words in meetings and chats" }),
-    );
+    await userEvent.click(within(dialog).getByRole("radio", { name: "A person's words in meetings and chats" }));
     expect(
       within(dialog).getByText(
-        "Lists where this person's words are and what an erasure would change. Nothing is changed.",
+        "Removes one person's turns and messages from meeting transcripts and Slack threads, and the decisions that quote them. Does not remove their memories, documents or agent conversations: use 'One user, across the org'.",
       ),
     ).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole("button", { name: "Continue" }));
@@ -296,7 +308,9 @@ describe("ErasuresPanel", () => {
     expect(within(dialog).getByRole("radio", { name: "One user, across the org" })).toBeChecked();
     expect(within(dialog).queryByRole("radio", { name: "This namespace" })).toBeNull();
     expect(
-      within(dialog).getByText(/Does not remove what this person said in meetings or Slack threads\./),
+      within(dialog).getByText(
+        /Does not remove what this person said in meetings or Slack threads: use 'A person's words in meetings and chats'\./,
+      ),
     ).toBeInTheDocument();
     await userEvent.type(within(dialog).getByLabelText("User id"), "bob");
     await userEvent.click(within(dialog).getByRole("button", { name: "Erase" }));
@@ -758,5 +772,226 @@ describe("ErasuresPanel", () => {
     expect(await within(dialog).findByText("Left behind, in namespaces you can read")).toBeInTheDocument();
     expect(within(dialog).getByText("Nothing")).toBeInTheDocument();
     expect(screen.queryByText(/on legal hold/)).toBeNull();
+  });
+
+  describe("speaker erasures", () => {
+    const scope = JSON.stringify({
+      namespaces: ["ns1"],
+      identifiers: { emails: 2, slack_user_ids: 0, speaker_names: 1 },
+    });
+    const SPEAKER_ROW: ErasureListRow = {
+      ...ROW,
+      scope_type: "speaker",
+      scope_value: scope,
+      requester: "person:abc",
+      reference: "PRIV-4411",
+      documents_rewritten: 22,
+      turns_removed: 312,
+      decisions_purged: 9,
+    };
+
+    it("lists a speaker erasure by its identifiers, reference and counts, and its requester hashed", async () => {
+      vi.mocked(api.listErasures).mockResolvedValueOnce({ rows: [SPEAKER_ROW] });
+      render(<ErasuresPanel />);
+      expect(await screen.findByText("Speaker · a person (2 emails, 1 name)")).toBeInTheDocument();
+      expect(screen.getByText("22 documents, 312 turns, 9 decisions")).toBeInTheDocument();
+      expect(screen.getByText("PRIV-4411")).toBeInTheDocument();
+      expect(screen.getAllByText("the person (hashed)").length).toBeGreaterThan(0);
+      expect(screen.queryByText(/person:abc/)).toBeNull();
+    });
+
+    it("finds the speaker erasures of one email for an admin", async () => {
+      signIn(["writer"], "admin");
+      render(<ErasuresPanel />);
+      const field = await screen.findByRole("textbox", { name: "Find by email" });
+      expect(field).toHaveAccessibleDescription("Loom matches the email's hash; it does not store the email.");
+      await userEvent.type(field, "ana@acme.com");
+      await userEvent.click(screen.getByRole("button", { name: "Find" }));
+      await waitFor(() =>
+        expect(api.listErasures).toHaveBeenLastCalledWith(
+          { org: "dev" },
+          expect.objectContaining({ personEmail: "ana@acme.com" }),
+        ),
+      );
+      expect(await screen.findByText("No speaker erasure of this email")).toBeInTheDocument();
+    });
+
+    it("shows no rows for an email a replica a release behind could not filter by", async () => {
+      signIn(["writer"], "admin");
+      render(<ErasuresPanel />);
+      await screen.findByText("No erasures yet");
+      vi.mocked(api.listErasures).mockRejectedValueOnce(new Error(api.BY_EMAIL_NOT_READY));
+      await userEvent.type(screen.getByRole("textbox", { name: "Find by email" }), "ana@acme.com");
+      await userEvent.click(screen.getByRole("button", { name: "Find" }));
+      expect(
+        await screen.findByText(/Not every Loom replica can find erasures by email yet; retry in a minute/),
+      ).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /Details of the erasure of/ })).toBeNull();
+    });
+
+    it("details a speaker erasure's counts", async () => {
+      const dialog = await openDetails(SPEAKER_ROW, {
+        ...userStatus(),
+        scope_type: "speaker",
+        scope_value: scope,
+        requester: "human:dana@acme.com",
+        reference: "PRIV-4411",
+        documents_rewritten: 22,
+        turns_removed: 312,
+        titles_rewritten: 3,
+        titles_kept: 1,
+        decisions_purged: 9,
+        decisions_outside_scope: 2,
+        found_after_preview: 1,
+        name_only_not_erased: 2,
+        deleted_documents_purged: 2,
+      });
+      expect(within(dialog).getByText("Speaker · a person (2 emails, 1 name)")).toBeInTheDocument();
+      expect(
+        within(dialog).getByText(
+          "22 documents rewritten · 312 turns removed · 3 titles rewritten · 9 decisions deleted",
+        ),
+      ).toBeInTheDocument();
+      expect(within(dialog).getByText("Deleted documents purged")).toBeInTheDocument();
+      expect(within(dialog).getByText(/2 decisions that quote this person are in namespaces/)).toBeInTheDocument();
+      // A writer does not see the Words kept out panel, so Details does not link to it.
+      expect(within(dialog).queryByRole("button", { name: "Words kept out" })).toBeNull();
+    });
+
+    it("takes a namespace admin from a speaker erasure's Details to the words it keeps out", async () => {
+      signIn(["writer"], "admin");
+      const dialog = await openDetails(SPEAKER_ROW, { ...userStatus(), scope_type: "speaker", scope_value: scope });
+      await userEvent.click(within(dialog).getByRole("button", { name: "Words kept out" }));
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Erasure details" })).toBeNull());
+      await waitFor(() => expect(screen.getByRole("heading", { name: "Words kept out after erasures" })).toHaveFocus());
+    });
+
+    it("links no panel from a speaker erasure that did not reach the selected namespace", async () => {
+      signIn(["writer"], "admin");
+      const sales = JSON.stringify({ namespaces: ["sales"], identifiers: { emails: 1 } });
+      const dialog = await openDetails(
+        { ...SPEAKER_ROW, scope_value: sales },
+        { ...userStatus(), scope_type: "speaker", scope_value: sales },
+      );
+      expect(within(dialog).getByText("Speaker · a person (1 email)")).toBeInTheDocument();
+      expect(within(dialog).queryByRole("button", { name: "Words kept out" })).toBeNull();
+    });
+
+    it("offers an org admin the erase of the user once a speaker erasure started, its email filled in", async () => {
+      signIn(["org_admin"]);
+      vi.mocked(speakerPreview).mockResolvedValueOnce({
+        namespaces: [],
+        preview_sha256: "f".repeat(64),
+        leads_with_unchecked: false,
+        as_of: "2026-12-01T00:00:00",
+        truncated: false,
+        unchecked_namespaces: [],
+      });
+      vi.mocked(requestSpeakerErasure).mockResolvedValueOnce({ erasure_id: "e9", status: "in_progress" });
+      render(<ErasuresPanel />);
+      await userEvent.click(await screen.findByRole("button", { name: "Erase data" }));
+      const choose = await screen.findByRole("dialog", { name: "Erase data" });
+      await userEvent.click(within(choose).getByRole("radio", { name: "A person's words in meetings and chats" }));
+      await userEvent.click(within(choose).getByRole("button", { name: "Continue" }));
+      await userEvent.type(screen.getByLabelText("Email addresses"), "dana@acme.com");
+      await userEvent.click(screen.getByRole("button", { name: "Preview" }));
+      await userEvent.click(await screen.findByRole("button", { name: "Continue" }));
+      await userEvent.type(screen.getByRole("textbox", { name: "Type erase to confirm." }), "erase");
+      await userEvent.click(screen.getByRole("button", { name: "Erase" }));
+      expect(await screen.findByRole("button", { name: "Erase data" })).toBeInTheDocument();
+      const opts = vi.mocked(toast).mock.calls.at(-1)?.[2];
+      expect(opts?.action?.label).toBe("Also erase this user's memories…");
+      act(() => opts?.action?.run());
+      const dialog = await screen.findByRole("dialog", { name: "Erase data" });
+      expect(within(dialog).queryByRole("radio")).toBeNull();
+      expect(within(dialog).getByText("One user, across the org")).toBeInTheDocument();
+      expect(within(dialog).getByLabelText("User id")).toHaveValue("dana@acme.com");
+      await userEvent.click(within(dialog).getByRole("button", { name: "Erase" }));
+      await waitFor(() =>
+        expect(api.requestErasure).toHaveBeenCalledWith(
+          "dev",
+          { scope_type: "user_id", scope_value: "dana@acme.com" },
+          "alice",
+          expect.anything(),
+        ),
+      );
+    });
+
+    it("previews the name-only matches again on the speaker page, with the erasure's namespaces", async () => {
+      signIn(["org_admin"]);
+      const wide = JSON.stringify({ namespaces: ["ns1", "ns2"], identifiers: { emails: 1 } });
+      const dialog = await openDetails(
+        { ...SPEAKER_ROW, scope_value: wide },
+        { ...userStatus(), scope_type: "speaker", scope_value: wide, name_only_not_erased: 2 },
+      );
+      expect(within(dialog).queryByText(/Preview again by name/)).toBeNull();
+      await userEvent.click(within(dialog).getByRole("button", { name: "Preview again" }));
+      expect(screen.queryByRole("dialog", { name: "Erasure details" })).toBeNull();
+      expect(screen.getByRole("heading", { name: "Erase a person's words" })).toBeInTheDocument();
+      expect(screen.getByRole("radio", { name: "Chosen namespaces" })).toBeChecked();
+      expect(screen.getByRole("checkbox", { name: "ns1" })).toBeChecked();
+      expect(screen.getByRole("checkbox", { name: "ns2" })).toBeChecked();
+      expect(screen.getByLabelText("Email addresses")).toHaveValue("");
+    });
+
+    it("tells a namespace admin on another namespace to switch to the erasure's before previewing again", async () => {
+      signIn(["writer"], "admin");
+      const other = JSON.stringify({ namespaces: ["ns2"], identifiers: { emails: 1 } });
+      const dialog = await openDetails(
+        { ...SPEAKER_ROW, scope_value: other },
+        { ...userStatus(), scope_type: "speaker", scope_value: other, name_only_not_erased: 2 },
+      );
+      expect(within(dialog).getByText(/Switch to ns2 to preview again/)).toBeInTheDocument();
+      expect(within(dialog).queryByRole("button", { name: "Preview again" })).toBeNull();
+    });
+
+    it("lets a namespace admin preview again the erasure of the namespace they are on", async () => {
+      signIn(["writer"], "admin");
+      const dialog = await openDetails(SPEAKER_ROW, {
+        ...userStatus(),
+        scope_type: "speaker",
+        scope_value: scope,
+        name_only_not_erased: 2,
+      });
+      await userEvent.click(within(dialog).getByRole("button", { name: "Preview again" }));
+      expect(screen.getByRole("heading", { name: "Erase a person's words" })).toBeInTheDocument();
+      expect(screen.getByText("Namespace:")).toHaveTextContent("Namespace: ns1");
+    });
+
+    it("says the name-only line in words to a caller who may not preview a person's words", async () => {
+      const dialog = await openDetails(SPEAKER_ROW, {
+        ...userStatus(),
+        scope_type: "speaker",
+        scope_value: scope,
+        name_only_not_erased: 2,
+      });
+      expect(within(dialog).getByText(/Preview again by name to include them/)).toBeInTheDocument();
+      expect(within(dialog).queryByRole("button", { name: "Preview again" })).toBeNull();
+    });
+
+    it("offers a completed user erasure's words in meetings and chats, its email filled in", async () => {
+      signIn(["org_admin"]);
+      const dialog = await openDetails(
+        { ...USER_ROW, scope_value: "dana@acme.com" },
+        userStatus({ scope_value: "dana@acme.com" }),
+      );
+      await userEvent.click(
+        within(dialog).getByRole("button", { name: "Also erase their words in meetings and chats…" }),
+      );
+      expect(screen.getByRole("heading", { name: "Erase a person's words" })).toBeInTheDocument();
+      expect(screen.getByLabelText("Email addresses")).toHaveValue("dana@acme.com");
+    });
+
+    it("fills no email in for a user id that is not one, and offers nothing for a running user erasure", async () => {
+      signIn(["org_admin"]);
+      const dialog = await openDetails(USER_ROW, userStatus());
+      await userEvent.click(
+        within(dialog).getByRole("button", { name: "Also erase their words in meetings and chats…" }),
+      );
+      expect(screen.getByLabelText("Email addresses")).toHaveValue("");
+      cleanup();
+      const running = await openDetails(USER_ROW, userStatus({ status: "in_progress", verified_at: null }));
+      expect(within(running).queryByRole("button", { name: /Also erase their words/ })).toBeNull();
+    });
   });
 });

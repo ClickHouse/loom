@@ -24,8 +24,9 @@ if TYPE_CHECKING:
 
 CHECKOUT_MARKER = "loom-tier-checkout"  # in <checkout>/.git/
 
-# git clean's line for a path it could not remove, relative to the checkout
-_FAILED_TO_REMOVE = re.compile(r"failed to remove (.+?): ")
+# git clean's line for a path it could not remove, relative to the checkout. The path
+# never runs over the next "failed to remove ", so each search is linear in the text.
+_FAILED_TO_REMOVE = re.compile(r"failed to remove ((?:(?!failed to remove ).)+?): ")
 
 
 def checkout_tier(checkout: Path) -> str | None:

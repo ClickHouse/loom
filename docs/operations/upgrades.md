@@ -198,8 +198,8 @@ a claim holds only what a pod derives again from the remotes and ClickHouse
 
 Migration 173 adds a minmax index on `memory_embeddings.embedding_dim` and builds it for
 the parts the table already has, so the `embedding_worker`'s stub read skips every granule
-whose rows all carry a vector. Below ClickHouse 26.8, where Loom turns the query condition
-cache off, the read otherwise takes the column of the whole table on every pass. From 26.8
+whose rows all carry a vector. Below ClickHouse 26.12, where Loom turns the query condition
+cache off, the read otherwise takes the column of the whole table on every pass. From 26.12
 the cache skips those granules on a repeated pass over unchanged parts, and the index
 covers what the cache does not: the first pass after a restart, every part written or
 merged since the last pass, and entries the cache has evicted.
@@ -878,11 +878,16 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    ([backup and recovery](./backup-and-recovery.md)). A rollback restores them.
 6. Start the new build. Under the Postgres authority, first run the lock check of step 3 of
    the upgrade procedure until it lists no holder, then the new build's `loom migrate`: it
-   also copies the document sources' sync states and the learnings queue into Postgres,
-   which a boot would do under the startup probe's budget, and no sync state is read before
-   that copy ends (rules 322 and 370 of [rolling
-   upgrades](../architecture/rolling-upgrades.md#the-rules) give the queries that size
-   them). A router runs `loom router migrate` and
+   also copies the document sources' sync states into Postgres and runs the first boot's
+   one-time steps, which carry every ClickHouse table this release moves to Postgres, the
+   learnings queue among them; a boot would do both under the startup probe's budget. No
+   sync state is read before that copy ends (rules 322 and 370 of [rolling
+   upgrades](../architecture/rolling-upgrades.md#the-rules) give the queries that size the
+   sync states and the learnings queue). A boot runs a step still open, as after a
+   `--target` migrate, before it is ready, and resumes one stopped by its startup probe or a
+   timeout from the last page it recorded ([how a table
+   moves](../architecture/storage-layout.md#how-a-table-moves) says which steps record one).
+   If a step fails, `loom migrate`'s error names it. A router runs `loom router migrate` and
    starts on the new build before the cells ([the org registry](#the-org-registry)). Then,
    before any process of a cell with `LOOM_JWT_END_USER_ISSUERS_JSON` set starts, stage the
    new build's fingerprint of its unchanged configuration, which no longer lists its
@@ -928,10 +933,14 @@ lost, and every removal it made comes back: a `memory.delete` or `memory.clear`,
 `blacklist.add`, an erasure, a `grants.revoke`, a token revocation, a subject cutoff (a bot
 disable or replace, an SSO adopt, an admin revoke, an org admin removal), a SCIM
 deactivation, a signing key's retirement, and the connections and crawl sources owners
-removed. 1.4 has no org suspension, so an org the new build suspended serves again. Starting
-the old build on the new build's schema is not a rollback for this upgrade: the release's
-migrations change tables 1.4 reads, and the rules that let an older build serve on a newer
-schema do not hold across it. To roll back:
+removed. 1.4 has no org suspension, so an org the new build suspended serves again. Under
+the Postgres authority the new build's first boot moved sign-in state out of the KeeperMap
+and emptied it: a ClickHouse backup brings it back only if it carries Keeper's data, which a
+`dev/backup_loom.py` dump does not (it holds MergeTree tables alone), so after a rollback
+restored from one every session signs in again. Starting the old build on the new build's
+schema is not a rollback for this upgrade: the release's migrations change tables 1.4 reads,
+and the rules that let an older build serve on a newer schema do not hold across it. To roll
+back:
 
 1. While the new build still serves, record the removals made since step 5 of the full stop,
    to issue them again, as

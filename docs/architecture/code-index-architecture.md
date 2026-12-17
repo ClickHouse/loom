@@ -114,7 +114,7 @@ a document mentions, and run that loop inside `repos.derived_once()`:
 - the watch notifier (`watches.notify_once`) and the embed pass
   (`embed_recovery.run_pass`), which ask each namespace with work for its entry;
 - the ingest pass and a host's mirror round (`mirrors.host_round`), which ask each entry
-  whether it is restricted. The round's sweep runs after the block: it reads the
+  whether it is restricted. The round's sweeps run after the block: each reads the
   configuration errors of its own derivation;
 - the failing-tier read on the registry's refresh timer (`tier_health.refresh_failing`)
   and the health problem's read of it (`tier_health.problem_rows`), which ask each
@@ -309,16 +309,38 @@ flowchart LR
    same budget; an entry that never set the option is not in the step, so a pass the
    budget cut before it names only the entries that hold one. The option is the `repo_documents` row
    of the trunk namespace's `code_index_state`; `repo_documents_head` holds the commit
-   the documents were brought to, and the digest of the option and of the entry's deny
-   rules that pass ran under. At that commit, option and rules nothing is read.
+   the documents were brought to, the digest of the option and of the entry's deny
+   rules that pass ran under, and the repository id in the documents' addresses. At
+   that commit, option, rules and id nothing is read.
    Otherwise the pass lists the tree once, drops the paths the entry's deny rules refuse
    (`denylist.Denylist.reason`: its `exclude` globs, its ignore file, the
    `.gitattributes` patterns; not its path prefixes),
    reads the documents stored under `repo-doc:<repo id>:` in keyset pages of the
    documents table's sort key, writes only the files whose blob id or link differs
    through `knowledge.upsert`'s handler, and retires the documents of files that left.
+   After the writes it reads, in one more keyset statement over the same sort key, the
+   addresses of its own documents under `repo-doc:` outside the entry's id and retires
+   them: the documents follow the entry's id, so a changed remote leaves one document a
+   file, and none for an entry whose remote names no host, owner and name: it has no id,
+   so the pass writes no document for it and retires every one it wrote. A pass that
+   compares under another id than the head row names first writes the row with no id,
+   which is never taken as brought over: a pass the budget cut is then repeated even
+   when the remote is set back. Such a pass, and one under a row that names no id, sends
+   that keyset statement once more before its writes, when it has files to write, and
+   reads the namespace's legal holds once for each page that holds an address of such a
+   file. A file with a document of the pass under another id that no hold covers is
+   written inside `org_quota.retiring(1)`, so the commit's count check admits it at the
+   org's documents limit, and that document is retired right after the write, before
+   the next file; the statement after the writes then finds only what these pairs left.
+   Once one of these retirements kept its document, the pass reads the holds again
+   before each later file that has such a document, so a file whose former document is
+   held by then is written as a new document.
+   A pass under a row that names the entry's id sends neither read. Each retirement
+   names the revision it read to `knowledge.delete`'s handler (`expected_revision`): a
+   document at another revision is kept and not counted, and a later comparison retires
+   it if it is still the pass's own.
    It writes as `worker:code-repo-documents` with the class `imported`, whatever token
-   started the pass, and touches no document another actor holds under the prefix. The
+   started the pass, and touches no document another actor holds under `repo-doc:`. The
    head row is written once the tree is brought over, and under the Postgres memory
    authority only once none of its commits waits on its publication, so a pass the
    budget cut repeats the comparison. The mirror is a cache: a replica that cloned it
@@ -595,6 +617,53 @@ oldest such refusal is one full-scan interval old
 do not fill the version-ordered page every pass reads. Every waiting org is then asked
 again in one scan from version 0. A 403 stays each text's failure, since a proxy can
 answer one text's content that way.
+
+A call the provider did not answer after the client's own retries (no connection, a
+timeout, a 429 or a 5xx) charges no row either. One text can draw a 5xx or a timeout every
+time, so the pass then sends a probe, the one word `loom`, under the same org. When the
+provider answers the probe, the call's texts were the cause: a batch is sent per text like
+any failed batch, and a text it does not answer alone is left as it is while its
+neighbours embed. After an answered probe, with no call answered since, four such texts
+send no probe of their own and the fifth does, so a provider that answers the probe but no
+real text costs few extra calls, and one that goes down after the probe is found within
+five texts. Any answer counts, a refusal such as a 400 included.
+
+When the provider does not answer the probe, the org is set aside: the pass records a
+failed leg and sends none of the org's other calls. The worker keeps the orgs set aside
+until the provider answers one of their calls or a pass no longer scans them (removed,
+switched off or refused), with the pass that last set each aside. An outage of their own
+may be why (a gateway that answers their identities with a retryable status), so each pass
+calls them after the other orgs, the longest set aside first. A second unanswered probe
+with no answer between, from an org no earlier pass set aside, says the provider is down:
+the pass sends no other call. An org an earlier pass set aside whose probe goes unanswered
+again ends only the calls of the orgs set aside no earlier than it, and the pass goes on
+with the others. However many orgs have an outage of their own, the pass reaches the orgs
+the provider answers once it has set each of them aside, two a pass, and then costs at
+most one of those orgs' calls and probe. With the provider down, a pass costs two orgs'
+calls, or one org's once every org has been set aside. A table the pass then skips, or
+skips because no org is left to call, is scanned from version 0 at the next pass when this
+pass scanned from version 0.
+
+The memory plane's `embedding_worker` ends its pass at the first unanswered probe instead.
+It holds the writer of the rows it leaves: those rows get a retry time, and the writer's
+other rows that the next selections take are held without a call, so an org with its own
+outage and a large backlog of newer stubs can keep the other writers' older rows waiting
+until its outage ends ([memory architecture](memory-architecture.md)). This worker's scan
+reads the oldest stub versions first at every pass, so it calls the orgs set aside last
+instead.
+
+The scan's watermark would pass over the stubs an outage left, leaving them to the next
+scan from version 0. When a page leaves stubs and the provider answered no call since a
+probe went unanswered, the pass reads one more page without the orgs it may no longer
+call, so their stubs do not hold back the other orgs' stubs after them, and an answer
+there says the outage was those orgs' own: their stubs wait for the scan from version 0.
+When nothing answers there either, and the provider is down, no org is left to read or the
+backlog ended, the table's watermark goes back to the floor of the scan that read the
+first page, so the next pass reads those stubs again. A text left after a probe the
+provider answered waits for the scan from version 0. `loom code backfill --phase embed`
+stops and exits 1 once its org is set aside; a text the provider does not answer after a
+probe it answered is not sent again on the command's later pages.
+
 Until `LOOM_CODE_READY_EMBED_COVERAGE` of a namespace's chunks have vectors,
 `code.search` answers from its lexical legs and says so.
 
@@ -638,7 +707,7 @@ delta gives the same live set.
 | `scip-typescript` | TypeScript / JavaScript | `scip_commit_ts`  | `code_scip_ts_delta`                                   | Indexes named projects, or the members of an umbrella root tsconfig (including explicit tsconfig file references), one process per project of their reference closures, each project once; a delta indexes only the projects that contain the window's files unless a shared config or lockfile changed, or a TypeScript file no project contains changed beside one that selects a project; a window whose only changes are TypeScript files outside every project indexes none. A project whose indexer exits with an error leaves the others: its files keep their rows, marked stale. The converter still bounds the output to the TypeScript window. |
 | `scip-go`         | Go                      | `scip_commit_go`  | `code_scip_go_delta`                                   | One build per module (`run_go_monorepo_delta.sh`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `scip-python`     | Python                  | `scip_commit_py`  | `code_scip_py_delta`, `code_scip_apply`                | Per-merge delta (`run_python_delta.sh`); a first run indexes the tree.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `scip-jvm`        | Java, Kotlin, Scala     | `scip_commit_jvm` | `code_scip_jvm_delta`, `code_scip_apply`               | Per-merge delta (`run_jvm_delta.sh` in job mode): one repository job builds, in the tier's own checkout, each Maven or Gradle root the window touches once, with scip-java where a Maven root's default reactor holds Java and over a Gradle root's wrapper (Java and Kotlin), and plain Maven where a Maven root holds Scala alone (the SemanticDB compiler plugin writes Scala's documents); a first run indexes the tree. An upload of the same harness, run where the worker does not run, moves the watermark too.                                                                                                                                   |
+| `scip-jvm`        | Java, Kotlin, Scala     | `scip_commit_jvm` | `code_scip_jvm_delta`, `code_scip_apply`               | Per-merge delta (`run_jvm_delta.sh` in job mode): one repository job builds, in the tier's own checkout, each Maven, Gradle or sbt root the window touches once: a Maven root with scip-java where its default reactor holds Java and plain Maven where it holds Scala alone (the SemanticDB compiler plugin writes Scala's documents), a Gradle root with scip-java over its wrapper (Java and Kotlin), an sbt root with sbt `Test/compile` and SemanticDB on (Scala 2 and 3); a first run indexes the tree. An upload of the same harness, run where the worker does not run, moves the watermark too.                                                  |
 
 `code/domain/index/compiler_tiers.py` (`TIERS`) is the one table of watermark, label
 and workers per producer; status handlers and the dashboard read it. A delta worker
@@ -650,8 +719,8 @@ watermark.
 The JVM tier's worker, `code_scip_jvm_delta`, is on by default; where it does not run, an
 operator or a CI job can instead run its harness with a writer token, and
 `code_scip_apply` applies the upload. Where it does run, the harness yields to it and
-uploads nothing. A pass of the worker is one repository job: the whole harness, every Maven
-and Gradle build in it, runs in the tier's checkout, which the worker first moves to the target with a
+uploads nothing. A pass of the worker is one repository job: the whole harness, every Maven,
+Gradle and sbt build in it, runs in the tier's checkout, which the worker first moves to the target with a
 forced checkout and `git clean -ffdxq`, each a job of its own. Because that clean removes
 everything git does not track, the worker takes only a checkout it created, one its
 marker in `.git` names, or one at a path Loom derives for the entry, and refuses any other
@@ -659,8 +728,9 @@ tree before touching it. What a pass writes outside the checkout lives in the en
 directory under `LOOM_CODE_SCIP_JVM_CACHE`, marked as the tier's: the delta, the build's
 `HOME` and each root build's own directory in `work/`, removed after the pass, and `m2/`,
 the Maven repository, `m2-user/`, the Maven wrapper's distributions (`MAVEN_USER_HOME`),
-and `gradle/`, the Gradle user home, kept for the next pass and each mounted into the job
-on its own, so the job never writes the marker beside them. The caches belong to one entry and are
+`gradle/`, the Gradle user home, `sbt/`, sbt's boot, global and Ivy directories, and
+`coursier/`, the coursier cache, kept for the next pass and each mounted into the job on
+its own, so the job never writes the marker beside them. The caches belong to one entry and are
 never shared: a build runs the repository's own code with write access to its caches, and
 neither Maven nor Gradle checks again what it finds there, so a shared cache would let one
 repository plant an artifact another's build runs. A full run empties the directory; the
@@ -668,8 +738,9 @@ mirror round's sweep removes it once no active entry names it, and every one on 
 where the tier is off, and touches only directories the root's tier marked. The Go tier
 keeps its module caches per entry the same way, under `LOOM_CODE_SCIP_GO_MODCACHE`.
 
-The harness builds each Maven or Gradle root that owns a changed source its build indexes
-(each root that owns a source, on a first run) once and whole, a Maven root's default reactor, each in a directory of its
+The harness builds each Maven, Gradle or sbt root that owns a changed source its build
+indexes (each root that owns a source, on a first run) once and whole, a Maven root's
+default reactor, each in a directory of its
 own under the pass's work directory that holds its targetroot, its index and, in the
 worker's job mode or a run given `JVM_HEAP_MB`, its JVMs' temporary files. In upload and
 offline runs each build is a sandboxed job of its own, and that directory is the only
@@ -691,12 +762,13 @@ download lines print last, so the last fixed line has the record's kind. The rec
 the last 600 characters of the output, which hold that line, and it is the record's
 `error_line` and the source of its fix. A root whose nearest `.mvn/jvm.config` (the one
 the mvn launcher reads, at or above the root's directory) sets `-Xmx` keeps the
-repository's heap for Maven's JVM. A Gradle build's JVMs take their settings from a
-`gradle.properties` the harness writes into the Gradle user home before every build,
-which Gradle reads before the repository's: no daemon, Kotlin compiled inside the build
-JVM, so no JVM outlives the job, and `org.gradle.jvmargs` the root's own value at the
-commit, read from git rather than the tree an earlier build may have changed, with the
-build's `HOME` and temporary directory, and the tier's heap when the root sets none.
+repository's heap for Maven's JVM, and an sbt root whose `.jvmopts` sets `-Xmx`, or whose
+`.sbtopts` sets `-J-Xmx`, keeps it for sbt's. A Gradle build's JVMs take their settings
+from a `gradle.properties` the harness writes into the Gradle user home before every
+build, which Gradle reads before the repository's: no daemon, Kotlin compiled inside the
+build JVM, so no JVM outlives the job, and `org.gradle.jvmargs` the root's own value at
+the commit, read from git rather than the tree an earlier build may have changed, with
+the build's `HOME` and temporary directory, and the tier's heap when the root sets none.
 Kotlin names fold with the fast tier's: the converter joins a Kotlin chain with `::`
 under the file's dotted scope, drops the facade by the name kotlinc gives the file
 (`main.kt`'s `MainKt`) and a companion's own entry, and writes no row for a companion's
@@ -719,7 +791,22 @@ upload one. When the harness reports that no build root builds the tree (its
 `>> jvm: no build root builds this tree:` line), the entry's `jvm` record gets a note
 (kind `jvm_not_built`), not a failure, and the watermark moves; when roots built and it
 left other sources out (`>> jvm: sources left out of the build:`), the note's kind is
-`jvm_partly_built`.
+`jvm_partly_built`. An sbt root runs where `sbt` is on the job's `PATH`; without it the
+harness skips every sbt root with a reason the note names. The worker counts sbt among
+the build tools it stores beside the note only when the job can see it: the search-path
+directory it is found in and its home both mount in the sandbox (neither under `HOME`,
+`var/` nor the install root). So the first pass after sbt is installed where the job
+sees it rebuilds every root. An sbt root that owns no Scala source outside its
+`project/` and resources (a Java project built with sbt, or Scala only in the
+meta-build) is skipped with that reason, since its build documents nothing. Each project
+of an sbt build converts under its own SCIP package, `sbt/` and the project's directory,
+as each Maven module converts under its coordinate: two projects that define one name
+keep a symbol each, and the name depends on directories alone, so it holds from pass to
+pass. A reference carries the package of the project it is in, so a call into another
+project resolves by its descriptor alone, and binds no edge when two projects define
+that name. A Scala document's names fold with the fast tier's Scala lane: its path's
+dotted scope, `root.` before an undotted one, then the descriptor chain joined by `.`,
+without the `<File>$package` object Scala 3 wraps top-level definitions in.
 
 An external producer such as a CI job can upload a delta in parts with
 `code.scip_ingest`; parts are staged in `code_scip_batches` / `code_scip_parts` and
@@ -1228,7 +1315,8 @@ so one spelling names the same scope in both ops.
   as unreadable do not count. It is always narrower than the scope: for a prefix without
   its `/`, such as `lib`, a file under `lib/` counts toward its child of `lib/`.
 - **Exact pass.** Once the sources are read, every line's JSON-escaped length (as
-  `json.dumps` writes it, ASCII-escaped) is measured once. Escaping is per character, so
+  `json.dumps` writes it, ASCII-escaped) is measured once. It bounds the MCP text block,
+  which writes a visible non-ASCII character as itself. Escaping is per character, so
   a block's length is a sum of its lines' and no block is serialized while fitting. A
   file block costs its escaped text at the file's rate plus its other fields. Until the
   reply fits its effective tokens and, over MCP, its 48,000 characters, the outline of a

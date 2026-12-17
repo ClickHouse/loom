@@ -155,9 +155,11 @@ async def handle_tracker_component(input: TrackerComponentInput) -> TrackerCompo
 
     src = tsource.tracker_source(input.org, input.namespace)
     try:
-        risk = (await src.component_risk_latest(input.org, input.namespace, [input.component])).get(
-            input.component
-        )
+        risk = (
+            await src.component_risk_latest(
+                input.org, input.namespace, [input.component], unknown_lacks=True
+            )
+        ).get(input.component)
         issues = await src.open_issues_by_component(
             input.org, input.namespace, input.component, limit=input.limit
         )

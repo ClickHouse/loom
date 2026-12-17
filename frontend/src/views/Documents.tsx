@@ -68,7 +68,7 @@ import { committedAnyway, errorLine, refusedSearchControl, toastCommitted } from
 import { isPublicationPending } from "../lib/errors";
 import { EXCLUDE_FROM_SOURCE, excludeConfirm, RECORDING_LINKS_OFF, sourceOfTags } from "../lib/knowledgeSources";
 import { useRecordingSources } from "../lib/recordingSources";
-import { sendExclusion } from "../lib/sourceExclusion";
+import { probeDocumentRule, sendExclusion, type DocumentRuleProbe } from "../lib/sourceExclusion";
 import {
   bulkDeleteMessage,
   bulkDeleteTitle,
@@ -83,7 +83,7 @@ import { CREATE_ONLY, type WriteConflict, changedSinceListed, conflictOf, overRe
 import { IconButton } from "../components/IconButton";
 import { LeaveOutOfChecks } from "../components/LeaveOutOfChecks";
 import { ListRow, Loading, LoadingSkeleton, PageHeader, TagList, Tip, Unavailable } from "../components/ui";
-import { canWrite, needsRole, useNamespaceRoleRead } from "../lib/namespaceRole";
+import { canWrite, needsRole, roleOnNamespace, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { ROLE_LOADING, callReason, needsLine, roleReason } from "../lib/callReason";
 import { useTrunkRepository, useTrunkWriterReason } from "../lib/trunkRepository";
 import { BusyButton } from "../components/ui/BusyButton";
@@ -126,6 +126,8 @@ import { DocumentAtTime, DocumentRevisions, PAST_READ_ONLY } from "./DocumentAtT
 import { LibraryPassages, PASSAGES_PANEL_ID } from "./LibraryPassages";
 import { CheckQuote } from "./CheckQuote";
 import { ReportProblemButton } from "../flows/ReportProblemButton";
+import { AskToRemoveButton } from "../flows/AskToRemoveButton";
+import { ASK_TO_REMOVE } from "../lib/reportWords";
 import { SchemaCheckSection } from "../flows/SchemaCheckSection";
 import { EditDocumentMetadataDialog } from "../flows/EditDocumentMetadataDialog";
 import { PageContainer } from "../layout/PageContainer";
@@ -195,6 +197,11 @@ const ProtectDialog = lazy(() =>
 // drawer and on the Review queue's Stewardship tab.
 const PlaceLegalHoldDialog = lazy(() =>
   import("../flows/PlaceLegalHoldDialog").then((m) => ({ default: m.PlaceLegalHoldDialog })),
+);
+const ExcludeDialog = lazy(() => import("../flows/ExcludeDialog").then((m) => ({ default: m.ExcludeDialog })));
+// Ask to remove… from a transcript's or a thread's menu loads on its first open.
+const AskToRemoveDialog = lazy(() =>
+  import("../flows/AskToRemoveDialog").then((m) => ({ default: m.AskToRemoveDialog })),
 );
 const StewardshipDialog = lazy(() =>
   import("../flows/StewardshipDialog").then((m) => ({ default: m.StewardshipDialog })),
@@ -738,6 +745,17 @@ export function Documents() {
   const [stewardOf, setStewardOf] = useState<KnowledgeEntry | null>(null);
   // The document a namespace admin places a legal hold on from its menu.
   const [holding, setHolding] = useState<KnowledgeEntry | null>(null);
+  // The transcript or thread a reader asks the namespace's admins to remove, from its menu.
+  const [askingRemoval, setAskingRemoval] = useState<{ entry: KnowledgeEntry; noun: DiscussionNoun } | null>(null);
+  // The copy Exclude from its source… asks about, with the document rule's dry run.
+  const [excluding, setExcluding] = useState<
+    | (DocumentRuleProbe & {
+        place: { org: string; namespace: string };
+        source: string;
+        doc: { source_uri: string; title: string };
+      })
+    | null
+  >(null);
 
   // `nextCursor` is the server's continuation, null once the namespace is fully loaded.
   // `scopeRef` stamps each first-page load so a "Load more" that resolves after the scope
@@ -1250,15 +1268,35 @@ export function Documents() {
     focusSearchOnRead.current = true;
     reloadAfterWrite();
   };
+  // Whether the caller may add a row's source's exclusion rules (a namespace admin): an
+  // admin claim reaches no collection, so only the collection's own role decides.
+  const addsRules = (r: KnowledgeEntry): boolean => {
+    const ns = placeOf(r).namespace;
+    const c = byName.get(ns);
+    if (c) return c.role === "admin";
+    return canCall("knowledge.source.set_rules", ns === picked.namespace ? roleRead.role : null, whoami);
+  };
   // Excludes a source's copy from its source: the copy is retired and later syncs skip
-  // the document, where a delete would see it imported again. The row does not say who
-  // manages its source, so the server's refusal is worded for a caller who does not.
+  // the document, where a delete would see it imported again. For an admin the document
+  // rule's dry run comes first: on a source that takes rules the dialog also offers
+  // deleting it for good, and a Zoom transcript's meeting series. Elsewhere, and for a
+  // writer, the restorable exclusion is all there is. The row does not say who manages
+  // its source, so the server's refusal is worded for a caller who does not.
   const onExclude = async (r: KnowledgeEntry) => {
     const source = sourceOfTags(r.tags);
-    const title = r.title || r.original_filename || r.source_uri;
-    if (!source || !(await confirmAction(excludeConfirm(source, title)))) return;
-    if (!(await sendExclusion(placeOf(r), source, { source_uri: r.source_uri, title }, "exclude"))) return;
-    // The row and its menu leave with the next read: focus then goes to the search.
+    if (!source) return;
+    const place = placeOf(r);
+    const doc = { source_uri: r.source_uri, title: r.title || r.original_filename || r.source_uri };
+    const probed = addsRules(r) ? await probeDocumentRule(place, source, doc) : null;
+    if (probed) {
+      setExcluding({ ...probed, place, source, doc });
+      return;
+    }
+    if (!(await confirmAction(excludeConfirm(source, doc.title)))) return;
+    if (await sendExclusion(place, source, doc, "exclude")) excluded();
+  };
+  // The row and its menu leave with the next read: focus then goes to the search.
+  const excluded = () => {
     focusSearchOnRead.current = true;
     reloadAfterWrite();
   };
@@ -1660,6 +1698,13 @@ export function Documents() {
   useEffect(() => {
     if (editReason) setEditEntry(null);
   }, [editReason]);
+  // Why a row's Ask to remove… is unavailable: the op's gate on the row's place, as the
+  // preview's button reads it.
+  const askReasonFor = (r: KnowledgeEntry): string | null => {
+    const ns = r.namespace || identity.namespace;
+    const read = { ...roleRead, role: roleOnNamespace(whoami, roleRead.rows, ns) };
+    return callReason("knowledge.reports.request_removal", read, whoami, ns);
+  };
   // The preview's writes: the previewed document's place's.
   const previewReason = previewEntry ? reasonFor(previewEntry) : writeReason;
   const previewNs = previewEntry ? placeOf(previewEntry).namespace : identity.namespace;
@@ -1681,7 +1726,8 @@ export function Documents() {
     !!moving ||
     !!stewardOf ||
     !!deleteConflict ||
-    !!protecting;
+    !!protecting ||
+    !!excluding;
   const selection = useRowSelection(rowKeys, { enabled: !dialogOpen && rowKeys.length > 0 });
   const { selected } = selection;
   const clearSelection = selection.clear;
@@ -2034,6 +2080,8 @@ export function Documents() {
       steward: setStewardOf,
       remove: (r) => void handlers.current.onDelete(r),
       exclude: (r) => void handlers.current.onExclude(r),
+      // None on a trunk, nor at a record time: the row is not what the request reads now.
+      askRemoval: repository || then ? null : (entry, noun) => setAskingRemoval({ entry, noun }),
       move: (r, action) => handlers.current.onMove(r, action),
       toggle: toggleRow,
       tag: (t) => setQuery((cur) => toggleQueryToken(cur, `tag:${t}`)),
@@ -2053,7 +2101,7 @@ export function Documents() {
         ? (r) => (!r.namespace || r.namespace === identity.namespace ? () => setHolding(r) : null)
         : () => null,
     }),
-    [toggleRow, goTo, endDrag, openPassage, identity.namespace, holdFacts, askPlacement, placesHolds],
+    [toggleRow, goTo, endDrag, openPassage, identity.namespace, holdFacts, askPlacement, placesHolds, repository, then],
   );
   // Each place's line on a row, once per place, so a memoised row keeps its props.
   const whereOf = useMemo(() => {
@@ -2863,6 +2911,21 @@ export function Documents() {
           />
         </Suspense>
       )}
+      {askingRemoval && (
+        <Suspense fallback={null}>
+          <AskToRemoveDialog
+            place={placeOf(askingRemoval.entry)}
+            target={{ source_uri: askingRemoval.entry.source_uri }}
+            noun={askingRemoval.noun}
+            onClose={() => setAskingRemoval(null)}
+          />
+        </Suspense>
+      )}
+      {excluding && (
+        <Suspense fallback={null}>
+          <ExcludeDialog {...excluding} onDone={excluded} onClose={() => setExcluding(null)} />
+        </Suspense>
+      )}
       {stewardOf && (
         <Suspense fallback={null}>
           <StewardshipDialog
@@ -3009,6 +3072,7 @@ export function Documents() {
               activeTags={activeTags}
               actions={rowActions}
               writeReason={reasonFor(r)}
+              askReason={askReasonFor(r)}
               reviewOnly={!!repository}
               where={across ? (whereOf.get(placeOf(r).namespace) ?? null) : null}
               draggable={besideTree}
@@ -3177,6 +3241,17 @@ export function Documents() {
                       revision: previewDoc?.found ? (previewDoc.revision ?? 0) : 0,
                     },
                   }}
+                />
+              )}
+              {/* A meeting transcript or a Slack thread, as the server names one: a person
+                  in it asks the namespace's admins to remove it or their words. Only the
+                  namespace's own copy: a mirrored one, served with no properties, is removed
+                  where its source is held, and the request would find nothing here. */}
+              {!repository && !then && previewDoc?.found && previewDoc.discussion?.kind && previewDoc.properties && (
+                <AskToRemoveButton
+                  place={placeOf(previewEntry)}
+                  target={{ source_uri: previewEntry.source_uri }}
+                  noun={previewDoc.discussion.kind === "chat" ? "thread" : "meeting"}
                 />
               )}
               <Tip
@@ -3522,6 +3597,9 @@ interface DocRowActions {
   remove: (r: KnowledgeEntry) => void;
   /** Exclude a source's copy from its source. */
   exclude: (r: KnowledgeEntry) => void;
+  /** Ask the namespace's admins to remove a transcript or a thread; null where no request
+   *  is asked (a trunk, a record time). */
+  askRemoval: ((r: KnowledgeEntry, noun: DiscussionNoun) => void) | null;
   move: (r: KnowledgeEntry, action?: "add-to-collection") => void;
   /** Selection, for the bulk writes, by the row's key; a row whose writes are unavailable has none. */
   toggle: (key: string, range?: boolean) => void;
@@ -3632,6 +3710,8 @@ interface DocRowProps {
   /** Why the row's writes are unavailable (its place's role, or still loading), or null; they
    *  stay in the menu with it, and the row has no checkbox. */
   writeReason: string | null;
+  /** Why the caller cannot ask to remove the row (its place's role), or null. */
+  askReason: string | null;
   /** A repository's trunk: the row is listed, opened and copied, and its writes are not
    *  drawn. */
   reviewOnly: boolean;
@@ -3650,6 +3730,16 @@ interface DocRowProps {
 // server/knowledge/domain/sources.py).
 const LISTING_TITLE = /^Meeting \d{9,12} \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC$/;
 
+type DiscussionNoun = "meeting" | "thread";
+
+/** What a row is as a discussion a person in it may ask to remove: a transcript of one of
+ *  the place's recording sources, or a Slack thread; null for any other row, whose
+ *  metadata a list row does not carry (the preview offers the request for those). */
+function discussionNoun(r: KnowledgeEntry, recordingLinks: boolean | null | undefined): DiscussionNoun | null {
+  if (recordingLinks !== undefined) return "meeting";
+  return r.source_uri.startsWith("slack://") ? "thread" : null;
+}
+
 // Memoised: a hundred rows of Click UI checkboxes, badges, icons and menus rendered again
 // on every keystroke in the search.
 const DocRow = memo(function DocRow({
@@ -3661,6 +3751,7 @@ const DocRow = memo(function DocRow({
   activeTags,
   actions,
   writeReason,
+  askReason,
   reviewOnly,
   where,
   draggable,
@@ -3678,6 +3769,8 @@ const DocRow = memo(function DocRow({
   const drags = draggable && !!toggle;
   const holds = r.on_hold ? orderedHolds(r.hold_ids ?? []) : [];
   const placeHold = actions.placeHold(r);
+  const noun = discussionNoun(r, recordingLinks);
+  const askRemoval = actions.askRemoval;
   const writes: RowMenuItem[] = reviewOnly
     ? []
     : [
@@ -3709,6 +3802,17 @@ const DocRow = memo(function DocRow({
         );
       },
     },
+    // Any reader of the row asks; the server reads the item as the caller reads it.
+    ...(noun && askRemoval
+      ? [
+          {
+            label: ASK_TO_REMOVE,
+            icon: "trash",
+            reason: askReason,
+            onSelect: () => askRemoval(r, noun),
+          } satisfies RowMenuItem,
+        ]
+      : []),
     // Only a source's copy: a delete of one is undone by the next sync, an exclusion is not.
     ...(sourceOfTags(r.tags) && !reviewOnly
       ? [

@@ -4,7 +4,7 @@ qualified names spelled like the fast tier's Java lane (the document's path dott
 extension dropped, then the type/member chain), signatures are the descriptor chain on
 rows and edge endpoints alike (the full symbol string rides in scip_symbol), definitions
 keep their own module's scope while a cross-spelling reference falls back to the chain's
-first definer, and only chains the index itself defines become edges."""
+definer only where it has one, and only chains the index itself defines become edges."""
 
 from __future__ import annotations
 
@@ -391,9 +391,9 @@ def test_a_scala_reference_resolves_a_java_definition_across_spellings(tmp_path:
 def test_definitions_keep_their_own_module_scope_on_a_chain_collision(tmp_path: Path):
     """Two modules may define the same package/type/member chain (a split
     package, a duplicated name): each definition's row carries its OWN
-    document's scope — the exact map resolves the full symbol string — while
-    a bare cross-module reference falls back to the chain map's first
-    definer, the documented ambiguity."""
+    document's scope — the exact map resolves the full symbol string — and the
+    chain leaves the chain map, so a reference spelled apart from both
+    definitions picks neither."""
     m1 = [
         _occ("semanticdb maven maven/com.example/one 0.1.0 example/App#main().", 3, 6, 11, 1),
     ]
@@ -417,15 +417,37 @@ def test_definitions_keep_their_own_module_scope_on_a_chain_collision(tmp_path: 
             0,
         ),
     ]
+    # a caller in module three, which defines no App: its reference carries module
+    # three's coordinate, so neither the exact map nor the chain map holds it
+    caller = (
+        "package example;\n\nclass Caller {\n    void call() {\n        App.main();\n    }\n}\n"
+    )
+    _source(tmp_path, "three/src/main/java/example/Caller.java", caller)
+    m3_caller = [
+        _occ(
+            "semanticdb maven maven/com.example/three 0.1.0 example/Caller#call().",
+            *_at(caller, "call"),
+            1,
+        ),
+        _occ(
+            "semanticdb maven maven/com.example/three 0.1.0 example/App#main().",
+            *_at(caller, "main"),
+            0,
+        ),
+    ]
     data = _index(
         _document("one/src/main/java/example/App.java", m1),
         _document("two/src/main/java/example/App.java", m2_app),
         _document("two/src/main/java/example/Driver.java", m2_driver),
+        _document("three/src/main/java/example/Caller.java", m3_caller),
     )
     run = c._prepare(
         data, pb, source_root=root, exclude_generated=False, path_prefix="", skips=c._Skips()
     )
-    assert c._JVM["example/App#main()."][0] == "one.src.main.java.example.App::App.main"
+    called = c._convert_document(
+        _document("three/src/main/java/example/Caller.java", m3_caller), run
+    )
+    assert called["edges"] == []
     out = c._convert_document(_document("two/src/main/java/example/Driver.java", m2_driver), run)
     rows = {s["qualified_name"]: s for s in out["symbols"]}
     assert (
@@ -462,6 +484,209 @@ def test_scip_java_scheme_names_a_maven_package_symbol(tmp_path: Path):
     symbol = "scip-java maven maven/com.acme/lib 1.0 " + _SCIP_JAVA_GREET
     assert _greet_rows(tmp_path, symbol) == [
         ("src.main.java.com.acme.Greeter::Greeter.greet", _SCIP_JAVA_GREET)
+    ]
+
+
+# the package of the sbt project at the repository root: sbt/<its directory, percent-encoded>
+_SBT = "scip maven sbt/. 0 "
+
+
+@pytest.mark.parametrize(
+    ("rel", "descriptor", "name"),
+    [
+        (
+            "scala-mod/src/main/scala/example/User.scala",
+            "example/User#greet().",
+            "scala-mod.src.main.scala.example.User::User.greet",
+        ),
+        (
+            "src/main/scala/com/acme/billing/Folio.scala",
+            "com/acme/billing/Folio.blank().",
+            "src.main.scala.com.acme.billing.Folio::Folio.blank",
+        ),
+        (
+            "src/main/scala/com/acme/billing/package.scala",
+            "com/acme/billing/package.toPence().",
+            "src.main.scala.com.acme.billing.package::package.toPence",
+        ),
+        # Scala 3 wraps a file's top-level definitions in `<File>$package`, which the fast
+        # tier never names
+        (
+            "src/main/scala/example/Util.scala",
+            "example/Util$package.helper().",
+            "src.main.scala.example.Util::helper",
+        ),
+        ("Build.scala", "Build.x().", "root.Build::Build.x"),
+        # Java keeps its undotted root-level scope, as the fast tier's Java lane has it
+        ("App.java", "App#main().", "App::App.main"),
+    ],
+    ids=["class", "object", "package-object", "scala3-top-level", "root-scala", "root-java"],
+)
+def test_scala_names(tmp_path: Path, rel: str, descriptor: str, name: str) -> None:
+    """A Scala definition is named as the fast tier's Scala lane names it: the document's
+    `dotted_scope` (`root.` before an undotted one), then the chain joined by `.`."""
+    (entry,) = _converted(tmp_path, _document(rel, [_occ(_SBT + descriptor, 0, 0, 1, 1)]))
+    assert [(s["qualified_name"], s["signature"]) for s in entry["symbols"]] == [(name, descriptor)]
+
+
+_SBT_FIXTURES = Path(__file__).resolve().parents[1] / "fixtures/scip_jvm"
+_KIND = pb.SymbolInformation.Kind
+# Three sbt fixture sources' definitions as semanticdb_to_scip.py writes them: scalac's
+# descriptors under the root project's package, with their kinds, by fixture and path, each
+# (descriptor, kind, line, start, end). A primary constructor and Scala 3's `<File>$package`
+# object, which no source text names, sit at an empty range.
+_SCALA_DEFS = {
+    ("sbt2", "src/main/scala/example/User.scala"): [
+        ("example/User#", _KIND.Class, 2, 6, 10),
+        ("example/User#`<init>`().", _KIND.Constructor, 2, 10, 10),
+        ("example/User#`<init>`().(name)", _KIND.Parameter, 2, 11, 15),
+        ("example/User#greet().", _KIND.Method, 3, 6, 11),
+    ],
+    ("sbt2", "src/main/scala/com/acme/billing/package.scala"): [
+        ("com/acme/billing/package.", _KIND.Object, 2, 15, 22),
+        ("com/acme/billing/package.toPence().", _KIND.Method, 3, 6, 13),
+        ("com/acme/billing/package.toPence().(pounds)", _KIND.Parameter, 3, 14, 20),
+    ],
+    ("sbt3", "src/main/scala/example/Util.scala"): [
+        ("example/Util$package.", _KIND.Object, 2, 0, 0),
+        ("example/Util$package.helper().", _KIND.Method, 2, 4, 10),
+    ],
+}
+
+
+def test_scala_names_fold_with_the_fast_tier(tmp_path: Path) -> None:
+    """The sbt fixtures' User.scala (a Scala 2 class), package.scala (a Scala 2 package
+    object) and Util.scala (a Scala 3 top-level `def`) as the converter reads them, against
+    the fast tier's Scala lane over the same sources: every name the lane gives a file is a
+    compiler row of that file. The primary constructor is named for its class and the
+    package object is a class named `package`; the parameters and the `$package` object get
+    no row."""
+    pytest.importorskip("tree_sitter_scala")
+    from server.code.app.index.ingest_parse import parse_for_ingest
+
+    documents = (
+        _document(
+            rel,
+            [_occ(_SBT + d, line, start, end, 1) for d, _, line, start, end in defs],
+            [(_SBT + d, kind) for d, kind, *_ in defs],
+        )
+        for (_, rel), defs in _SCALA_DEFS.items()
+    )
+    rows = {
+        e["path"]: {(s["qualified_name"], s["kind"], s["line_start"]) for s in e["symbols"]}
+        for e in _converted(tmp_path, *documents)
+    }
+    user, billing = "src.main.scala.example.User", "src.main.scala.com.acme.billing.package"
+    assert rows == {
+        "src/main/scala/example/User.scala": {
+            (f"{user}::User", "class", 3),
+            (f"{user}::User.User", "function", 3),
+            (f"{user}::User.greet", "function", 4),
+        },
+        "src/main/scala/com/acme/billing/package.scala": {
+            (f"{billing}::package", "class", 3),
+            (f"{billing}::package.toPence", "function", 4),
+        },
+        "src/main/scala/example/Util.scala": {
+            ("src.main.scala.example.Util::helper", "function", 3)
+        },
+    }
+    for fixture, rel in _SCALA_DEFS:
+        pf, err = parse_for_ingest(rel, (_SBT_FIXTURES / fixture / rel).read_bytes())
+        assert pf is not None and not err, err
+        lane = {symbol.qualified_name for symbol in pf.symbols}
+        assert lane, rel
+        assert lane <= {name for name, _, _ in rows[rel]}, rel
+
+
+def test_a_scala_3_top_level_reference_resolves_to_the_file_scope(tmp_path: Path) -> None:
+    """A call from a `def` in another file to a Scala 3 top-level `def` is an edge to
+    the row the definition converts to, in its file's scope."""
+    helper = "example/Util$package.helper()."
+    util = "package example\n\ndef helper(): Int = 1\n"
+    user = "package example\n\nobject User {\n  def greet(): Int =\n    helper()\n}\n"
+    _source(tmp_path, "src/main/scala/example/Util.scala", util)
+    root = _source(tmp_path, "src/main/scala/example/User.scala", user)
+    greet = _occ(_SBT + "example/User.greet().", *_at(user, "greet"), 1)
+    greet.enclosing_range.extend([3, 2, 4, 12])  # `def greet` to the end of its body
+    entries = _converted(
+        tmp_path,
+        _document(
+            "src/main/scala/example/Util.scala", [_occ(_SBT + helper, *_at(util, "helper"), 1)]
+        ),
+        _document(
+            "src/main/scala/example/User.scala",
+            [greet, _occ(_SBT + helper, *_at(user, "helper"), 0)],
+        ),
+        root=root,
+    )
+    edges = {e["path"]: e["edges"] for e in entries}
+    assert edges["src/main/scala/example/Util.scala"] == []
+    (edge,) = edges["src/main/scala/example/User.scala"]
+    assert edge["from_qualified_name"] == "src.main.scala.example.User::User.greet"
+    assert edge["to_qualified_name"] == "src.main.scala.example.Util::helper"
+    assert edge["to_signature"] == helper
+
+
+def test_each_sbt_project_keeps_its_own_definition_of_one_name(tmp_path: Path) -> None:
+    """Two projects of one sbt root that each define `app/Main.` convert under their own
+    packages, `sbt/a` and `sbt/b`: each definition keeps its own document's name, and a
+    call in project `b` binds to `b`'s row, not to `a`'s. A reference carries its own
+    project's package, so a call in project `c` names neither definition and binds no
+    edge rather than one to either twin."""
+    main = "package app\n\nobject Main {\n  def run(): Int = 1\n}\n"
+    caller = "package app\n\nobject Driver {\n  def go(): Int =\n    Main.run()\n}\n"
+    for project in ("a", "b"):
+        _source(tmp_path, f"{project}/src/main/scala/app/Main.scala", main)
+    for project in ("b", "c"):
+        _source(tmp_path, f"{project}/src/main/scala/app/Driver.scala", caller)
+
+    def defines(project: str):
+        pkg = f"scip maven sbt/{project} 0 "
+        return _document(
+            f"{project}/src/main/scala/app/Main.scala",
+            [
+                _occ(pkg + "app/Main.", *_at(main, "Main"), 1),
+                _occ(pkg + "app/Main.run().", *_at(main, "run"), 1),
+            ],
+        )
+
+    def drives(project: str):
+        pkg = f"scip maven sbt/{project} 0 "
+        return _document(
+            f"{project}/src/main/scala/app/Driver.scala",
+            [
+                _occ(pkg + "app/Driver.go().", *_at(caller, "go"), 1),
+                _occ(pkg + "app/Main.", *_at(caller, "Main"), 0),
+                _occ(pkg + "app/Main.run().", *_at(caller, "run"), 0),
+            ],
+        )
+
+    documents = (defines("a"), defines("b"), drives("b"), drives("c"))
+    entries = _converted(tmp_path, *documents, root=str(tmp_path))
+    by_path = {e["path"]: e for e in entries}
+    for project in ("a", "b"):
+        rows = by_path[f"{project}/src/main/scala/app/Main.scala"]["symbols"]
+        scope = f"{project}.src.main.scala.app.Main::"
+        assert [s["qualified_name"] for s in rows] == [scope + "Main", scope + "Main.run"]
+    (edge,) = by_path["b/src/main/scala/app/Driver.scala"]["edges"]
+    assert edge["from_qualified_name"] == "b.src.main.scala.app.Driver::Driver.go"
+    assert edge["to_qualified_name"] == "b.src.main.scala.app.Main::Main.run"
+    c_driver = by_path["c/src/main/scala/app/Driver.scala"]
+    assert [s["qualified_name"] for s in c_driver["symbols"]] == [
+        "c.src.main.scala.app.Driver::Driver.go"
+    ]
+    assert c_driver["edges"] == []
+
+
+def test_sbt_package_with_a_space(tmp_path: Path) -> None:
+    """The sbt root `my dir` names its package `sbt/my%20dir`, version `0`: the symbol
+    keeps its five fields, so the name and signature come from the descriptor."""
+    symbol = "scip maven sbt/my%20dir 0 example/User#greet()."
+    rel = "my dir/src/main/scala/example/User.scala"
+    (entry,) = _converted(tmp_path, _document(rel, [_occ(symbol, 0, 0, 1, 1)]))
+    assert [(s["qualified_name"], s["signature"]) for s in entry["symbols"]] == [
+        ("my dir.src.main.scala.example.User::User.greet", "example/User#greet().")
     ]
 
 
@@ -1210,8 +1435,8 @@ def test_kotlin_top_level_function_in_either_shape(tmp_path: Path, descriptor: s
             "app.src.main.kotlin.com.acme.build-utils::helper",
         ),
         ("1util.kt", "_1utilKt#helper().", "root.1util::helper"),
-        # kotlinc upper-cases an ASCII letter alone
-        ("über.kt", "überKt#helper().", "root.über::helper"),
+        # kotlinc upper-cases any first letter
+        ("über.kt", "ÜberKt#helper().", "root.über::helper"),
         # the limits: names the fast tier spells otherwise, kept as the descriptor has them
         (_ITEM_KT, "com/acme/ItemKt#slug().", f"{_ITEM_SCOPE}::slug"),
         (

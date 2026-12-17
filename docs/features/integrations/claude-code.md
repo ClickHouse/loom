@@ -1622,8 +1622,16 @@ wrote, or any in a namespace that is yours, neither of high sensitivity nor wait
 review. A teammate's keeps its label in the primer. The line under them asks the agent to
 ask you once, before relying on one or at the end of the task, whether to update, delete
 or keep each, and to change nothing without an answer; the question is the session's one
-question, so no other line asks one. A memory listed here is left out of the primer's own
-sections. The checks need the repository indexed with PR history
+question, so no other line asks one. Under a token narrowed to one user or session
+([read scope](../../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace))
+only that user's memories are listed and counted, that session's under `own_session`,
+and the line under them names no keep operation, since such a token is refused
+`memory.verify`: a memory you choose to keep stays listed until its text changes or a
+caller that reads the whole namespace keeps it. A memory listed here is left out of the
+primer's own sections; another memory stored under the same key stays in its section,
+unless it is a search hit that holds no id of a stored memory row (its head was not read
+or holds another revision, or it is a shared copy), which is left out by its key. The
+checks need the repository indexed with PR history
 (`LOOM_CODE_PR_HISTORY_ENABLED=true`), a token that reads closed issues for issues and,
 for a repository added through self-service, a token given when it is added. On
 a server without sign-in, memories written with no token are yours, and keeping one names

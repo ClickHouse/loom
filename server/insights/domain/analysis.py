@@ -138,8 +138,7 @@ class Table:
     notes: str
     columns: tuple[Column, ...]
     # The rows the policy admits beside the scope, after FINAL: a row a
-    # deletion or an erasure tombstoned is gone, as on every read path
-    # (`server.erasure.store.census` counts the same predicates).
+    # deletion or an erasure tombstoned is gone, as on every read path.
     live: str = "1"
 
 

@@ -44,11 +44,10 @@ from server.tasks.app import wakeups as task_wakeups
 from server.tasks.domain.questions import QUESTION_KIND
 from server.tasks.domain.reminders import REMINDER_KIND, REMINDER_SUBJECT, is_reminder
 from server.tasks.store import repo as repo
-from server.tasks.store.rows import InboxRow, PolicyRow, TaskEventRow, TaskRow
+from server.tasks.store.rows import TASK_FIELDS, InboxRow, PolicyRow, TaskEventRow, TaskRow
 
 log = logging.getLogger(__name__)
 
-TERMINAL = frozenset({"done", "wont_do", "failed", "cancelled"})
 EDITABLE = frozenset({"triage", "todo", "blocked", "deferred"})
 
 
@@ -370,7 +369,7 @@ def _new_version(task: TaskRow, version: int, **changes: Any) -> TaskRow:
     """The next version row: every column of the current row, the changes
     applied, ``version``/``updated_at`` advanced. Datetimes are written naive
     UTC (the driver reads a naive value as UTC on insert here)."""
-    row: dict[str, Any] = {c: task.get(c) for c in repo.TASK_FIELDS}
+    row: dict[str, Any] = {c: task.get(c) for c in TASK_FIELDS}
     row.update(changes)
     row["version"] = version
     row["updated_at"] = _naive(_now())

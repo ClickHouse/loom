@@ -99,7 +99,8 @@ Then the slow op's request rows in `loom.agent_events` with `latency_ms > budget
 work keys in their `args` (`out_ch_elapsed_ms`, `out_ch_share_wait_ms`, `out_pg_wait_ms`)
 say where the time went, and `log_comment` in `system.query_log` names the op's slowest
 statements ([query attribution](monitoring.md#logs-traces-and-query-attribution)).
-`POST /v1/admin/budget.violations` gives the same requests per namespace, sampled. A Loom
+`POST /v1/admin/budget.violations` gives the same requests per namespace, sampled, without
+the restricted namespaces the caller may not read. A Loom
 far from its ClickHouse misses every budget by the round trip:
 `LOOM_LATENCY_BUDGET_MULTIPLIER` scales them.
 
@@ -365,9 +366,10 @@ meanwhile, correct and slower; no memory search reads `memory_vectors`. The work
 the check again on each pass and builds the index once it fits, so the alert holds while
 the cache stays too small.
 
-First step: the build row in the index's state table (`loom.chunk_vector_state`,
-`loom.memory_vector_state`) carries both figures, `graph_bytes` and `cache_bytes`. Raise
-`vector_similarity_index_cache_size` on every replica
+First step: the build row in the index's state table carries both figures, `graph_bytes`
+and `cache_bytes`: `loom.memory_vector_state` in ClickHouse, and
+`loom.chunk_vector_state` in Postgres under the Postgres authority or in ClickHouse
+otherwise. Raise `vector_similarity_index_cache_size` on every replica
 ([document vector index](deployment.md#document-vector-index)); a document namespace set
 back to `brute_force` gives its graph's room to the others.
 
@@ -640,6 +642,18 @@ One that nothing keeps waits on its detach, which waits for every snapshot older
 the oldest snapshot's holder (LoomSnapshotHeld, the oldest `xact_start` in
 `pg_stat_activity`), or a lock on the journal as for LoomJournalPartitionRefused.
 
+## LoomTaskEventLateCommit
+
+Under the Postgres authority a task write's COMMIT returned more than `LAG_SECONDS` (3 s)
+after the stamp of an event it wrote, so a cursor reading 3 s behind the clock may have
+passed the event's seq before the event became visible, and skipped it. The write checks
+its oldest stamp before its COMMIT, so the time went to the COMMIT itself, most often a
+synchronous standby's acknowledgement.
+
+First step: the process's `a task event became visible` warning, which names the org,
+inbox, task and seq of each such event, then the standby's replication lag
+(`pg_stat_replication`).
+
 ## LoomSearchWaitDeadline
 
 Reads that found earlier writes not yet in ClickHouse waited past
@@ -668,14 +682,32 @@ First step: ClickHouse's health and its errors for `loom.memory` inserts, then `
 /v1/health?include=postgres` (`postgres.backlog`) and LoomPublishLaneUnheld. Once ClickHouse
 takes inserts again the lanes publish the backlog with no other step.
 
+## LoomTaskEventsBehind
+
+The oldest task event not yet in ClickHouse has been older than
+`taskEventsOldestPendingSeconds` for 5 minutes, or no process has read the task outbox for
+`backlogNotReadSeconds` while the release exports its telemetry. Under the Postgres
+authority a task event cursor (a webhook, `task.updates`, `task.watch`) stops before its
+inbox's or poster's oldest event not sent, so those cursors stop until it lands: ClickHouse
+does not answer the `task_event_send` worker's inserts, or the worker does not run or cannot
+read the outbox. Only that worker reads it, so the alert has a `source` label when no
+reading came.
+
+First step: the `task_event_send` worker's status and log (its `backlog not read` warning),
+then ClickHouse reachability. In `GET /v1/health?include=postgres`,
+`postgres.backlog.task_outbox` counts the events waiting.
+
 ## LoomDeliveryParked
 
-A delivery is parked for 5 minutes: ClickHouse kept refusing it, or a restore reconcile
-holds it.
+A delivery or a task event is parked for 5 minutes: ClickHouse kept refusing it, or a
+restore reconcile holds a delivery.
 
 First step: the delivery's `last_error`, which says which
 ([storage authority](../architecture/storage-authority.md#delivery)), and
-`parked_deliveries` in `GET /v1/health?include=postgres`.
+`parked_deliveries` in `GET /v1/health?include=postgres`. With `source="task_outbox"` it
+is a task event, logged by the `task_event_send` worker with its org, inbox, task and seq;
+its row in `loom.task_outbox` carries the `last_error`, and a cursor of its scope may
+have passed it ([parked task events](postgres.md#parked-task-events)).
 
 ## LoomDeliveriesIsolated
 
@@ -706,6 +738,26 @@ checked`, which names the Postgres error, and their rows in `loom.leases` (`SELE
 holder, renewed_at FROM loom.leases WHERE name LIKE 'publisher/%' OR name LIKE
 'publish_lane/%'`): restart the holder with a presence row and fewer slots than its share.
 
+## LoomMirrorBehind
+
+A security mirror's row has been owed to ClickHouse for more than 30 seconds, or one is
+parked: its table's sender is not landing what the Postgres head committed, and every read
+of the mirror covering that row's org answers 503 `MIRROR_BEHIND` ([storage
+layout](../architecture/storage-layout.md#deliveries)). A row parks after
+`LOOM_PG_DELIVERY_MAX_ATTEMPTS` refusals of its own, and stays owed.
+
+First step: the owed rows and their errors, then the sender's holder (`SELECT name, holder,
+renewed_at FROM loom.leases WHERE name LIKE 'mirror_sender/%'`) and its logs for
+`pg_mirrors:`:
+
+```sql
+SELECT tbl, org, row_key, attempts, last_error, lease_until
+FROM loom.mirror_deliveries ORDER BY committed_at LIMIT 20;
+```
+
+Once what refused a parked row is fixed, `loom deliveries release --apply` makes it due
+again.
+
 ## LoomUnconfirmedMarkersOld
 
 The oldest unconfirmed marker the lanes' last sweeps read is older than 60 seconds: a
@@ -729,8 +781,8 @@ No process has exported a delivery backlog reading for `backlogNotReadSeconds`, 
 export periods, while the release exports its telemetry: the backlog read fails, no
 delivery pass starts, or two passes start further apart than two export periods.
 
-First step: the `backlog not read` warning in the `pg_delivery` and
-`knowledge_pg_delivery` workers' logs.
+First step: the `backlog not read` warning in the `pg_delivery`, `knowledge_pg_delivery`
+and `task_event_send` workers' logs.
 
 ## LoomMeterUnlanded
 

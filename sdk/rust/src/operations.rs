@@ -3007,6 +3007,26 @@ impl crate::Client {
         self.call("knowledge.reports.evidence", &request, options)
             .await
     }
+    /// Call `knowledge.reports.request_removal`.
+    pub async fn knowledge_reports_request_removal(
+        &self,
+        request: crate::KnowledgeReportsRequestRemovalInput,
+    ) -> Result<crate::KnowledgeReportsRequestRemovalOutput, crate::Error> {
+        self.knowledge_reports_request_removal_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.reports.request_removal` with per-request options and metadata.
+    pub async fn knowledge_reports_request_removal_with_options(
+        &self,
+        request: crate::KnowledgeReportsRequestRemovalInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeReportsRequestRemovalOutput>, crate::CallFailure>
+    {
+        self.call("knowledge.reports.request_removal", &request, options)
+            .await
+    }
     /// Call `knowledge.corrections.open`.
     pub async fn knowledge_corrections_open(
         &self,
@@ -4227,6 +4247,44 @@ impl crate::Client {
         self.call("erasure.speaker_preview", &request, options)
             .await
     }
+    /// Call `erasure.suppressions_list`.
+    pub async fn erasure_suppressions_list(
+        &self,
+        request: crate::ErasureSuppressionsListInput,
+    ) -> Result<crate::ErasureSuppressionsListOutput, crate::Error> {
+        self.erasure_suppressions_list_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `erasure.suppressions_list` with per-request options and metadata.
+    pub async fn erasure_suppressions_list_with_options(
+        &self,
+        request: crate::ErasureSuppressionsListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::ErasureSuppressionsListOutput>, crate::CallFailure> {
+        self.call("erasure.suppressions_list", &request, options)
+            .await
+    }
+    /// Call `erasure.suppressions_remove`.
+    pub async fn erasure_suppressions_remove(
+        &self,
+        request: crate::ErasureSuppressionsRemoveInput,
+    ) -> Result<crate::ErasureSuppressionsRemoveOutput, crate::Error> {
+        self.erasure_suppressions_remove_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `erasure.suppressions_remove` with per-request options and metadata.
+    pub async fn erasure_suppressions_remove_with_options(
+        &self,
+        request: crate::ErasureSuppressionsRemoveInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::ErasureSuppressionsRemoveOutput>, crate::CallFailure> {
+        self.call("erasure.suppressions_remove", &request, options)
+            .await
+    }
     /// Call `cost.summary`.
     pub async fn cost_summary(
         &self,
@@ -4550,6 +4608,24 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::RequirementRecordOutput>, crate::CallFailure> {
         self.call("requirement.record", &request, options).await
+    }
+    /// Call `memory.set_aside`.
+    pub async fn memory_set_aside(
+        &self,
+        request: crate::MemorySetAsideInput,
+    ) -> Result<crate::MemorySetAsideOutput, crate::Error> {
+        self.memory_set_aside_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.set_aside` with per-request options and metadata.
+    pub async fn memory_set_aside_with_options(
+        &self,
+        request: crate::MemorySetAsideInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::MemorySetAsideOutput>, crate::CallFailure> {
+        self.call("memory.set_aside", &request, options).await
     }
     /// Call `memory.demonstrate`.
     pub async fn memory_demonstrate(

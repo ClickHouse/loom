@@ -34,7 +34,7 @@ _NOT_READS = {
         "embedded", "newer_copy", "commit_versions", "complete", "complete_each", "hand_over",
         "claim_due", "defer_audits", "release", "renew", "sweep_settled", "claim_outbox",
         "drop_outbox", "fail_outbox", "sweep_erasure_evidence", "record_failure", "redact",
-        "fold_usage", "republish_targets", "hold_for_republish", "hold", "release_held",
+        "fold_usage",
         "clear_payloads", "release_unanswered", "hold_back", "release_parked", "sweep_staged",
         "bfloat16_floats", "point_old_deliveries",
     },
@@ -46,7 +46,7 @@ _NOT_READS = {
     },
     # Writes, each in its own transaction, and the ClickHouse projection; `take` commits
     # the token it returns; `expire` is one autocommit delete.
-    "pg_jobs": {"project", "insert", "adopt", "take", "save", "request_cancel", "expire"},
+    "pg_jobs": {"project", "insert", "take", "save", "request_cancel", "expire"},
     # Writes, each in its own transaction (an upsert returns the rows it wrote, a delete
     # what it removed, `forget_published` also the snapshots later rows serve, which only
     # keep rows from a ClickHouse delete), and the check of what Postgres can store.
@@ -76,10 +76,11 @@ _CALLERS = {
     "server/memory/workers/pg_retention_sweep.py": "reads a sweep's backlog age for a gauge; "
     "sends nothing",
     "server/knowledge/app/ingest_jobs.py": "a job's status to the caller and the worker's "
-    "queue, and the versions knowledge.inspect compares (sends nothing); a job reaches "
-    "ClickHouse from `ingest_run._take`'s durable read or a save",
-    "server/knowledge/app/ingest_run.py": "a job is projected from a durable read or its own "
-    "save; a run's read under its token decides a save, which commits",
+    "queue, and the versions knowledge.inspect reads (sends nothing); a job reaches "
+    "ClickHouse only from its own save",
+    "server/knowledge/app/ingest_run.py": "a job is projected from its own save; a take's "
+    "read decides which job to take, and a run's read under its token decides a save, "
+    "which commits",
     "server/knowledge/app/grep.py": "filters what a knowledge.grep page serves; sends nothing",
     "server/knowledge/app/covering.py": "drops documents deleted at the head from what a "
     "knowledge.covering page serves; sends nothing",
@@ -106,6 +107,10 @@ _CALLERS = {
     "an undelivered keeper answers the caller, and its usage event may name an id a "
     "failover leaves unheld (a first version) or on the key's older revision, which it "
     "then reinforces",
+    "server/memory/app/code_link_cursors.py": "the code-link worker's generations and "
+    "watermarks are read durably, and no cursor is set above them",
+    "server/memory/app/code_unlinked.py": "the heads' seqs tell a read memory from an "
+    "unread one for a report; sends nothing",
     "server/memory/app/conflicts.py": "refuses a write before its commit",
     "server/memory/app/decision_purge.py": "a decision purge deletes in Postgres before "
     "ClickHouse and sends ClickHouse only deletes; a head its residue check reads keeps "
@@ -128,18 +133,22 @@ _CALLERS = {
     "server/memory/app/pg_delivery.py": "a head that is not the claimed revision is read again "
     "durably, and the document built or settled from that read; the owed audit read only "
     "holds the audit verifier back and sends nothing",
-    "server/memory/app/restore_reconcile.py": "the reconcile's heads decide holds, its "
-    "redactions run through a commit; a held revision reaches ClickHouse through a claim",
+    "server/memory/app/restore_reconcile.py": "the redactions a reconcile runs again run "
+    "through a commit",
     "server/memory/app/restore.py": "the outcome of the caller's own commit",
     "server/memory/app/retrieval/chunks.py": "drops the chunks of a parent a search would "
     "not serve, and dates the rest; sends nothing",
     "server/memory/app/retrieval/pool.py": "the values a search matches its set chunks "
     "against; sends nothing",
     "server/memory/app/search/payload.py": "a search's usage rows to the caller; sends nothing",
+    "server/memory/app/search/overlay.py": "documents a search scores in a ClickHouse read; "
+    "stores nothing",
     "server/memory/app/search/pg_validation.py": "filters what a search serves; sends nothing",
     "server/memory/app/sensitivity_sweep.py": "closes facts only of a version ClickHouse holds",
     "server/memory/app/served_duplicates.py": "hides the duplicates a search pooled; sends nothing",
     "server/memory/app/snapshot_rows.py": "a snapshot to the caller; a restore commits",
+    "server/memory/app/speaker_decisions.py": "a speaker erasure's residue check counts "
+    "what the decision keys still hold; sends nothing",
     "server/memory/app/stewardship.py": "tells a head ClickHouse trails from an absent one, "
     "which only asks the caller to retry; sends nothing",
     "server/memory/app/update.py": "a write's guard; the write commits",
@@ -159,6 +168,9 @@ _CALLERS = {
     "serves a key's history; sends nothing",
     "server/memory/store/pg_publish.py": "live decision writers are read durably; a "
     "writer's wait reads its own deliveries and sends nothing",
+    "server/memory/store/restore_backlog.py": "a deleted kind row's live writers are read "
+    "durably before its record retires; a reconcile's bulk republication streams rows with "
+    "every server and worker stopped, so none is in flight",
     "server/memory/store/reads.py": "point reads to the caller; a read receipt sends the "
     "served version and hash, never content, and may name a revision a failover loses; "
     "the heads read for use guidance filter what a search, a file lookup and a stack "
@@ -638,41 +650,3 @@ def test_a_retirement_stops_at_a_postgres_outage(monkeypatch: pytest.MonkeyPatch
     error = asyncio.run(pg_publish.retire_kind_records(owing, deadline=_a_lease(), ch=None))  # type: ignore[arg-type]
     assert isinstance(error, pg.PostgresUnavailableError)
     assert reads == ["a"]
-
-
-@pytest.mark.parametrize("durable_version, projected", [(3, [3]), (2, [])])
-def test_a_job_is_projected_again_only_from_a_durable_read(
-    monkeypatch: pytest.MonkeyPatch, durable_version: int, projected: list[int]
-) -> None:
-    """A job version ClickHouse lacks is read again durably first: one only the primary
-    holds (a save whose commit wait was cut off) is not sent, or a failover that lost it
-    would bring it back through `adopt`."""
-    from datetime import UTC, datetime
-
-    from server.knowledge.app import ingest_jobs, ingest_run
-    from server.knowledge.store import pg_jobs
-
-    now = datetime.now(UTC).replace(tzinfo=None)
-    job = {"org": "o", "namespace": "n", "ingestion_id": "i"}
-
-    def row(version: int) -> dict[str, Any]:
-        return {**job, "version": version, "state": "done", "updated_at": now}
-
-    sent: list[int] = []
-
-    async def both(*key: Any) -> tuple[dict[str, Any], dict[str, Any]]:
-        return row(3), row(2)
-
-    async def get(*key: Any, durable: bool = False) -> dict[str, Any]:
-        assert durable
-        return row(durable_version)
-
-    async def project(r: dict[str, Any]) -> None:
-        sent.append(int(r["version"]))
-
-    monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(ingest_jobs, "both", both)
-    monkeypatch.setattr(pg_jobs, "get", get)
-    monkeypatch.setattr(pg_jobs, "project", project)
-    asyncio.run(ingest_run._take(job))
-    assert sent == projected

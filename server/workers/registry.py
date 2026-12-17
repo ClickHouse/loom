@@ -273,6 +273,7 @@ _WORKERS: tuple[_Worker, ...] = (
         "server.erasure.workers.recovery",
         "erasure_recovery_enabled",
         "erasure_recovery_interval_seconds",
+        max_pass_attr="MAX_PASS_SECONDS",
     ),
     # Erases the orgs org.delete moved to `deleting`.
     _Worker(
@@ -360,9 +361,9 @@ _WORKERS: tuple[_Worker, ...] = (
         runs_under="postgres",
     ),
     # Postgres retention: idempotency keys, deletion evidence, settled deliveries,
-    # delete-version check jobs and expired ingestion jobs. Always on under the Postgres
-    # authority, whatever pg_delivery_enabled says: switching delivery off must not stop
-    # retention.
+    # delete-version check jobs, expired ingestion jobs, attempt counts and sign-in state.
+    # Always on under the Postgres authority, whatever pg_delivery_enabled says: switching
+    # delivery off must not stop retention.
     _Worker(
         "pg_retention_sweep",
         "server.memory.workers.pg_retention_sweep",
@@ -374,6 +375,14 @@ _WORKERS: tuple[_Worker, ...] = (
     _Worker(
         "knowledge_pg_retention_sweep",
         "server.knowledge.workers.pg_retention_sweep",
+        None,
+        "pg_delivery_interval_seconds",
+        idle_interval="pg_delivery_idle_interval_seconds",
+        runs_under="postgres",
+    ),
+    _Worker(
+        "auth_pg_retention_sweep",
+        "server.auth.pg_retention_sweep",
         None,
         "pg_delivery_interval_seconds",
         idle_interval="pg_delivery_idle_interval_seconds",
@@ -589,6 +598,7 @@ _WORKERS: tuple[_Worker, ...] = (
         # Each repository's recheck reads its mirror, so in Postgres mode every workers pod
         # rechecks the repositories it owns; one at a time reads the queue (its lease).
         sharded=True,
+        behind_interval="memory_code_links_behind_interval_seconds",
     ),
     _Worker(
         "code_doc_anchors",
@@ -607,6 +617,14 @@ _WORKERS: tuple[_Worker, ...] = (
         "code_doc_anchors_interval_seconds",
         pass_attr="run_reconcile_pass",
         max_pass_attr="RECONCILE_PASS_S",
+    ),
+    # Marks the documents resting on a decision that changed; a namespace whose memory
+    # and record writes, rests_on edges and lapses have not moved costs no statement.
+    _Worker(
+        "doc_decision_links",
+        "server.knowledge.workers.doc_decision_links",
+        "code_doc_anchors_enabled",
+        "code_doc_decision_links_interval_seconds",
     ),
     _Worker(
         "memory_expiry_sweep",
@@ -756,6 +774,12 @@ _WORKERS: tuple[_Worker, ...] = (
         sharded=True,
     ),
     _Worker(
+        "code_pr_decisions",
+        "server.code.workers.pr_decisions",
+        "code_pr_history_enabled",
+        "code_pr_decisions_interval_seconds",
+    ),
+    _Worker(
         "knowledge_source_sync",
         "server.knowledge.workers.source_sync",
         "knowledge_source_sync_enabled",
@@ -771,6 +795,17 @@ _WORKERS: tuple[_Worker, ...] = (
         "server.knowledge.workers.turn_backfill",
         "knowledge_source_sync_enabled",
         600,
+    ),
+    # Asks Zoom about the stored transcripts of a recording source whose store check runs
+    # or which follows the store; spends the store's quota for an org. A pass that left
+    # checking to do is followed by the next one after the behind interval.
+    _Worker(
+        "knowledge_store_check",
+        "server.knowledge.workers.store_check",
+        "knowledge_source_sync_enabled",
+        300,
+        max_pass_attr="MAX_PASS_SECONDS",
+        behind_interval="knowledge_store_check_behind_interval_seconds",
     ),
     _Worker(
         "knowledge_source_requests",
@@ -935,14 +970,26 @@ _WORKERS: tuple[_Worker, ...] = (
         "task_lease_sweep_interval_seconds",
         idle_interval="task_lease_sweep_idle_interval_seconds",
     ),
-    # oauth_signin_state_sweep: always-on; drops loom.oauth_signin_state keys past
-    # their credential's expiry.
+    # Always on under the Postgres authority: sends the task events committed in
+    # loom.task_outbox to ClickHouse. Every task event cursor waits at its scope's oldest
+    # event not sent, so there is no switch that would stop them all.
+    _Worker(
+        "task_event_send",
+        "server.tasks.workers.task_event_send",
+        None,
+        "task_event_send_interval_seconds",
+        runs_under="postgres",
+    ),
+    # oauth_signin_state_sweep: always-on under ClickHouse-only; drops the KeeperMap's
+    # loom.oauth_signin_state keys past their credential's expiry. Under the Postgres
+    # authority auth_pg_retention_sweep drops the Postgres table's.
     _Worker(
         "oauth_signin_state_sweep",
         "server.auth.claims",
         None,
         "oauth_signin_state_sweep_interval_seconds",
         pass_attr="sweep",
+        runs_under="clickhouse",
     ),
     _Worker(
         "mcp_session_run_sweep",
@@ -1194,6 +1241,7 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "namespace_gc": "erases idle bench namespaces: a deletion",
     "pg_retention_sweep": "deletes rows past their retention, by age",
     "knowledge_pg_retention_sweep": "deletes rows past their retention, by age",
+    "auth_pg_retention_sweep": "deletes rows past their retention, by age",
     "pg_payload_clear": "drops payloads ClickHouse's history holds: a deletion",
     "pg_journal_partitions": (
         "adds and drops the journal's hourly partitions, carrying forward the rows a delivery "
@@ -1249,8 +1297,9 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.memory.app.projection_failures.scan_active_projection_failures",
         "server.memory.workers.projection_repair.run_pass",
     ),
+    # The publish jobs' claim (`pg_publish_jobs`) takes the refused orgs its pass read.
     "pg_delivery": _picks(
-        "server.memory.store.pg_memory.claim_outbox",
+        ("server.memory.store.pg_memory.claim_outbox", "server.core.jobs.claim_spread"),
         "server.memory.app.pg_delivery.publish_audit_outbox",
     ),
     "knowledge_pg_delivery": _picks(
@@ -1348,6 +1397,14 @@ ORG_PICKS: dict[str, OrgPicks] = {
             "server.knowledge.app.link_pass._step",
         ),
     ),
+    "doc_decision_links": _picks(
+        "server.knowledge.store.document_links.rests_on_namespaces",
+        (
+            "server.knowledge.app.decision_link_pass.check_namespace",
+            "server.knowledge.app.decision_link_pass.backfill_step",
+            "server.knowledge.app.decision_link_pass.sweep_step",
+        ),
+    ),
     "memory_expiry_sweep": _picks(
         "server.memory.store.sweeps.find_expired_candidates", "server.memory.app.expiry.run_pass"
     ),
@@ -1369,8 +1426,15 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "code_scip_full": _CODE_TIER,
     "code_crossref": _picks("server.code.workers.crossref.run_pass"),
     "code_pr_history": _picks("server.code.workers.pr_history._run"),
+    "code_pr_decisions": _picks("server.code.workers.pr_decisions._run"),
     "knowledge_source_sync": _picks("server.knowledge.app.source_sync.run_sync"),
     "discussion_turn_backfill": _picks("server.knowledge.app.turn_backfill.run_backfill"),
+    # spends an org's store quota: the pick read takes `refused`, each source's slice is
+    # checked with org_registry.takes_work
+    "knowledge_store_check": _picks(
+        "server.knowledge.app.store_check.due_sources",
+        "server.knowledge.app.store_check.run_lane",
+    ),
     "knowledge_source_requests": _picks("server.knowledge.app.source_requests.run_once"),
     "knowledge_vector_index": _picks("server.core.vectors.index.build.run_once"),
     "knowledge_chunk_terms": _picks("server.knowledge.workers.chunk_terms.run_once"),
@@ -1395,6 +1459,10 @@ ORG_PICKS: dict[str, OrgPicks] = {
         ("server.tasks.app.sweep.sweep_once", "server.tasks.app.sweep.reconcile_leases"),
     ),
     "mcp_session_run_sweep": _picks("server.tasks.app.run._close_each"),
+    "task_event_send": _picks(
+        "server.tasks.store.pg_task_outbox.claim",
+        "server.tasks.workers.task_event_send.send_once",
+    ),
     "task_webhook_deliver": _picks("server.tasks.workers.webhook_deliver.deliver_once"),
     "memory_webhook_deliver": _picks("server.memory.workers.webhook_deliver.deliver_once"),
     "tracker_links": _picks("server.tracker.workers.links._run"),
@@ -1415,11 +1483,19 @@ LANE_PICKS = _picks(
 # Every other server function or statement constant that holds SKIP LOCKED, and why it
 # is no pick: a new Postgres claim cannot go unlisted.
 NOT_PICKS: dict[str, str] = {
+    "server.auth.pg_attempts._expire_sql": "deletes expired attempt counts",
+    "server.auth.pg_claims.EXPIRE_SQL": "deletes expired sign-in state keys",
+    "server.core.content_deliveries.sweep_expired": "deletes content sends' expired rows",
     "server.core.idempotency.sweep_expired": "deletes expired keys",
+    "server.core.jobs._ERASE_FINISHED_NAMESPACES": "deletes an erased scope's finished jobs",
+    "server.core.jobs._ERASE_FINISHED_USER": "deletes an erased scope's finished jobs",
     "server.core.jobs._SWEEP_ENQUEUED": "deletes jobs enqueued before their retention",
     "server.core.jobs._SWEEP_EXPIRED": "deletes jobs a retention past their expiry",
     "server.core.jobs._SWEEP_FINISHED": "deletes jobs finished before their retention",
-    "server.core.jobs._TAKE": "takes by id what `jobs.claim` picked past the refused orgs",
+    "server.core.jobs._TAKE": "takes by id what `jobs.claim`, `claim_keys` or `claim_ids` picked",
+    "server.core.jobs._spread": "the statement of `jobs.claim_spread`, a listed pick read",
+    "server.core.pg_mirrors._CLAIM": "sends security mirror rows; a refused org's rows, left "
+    "owed, would keep a stale row that admits what its head took away",
     "server.core.scan_slots.CLAIM_SQL": "takes a scan slot for a search, no queued work",
     "server.erasure.store.pg_ledger.sweep": "deletes ledger rows by age",
     "server.knowledge.store.pg_documents.sweep_erasure_evidence": "deletes old evidence",
@@ -1427,10 +1503,19 @@ NOT_PICKS: dict[str, str] = {
     "server.knowledge.store.pg_jobs._EXPIRE": "deletes expired jobs",
     "server.knowledge.store.pg_jobs._TAKE": "takes by key a job `pg_jobs.due` read",
     "server.knowledge.store.pg_uploads._EXPIRE": "deletes expired uploads",
+    "server.memory.store.pg_extraction_jobs._DROPPABLE": "fails requests waiting too long",
     "server.memory.store.pg_memory.clear_payloads": "drops payloads ClickHouse holds",
     "server.memory.store.pg_memory.sweep_erasure_evidence": "deletes old evidence",
     "server.memory.store.pg_memory.sweep_settled": "deletes settled deliveries",
     "server.memory.store.pg_memory.sweep_staged": "deletes staged vectors no delivery owes",
+    "server.memory.store.summary_sources._OPEN_DELIVERY": (
+        "deletes a namespace's digest deliveries past their lease as a send opens its own"
+    ),
+    "server.tasks.store.pg_tasks._DELETE_ENDED": "deletes tasks ended past their retention",
+    "server.tasks.store.pg_tasks._PULL": "claims an inbox's tasks for a request's pull",
+    "server.tasks.store.pg_tasks._RESUME": (
+        "the resume sweep's batch, which leaves out the refused orgs; no worker sends it yet"
+    ),
 }
 
 _MEMORY_RETENTION = ("server.memory.workers.pg_retention_sweep",)
@@ -1455,6 +1540,7 @@ LEADER_WRITES: dict[str, tuple[str, ...]] = {
         "server.memory.workers.usage_reconcile",
     ),
     "server.core.idempotency.sweep_expired": _MEMORY_RETENTION,
+    "server.core.content_deliveries.sweep_expired": _MEMORY_RETENTION,
     "server.memory.store.pg_memory.sweep_erasure_evidence": _MEMORY_RETENTION,
     "server.memory.store.pg_memory.sweep_settled": _MEMORY_RETENTION,
     "server.memory.store.pg_memory.sweep_staged": _MEMORY_RETENTION,
@@ -1465,10 +1551,19 @@ LEADER_WRITES: dict[str, tuple[str, ...]] = {
     # In the instance_transfers worker's pass (`_clear_leftovers`).
     "server.identity.store.pg_transfers.sweep": ("server.cli.instance_jobs",),
     "server.core.jobs.sweep_expired": ("server.identity.store.pg_transfers",),
-    "server.core.jobs.sweep": ("server.memory.store.pg_delete_checks",),
-    "server.core.jobs.sweep_enqueued": ("server.memory.store.pg_delete_checks",),
+    "server.core.jobs.sweep": (
+        "server.memory.store.pg_delete_checks",
+        "server.workers.pg_publish_jobs",
+    ),
+    "server.core.jobs.sweep_enqueued": (
+        "server.memory.store.pg_delete_checks",
+        "server.memory.app.extraction_queue",
+    ),
+    "server.memory.app.extraction_queue.sweep_jobs": ("server.memory.workers.extraction_queue",),
     "server.memory.store.pg_delete_checks.sweep_finished": _MEMORY_RETENTION,
     "server.memory.store.pg_delete_checks.sweep_expired": _MEMORY_RETENTION,
+    # Each publish kind's sweep of its finished jobs.
+    "server.workers.pg_publish_jobs.sweep": _MEMORY_RETENTION,
     "server.core.usage_counts.uncount": ("server.identity.workers.org_usage_recount",),
     "server.identity.store.org_replica.require": ("server.identity.workers.org_backfill",),
     "server.identity.store.org_replica.mark_backfilled": ("server.identity.workers.org_backfill",),
@@ -1488,6 +1583,12 @@ LEADER_WRITES: dict[str, tuple[str, ...]] = {
 # claim of its own orders it against a later writer; (c) DDL whose overlapping passes are
 # harmless. A new leader-only write is fenced, or named here with its reason.
 UNFENCED_LEADER_WRITES: dict[str, str] = {
+    "server.auth.pg_attempts._expire_sql": (
+        "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
+    "server.auth.pg_claims.EXPIRE_SQL": (
+        "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
     "server.memory.store.pg_memory.claim_due": (
         "no leader write: every serving process's publication lanes and a write's admission "
         "help claim deliveries, under a SKIP LOCKED claim and its lease"
@@ -1516,8 +1617,15 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
     "server.memory.store.pg_memory.drop_outbox": "(b) under a `claim_outbox` claim",
     "server.memory.store.pg_memory.fail_outbox": "(b) under a `claim_outbox` claim",
     "server.core.jobs._TAKE": "(b) a job's claim: a run writes under the job's token",
+    "server.core.jobs._spread": "(b) a job's claim: a run writes under the job's token",
     "server.core.jobs.renewed": "(b) a run's writes, each under the job's token",
+    "server.core.jobs._ERASE_FINISHED_NAMESPACES": "(a) an erasure's step, a request's too",
+    "server.core.jobs._ERASE_FINISHED_USER": "(a) an erasure's step, a request's too",
     "server.knowledge.store.pg_jobs._TAKE": "(b) a job's claim, by its lease",
+    "server.memory.store.pg_extraction_jobs._DROPPABLE": (
+        "(b) a SKIP LOCKED pick of waiting jobs, each failed with its token raised: an "
+        "overlapping pass finds it failed"
+    ),
     "server.cli.instance_jobs._run": "(b) a ledger transfer's run, under its lease",
     "server.memory.store.pg_journal.add_partition": "(c) DDL: two passes at once are harmless",
     "server.memory.store.pg_journal.drop_past": (
@@ -1525,4 +1633,20 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
         "once skips the drops, and a later one finds each partition gone"
     ),
     "server.core.scan_slots.CLAIM_SQL": "no leader write: a search's scan slot",
+    "server.tasks.store.pg_tasks._PULL": "no leader write: a request's pull",
+    "server.memory.store.summary_sources._OPEN_DELIVERY": (
+        "no leader write: a digest's send, from a request or an extraction, under each "
+        "stale row's lock"
+    ),
+    "server.tasks.store.pg_tasks._RESUME": "(b) each row's lock and its 'deferred' guard",
+    "server.tasks.store.pg_tasks._DELETE_ENDED": (
+        "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
+    "server.tasks.store.pg_task_outbox.claim": "(b) a SKIP LOCKED claim and its lease",
+    "server.tasks.store.pg_task_outbox.delete_sent": "(b) matches the lease `claim` set",
+    "server.tasks.store.pg_task_outbox.count_refusal": "(b) matches the lease `claim` set",
+    "server.core.pg_mirrors._CLAIM": (
+        "no leader write: the mirror sender of whichever serving process holds its table's "
+        "lease claims, under a SKIP LOCKED claim and its token"
+    ),
 }

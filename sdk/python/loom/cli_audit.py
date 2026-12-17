@@ -26,6 +26,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any, Final
 from urllib.parse import urlsplit
 
+from loom import cli_output
 from loom.cli_curator import _line, _session, _session_options
 from loom.cli_docs import EXIT_FAILED, EXIT_NEGATIVE, EXIT_OK
 from loom.cli_docs_deleted import _parsed
@@ -53,8 +54,7 @@ RESTORE_WINDOW: Final = timedelta(days=89)
 NOT_YET: Final = "This server can't check documents yet. Try again after the upgrade."
 NONE: Final = "No deletion recorded for this document."
 ZOOM_MISS: Final = (
-    "Zoom links can't be matched to a stored transcript. Check by meeting day instead: "
-    "loom audit document --source NAME --day YYYY-MM-DD --namespace NS"
+    "Zoom links can't be matched to a stored transcript. Check by meeting day instead: {command}"
 )
 FIRST_100: Final = "Showing the first 100 transcripts of that day."
 # A timeline line's label, by event type; an exclusion and a refused restore read by row.
@@ -397,7 +397,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     if isinstance(body, str):
         return _usage(body)
     try:
-        kinds, rows, known = asyncio.run(_read(args, base_url, body))
+        kinds, rows, known, notes = asyncio.run(_read(args, base_url, body))
     except NotAppliedError:
         # A server a release behind answers every row unfiltered: no verdict from them.
         print(NOT_YET, file=sys.stderr)
@@ -407,6 +407,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     found = EXIT_OK if _verdict(rows, kinds, known) is not None else EXIT_NEGATIVE
     if args.json:
         print(json.dumps(rows, indent=2, default=str))
+        cli_output.print_note_lines(notes)
         return found
     if len(rows) >= MAX_ROWS:
         print(f"Only the newest {MAX_ROWS} matching rows are listed.", file=sys.stderr)
@@ -415,30 +416,33 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     else:
         lines = _of_document(args, rows, kinds, known)
     print("\n".join(lines))
+    cli_output.print_note_lines(notes)
     return found
 
 
 async def _read(
     args: argparse.Namespace, base_url: str | None, body: dict[str, Any]
-) -> tuple[dict[str, str], list[dict[str, Any]], Known]:
+) -> tuple[dict[str, str], list[dict[str, Any]], Known, list[str]]:
     """(the name -> kind map, the matching rows newest first, the hashes the server matched
-    them on): one source list, then up to five pages of the audit log. The SDK raises
-    `NotAppliedError` on a page that ignored the document fields."""
+    them on, the notes of the pages): one source list, then up to five pages of the audit
+    log. The SDK raises `NotAppliedError` on a page that ignored the document fields."""
     async with _session(args, base_url) as agent:
         kinds = await _kinds(agent)
         rows: list[dict[str, Any]] = []
+        notes: list[str] = []
         cursor: str | None = None
         while True:
             page = await agent.call(
                 "audit.list", {**body, "limit": PAGE, **({"cursor": cursor} if cursor else {})}
             )
             rows += [r for r in page.get("rows") or [] if isinstance(r, dict)]
+            notes += cli_output.notes(page)
             cursor = page.get("next_cursor")
             if not cursor or len(rows) >= MAX_ROWS:
                 known = frozenset(
                     h for h in page.get("document_sha256s") or () if isinstance(h, str)
                 )
-                return kinds, rows[:MAX_ROWS], known
+                return kinds, rows[:MAX_ROWS], known, notes
 
 
 async def _kinds(agent: Any) -> dict[str, str]:
@@ -460,7 +464,12 @@ def _of_document(
 ) -> list[str]:
     verdict = _verdict(rows, kinds, known)
     if verdict is None:
-        return [ZOOM_MISS if _is_zoom_link(args.value) else NONE]
+        if not _is_zoom_link(args.value):
+            return [NONE]
+        words = ["loom", "audit", "document", "--source", "NAME", "--day", "YYYY-MM-DD"]
+        words += ["--namespace", "NS"]
+        command = cli_output.printed_command(words, cli_output.session_words(args))
+        return [ZOOM_MISS.format(command=command)]
     return [verdict[1], *(_timeline_line(e) for e in timeline(rows, kinds, known))]
 
 

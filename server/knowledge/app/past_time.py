@@ -45,7 +45,7 @@ from server.core.repo_base import _default_client
 from server.embedding import get_embedder
 from server.embedding.bound import bounded_embed
 from server.erasure.app import ledger_reads
-from server.erasure.domain.scopes import may_cover
+from server.erasure.domain.scopes import may_cover_documents
 from server.identity.app.registration import namespace_retention_days
 from server.knowledge.api.models_knowledge import (
     DocumentPassage,
@@ -210,7 +210,8 @@ async def _fenced(org: str, namespace: str, user_id: str, oldest: datetime) -> b
         ledger_reads.LEDGER_CLOCK_MARGIN_S,
     )
     return any(
-        may_cover(str(row["scope_type"]), str(row["scope_value"]), namespace) for row in rows
+        may_cover_documents(str(row["scope_type"]), str(row["scope_value"]), namespace)
+        for row in rows
     )
 
 

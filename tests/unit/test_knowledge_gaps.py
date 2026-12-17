@@ -813,7 +813,7 @@ def build(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def unfinished_reaching(
         org: str, ns: str, user_id: str | None, since_s: int, margin_s: int, **kw: Any
     ) -> list[dict[str, Any]]:
-        assert user_id is None and kw == {"skip_abandoned": True}
+        assert user_id is None and kw == {"skip_abandoned": True, "conn": None}
         return out["erasures"]
 
     monkeypatch.setattr(gaps_store, "miss_groups", miss_groups)

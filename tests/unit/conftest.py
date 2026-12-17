@@ -147,6 +147,27 @@ def _decision_links_closed() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_speaker_suppressions() -> Iterator[None]:
+    """Every discussion write reads its namespace's speaker suppressions; here a namespace
+    has none, with no read. A test of suppression replaces them with
+    `monkeypatch.setattr(speaker_entries, "active_entries", ...)` (and `entry_ids`).
+    (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    from server.erasure.app import speaker_entries
+
+    async def no_entries(org: str, namespace: str) -> tuple[Any, ...]:
+        return ()
+
+    async def no_ids(org: str, namespace: str) -> frozenset[str]:
+        return frozenset()
+
+    real = (speaker_entries.active_entries, speaker_entries.entry_ids)
+    speaker_entries.active_entries = no_entries  # type: ignore[assignment]
+    speaker_entries.entry_ids = no_ids  # type: ignore[assignment]
+    yield
+    speaker_entries.active_entries, speaker_entries.entry_ids = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
 def _no_vector_index_state() -> Iterator[None]:
     """A knowledge write asks which namespaces have a vector index, and the answer is
     kept per org for a cache period: without this a test would be served the state
@@ -248,6 +269,30 @@ def _no_page_documents(request: pytest.FixtureRequest) -> Iterator[None]:
         documents.page_documents = _none  # type: ignore[assignment]
     yield
     documents.page_documents = before
+
+
+@pytest.fixture(autouse=True)
+def _no_removal_requests() -> Iterator[None]:
+    """A document removal record that changes state and a speaker erasure that finishes
+    look for the removal requests waiting on them (`removal_requests.after_removals`,
+    `after_saga`, `after_waits_done`). The unit fakes hold none: each read finds none
+    unless a test answers it, so neither reads the erasure's hold counts. No
+    `monkeypatch`, as above."""
+    from server.knowledge.store import reports
+
+    before = (reports.taken_by_document, reports.taken_by_erasure, reports.completed_taking)
+
+    async def _none(*_args: Any, **_kwargs: Any) -> list[Any]:
+        return []
+
+    async def _no_erasure(*_args: Any, **_kwargs: Any) -> set[str]:
+        return set()
+
+    reports.taken_by_document = _none  # type: ignore[assignment]
+    reports.taken_by_erasure = _none  # type: ignore[assignment]
+    reports.completed_taking = _no_erasure  # type: ignore[assignment]
+    yield
+    reports.taken_by_document, reports.taken_by_erasure, reports.completed_taking = before
 
 
 @pytest.fixture(autouse=True)

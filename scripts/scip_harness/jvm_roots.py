@@ -28,7 +28,11 @@ build; `touched` names the roots a pass builds. A Gradle root builds through its
 wrapper, Gradle 8.5 or newer, with Java or Kotlin outside its resources, `buildSrc/` and
 the builds its settings file includes; an Android build and one with Scala alone are
 skipped. `gradle-jvmargs` prints the `org.gradle.jvmargs` a root's gradle.properties sets
-at the commit, which the harness keeps in the Gradle user home it writes.
+at the commit, which the harness keeps in the Gradle user home it writes. An sbt root
+builds with Scala outside its `project/` and resources, the only sources its build
+documents, unless its `project/build.properties` pins an sbt older than 1.9.0 (a
+pre-release of 1.9.0 included), sbt 2 or later, or a value that does not read as a
+release. A root whose tool `--missing` names (not on the job's PATH) is skipped for it.
 
 `failure` prints a failed root's fixed line: its marker by what the root's whole log says
 (a download that failed, or a build that did), the root, why when the log's own words say
@@ -37,6 +41,7 @@ builds elsewhere), and the line of the log that says it, cut so that the last fi
 and the closing line fit the end of the output a tier-health record keeps.
 
     jvm_roots.py roots --repo DIR --commit SHA --paths FILE [--kept FILE] --out FILE
+        [--missing TOOL,...]
     jvm_roots.py expand --roots FILE --paths FILE [--kept FILE] --changed FILE --deleted FILE
     jvm_roots.py sources --paths FILE [--kept FILE] --out FILE
     jvm_roots.py modules --roots FILE --paths FILE [--kept FILE] --out FILE [--only FILE]
@@ -71,7 +76,7 @@ from typing import IO, NamedTuple
 # worker then rebuilds every root of an entry whose note was written under lower
 # rules. tests/unit/test_jvm_roots.py pins this block's digest, and fails when a
 # definition here names a module-level one outside it.
-ROOT_RULES = 2
+ROOT_RULES = 3
 TOOLS: tuple[str, ...] = ("maven", "gradle", "sbt")  # scip-java's own detection order
 ROOT_FILES: dict[str, tuple[str, ...]] = {
     "maven": ("pom.xml",),
@@ -80,8 +85,6 @@ ROOT_FILES: dict[str, tuple[str, ...]] = {
 }
 ROOT_FILE_TOOL: dict[str, str] = {name: tool for tool in TOOLS for name in ROOT_FILES[tool]}
 SUFFIXES: tuple[str, ...] = (".java", ".kt", ".scala")
-BUILT: frozenset[str] = frozenset({"maven", "gradle"})
-NOT_BUILT = "not built by this Loom version"
 READ_LIMIT = 1 << 20  # a larger blob reads as None (CommitReader applies it)
 # The first Gradle that runs on JDK 21, the tier's JDK.
 GRADLE_FLOOR = (8, 5)
@@ -94,6 +97,14 @@ GRADLE_DIST = re.compile(
 ANDROID_PLUGIN = re.compile(r"com\.android\.(?:application|library|test|dynamic-feature)")
 # A build a Gradle settings file includes by a literal directory; a computed one is not read.
 INCLUDE_BUILD = re.compile(r"""includeBuild\s*\(?\s*["']([^"'\n]+)["']""")
+# sbt 1.9.0 is the first whose meta-build runs on Scala 2.12.18, the first 2.12 that runs
+# on JDK 21; a root that pins no version runs on the tier's own launcher
+SBT_FLOOR: tuple[int, int, int] = (1, 9, 0)
+# not a setting: no sbt release is longer, and a note names an unreadable value cut to it
+SBT_PIN_CHARS = 20
+_SBT_MAJOR = re.compile(r"([0-9]+)\.")
+# a release, and the qualifier of a pre-release (`-RC1`, `-M1`), which comes before it
+_SBT_RELEASE = re.compile(r"([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.-]+)?")
 
 
 class Root(NamedTuple):
@@ -118,9 +129,9 @@ def relative(d: str, path: str) -> str:
 
 
 def is_resource(path: str) -> bool:
-    """Whether `path` sits under a `src/<set>/resources/` directory, whose files Maven and
-    Gradle copy and never compile: a root's languages leave it out, while it is still a
-    source for the window and the retirement."""
+    """Whether `path` sits under a `src/<set>/resources/` directory, whose files Maven,
+    Gradle and sbt copy and never compile: a root's languages leave it out, while it is
+    still a source for the window and the retirement."""
     parts = path.split("/")[:-1]
     return any(parts[i] == "src" and parts[i + 2] == "resources" for i in range(len(parts) - 2))
 
@@ -147,10 +158,15 @@ def _under(path: str, dirs: Container[str]) -> bool:
     return "." in dirs or any("/".join(parts[:i]) in dirs for i in range(1, len(parts)))
 
 
-def find_roots(paths: Sequence[str], read: Callable[[str], str | None]) -> list[Root]:
+def find_roots(
+    paths: Sequence[str], read: Callable[[str], str | None], missing: frozenset[str] = frozenset()
+) -> list[Root]:
     """Top-most roots across tools, sorted by dir. A directory holding root files of
     several tools takes the first of TOOLS. `read(path)` gives a tracked file's text at
-    the commit, or None: the maven skip reads the poms of a root's default reactor."""
+    the commit, or None: the maven skip reads the poms of a root's default reactor, the
+    gradle skip its wrapper and build scripts, the sbt skip its project/build.properties.
+    `missing` holds the build tools not on the job's PATH: a root its tool's own check
+    lets build is skipped for it."""
     candidates: dict[str, set[str]] = {}
     for path in paths:
         d, _, base = path.rpartition("/")
@@ -161,8 +177,7 @@ def find_roots(paths: Sequence[str], read: Callable[[str], str | None]) -> list[
     for d, tools in candidates.items():
         if d != "." and _under(d, candidates):
             continue
-        tool = next(t for t in TOOLS if t in tools)
-        found.append(Root(tool, d, "" if tool in BUILT else NOT_BUILT))
+        found.append(Root(next(t for t in TOOLS if t in tools), d, ""))
     found.sort(key=lambda root: _bytes(root.dir))
     # each root's own paths, read once: roots are top-most, so a path has one owner
     owned: dict[str, list[str]] = {root.dir: [] for root in found}
@@ -172,35 +187,45 @@ def find_roots(paths: Sequence[str], read: Callable[[str], str | None]) -> list[
             owned[root.dir].append(path)
     checked = []
     for root in found:
-        if root.tool == "maven" and not root.skip:
-            root = root._replace(skip=maven_skip(root, owned[root.dir], read))
-        elif root.tool == "gradle":
+        if root.tool == "gradle":
             root = root._replace(included=included_builds(root.dir, read))
-            root = root._replace(skip=gradle_skip(root, owned[root.dir], read))
-        checked.append(root)
+        checked.append(root._replace(skip=_skip(root, owned[root.dir], read, missing)))
     return checked
 
 
-def reactor_dirs(root: Root, paths: Sequence[str], read: Callable[[str], str | None]) -> set[str]:
-    """The pom directories of `root`'s default reactor: its own, and each one its poms
-    reach through `modules/module` or Maven 4's `subprojects/subproject`, never through
-    `profiles`. An entry names a directory, or a pom file whose directory counts, relative
-    to the pom that lists it; one outside the root or without a tracked pom.xml is left
-    out, and a pom that does not parse, or cannot be read, lists nothing."""
-    return _reactor(root, paths, read)[1]
+def _skip(
+    root: Root, paths: Sequence[str], read: Callable[[str], str | None], missing: frozenset[str]
+) -> str:
+    """Why `root`, given its own paths, is skipped, or "": its tool's own check, then its
+    tool missing from the job's PATH."""
+    if root.tool == "maven":
+        skip = maven_skip(root, paths, read)
+    elif root.tool == "gradle":
+        skip = gradle_skip(root, paths, read)
+    else:
+        skip = sbt_skip(root, paths, read)
+    if not skip and root.tool in missing:
+        skip = f"{root.tool} is not installed for the tier; LOOM_CODE_SCIP_JVM_BIN_DIR"
+    return skip
 
 
-def _reactor(
-    root: Root, paths: Sequence[str], read: Callable[[str], str | None]
-) -> tuple[set[str], set[str]]:
-    """The directories under `root` that hold a tracked pom.xml, and those of its default
-    reactor (`reactor_dirs`)."""
+def _pom_dirs(root: Root, paths: Sequence[str]) -> set[str]:
+    """The directories under `root` that hold a tracked pom.xml."""
     top = "" if root.dir == "." else root.dir + "/"
-    poms = {
+    return {
         d or "."
         for d, _, base in (path.rpartition("/") for path in paths if path.startswith(top))
         if base == "pom.xml"
     }
+
+
+def reactor_dirs(root: Root, poms: set[str], read: Callable[[str], str | None]) -> set[str]:
+    """The directories of `root`'s default reactor: `root.dir`, and each directory in
+    `poms` (`_pom_dirs(root, paths)`) that a reached pom names through `modules/module` or
+    Maven 4's `subprojects/subproject`, never through `profiles`. An entry names a
+    directory, or a pom file whose directory counts, relative to the pom that lists it;
+    one outside the root or without a tracked pom.xml is left out, and a pom that does not
+    parse, or cannot be read, lists nothing."""
     reactor, todo = {root.dir}, [root.dir]
     while todo:
         d = todo.pop()
@@ -223,15 +248,15 @@ def _reactor(
             if name in poms and name not in reactor:
                 reactor.add(name)
                 todo.append(name)
-    return poms, reactor
+    return reactor
 
 
 def reactor_langs(root: Root, paths: Sequence[str], read: Callable[[str], str | None]) -> set[str]:
     """The languages ("java", "scala") of the sources outside resources whose deepest pom
     directory under the root is in its default reactor (`reactor_dirs`): `langs` prints
-    them, and `maven_skip` skips a root where they are empty. A path outside the root
-    walks up to the top and so never reaches a directory of its reactor."""
-    poms, reactor = _reactor(root, paths, read)
+    them, and `maven_skip` skips a root where they are empty."""
+    poms = _pom_dirs(root, paths)
+    reactor = reactor_dirs(root, poms, read)
     langs: set[str] = set()
     for path in paths:
         if not is_source(path) or is_kotlin(path):  # Kotlin is not indexed under Maven
@@ -362,6 +387,60 @@ def gradle_skip(root: Root, paths: Sequence[str], read: Callable[[str], str | No
     return ""
 
 
+def sbt_version(text: str) -> str | None:
+    """The `sbt.version` a project/build.properties pins, read as Java properties
+    (`property_value`) and stripped of surrounding whitespace; None when it pins none."""
+    v = property_value(text, "sbt.version")
+    return v.strip() if v is not None else None
+
+
+def sbt_compiles(root: Root, path: str) -> bool:
+    """Whether the sbt `root`'s build indexes the source at `path`: Scala outside
+    `src/<set>/resources/` and the root's `project/`, the meta-build, which the harness
+    does not convert. SemanticDB is on for scalac alone, so Java in an sbt build is not
+    indexed."""
+    return (
+        path.lower().endswith(".scala")
+        and not is_resource(path)
+        and not relative(root.dir, path).startswith("project/")
+    )
+
+
+def sbt_skip(root: Root, paths: Sequence[str], read: Callable[[str], str | None]) -> str:
+    """Why the sbt `root`, given its own paths, is skipped, or "": the sbt its
+    project/build.properties pins (`sbt_pin_skip`), then a root that owns a source but
+    none its build indexes (`sbt_compiles`: Java alone, or Scala only in the meta-build).
+    A root that pins no sbt builds on the tier's launcher."""
+    text = read(f"{'' if root.dir == '.' else root.dir + '/'}project/build.properties")
+    v = sbt_version(text) if text is not None else None
+    if v is not None and (skip := sbt_pin_skip(v)):
+        return skip
+    if any(map(is_source, paths)) and not any(sbt_compiles(root, path) for path in paths):
+        return "no Scala source outside project/ and resources; Java under sbt is not indexed"
+    return ""
+
+
+def sbt_pin_skip(v: str) -> str:
+    """Why a root that pins sbt `v` is skipped, or "": `v` is not 1.x, is older than
+    SBT_FLOOR, or does not read as a release. A pre-release of SBT_FLOOR (`1.9.0-RC1`)
+    counts as older: it comes before the release."""
+    if len(v) <= SBT_PIN_CHARS:
+        if (major := _SBT_MAJOR.match(v)) is not None and int(major[1]) > 1:
+            return f"sbt {int(major[1])} is not supported"
+        if (release := _SBT_RELEASE.fullmatch(v)) is not None:
+            nums = tuple(map(int, release.groups()[:3]))
+            if nums < SBT_FLOOR or (nums == SBT_FLOOR and release[4]):
+                floor = ".".join(map(str, SBT_FLOOR))
+                return f"sbt {v} is older than {floor}, the first sbt that runs on JDK 21"
+            return ""
+    return f"unreadable sbt.version {v[:SBT_PIN_CHARS]!r}"
+
+
+def missing_tools(listed: str) -> frozenset[str]:
+    """The build tools `--missing` names, comma-separated: those not on the job's PATH."""
+    return frozenset(filter(None, listed.split(",")))
+
+
 # root rules: end
 
 
@@ -484,12 +563,14 @@ def is_build_file(root: Root, path: str) -> bool:
     """Whether a change to `path`, which `root` owns, can change what its build compiles:
     for Maven a Maven file (`is_maven_file`); for Gradle a build script, a
     gradle.properties, the wrapper, or a file under `gradle/`, `buildSrc/` or a build the
-    settings file includes."""
+    settings file includes; for sbt an `.sbt` file anywhere under the root, or a file
+    right under its project/ directory, the meta-build (build.properties, plugins, build
+    code)."""
     if root.tool == "maven":
         return is_maven_file(path)
-    if root.tool != "gradle":
-        return False
     rel = relative(root.dir, path)
+    if root.tool == "sbt":
+        return rel.endswith(".sbt") or (rel.startswith("project/") and rel.count("/") == 1)
     base = rel.rpartition("/")[2]
     return (
         base.endswith((".gradle", ".gradle.kts"))
@@ -500,12 +581,15 @@ def is_build_file(root: Root, path: str) -> bool:
 
 
 def indexes(root: Root, path: str) -> bool:
-    """Whether the build of `root`, a Maven or Gradle root that builds, can write a
-    document for the source at `path`: for Gradle what `gradle_compiles` names; for Maven
-    Java or Scala outside `src/<set>/resources/`, as `reactor_langs` counts them, since
-    scip-java reads no Kotlin under Maven and Maven copies resources uncompiled."""
+    """Whether the build of `root`, a root that builds, can write a document for the
+    source at `path`: for Gradle what `gradle_compiles` names, for sbt what `sbt_compiles`
+    names; for Maven Java or Scala outside `src/<set>/resources/`, as `reactor_langs`
+    counts them, since scip-java reads no Kotlin under Maven and Maven copies resources
+    uncompiled."""
     if root.tool == "gradle":
         return gradle_compiles(root, path)
+    if root.tool == "sbt":
+        return sbt_compiles(root, path)
     return not is_kotlin(path) and not is_resource(path)
 
 
@@ -1019,7 +1103,7 @@ def _read_roots(file: str) -> dict[str, Root]:
 def _roots(args: argparse.Namespace) -> None:
     paths = _tracked(args)
     with CommitReader(args.repo, args.commit) as reader:
-        roots = find_roots(paths, reader.read)
+        roots = find_roots(paths, reader.read, missing_tools(args.missing))
     records = (
         (
             root.tool,
@@ -1067,8 +1151,10 @@ def _touched(args: argparse.Namespace) -> None:
 
 
 def _langs(args: argparse.Namespace) -> None:
+    # the root's own paths, as find_roots gives maven_skip
+    own = [path for path in _tracked(args) if _under(path, (args.root,))]
     with CommitReader(args.repo, args.commit) as reader:
-        langs = reactor_langs(Root("maven", args.root, ""), _tracked(args), reader.read)
+        langs = reactor_langs(Root("maven", args.root, ""), own, reader.read)
     if langs:
         print(" ".join(sorted(langs)))
 
@@ -1132,6 +1218,9 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--repo", required=True)
     command.add_argument("--commit", required=True)
     command.add_argument("--out", required=True)
+    command.add_argument(
+        "--missing", default="", help="the build tools not on the job's PATH, comma-separated"
+    )
     command.set_defaults(run=_roots)
     command = commands.add_parser("expand", parents=[tracked])
     command.add_argument("--roots", required=True)

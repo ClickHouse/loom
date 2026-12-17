@@ -251,10 +251,11 @@ _GO: _GoContext | None = None
 # The JVM definitions found index-wide, filled by `_jvm_prepass` before any
 # document converts. `_JVM_DEFS` keys the full symbol string (a definition's
 # own scope: two modules may define one chain, and each keeps its own); the
-# chain map serves a reference whose spelling differs from its target's
-# (a Scala reference to a Java definition), resolving to the chain's first
-# definer — the documented ambiguity of a split package. A full symbol two
-# documents name differently is in neither map.
+# chain map serves a reference whose spelling differs from its target's (a
+# Scala reference to a Java definition, a call into another sbt project, whose
+# reference carries the caller's package) and holds only a chain that every
+# definition names alike: no reference picks one of two definers. A full
+# symbol two documents name differently is in neither map.
 _JVM: dict[str, tuple[str, str]] | None = None
 _JVM_DEFS: dict[str, tuple[str, str]] | None = None
 
@@ -576,15 +577,14 @@ def _jvm_scope(rel: str, path_prefix: str = "") -> str:
 def _kotlin_facade(rel: str) -> str:
     """The facade class kotlinc names for a Kotlin file's top-level members: the file name
     without its extension, each character but a letter or an ASCII digit as `_`, the first
-    upper-cased when it is an ASCII letter, or `_` put before a digit, then `Kt`
-    (`main.kt` → `MainKt`, `build-utils.kt` → `Build_utilsKt`, `über.kt` → `überKt`). A
-    facade renamed by `@file:JvmName` is not derivable from the path."""
+    upper-cased, or `_` put before a digit, then `Kt` (`main.kt` → `MainKt`,
+    `build-utils.kt` → `Build_utilsKt`, `über.kt` → `ÜberKt`). A facade renamed by
+    `@file:JvmName` is not derivable from the path."""
     stem = rel.rsplit("/", 1)[-1].rsplit(".", 1)[0]
     name = "".join(ch if ch.isalpha() or ch in "0123456789" else "_" for ch in stem)
     if not name or name[0].isdigit():
         return f"_{name}Kt"
-    head = name[0].upper() if "a" <= name[0] <= "z" else name[0]
-    return f"{head}{name[1:]}Kt"
+    return f"{name[0].upper()}{name[1:]}Kt"
 
 
 def _parse_jvm_chain(
@@ -599,7 +599,9 @@ def _parse_jvm_chain(
     Kotlin with `::`, without the file's facade class of its top-level members (`facade`,
     `_kotlin_facade`) and without a `Companion` after a type, whose members are the
     class's. A companion object's own symbols (its class, its instance field, its
-    constructor) name nothing in the source: None."""
+    constructor) name nothing in the source: None. Scala joins with `.`, without a term
+    entry ending `$package`, the object Scala 3 wraps a file's top-level definitions in:
+    the fast tier names a top-level `def` by the file scope alone."""
     matches = list(_TS_DESC_RE.finditer(descriptor))
     if not matches or "".join(match[0] for match in matches) != descriptor:
         return None
@@ -638,6 +640,8 @@ def _parse_jvm_chain(
             type_name = name
             shape = "class"
             after_type, companion = True, False
+        elif lang == "scala" and term == "." and name.endswith("$package"):
+            continue
         else:
             chain.append(name)
             shape = "field"
@@ -668,11 +672,15 @@ def _jvm_prepass(
     names no row and binds no edge in any file. scip-java writes one for a Kotlin
     top-level `private val` that each file of a package declares, which it names under
     the package, and for one name in two subprojects of a Gradle build without a
-    `group` (the package field `.`)."""
+    `group` (the package field `.`). A chain whose definitions give it different
+    qualified names (the `js` and `jvm` twins of a cross-built sbt module, one name in
+    two Maven modules) is dropped from the chain map: each definition keeps its exact
+    entry, and a reference spelled apart from all of them binds no edge."""
     names = _kind_names(scip_pb2)
     out: dict[str, tuple[str, str]] = {}
     exact: dict[str, tuple[str, str]] = {}
     ambiguous: set[str] = set()
+    split: set[str] = set()
     for doc in _stream_documents(data, scip_pb2, skips=skips):
         scope = _jvm_scope(doc.relative_path, path_prefix)
         lang = _jvm_lang(doc.relative_path)
@@ -692,12 +700,14 @@ def _jvm_prepass(
             if chain is None:
                 continue
             entry = (scope + "::" + chain[0], table.get(occ.symbol, chain[1]))
-            out.setdefault(parts[4], entry)
+            if out.setdefault(parts[4], entry)[0] != entry[0]:
+                split.add(parts[4])
             if exact.setdefault(occ.symbol, entry)[0] != entry[0]:
                 ambiguous.add(occ.symbol)
     for symbol in ambiguous:
         del exact[symbol]
-        out.pop(symbol.split(" ", 4)[4], None)
+    for descriptor in split:
+        del out[descriptor]
     return out, exact
 
 
@@ -755,8 +765,8 @@ def _parse_jvm_symbol(symbol: str) -> tuple[str, str, str] | None:
     """A maven-scheme symbol through the maps the prepass built: (qualified
     name, kind, signature). The exact map keys the full symbol string — a
     definition's own scope; the chain map serves a reference whose spelling
-    differs from its target's (a Scala reference to a Java definition),
-    resolving to the chain's first definer. The signature IS the chain —
+    differs from its target's (a Scala reference to a Java definition), where
+    every definition of the chain names it alike. The signature IS the chain —
     never the module's coordinate or version: symbol ids hash the qualified
     name with the normalized signature, and an id embedding the version
     would tombstone every unchanged file's row on a pom bump and drop its

@@ -25,8 +25,9 @@ from server.auth.aliases import lowered, subject_aliases
 from server.auth.claim_codes import CLAIMED_TAG
 from server.auth.grant_claims import account_change, retention_clauses_change
 from server.auth.sharing import PERSONAL_ALIAS, is_collection, is_personal
-from server.core import grant_cache
+from server.core import grant_cache, request_work
 from server.core.ch import CHClient, get_client
+from server.core.ch_params import none_of
 from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import (
@@ -64,6 +65,7 @@ from server.identity.app import (
     registration,
     retention_stamp,
 )
+from server.identity.app.policy_gate import gate_row
 from server.identity.domain import join_policy as _jp
 from server.identity.domain.account_ties import owner_moved
 from server.identity.store import grants as grants_repo
@@ -80,7 +82,7 @@ from server.knowledge.app.sources import (
 from server.knowledge.domain.legal_holds import HoldsUnreadable, unreadable_message
 from server.memory.app import namespace_retrieval_defaults as _rd
 from server.memory.domain import code_change, curator, review_policy
-from server.observability import audit, budget
+from server.observability import audit, budget, degradations
 from server.observability.budget_shape import note_budget_shape
 from server.operations.base import Role, grant_rank
 
@@ -740,6 +742,13 @@ def _reactivated(existing: dict[str, Any] | None, row: dict[str, Any]) -> dict[s
     return existing if existing.get("contact_email") else None
 
 
+async def _refuse_taken_name(input: NamespaceRegisterInput, caller: str, ch: Any) -> None:
+    """Refuse a first registration of a name single sign-on reserves or one in use."""
+    refuse_sso_name(input.namespace)
+    if await registration.refused_as_in_use(input.org, input.namespace, ch=ch):
+        raise await registration.not_admin_error(input.org, input.namespace, caller)
+
+
 async def handle_namespace_register(
     input: NamespaceRegisterInput,
 ) -> NamespaceRegisterOutput:
@@ -761,6 +770,11 @@ async def handle_namespace_register(
             await require_admin_of_existing(
                 existing, input.org, input.namespace, caller, visibility=input.visibility
             )
+            # The check admitted the caller on this namespace: its history rules judge the
+            # update before a row is written, and the call's ledger row is filed there. A
+            # first registration admits the caller on no namespace and asks none.
+            request_work.note_row_namespace(input.org, input.namespace)
+            await gate_row("namespace.register")
             if owner_moved(existing, input.owner_email):
                 # The account's login signs in as its owner, and the claim cap ties the
                 # owner to the email: neither may move to someone else here.
@@ -771,9 +785,7 @@ async def handle_namespace_register(
                     "which ends its grants and its login."
                 )
         else:
-            refuse_sso_name(input.namespace)
-            if await registration.refused_as_in_use(input.org, input.namespace, ch=ch):
-                raise await registration.not_admin_error(input.org, input.namespace, caller)
+            await _refuse_taken_name(input, caller, ch)
 
         await _refuse_foreign_inboxes(input)
         await _refuse_warm_days_without_a_volume(input, ch)
@@ -908,13 +920,26 @@ async def _document_rules_set(
 
 
 async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutput:
-    from server.auth.context import collection_clause
+    from server.auth.context import collection_clause, restricted_namespaces_hidden_from
+    from server.code.domain.index.repos import derived_once
 
+    # A restricted namespace shows only to whom its gate admits at viewer, org and
+    # platform admins included. Asked first, so with the restricted set unread nothing
+    # else is read.
+    with derived_once():  # the gate is asked of each restricted namespace
+        hidden = await restricted_namespaces_hidden_from(input.org)
+    if hidden == ["*"]:
+        # The answer lists no namespace; the note tells it from a filter nothing matches.
+        degradations.partial("identity", "restricted_unread")
+        return NamespaceListOutput(rows=[])
     # A collection shows only to whom its grants reach, org admins included;
     # a platform admin sees every one.
     collections_where, params = await collection_clause(input.org)
-    where = ["org = {org:String}" + collections_where]
-    params.update({"org": input.org, "lim": input.limit + 1})
+    # Always bound, the empty list included, so a list that fits one parameter adds no
+    # second statement text.
+    not_hidden, bound = none_of("namespace", hidden, "ns_hidden")
+    where = ["org = {org:String}" + collections_where, not_hidden]
+    params.update({"org": input.org, "lim": input.limit + 1, **bound})
     scope = ("namespace.list", input.org, str(input.active_only), *input.tags)
     if input.cursor:
         where.append("namespace > {after:String}")
@@ -1421,12 +1446,13 @@ async def handle_namespace_browse(
             # LIMIT: whether a row (or a page's other rows) comes back must not spell out
             # a summary the caller may not see. Unknown restrictions match none.
             if hidden is not None:
+                not_hidden, bound = none_of("n.namespace", sorted(hidden), "hidden")
                 match.append(
                     "(toString(n.visibility) = 'public' "
-                    "AND n.namespace NOT IN {hidden:Array(String)} "
+                    f"AND {not_hidden} "
                     f"AND n.namespace IN ({namespace_guides.SUMMARY_MATCH_SQL}))"
                 )
-                params["hidden"] = sorted(hidden)
+                params.update(bound)
             where.append("(" + " OR ".join(match) + ")")
             params["q"] = input.query
         if input.kinds:

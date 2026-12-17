@@ -5,7 +5,7 @@ from datetime import datetime
 
 import pytest
 
-from server.core import pg_lease
+from server.core import content_deliveries, pg_lease
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.hashing import sha256_value
 from server.memory.domain.refusals import fingerprint
@@ -148,8 +148,14 @@ async def test_native_committed_history_delivers_after_point_deletion_but_not_er
     async def transaction():
         yield conn
 
+    autocommitted: list[str] = []
+
+    async def execute(sql, *args):
+        autocommitted.append(sql.split(" (")[0])
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(pg, "execute", execute)
     rows = [build_memory_version_row(_row(value="retired copper lark"))]
 
     async def publish():
@@ -190,6 +196,10 @@ async def test_native_committed_history_delivers_after_point_deletion_but_not_er
                 else:
                     await refusals.insert_content_rows(ch, table, [raw])
             assert ch.inserts == []
+        # Each refused content send opened its content delivery row and discarded it.
+        opened = "INSERT INTO loom.content_deliveries"
+        discarded = "DELETE FROM loom.content_deliveries WHERE"
+        assert autocommitted == [opened, discarded] * len(tables)
     else:
         await refusals.check_postgres(conn, rows)
 
@@ -299,14 +309,23 @@ async def test_native_retirement_rechecks_on_its_only_connection(
         finally:
             borrowed = False
 
+    autocommitted = []
+
+    async def execute(sql, *args):
+        # The content delivery row opens on a connection of its own, never beside it.
+        assert not borrowed
+        autocommitted.append(sql)
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(pg, "execute", execute)
     monkeypatch.setattr(pg_memory, "heads_by_keys", durable)
     monkeypatch.setattr(pg_memory, "heads_on_connection", current)
     ch = CH(None)
     acknowledged = await insert_embedding_rows([vector(head)], ch=ch)
     assert not ch.inserts
     assert len(acknowledged) == len(ch.deletes) == int(not durable_present and not current_present)
+    assert autocommitted == [content_deliveries._OPEN]
 
 
 async def test_a_recalled_heads_embedding_is_published(monkeypatch):
@@ -343,8 +362,12 @@ async def test_a_recalled_heads_embedding_is_published(monkeypatch):
     async def current(*args, **kwargs):
         return {key: {**stored, "evidence_count": 2, "recall_count": 5}}
 
+    async def execute(*args):
+        return None
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(pg, "execute", execute)
     monkeypatch.setattr(pg_memory, "heads_by_keys", durable)
     monkeypatch.setattr(pg_memory, "heads_on_connection", current)
     row = {

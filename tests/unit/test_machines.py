@@ -24,6 +24,7 @@ pytestmark = pytest.mark.filterwarnings("default")
 ENDPOINT = "http://testserver/oauth/token"
 CI = "https://ci.example"
 _ENSURE_NAMESPACE = agents.ensure_namespace  # the fixture stands in for it
+_JWKS_URI = machines._jwks_uri  # the fixture stands in for it
 
 
 def _key_source(monkeypatch: pytest.MonkeyPatch, pick: Any) -> None:
@@ -703,6 +704,41 @@ def test_a_trust_with_its_keys_address_skips_discovery(bots, monkeypatch) -> Non
     assert r.status_code == 200 and fetched == ["https://keys.example/jwks.json"]
 
 
+def test_a_discovery_redirect_to_another_host_is_not_followed_and_a_keys_address_asks_none(
+    bots, monkeypatch
+) -> None:
+    """Fails when a discovery document that answers a redirect to another host is read
+    there, or when a trust with its keys address sends a discovery request at all."""
+    import httpx
+
+    from server.clients import _http
+
+    asked: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked.append(str(request.url))
+        if len(asked) == 1:
+            return httpx.Response(307, headers={"Location": "https://elsewhere.example/doc"})
+        # What the other host would answer: a document that names the trust's issuer.
+        doc = {"issuer": CI, "jwks_uri": "https://elsewhere.example/keys"}
+        return httpx.Response(200, json=doc)
+
+    shared = _http._build(transport=httpx.MockTransport(answer))
+    monkeypatch.setattr(_http, "_client", shared)
+    monkeypatch.setattr(machines, "_jwks_uri", _JWKS_URI)
+    monkeypatch.setattr(machines, "_discovered", {})
+    c = TestClient(oauth_app())
+    try:
+        r = _exchange(c, _ci_token(bots, agent_id="a1"), client_id="fleet")
+        assert r.json()["error"] == "temporarily_unavailable"
+        assert asked == [f"{CI}/.well-known/openid-configuration"]
+        bots["registered"]["fleet"]["jwks_uri"] = "https://keys.example/jwks.json"
+        r = _exchange(c, _ci_token(bots, agent_id="a1"), client_id="fleet")
+        assert r.status_code == 200 and len(asked) == 1
+    finally:
+        asyncio.run(shared.aclose())
+
+
 @pytest.mark.parametrize("raw", [False, True])
 def test_unreadable_keys_refuse_without_naming_their_address(bots, monkeypatch, raw) -> None:
     """`/oauth/token` answers without a token: the keys' URL and the network error
@@ -723,17 +759,38 @@ def test_unreadable_keys_refuse_without_naming_their_address(bots, monkeypatch, 
 
 def test_a_release_rewrites_each_bot_under_its_claim(monkeypatch) -> None:
     # A disable or replace landing between the read and the save must not be
-    # written back over (a disabled bot saved active again).
+    # written back over (a disabled bot saved active again): the row is read under
+    # the bot's claim, and the write carries the state and the writer it holds.
     from contextlib import asynccontextmanager
 
     from server.auth import grant_claims
 
     steps: list[str] = []
-    bot = {"name": "triage", "ns_roles": [("team-a", "writer"), ("team-b", "viewer")]}
+    bot = {  # the saved row of a disabled bot
+        "name": "triage",
+        "org": "acme",
+        "ns_roles": [("team-a", "writer"), ("team-b", "viewer")],
+        "public_keys": "",
+        "issuer": "",
+        "audience": "",
+        "claims": {},
+        "agent_claim": "",
+        "jwks_uri": "",
+        "max_token_s": 3600,
+        "max_agents": 1000,
+        "max_access_token_s": 3600,
+        "active": 0,
+        "updated_by": "admin:ops",
+    }
 
     class _CH:
         async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
             return [{"name": "triage"}]
+
+        async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+            assert "active = 1" not in sql  # the disabled bot's row is read too
+            steps.append("read")
+            return dict(bot)
 
     @asynccontextmanager
     async def held(name: str) -> Any:
@@ -741,19 +798,19 @@ def test_a_release_rewrites_each_bot_under_its_claim(monkeypatch) -> None:
         yield
         steps.append(f"release {name}")
 
-    async def get(name: str, **kw: Any) -> Any:
-        steps.append("read")
-        return dict(bot)
-
-    async def save(m: Any, **kw: Any) -> None:
-        steps.append(f"write {m['ns_roles']}")
+    async def save(m: Any, *, by: str, active: bool, ch: Any) -> None:
+        steps.append(f"write {m['ns_roles']} by {by} active {active}")
 
     monkeypatch.setattr(grant_claims, "bot_change", held)
-    monkeypatch.setattr(machines, "get", get)
     monkeypatch.setattr(machines, "save", save)
-    names = asyncio.run(machines.forget_namespace("acme", "team-a", "root", ch=_CH()))
+    names = asyncio.run(machines.forget_namespace("acme", "team-a", ch=_CH()))
     assert names == ["triage"]
-    assert steps == ["hold triage", "read", "write [('team-b', 'viewer')]", "release triage"]
+    assert steps == [
+        "hold triage",
+        "read",
+        "write [('team-b', 'viewer')] by admin:ops active False",
+        "release triage",
+    ]
 
 
 def test_a_control_planes_per_agent_token_is_taken_as_issued(bots, monkeypatch) -> None:

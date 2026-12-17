@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -29,7 +30,7 @@ from server.identity.app import namespace_classification as nc
 from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, FieldBoundCH, LocalCH, ddl
 from tests.unit.nesting_transports import Transports, wire
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -211,6 +212,43 @@ async def test_a_restricted_namespace_the_caller_may_not_read_is_left_out(
     assert pages == [["ann", "boss"], ["dan", "vic"]]
     assert _ONLY_IN_VAULT.isdisjoint(subject for listed in pages for subject in listed)
     assert degradations.current() == []
+
+
+# 1,100 more restricted namespaces of 64 characters each, nobody's token naming one: with
+# `vault`, more names than one parameter carries. Each has an owner and a member who hold
+# no other membership.
+_MANY_RESTRICTED = (
+    "INSERT INTO loom.namespaces (org, namespace, owner_email, classification, active,"
+    " created_at, updated_at)"
+    " SELECT 'o', concat('r', leftPad(toString(number), 63, '0')),"
+    " concat('owner-', toString(number)), 'restricted', 1, now(), now() FROM numbers(1100)",
+    "INSERT INTO loom.namespace_grants (org, namespace, subject, role, status, granted_by,"
+    " pending_role, version)"
+    " SELECT 'o', concat('r', leftPad(toString(number), 63, '0')),"
+    " concat('member-', toString(number)), 'viewer', 'active', 'cy', NULL, 1 FROM numbers(1100)",
+)
+
+
+@needs_clickhouse
+async def test_more_restricted_namespaces_than_one_parameter_carries_are_all_left_out(
+    handler_client: _Recording, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """1,101 restricted namespaces the gate refuses a `*` claim, their names longer
+    together than one parameter may be, on a client that refuses a longer parameter:
+    the listing holds the four subjects of the standard namespaces and `total` counts
+    them. No owner or member of a restricted namespace is listed, the first name's and
+    the last's included. Fails when a statement binds the list whole, and when one binds
+    part of it."""
+    client = FieldBoundCH(tmp_path, *_ROWS, *_MANY_RESTRICTED)
+    directory_client = LocalCH(*_ROWS, *_MANY_RESTRICTED)
+    monkeypatch.setattr(admin_users, "get_client", lambda: client)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: directory_client)
+
+    out = await _users(_caller("boss", "*"))
+    assert _memberships(out) == _OUTSIDE_VAULT
+    assert (out.total, out.total_pending_elevations) == (4, 0)
+    # the subjects, their count, their memberships, their last activity, their contacts
+    assert client.statements == 5
 
 
 @needs_clickhouse

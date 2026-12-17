@@ -36,7 +36,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Container, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.auth import authz, machines
 from server.auth.context import current_auth
@@ -114,6 +114,7 @@ from server.knowledge.domain import source_controls as controls_domain
 from server.knowledge.domain import source_exclusions as exclusions
 from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain import sources as domain
+from server.knowledge.domain import store_check as check_domain
 from server.knowledge.domain.assigned_source import (
     AssignedSourceConfig,
     AssignedSourceRefused,
@@ -144,6 +145,7 @@ from server.knowledge.store import source_governance as gov_store
 from server.knowledge.store import source_requests as request_markers
 from server.knowledge.store import source_rules as rules_store
 from server.knowledge.store import sources as store
+from server.knowledge.store import store_check as check_store
 from server.knowledge.store.source_retirements import REMOVED
 from server.memory.app import decision_lineage
 from server.memory.app.provenance import writer_actor
@@ -151,6 +153,9 @@ from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.operations.base import Role
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.knowledge.app.source_controls import GovernanceView
 
 log = logging.getLogger(__name__)
 
@@ -963,12 +968,18 @@ async def handle_knowledge_source_list(
     viewer = _WorkerViewer(caller)
     now = utc_now()
     titles: dict[str, str | None] = {}
+    # Before the entries: a Slack source's notice names its retention and reaction.
+    views = await _governance(input.org, input.namespace, found, states)
     for s in found:
         owned, details = await _source_access(s, caller)
         assigned, assignment = _assignment(s)
         registration = await _worker_registration(s, viewer, states.get(s.name))
         excluded = _exclusions(s, lists.get(s.name))
-        slack = await slack_sources.listed(s, states.get(s.name), titles) if details else {}
+        slack = (
+            await slack_sources.listed(s, states.get(s.name), titles, views.get(s.name))
+            if details
+            else {}
+        )
         entries.append(
             KnowledgeSourceEntry(
                 name=s.name,
@@ -1000,7 +1011,7 @@ async def handle_knowledge_source_list(
         )
     await _count_withheld(input.org, input.namespace, found, entries)
     await legal_holds.fill_sources(input.org, input.namespace, entries)
-    await _fill_governance(input.org, input.namespace, found, entries, states)
+    _fill_governance(found, entries, views)
     await _fill_cascades(input.org, input.namespace, found, entries)
     return KnowledgeSourceListOutput(
         accepts_sources=await _source_refusal(input.org, input.namespace) is None,
@@ -1011,24 +1022,29 @@ async def handle_knowledge_source_list(
     )
 
 
-async def _fill_governance(
+async def _governance(
     org: str,
     namespace: str,
     found: list[KnowledgeSource],
-    entries: list[Any],
     syncs: Mapping[str, Mapping[str, str]] | None = None,
-) -> None:
-    """Each served source's retention and exclusion rule fields, from its controls, acting
-    changes, governance row, rules and sync state (`syncs`, the caller's read; read here
-    when None): four statements and the namespace's retention, whatever the count. One
-    admin check: every pending change field and the rules show to an admin only. A source
-    whose retention or rules cannot be read shows blocked."""
+) -> dict[str, GovernanceView]:
+    """Each served source's governance view, from its controls, acting changes,
+    governance row, rules and sync state (`syncs`, the caller's read; read here when
+    None): four statements and the namespace's retention, whatever the count. One admin
+    check: every pending change field and the rules show to an admin only."""
     from server.knowledge.app import source_controls  # it imports this module
 
     if not any(domain.served(s) for s in found):
-        return
+        return {}
     admin = await source_controls.is_admin(org, namespace)
-    views = await source_controls.governance_views(org, namespace, found, admin=admin, syncs=syncs)
+    return await source_controls.governance_views(org, namespace, found, admin=admin, syncs=syncs)
+
+
+def _fill_governance(
+    found: list[KnowledgeSource], entries: list[Any], views: Mapping[str, GovernanceView]
+) -> None:
+    """Each served source's retention, reaction and exclusion rule fields from its view;
+    a source whose retention or rules cannot be read shows blocked."""
     for src, entry in zip(found, entries, strict=True):
         view = views.get(src.name)
         if view is None:
@@ -1136,7 +1152,13 @@ async def handle_knowledge_source_inspect(
         registration = await _worker_registration(src, viewer, states.get(src.name), resources=True)
         lists = await exclusion_store.read(src.org, src.namespace, [src.name])
         excluded = _exclusions(src, lists.get(src.name))
-        slack = await slack_sources.listed(src, states.get(src.name), {}) if details else {}
+        read = details or domain.is_worker_source(src)  # whether `states` was read above
+        views = await _governance(src.org, src.namespace, [src], states if read else None)
+        slack = (
+            await slack_sources.listed(src, states.get(src.name), {}, views.get(src.name))
+            if details
+            else {}
+        )
         output = KnowledgeSourceInspectOutput(
             name=src.name,
             kind=_wire_kind(src),
@@ -1225,8 +1247,7 @@ async def handle_knowledge_source_inspect(
             # current, which its administrators read. After the titles, as an owner's.
             output.permission_evidence = _permission_evidence(plan, src)
         await _fill_decisions(src, output)
-        read = details or domain.is_worker_source(src)  # whether `states` was read above
-        await _fill_governance(src.org, src.namespace, [src], [output], states if read else None)
+        _fill_governance([src], [output], views)
         return output
 
 
@@ -1312,7 +1333,9 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
         return await add(input, name=name, kind=kind, config=config, items=items, sent=sent)
     await _require_source_admin(input.org, input.namespace)
     # Before any Slack request: the notice is what the person must post first.
-    await slack_sources.require_attested(input, kind, backfill)
+    await slack_sources.require_attested(
+        input, kind, backfill, retention_days=_retention_days(controls)
+    )
     if not input.credential.strip():
         raise ValidationError("a credential is required", code="CREDENTIAL_REFUSED")
     await _require_source_namespace(input.org, input.namespace)
@@ -1346,7 +1369,9 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
     )
     src = _with_credential(src, input.credential)
     _require_governable_add(src, controls, rules)
-    shown = await slack_sources.add_answer(input, src, probe, initial, backfill)
+    shown = await slack_sources.add_answer(
+        input, src, probe, initial, backfill, retention_days=_retention_days(controls)
+    )
     out = KnowledgeSourceAddOutput(
         name=name,
         kind=kind,
@@ -1389,6 +1414,11 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
     return out
 
 
+def _retention_days(controls: tuple[controls_domain.Controls, str] | None) -> int:
+    """The retention an add starts the source with, as its notice names it; 0 for none."""
+    return controls[0].retention_days if controls is not None else 0
+
+
 def _add_rules(input: KnowledgeSourceAddInput, name: str, kind: str) -> list[Rule]:
     """The exclusion rules an add sets, parsed before any probe: in force before the
     source's first sync pass. A document rule is refused (a new source holds no document
@@ -1414,11 +1444,17 @@ def _add_rules(input: KnowledgeSourceAddInput, name: str, kind: str) -> list[Rul
 
 
 async def _require_rules_checkable(kind: str, rules: Sequence[Rule], credential: str) -> None:
-    """A recording source's participant rule needs a credential that reads attendees."""
-    if kind == "recording" and any(r.kind == "participant" for r in rules):
+    """A recording source's participant rule needs a credential that reads attendees, a
+    Slack source's by email or name the scopes that read them."""
+    people = [r for r in rules if r.kind == "participant"]
+    if kind == "recording" and people:
         from server.knowledge.app import source_rules  # it imports this module
 
         await source_rules.require_participants_readable(credential)
+    if kind == "slack" and people:
+        from server.knowledge.app import slack_sources  # it imports this module
+
+        await slack_sources.require_rule_scopes(credential, people)
 
 
 def _require_governable_add(
@@ -1487,14 +1523,17 @@ async def _insert_add_controls(
 def _add_controls(
     input: KnowledgeSourceAddInput, name: str, kind: str
 ) -> tuple[controls_domain.Controls, str] | None:
-    """The controls an add sets, its `retention` and `recording_links`, validated before
+    """The controls an add sets, its `retention` (follow-the-store included: a new source
+    stores nothing to check, so it is on at once) and `recording_links`, validated before
     any probe (a dry run validates and writes nothing), with the scope it sent; None when
     it sets nothing. A crawl or connected source keeps its copies elsewhere and takes
     none."""
     if input.recording_links and kind != "recording":
         raise BadConfigError("recording_links applies to a recording source")
     asked = input.retention
-    retention = asked is not None and bool(asked.retention_days or asked.retention_scope)
+    retention = asked is not None and bool(
+        asked.retention_days or asked.retention_scope or asked.follow_store
+    )
     if not retention and not input.recording_links:
         return None
     if input.credential_mode in ("crawl", "connected"):
@@ -1502,7 +1541,9 @@ def _add_controls(
     blank = controls_domain.StoredControls(controls_domain.defaults(kind, ""), "")
     controls, raw_scope = blank.controls, ""
     if asked is not None and retention:
-        request = controls_domain.RetentionRequest(asked.retention_days, asked.retention_scope)
+        request = controls_domain.RetentionRequest(
+            asked.retention_days, asked.retention_scope, asked.follow_store or None
+        )
         controls = controls_domain.merge(kind, blank, request)
         raw_scope = asked.retention_scope or ""
     if controls.retention_days and kind not in controls_domain.RETENTION_KINDS:
@@ -1990,8 +2031,11 @@ async def _source_to_update(input: KnowledgeSourceUpdateInput) -> KnowledgeSourc
     """The source an update names, refused first when it is sent an option of another
     kind, whatever else it asks."""
     src = await _source_or_404(input.org, input.namespace, input.name)
-    if src.kind != "slack" and (input.members_notified is not None or input.read_again):
-        raise BadConfigError("members_notified and read_again: options of a slack source")
+    slack_only = (input.members_notified, input.optout_reaction)
+    if src.kind != "slack" and (any(v is not None for v in slack_only) or input.read_again):
+        raise BadConfigError(
+            "members_notified, read_again and optout_reaction: options of a slack source"
+        )
     return src
 
 
@@ -2387,17 +2431,21 @@ async def _drop_governance(
     controls row of the live id written back to the defaults under the nil id (which
     stops a running governance leg before its next batch), each active rule written
     `removed` and blanked, and the governance rows reset keeping their `unsettled` ids
-    plus the changes just cancelled. Answers {name: ids cancelled}, whose
-    candidates the caller cancels after the lease. The caller holds the sources lease."""
+    plus the changes just cancelled. A recording source's store check row is written
+    empty, and its follow-mode id, its check's id and the id of the check that one
+    replaced join those ids. Answers {name: ids cancelled}, whose candidates the caller
+    cancels after the lease. The caller holds the sources lease."""
     served = [s for s in srcs if domain.served(s)]
     if not served:
         return {}
     names = [s.name for s in served]
+    recordings = [s.name for s in served if s.kind == "recording"]
     with sequential_reads():
         controls = await controls_store.read_controls(org, namespace, names)
         pending = await controls_store.read_changes(org, namespace, names, states=("pending",))
         states = await gov_store.read_states(org, namespace, names)
         rules = await rules_store.read_active(org, namespace, names)
+        checks = await check_store.read_checks(org, namespace, recordings) if recordings else {}
     by_name = {s.name: s for s in served}
     cancelled: dict[str, list[str]] = {}
     change_rows: list[dict[str, Any]] = []
@@ -2423,7 +2471,19 @@ async def _drop_governance(
         for s in served
         if (kept := controls.get(s.name)) is not None and str(kept.get("source_id")) == s.source_id
     ]
+    emptied: dict[str, check_store.StoredCheck] = {}
+    for s in served:
+        own, stored = controls.get(s.name), checks.get(s.name)
+        if own is not None and str(own.get("source_id")) == s.source_id and own.get("follow_store"):
+            cancelled.setdefault(s.name, []).append(check_domain.follow_change_id(s.source_id))
+        if stored is not None and stored.source_id == s.source_id:
+            emptied[s.name] = check_store.StoredCheck("", "")
+            ran = check_domain.decode(stored.source_id, stored.detail, source_id=s.source_id)
+            if ids := [i for i in (ran.check_id, ran.replaces) if i]:
+                cancelled.setdefault(s.name, []).extend(ids)
     governed = {s.name for s in blanks} | set(cancelled) | set(states)
+    if emptied:
+        await check_store.write_checks(org, namespace, emptied)
     if change_rows:
         version = await controls_store.change_next_version(org, namespace)
         await controls_store.insert_changes([{**r, "version": version} for r in change_rows])
@@ -3022,6 +3082,10 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
             attested["notice_sha256"] = sha256_text(response["notice"])
     if input.read_again:
         attested["read_again"] = domain.channel_ids(input.read_again)  # as the update applied them
+    if (optout := response.get("optout_reaction")) is not None:
+        # The reaction the call stored, '' when cleared; none when it changed nothing. An
+        # emoji name, never a person.
+        attested["optout_reaction"] = optout
     return {
         "org": input.org,
         "namespace": input.namespace,
