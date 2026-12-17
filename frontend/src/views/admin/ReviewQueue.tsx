@@ -227,6 +227,12 @@ function MeetingsTrigger({ probe }: { probe: MeetingsProbe | null }) {
   return probe && count > 0 ? <Tip content={queueTip(probe)}>{trigger}</Tip> : trigger;
 }
 
+/** A tab's waiting count, as the sidebar's badge read it on the same load; none when it is
+ *  unknown or 0. */
+function Waiting({ n }: { n: number | null | undefined }) {
+  return n ? <span className="tabular-nums">{n.toLocaleString()}</span> : null;
+}
+
 function isQueueTab(v: string | null): v is QueueTab {
   return v !== null && Object.hasOwn(QUEUE_TABS, v);
 }
@@ -289,6 +295,9 @@ export function ReviewQueue() {
   // showing the one it had meanwhile.
   const [meetingsReviews, setMeetingsReviews] = useState(0);
   const showUpstream = (probedUpstream?.scope === scopeKey && probedUpstream.shown) || upstreamAsked;
+  // The counts the sidebar's badge sums, shown on their tabs; the sidebar clears them on a
+  // namespace switch and counts again after a decision.
+  const badges = useStore((s) => s.adminBadges);
   // The duplicate lists are ADMIN; the tab is there whether or not a pair waits, since its
   // repairs run over the whole namespace. Shown to every role: one below admin sees what it
   // needs there, and nothing is read for it, so the page is always tabbed.
@@ -588,6 +597,7 @@ export function ReviewQueue() {
         <Tabs.TriggersList className="mb-5" aria-label="Review queue">
           <TabTrigger value="conflicts" icon="warning">
             {QUEUE_TABS.conflicts}
+            <Waiting n={badges?.conflicts} />
           </TabTrigger>
           <MeetingsTrigger probe={meetings} />
           {hasLearnings && (
@@ -607,12 +617,15 @@ export function ReviewQueue() {
           )}
           <TabTrigger value="proposals" icon="question">
             {QUEUE_TABS.proposals}
+            <Waiting n={badges?.proposals} />
           </TabTrigger>
           <TabTrigger value="skills" icon="puzzle-piece">
             {QUEUE_TABS.skills}
+            <Waiting n={badges?.skillDrafts} />
           </TabTrigger>
           <TabTrigger value="document_drafts" icon="document">
             {QUEUE_TABS.document_drafts}
+            <Waiting n={badges?.documentDrafts} />
           </TabTrigger>
           <TabTrigger value="duplicates" icon="copy">
             {QUEUE_TABS.duplicates}

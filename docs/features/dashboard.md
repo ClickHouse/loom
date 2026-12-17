@@ -2650,7 +2650,9 @@ meeting's UTC day instead and answers one sentence per transcript of that day
 
 ### The Review queue
 
-The Review queue's tabs, in tab-bar order:
+The Review queue's tabs, in tab-bar order. **Conflicts**, **Proposals**, **Skills** and
+**Document drafts** show how many wait, from the counts the rail's Review queue badge
+adds up, and no number at 0 or before the counts are read.
 
 - **Conflicts**: pairs of memories that disagree, each with a suggested decision on
   request, except a sensitive one.
