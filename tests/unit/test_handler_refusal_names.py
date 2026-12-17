@@ -23,7 +23,6 @@ from typing import Any
 
 import pytest
 from fastapi import HTTPException
-from pydantic import BaseModel
 
 import server.auth.authz as authz
 import server.auth.bearer as bearer_mod
@@ -33,7 +32,6 @@ from server.auth import delegation
 from server.auth.jwt import AuthInfo
 from server.code.app import coverage_watch, search_fanout
 from server.core.errors import AuthInsufficientError, register_exception_handler
-from server.core.invisible_chars import strip_invisible
 from server.core.listed_names import NAME_NOT_SHOWN, quoted_name, quoted_scope
 from server.erasure.app import speaker_preview, speaker_saga
 from server.identity.api.models_collections import CollectionCreateInput
@@ -62,12 +60,21 @@ from tests.unit.principals import acting_as, principal
 from tests.unit.test_copy_rule_ops import rules  # noqa: F401 — fixture reuse
 from tests.unit.test_copy_rule_preview import preview  # noqa: F401 — fixture reuse
 
-# `wire` serves with the role gate stubbed; the index refusal's case puts it back.
-_AUTHORIZE_OP = member_writes.authorize_op
+# `_AUTHORIZE_OP` is the role gate `wire` stubs, which the index refusal's case puts back;
+# `_REST` is what a name with a line break or a quote mark ends with, and `_SPAN` what a
+# ledger row holds where a quoted span stood.
+from tests.unit.test_refusal_scope_names import (
+    _AUTHORIZE_OP,
+    _MCP_TAIL,
+    _REST,
+    _SPAN,
+    _holds_no_run_of,
+    _holds_nothing_unseen,
+    _Named,
+    _Out,
+)
 
 ORG = "o"
-# What a name with a line break or a quote mark ends with: a ledger row holds none of it.
-_REST = "-rest-of-the-name"
 # A pair of 2,044 characters is the longest plain one an answer lists, so `past-bound` is
 # past the bound only as a pair with the org. `invisible` holds a Hangul filler and a
 # variation selector, which render as nothing.
@@ -86,9 +93,6 @@ _ALL = pytest.mark.parametrize("name_id", sorted(_NAMES))
 # as nothing and with a pair past the bound, so a text that writes the name another way
 # fails on one of them.
 _EACH = pytest.mark.parametrize("name_id", ["line-break", "both-marks", "invisible", "past-bound"])
-# What the ledger row holds where a quoted span stood.
-_SPAN = "'…'"
-_MCP_TAIL = "\n(auth: do not retry unchanged)"
 
 ALICE = AuthInfo(
     subject="alice", org=ORG, namespaces=("n",), roles=(Role.VIEWER,), is_service_account=True
@@ -133,26 +137,6 @@ _CALLS: dict[str, tuple[str, Callable[[str], dict[str, Any]], str, str]] = {
     ),
 }
 _EVERY_CALL = pytest.mark.parametrize("call", sorted(_CALLS))
-
-
-class _Named(BaseModel):
-    org: str = ""
-    namespace: str
-    agent: str = "-"
-
-
-class _Out(BaseModel):
-    ran: bool = True
-
-
-def _holds_no_run_of(text: str, name: str, length: int) -> bool:
-    """Whether `text` holds no `length` characters in a row of `name`."""
-    return len(name) < length or name[:length] not in text
-
-
-def _holds_nothing_unseen(text: str) -> bool:
-    """Whether every character of `text` prints and none renders as nothing."""
-    return text.isprintable() and strip_invisible(text) == text
 
 
 def _row_line(message: str, *names: str) -> str:
