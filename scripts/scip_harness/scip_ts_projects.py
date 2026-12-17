@@ -429,22 +429,20 @@ def _entry_matches(path: str, entry: str) -> bool:
     return p == entry or p.startswith(entry + "/")
 
 
-def _outside_entries(
-    config: Path, directory: Path, checkout: Path, seen: set[Path] | None = None
+def _entries_outside_directory(
+    config: Path,
+    directory: Path,
+    checkout: Path,
+    data: dict[str, Any],
+    seen: set[Path] | None = None,
 ) -> list[str] | None:
-    """Checkout-relative `files`/`include` entries of `config` and the configs
-    it extends that lie outside `directory`, so a change one of them names can
-    be emitted by the project. None when a config cannot be read, so the caller
-    cannot tell which files the project emits."""
+    """`_outside_entries` over already parsed config `data`, for a config whose
+    content comes from another revision or from discovery rather than HEAD."""
     seen = set() if seen is None else seen
     config = Path(os.path.abspath(config))
     if config in seen:
         return []
     seen.add(config)
-    try:
-        data = load_tsconfig(config)
-    except (OSError, ValueError):
-        return None
     checkout = Path(os.path.abspath(checkout))
     directory = Path(os.path.abspath(directory))
     out: list[str] = []
@@ -500,10 +498,51 @@ def _outside_entries(
         base = _extended_config(config, spec) if isinstance(spec, str) else None
         if base is None:
             return None
-        nested = _outside_entries(base, directory, checkout, seen)
+        try:
+            nested_data = load_tsconfig(base)
+        except (OSError, ValueError):
+            return None
+        nested = _entries_outside_directory(base, directory, checkout, nested_data, seen)
         if nested is None:
             return None
         for entry in nested:
+            if entry not in out:
+                out.append(entry)
+    return out
+
+
+def _outside_entries(
+    config: Path, directory: Path, checkout: Path, seen: set[Path] | None = None
+) -> list[str] | None:
+    """Checkout-relative `files`/`include` entries of `config` and the configs
+    it extends that lie outside `directory`, so a change one of them names can
+    be emitted by the project. None when a config cannot be read, so the caller
+    cannot tell which files the project emits."""
+    seen = set() if seen is None else seen
+    config = Path(os.path.abspath(config))
+    if config in seen:
+        return []
+    try:
+        data = load_tsconfig(config)
+    except (OSError, ValueError):
+        return None
+    return _entries_outside_directory(config, directory, checkout, data, seen)
+
+
+def _member_outside_entries(checkout: Path, member: str, known: list[str]) -> list[str] | None:
+    """Outside entries of every project `member`'s plan indexes and keeps for
+    its merge: its own config and the referenced projects the merge keeps, so
+    an outside change a referenced project emits selects the member."""
+    base = Path(os.path.abspath(checkout))
+    out: list[str] = []
+    for root, _has_references in _walk_references(base, member, set()):
+        config = _indexer_config(base, root)
+        if not _merge_can_keep(base, config, member, known):
+            continue
+        entries = _outside_entries(config, config.parent, base)
+        if entries is None:
+            return None
+        for entry in entries:
             if entry not in out:
                 out.append(entry)
     return out
@@ -948,9 +987,26 @@ def select_projects_for_delta(
     ):
         return list(projects)
     outside: dict[str, list[str] | None] | None = None
+    base: Path | None = None
     if checkout is not None:
         base = Path(os.path.abspath(checkout))
-        outside = {project: _outside_entries_for_project(base, project) for project in projects}
+        outside = {
+            project: _member_outside_entries(base, project, projects) for project in projects
+        }
+    if outside is not None and base is not None and base_configs:
+        for relpath, base_data in base_configs.items():
+            path = posix_path(relpath)
+            project = next((p for p in projects if path == _member_stop_config(p)), None)
+            if project is None:
+                continue
+            config = _indexer_config(base, project)
+            directory = config.parent
+            previous = _entries_outside_directory(config, directory, base, base_data)
+            current = _outside_entries(config, directory, base)
+            if previous is None or any(entry not in (current or []) for entry in previous):
+                # A config that drops outside coverage can retire a document a
+                # competing emitter used to lose; only the full set rebuilds it.
+                return list(projects)
 
     def covers_outside(project: str, path: str) -> bool:
         if outside is None:

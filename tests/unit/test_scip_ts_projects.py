@@ -1640,6 +1640,57 @@ def test_delta_config_only_rebuild_includes_competing_outside_emitters(
     assert select_projects_for_delta(projects, ["zeta/src/z.ts"], checkout=tmp_path) == ["zeta"]
 
 
+def test_delta_config_drop_rebuilds_competing_emitters(tmp_path: Path) -> None:
+    """alpha and zeta both include ../shared/**/*.ts and resolve `lib` to their
+    own helper; alpha then drops that include (keeping its local files). The
+    overlapping emitters are no longer visible from HEAD alone, yet a full pass
+    switches shared/util.ts to zeta's helper, so the config drop keeps every
+    member in the delta rather than leaving alpha's old shared rows in place."""
+    projects = ["alpha", "zeta"]
+    shared_include = ["src", "../shared/**/*.ts"]
+    alpha_config = {
+        "include": ["src"],
+        "compilerOptions": {"paths": {"lib": ["./lib.ts"]}},
+    }
+    zeta_config = {
+        "include": shared_include,
+        "compilerOptions": {"strict": True, "paths": {"lib": ["./lib.ts"]}},
+    }
+    base_alpha_config = {
+        "include": shared_include,
+        "compilerOptions": {"paths": {"lib": ["./lib.ts"]}},
+    }
+    _write(tmp_path, "alpha/tsconfig.json", json.dumps(alpha_config))
+    _write(tmp_path, "zeta/tsconfig.json", json.dumps(zeta_config))
+    _write(tmp_path, "shared/util.ts", 'import { helper } from "lib";\n')
+    assert select_projects_for_delta(
+        projects,
+        ["alpha/tsconfig.json"],
+        {"alpha/tsconfig.json": base_alpha_config},
+        checkout=tmp_path,
+    ) == ["alpha", "zeta"]
+
+
+def test_delta_follows_a_members_references_for_an_outside_change(tmp_path: Path) -> None:
+    """The root lists alpha and zeta; alpha references ../mid, and only mid
+    includes ../shared/**/*.ts. The plan walks that reference and keeps
+    shared/util.ts from mid, so changing it selects alpha even though mid is
+    not a root member."""
+    projects = ["alpha", "zeta"]
+    _write(
+        tmp_path,
+        "alpha/tsconfig.json",
+        json.dumps({"include": ["src"], "references": [{"path": "../mid"}]}),
+    )
+    _write(tmp_path, "zeta/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(tmp_path, "mid/tsconfig.json", json.dumps({"include": ["../shared/**/*.ts"]}))
+    _write(tmp_path, "shared/util.ts", 'import { helper } from "lib";\n')
+    assert select_projects_for_delta(projects, ["shared/util.ts"], checkout=tmp_path) == ["alpha"]
+    runs, merge = plan_project_runs(tmp_path, ["alpha", "zeta"], projects)
+    assert [run.target for run in runs] == [str(tmp_path / "mid"), "alpha", "zeta"]
+    assert merge == [(0, "alpha"), (1, "alpha"), (2, "zeta")]
+
+
 def test_delta_glob_star_at_component_start_never_consumes_a_leading_dot(
     tmp_path: Path,
 ) -> None:
