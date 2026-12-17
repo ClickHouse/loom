@@ -880,13 +880,14 @@ async def test_the_retention_workers_row_runs_the_sweep_under_its_own_gauge_labe
         run = await registry.worker_spec(name).pass_callable()
     finally:
         pass_context.clear()
-    assert run.deleted == {"expired_scip_rows": 3}  # the job and its two hash rows
+    # the job and its two hash rows; the row's second sweep finds no shipped index
+    assert run.deleted == {"expired_scip_rows": 3, "expired_paths_rows": 0}
     assert await _job(old) is None and await _hashes(old) == {}
     assert await _job(young) is not None and len(await _hashes(young)) == 2
-    assert list(json.loads(ctx.cursor)) == ["expired_scip_rows"]
-    # Read before the delete, under a label of its own: the memory worker's `jobs`
-    # sweeps would overwrite a plain `jobs` reading.
-    assert list(pg_pipeline._sweep_backlogs) == ["jobs:code_scip"]
+    assert list(json.loads(ctx.cursor)) == ["expired_scip_rows", "expired_paths_rows"]
+    # Read before the delete, under a label of each kind's own: the memory worker's
+    # `jobs` sweeps would overwrite a plain `jobs` reading, and so would the other kind.
+    assert list(pg_pipeline._sweep_backlogs) == ["jobs:code_scip", "jobs:code_paths"]
     assert pg_pipeline._sweep_backlogs["jobs:code_scip"][0] > 0
     monkeypatch.setattr(settings, "storage_authority", "clickhouse")
     assert name not in registry.enabled_worker_names()

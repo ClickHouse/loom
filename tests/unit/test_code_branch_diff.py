@@ -1809,8 +1809,8 @@ async def test_provenance_names_only_the_pinned_head(world) -> None:
     def block(commit: str) -> dict[str, Any]:
         return {"commit": commit, "branch": "", "lag_commits": 0, "stale": False}
 
-    common._AS_OF_CACHE.put((ORG, FEATURE), (block("9" * 40), ""))
-    common._AS_OF_CACHE.put((ORG, TRUNK), (block(H[TRUNK]), ""))
+    common._AS_OF_CACHE.put((ORG, FEATURE), (block("9" * 40), "", None))
+    common._AS_OF_CACHE.put((ORG, TRUNK), (block(H[TRUNK]), "", None))
     try:
         out = await branch_diff.handle_code_branch_diff(call())
     finally:

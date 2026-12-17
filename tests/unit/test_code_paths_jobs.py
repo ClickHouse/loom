@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -83,6 +84,7 @@ def test_the_job_store_reads_no_other_namespaces_batches(monkeypatch: pytest.Mon
         payload={"batch_id": batch_id},
         attempts=1,
         token=1,
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
         deadline=0.0,
     )
     monkeypatch.setattr(pg_paths_jobs, "get_client", _Client)
