@@ -417,12 +417,13 @@ async def health(
 ) -> dict[str, object]:
     """Multi-tier health.
 
-    Default response (lightweight; safe for high-frequency liveness
-    probes): pings CH (SELECT 1) and reports overall status. The JSON
-    body always carries the detail; the status code says whether the
-    data plane can serve: 200 when ClickHouse answers, **503 when it
-    does not**, so a probe that reads only the code (Docker's healthcheck,
-    a load balancer, an uptime monitor) sees the outage.
+    The status and alerting answer: pings CH (SELECT 1) and reports overall
+    status. The JSON body always carries the detail; the status code says
+    whether this process's ClickHouse ping answered: 200 when it does, **503
+    when it does not**, so a monitor that reads only the code (an uptime check,
+    a blackbox probe) sees the outage. A full pool fails the ping too, so it is
+    no liveness probe: liveness is `/v1/health/live` and readiness
+    `/v1/health/ready`, which the image's healthcheck reads.
 
     `?include=workers,langfuse,events,embedding_cache,llm_cache,otel,mirrors,postgres,capacity`
     opts in to per-subsystem checks, each reported independently: only `clickhouse` makes

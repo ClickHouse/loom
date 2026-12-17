@@ -1030,9 +1030,11 @@ def _clickhouse_problems(state: HealthState) -> list[Problem]:
             "LOOM_CH_USER. OVERLOADED or BACKEND_TIMEOUT usually means it is up and busy: "
             "every pooled connection of this process is taken (LOOM_CH_POOL_MAXSIZE), or "
             "ClickHouse is slow or short of memory; a DatabaseError whose log line has "
-            "code 202 means ClickHouse already runs its max_concurrent_queries ('Requests "
-            "fail with BACKEND_TIMEOUT or OVERLOADED' in docs/operations/troubleshooting.md). "
-            "This server's log names the error.",
+            "code 202 means ClickHouse is at one of its concurrent-query limits (the "
+            "server's max_concurrent_queries or max_concurrent_select_queries, or the "
+            "user's max_concurrent_queries_for_user), and ClickHouse's line names which "
+            "('Requests fail with BACKEND_TIMEOUT or OVERLOADED' in "
+            "docs/operations/troubleshooting.md). This server's log names the error.",
             source="runtime",
         )
     ]

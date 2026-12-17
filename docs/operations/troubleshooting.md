@@ -128,7 +128,13 @@ each field means is in [monitoring](./monitoring.md#health-checks).
   ([batched inserts](../architecture/clickhouse.md#batched-inserts)). `OVERLOADED` can also
   mean a statement found ClickHouse short of the server's or the ClickHouse user's memory
   (code 241, shared by every query; the server log has `ClickHouse is short of memory` with
-  ClickHouse's line, once per 5 s). From `conversation.compact`, `OVERLOADED` can also
+  ClickHouse's line, once per 5 s). A statement or health ping refused with code 202
+  (`TOO_MANY_SIMULTANEOUS_QUERIES`, a `DatabaseError` rather than `OVERLOADED`) met one of
+  ClickHouse's concurrent-query limits: the rows of `system.query_log` with
+  `exception_code = 202` and ClickHouse's line say whether it is the server's
+  (`max_concurrent_queries`, `max_concurrent_select_queries`) or the user's
+  (`max_concurrent_queries_for_user`), and a bigger Loom pool against a slow ClickHouse
+  reaches it sooner. From `conversation.compact`, `OVERLOADED` can also
   mean writes to the thread's embeddings kept landing for 8 reconcile rounds; resend once
   the thread's writes settle. From `conversation.delete`, it means a replica still runs a
   build without session erasure (30 s) or the caller has three session deletes unfinished
