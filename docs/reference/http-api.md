@@ -318,7 +318,9 @@ MCP `tools/call` runs the same sequence, but for the single-user fill, which is 
   `audit.list` of a namespace, `memory.verify` by key, `extraction_policy.get` by
   an admin of the namespace and `namespace.register` of a namespace that is
   registered are judged in their handler, for the namespace they name, and
-  `code.draft_doc` for the namespace it writes to. The refusal is the same
+  `code.draft_doc` for the namespace it writes to. A `blacklist.sweep` with a
+  namespace's pattern is judged at this step for the namespace it names and in
+  its handler for the pattern's namespace. The refusal is the same
   `403 POLICY_FORBIDDEN`.
 - A rate limiter or traffic classifier that fails lets the request through and
   logs the failure: an outage of that machinery degrades fairness, not

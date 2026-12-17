@@ -298,10 +298,21 @@ def ledger_keeps_error_message(op_name: str) -> bool:
     """Whether the ledger row of a failed call of the op named `op_name` holds the
     message of its error beside the error's code and class. Not the row of a call the
     gate admitted that no check placed in a namespace (`_unplaced`): the message of a
-    refusal there can name a namespace, a rule or a value the call sent."""
+    refusal there can name a namespace, a rule or a value the call sent. Nor the row of
+    a call whose handler's check noted another namespace than the one the row is filed
+    in, as a `blacklist.sweep` that names another namespace than its pattern's is: the
+    message of a refusal there can name the noted namespace and its rules."""
     from server.core import request_work
 
-    return request_work.admitted_scope() is None or not _unplaced(op_name)
+    admitted = request_work.admitted_scope()
+    if admitted is None:
+        return True
+    if _unplaced(op_name):
+        return False
+    held = request_work.row_namespace()
+    if held is None or _held_namespace(op_name) is not None:
+        return True
+    return held == _tenant({}, admitted)
 
 
 def ledger_keeps_result_names(op_name: str) -> bool:
