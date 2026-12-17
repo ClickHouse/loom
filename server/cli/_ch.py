@@ -526,11 +526,14 @@ def run_postgres_copies() -> int:
     """In Postgres mode, `loom migrate`'s last step: the copies into Postgres a booting
     server would run, of the document sources' sync rows (`source_states_boot`) and of the
     learnings queue (the one-time step `learnings_boot.STEP`, as `boot.MODE_STEPS` makes it),
-    here with no startup probe to outlast and before any server starts."""
+    here with no startup probe to outlast and before any server starts. First the SQL
+    surface's source views are pointed at Postgres, with a new password when Loom owns its
+    role (`sql_surface_pg.point`): a surface that stays closed is reported, not a failure."""
     from server import boot
     from server.core import mode_steps, pg_profile
     from server.core.ch import get_client
     from server.erasure.domain.scopes import Unfinished
+    from server.insights.app import sql_surface_pg
     from server.knowledge.app import source_states_boot
     from server.memory.app import learnings_boot
 
@@ -546,6 +549,15 @@ def run_postgres_copies() -> int:
             await pg_profile.check_recorded_deployment(ch)
             copied = await source_states_boot.copy_at_boot(ch)
             print(f"  ✓ Postgres: {copied} document source sync state(s) copied")
+            # Before any copy: the grants' copy refuses while the views read ClickHouse.
+            doing = "pointing the SQL surface at Postgres"
+            closed = await sql_surface_pg.point(ch, rotate=True)
+            if closed == sql_surface_pg.UNRECORDED:
+                print(f"  ✓ Postgres: {closed}")
+            elif closed:
+                print(f"  ✗ Postgres: the SQL surface admits no row: {closed}", file=sys.stderr)
+            else:
+                print("  ✓ Postgres: the SQL surface reads its grants from Postgres")
             doing = "the copy of the learnings queue"
             # The step leaves out no erasure's scope (`boot._learnings_copied`).
             step = boot.MODE_STEPS[learnings_boot.STEP](ch, Unfinished())

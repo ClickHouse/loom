@@ -97,7 +97,7 @@ def _health_provider_fields(
     from server.core.ch import reader_user_error, reader_user_state
     from server.core.vectors import codes_state
     from server.embedding.embedder import effective_embedding_dim, embedder_is_fake
-    from server.insights.app import provider_runtime
+    from server.insights.app import provider_runtime, sql_surface_pg
     from server.insights.app.analysis import analysis_state
     from server.knowledge.app import anchor_lag, extractors
     from server.llm.client import llm_is_fake
@@ -145,6 +145,7 @@ def _health_provider_fields(
             analysis_fix=analysis_fix,
             assistant_ok=assistant_ok,
             assistant_error=assistant_error,
+            sql_surface_closed=sql_surface_pg.closed(),
             oauth_signin_state_full=signin_claims.keeper_full(),
             stale_participants=provider_barrier.stale_participants(),
             carry_pinned=tuple(rmt_carry.pinned_overdue()),

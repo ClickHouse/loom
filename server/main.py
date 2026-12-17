@@ -240,6 +240,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     boot.require_migrated(rc, _migrate_mod.FAILED_MIGRATION)
     await boot.require_keeper(ch)
     await boot.require_storage_authority(ch)
+    await boot.point_sql_surface(ch)
     await boot.carry_clickhouse_only_rows(ch)
     await boot.require_session_protection(ch)
     # The deployment's cell state, before the first heartbeat reports this process

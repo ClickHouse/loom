@@ -132,7 +132,9 @@ STATE_TABLES: dict[str, str] = {
 # frozen by their copy: the state legs of `in_use` and the org probe leave them out, and
 # the Postgres in-use reads (`steps_pg.pg_holds_namespace`, `pg_holds_org`) take their
 # place. `loom.principal_groups` is not a state table; only the org probe reads it.
-POSTGRES_HEADS = frozenset({"loom.namespace_grants", "loom.collections", "loom.principal_groups"})
+POSTGRES_HEADS = frozenset(
+    {"loom.namespace_grants", "loom.collections", "loom.principal_groups", "loom.sql_access"}
+)
 
 # The census tables a request writes a row about itself in, under the name it names,
 # registered or not: a latency reading, an exposure, a search's trace. They record that

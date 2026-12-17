@@ -1,0 +1,193 @@
+"""Every statement that points the SQL surface's source views at Postgres
+(`server.insights.app.sql_surface_pg`): ClickHouse's catalog reads, its PostgreSQL-engine
+tables and named collection, and the Postgres role's catalog reads and writes."""
+
+from __future__ import annotations
+
+import contextlib
+from collections.abc import AsyncIterator
+from typing import Any
+
+from server.core import pg
+from server.core.ch_names import database
+from server.insights.domain import sql_surface_pg as surface_pg
+from server.insights.store import sql_access
+from server.settings import settings
+
+_LOCK_KEY = "hashtextextended('loom.sql_surface', 0)"
+_ROLE = """
+SELECT r.rolconnlimit AS conn_limit, coalesce(r.rolconfig, '{}') AS config,
+  ARRAY(SELECT n.nspname || '.' || c.relname || ' ' || a.privilege_type
+        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace,
+             aclexplode(c.relacl) a
+        WHERE a.grantee = r.oid ORDER BY 1) AS privileges,
+  ARRAY(SELECT g.rolname::text FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid
+        WHERE m.member = r.oid ORDER BY 1) AS member_of,
+  array_remove(ARRAY[
+    CASE WHEN r.rolsuper THEN 'SUPERUSER' END, CASE WHEN r.rolcreaterole THEN 'CREATEROLE' END,
+    CASE WHEN r.rolcreatedb THEN 'CREATEDB' END,
+    CASE WHEN r.rolreplication THEN 'REPLICATION' END,
+    CASE WHEN r.rolbypassrls THEN 'BYPASSRLS' END], NULL) AS attributes
+FROM pg_roles r WHERE r.rolname = $1
+"""
+
+
+def _db() -> str:
+    return sql_access.target_database()
+
+
+async def read_surface(ch: Any) -> surface_pg.Surface:
+    """The source views' bodies and the tables' engines, in one catalog read."""
+    rows = await ch.query_all(
+        "SELECT name, engine_full, as_select FROM system.tables "
+        "WHERE database = {db:String} AND name IN {names:Array(String)}",
+        params={
+            "db": database(),
+            "names": [surface_pg.SCOPE, surface_pg.RESTRICTED, *surface_pg.TABLES],
+        },
+    )
+    found = {str(r["name"]): r for r in rows}
+
+    def body(name: str) -> str:
+        return str(found[name]["as_select"]) if name in found else ""
+
+    tables = {t: str(found[t]["engine_full"]) for t in surface_pg.TABLES if t in found}
+    return surface_pg.Surface(body(surface_pg.SCOPE), body(surface_pg.RESTRICTED), tables)
+
+
+async def replicas(ch: Any) -> tuple[bool, dict[str, str]]:
+    """Whether the schema's database is replicated, and each replica's named collection
+    storage (system.server_settings) by host: a single server answers for itself."""
+    engine = await ch.query_one(
+        "SELECT engine FROM system.databases WHERE name = {db:String}", params={"db": database()}
+    )
+    replicated = bool(settings.ch_replicated_mergetree) or (
+        engine is not None and str(engine["engine"]) in ("Replicated", "Shared")
+    )
+    source = "system.server_settings"
+    if replicated:
+        source = f"clusterAllReplicas('{settings.ch_cluster}', {source})"
+    rows = await ch.query_all(
+        f"SELECT hostName() AS host, any(value) AS storage FROM {source} "
+        "WHERE name = 'named_collections_storage.type' GROUP BY host ORDER BY host"
+    )
+    return replicated, {str(r["host"]): str(r["storage"]) for r in rows}
+
+
+async def run(ch: Any, statements: list[str]) -> None:
+    """Statements that may carry the role's password: out of system.query_log and of the
+    statement capture file."""
+    await sql_access.run(statements, ch=ch)
+
+
+async def make_tables(ch: Any, name: str, *, replace: bool) -> None:
+    await run(
+        ch, [surface_pg.table_sql(_db(), t, name, replace=replace) for t in surface_pg.TABLES]
+    )
+
+
+async def read_tables(ch: Any, everywhere: bool) -> None:
+    """Read each table once, as this process's ClickHouse user, so that each connects,
+    checks Postgres's certificate and logs in; with `everywhere`, on every replica."""
+    db = _db()
+    for table in surface_pg.TABLES:
+        where = "" if table == surface_pg.LINK_TABLE else " WHERE user_name = ''"
+        source = f"{db}.{table}"
+        if everywhere:
+            source = f"clusterAllReplicas('{settings.ch_cluster}', {source})"
+        await ch.query_all(f"SELECT count() AS n FROM {source}{where}")
+
+
+async def point_views(ch: Any) -> None:
+    """The restricted view first: the scope view opens the surface once both read
+    Postgres."""
+    await run(ch, [surface_pg.restricted_sql(_db()), surface_pg.scope_sql(_db())])
+
+
+async def close_scope(ch: Any) -> None:
+    await run(ch, [surface_pg.closed_sql(_db())])
+
+
+async def source_counts(ch: Any, everywhere: bool) -> list[dict[str, Any]]:
+    """Each replica's read of the two source views (`loom doctor`): an error names the
+    replica that cannot load a table, reach Postgres or log in."""
+    db = _db()
+    rows: list[dict[str, Any]] = []
+    for view in (surface_pg.SCOPE, surface_pg.RESTRICTED):
+        source = f"{db}.{view}"
+        if everywhere:
+            source = f"clusterAllReplicas('{settings.ch_cluster}', {source})"
+        rows += await ch.query_all(
+            f"SELECT '{view}' AS view, hostName() AS host, count() AS n FROM {source} GROUP BY host"
+        )
+    return rows
+
+
+async def link_rows(ch: Any, everywhere: bool) -> list[dict[str, Any]]:
+    """The session each replica opens to Postgres, as Postgres reports it."""
+    sql = f"SELECT hostName() AS host, * FROM {_db()}.{surface_pg.LINK_TABLE}"
+    if everywhere:
+        sql = f"SELECT * FROM clusterAllReplicas('{settings.ch_cluster}', view({sql}))"
+    rows: list[dict[str, Any]] = await ch.query_all(sql)
+    return rows
+
+
+async def lacking_grants(ch: Any, name: str) -> list[str]:
+    """The grants the surface uses that this process's ClickHouse user lacks. Of NAMED
+    COLLECTION ADMIN, which `loom ch-setup` grants, the step uses the collection's create,
+    alter and use alone."""
+    wanted = [
+        f"CREATE NAMED COLLECTION, ALTER NAMED COLLECTION, NAMED COLLECTION ON `{name}`",
+        "TABLE ENGINE ON PostgreSQL",
+        "SELECT ON system.server_settings",
+    ]
+    out = []
+    for grant in wanted:
+        # Its one result column has no name, so it is read as text.
+        if (await ch.raw_bytes(f"CHECK GRANT {grant}")).strip() != b"1":
+            out.append(grant)
+    return out
+
+
+@contextlib.asynccontextmanager
+async def locked(*, wait: bool) -> AsyncIterator[Any | None]:
+    """A Postgres session holding the surface's advisory lock until the block ends, or with
+    `wait` False None when another session holds it."""
+    async with pg.migration_session() if wait else pg.dedicated(marked=False) as conn:
+        if wait:
+            await conn.execute(f"SELECT pg_advisory_lock({_LOCK_KEY})")
+        elif not await conn.fetchval(f"SELECT pg_try_advisory_lock({_LOCK_KEY})"):
+            yield None
+            return
+        yield conn
+
+
+async def creates_roles(conn: Any) -> bool:
+    return bool(
+        await conn.fetchval("SELECT rolcreaterole FROM pg_roles WHERE rolname = current_user")
+    )
+
+
+async def version_num(conn: Any) -> int:
+    return int(await conn.fetchval("SELECT current_setting('server_version_num')::int"))
+
+
+async def role_state(conn: Any, role: str) -> surface_pg.RoleState:
+    row = await conn.fetchrow(_ROLE, role)
+    if row is None:
+        return surface_pg.RoleState(False)
+    return surface_pg.RoleState(
+        True,
+        int(row["conn_limit"]),
+        tuple(row["config"]),
+        tuple(row["privileges"]),
+        tuple(row["member_of"]),
+        tuple(row["attributes"]),
+    )
+
+
+async def run_pg(conn: Any, statements: list[str]) -> None:
+    """The role's statements, in one transaction. A password goes as its SCRAM verifier."""
+    async with conn.transaction():
+        for sql in statements:
+            await conn.execute(sql)

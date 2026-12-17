@@ -16,7 +16,7 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 267 tables + 6 views + 26 materialized views.
+-- Counts: 267 tables + 8 views + 26 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
@@ -6678,8 +6678,47 @@ TTL minute + toIntervalDay(400)
 SETTINGS allow_dimensions_outside_sorting_key = 1, ttl_only_drop_parts = 1, non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- ======================================================================
--- Views (6)
+-- Views (8)
 -- ======================================================================
+
+-- loom.sql_surface_restricted
+CREATE VIEW IF NOT EXISTS loom.sql_surface_restricted
+(
+    `org` LowCardinality(String),
+    `namespace` String
+)
+DEFINER = loom SQL SECURITY DEFINER
+AS SELECT
+    org,
+    namespace
+FROM loom.namespaces
+FINAL
+WHERE classification = 'restricted'
+UNION ALL
+SELECT
+    org,
+    namespace
+FROM loom.code_repos
+FINAL
+WHERE classification = 'restricted';
+
+-- loom.sql_surface_scope
+CREATE VIEW IF NOT EXISTS loom.sql_surface_scope
+(
+    `user_name` String,
+    `org` String,
+    `namespace` String
+)
+DEFINER = loom SQL SECURITY DEFINER
+AS SELECT
+    user_name,
+    org,
+    namespace
+FROM loom.sql_access
+FINAL
+WHERE granted AND (user_name = (
+    SELECT currentUser()
+));
 
 -- loom.sql_v1_agent_events
 CREATE VIEW IF NOT EXISTS loom.sql_v1_agent_events
@@ -6713,30 +6752,33 @@ CREATE VIEW IF NOT EXISTS loom.sql_v1_agent_events
 )
 DEFINER = loom SQL SECURITY DEFINER
 AS WITH
+    (
+        SELECT groupUniqArray((org, namespace))
+        FROM loom.sql_surface_scope
+    ) AS scope_rows,
+    (
+        SELECT groupUniqArray((org, namespace))
+        FROM loom.sql_surface_restricted
+    ) AS restricted_rows,
     scope AS
     (
         SELECT
-            org,
-            namespace
-        FROM loom.sql_access
-        FINAL
-        WHERE (user_name = currentUser()) AND granted
+            r.1 AS org,
+            r.2 AS namespace
+        FROM
+        (
+            SELECT arrayJoin(scope_rows) AS r
+        )
     ),
     restricted AS
     (
         SELECT
-            org,
-            namespace
-        FROM loom.namespaces
-        FINAL
-        WHERE classification = 'restricted'
-        UNION ALL
-        SELECT
-            org,
-            namespace
-        FROM loom.code_repos
-        FINAL
-        WHERE classification = 'restricted'
+            r.1 AS org,
+            r.2 AS namespace
+        FROM
+        (
+            SELECT arrayJoin(restricted_rows) AS r
+        )
     )
 SELECT
     ts,
@@ -6964,30 +7006,33 @@ CREATE VIEW IF NOT EXISTS loom.sql_v1_conversations
 )
 DEFINER = loom SQL SECURITY DEFINER
 AS WITH
+    (
+        SELECT groupUniqArray((org, namespace))
+        FROM loom.sql_surface_scope
+    ) AS scope_rows,
+    (
+        SELECT groupUniqArray((org, namespace))
+        FROM loom.sql_surface_restricted
+    ) AS restricted_rows,
     scope AS
     (
         SELECT
-            org,
-            namespace
-        FROM loom.sql_access
-        FINAL
-        WHERE (user_name = currentUser()) AND granted
+            r.1 AS org,
+            r.2 AS namespace
+        FROM
+        (
+            SELECT arrayJoin(scope_rows) AS r
+        )
     ),
     restricted AS
     (
         SELECT
-            org,
-            namespace
-        FROM loom.namespaces
-        FINAL
-        WHERE classification = 'restricted'
-        UNION ALL
-        SELECT
-            org,
-            namespace
-        FROM loom.code_repos
-        FINAL
-        WHERE classification = 'restricted'
+            r.1 AS org,
+            r.2 AS namespace
+        FROM
+        (
+            SELECT arrayJoin(restricted_rows) AS r
+        )
     )
 SELECT
     org,
@@ -7061,30 +7106,33 @@ CREATE VIEW IF NOT EXISTS loom.sql_v1_memories
 )
 DEFINER = loom SQL SECURITY DEFINER
 AS WITH
+    (
+        SELECT groupUniqArray((org, namespace))
+        FROM loom.sql_surface_scope
+    ) AS scope_rows,
+    (
+        SELECT groupUniqArray((org, namespace))
+        FROM loom.sql_surface_restricted
+    ) AS restricted_rows,
     scope AS
     (
         SELECT
-            org,
-            namespace
-        FROM loom.sql_access
-        FINAL
-        WHERE (user_name = currentUser()) AND granted
+            r.1 AS org,
+            r.2 AS namespace
+        FROM
+        (
+            SELECT arrayJoin(scope_rows) AS r
+        )
     ),
     restricted AS
     (
         SELECT
-            org,
-            namespace
-        FROM loom.namespaces
-        FINAL
-        WHERE classification = 'restricted'
-        UNION ALL
-        SELECT
-            org,
-            namespace
-        FROM loom.code_repos
-        FINAL
-        WHERE classification = 'restricted'
+            r.1 AS org,
+            r.2 AS namespace
+        FROM
+        (
+            SELECT arrayJoin(restricted_rows) AS r
+        )
     )
 SELECT
     org,
@@ -7163,30 +7211,33 @@ CREATE VIEW IF NOT EXISTS loom.sql_v1_memory_history
 )
 DEFINER = loom SQL SECURITY DEFINER
 AS WITH
+    (
+        SELECT groupUniqArray((org, namespace))
+        FROM loom.sql_surface_scope
+    ) AS scope_rows,
+    (
+        SELECT groupUniqArray((org, namespace))
+        FROM loom.sql_surface_restricted
+    ) AS restricted_rows,
     scope AS
     (
         SELECT
-            org,
-            namespace
-        FROM loom.sql_access
-        FINAL
-        WHERE (user_name = currentUser()) AND granted
+            r.1 AS org,
+            r.2 AS namespace
+        FROM
+        (
+            SELECT arrayJoin(scope_rows) AS r
+        )
     ),
     restricted AS
     (
         SELECT
-            org,
-            namespace
-        FROM loom.namespaces
-        FINAL
-        WHERE classification = 'restricted'
-        UNION ALL
-        SELECT
-            org,
-            namespace
-        FROM loom.code_repos
-        FINAL
-        WHERE classification = 'restricted'
+            r.1 AS org,
+            r.2 AS namespace
+        FROM
+        (
+            SELECT arrayJoin(restricted_rows) AS r
+        )
     )
 SELECT
     org,
@@ -7259,30 +7310,33 @@ CREATE VIEW IF NOT EXISTS loom.sql_v1_runs
 )
 DEFINER = loom SQL SECURITY DEFINER
 AS WITH
+    (
+        SELECT groupUniqArray((org, namespace))
+        FROM loom.sql_surface_scope
+    ) AS scope_rows,
+    (
+        SELECT groupUniqArray((org, namespace))
+        FROM loom.sql_surface_restricted
+    ) AS restricted_rows,
     scope AS
     (
         SELECT
-            org,
-            namespace
-        FROM loom.sql_access
-        FINAL
-        WHERE (user_name = currentUser()) AND granted
+            r.1 AS org,
+            r.2 AS namespace
+        FROM
+        (
+            SELECT arrayJoin(scope_rows) AS r
+        )
     ),
     restricted AS
     (
         SELECT
-            org,
-            namespace
-        FROM loom.namespaces
-        FINAL
-        WHERE classification = 'restricted'
-        UNION ALL
-        SELECT
-            org,
-            namespace
-        FROM loom.code_repos
-        FINAL
-        WHERE classification = 'restricted'
+            r.1 AS org,
+            r.2 AS namespace
+        FROM
+        (
+            SELECT arrayJoin(restricted_rows) AS r
+        )
     )
 SELECT
     org,
@@ -7342,30 +7396,33 @@ CREATE VIEW IF NOT EXISTS loom.sql_v1_usage_daily
 )
 DEFINER = loom SQL SECURITY DEFINER
 AS WITH
+    (
+        SELECT groupUniqArray((org, namespace))
+        FROM loom.sql_surface_scope
+    ) AS scope_rows,
+    (
+        SELECT groupUniqArray((org, namespace))
+        FROM loom.sql_surface_restricted
+    ) AS restricted_rows,
     scope AS
     (
         SELECT
-            org,
-            namespace
-        FROM loom.sql_access
-        FINAL
-        WHERE (user_name = currentUser()) AND granted
+            r.1 AS org,
+            r.2 AS namespace
+        FROM
+        (
+            SELECT arrayJoin(scope_rows) AS r
+        )
     ),
     restricted AS
     (
         SELECT
-            org,
-            namespace
-        FROM loom.namespaces
-        FINAL
-        WHERE classification = 'restricted'
-        UNION ALL
-        SELECT
-            org,
-            namespace
-        FROM loom.code_repos
-        FINAL
-        WHERE classification = 'restricted'
+            r.1 AS org,
+            r.2 AS namespace
+        FROM
+        (
+            SELECT arrayJoin(restricted_rows) AS r
+        )
     )
 SELECT
     toDate(ts, 'UTC') AS day,

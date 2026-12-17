@@ -233,11 +233,13 @@ and no other grant, on one of two settings profiles that hold the same settings,
   result sets: `LOOM_CH_ANALYSIS_MAX_EXECUTION_S`, `_MAX_ROWS_TO_READ`, `_MAX_MEMORY_BYTES`
   and `_MAX_THREADS`, and `_MAX_CONCURRENT` statements at a time.
 
-Each view runs with its definer's privileges (`SQL SECURITY DEFINER`, the user that ran
-the migration) and admits only the rows whose `(org, namespace)` the table
-`loom.sql_access` grants to `currentUser()`, the user that sent the statement. A user with
-no granted row reads nothing, and so does every other ClickHouse user, Loom's own
-included.
+Each view runs with its definer's privileges (`SQL SECURITY DEFINER`, the user that ran the
+migration) and admits only the rows whose `(org, namespace)` the table `loom.sql_access`
+grants to `currentUser()`, the user that sent the statement, read through the view
+`loom.sql_surface_scope`, less the restricted namespaces `loom.sql_surface_restricted`
+lists. A user with no granted row reads nothing, and so does every other ClickHouse user,
+Loom's own included. Under the Postgres authority both read Postgres
+([below](#under-the-postgres-authority)).
 
 A grant's scope is namespaces and views. `--views` takes a comma-separated list of the short
 names `memories`, `memory_history`, `conversations`, `agent_events`, `usage_daily` and `runs`
@@ -296,9 +298,9 @@ loom sql-access revoke --user acme_bi
   the views it did not name and exits 2: run it again. Two grants of one user at once
   that name different namespaces can leave both sets of namespaces granted, read through
   the views the user is left with, until `grant` is run again: run the grants of one user
-  one after the other. When a step after a new password
-  fails, `grant` says so; run it again with
-  `--rotate --views` and the names it prints.
+  one after the other. Under the Postgres authority Loom runs their scope writes one after
+  the other itself. When a step after a new password fails, `grant` says so; run it again
+  with `--rotate --views` and the names it prints.
 - `list` prints each scope row with the user's views in a fourth column. The column reads
   `views not read` when ClickHouse refuses the command the read of `system.grants`, and is
   empty only for a user that holds no view and therefore reads nothing.
@@ -386,6 +388,53 @@ or a rotation reads the user's views), and the sixth view before the first `--vi
 GRANT SELECT ON loom.sql_v1_runs TO <user> WITH GRANT OPTION;
 GRANT SELECT ON system.grants TO <user>;
 ```
+
+### Under the Postgres authority
+
+Under the Postgres authority `loom.sql_access` is a Postgres table, copied once from the
+ClickHouse table at the upgrade, and the two source views read it, and the org directory's
+restricted namespaces, from Postgres at each query: a grant or a revoke holds from its
+commit on, on every replica, and ClickHouse keeps no copy. The code repo registry's
+restricted namespaces are still read in ClickHouse.
+
+ClickHouse reads Postgres as a role of the surface's own, `loom_sql_surface_<id>` (the first
+16 hex digits of the deployment id), through the named collection `<database>_sql_surface`
+and three PostgreSQL-engine tables over it. The role holds `SELECT` on three Postgres views
+and nothing else, each read is filtered on the caller's name, and its sessions are bounded:
+`statement_timeout` 30 s and `transaction_timeout` 60 s
+(`idle_in_transaction_session_timeout` on Postgres 16). Their number is the role's
+connection limit, `LOOM_SQL_SURFACE_PG_CONNECTIONS`, which the [connection
+budget](../operations/postgres.md#connection-budget) counts once for the cell.
+
+Every boot checks this setup before it serves, and sets it up only when the views were never
+pointed at Postgres or a table they read is missing; `loom migrate` always sets it up:
+
+- When Loom's own Postgres role may create roles, it creates the surface's role, or gives it
+  a new password, and sets the role's limit, bounds and grants. Postgres receives the
+  password as a SCRAM verifier, and only the collection holds it, out of `system.query_log`.
+  Otherwise an admin creates the role with the statements `loom migrate` prints and sets
+  `LOOM_SQL_SURFACE_PG_PASSWORD` to its password; Loom then checks that role and never
+  changes it.
+- `LOOM_CH_USER` needs `NAMED COLLECTION ADMIN` on the collection,
+  `TABLE ENGINE ON PostgreSQL` and `SELECT ON system.server_settings` (`loom ch-setup`
+  prints them). A replicated ClickHouse stores named collections in Keeper
+  (`named_collections_storage.type`), so that every replica holds the same password.
+- ClickHouse reaches Postgres at the first host of `LOOM_PG_DSN`, or at
+  `LOOM_SQL_SURFACE_PG_HOST`, with the DSN's `sslmode`; `verify-ca` and `verify-full` need
+  the CA, from the file the DSN's `sslrootcert` names or from `LOOM_SQL_SURFACE_PG_CA_PEM`.
+- Last, Loom logs in as the surface's probe user, `loom_sql_surface_probe_<id>` (a name
+  `loom sql-access` refuses), which holds the six views and no scope row, and reads each
+  view: an error or a row fails the setup.
+
+A setup that fails leaves the scope view admitting no row for any SQL user until a later
+`loom migrate` succeeds; boots do not try again. The boot and `loom migrate` go on,
+`/v1/health` reports `sql_surface_unprovisioned` with the cause, and `loom doctor` checks
+each replica's read of both views (`sql_surface`) and the session it opens to Postgres
+(`sql_surface_link`: it fails unless the DSN asks `sslmode=verify-full`, the session is TLS
+and it carries the role's bounds, and warns for a client address that is globally routable).
+
+Under ClickHouse-only nothing here runs: the source views read `loom.sql_access`, the
+directory and the code repo registry in ClickHouse.
 
 ## Querying
 

@@ -22,6 +22,7 @@ import pytest
 from loom import Agent
 
 from server.cli.sql_access import _login_check
+from server.core import pg, pg_registry
 from server.core.ch import CHClient, get_client
 from server.core.ch_names import database
 from server.insights.app import sql_access
@@ -86,6 +87,30 @@ def _seed(raw: Any, org: str, ns: str) -> None:
         [[org, ns, "a", "alice", "-", "memory.set", str(uuid.uuid4()), 5, True]],
         column_names=_EVENT,
     )
+
+
+async def _restrict(raw: Any, org: str, ns: str) -> None:
+    """Classify (org, ns) restricted in the directory the views read: its Postgres head under
+    the Postgres authority, the ClickHouse table otherwise."""
+    if pg.enabled():
+        await pg_registry.write([{"org": org, "namespace": ns, "classification": "restricted"}])
+        return
+    raw.insert(
+        "loom.namespaces",
+        [[org, ns, "restricted"]],
+        column_names=["org", "namespace", "classification"],
+    )
+
+
+async def _scope_of(ch: Any, user: str) -> set[tuple[str, str]]:
+    """The (org, namespace) pairs `user`'s granted rows name, in the store that holds them:
+    Postgres under its authority, ClickHouse otherwise."""
+    if pg.enabled():
+        rows = await pg.fetch_rows(
+            "SELECT org, namespace FROM loom.sql_access WHERE user_name = $1 AND granted", user
+        )
+        return {(r["org"], r["namespace"]) for r in rows}
+    return (await store.held(user, ch=ch))[0]
 
 
 def _as(user: str, password: str) -> Any:
@@ -238,11 +263,7 @@ async def test_a_sql_user_reads_its_own_scope_and_nothing_else(
         await sql_access.revoke(user_n, ch=ch)
 
         # A namespace classified restricted after the grant leaves the views at once.
-        raw.insert(
-            "loom.namespaces",
-            [[org_b, "ns", "restricted"]],
-            column_names=["org", "namespace", "classification"],
-        )
+        await _restrict(raw, org_b, "ns")
         assert _rows(reader_b, memories) == []
         with pytest.raises(sql_access.AccessRefused, match="restricted namespaces"):
             await sql_access.grant(user_b, Scope(org_b, ("ns",)), login_check=_login_check, ch=ch)
@@ -508,11 +529,7 @@ async def test_the_runs_view_leaves_out_restricted_reserved_and_ungranted_namesp
         assert _rows(named, _RUNS) == [("open", "r1")]
         # A namespace classified restricted after the grant leaves the view at once,
         # by the directory and by the code registry.
-        raw.insert(
-            "loom.namespaces",
-            [[org, "hr", "restricted"]],
-            column_names=["org", "namespace", "classification"],
-        )
+        await _restrict(raw, org, "hr")
         raw.insert(
             "loom.code_repos",
             [[org, "code", "example/repo", "", "main", "restricted", 1]],
@@ -723,7 +740,7 @@ async def test_the_command_refuses_and_says_what_to_grant_without_the_read_of_gr
             )
             # Nothing changed: the views and the scope are the ones it held.
             assert await _views_of(ch, user) == EARLIER_VIEWS
-            assert (await store.held(user, ch=ch))[0] == {(org, "alice-home")}
+            assert await _scope_of(ch, user) == {(org, "alice-home")}
             with pytest.raises(sql_access.AccessRefused, match="views are set to runs") as after:
                 await sql_access.grant(
                     user, scope, login_check=_login_check, views=("runs",), ch=limited
@@ -875,6 +892,14 @@ class _HeldAtScopeWrite:
         self.reached.set()
         await self.release.wait()
         return await self._ch.insert(*args, **kw)
+
+    async def execute(self, sql: str, *args: Any, **kw: Any) -> Any:
+        # Under Postgres the scope write is a Postgres transaction, under a lock on the user
+        # the other grant would wait for: hold the grant of views that follows it.
+        if pg.enabled() and sql.startswith("GRANT ") and not self.reached.is_set():
+            self.reached.set()
+            await self.release.wait()
+        return await self._ch.execute(sql, *args, **kw)
 
 
 async def test_two_grants_at_once_end_with_one_callers_views_or_fail(ch: Any) -> None:

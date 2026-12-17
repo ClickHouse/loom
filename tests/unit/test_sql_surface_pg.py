@@ -1,0 +1,715 @@
+"""The SQL surface under the Postgres authority (`server.insights.app.sql_surface_pg`): a
+boot that finds the source views pointed or closed reads one catalog row set and takes no
+lock; `loom migrate` gives the surface its own Postgres role, by SCRAM verifier, a named
+collection, three PostgreSQL-engine tables and the views' Postgres bodies, in that order;
+any failure closes the scope view and is answered, not raised. ClickHouse-only sends
+nothing."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from typing import Any
+
+import pytest
+
+from server.core import ch as core_ch
+from server.core import pg
+from server.insights.app import sql_surface_pg as app
+from server.insights.domain import analysis as boundary
+from server.insights.domain import sql_surface_pg as surface_pg
+from server.insights.store import sql_surface_pg as store
+from server.settings import settings
+from tests.unit.ch_fake import RecordingCH, server_error
+
+DEPLOYMENT = "0123456789ab-cdef-0123-4567-89abcdef0123"
+ROLE = "loom_sql_surface_0123456789abcdef"
+PASSWORD = "drawn" * 8
+NAME = "loom_sql_surface"
+_VIEWS = ("loom.sql_surface_link SELECT", "loom.sql_surface_restricted SELECT")
+GOOD_ROLE = {
+    "conn_limit": 32,
+    "config": ["statement_timeout=30s", "transaction_timeout=60s"],
+    "privileges": [*_VIEWS, "loom.sql_surface_scope SELECT"],
+    "member_of": [],
+    "attributes": [],
+}
+ON_CLICKHOUSE = {
+    surface_pg.SCOPE: "SELECT user_name, org, namespace FROM loom.sql_access FINAL WHERE granted",
+    surface_pg.RESTRICTED: "SELECT org, namespace FROM loom.namespaces FINAL",
+}
+
+
+def _pointed() -> list[dict[str, Any]]:
+    rows = [
+        {"name": surface_pg.SCOPE, "engine_full": "", "as_select": surface_pg.scope_sql("loom")},
+        {
+            "name": surface_pg.RESTRICTED,
+            "engine_full": "",
+            "as_select": surface_pg.restricted_sql("loom"),
+        },
+    ]
+    rows += [
+        {"name": t, "engine_full": surface_pg.engine_full(NAME, t), "as_select": ""}
+        for t in surface_pg.TABLES
+    ]
+    return rows
+
+
+def _views(bodies: dict[str, str]) -> list[dict[str, Any]]:
+    return [{"name": n, "engine_full": "", "as_select": b} for n, b in bodies.items()]
+
+
+@dataclass
+class _CH(RecordingCH):
+    """Records, for each execute, its settings and whether it ran out of the capture."""
+
+    hidden: list[tuple[str, Any, bool]] = field(default_factory=list)
+    # Statements ClickHouse refuses to this user, as without access management.
+    denied: tuple[str, ...] = ()
+
+    async def execute(self, sql: str, params: Any = None, settings: Any = None, **kw: Any) -> None:
+        self.hidden.append((sql, settings, core_ch._uncaptured_var.get()))
+        await super().execute(sql, params, settings, **kw)
+        if sql.startswith(self.denied or ("\0",)):
+            raise server_error("Not enough privileges", code=497)
+
+    def executed(self) -> list[str]:
+        return [s.sql for s in self.calls if s.kind == "execute"]
+
+    async def raw_bytes(self, sql: str, params: Any = None, **kw: Any) -> bytes:
+        """CHECK GRANT's unnamed column, as text."""
+        rows = self._read("raw_bytes", sql, params)
+        return str(next(iter(rows[0].values()))).encode() if rows else b""
+
+
+class _Conn:
+    """The migration session: the authority row, the role's catalogs and every statement
+    sent, in order."""
+
+    def __init__(
+        self, *, deployment: str | None = DEPLOYMENT, createrole: bool = True, roles: Any = None
+    ) -> None:
+        self.deployment = deployment
+        self.createrole = createrole
+        # role_state's answers, one per read: the role before the run, then after.
+        self.roles = list(roles) if roles is not None else [None, GOOD_ROLE]
+        self.sent: list[str] = []
+
+    async def fetchval(self, sql: str, *args: Any) -> Any:
+        if "rolcreaterole" in sql:
+            return self.createrole
+        assert "server_version_num" in sql, sql
+        return 170000
+
+    async def fetchrow(self, sql: str, *args: Any) -> Any:
+        assert sql == store._ROLE and args == (ROLE,), sql
+        return self.roles.pop(0) if len(self.roles) > 1 else self.roles[0]
+
+    async def execute(self, sql: str, *args: Any) -> str:
+        self.sent.append(sql)
+        return "OK"
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[None]:
+        yield
+
+
+@pytest.fixture
+def postgres(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
+    """The Postgres mode with `store.locked` handing out `state['conn']`, and each lock
+    taken logged in `state['locks']`."""
+    state: dict[str, Any] = {"conn": _Conn(), "locks": [], "read": ""}
+
+    @asynccontextmanager
+    async def locked(*, wait: bool) -> AsyncIterator[Any]:
+        state["locks"].append(wait)
+        yield state["conn"]
+
+    async def deployment_id() -> str:
+        return state["conn"].deployment or ""
+
+    def read_views(user: str, password: str) -> str:
+        assert user == surface_pg.probe_user(DEPLOYMENT)
+        return str(state["read"])
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(store, "locked", locked)
+    monkeypatch.setattr(app.pg_profile, "deployment_id", deployment_id)
+    monkeypatch.setattr(app, "_read_views", read_views)
+    monkeypatch.setattr(app, "_closed", None)
+    monkeypatch.setattr(surface_pg, "draw_password", lambda: PASSWORD)
+    monkeypatch.setattr(settings, "storage", "clickhouse")
+    monkeypatch.setattr(settings, "ch_database", "loom")
+    monkeypatch.setattr(settings, "ch_replicated_mergetree", False)
+    monkeypatch.setattr(settings, "pg_dsn", "postgresql://loom:secret@pg.internal:5433/loomdb")
+    monkeypatch.setattr(settings, "sql_surface_pg_connections", 32)
+    monkeypatch.setattr(settings, "sql_surface_pg_host", "")
+    monkeypatch.setattr(settings, "sql_surface_pg_password", "")
+    monkeypatch.setattr(settings, "sql_surface_pg_ca_pem", "")
+    yield state
+
+
+def _fresh(
+    *,
+    tables: Any = None,
+    storage: Any = None,
+    engine: str = "Atomic",
+    read: Any = None,
+    times: int | None = None,
+) -> _CH:
+    """A ClickHouse with the views on ClickHouse; `read` answers the tables' first `times`
+    reads (every read for None)."""
+    ch = _CH()
+    ch.on("FROM system.tables", _views(ON_CLICKHOUSE) if tables is None else tables)
+    ch.on("FROM system.databases", [{"engine": engine}])
+    ch.on("named_collections_storage.type", storage or [{"host": "ch1", "storage": "local"}])
+    ch.on("FROM system.users", [{"n": 0}])
+    if read is not None:
+        ch.on("WHERE user_name = ''", read, times=times)
+    ch.on("WHERE user_name = ''", [{"n": 0}])
+    ch.on("loom.sql_surface_link_pg", [{"n": 0}])
+    return ch
+
+
+# -- ClickHouse-only and the boot's fast path ----------------------------------------------
+
+
+async def test_clickhouse_only_sends_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    ch = RecordingCH()
+    assert await app.point(ch, rotate=True) == ""
+    assert await app.doctor_checks(ch) == []
+    assert ch.calls == [] and app.closed() is None
+
+
+async def test_chdb_sends_nothing(
+    postgres: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "storage", "chdb")
+    ch = RecordingCH()
+    assert await app.point(ch, rotate=True) == ""
+    assert ch.calls == [] and postgres["locks"] == []
+
+
+async def test_a_boot_that_finds_the_views_pointed_reads_the_catalog_once(
+    postgres: dict[str, Any],
+) -> None:
+    ch = _CH().on("FROM system.tables", _pointed())
+    assert await app.point(ch, rotate=False) == ""
+    assert len(ch.calls) == 1 and postgres["locks"] == []
+    assert app.closed() == ""
+
+
+async def test_a_boot_that_finds_the_scope_closed_does_not_try_again(
+    postgres: dict[str, Any],
+) -> None:
+    closed = {**ON_CLICKHOUSE, surface_pg.SCOPE: surface_pg.CLOSED_SCOPE}
+    ch = _CH().on("FROM system.tables", _views(closed))
+    assert await app.point(ch, rotate=False) == app.CLOSED_EARLIER
+    assert len(ch.calls) == 1 and postgres["locks"] == []
+    assert app.closed() == app.CLOSED_EARLIER
+
+
+async def test_a_boot_that_finds_a_table_missing_provisions_again(
+    postgres: dict[str, Any],
+) -> None:
+    """A restore that brings the views back without the tables they read."""
+    ch = _fresh(tables=[r for r in _pointed() if r["name"] != surface_pg.LINK_TABLE])
+    postgres["conn"] = _Conn(roles=[GOOD_ROLE])
+    assert await app.point(ch, rotate=False) == ""
+    assert postgres["locks"] == [True]
+    assert sum("CREATE OR REPLACE TABLE" in s for s in ch.executed()) == 3
+
+
+async def test_a_boot_that_waited_for_another_run_finds_nothing_to_do(
+    postgres: dict[str, Any],
+) -> None:
+    """Two boots at once: the second reads the views again once it holds the lock, and
+    finds them pointed by the first."""
+    ch = _CH()
+    ch.on("FROM system.tables", _views(ON_CLICKHOUSE), times=1)
+    ch.on("FROM system.tables", _pointed())
+    assert await app.point(ch, rotate=False) == ""
+    assert postgres["locks"] == [True]
+    assert ch.executed() == [] and postgres["conn"].sent == []
+
+
+async def test_before_the_first_boot_records_the_deployment_the_views_stay(
+    postgres: dict[str, Any],
+) -> None:
+    postgres["conn"] = _Conn(deployment=None)
+    ch = _fresh()
+    assert await app.point(ch, rotate=True) == app.UNRECORDED
+    assert ch.executed() == [] and postgres["conn"].sent == []
+    assert app.closed() is None
+
+
+# -- provisioning --------------------------------------------------------------------------
+
+
+async def test_provisioning_makes_the_role_then_the_collection_tables_and_views(
+    postgres: dict[str, Any],
+) -> None:
+    ch = _fresh()
+    assert await app.point(ch, rotate=True) == ""
+    sent = postgres["conn"].sent
+    assert sent[0].startswith(f"CREATE ROLE {ROLE} LOGIN NOINHERIT CONNECTION LIMIT 32 PASSWORD ")
+    assert "'SCRAM-SHA-256$4096:" in sent[0]
+    assert sent[1:] == surface_pg.role_spec_sql(ROLE, 32, 170000)
+    assert not [s for s in sent if PASSWORD in s]
+    executed = ch.executed()
+    assert executed[0].startswith(f"CREATE NAMED COLLECTION IF NOT EXISTS `{NAME}` AS ")
+    assert f"password = '{PASSWORD}'" in executed[0] and f"user = '{ROLE}'" in executed[0]
+    assert "host = 'pg.internal'" in executed[0] and "port = 5433" in executed[0]
+    assert "database = 'loomdb'" in executed[0]
+    assert "postgresql_connection_pool_size = 16" in executed[0]
+    assert executed[1].startswith(f"ALTER NAMED COLLECTION `{NAME}` SET host = ")
+    assert "database =" not in executed[1] and "user =" not in executed[1]
+    assert [s.split(" (")[0] for s in executed[2:5]] == [
+        f"CREATE OR REPLACE TABLE loom.{t}" for t in surface_pg.TABLES
+    ]
+    assert executed[5] == surface_pg.restricted_sql("loom")
+    assert executed[6] == surface_pg.scope_sql("loom")
+    probe = surface_pg.probe_user(DEPLOYMENT)
+    assert any(s.startswith(f"CREATE USER `{probe}`") for s in executed[7:])
+    for sql in executed:
+        assert "OR REPLACE NAMED COLLECTION" not in sql and "ON CLUSTER" not in sql
+    # Every statement that can carry a password stays out of the logs and the capture.
+    for sql, sent_settings, hidden in ch.hidden:
+        assert sent_settings == boundary.LOG_TEXT_CUT and hidden, sql
+    assert app.closed() == ""
+
+
+async def test_a_rotation_alters_the_existing_roles_password(postgres: dict[str, Any]) -> None:
+    postgres["conn"] = _Conn(roles=[GOOD_ROLE])
+    assert await app.point(_fresh(tables=_pointed()), rotate=True) == ""
+    first = postgres["conn"].sent[0]
+    assert first.startswith(f"ALTER ROLE {ROLE} PASSWORD 'SCRAM-SHA-256$4096:")
+
+
+async def test_without_createrole_or_a_password_the_scope_closes_and_names_the_admin_sql(
+    postgres: dict[str, Any],
+) -> None:
+    postgres["conn"] = _Conn(createrole=False)
+    ch = _fresh()
+    reason = await app.point(ch, rotate=True)
+    made = f"CREATE ROLE {ROLE} LOGIN NOINHERIT CONNECTION LIMIT 32 PASSWORD '<password>'"
+    assert made in reason
+    assert f"ALTER ROLE {ROLE} SET statement_timeout = '30s'" in reason
+    assert "LOOM_SQL_SURFACE_PG_PASSWORD" in reason
+    assert ch.executed() == [surface_pg.closed_sql("loom")]
+    assert postgres["conn"].sent == [] and app.closed() == reason
+
+
+async def test_an_admins_role_is_checked_and_never_altered(
+    postgres: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "sql_surface_pg_password", "the admin's")
+    wide = {**GOOD_ROLE, "privileges": [*GOOD_ROLE["privileges"], "loom.sql_access SELECT"]}
+    postgres["conn"] = _Conn(roles=[wide])
+    ch = _fresh()
+    reason = await app.point(ch, rotate=True)
+    assert reason == (
+        f"the Postgres role {ROLE}: it holds loom.sql_access SELECT, beyond SELECT on the "
+        "three views"
+    )
+    assert postgres["conn"].sent == []
+    assert ch.executed() == [surface_pg.closed_sql("loom")]
+
+
+async def test_a_read_that_fails_closes_the_scope_and_is_answered(
+    postgres: dict[str, Any],
+) -> None:
+    def refused(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        raise server_error("password authentication failed", code=614)
+
+    ch = _CH()
+    ch.on("FROM system.tables", _views(ON_CLICKHOUSE))
+    ch.on("FROM system.databases", [{"engine": "Atomic"}])
+    ch.on("named_collections_storage.type", [{"host": "ch1", "storage": "local"}])
+    ch.on("WHERE user_name = ''", refused)
+    reason = await app.point(ch, rotate=True)
+    assert "password authentication failed" in reason
+    executed = ch.executed()
+    assert executed[-1] == surface_pg.closed_sql("loom")
+    assert surface_pg.scope_sql("loom") not in executed
+
+
+async def test_a_replicated_clickhouse_needs_shared_collection_storage(
+    postgres: dict[str, Any],
+) -> None:
+    storage = [{"host": "ch1", "storage": "keeper"}, {"host": "ch2", "storage": "local"}]
+    ch = _fresh(engine="Replicated", storage=storage)
+    reason = await app.point(ch, rotate=True)
+    assert reason.endswith("these replicas keep theirs apart: ch2 (local)")
+    assert not [s for s in ch.executed() if "NAMED COLLECTION" in s]
+    assert postgres["conn"].sent == []  # nor is the role given a password it cannot use
+
+
+async def test_a_replicated_clickhouse_shares_the_pool_across_its_replicas(
+    postgres: dict[str, Any],
+) -> None:
+    storage = [{"host": f"ch{i}", "storage": "keeper"} for i in range(4)]
+    ch = _fresh(engine="Replicated", storage=storage)
+    assert await app.point(ch, rotate=True) == ""
+    assert "postgresql_connection_pool_size = 4" in ch.executed()[0]
+    assert all("clusterAllReplicas" in s.sql for s in ch.statements("WHERE user_name = ''"))
+
+
+def _old_password(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    raise server_error("password authentication failed for user", code=614)
+
+
+async def test_a_replica_still_on_the_old_password_gets_the_tables_again(
+    postgres: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A replica that applied the re-created table before the collection's change reached it
+    logs in with the old password: the tables are made again, at most three times."""
+
+    async def no_wait(_s: float) -> None:
+        return None
+
+    monkeypatch.setattr(app.asyncio, "sleep", no_wait)
+    storage = [{"host": f"ch{i}", "storage": "keeper"} for i in range(2)]
+    ch = _fresh(engine="Replicated", storage=storage, read=_old_password, times=2)
+    assert await app.point(ch, rotate=True) == ""
+    made = [s for s in ch.executed() if s.startswith("CREATE OR REPLACE TABLE")]
+    assert len(made) == 3 * len(surface_pg.TABLES)
+
+    ch = _fresh(engine="Replicated", storage=storage, read=_old_password)
+    reason = await app.point(ch, rotate=True)
+    assert "password authentication failed" in reason
+    made = [s for s in ch.executed() if s.startswith("CREATE OR REPLACE TABLE")]
+    assert len(made) == app._ATTEMPTS * len(surface_pg.TABLES)
+    assert ch.executed()[-1] == surface_pg.closed_sql("loom")
+
+
+async def test_without_access_management_the_probe_is_skipped_and_the_surface_opens(
+    postgres: dict[str, Any],
+) -> None:
+    ch = _fresh()
+    ch.denied = ("CREATE SETTINGS PROFILE",)
+    assert await app.point(ch, rotate=True) == ""
+    assert ch.executed()[-1].startswith("CREATE SETTINGS PROFILE")
+    assert surface_pg.scope_sql("loom") in ch.executed()
+    assert app.closed() == ""
+
+
+async def test_a_probe_that_reads_a_row_closes_the_scope(postgres: dict[str, Any]) -> None:
+    postgres["read"] = "sql_v1_memories answered rows to a user with no scope row"
+    ch = _fresh()
+    reason = await app.point(ch, rotate=True)
+    assert reason.endswith("sql_v1_memories answered rows to a user with no scope row")
+    assert ch.executed()[-1] == surface_pg.closed_sql("loom")
+
+
+# -- the domain ----------------------------------------------------------------------------
+
+
+def test_two_deployments_on_one_cluster_name_two_roles_and_probe_users() -> None:
+    other = "fedcba9876543210-0000"
+    assert surface_pg.role_name(DEPLOYMENT) == ROLE
+    assert surface_pg.role_name(other) == "loom_sql_surface_fedcba9876543210"
+    assert surface_pg.probe_user(DEPLOYMENT) != surface_pg.probe_user(other)
+    assert surface_pg.collection("loom") != surface_pg.collection("loom_b")
+    with pytest.raises(ValueError):
+        surface_pg.role_name("")
+
+
+def test_the_verifier_answers_the_rfc_7677_exchange() -> None:
+    """RFC 7677's SCRAM-SHA-256 example: a server holding the verifier accepts the client's
+    proof and signs back as the RFC shows."""
+    salt = base64.b64decode("W22ZaJ0SNY7soEsUEjb6gQ==")
+    verifier = surface_pg.scram_verifier("pencil", salt)
+    head, keys = verifier.split("$", 1)[1].split("$")
+    assert head == f"4096:{base64.b64encode(salt).decode()}"
+    stored, server = (base64.b64decode(k) for k in keys.split(":"))
+    nonce = "rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0"
+    auth = (
+        f"n=user,r=rOprNGfwEbeRWgbNEkqO,r={nonce},s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096,"
+        f"c=biws,r={nonce}"
+    )
+    proof = base64.b64decode("dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ=")
+    signature = hmac.new(stored, auth.encode(), "sha256").digest()
+    client_key = bytes(a ^ b for a, b in zip(proof, signature, strict=True))
+    assert hashlib.sha256(client_key).digest() == stored
+    expected = base64.b64decode("6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=")
+    assert hmac.new(server, auth.encode(), "sha256").digest() == expected
+
+
+def test_the_role_is_bounded_by_the_transaction_setting_its_postgres_has() -> None:
+    assert f"ALTER ROLE {ROLE} SET transaction_timeout = '60s'" in surface_pg.role_spec_sql(
+        ROLE, 8, 170004
+    )
+    assert f"ALTER ROLE {ROLE} SET idle_in_transaction_session_timeout = '60s'" in (
+        surface_pg.role_spec_sql(ROLE, 8, 160009)
+    )
+
+
+def _state(**changes: Any) -> surface_pg.RoleState:
+    base = {
+        "limit": 32,
+        "config": ("statement_timeout=30s", "transaction_timeout=1min"),
+        "privileges": tuple(GOOD_ROLE["privileges"]),
+    }
+    return surface_pg.RoleState(True, **{**base, **changes})
+
+
+@pytest.mark.parametrize(
+    "state, problem",
+    [
+        (surface_pg.RoleState(False), "it does not exist"),
+        (_state(), ""),
+        (_state(limit=-1), "its connection limit is -1"),
+        (_state(config=("statement_timeout=30s",)), "it sets transaction_timeout to nothing"),
+        (_state(config=("statement_timeout=0", "transaction_timeout=60s")), "statement_timeout"),
+        (_state(config=("statement_timeout=2min", "transaction_timeout=60s")), "statement_timeout"),
+        (_state(privileges=_VIEWS), "it lacks loom.sql_surface_scope SELECT"),
+        (
+            _state(privileges=(*GOOD_ROLE["privileges"], "loom.sql_surface_scope INSERT")),
+            "it holds loom.sql_surface_scope INSERT",
+        ),
+        (_state(member_of=("pg_read_all_data",)), "it is a member of pg_read_all_data"),
+        (_state(attributes=("CREATEROLE",)), "it holds CREATEROLE"),
+    ],
+)
+def test_the_role_holds_its_limit_bounds_and_three_selects_alone(
+    state: surface_pg.RoleState, problem: str
+) -> None:
+    found = surface_pg.role_problem(state, 32, 170000)
+    assert (problem in found) if problem else found == ""
+
+
+@pytest.mark.parametrize(
+    "dsn, parts",
+    [
+        (
+            "postgresql://u:p%40ss@db1.internal:6432,db2:5432/loom?sslmode=verify-full"
+            "&sslrootcert=/etc/ca.pem",
+            ("db1.internal", "6432", "loom", "verify-full", "/etc/ca.pem"),
+        ),
+        ("postgres://u@[::1]/loom", ("::1", "5432", "loom", "", "")),
+        (
+            "host=db1,db2 port=6432,5432 dbname='lo om' sslmode=require user=u",
+            ("db1", "6432", "lo om", "require", ""),
+        ),
+    ],
+)
+def test_the_link_is_the_dsns_first_host(dsn: str, parts: tuple[str, ...]) -> None:
+    found = surface_pg.dsn_parts(dsn)
+    keys = ("host", "port", "dbname", "sslmode", "sslrootcert")
+    assert tuple(found.get(k, "") for k in keys) == parts
+
+
+def test_a_verifying_link_needs_a_ca_clickhouse_can_be_given() -> None:
+    link = surface_pg.Link("db", 5432, "loom", "verify-full", "")
+    assert "LOOM_SQL_SURFACE_PG_CA_PEM" in surface_pg.link_problem(link)
+    assert surface_pg.link_problem(surface_pg.Link("db", 5432, "loom", "verify-full", "PEM")) == ""
+    assert "no host" in surface_pg.link_problem(surface_pg.Link("", 5432, "loom", "", ""))
+
+
+def test_the_collection_quotes_every_value_and_keeps_its_database_and_user() -> None:
+    link = surface_pg.Link("db", 5432, "lo'om", "verify-full", "-----BEGIN-----\nx\n")
+    keys = surface_pg.collection_keys(link, ROLE, "pa'ss", 3)
+    create = surface_pg.create_collection_sql(NAME, keys)
+    assert "password = 'pa\\'ss'" in create and "database = 'lo\\'om'" in create
+    assert "sslmode = 'verify-full'" in create and "sslrootcert_pem = '-----BEGIN-----" in create
+    assert "postgresql_connection_pool_auto_close_connection = 1" in create
+    alter = surface_pg.alter_collection_sql(NAME, keys)
+    assert "password = 'pa\\'ss'" in alter and "database" not in alter and "user =" not in alter
+
+
+@pytest.mark.parametrize("limit, replicas, size", [(32, 1, 16), (32, 3, 5), (2, 1, 1), (4, 10, 1)])
+def test_every_replicas_pools_fit_under_the_roles_limit(
+    limit: int, replicas: int, size: int
+) -> None:
+    assert surface_pg.pool_size(limit, replicas) == size
+
+
+@pytest.mark.parametrize(
+    "engine, own",
+    [
+        ("PostgreSQL(loom_sql_surface, `table` = 'sql_surface_scope', schema = 'loom')", True),
+        (r"PostgreSQL(`loom_sql_surface`, table = \'sql_surface_scope\', schema = \'loom\')", True),
+        ("PostgreSQL(other_sql_surface, `table` = 'sql_surface_scope', schema = 'loom')", False),
+        ("PostgreSQL(loom_sql_surface, `table` = 'sql_access', schema = 'loom')", False),
+        ("MergeTree", False),
+    ],
+)
+def test_a_table_is_the_deployments_own_only_over_its_collection_and_view(
+    engine: str, own: bool
+) -> None:
+    assert surface_pg.own_table(NAME, surface_pg.SCOPE_TABLE, engine) is own
+
+
+def test_the_surface_reads_postgres_only_when_both_views_and_all_three_tables_do() -> None:
+    def surface(rows: list[dict[str, Any]]) -> surface_pg.Surface:
+        found = {r["name"]: r for r in rows}
+        tables = {t: found[t]["engine_full"] for t in surface_pg.TABLES if t in found}
+        return surface_pg.Surface(
+            found[surface_pg.SCOPE]["as_select"], found[surface_pg.RESTRICTED]["as_select"], tables
+        )
+
+    assert surface(_pointed()).pointed(NAME)
+    assert not surface(_pointed()).pointed("loom_b_sql_surface")
+    clickhouse = surface(_views(ON_CLICKHOUSE))
+    assert clickhouse.made and clickhouse.on_clickhouse() and not clickhouse.closed()
+    closed = surface(_views({**ON_CLICKHOUSE, surface_pg.SCOPE: surface_pg.CLOSED_SCOPE}))
+    assert closed.closed() and not closed.on_clickhouse() and not closed.pointed(NAME)
+    assert not surface_pg.Surface("", "", {}).made
+
+
+# -- loom doctor ---------------------------------------------------------------------------
+
+
+def _link(**changes: Any) -> dict[str, Any]:
+    row = {
+        "host": "ch1",
+        "ssl": "true",
+        "version": "TLSv1.3",
+        "client_addr": "10.1.2.3",
+        "statement_timeout": "30s",
+        "transaction_timeout": "1min",
+        "idle_timeout": "0",
+    }
+    return {**row, **changes}
+
+
+@pytest.mark.parametrize(
+    "rows, sslmode, grade, says",
+    [
+        ([_link()], "verify-full", "PASS", "1 replica(s): TLS, bounded"),
+        ([_link(ssl="false")], "verify-full", "FAIL", "ch1: not TLS"),
+        ([_link(statement_timeout="0")], "verify-full", "FAIL", "statement_timeout is 0"),
+        (
+            [_link(transaction_timeout="", idle_timeout="1min")],
+            "verify-full",
+            "PASS",
+            "1 replica(s)",
+        ),
+        ([_link(client_addr="8.8.4.4/32")], "verify-full", "WARN", "from 8.8.4.4"),
+        ([_link()], "require", "FAIL", "sslmode is require, not verify-full"),
+        ([_link(ssl="false")], "", "FAIL", "sslmode is unset, not verify-full; ch1: not TLS"),
+    ],
+)
+def test_the_link_check_wants_tls_the_roles_bounds_and_a_private_address(
+    rows: list[dict[str, Any]], sslmode: str, grade: str, says: str
+) -> None:
+    name, found, text = app.link_check(rows, sslmode)
+    assert name == "sql_surface_link" and found == grade and says in text
+
+
+async def test_the_doctor_reports_a_closed_scope_as_the_problem(postgres: dict[str, Any]) -> None:
+    closed = {**ON_CLICKHOUSE, surface_pg.SCOPE: surface_pg.CLOSED_SCOPE}
+    ch = _CH().on("FROM system.tables", _views(closed))
+    [(name, grade, text)] = await app.doctor_checks(ch)
+    assert (name, grade) == ("sql_surface", "FAIL")
+    assert "sql_surface_unprovisioned" in text and "admits no row" in text
+
+
+def _doctored(*, granted: int = 1, sources: Any = None) -> _CH:
+    """A ClickHouse whose views read Postgres, as `loom doctor` finds it; `sources` answers
+    the reads of the two source views."""
+    ch = _CH().on("FROM system.tables", _pointed())
+    ch.on("CHECK GRANT", [{"": granted}])
+    ch.on("FROM system.databases", [{"engine": "Atomic"}])
+    ch.on("named_collections_storage.type", [{"host": "ch1", "storage": "local"}])
+    ch.on("count() AS n FROM loom.sql_surface_", sources or [{"view": "v", "host": "ch1", "n": 0}])
+    ch.on("FROM loom.sql_surface_link_pg", [_link()])
+    ch.on("FROM system.users", [{"n": 0}])
+    return ch
+
+
+async def test_the_doctor_names_a_missing_grant_and_a_source_that_fails(
+    postgres: dict[str, Any],
+) -> None:
+    def unreachable(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        raise server_error("Connection to Postgres refused", code=614)
+
+    [(name, grade, text), _link_check] = await app.doctor_checks(
+        _doctored(granted=0, sources=unreachable)
+    )
+    assert (name, grade) == ("sql_surface", "FAIL")
+    assert "lacks CREATE NAMED COLLECTION, ALTER NAMED COLLECTION, NAMED COLLECTION ON" in text
+    assert "TABLE ENGINE ON PostgreSQL" in text and "SELECT ON system.server_settings" in text
+    assert "a source view failed: " in text and "Connection to Postgres refused" in text
+
+    assert (await app.doctor_checks(_doctored()))[0] == ("sql_surface", "PASS", "reads Postgres")
+
+
+async def test_the_doctor_skips_its_probe_while_a_run_holds_the_lock(
+    postgres: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    @asynccontextmanager
+    async def held(*, wait: bool) -> AsyncIterator[Any]:
+        assert wait is False
+        yield None
+
+    monkeypatch.setattr(store, "locked", held)
+    ch = _doctored()
+    checks = await app.doctor_checks(ch)
+    assert checks[0] == (
+        "sql_surface",
+        "FAIL",
+        "the probe did not run: a provisioning run holds the lock",
+    )
+    assert checks[1][:2] == ("sql_surface_link", "FAIL")  # the DSN names no sslmode
+    assert not ch.statements("system.users")
+
+
+# -- where it runs -------------------------------------------------------------------------
+
+
+def test_the_boot_points_the_views_before_the_one_time_copies() -> None:
+    """The grants' copy refuses while the scope view reads ClickHouse, so every Postgres
+    boot points it first, once the storage authority is checked."""
+    from tests.unit.lifespan_calls import lifespan_calls
+
+    wanted = [
+        "boot.require_storage_authority",
+        "boot.point_sql_surface",
+        "boot.carry_clickhouse_only_rows",
+    ]
+    assert [c for c in lifespan_calls() if c in wanted] == wanted
+
+
+def test_loom_migrate_points_the_views_before_the_copies(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from server import boot
+    from server.cli import _ch
+    from server.core import mode_steps, pg_profile
+    from server.knowledge.app import source_states_boot
+
+    ran: list[str] = []
+
+    async def noop(*_a: Any, **_k: Any) -> int:
+        return 0
+
+    async def point(ch: Any, *, rotate: bool) -> str:
+        ran.append(f"point rotate={rotate}")
+        return "the role holds CREATEROLE"
+
+    async def run_once(name: str, step: Any) -> None:
+        ran.append(name)
+
+    class _Client:
+        async def connect(self) -> None:
+            return None
+
+    monkeypatch.setattr(core_ch, "get_client", _Client)
+    monkeypatch.setattr(_ch, "disconnect", noop)
+    monkeypatch.setattr(pg_profile, "check_recorded_deployment", noop)
+    monkeypatch.setattr(source_states_boot, "copy_at_boot", noop)
+    monkeypatch.setattr(app, "point", point)
+    monkeypatch.setattr(mode_steps, "run_once", run_once)
+    monkeypatch.setattr(boot, "MODE_STEPS", {k: lambda *_a: None for k in boot.MODE_STEPS})
+    # A surface that stays closed is reported, and `loom migrate` goes on.
+    assert _ch.run_postgres_copies() == 0
+    assert ran[0] == "point rotate=True" and len(ran) == 2
+    assert "the SQL surface admits no row: the role holds CREATEROLE" in capsys.readouterr().err

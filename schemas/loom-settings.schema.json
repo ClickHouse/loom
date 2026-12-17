@@ -7833,6 +7833,22 @@
           "type": "number",
           "description": "Seconds one email's whole send may take, from when it is queued, at most 30; past it the email is reported not sent (an invitation's link is shown to pass on, a join request waits in the dashboard), inside the dashboard's 60 s request."
         },
+        "sql_surface_pg_ca_pem": {
+          "default": "",
+          "type": "string",
+          "description": "PEM of the CA that signed Postgres's certificate, for ClickHouse's connection; \"\" = the file LOOM_PG_DSN's sslrootcert names."
+        },
+        "sql_surface_pg_connections": {
+          "default": 32,
+          "minimum": 2,
+          "type": "integer",
+          "description": "Under the Postgres authority, the connection limit of the SQL surface's Postgres role for the whole cell: each session lives for one read of a grant source by a SQL user's query. Changed by the next `loom migrate`."
+        },
+        "sql_surface_pg_host": {
+          "default": "",
+          "type": "string",
+          "description": "host:port at which ClickHouse reaches Postgres for the SQL surface; \"\" = LOOM_PG_DSN's host and port."
+        },
         "storage": {
           "default": "clickhouse",
           "enum": [

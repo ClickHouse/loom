@@ -275,6 +275,7 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.org_model_calls", ()),
     Batch("loom.namespace_types", (("namespace", "text"), ("memory_type", "text"))),
     Batch("loom.org_retention", ()),
+    Batch("loom.sql_access", (("namespace", "text"), ("user_name", "text"))),
 )
 
 # The org-keyed Postgres tables whose rows stay, and why.

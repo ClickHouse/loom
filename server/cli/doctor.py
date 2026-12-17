@@ -800,6 +800,10 @@ def _run_live_checks(allowed_roles: tuple[str, ...] = ()) -> list[tuple[str, str
 
         checks += doctor_cell.cell_checks(allowed_roles)
 
+    # 4d. The SQL surface's grants in Postgres, read through ClickHouse (Postgres only).
+    if settings_ok and ch_ok:
+        checks += _sql_surface_checks()
+
     # 5. LLM provider resolution: what extraction runs on and
     # what decided it; WARN when the provider was inferred (or named) but its
     # key is absent — the runtime then falls back to the echo client.
@@ -809,6 +813,33 @@ def _run_live_checks(allowed_roles: tuple[str, ...] = ()) -> list[tuple[str, str
         checks.append(("llm_provider", PASS, "skipped (settings did not load)"))
 
     return checks
+
+
+def _sql_surface_checks() -> list[tuple[str, str, str]]:
+    """Under the Postgres authority, the SQL surface as each replica reads it
+    (`sql_surface_pg.doctor_checks`); nothing under ClickHouse-only."""
+    import asyncio
+
+    from server.core import pg
+
+    if not pg.enabled():
+        return []
+    from server.core.ch import get_client
+    from server.insights.app import sql_surface_pg
+
+    async def go() -> list[tuple[str, str, str]]:
+        client = get_client()
+        try:
+            await connect_declared(client, org_free=reads("loom doctor reads the SQL surface"))
+            return await sql_surface_pg.doctor_checks(client)
+        finally:
+            await disconnect(client)
+
+    try:
+        # bounded: a probe's login waits for a replica a few seconds at most
+        return asyncio.run(asyncio.wait_for(go(), timeout=60))
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return [("sql_surface", WARN, f"not checked: {type(e).__name__}: {e}")]
 
 
 def _stray_org_checks(budget_s: float) -> list[tuple[str, str, str]]:

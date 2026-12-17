@@ -115,7 +115,7 @@ def org_copy_step(
     retired: Callable[[list[str]], Awaitable[list[str]]],
 ) -> Step:
     """The step that copies the ClickHouse `table` of org rows into the Postgres table of
-    the same name a page at a time in the order of `key`, which leads with org:
+    the same name a page at a time in the order of `key`, the table's sort key:
     `copy_rows(conn, rows)` inserts a page's `columns`, leaving a row already copied as it
     is. It skips the orgs deleting or deleted (`retired`), whose names are never used
     again, and an org whose name Postgres cannot store. No erasure saga reaches such a

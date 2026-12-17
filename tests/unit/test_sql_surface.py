@@ -43,7 +43,10 @@ def test_each_view_reads_through_its_definer(view: str) -> None:
     assert body.startswith("DEFINER = CURRENT_USER SQL SECURITY DEFINER AS"), view
 
 
-_SCOPE_CTE = re.compile(r"WITH scope AS \(.*?\)\s*SELECT", re.S)
+# Each source read once, as a scalar, and the two CTEs over those scalars.
+_SCOPE_CTE = re.compile(
+    r"WITH \(SELECT groupUniqArray.*?arrayJoin\(restricted_rows\) AS r\)\)\s*SELECT", re.S
+)
 # Ends with the mirror term: no view shows a mirror's rows, whatever the grant.
 _ADMIT = re.compile(
     r"\(\(org, namespace\) IN \(SELECT org, namespace FROM scope\).*?restricted\)"
@@ -211,6 +214,8 @@ def test_a_scope_names_something_to_read(scope: surface.Scope, refused: bool) ->
         ("acme`; DROP USER loom; --", True),
         ("acme-bi", True),
         ("loom", True),
+        # The SQL surface's probe user under the Postgres authority, of any deployment.
+        ("loom_sql_surface_probe_0123456789abcdef", True),
     ],
 )
 def test_a_user_name_is_plain_and_not_looms_own(name: str, refused: bool) -> None:

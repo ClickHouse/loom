@@ -328,6 +328,7 @@ LOOM_PG_DEDICATED_LONG_MAX_SESSIONS: {{ $sizes.dedicatedLongMax | quote }}
 LOOM_WORKERS_CHILD_PG_POOL_MAX_SIZE: {{ $sizes.pgPoolMaxSize | quote }}
 LOOM_WORKERS_CHILD_PG_DEDICATED_MAX_SESSIONS: {{ $sizes.pgDedicatedMax | quote }}
 LOOM_WORKERS_CHILD_PG_DEDICATED_LONG_MAX_SESSIONS: {{ $sizes.pgDedicatedLongMax | quote }}
+LOOM_SQL_SURFACE_PG_CONNECTIONS: {{ $sizes.sqlSurfaceConnections | quote }}
 {{- end }}
 {{- $ownUrl := hasKey .Values.env "LOOM_DOCUMENT_EXTRACTOR_URL" }}
 {{- range .Values.extraEnv }}{{ if eq .name "LOOM_DOCUMENT_EXTRACTOR_URL" }}{{ $ownUrl = true }}{{ end }}{{ end }}
@@ -397,7 +398,7 @@ upgraded with --reuse-values from a chart without the block has none. */}}
 {{/* The Postgres connection sizes loom.config renders beside postgres.host, as a JSON
 array of env names. */}}
 {{- define "loom.pgSizeNames" -}}
-["LOOM_PG_POOL_MAX_SIZE", "LOOM_PG_DEDICATED_MAX_SESSIONS", "LOOM_PG_DEDICATED_LONG_MAX_SESSIONS", "LOOM_WORKERS_CHILD_PG_POOL_MAX_SIZE", "LOOM_WORKERS_CHILD_PG_DEDICATED_MAX_SESSIONS", "LOOM_WORKERS_CHILD_PG_DEDICATED_LONG_MAX_SESSIONS"]
+["LOOM_PG_POOL_MAX_SIZE", "LOOM_PG_DEDICATED_MAX_SESSIONS", "LOOM_PG_DEDICATED_LONG_MAX_SESSIONS", "LOOM_WORKERS_CHILD_PG_POOL_MAX_SIZE", "LOOM_WORKERS_CHILD_PG_DEDICATED_MAX_SESSIONS", "LOOM_WORKERS_CHILD_PG_DEDICATED_LONG_MAX_SESSIONS", "LOOM_SQL_SURFACE_PG_CONNECTIONS"]
 {{- end -}}
 
 {{/* The Postgres connection sizes and the operator reserve, each at values.yaml's
@@ -410,6 +411,7 @@ poolMaxSize: {{ dig "poolMaxSize" 4 $pg }}
 dedicatedMax: {{ dig "dedicatedMax" 3 $pg }}
 dedicatedLongMax: {{ dig "dedicatedLongMax" 1 $pg }}
 operatorReserve: {{ dig "operatorReserve" 16 $pg }}
+sqlSurfaceConnections: {{ dig "sqlSurfaceConnections" 32 $pg }}
 pgPoolMaxSize: {{ dig "pgPoolMaxSize" 8 $w }}
 pgDedicatedMax: {{ dig "pgDedicatedMax" 2 $w }}
 pgDedicatedLongMax: {{ dig "pgDedicatedLongMax" 2 $w }}
@@ -429,7 +431,8 @@ hook at a time, and the analytics export), all at the web values without those 4
 only a process serving requests opens. Only the lease holder
 runs the child, so `webPod` leaves it out and `web` counts it once (`child`). `election`
 is the workers election's session, which the lease holder alone opens, so no pod's
-figure counts it and the budget counts it once. `pods` is
+figure counts it and the budget counts it once; `sqlSurface` is the SQL surface role's
+connection limit, which ClickHouse's sessions share, counted once the same way. `pods` is
 the web pods `web` counts. Beside
 postgres.host the sizes are rendered, so they are refused below the floors boot
 refuses (server/settings/catalog.py), which the figures would otherwise miscount. */}}
@@ -443,6 +446,7 @@ refuses (server/settings/catalog.py), which the figures would otherwise miscount
 {{- range $name, $v := dict "postgres.dedicatedMax" $s.dedicatedMax "postgres.dedicatedLongMax" $s.dedicatedLongMax "workers.pgDedicatedMax" $s.pgDedicatedMax "workers.pgDedicatedLongMax" $s.pgDedicatedLongMax }}
 {{- if lt (int $v) 1 }}{{ fail (printf "%s must be at least 1" $name) }}{{ end }}
 {{- end }}
+{{- if lt (int $s.sqlSurfaceConnections) 2 }}{{ fail "postgres.sqlSurfaceConnections must be at least 2" }}{{ end }}
 {{- end -}}
 {{- $job := add (int $s.poolMaxSize) (int $s.dedicatedMax) (int $s.dedicatedLongMax) 1 -}}
 {{- $web := add $job 4 -}}
@@ -458,6 +462,7 @@ webPod: {{ mul $processes $web }}
 workersPod: {{ $worker }}
 jobs: {{ mul (ternary 2 1 .Values.analyticsExport.enabled) $job }}
 election: {{ ternary 1 0 (not (empty (dig "host" "" (.Values.postgres | default dict)))) }}
+sqlSurface: {{ ternary (int $s.sqlSurfaceConnections) 0 (not (empty (dig "host" "" (.Values.postgres | default dict)))) }}
 {{- end }}
 
 {{/* The most web pods, old and new, a rollout of `pods` holds (dict "root" . "pods" N)
@@ -585,8 +590,8 @@ through the next rollout and through this one
 {{- $rollout := add (mul $rolloutPods $webPod) (mul 2 $child) -}}
 {{- $workers := int $f.workers -}}
 {{- $reserve := int (include "loom.pgSizes" $ | fromYaml).operatorReserve -}}
-{{- $fixed := add (int $f.jobs) (int $f.election) $reserve -}}
-{{- $rest := printf "jobs %d + election %d + operator %d" (int $f.jobs) (int $f.election) $reserve -}}
+{{- $fixed := add (int $f.jobs) (int $f.election) (int $f.sqlSurface) $reserve -}}
+{{- $rest := printf "jobs %d + election %d + SQL surface %d + operator %d" (int $f.jobs) (int $f.election) (int $f.sqlSurface) $reserve -}}
 {{- $next := add $rollout $workers $fixed -}}
 {{- if gt $next $budget }}{{ fail (printf "postgres.connectionBudget %d is below %d: web %d through a rollout + workers %d + %s: docs/operations/postgres.md#connection-budget" $budget $next $rollout $workers $rest) }}{{ end -}}
 {{- $live := include "loom.pgLive" $ | fromYaml -}}

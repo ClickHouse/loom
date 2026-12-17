@@ -106,6 +106,11 @@ election's without a wait: a renewal that finds its place held fails at once):
 | election | 1                                     | the workers election's renewals and release, on the process that holds it: one per deployment, so its 1 is counted once, beside the processes' figures                                                                                               |
 | listen   | 1                                     | each web process's cache generations listener under the Postgres authority, held while it serves; a lost one opens again                                                                                                                             |
 
+ClickHouse opens sessions of its own, as the SQL surface's role, to read the surface's
+grants: at most `LOOM_SQL_SURFACE_PG_CONNECTIONS` (32) for the whole cell, the role's
+connection limit, so the budget counts it once beside the processes' figures ([SQL
+surface](../reference/sql-surface.md#under-the-postgres-authority)).
+
 The election's session opens with the holder's first renewal and closes at its release, at a
 renewal that fails (the next one opens another) and at one that finds the row taken over or
 gone. A holder that lost its lease by time had its renewals fail, so its session is closed
@@ -180,6 +185,7 @@ The chart sets every size and counts what the release can open:
 | `workers.pgPoolMaxSize`, `workers.pgDedicatedMax`, `workers.pgDedicatedLongMax` | 8, 2, 2 | each workers process, a workers pod's or the web leader's child: 13                                                           |
 | `postgres.connectionBudget`                                                     | unset   | the connections the release may open; set, the render checks it                                                               |
 | `postgres.operatorReserve`                                                      | 16      | `kubectl exec` commands, each at its pod's values                                                                             |
+| `postgres.sqlSurfaceConnections`                                                | 32      | the SQL surface role's connection limit, `LOOM_SQL_SURFACE_PG_CONNECTIONS`, which ClickHouse's sessions share                 |
 | `postgres.previousConnections`                                                  | unset   | the running release's figure, for a render that cannot read the cluster                                                       |
 
 A web pod runs `webWorkers` processes (the chart counts 8, the image's most, while it is
@@ -195,10 +201,12 @@ web      = pods x webWorkers x web process  (+ one workers process with workers.
 workers  = workers.replicaCount x workers process
 jobs     = (1 + 1 with analyticsExport.enabled) x job process  (a web process less its 4)
 election = 1, the workers election's session, which one process of the release holds
+surface  = postgres.sqlSurfaceConnections, the SQL surface role's sessions, which ClickHouse opens
 ```
 
-No annotation carries `election`: the holder of the workers election opens it, a web or a
-workers process, one at a time, so the budget counts it once.
+No annotation carries `election` or `surface`: the holder of the workers election opens it,
+a web or a workers process, one at a time, and ClickHouse opens the SQL surface's, so the
+budget counts each once.
 
 `pods` is `replicaCount`, or `autoscaling.maxReplicas` with autoscaling on. A rollout runs
 more web pods than that. Kubernetes starts `maxSurge` new pods beside the old ones and stops
@@ -217,8 +225,8 @@ rest, and an unset one at Kubernetes' 25%), and a publish, which surges every po
 pods. With the budget set, every render refuses values that do not fit, and names each term:
 
 ```text
-web through a rollout + workers + jobs + election + operator reserve <= budget
-running pods + new web pods + workers peak + jobs + election + operator reserve <= budget
+web through a rollout + workers + jobs + election + surface + operator reserve <= budget
+running pods + new web pods + workers peak + jobs + election + surface + operator reserve <= budget
 ```
 
 The first covers the next rollout from these values: the rollout pods at the web figure a
@@ -644,9 +652,12 @@ guards on the cell's primary:
   time a session sits idle in a transaction. Each applies to the role's new sessions. The
   roles Loom's servers, workers and commands connect as (`LOOM_PG_DSN`, for `loom migrate`
   and `loom cell attach` too) are left out: an erasure page or a migration's index build
-  runs past 60 seconds. `LoomSnapshotHeld` reports such a transaction; nothing ends it.
+  runs past 60 seconds. `LoomSnapshotHeld` reports such a transaction; nothing ends it. The
+  SQL surface's role carries its own bounds, which `loom migrate` sets or checks.
 - Analytics, `pg_dump` and a replication tool's initial snapshot run against a replica or a
-  restored copy, never the primary: ClickHouse already holds the copies analytics read.
+  restored copy, never the primary: ClickHouse already holds the copies analytics read. The
+  one exception is the SQL surface's role: ClickHouse reads a SQL user's grants from the
+  primary at each query, a few rows by the user's name, so a revoke answers at its commit.
 - Standbys and read replicas run with `hot_standby_feedback = off`, so a query on one holds
   no snapshot on the primary.
 

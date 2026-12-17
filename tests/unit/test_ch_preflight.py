@@ -1109,3 +1109,21 @@ def test_an_unknown_owner_gets_the_recreate_hint_only_for_a_reader_that_exists(
     monkeypatch.setattr(ch_setup, "reader_status", lambda r: (logged_in, problem))
     assert ch_setup._set_up(FakeCH(), "loom_app", "loom_reader") == 1
     assert ("recreate Loom" in capsys.readouterr().err) is hint
+
+
+def test_the_setup_sql_grants_the_sql_surfaces_postgres_tables_under_postgres_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import pg
+    from server.settings import settings
+
+    wanted = [
+        "GRANT NAMED COLLECTION ADMIN ON `loom_sql_surface` TO `loom_app`",
+        "GRANT TABLE ENGINE ON PostgreSQL TO `loom_app`",
+        "GRANT SELECT ON system.server_settings TO `loom_app`",
+    ]
+    monkeypatch.setattr(settings, "ch_database", "loom")
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    assert not set(wanted) & set(ch_setup.admin_sql("loom_app", "loom_reader"))
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    assert set(wanted) <= set(ch_setup.admin_sql("loom_app", "loom_reader"))

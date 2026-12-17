@@ -49,6 +49,7 @@ from server.core.ch import query_tag
 from server.core.ch_errors import error_code, error_line
 from server.erasure.store.census import classified_tables
 from server.erasure.store.steps_pg import PG_CENSUS, PG_NO_MEMORY_CONTENT
+from server.insights.domain import sql_surface_pg as surface_pg
 from server.insights.store.cell_catalog import own_refusals
 
 # Tables a worker drains into another table, deleting what it moved: each is scanned
@@ -203,6 +204,10 @@ def judge_clickhouse(
     for t in tables:
         if t.engine in _SKIPPED_ENGINES:
             continue  # stores no rows: a TO view's target is listed itself
+        if t.engine == "PostgreSQL" and t.name in surface_pg.TABLES:
+            # The SQL surface's tables store no rows; the writer check verifies each reads
+            # its own Postgres view over this deployment's collection.
+            continue
         if problem := _table_problem(t, known, topology):
             refusals.append(Refusal(f"clickhouse {t.canonical}", problem))
         elif t.canonical not in LOG_TABLES and not pg_mirrors.mirrored(t.canonical):

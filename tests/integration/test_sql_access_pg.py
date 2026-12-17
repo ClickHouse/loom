@@ -1,0 +1,116 @@
+"""The SQL surface under the Postgres authority, on the deployment's ClickHouse and Postgres
+(docs/reference/sql-surface.md#under-the-postgres-authority): a grant is a Postgres row and
+no ClickHouse one, the views read it from its commit on and a rescope narrows them at its
+own, a namespace the head restricts leaves them at once, and pointing the views again, with
+a new password, keeps them open. Skips without LOOM_CH_HOST or under ClickHouse-only."""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import AsyncIterator
+from typing import Any
+
+import pytest
+
+from server.cli.sql_access import _login_check
+from server.core import pg, pg_mirrors, pg_registry
+from server.core.ch import get_client
+from server.core.ch_names import database
+from server.insights.app import sql_access, sql_surface_pg
+from server.insights.domain import sql_surface_pg as surface_pg
+from server.insights.domain.sql_surface import Scope
+from server.insights.store import sql_surface_pg as store
+from server.settings import settings
+from tests.integration._resources import ch_client_from_env, unique_org
+
+pytestmark = [
+    pytest.mark.asyncio,
+    pytest.mark.usefixtures("ch_target_required"),
+    pytest.mark.lite_differs("SQL access runs as separate ClickHouse users, which chDB lacks"),
+    pytest.mark.skipif(
+        settings.storage_authority != "postgres", reason="the SQL surface reads Postgres only there"
+    ),
+]
+
+_MEMORY = ["org", "namespace", "agent", "user_id", "session_id", "memory_key", "memory_type"]
+_MEMORY += ["value", "version", "status"]
+_MEMORIES = "SELECT namespace, memory_key FROM loom.sql_v1_memories"
+
+
+@pytest.fixture
+async def ch() -> AsyncIterator[Any]:
+    client = get_client()
+    await client.connect()
+    yield client
+    await client.disconnect()
+
+
+def _rows(client: Any, sql: str) -> list[tuple[Any, ...]]:
+    return sorted(tuple(r) for r in client.query(sql).result_rows)
+
+
+async def _unsent(org: str, seqs: list[int]) -> None:
+    return None
+
+
+async def test_a_grant_is_read_from_postgres_at_its_commit(
+    ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw = ch_client_from_env()
+    org, user = unique_org("sqlpg"), f"pg_reader_{uuid.uuid4().hex[:8]}"
+    raw.insert(
+        "loom.memory",
+        [[org, ns, "a", "-", "-", f"k-{ns}", "fact", "v", 1, "active"] for ns in ("one", "two")],
+        column_names=_MEMORY,
+    )
+    try:
+        granted = await sql_access.grant(
+            user, Scope(org, ("one",)), login_check=_login_check, ch=ch
+        )
+        assert granted.password
+        reader = ch_client_from_env(username=user, password=granted.password)
+        assert _rows(reader, _MEMORIES) == [("one", "k-one")]
+        # The grant is Postgres's row alone.
+        held = await pg.fetch_rows(
+            "SELECT org, namespace, granted FROM loom.sql_access WHERE user_name = $1", user
+        )
+        assert held == [{"org": org, "namespace": "one", "granted": True}]
+        mirrored = raw.query(
+            "SELECT count() FROM loom.sql_access WHERE user_name = {u:String}",
+            parameters={"u": user},
+        ).result_rows
+        assert mirrored == [(0,)]
+        # A rescope narrows the views at its commit, on any replica.
+        await sql_access.grant(user, Scope(org, ("two",)), login_check=_login_check, ch=ch)
+        assert _rows(reader, _MEMORIES) == [("two", "k-two")]
+        # So does a namespace the head classifies restricted, before its mirror row lands.
+        monkeypatch.setattr(pg_mirrors, "landed", _unsent)
+        await pg_registry.write([{"org": org, "namespace": "two", "classification": "restricted"}])
+        assert _rows(reader, _MEMORIES) == []
+    finally:
+        await sql_access.revoke(user, ch=ch)
+        raw.close()
+
+
+async def test_pointing_the_views_again_keeps_them_open(ch: Any) -> None:
+    raw = ch_client_from_env()
+    org, user = unique_org("sqlpgrot"), f"pg_rotated_{uuid.uuid4().hex[:8]}"
+    raw.insert(
+        "loom.memory",
+        [[org, "one", "a", "-", "-", "k", "fact", "v", 1, "active"]],
+        column_names=_MEMORY,
+    )
+    try:
+        granted = await sql_access.grant(
+            user, Scope(org, ("one",)), login_check=_login_check, ch=ch
+        )
+        reader = ch_client_from_env(username=user, password=granted.password)
+        # A boot finds them pointed; `loom migrate` gives the role a new password.
+        assert await sql_surface_pg.point(ch, rotate=False) == ""
+        assert await sql_surface_pg.point(ch, rotate=True) == ""
+        found = await store.read_surface(ch)
+        assert found.pointed(surface_pg.collection(database()))
+        assert _rows(reader, _MEMORIES) == [("one", "k")]
+    finally:
+        await sql_access.revoke(user, ch=ch)
+        raw.close()

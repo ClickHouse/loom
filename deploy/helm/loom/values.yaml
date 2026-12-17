@@ -87,6 +87,10 @@ postgres:
   connectionBudget: ""
   # Connections the budget keeps for operator commands (`kubectl exec ... loom ...`).
   operatorReserve: 16
+  # LOOM_SQL_SURFACE_PG_CONNECTIONS: the connection limit of the SQL surface's own Postgres
+  # role, whose sessions ClickHouse opens to read the surface's grants (at least 2). The
+  # budget counts it once for the release (docs/reference/sql-surface.md).
+  sqlSurfaceConnections: 32
   # For a render that cannot read the cluster (helm template, Argo CD): the sum of the
   # running Deployments' loom.clickhouse.com/pg-connections annotations (the web one, and a
   # workers Deployment while one still runs), which the upgrade's old pods can still open.

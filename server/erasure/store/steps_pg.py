@@ -1711,6 +1711,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "conflict policy, no memory content; copied once from the ClickHouse table at the "
         "first boot."
     ),
+    "loom.sql_access": (
+        "which org and namespace a SQL user of the SQL surface reads, and when that was "
+        "written, no memory content; copied once from the ClickHouse table at the first boot."
+    ),
     "loom.org_retention": (
         "an org's default retention in days, when it last changed, was lowered or "
         "lengthened, and who set it, no memory content; copied once from the ClickHouse "
@@ -1826,7 +1830,12 @@ PG_IN_USE_TABLES = (
 
 # The Postgres heads of state tables (`namespace_census.STATE_TABLES`), each with the
 # condition that makes its row live; nothing reads their ClickHouse rows under Postgres.
-PG_IN_USE_STATE = {"loom.namespace_grants": LIVE_GRANT, "loom.collections": "NOT deleted"}
+PG_IN_USE_STATE = {
+    "loom.namespace_grants": LIVE_GRANT,
+    "loom.collections": "NOT deleted",
+    # A SQL user granted the name would read a new owner's rows through the SQL surface.
+    "loom.sql_access": "granted",
+}
 
 
 async def pg_holds_namespace(org: str, namespace: str) -> bool:
@@ -1835,7 +1844,7 @@ async def pg_holds_namespace(org: str, namespace: str) -> bool:
     row, a source worker enrollment challenge, approval, account or reader row, a job, a
     learning candidate or supporter, or a conversation thread head of (org, namespace), one
     committed but not yet delivered to ClickHouse being in no census table there; or a live
-    grant or tree row there."""
+    grant, tree row or SQL surface grant there."""
     if not pg.enabled() or pg.unstorable(org) or pg.unstorable(namespace):
         return False
     branches = [f"SELECT 1 FROM {t} WHERE org = $1 AND namespace = $2" for t in PG_IN_USE_TABLES]
@@ -1848,9 +1857,10 @@ async def pg_holds_namespace(org: str, namespace: str) -> bool:
 
 
 async def pg_holds_org(org: str) -> bool:
-    """Whether the Postgres authority holds a registry row, a grant, a group or a tree
-    row of `org`, live or not, or a row of a table `pg_holds_namespace` reads: one
-    committed but not yet delivered to ClickHouse makes the org taken there too."""
+    """Whether the Postgres authority holds a registry row, a grant, a group, a tree row
+    or a SQL surface grant of `org`, live or not, or a row of a table `pg_holds_namespace`
+    reads: one committed but not yet delivered to ClickHouse makes the org taken there
+    too."""
     if not pg.enabled() or pg.unstorable(org):
         return False
     heads = (
@@ -1858,6 +1868,7 @@ async def pg_holds_org(org: str) -> bool:
         "loom.namespace_grants",
         "loom.principal_groups",
         "loom.collections",
+        "loom.sql_access",
     )
     tables = (*heads, *PG_IN_USE_TABLES)
     branches = [f"(SELECT 1 FROM {t} WHERE org = $1 LIMIT 1)" for t in tables]

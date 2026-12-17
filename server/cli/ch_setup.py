@@ -133,7 +133,25 @@ def admin_sql(user: str, reader: str | None) -> list[str]:
         # on Cloud plain REMOTE also grants writes to any host through remote();
         # a self-managed server shows it as REMOTE but still refuses those writes.
         f"GRANT READ ON REMOTE TO `{user}`",
+        *_sql_surface_grants(user),
         *reader_part,
+    ]
+
+
+def _sql_surface_grants(user: str) -> list[str]:
+    """Under the Postgres authority the SQL surface reads its grants from Postgres through
+    a named collection and PostgreSQL-engine tables the server makes, after reading each
+    replica's collection storage (server/insights/app/sql_surface_pg.py)."""
+    from server.core import pg
+
+    if not pg.enabled():
+        return []
+    from server.insights.domain.sql_surface_pg import collection
+
+    return [
+        f"GRANT NAMED COLLECTION ADMIN ON `{collection(database())}` TO `{user}`",
+        f"GRANT TABLE ENGINE ON PostgreSQL TO `{user}`",
+        f"GRANT SELECT ON system.server_settings TO `{user}`",
     ]
 
 

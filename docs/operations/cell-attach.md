@@ -100,6 +100,11 @@ one try of each wait with no retry. Each Postgres mode or trigger try reserves c
 time inside its client deadline. `--scan-budget` (default 7200 s) bounds each full scan,
 and step 2 must take at most half of it, since step 4 reads the same tables again.
 
+The SQL surface's three PostgreSQL-engine tables need no `--ch-allow-object`: the writer
+check admits each that reads this deployment's own named collection, and the scan skips
+them, since they hold no rows
+([SQL surface](../reference/sql-surface.md#under-the-postgres-authority)).
+
 The final heartbeat checks get at least two heartbeats plus the router timeout, and at
 least one `LOOM_TENANCY_MODE_CACHE_S` plus one heartbeat, with one extension for a process
 first seen booting; this floor is not charged to `--wait`. They wait until every live

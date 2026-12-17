@@ -1018,3 +1018,16 @@ def test_the_audit_problem_names_five_event_types_and_counts_them_all(
     ).message
     assert "7 audit rows" in message
     assert "(skill.save 3, grants.create 2, memory.set 2)" in message
+
+
+def test_a_closed_sql_surface_is_a_warning_that_names_its_cause(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    s = _settings(monkeypatch)
+    for closed in (None, ""):
+        problems = collect_problems(s, HealthState(env={}, sql_surface_closed=closed))
+        assert "sql_surface_unprovisioned" not in _codes(problems)
+    state = HealthState(env={}, sql_surface_closed="the role holds CREATEROLE")
+    problem = _by_code(collect_problems(s, state), "sql_surface_unprovisioned")
+    assert problem.severity == "warn" and problem.message.endswith("the role holds CREATEROLE")
+    assert "`loom migrate`" in problem.fix
