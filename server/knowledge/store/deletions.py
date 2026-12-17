@@ -175,4 +175,4 @@ async def retirements(
     )
 
 
-__all__ = ["RETIREMENTS_MAX", "removal_events", "retirements"]
+__all__ = ["RETIREMENTS_MAX", "moved_to", "removal_events", "retirements"]
