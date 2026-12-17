@@ -760,9 +760,10 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
 44. **Document sources on any namespace** (`knowledge.source.*` without the trunk
     check): N-1 still refuses `add`, `check`, `rotate` and `sync_now` on a namespace
     that is not a repository's trunk (`NOT_A_CODE_NAMESPACE`), so while it serves, the
-    dashboard's Add (the list the Library's Sources button opens offers it on every
-    shared namespace), Check, Sync now and Rotate of such a source fail on the replicas
-    it answers from, and its sync worker skips such a source until N leads the workers.
+    dashboard's Add (the list the Documents page's Sources button opens offers it on
+    every shared namespace), Check, Sync now and Rotate of such a source fail on the
+    replicas it answers from, and its sync worker skips such a source until N leads the
+    workers.
     N-1's `namespace.delete`, `collection.delete` and erasure do not retire a
     namespace's sources. A source whose namespace N-1 deleted stays active with its
     credential, and the sync skips it (its namespace is inactive); one whose namespace
@@ -2362,7 +2363,7 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      default order, from either build, N answers 422 `CURSOR_ORDER_CHANGED`. A client
      that lists by date during a rollout reads `ignored_args` on each answer and starts
      again without a cursor when an answer names `order` or a page is refused. The
-     dashboard's Library does both: its sort goes back to **Latest upload**, and a
+     dashboard's Documents page does both: its sort goes back to **Latest upload**, and a
      **Load more** that is refused reads the list again from the top. The change adds no
      column and no stored shape, no gate holds the rollout, and after a rollback N-1
      ignores the field again. `tests/unit/test_knowledge_list_order.py` checks N's side
@@ -4888,17 +4889,18 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      `tests/unit/test_erasure_census_tail.py` and `tests/unit/test_erasure_detached.py`
      check it, and the mixed-version gate does not check this rule.
 
-250. **The Library guards its writes** (no migration, dashboard only): N's dashboard
-     sends `expected_revision` on each Library write of one document, `0` on an add and
-     on a delete that finds nothing live, and reads a revision, its `ingested_at`, title
-     and tags with a `knowledge.get` of one line (`lines`). An N-1 replica ignores the
-     guard on `knowledge.add`, `upsert`, `delete` and `update_metadata` (rule 238), stores
-     the write and answers without `outcome`, which N's dashboard reads as stored: while
-     N-1 serves, an add can replace the document at a taken address and a replace, an
-     edit or a delete can land over a revision written since, as from N-1's own
-     dashboard. N-1's `knowledge.ingest` already applies the guard. An N-1 replica that
-     predates `lines` answers the whole text, of which the dashboard reads only those
-     four fields. A rollback serves N-1's dashboard, which sends no guard.
+250. **The Documents page guards its writes** (no migration, dashboard only): N's
+     dashboard sends `expected_revision` on each write of one document from the
+     Documents page, `0` on an add and on a delete that finds nothing live, and reads a
+     revision, its `ingested_at`, title and tags with a `knowledge.get` of one line
+     (`lines`). An N-1 replica ignores the guard on `knowledge.add`, `upsert`, `delete`
+     and `update_metadata` (rule 238), stores the write and answers without `outcome`,
+     which N's dashboard reads as stored: while N-1 serves, an add can replace the
+     document at a taken address and a replace, an edit or a delete can land over a
+     revision written since, as from N-1's own dashboard. N-1's `knowledge.ingest`
+     already applies the guard. An N-1 replica that predates `lines` answers the whole
+     text, of which the dashboard reads only those four fields. A rollback serves N-1's
+     dashboard, which sends no guard.
 
 251. **`knowledge.get` answers the description** (no migration): nothing is gated. N's
      `knowledge.get` answers the document's `description` beside its title, tags and
@@ -5409,7 +5411,7 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      to parse a hit that carries it. A rollback leaves the edges, which N-1 reads as
      inert rows.
 
-277. **The Library shows built-from pages, replacements and properties** (no migration):
+277. **The Documents page shows built-from pages, replacements and properties** (no migration):
      N's dashboard sends `property_equals` and `exclude_replaced` on `knowledge.list`
      when a property filter or Hide replaced is on, and `replaces` on
      `knowledge.update_metadata` from Replaces…. An N-1 replica names them in
@@ -5510,7 +5512,7 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      and `loom docs check --changed` and `--local` exit 2. An N-1 curator pass stores no
      `knowledge.<code>` key in `loom.namespace_finding_counts`: `namespace.findings_history`
      on N reads that day's keys as not counted, never as zero, and on N-1 serves a
-     `knowledge.` key N stored with an empty meaning. The dashboard's Library Checks and
+     `knowledge.` key N stored with an empty meaning. The dashboard's Documents Checks and
      the repository card's Check documents call only fields of rules 272 and 279, and
      read a code a report does not run as not checked. A rollback leaves the stored keys,
      which N-1 serves as above.
@@ -8523,7 +8525,26 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      needs no step. `tests/unit/test_policy_breadth.py` checks N's side; the
      mixed-version gate does not check this rule.
 
-434. **The checks a stored answer records, and the org it is filed under** (migrations
+434. **The Documents page is at `/documents`** (no migration): N's server serves the
+     dashboard at `/documents` and at `/library`, and N's dashboard moves a `/library`
+     address to `/documents` with its query string and hash, in place of the history
+     entry (`pathnameView` in `frontend/src/lib/state.ts`). Every link a server builds
+     still names `/library`, which every build serves: a draft's `review_url` and the
+     notes that carry it, an invite's collection link, a source worker account's
+     `connect_url` and the document links a code index page stores. So does the page
+     load that ends a worker account's connection. N-1 serves `/library` alone. While
+     both builds serve, a `/documents` address that N's dashboard sends to the server,
+     such as a reload of its tab, a link opened in a new tab or an address copied from
+     it, can reach N-1 and answer the router's 404; a reload that reaches N opens it. An
+     N-1 tab's `/library` entries open Documents on N after the ReloadBar's reload.
+     After a rollback the same holds for the `/documents` addresses people kept, and
+     every link a server built opens. `tests/unit/test_dashboard_routes.py`,
+     `frontend/src/lib/state.test.ts`,
+     `frontend/src/views/WorkerConnectCallback.test.tsx` and
+     `frontend/e2e/library-all.spec.ts` check N's side; the mixed-version gate does not
+     check this rule.
+
+435. **The checks a stored answer records, and the org it is filed under** (migrations
      `265_idempotency_handler_checks.sql` and, under the Postgres authority,
      `091_idempotency_handler_checks.sql`: one `handler_checks` column on
      `loom.idempotency` in each store, the empty map or null for none): N stores, with

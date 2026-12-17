@@ -86,7 +86,7 @@ describe("Library delete Undo", () => {
     expect(api.restoreKnowledge).toHaveBeenCalledWith({ org: "acme", namespace: "team" }, "docs/refunds.md");
     expect(await screen.findByText("Restored Refund escalation")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
-    expect(screen.getByLabelText("Search library")).toHaveFocus();
+    expect(screen.getByLabelText("Search documents")).toHaveFocus();
     await waitFor(() => expect(api.listKnowledge.mock.calls.length).toBeGreaterThan(reads));
   });
 

@@ -159,7 +159,7 @@ describe("The Library's stale sections", () => {
     await userEvent.click(screen.getByRole("button", { name: "Possibly stale" }));
     await settle();
     expect(lastOpts()).not.toHaveProperty("stale");
-    expect(screen.queryByText("Your library is empty")).toBeNull();
+    expect(screen.queryByText("No documents yet")).toBeNull();
     expect(screen.getByRole("button", { name: "Possibly stale" })).toBeInTheDocument();
     await act(async () => land({ rows: [ROW], next_cursor: null, checked: CHECKED }));
     await settle();
@@ -170,7 +170,7 @@ describe("The Library's stale sections", () => {
     await library();
     expect(screen.getByRole("button", { name: "Possibly stale" })).toBeInTheDocument();
     api.listKnowledge.mockRejectedValue(new Error("unavailable"));
-    await userEvent.type(screen.getByLabelText("Search library"), "tag:spec");
+    await userEvent.type(screen.getByLabelText("Search documents"), "tag:spec");
     await waitFor(() => expect(lastOpts()).toMatchObject({ tags: ["spec"] }));
     await settle();
     expect(screen.queryByRole("button", { name: "Preview Setup" })).toBeNull();

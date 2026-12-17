@@ -315,7 +315,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "any descriptive slug), optional `title`/`description`/`tags`. "
         "`expected_revision: 0` stores only when no document is live at `source_uri`. "
         "To attach the original binary file: tell the user to open the "
-        "Library page, find the row at the returned `source_uri`, and "
+        "Documents page, find the row at the returned `source_uri`, and "
         "click 'Attach file'."
     ),
     "knowledge.search": (
@@ -452,7 +452,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "with grants.create."
     ),
     "namespace.join": (
-        "Self-join a namespace or ask its admins for a role, writer unless "
+        "Self-join a namespace or ask its admins for a role, viewer unless "
         "role names another. Viewer on an "
         "open namespace that is not restricted is granted at "
         "once, and a join for more than the caller holds waits for an admin's "

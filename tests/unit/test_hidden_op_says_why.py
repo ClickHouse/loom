@@ -174,10 +174,10 @@ def test_a_persons_review_act_is_refused_over_mcp_and_served_over_http(name: str
     res = _call(name, {"org": "acme", "namespace": "col-arch"})
     body = res["structuredContent"]
     assert res["isError"] is True and body["code"] == "OP_NOT_ON_MCP"
-    # A draft is decided in the Library; the rules are set in the dashboard.
+    # A draft is decided on the Documents page; the rules are set in the dashboard.
     where = mcp_op._INSTEAD.get(name, mcp_op._NEEDS_THE_USER)
     assert body["instead"] == where and where.startswith("this needs the user")
-    assert ("Library" in where) == (name == "knowledge.draft_decide")
+    assert ("Documents page" in where) == (name == "knowledge.draft_decide")
     assert "dashboard" in OPERATIONS_BY_NAME[name].reach
     direct = asyncio.run(mcp_call._resolve_tool(9, op.mcp_tool_name, None, None, "all"))
     assert direct["result"]["structuredContent"]["code"] == "OP_NOT_ON_MCP"

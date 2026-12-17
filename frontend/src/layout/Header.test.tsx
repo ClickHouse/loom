@@ -210,7 +210,10 @@ describe("Header", () => {
     localStorage.setItem("loom_token_v1", `${b64({ alg: "HS256" })}.${b64({ org: "*", sub: "ada" })}.sig`);
     try {
       render(<Header />);
-      expect(screen.getByLabelText("Search Loom")).toHaveAttribute("placeholder", "Search profile, memories, library…");
+      expect(screen.getByLabelText("Search Loom")).toHaveAttribute(
+        "placeholder",
+        "Search profile, memories, documents…",
+      );
     } finally {
       localStorage.removeItem("loom_token_v1");
     }
