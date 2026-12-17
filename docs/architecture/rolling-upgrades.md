@@ -2802,7 +2802,7 @@ those tables in ClickHouse as before.
      dashboard decides its role checks on them. N-1 answers without the field, and N's
      dashboard then decides on `roles`, as N-1's dashboard does: a tab on N's bundle
      whose whoami an N-1 replica answered offers what N-1's dashboard offers. A platform
-     admin who wields the role keeps Health › Workers and every platform page through
+     admin who wields the role keeps Health's workers and every platform page through
      the rollout. A token that holds `platform_admin` without wielding it (a scoped or
      delegated token, or a third-party client's session) is offered those pages there,
      and each of their requests answers 403, as before N. The dashboard's gating only
@@ -8181,6 +8181,55 @@ those tables in ClickHouse as before.
      it reads any removed row's.
      `tests/integration/test_code_repo_row_kind.py` checks the removal, the migration and
      the reseal; the mixed-version gate does not check this rule.
+
+420. **A platform-admin route names no org that refuses its caller** (no migration):
+     N's `workers.status` serves the text of a worker's pass (`last_error`, `namespace`
+     and the strings of `last_outcome` and `detail`) where every org of the namespace
+     directory admits the caller, and with auth off, and each worker's state, failure
+     class, counts and outcome numbers to every caller. N's `revocations` leaves out the
+     rows of a bot, and of its agents, registered in an org that refuses the caller, and
+     the rows such a bot or agent revoked. N's `bots.disable`, `bots.provision_agent`,
+     `sso.unlink`, `sso.password_link` and `sso.adopt` answer a row found by name in such
+     an org as a name nobody holds, and its `bots.create` over a name held there answers
+     a 403 that names the bot alone. The 422 of N's `bots.create` and `sso.link` names
+     another trust or account only where its org admits the caller. N's `ratelimit.set`
+     sets a namespace's limit, which applies to that name in every org, only for a caller
+     every org admits, and with auth off. A call is answered by the build of the replica
+     it reaches, so each of these holds for every call once every replica runs N. Nothing
+     is stored, so a rollback needs no step.
+     `tests/unit/test_admin_listings_keep_to_admitted_orgs.py` and
+     `tests/unit/test_admin_writes_answer_as_for_no_row.py` check N's side, and the
+     mixed-version gate does not check this rule.
+
+421. **A repository reference that is not read as a URL and may hold user info is
+     refused** (no migration): N refuses the `repo`, `repos`, `repo_name`,
+     `document_repo` and `source.repo` an op takes when the value does not start
+     with a URL scheme (after any remote-helper prefix), holds an `@` and, after
+     that prefix, holds `://` or a `:` followed by an `@` with no `/`, `\` or `:`
+     between them: a 422 `VALIDATION_FAILED` whose text holds no part of the value.
+     `--repo` of `loom decisions extract` exits 2 for such a value and for one over
+     1,024 characters, before it connects. A replica of N-1 takes the value as sent,
+     so while both builds serve one request is stored by one replica and refused by
+     the other, and a retry on N of a request N-1 accepted is refused, because the
+     input is validated before a stored answer is looked up. A caller sends such a
+     reference as a URL that starts with its scheme, such as `ssh://login@host/path`.
+     N answers a stored value its wire type refuses as an empty text, whichever build
+     stored the row: `session.brief_get` leaves it out of `repos`, and `repo` of
+     `session.brief_list`, a skill's `origin.source.repo` and an instruction ref's
+     `repo_name` are `""`. N-1 answers a stored value that is not read as a URL and
+     may hold user info as written. `session.brief_list`'s `repo` filter matches what
+     the row stores and takes no such value, so a revision that stores one matches no
+     `repo` filter: a brief whose newest revision stores one is listed without the
+     filter until a save names a repository. A brief's next save that sends no `repo`,
+     the row a brief's delete writes, a sync that sends no `repo_name` and writes the
+     ref's row, and the copy of the stored row that a decline of a line that stays or
+     an undecline writes store `""`; no other row is rewritten and nothing is
+     migrated. No fleet gate. After a rollback N-1 reads a row that stores `""` as one
+     that names no repository. `tests/unit/test_repo_reference_fields.py` checks N's
+     refusal, `tests/unit/test_cli_decisions.py` the command, and
+     `tests/unit/test_session_brief.py`, `tests/unit/test_skill_save_refusals.py` and
+     `tests/unit/test_instructions_sync.py` the stored values. The mixed-version gate
+     does not check this rule.
 
 ## What checks them
 

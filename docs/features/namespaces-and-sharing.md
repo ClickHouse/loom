@@ -183,12 +183,38 @@ one and waits in the pending approvals of the org's admins
 Minting tokens, service accounts, read scopes and restricted namespaces are covered in
 the [tokens and grants guide](../guides/tokens-and-grants.md).
 
+## Share across namespaces
+
+A memory stays in the namespace it was written in. These are the ways to put it, or a
+document, in front of more agents:
+
+| To                                       | In the dashboard                                                    | Operation                                        | Reviewed                                                                                                                                                                                        |
+| ---------------------------------------- | ------------------------------------------------------------------- | ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Share a memory in this namespace         | the memory drawer's **Share with every agent here**                 | `memory.promote` (admin)                         | No. A copy goes into the namespace's shared layer, which every agent there can read, and never leaves the namespace.                                                                            |
+| Propose a memory to another namespace    | the memory drawer's **Propose to namespace…**                       | `memory.set` with `proposed` (writer there)      | Yes. An administrator of that namespace accepts or rejects it in the Review queue's **Proposals** ([who decides](memory/writing.md#proposals)); search and recall serve it once it is accepted. |
+| Copy a memory to another namespace       | the memory drawer's **Copy to…**                                    | `memory.copy_to` (writer there)                  | No. The copy is live there at once.                                                                                                                                                             |
+| Keep copying the memories a rule selects | the **Copy rules** tab of the destination's Memories page           | `memory.copy_rule.*` ([copy rules](#copy-rules)) | Yes. Each copy a run writes is a proposal, decided as above.                                                                                                                                    |
+| Share documents                          | a collection's **Share** in the [Library](dashboard.md#the-library) | `grants.*` on the collection                     | No. A grant lets the reader read the collection's documents: each is stored once, in its collection, and shared by reference, not copied.                                                       |
+
+**Propose to namespace…** lists the memory namespaces you can write, other than the
+memory's own: a repository and a collection take no proposals. The proposal keeps the key
+and the value, with the type, tags, entities, confidence, sensitivity and validity of the
+row the drawer shows. It records no source: the row's conversation or document belongs to
+its own namespace, and the review of the other one could not read it. The proposal is the
+namespace's (agent, user and session `-`), is declared `imported`, as a copy is, and names
+no source memory. A key the namespace already holds as an accepted memory refuses it (409
+`KEY_HOLDS_FACT`), as does a key whose namespace-wide row there is a proposal, a rejected
+one or a retired one. The message that says it waits has **Open proposals**, which
+switches to that namespace and opens its **Proposals** ([the Review
+queue](dashboard.md#the-review-queue)).
+
 ## Sharing facts across agents and namespaces
 
 For repository agents that share reviewed team rules, see the [repository sharing exercise](../use-cases/agent-memory.md#share-memory-across-repositories).
 
 Inside a namespace every writer's rows are visible to every reader by default
-(`agent="*"`). Crossing a boundary is always a copy with lineage, never a shared row:
+(`agent="*"`). Crossing a boundary is always a new row in the other namespace, never a
+shared row ([share across namespaces](#share-across-namespaces) lists the ways):
 
 | Operation              | Role                 | Does                                                                                                                                                                                                                                                      |
 | ---------------------- | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -754,7 +780,8 @@ member's own namespace starts with the team's standing rules without asking for 
   counters and the read receipts. Take-up is resolved for each request, so the rows of a
   namespace stop once the caller's grant on it is revoked.
 - **What a pack adds when asked.** A `context.pack` with a `query` and
-  `namespace_scope: "taken_up"` prints those hits in a `taken_up_memories` section after
+  `namespace_scope: "taken_up"`, which the coding plugins' prompt recall and their
+  searched session primer send, prints those hits in a `taken_up_memories` section after
   `memories`, one line each: `- [memory:<namespace>/<key> by=<writer> date=<day>] <text>`.
   The namespaces are the first three the caller took up, in the search's order, whether
   or not they have a guide or a pinned row, so they can differ from the three
@@ -2001,7 +2028,10 @@ and the read key is not named. `evidence.key` is absent when the side the hint f
 under its count in that read, or when a read key's live value is not short (160 characters
 or more); `evidence.top_prefix` is absent when the shared prefix is empty or under its
 count; both are absent when a read fails (`mentor.brief: keys_unread` in `degraded`). A
-profile kept by a server process holds counts, never a key.
+profile kept by a server process holds counts, never a key. A process keeps a session's
+hint state for use during the six hours after the session's first call there: the hint
+codes told, how many, and how often each key was set, counted under a digest of the key
+and never under the key.
 
 A brief's `usage_evidence` lists what the agent's use of Loom shows, one rung each, with
 who recorded it (`server`: Loom saw it; `client`: a caller reported it, unverified). The
