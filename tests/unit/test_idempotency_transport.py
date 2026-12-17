@@ -116,8 +116,8 @@ def _keys_of_alice(decided: list[str]) -> None:
     assert no_pin == idempotency.scoped_key(
         "k", org="acme", subject="alice", operation="memory.test_idem_probe"
     )
-    assert u1 == _ALICE_U1_KEY
     assert len({no_pin, u1, u2}) == 3
+    assert u1 == _ALICE_U1_KEY
     assert (blank, padded) == (no_pin, u1)
 
 
