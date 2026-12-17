@@ -248,15 +248,16 @@ def test_under_the_postgres_authority_a_tasks_poster_is_read_from_postgres_and_i
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A task is a Postgres row there, found through tasks_poster's prefix, and the
-    ClickHouse read names no loom.tasks (the setup has none). The retention of ended tasks
-    deletes rows whose events stay in task_events, which a poster cursor serves to the
-    subject, so an event alone reserves its poster."""
+    ClickHouse read names no loom.tasks or loom.service_accounts, whose tokens are Postgres
+    rows too (the setup has neither). The retention of ended tasks deletes rows whose events
+    stay in task_events, which a poster cursor serves to the subject, so an event alone
+    reserves its poster."""
+    from server.auth import pg_service_accounts
     from server.core import pg
 
     setup = [
         ddl("namespace_grants"),
         ddl("namespaces"),
-        ddl("service_accounts"),
         ddl("task_inboxes"),
         ddl("task_poster_policies"),
         ddl("task_events"),
@@ -269,8 +270,12 @@ def test_under_the_postgres_authority_a_tasks_poster_is_read_from_postgres_and_i
         asked.append((sql, org, name))
         return 1 if name == "max" else None
 
+    async def no_token(org: str, name: str) -> bool:
+        return False
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetchval", fetchval)
+    monkeypatch.setattr(pg_service_accounts, "made_by_person", no_token)
     for name in ("max", "ann@corp.test"):
         with pytest.raises(HTTPException):
             asyncio.run(ss.refuse_empowered(_Local(setup), "dev", name))

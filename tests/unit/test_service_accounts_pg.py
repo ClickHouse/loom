@@ -283,6 +283,7 @@ async def test_clickhouse_only_reads_and_writes_clickhouse_alone(
         self_signup._HELD_ACCOUNTS
         + self_signup._HELD_TOKENS
         + self_signup._HELD_TASKS
+        + self_signup._CH_TASK_POSTED
         + self_signup._LIVE_ORG_ADMIN
     ]
 
@@ -500,6 +501,10 @@ async def test_a_token_is_minted_and_revoked_by_its_own_routes_in_postgres(
     assert postgres.statements == []
 
 
+async def _no_task_posted(org: str, name: str) -> bool:
+    return False
+
+
 async def test_the_agent_sign_up_writes_its_token_row_in_postgres(
     accounts: _Accounts, postgres: _Recorder, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -514,6 +519,7 @@ async def test_the_agent_sign_up_writes_its_token_row_in_postgres(
             return False
 
     monkeypatch.setattr(self_signup, "get_client", lambda: postgres)
+    monkeypatch.setattr(self_signup, "_pg_task_posted", _no_task_posted)
     monkeypatch.setattr(self_signup, "provision_account", nothing)
     monkeypatch.setattr(self_signup, "mint_token", lambda **_: "token")
     monkeypatch.setattr(self_signup, "hash_claim_code_off_loop", hashed)
@@ -569,11 +575,12 @@ async def test_an_agent_name_holding_a_nul_is_refused_before_any_write(
 
 
 async def test_the_name_in_use_read_asks_the_token_leg_in_postgres(
-    accounts: _Accounts, postgres: _Recorder
+    accounts: _Accounts, postgres: _Recorder, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(self_signup, "_pg_task_posted", _no_task_posted)
     await self_signup.refuse_empowered(postgres, "acme", "carol@x.io")
     assert [q for q in postgres.statements if "AS held" in q] == [
-        self_signup._HELD_ACCOUNTS + self_signup._HELD_TASKS
+        self_signup._HELD_ACCOUNTS + self_signup._HELD_TASKS + self_signup._CH_TASK_EVENT_POSTED
     ]
     await accounts.upsert(_account(name="c", created_by="Carol@x.io"))
     with pytest.raises(Exception, match="carol@x.io"):
