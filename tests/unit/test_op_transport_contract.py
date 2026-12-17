@@ -106,6 +106,8 @@ _BODIES: dict[str, dict[str, Any]] = {
     "erasure.speaker_preview": {"namespaces": ["n"], "identifiers": {"emails": ["a@b.c"]}},
     # A words-kept-out entry is `sx_` and 12 hex characters.
     "erasure.suppressions_remove": {"entry_id": "sx_" + _HEX[:12]},
+    # A removal request names exactly one of a transcript or thread address and a decision.
+    "knowledge.reports.request_removal": {"target": {"source_uri": "doc://a"}},
     # A hold is addressed as `H-<number>`.
     "knowledge.legal_hold.update": {"hold_id": "H-1"},
     "knowledge.legal_hold.release": {"hold_id": "H-1"},
