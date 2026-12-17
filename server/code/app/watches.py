@@ -73,13 +73,15 @@ class NotifyResult:
     """One delivery pass: the pending watches it read, how many it delivered,
     how many of those posted their event now, how many name a namespace
     that is no longer configured, and, under the Postgres authority, how many
-    watches past their time it deleted."""
+    watches past their time it deleted and whether the walk read a full page, which
+    the next pass reads past."""
 
     pending: int
     delivered: int = 0
     emitted: int = 0
     unknown_namespace: int = 0
     expired: int = 0
+    more: bool = False
 
 
 # Under the Postgres authority, the key of the last watch the notify walk reached: the
@@ -236,7 +238,7 @@ async def notify_once(*, limit: int = 5000) -> NotifyResult:
     watches = [w for w in watches if (w.org, w.namespace) in mine]
     if not watches:
         _walked_to = walked_to
-        return NotifyResult(pending=0, expired=expired)
+        return NotifyResult(pending=0, expired=expired, more=walked_to is not None)
     delivered = emitted = unknown = 0
     groups: dict[tuple[str, str], list[CoverageWatch]] = {}
     for w in watches:
@@ -272,4 +274,5 @@ async def notify_once(*, limit: int = 5000) -> NotifyResult:
         emitted=emitted,
         unknown_namespace=unknown,
         expired=expired,
+        more=walked_to is not None,
     )

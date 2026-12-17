@@ -25,7 +25,8 @@ async def run_pass() -> NotifyResult:
     result = await notify_once()
     if result.expired:
         log.info("code_coverage_notify: expired=%d", result.expired)
-    if result.pending == 0:
+    # A full page of watches other pods deliver is no idle pass: the walk reads on.
+    if result.pending == 0 and not result.more:
         pass_context.mark_idle()
     elif result.delivered:
         log.info(

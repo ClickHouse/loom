@@ -1623,6 +1623,12 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
     "server.auth.pg_claims.EXPIRE_SQL": (
         "(b) each row's lock: an overlapping pass skips the rows this one deletes"
     ),
+    "server.code.store.pg_coverage_watches._EXPIRE_DELIVERED": (
+        "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
+    "server.code.store.pg_coverage_watches._EXPIRE_UNDELIVERED": (
+        "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
     "server.memory.store.pg_memory.claim_due": (
         "no leader write: every serving process's publication lanes and a write's admission "
         "help claim deliveries, under a SKIP LOCKED claim and its lease"

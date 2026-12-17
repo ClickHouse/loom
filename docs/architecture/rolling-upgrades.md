@@ -8545,7 +8545,7 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      check this rule.
 
 435. **Coverage watches live in Postgres under the Postgres authority**
-     (`loom.code_coverage_watches`, Postgres migration `090_code_coverage_watches.sql`):
+     (`loom.code_coverage_watches`, Postgres migration `091_code_coverage_watches.sql`):
      N's `code.coverage.watch` upserts the watch's row by its key, `code.coverage.unwatch`
      deletes it and a delivery marks it once; the `code_coverage_notify` pass reads the
      undelivered watches by key from the key its last pass reached, and first deletes the

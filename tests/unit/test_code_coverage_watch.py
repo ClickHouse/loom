@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import functools
 import json
 import subprocess
 from datetime import UTC, datetime
@@ -536,6 +537,45 @@ async def test_under_postgres_the_walk_reaches_watches_behind_a_page_never_cover
     assert (first.pending, first.unknown_namespace, first.delivered) == (2, 2, 0)
     assert (second.pending, second.delivered, second.emitted) == (1, 1, 1)
     assert (third.pending, third.unknown_namespace) == (2, 2)
+    assert [e["task_id"] for e in fake.events] == [wrepo.event_id(ORG, NS, a, INBOX)]
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_a_full_page_of_another_pods_watches_is_no_idle_pass(
+    fake: Fake,
+    pg_fake: PgWatches,
+    history: tuple[str, list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page of two, both of an org another workers pod delivers: the pass checks
+    nothing yet is not idle, so the next one reads on at the interval and delivers this
+    pod's watch; only the short page past it is idle."""
+    from server.code.app.index import shards
+    from server.workers import pass_context
+
+    _, (a, _b, c) = history
+    fake.set_heads(fast=c, clang=c)
+    for sha in (a, c):
+        await pg_fake.watch("a-org", NS, sha, INBOX, "")
+    await pg_fake.watch(ORG, NS, a, INBOX, "")
+
+    async def mine(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
+        return [p for p in pairs if p[0] == ORG]
+
+    monkeypatch.setattr(shards, "owned_namespaces", mine)
+    monkeypatch.setattr(
+        code_coverage_notify, "notify_once", functools.partial(svc.notify_once, limit=2)
+    )
+    passes: list[tuple[int, int, bool]] = []
+    for _ in range(4):
+        ctx = pass_context.begin("code_coverage_notify")
+        try:
+            got = await code_coverage_notify.run_pass()
+        finally:
+            pass_context.clear()
+        passes.append((got.pending, got.delivered, ctx.idle))
+
+    assert passes == [(0, 0, False), (1, 1, False), (0, 0, False), (0, 0, True)]
     assert [e["task_id"] for e in fake.events] == [wrepo.event_id(ORG, NS, a, INBOX)]
 
 
