@@ -61,7 +61,7 @@ class CH:
         )
         if "length(detail) AS size" in sql:
             after = (p["org"], p["ns"], p["key"])
-            found = [r for r in rows if self._key(r) > after][: copies.PAGE_ROWS]
+            found = [r for r in rows if self._key(r) > after][: mode_steps.PAGE_ROWS]
             return [{**r, "size": len(r["detail"])} for r in found]
         if "FROM loom.code_index_state" in sql:
             low, high = (p["o1"], p["n1"], p["k1"]), (p["o2"], p["n2"], p["k2"])
@@ -220,7 +220,6 @@ def test_a_page_ends_at_its_bytes_and_a_larger_row_is_a_page_alone() -> None:
     # The bound is the caller's: a smaller one cuts sooner.
     assert page(3, 3, 3, limit=6) == [0, 1]
     assert page(7, 1, limit=6) == [0]
-    assert copies.PAGE_ROWS == mode_steps.PAGE_ROWS
 
 
 async def test_a_cut_copy_goes_on_after_its_record_and_ends_once(boot: tuple[CH, Postgres]) -> None:

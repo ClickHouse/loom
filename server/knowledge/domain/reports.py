@@ -431,6 +431,12 @@ def resolution_action_text(
     return json.dumps(action, sort_keys=True)
 
 
+# A declined removal request's action once a user erasure clears the decliner's reason,
+# which it holds as `reason` does: its kind alone. Both erasure steps of the reports write
+# it.
+DECLINED_SCRUBBED = resolution_action_text("declined", "", "")
+
+
 def parse_resolution_action(text: str) -> dict[str, str] | None:
     """A stored resolution action read back: `kind`, `ref`, `reason`, `address` and
     `saga` ('' when unset). None for '' and for text that is not one."""

@@ -52,7 +52,7 @@ def test_the_table_is_counted_held_dated_and_deleted_with_its_org() -> None:
     assert "loom.knowledge_reports" in steps_pg.PG_IN_USE_TABLES
     assert steps_pg._WRITE_TIMES["loom.knowledge_reports"] == "updated_at"
     # A failover's guard reads the user's spellings for the step.
-    assert STEP in steps_pg.BY_ACTOR_STEPS
+    assert STEP in steps_pg.SPELLING_STEPS
     batch = next(b for b in org_scope.PG_ORG_BATCHES if b.table == "loom.knowledge_reports")
     assert batch.keys == (("namespace", "text"), ("report_id", "text"))
     assert authority_copy.TABLE_CLASSES["knowledge_reports"] == "empty by design"
@@ -140,6 +140,36 @@ def test_a_namespace_run_cuts_each_page_at_its_bytes_and_goes_on_after_the_last_
     assert pages[2][1][1] == ("o", "ns", ["r9000"])
     # The page that read one row and kept it was the last; then the mark.
     assert len(pages) == 4 and pages[3] == [("MARK", ("o",))]
+
+
+@pytest.mark.parametrize("scope", ["namespace", "user_id"])
+def test_a_full_page_goes_on_when_the_page_setting_rises_during_it(
+    scope: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A walk reads `pg_erasure_page_rows` once: a page that read the limit it asked for
+    is not taken for the last when an operator raises the setting while it runs."""
+    monkeypatch.setattr(settings, "pg_erasure_page_rows", 2)
+    if scope == "namespace":
+        pages = [_ids(2, 1), _ids(2, 1, 2), _ids(1, 1, 4)]
+    else:
+        pages = [[_report(f"r{i}", reporter="u1") for i in ids] for ids in ([0, 1], [2, 3], [4])]
+    conn = _Conn(pages)
+    read = conn.fetch
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        monkeypatch.setattr(settings, "pg_erasure_page_rows", 10)
+        return await read(sql, *args)
+
+    monkeypatch.setattr(conn, "fetch", fetch)
+    _run(monkeypatch, conn)
+    if scope == "namespace":
+        erased = steps_pg.delete_pg_reports_by_namespace("o", "ns")
+    else:
+        erased = steps_pg.delete_pg_reports_by_user("o", ["u1"])
+    assert asyncio.run(erased) == 5
+    page_reads = (steps_pg._REPORTS_NS_PAGE, steps_pg._REPORTS_USER_PAGE)
+    limits = [args[-1] for tx in conn.transactions for sql, args in tx if sql in page_reads]
+    assert limits == [2, 2, 2]
 
 
 def test_a_namespace_with_no_report_takes_the_lock_and_marks_the_step(

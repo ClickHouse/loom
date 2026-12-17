@@ -1,4 +1,4 @@
-"""The knowledge reports' Postgres table (schemas/pg_migrations/081_knowledge_reports.sql)
+"""The knowledge reports' Postgres table (schemas/pg_migrations/082_knowledge_reports.sql)
 and its row codec (server/knowledge/store/pg_reports.py): the table holds the ClickHouse
 columns with `person_keys` and `copied_at`, its constraints and partial indexes are the
 domain's lists, no trigger is created, and a row written and read back is the row
@@ -20,7 +20,7 @@ from server.erasure.store import predicates
 from server.knowledge.domain import reports as rules
 from server.knowledge.store import pg_reports, reports
 
-MIGRATION = Path(__file__).resolve().parents[2] / "schemas/pg_migrations/081_knowledge_reports.sql"
+MIGRATION = Path(__file__).resolve().parents[2] / "schemas/pg_migrations/082_knowledge_reports.sql"
 SQL = MIGRATION.read_text()
 NOW = datetime(2026, 1, 2, 3, 4, 5, 678_901)
 

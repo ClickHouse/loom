@@ -39,12 +39,9 @@ write built from them (`loom.erased_documents`), and waits out the removed deliv
 publishers.
 
 `pg_reports.delete` erases the knowledge reports (`loom.knowledge_reports`) after the
-ClickHouse step `knowledge_reports.delete`, a page per transaction under the org's report
-lock, each page cut by rows and by the stored size of what it removes. A namespace's pages
-walk its reports in id order; a user's read, through `person_keys`, only the reports that
-name the user, delete those the user filed and clear the user's name and words from the
-others, keeping their version. It runs before `pg_learnings.delete`, whose orphan check
-then reads the reports the erasure left.
+ClickHouse step `knowledge_reports.delete`, in pages under the org's report lock (see
+ERASE_PAGE_BYTES). It runs before `pg_learnings.delete`, whose orphan check then reads the
+reports the erasure left.
 
 `pg_learnings.delete` erases the learnings queue (`loom.learning_candidates`,
 `loom.learning_supporters`) after the ClickHouse step `learnings_queue.delete`, a page of
@@ -63,7 +60,7 @@ import logging
 import time
 from collections.abc import AsyncIterator, Mapping, Sequence
 from datetime import datetime
-from typing import Any
+from typing import Any, NamedTuple
 from uuid import UUID
 
 from server.core import (
@@ -1109,7 +1106,7 @@ async def scrub_pg_document_people(
 # org's report lock alone, reads up to `pg_erasure_page_rows` rows of its scope, each with
 # the stored size of its large columns, keeps the leading rows up to ERASE_PAGE_BYTES (a
 # larger row a page alone), and deletes or clears those; the rows past the cut wait for the
-# next page. The cut bounds what a page removes while every report writer of the org waits
+# next page. The cut bounds what a page removes while a writer holding the lock shared waits
 # for it, which a row count does not: a report's words and search reach about 40 KB.
 ERASE_PAGE_BYTES = 16 * 1024 * 1024  # not a setting: what one page holds the org's lock for
 _REPORTS = "loom.knowledge_reports"
@@ -1147,11 +1144,23 @@ _DROP_USER_REPORTS = (
     f"DELETE FROM {_REPORTS} t USING unnest($2::text[], $3::text[]) AS k(namespace, report_id) "
     "WHERE t.org = $1 AND t.namespace = k.namespace AND t.report_id = k.report_id"
 )
+
+
+class _Clears(NamedTuple):
+    """Which of the user's name and words a report that names them loses, in the order of
+    `_CLEAR_USER_REPORTS`' flag arrays ($4 to $8)."""
+
+    taken: bool
+    reasoned: bool
+    worded: bool
+    declined: bool
+    wrote: bool
+
+
 # The user's name and words cleared on the reports they maintained, as the ClickHouse step's
 # `_REPORT_SCRUB` clears them, with the keys of what is left; the version stays. The words
-# hold json.dumps of their text, so '' is '""'. A declined removal request's action holds
-# the decliner's reason, as `reason` does: it keeps its kind, without the words ($10).
-_DECLINED_SCRUBBED = report_rules.resolution_action_text("declined", "", "")
+# hold json.dumps of their text, so '' is '""'. A declined removal request's action keeps
+# its kind, without the decliner's reason ($10, `reports.DECLINED_SCRUBBED`).
 _CLEAR_USER_REPORTS = f"""
 UPDATE {_REPORTS} t SET
     assignee = CASE WHEN k.taken THEN '' ELSE t.assignee END,
@@ -1164,14 +1173,14 @@ UPDATE {_REPORTS} t SET
     person_keys = ARRAY(SELECT jsonb_array_elements_text(k.person_keys::jsonb))::text[]
 FROM unnest(
     $2::text[], $3::text[], $4::bool[], $5::bool[], $6::bool[], $7::bool[], $8::bool[], $9::text[]
-) AS k(namespace, report_id, taken, reasoned, worded, declined, wrote, person_keys)
+) AS k(namespace, report_id, {", ".join(_Clears._fields)}, person_keys)
 WHERE t.org = $1 AND t.namespace = k.namespace AND t.report_id = k.report_id
 """
 
 
 async def _lock_reports(conn: Any, org: str) -> None:
-    """The org's report lock alone, to the end of the transaction: every report write
-    waits, at most until `pg_commit_lock_timeout_ms`, and so does this."""
+    """The org's report lock alone, to the end of the transaction, waiting at most
+    `pg_commit_lock_timeout_ms` for a writer that holds it shared."""
     await pg.bound_lock_waits(conn)
     await conn.execute(f"SELECT pg_advisory_xact_lock({pg.REPORTS_LOCK_KEY})", org)
 
@@ -1189,9 +1198,10 @@ def _cut(rows: Sequence[Any]) -> list[Any]:
     return mode_steps.page_of(((r, int(r["size"])) for r in rows), ERASE_PAGE_BYTES)
 
 
-def _page_done(read: Sequence[Any], kept: Sequence[Any]) -> bool:
-    """Whether a page that read `read` and kept `kept` was the scope's last."""
-    return len(kept) == len(read) and len(read) < settings.pg_erasure_page_rows
+def _page_done(read: Sequence[Any], kept: Sequence[Any], limit: int) -> bool:
+    """Whether a page that read `read` with LIMIT `limit` and kept `kept` was the scope's
+    last."""
+    return len(kept) == len(read) and len(read) < limit
 
 
 async def delete_pg_reports_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
@@ -1199,6 +1209,7 @@ async def delete_pg_reports_by_namespace(org: str, namespace: str | Sequence[str
     names = sorted(set(_storable(namespace)))
     if pg.unstorable(org) or not names:
         return 0
+    limit = settings.pg_erasure_page_rows
     removed = 0
     async with pg.dedicated(session_class="long") as conn:
         for ns in names:
@@ -1206,21 +1217,19 @@ async def delete_pg_reports_by_namespace(org: str, namespace: str | Sequence[str
             while True:
                 async with conn.transaction():
                     await _lock_reports(conn, org)
-                    read = await conn.fetch(
-                        _REPORTS_NS_PAGE, org, ns, after, settings.pg_erasure_page_rows
-                    )
+                    read = await conn.fetch(_REPORTS_NS_PAGE, org, ns, after, limit)
                     kept = [r["report_id"] for r in _cut(read)]
                     if kept:
                         status = await conn.execute(_DROP_NS_REPORTS, org, ns, kept)
                         removed += int(status.split()[-1])
-                if _page_done(read, kept):
+                if _page_done(read, kept, limit):
                     break
                 after = kept[-1]
         await _end_reports(conn, org)
     return removed
 
 
-def _report_clears(row: Mapping[str, Any], spelled: set[str]) -> dict[str, bool] | None:
+def _report_clears(row: Mapping[str, Any], spelled: set[str]) -> _Clears | None:
     """What the user's erasure does to a report that names them (`predicates.REPORT_FILED`,
     `_REPORT_SCRUB`): None for one they filed, which goes; else which of their name and
     words it loses. The report stays its reporter's."""
@@ -1232,14 +1241,14 @@ def _report_clears(row: Mapping[str, Any], spelled: set[str]) -> dict[str, bool]
         return None
     reasoned = names_user("reason_by")
     action = report_rules.parse_resolution_action(str(row["resolution_action"]))
-    return {
-        "taken": names_user("assignee"),
-        "reasoned": reasoned,
+    return _Clears(
+        taken=names_user("assignee"),
+        reasoned=reasoned,
         # A resolution with no target and no reference is its maintainer's words.
-        "worded": reasoned and row["target_kind"] == "" and row["resolution_kind"] == "",
-        "declined": reasoned and (action or {}).get("kind") == "declined",
-        "wrote": names_user("written_by"),
-    }
+        worded=reasoned and row["target_kind"] == "" and row["resolution_kind"] == "",
+        declined=reasoned and (action or {}).get("kind") == "declined",
+        wrote=names_user("written_by"),
+    )
 
 
 async def _erase_user_reports(
@@ -1249,12 +1258,12 @@ async def _erase_user_reports(
     row's keys named the user; a row none of whose names does would match every page, so
     it fails the step rather than loop."""
     dropped: list[Mapping[str, Any]] = []
-    cleared: list[tuple[Mapping[str, Any], dict[str, bool]]] = []
+    cleared: list[tuple[Mapping[str, Any], _Clears]] = []
     for row in rows:
         clears = _report_clears(row, spelled)
         if clears is None:
             dropped.append(row)
-        elif any(clears.values()):
+        elif any(clears):
             cleared.append((row, clears))
         else:
             raise RuntimeError(
@@ -1272,23 +1281,21 @@ async def _erase_user_reports(
         left = [
             {
                 **row,
-                "assignee": "" if clears["taken"] else row["assignee"],
-                "reason_by": "" if clears["reasoned"] else row["reason_by"],
-                "written_by": "" if clears["wrote"] else row["written_by"],
+                "assignee": "" if clears.taken else row["assignee"],
+                "reason_by": "" if clears.reasoned else row["reason_by"],
+                "written_by": "" if clears.wrote else row["written_by"],
             }
             for row, clears in cleared
         ]
+        flags = zip(*(clears for _, clears in cleared), strict=True)
         await conn.execute(
             _CLEAR_USER_REPORTS,
             org,
             [r["namespace"] for r, _ in cleared],
             [r["report_id"] for r, _ in cleared],
-            *(
-                [c[flag] for _, c in cleared]
-                for flag in ("taken", "reasoned", "worded", "declined", "wrote")
-            ),
+            *(list(flag) for flag in flags),
             [json.dumps(report_rules.row_person_keys({**row, "org": org})) for row in left],
-            _DECLINED_SCRUBBED,
+            report_rules.DECLINED_SCRUBBED,
         )
     return len(dropped) + len(cleared)
 
@@ -1302,17 +1309,16 @@ async def delete_pg_reports_by_user(org: str, spellings: Sequence[str]) -> int:
     keys = report_rules.person_keys(org, spelled)
     if pg.unstorable(org) or not keys:
         return 0
+    limit = settings.pg_erasure_page_rows
     changed = 0
     async with pg.dedicated(session_class="long") as conn:
         while True:
             async with conn.transaction():
                 await _lock_reports(conn, org)
-                read = await conn.fetch(
-                    _REPORTS_USER_PAGE, org, keys, settings.pg_erasure_page_rows
-                )
+                read = await conn.fetch(_REPORTS_USER_PAGE, org, keys, limit)
                 kept = _cut(read)
                 changed += await _erase_user_reports(conn, org, kept, spelled)
-            if _page_done(read, kept):
+            if _page_done(read, kept, limit):
                 break
         await _end_reports(conn, org)
     return changed
@@ -2283,7 +2289,7 @@ _BY_ACTOR = {"loom.knowledge_schema_checks": "actor"}
 # through `person_keys`: '<org>/<name>' for each, lower-cased (`reports.person_keys`).
 _BY_PERSON = frozenset({_REPORTS})
 # The steps that own them, which need the user's spellings to count a user's rows.
-BY_ACTOR_STEPS = frozenset(PG_CENSUS["pg:" + table] for table in (*_BY_ACTOR, *_BY_PERSON))
+SPELLING_STEPS = frozenset(PG_CENSUS["pg:" + table] for table in (*_BY_ACTOR, *_BY_PERSON))
 
 
 def _label_actors(spellings: Sequence[str]) -> list[str]:

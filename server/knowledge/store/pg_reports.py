@@ -1,5 +1,5 @@
 """The knowledge reports under the Postgres authority: loom.knowledge_reports in Postgres,
-one row per report, its head (schemas/pg_migrations/081_knowledge_reports.sql), beside the
+one row per report, its head (schemas/pg_migrations/082_knowledge_reports.sql), beside the
 ClickHouse table of the same name (`server/knowledge/store/reports.py`). These are the
 statements of the report writers and of the first boot's copy of the ClickHouse heads; no
 op calls them yet, so only the erasure step `pg_reports.delete` reads the table.
@@ -7,9 +7,9 @@ op calls them yet, so only the erasure step `pg_reports.delete` reads the table.
 A report's first version is an insert that a filing of the same report, whose id is a
 hash of the filing, meets as a primary-key conflict (`insert_new`); every later version
 replaces the head under the version it was read at, so a writer that read an older head
-changes nothing (`update_at_version`). Each write runs in a transaction that holds the
-org's report lock shared (`pg.REPORTS_LOCK_KEY`); each transaction of the erasure step
-`pg_reports.delete` holds it alone.
+changes nothing (`update_at_version`). Neither takes a lock: its caller runs it in a
+transaction that holds the org's report lock shared (`pg.REPORTS_LOCK_KEY`), which each
+transaction of the erasure step `pg_reports.delete` holds alone.
 
 The row codec keeps what ClickHouse answers: a read returns the ClickHouse columns, times
 naive UTC and arrays as lists. The people's words (`WORDS`) are stored as json.dumps of

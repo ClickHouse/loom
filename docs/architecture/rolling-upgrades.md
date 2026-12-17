@@ -7853,7 +7853,7 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      check the paths; the mixed-version gate does not check this rule.
 
 403. **Knowledge reports have a Postgres table under the Postgres authority**
-     (`loom.knowledge_reports`, Postgres migration `081_knowledge_reports.sql`): N holds the
+     (`loom.knowledge_reports`, Postgres migration `082_knowledge_reports.sql`): N holds the
      table and its erasure step `pg_reports.delete`, which deletes a namespace's reports and
      a user's filed reports, and clears the user's name and words from the reports they
      maintained, a page per transaction under the org's report lock. No report write of N

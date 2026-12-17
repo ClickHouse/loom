@@ -807,9 +807,11 @@ that has not fetched an acknowledged report, a count of zero would skip the step
 mutation and record no residue.
 Under the Postgres authority the step `pg_reports.delete`
 (`server/erasure/store/steps_pg.py`) does the same to the reports' Postgres table after the
-ClickHouse step, a page per transaction under the org's report lock (`pg.REPORTS_LOCK_KEY`),
-held alone, which a report write holds shared. A page stops at `pg_erasure_page_rows` rows
-and at 16 MiB of the stored size of what it removes, so a writer waits for one bounded page.
+ClickHouse step, a page per transaction that holds the org's report lock
+(`pg.REPORTS_LOCK_KEY`) alone; a caller of the table's writes
+(`server/knowledge/store/pg_reports.py`) must hold it shared. A page stops at
+`pg_erasure_page_rows` rows and at 16 MiB of the stored size of what it removes, so such a
+writer waits for one bounded page.
 A user's pages read only the reports that name the user, through the GIN index on
 `person_keys`: `<org>/<name>` for the reporter, the user id, the assignee, `reason_by` and
 `written_by`, lower-cased, which every write of a row sets. A cleared report keeps its

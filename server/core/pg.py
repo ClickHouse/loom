@@ -1853,9 +1853,10 @@ SOURCES_LOCK_KEY = "hashtextextended('loom.sources/' || $1::text || '/' || $2::t
 # transaction of their erasure step alone, so writers wait only for one erasure batch.
 DEFINITION_LOCK_KEY = "hashtextextended('loom.definition_writer/' || $1::text, 0)"
 
-# The advisory lock of an org's knowledge reports (`$1` the org): every write of
-# `loom.knowledge_reports` holds it shared and each transaction of their erasure step alone,
-# so writers wait only for one erasure page.
+# The advisory lock of an org's knowledge reports (`$1` the org): each transaction of their
+# erasure step holds it alone, and a caller of a `loom.knowledge_reports` write
+# (`server/knowledge/store/pg_reports.py`) must hold it shared, so it waits only for one
+# erasure page.
 REPORTS_LOCK_KEY = "hashtextextended('loom.knowledge_reports/' || $1::text, 0)"
 
 

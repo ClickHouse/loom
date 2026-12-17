@@ -429,7 +429,7 @@ async def test_the_census_and_the_failover_guard_count_what_the_step_changes(
     """A user's residue is the rows the step changes, counted by name; after it, none. The
     failover guard counts the reports that name the user written after an erasure, under
     any spelling, where a count of the user id alone counts none of them. A report held
-    only in Postgres holds its namespace in use."""
+    only in Postgres holds its namespace in use, and so does one the step cleared."""
     org = unique_org("pg-reports")
     seed = _people_seed(org)
     await _insert(seed)
@@ -453,4 +453,4 @@ async def test_the_census_and_the_failover_guard_count_what_the_step_changes(
     assert await steps_pg.delete_pg_reports_by_user(org, spellings) == 8
     residue = await steps_pg.pg_residue(org, "user_id", "u-1", spellings=spellings)
     assert residue["pg:loom.knowledge_reports"] == 0
-    assert not await steps_pg.pg_holds_namespace(org, "c")
+    assert await steps_pg.pg_holds_namespace(org, "b")

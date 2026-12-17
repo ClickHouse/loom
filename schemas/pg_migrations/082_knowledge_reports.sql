@@ -55,7 +55,12 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_reports (
     person_keys text[] COLLATE "C" NOT NULL DEFAULT '{}',
     copied_at timestamptz,
     PRIMARY KEY (org, namespace, report_id)
-) WITH (fillfactor = 90, autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_insert_scale_factor = 0.02, autovacuum_analyze_scale_factor = 0.02);
+) WITH (
+    fillfactor = 90,
+    autovacuum_vacuum_scale_factor = 0.02,
+    autovacuum_vacuum_insert_scale_factor = 0.02,
+    autovacuum_analyze_scale_factor = 0.02
+);
 -- The queue, newest change first.
 CREATE INDEX IF NOT EXISTS knowledge_reports_queue
     ON loom.knowledge_reports (org, namespace, updated_at DESC, report_id);
