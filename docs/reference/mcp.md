@@ -328,14 +328,21 @@ What a client gets with and without a plugin is in
   listed (the rule for a name under [Errors](#errors)) names no client: the session
   writes as the agent it already has, else the agent its id names, else the default
   agent. The kept agent, the reading-rule mark and the claimed-run check are kept
-  in-process and bounded. A caller keeps the agents of at most a sixty-fourth of the
-  cache's cap, and at least one: 64 at the default cap of 4,096 entries, which
-  `LOOM_PROCESS_CACHE_ENTRIES` sets for `transport.mcp_agents`. An `initialize` that
-  keeps an agent under an id not yet kept lists the cache once, so its cost grows with
-  the cap. For a caller at that share, such an `initialize` drops the caller's own
-  least recently used session first; one under an id already kept lists nothing and
-  drops none. A session whose kept agent was dropped writes as the agent its id names,
-  else the default agent, until it sends `initialize` again.
+  in-process and bounded. The kept agents count toward the share of a holder: the
+  token's org claim, the person at the root of the token (its `creator` claim, else its
+  subject) and the end user it is pinned to. The sessions of a token minted from another
+  (`service_accounts.create`, `personal_tokens.create`, `admin/token.mint`) count with
+  those of the person who minted it and of that person's other tokens, and every request
+  with no verified token is one holder. A holder keeps the agents of at most a
+  sixty-fourth of the cache's cap, and at least one: 64 in each server process at the
+  default cap of 4,096 entries, which `LOOM_PROCESS_CACHE_ENTRIES` sets for
+  `transport.mcp_agents`. An `initialize` that keeps an agent under an id not yet kept
+  lists the cache once, so its cost grows with the cap. For a holder at that share, such
+  an `initialize` drops the holder's own least recently used session first, whichever of
+  its tokens opened it; one under an id already kept lists nothing and drops none. A
+  session whose kept agent was dropped writes as the agent its id names, else the default
+  agent, until it sends `initialize` again: a session under an id the server assigned is
+  named by its id and loses nothing.
 - **Identity defaults.** Tool calls usually carry only the action's arguments. The
   server fills `org` from the token (an org-wide or org-less token's is the sign-up org,
   `LOOM_SELF_SIGNUP_ORG`) and `namespace` and `agent` from the caller's default

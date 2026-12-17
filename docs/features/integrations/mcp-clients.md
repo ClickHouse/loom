@@ -129,7 +129,9 @@ Get a token from the dashboard's **Settings → Tokens** tab (`<server>/settings
 also prints the per-client blocks below, or with
 `loom mint-token --subject you --org <org> --namespaces <ns> --roles writer`. A client
 that only reads can use a `viewer` token; see
-[tokens and grants](../../guides/tokens-and-grants.md).
+[tokens and grants](../../guides/tokens-and-grants.md). The tokens a person makes on that
+tab share that person's kept sessions: over MCP their sessions and the person's own count
+toward one [share of the kept session agents](../../reference/mcp.md#sessions-and-identity).
 
 ### What it writes per client
 

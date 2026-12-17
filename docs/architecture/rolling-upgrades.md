@@ -8241,9 +8241,12 @@ those tables in ClickHouse as before.
      slot of its subject's own and to its org's bucket in the `default` rate class,
      before it assigns a session id or keeps an agent, and past the limit answers that
      entry a JSON-RPC error whose `data` holds `code: "RATE_LIMITED"`, `retry_after_s`
-     and `status: 429`. An `initialize` sent with no verified token draws nothing. N
-     keeps for one caller the agents of at most a sixty-fourth of the cap of its session
-     agent cache, and at least one (64 at the default cap), and drops that caller's own
+     and `status: 429`. An `initialize` sent with no verified token draws nothing. A
+     holder is the token's org claim, the person at the root of the token (its `creator`
+     claim, else its subject) and the end user it is pinned to: a person's own token and
+     every token minted from it are one. N
+     keeps for one holder the agents of at most a sixty-fourth of the cap of its session
+     agent cache, and at least one (64 at the default cap), and drops that holder's own
      least recently used sessions first. A session whose kept agent was dropped writes
      as the agent its id names, else the default agent. The limiter's buckets are where
      the tool calls' buckets are and the kept agents are each process's own, so an
