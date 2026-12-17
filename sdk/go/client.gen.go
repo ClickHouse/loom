@@ -1625,6 +1625,18 @@ type ErasureStatusOutput = wire.ErasureStatusOutput
 // ErasureStepResult is a model used by Loom operations.
 type ErasureStepResult = wire.ErasureStepResult
 
+// ErasureSuppressionsListInput is the request to erasure.suppressions_list.
+type ErasureSuppressionsListInput = wire.ErasureSuppressionsListInput
+
+// ErasureSuppressionsListOutput is the response from erasure.suppressions_list.
+type ErasureSuppressionsListOutput = wire.ErasureSuppressionsListOutput
+
+// ErasureSuppressionsRemoveInput is the request to erasure.suppressions_remove.
+type ErasureSuppressionsRemoveInput = wire.ErasureSuppressionsRemoveInput
+
+// ErasureSuppressionsRemoveOutput is the response from erasure.suppressions_remove.
+type ErasureSuppressionsRemoveOutput = wire.ErasureSuppressionsRemoveOutput
+
 // EventCoverage is a model used by Loom operations.
 type EventCoverage = wire.EventCoverage
 
@@ -5132,6 +5144,12 @@ type SuiteOrigin = wire.SuiteOrigin
 // SupersedeSkipped is a model used by Loom operations.
 type SupersedeSkipped = wire.SupersedeSkipped
 
+// SuppressionEntryOut is a model used by Loom operations.
+type SuppressionEntryOut = wire.SuppressionEntryOut
+
+// SuppressionIdentifierCounts is a model used by Loom operations.
+type SuppressionIdentifierCounts = wire.SuppressionIdentifierCounts
+
 // SyncedFrom is a model used by Loom operations.
 type SyncedFrom = wire.SyncedFrom
 
@@ -7975,6 +7993,33 @@ func (s ErasureService) Status(ctx context.Context, erasureID string, opts ...Op
 	in := applyOptions(opts)
 	in.ErasureID = erasureID
 	return callOperation[ErasureStatusOutput](s.client, ctx, "erasure.status", in)
+}
+
+// SuppressionsList calls erasure.suppressions_list.
+// Use WithInput to supply additional request fields.
+func (s ErasureService) SuppressionsList(ctx context.Context, opts ...Option[ErasureSuppressionsListInput]) (*ErasureSuppressionsListOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[ErasureSuppressionsListOutput](s.client, ctx, "erasure.suppressions_list", in)
+}
+
+// SuppressionsRemove calls erasure.suppressions_remove.
+// Use WithInput to supply additional request fields.
+func (s ErasureService) SuppressionsRemove(ctx context.Context, entryID string, opts ...Option[ErasureSuppressionsRemoveInput]) (*ErasureSuppressionsRemoveOutput, error) {
+	in := applyOptions(opts)
+	in.EntryID = entryID
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[ErasureSuppressionsRemoveOutput](s.client, ctx, "erasure.suppressions_remove", in)
 }
 
 // Clear calls extraction_policy.clear.
@@ -13476,6 +13521,8 @@ var operationPolicies = map[string]operationPolicy{
 	"erasure.request":                        {idempotent: true, readOnly: false},
 	"erasure.speaker_preview":                {idempotent: true, readOnly: false},
 	"erasure.status":                         {idempotent: true, readOnly: true},
+	"erasure.suppressions_list":              {idempotent: true, readOnly: false},
+	"erasure.suppressions_remove":            {idempotent: true, readOnly: false},
 	"extraction_policy.clear":                {idempotent: true, readOnly: false},
 	"extraction_policy.get":                  {idempotent: true, readOnly: true},
 	"extraction_policy.set":                  {idempotent: true, readOnly: false},

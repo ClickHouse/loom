@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Callable
+from datetime import timedelta
 from typing import Any
 
 import httpx
@@ -47,6 +48,10 @@ STAGING = "I can start with the staging cluster next sprint."
 LATER = "The rollout notes go out with the release on Tuesday."
 _ROWS = (
     "SELECT title, content FROM loom.documents"
+    " WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}"
+)
+_HEAD = (
+    "SELECT content FROM loom.documents FINAL"
     " WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}"
 )
 _PARTICIPANTS = (
@@ -182,6 +187,94 @@ def test_a_speaker_erasure_removes_the_persons_turns_and_keeps_them_out_later(
     assert [r["erasure_id"] for r in rows] == [erasure_id]
     assert rows[0]["reference"] == "T-1"
     assert EMAIL not in json.dumps(rows)
+
+
+def test_words_kept_out_list_the_entry_and_removing_it_lets_a_resync_write_the_turns(
+    control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
+) -> None:
+    """After a speaker erasure the namespace's admin lists its entry with the erasure, the
+    reference and the turns a re-sync of a changed meeting dropped, finds it by the
+    person's email, and removes it only with the entry id typed again; the next re-sync
+    of the changed meeting stores the person's turns."""
+    org, ns = unique_org("words-kept-out"), f"eng-{uuid.uuid4().hex[:8]}"
+    weekly = _speakers.source(org, ns, "Weekly planning", "recording")
+    meeting_id = uuid.uuid4().hex[:10]
+    title = "Weekly planning 2026-11-03"
+
+    def head() -> str:
+        params = {"org": org, "ns": ns, "uri": uri}
+        return str(ch_client.query(_HEAD, parameters=params).result_rows[0][0])
+
+    def sync(lines: list[tuple[str, str]], hours: int) -> str:
+        return run(
+            lambda: _speakers.meeting(
+                weekly,
+                title,
+                lines,
+                [ANA, BEN],
+                meeting_id=meeting_id,
+                modified=_speakers.START + timedelta(hours=hours),
+            )
+        )
+
+    async def seed() -> None:
+        await sources_store.insert_source(weekly)
+
+    run(seed)
+    uri = sync([("Ana Ruiz", SHIP), ("Ben Ortiz", DEMO)], 0)
+    admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="ada")
+    status = _erase_ana(control_plane_url, admin, org, ns)
+
+    # A re-sync of the changed meeting drops Ana's turns and files what it dropped.
+    sync([("Ana Ruiz", SHIP), ("Ben Ortiz", DEMO), ("Ana Ruiz", LATER)], 1)
+    text = head()
+    assert SHIP not in text and LATER not in text and DEMO in text, text
+    listed: dict[str, Any] = {}
+
+    def counted() -> bool:
+        body = {"org": org, "namespace": ns}
+        listed.update(_post(control_plane_url, admin, "erasure.suppressions_list", body))
+        return bool(listed["entries"]) and listed["entries"][0]["turns_dropped"] >= 2
+
+    wait_until(counted, description="the entry's dropped turns")
+    [entry] = listed["entries"]
+    assert (entry["erasure_id"], entry["reference"]) == (status["erasure_id"], "T-2")
+    assert entry["documents_dropped"] == 1 and entry["requester"] == status["requester"]
+    assert entry["identifiers"]["emails"] == 1
+    assert EMAIL not in json.dumps(listed)
+    by_email = {"org": org, "namespace": ns, "person_email": EMAIL.upper()}
+    found = _post(control_plane_url, admin, "erasure.suppressions_list", by_email)
+    assert [e["entry_id"] for e in found["entries"]] == [entry["entry_id"]]
+    other = {**by_email, "person_email": "ben@acme.test"}
+    assert _post(control_plane_url, admin, "erasure.suppressions_list", other)["entries"] == []
+
+    # Without the typed id nothing changes; with it the entry is removed once.
+    remove = {"org": org, "namespace": ns, "entry_id": entry["entry_id"]}
+    r = httpx.post(
+        f"{control_plane_url}/v1/erasure.suppressions_remove",
+        json=remove,
+        headers={"Authorization": f"Bearer {admin}"},
+        timeout=30,
+    )
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "CONFIRM_REQUIRED", r.text
+    still = _post(
+        control_plane_url, admin, "erasure.suppressions_list", {"org": org, "namespace": ns}
+    )
+    assert [e["entry_id"] for e in still["entries"]] == [entry["entry_id"]]
+    confirmed = {**remove, "confirm": entry["entry_id"]}
+    done = _post(control_plane_url, admin, "erasure.suppressions_remove", confirmed)
+    assert done["removed"] is True and "turns again" in done["returns"]
+    after = _post(
+        control_plane_url, admin, "erasure.suppressions_list", {"org": org, "namespace": ns}
+    )
+    assert after["entries"] == []
+    again = _post(control_plane_url, admin, "erasure.suppressions_remove", confirmed)
+    assert again["removed"] is False
+
+    # The next re-sync of the changed meeting stores Ana's turns again.
+    sync([("Ana Ruiz", SHIP), ("Ben Ortiz", DEMO), ("Ana Ruiz", STAGING)], 2)
+    text = head()
+    assert SHIP in text and STAGING in text and DEMO in text, text
 
 
 @pytest.mark.slow
