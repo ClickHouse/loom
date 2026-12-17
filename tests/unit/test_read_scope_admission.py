@@ -394,6 +394,7 @@ def _readers() -> list[Any]:
         event_refs,
         history,
         reads,
+        scope_ended,
         session_briefs,
         worklist,
     )
@@ -425,6 +426,9 @@ def _readers() -> list[Any]:
         session_briefs.listing,
         curation.fetch_timeline,
         profile_search.search_profile,
+        scope_ended.session_runs,
+        scope_ended.scoped_lines,
+        scope_ended.own_scoped_rows,
     ]
 
 

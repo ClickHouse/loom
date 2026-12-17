@@ -1140,6 +1140,17 @@ async def _event_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await event_refs.insert([row], ch=ch)
 
 
+async def _scope_ended_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The runs read behind a session memory's end: the whole namespace's, and the one a
+    request narrowed to one session sends."""
+    from server.memory.store import scope_ended
+
+    await scope_ended.session_runs(ORG, NS, {"s1": ["s1"]}, WHOLE_NAMESPACE, ch=ch)
+    if c["scoped"]:
+        own = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
+        await scope_ended.session_runs(ORG, NS, {"s1": ["s1"]}, own, ch=ch)
+
+
 async def _instruction_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import instructions
 
@@ -1304,6 +1315,12 @@ def cases() -> list[Case]:
         ),
         Case("served.sums", "server.memory.store.served", _served_sums, {}),
         Case("me_routes.sharing_agents", "server.identity.app.me_routes", _sharing_agents, {}),
+        Case(
+            "scope_ended.runs",
+            "server.memory.store.scope_ended",
+            _scope_ended_runs,
+            {"scoped": (False, True)},
+        ),
         Case(
             "code_links.stale_of_served",
             "server.memory.store.code_links",

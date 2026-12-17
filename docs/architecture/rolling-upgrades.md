@@ -7627,7 +7627,19 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_review_brief_runs.py` check N's side, and the mixed-version gate
      does not check this rule.
 
-393. **A session-start pack leaves out of its sections only the memory `out_of_date`
+393. **A session's end is judged from the runs inside the read scope** (no migration, no
+     stored form): on N, for a request narrowed to one user or session, `fact_scope_ended`
+     on `memory.search`, `memory.list` and `loom_search` with `include_scoped`, the
+     `(session ended)` label of a search hit, the rows `memory.list` lists under
+     `applies: "ended"` and the `scoped_ended` count of a session-start `context.pack`
+     count only the runs inside the request's read scope, and the label of a session
+     memory that has not ended names the goal of the newest run inside the scope. A
+     process answers by its own build and remembers a runs read for a minute on its own,
+     so this holds for every such request once every process runs N.
+     `tests/unit/test_scope_ended.py` checks N's side; the mixed-version gate does not
+     check this rule.
+
+394. **A session-start pack leaves out of its sections only the memory `out_of_date`
      lists, and a hit's code-link state is read from memory heads inside the read scope**
      (no migration, no stored form): on N a session-start `context.pack` leaves out of
      `memory_stack`, `memories` and `decisions` the memory `out_of_date` lists, by its
