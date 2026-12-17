@@ -2570,8 +2570,9 @@ versions.
   since the URL holds 1 MiB at most (`http_max_uri_size`), percent-encoded. A text longer
   than one form field (`http_max_field_value_size`, 128 KiB by default) is bound in parts
   joined with `concat` (`server/core/ch_params.py`), and each distinct text is one `multiIf`
-  case with the versions that take it, as a closed plan's, so the statement grows with the
-  distinct texts alone. No mutation is sent once an erasure deleted every frozen version.
+  case with the versions that take it (the versions of a closed plan share one), so the
+  statement grows with the distinct texts alone. No mutation is sent once an erasure deleted
+  every frozen version.
 - **Orphaned vector retirement** deletes cache versions below the caller's cutoff by
   the complete vector sort key, across all creation partitions. A missing authoritative
   source or matching erasure policy cannot be represented by a newly inserted marker:

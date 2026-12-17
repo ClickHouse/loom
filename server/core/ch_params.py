@@ -4,11 +4,12 @@ Each bound parameter is one HTTP field, and ClickHouse refuses a field longer th
 `http_max_field_value_size`, 128 KiB by default: "Field value too long". A read's
 parameters move into the request's body once they pass 4 KiB in all (clickhouse-connect
 does it); an `execute` keeps them in the URL, which holds 1 MiB at most
-(`http_max_uri_size`), unless it passes `form_params`. A statement that binds a list
-whole (keys to read, groups to order last) takes it in chunks that each fit, measured as
-the driver renders them. A list one statement must carry whole (the names a listing
-leaves out before its `LIMIT`) is bound in as many parameters as it needs, one term each
-(`none_of`, `one_of`, `has_one_of`), and so is a string longer than one field (`text`).
+(`http_max_uri_size`), unless it passes `form_params` with a statement under 128 KiB. A
+statement that binds a list whole (keys to read, groups to order last) takes it in chunks
+that each fit, measured as the driver renders them. A list one statement must carry whole
+(the names a listing leaves out before its `LIMIT`) is bound in as many parameters as it
+needs, one term each (`none_of`, `one_of`, `has_one_of`), and so is a string longer than one
+field (`text`).
 
 A parameter is sent only when UTF-8 can encode every string it holds (`encodes`).
 """

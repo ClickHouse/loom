@@ -2020,9 +2020,10 @@ class CHClient:
         (`checked_attempts`).
 
         The parameters ride the URL, which ClickHouse caps at `http_max_uri_size` (1 MiB)
-        percent-encoded, so a CJK character takes 9 bytes of it. `form_params` sends
-        parameters past 4 KiB in all as form fields in the body instead, each up to
-        `http_max_field_value_size` (`ch_params.text` cuts a longer string)."""
+        percent-encoded, so a CJK character takes 9 bytes of it. For a statement under
+        128 KiB, `form_params` sends parameters past 4 KiB in all as form fields in the body
+        instead, each up to `http_max_field_value_size` (`ch_params.text` cuts a longer
+        string); the driver keeps a longer statement's parameters in the URL."""
         bound = driver_params(params)  # refused before the schema guard and the pool slot
         cls = statement_class(sql)
         inserts = _leading_keyword(sql) == "INSERT"
