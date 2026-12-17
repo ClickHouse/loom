@@ -1465,9 +1465,7 @@ def select_projects_for_delta(
         for path in changed_paths
         if is_typescript_path(path) and not any(project_owns(project, path) for project in projects)
     ]
-    if unowned_ts and (
-        selected or any(is_member_config_change(path, projects) for path in changed_paths)
-    ):
+    if unowned_ts and (selected or any(is_project_config_change(path) for path in changed_paths)):
         # The converter reads definition kinds from the members it is given, so a
         # narrower set would write fewer `calls` edges for the owned files than the
         # full set does; an unowned manifest rebuilds every member, as before.

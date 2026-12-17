@@ -198,8 +198,8 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipTsDeltaResu
             # own rows. A window lists the files its projects no longer compile as
             # deleted itself, those it changed or, after a config change, any
             # (`run_typescript_delta.sh`): upload mode, which reads no live paths,
-            # retires by that list alone, and here a full pass adds the live paths git
-            # no longer tracks.
+            # retires by that list alone, and here a full pass also retires the live
+            # paths git no longer tracks and those of a member the harness skipped.
             delta.deleted_files = gone_documents(
                 await repo.live_scip_rowed_paths(cfg.org, cfg.namespace),
                 delta,

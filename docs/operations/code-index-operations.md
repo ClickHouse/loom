@@ -891,8 +891,13 @@ memory the workers process has. The full index of such a tree takes about an hou
   before the watermark moves: with no member list any such file, and under an umbrella
   root one whose owning members (the most specific ones whose directory holds it) all ran
   and none failed, or one no member owns. A file a member that did not run owns keeps its
-  rows. A window with no such change that runs the indexer indexes those projects whole
-  too, and lists so each file it changed that the index lacks: a `.ts` file added beside a
+  rows, except in a rebuild of every member, which the worker applies as a full pass, as
+  it does a rebuild of the whole tree with no member list: like a first run, it retires
+  each live document the new index lacks but a failed member's files, which stay marked
+  stale, so a member the pass skipped because its config is gone loses its files' rows
+  there, where an upload of the same delta keeps them. A window with no such change that
+  runs the indexer indexes those projects whole too, and lists so each file it changed
+  that the index lacks: a `.ts` file added beside a
   `.tsx` one of its name takes that one out of an `include`, and the old rows of an edited
   one would read as current. Under an umbrella root such a window runs only when it changes
   a file a member owns, so a changed file no member owns is listed only beside one. A
