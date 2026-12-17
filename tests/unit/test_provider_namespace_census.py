@@ -264,6 +264,28 @@ def _children_on_another_clock(fake: FakeProc, monkeypatch: pytest.MonkeyPatch) 
     os.link(fake.nsfs / "shifted-time", fake.proc / "3" / "ns" / "time_for_children")
 
 
+def _exiting_init(fake: FakeProc, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An exiting init has no time namespace left to read, so no clock to compare."""
+    for name in ("ns/time", "ns/time_for_children", "timens_offsets"):
+        (fake.proc / "3" / name).unlink()
+
+
+def _pid_taken_by_another_namespace(fake: FakeProc, monkeypatch: pytest.MonkeyPatch) -> None:
+    """After the pass, the process read in the namespace exits and the init of another
+    namespace, started later on the same clock, takes its pid."""
+    fake.namespace("other", "host")
+    link = fake.proc / "3" / "ns" / "pid"
+    real = pp._start_ticks
+
+    def start_ticks(pid: int | str, proc: str = "/proc") -> str:
+        if pid == "3" and link.stat().st_ino != fake.names["other"]:
+            link.unlink()
+            os.link(fake.nsfs / "other", link)
+        return real(pid, proc)
+
+    monkeypatch.setattr(pp, "_start_ticks", start_ticks)
+
+
 def _init_pid_reused(fake: FakeProc, monkeypatch: pytest.MonkeyPatch) -> None:
     births = iter([str(RUN_START + 1), str(RUN_START + 2)])
     real = pp._start_ticks
@@ -282,6 +304,8 @@ def _init_pid_reused(fake: FakeProc, monkeypatch: pytest.MonkeyPatch) -> None:
         _no_nspid,
         _shifted_clock,
         _children_on_another_clock,
+        _exiting_init,
+        _pid_taken_by_another_namespace,
         _init_pid_reused,
     ],
 )
@@ -290,10 +314,39 @@ def test_an_init_that_does_not_prove_a_later_namespace_refuses(
 ) -> None:
     """No init found, an init whose start or pid cannot be read, an init on another
     clock (a time namespace with another boottime offset, which the recorded start
-    may have been read on), and a pid reused while being read all keep the refusal."""
+    may have been read on) or with no clock left, and a pid that another process
+    took while being read all keep the refusal."""
     _replacement(fake, RUN_START + 1)
     spoil(fake, monkeypatch)
     assert _census(fake, "reused") is None
+
+
+def test_a_process_in_the_namespace_on_another_clock_refuses(fake: FakeProc) -> None:
+    """A user namespace can own a time namespace whose clock runs behind, where seccomp
+    lets a container create one: a participant started in it records a start that
+    reads before its own init's on this process's clock. Every process left in the
+    namespace, a live participant among them, must be on this process's clock."""
+    fake.namespace("run", "host")
+    fake.process(3, "run", inner=1, start=RUN_START + 1)  # the init, on the host's clock
+    # The participant, 500 s behind: it read RUN_START.
+    fake.process(4, "run", inner=7, start=RUN_START + 500 * 100, time="shifted-time")
+    assert _census(fake, "run") is None
+
+
+def test_a_process_that_exited_before_its_clock_was_read_is_skipped(fake: FakeProc) -> None:
+    _replacement(fake, RUN_START + 1)
+    for name in ("ns/time", "ns/time_for_children", "timens_offsets"):
+        (fake.proc / "4" / name).unlink()
+    assert _census(fake, "reused") == 5
+
+
+def test_an_init_whose_name_is_any_bytes_is_read(fake: FakeProc) -> None:
+    """A command name is any bytes, a `)` or invalid UTF-8 included."""
+    _replacement(fake, RUN_START + 1)
+    fields = b"0 " * 18 + b"%d 0 0\n" % (RUN_START + 1)
+    (fake.proc / "3" / "stat").write_bytes(b"3 (\xff) x) S " + fields)
+    (fake.proc / "3" / "status").write_bytes(b"Name:\t\xff) x\nNSpid:\t3\t1\n")
+    assert _census(fake, "reused") == 5
 
 
 def test_processes_only_nested_under_the_namespace_refuse(fake: FakeProc) -> None:

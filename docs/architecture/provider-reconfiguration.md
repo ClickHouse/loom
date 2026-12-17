@@ -126,11 +126,17 @@ usually gets the removed one's PID namespace number. A number names one live nam
 at a time, and a namespace's init starts no later than any process in it: when the init
 of the live namespace with the recorded number started after the recorded participant,
 the recorded namespace is gone and the census does not count the live one's processes.
-Both start times must be on one clock, so the init's time namespace must have the
-command's boottime offset (a container runtime may give each container its own time
-namespace on the host's clock). An init the census cannot find or read, one that started
-in the participant's clock tick or earlier, and one on another clock keep the refusal.
-The retired row keeps the census result (`pidns-census-v1`, the boot, the namespace and
+A process reads start times on its own clock, the boot time shifted by its time
+namespace's boottime offset, and the participant read its start on its own clock. So the
+init and every process left in the namespace, a live participant among them, must be on
+the command's clock (a container runtime may give each container its own time namespace
+on the host's clock). An init the census cannot find or read, one that started in the
+participant's clock tick or earlier, and any process there on another clock keep the
+refusal. What stays assumed: a participant on a clock that no process left in its
+namespace shares has exited, along with every process on its clock. Such a clock takes a
+time namespace created inside the container, which needs `CAP_SYS_ADMIN` in the user
+namespace that owns it; Docker's default seccomp profile does not let a container create
+either namespace. The retired row keeps the census result (`pidns-census-v1`, the boot, the namespace and
 the number of processes read) in `exit_evidence`, next to its unchanged certificate.
 
 | The recorded context                                                                                                                      | Where the command can verify the process                                                                                             |
