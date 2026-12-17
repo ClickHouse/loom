@@ -2219,7 +2219,7 @@ class GapRow:
     row: dict[str, Any]
     staged: Staged | None
     head: dict[str, Any] | None
-    marked: int = 0
+    marked: int
 
 
 @dataclass(frozen=True)
