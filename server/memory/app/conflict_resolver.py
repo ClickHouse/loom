@@ -750,9 +750,9 @@ async def resolve_row(
             return None
         await queue.stamp_judged(q, mark=queue.RELEASED_MARK)
         return None
-    if q.get("judged"):
-        # Read only by the recheck's event arm: its vector row looks like an event's and
-        # its memory row is not one. Never judged again.
+    if q.get("event_arm"):
+        # Read by the recheck's arm for judged events: its vector row looks like an
+        # event's and its memory row is not one. Never judged again.
         await queue.stamp_judged(q, mark=queue.RELEASED_MARK)
         return None
     if not _eligible(row) or policy == "append_only":
@@ -852,11 +852,11 @@ async def _release_event_pairs(
     settles such a pair, and left alone both rows stay `conflicted` on the review queue.
     Pair by pair under both keys' locks, both rows read again there; a peer no longer live
     is left to `_release_dead_flags`, and a pinned row keeps its flags, as `_unlink` keeps
-    them. The clears write one audit row; when a later pair fails, the pairs done still
-    get it."""
+    them. The clears write one audit row, against the head the last was written under;
+    when a later pair stops or fails, the pairs done still get it."""
     sha = str(row.content_sha256 or "")
     acted: list[dict[str, Any]] = []
-    head = row
+    written = row
     try:
         for peer_id in [str(x) for x in peer_ids]:
             peer = await _head(org, namespace, peer_id)
@@ -870,12 +870,13 @@ async def _release_event_pairs(
                     and str(head.namespace) == namespace
                     and str(head.content_sha256 or "") == sha
                 ):
-                    return
+                    break
                 if await queue.under_erasure(org):
-                    return
+                    break
                 if not _live(peer):
                     continue
                 if await _clear(org, head, peer):
+                    written = head
                     counts.cleared += 1
                     acted.append(
                         {"peer_id": peer_id, "action": cr.CLEAR, "reason": "disputes_nothing"}
@@ -884,11 +885,11 @@ async def _release_event_pairs(
         # The pairs done still get their audit row, and the error raised is the one that
         # stopped them, not one from the audit.
         try:
-            await _audit_unless_erasing(org, namespace, head, acted, "")
+            await _audit_unless_erasing(org, namespace, written, acted, "")
         except Exception as e:  # noqa: BLE001 — the pairs' own failure is raised below
             log.warning("conflict_resolver: audit after a failed release not written: %s", e)
         raise
-    await _audit_unless_erasing(org, namespace, head, acted, "")
+    await _audit_unless_erasing(org, namespace, written, acted, "")
 
 
 async def _still_unprotected(

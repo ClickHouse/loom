@@ -16,7 +16,8 @@ its content (`content_sha256`):
   `conflicted` (the re-check of flags this build did not raise).
 
 An older build reads only the epoch as its own pending mark (`toUnixTimestamp(...)
-= 0`), so neither of this build's marks enters its sweep or its `pending` read.
+= 0`), so none of this build's marks enters its sweep or its `pending` read; its
+recheck reads `RELEASED_MARK` as a verdict time and may judge the event once more.
 """
 
 from __future__ import annotations
@@ -43,11 +44,6 @@ JUDGED_MARK = datetime(1970, 1, 1, 0, 0, 2, tzinfo=UTC)
 RELEASED_MARK = datetime(1970, 1, 1, 0, 0, 3, tzinfo=UTC)
 # An older build's lost mark is owed once its own settle had this long to land.
 LEGACY_MARK_GRACE_SECONDS = 60  # not a setting: an older build's settle timing
-
-# `judged`: the row holds the judged mark, so the recheck read it as an event (`_UNJUDGED`).
-_QUEUE_COLUMNS = """org, namespace, agent, user_id, session_id, memory_key, memory_type,
-               embedding_model, embedding, version, content_sha256, status,
-               toUnixTimestamp(conflict_checked_at) = 2 AS judged"""
 
 # Live, private, embedded rows; the minmax index on conflict_checked_at prunes the rest.
 _LIVE_VECTOR = """tombstoned_at IS NULL
@@ -94,6 +90,12 @@ _DISTILLED_EVENT_VECTOR = (
     f"(source_class = 'observed' AND has(tags, '{EVENT_TAG}')"
     f" AND has(tags, '{FROM_OBSERVATION_TAG}'))"
 )
+
+# `event_arm`: the row was read by the recheck's arm for judged events (`_UNJUDGED`).
+_QUEUE_COLUMNS = f"""org, namespace, agent, user_id, session_id, memory_key, memory_type,
+               embedding_model, embedding, version, content_sha256, status,
+               toUnixTimestamp(conflict_checked_at) = 2 AND {_DISTILLED_EVENT_VECTOR}
+                 AS event_arm"""
 
 # A conflicted event an older build judged is read again: it disputes nothing, so the
 # resolver releases its pairs (`resolve_row`) and stamps it `RELEASED_MARK`, which neither

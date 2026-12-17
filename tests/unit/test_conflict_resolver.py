@@ -752,11 +752,11 @@ async def _resolve(
     *,
     captured_policy: str = "manual_review",
     captured_confidence: float = 0.98,
-    judged: bool = False,
+    event_arm: bool = False,
 ) -> resolver.Counts:
     counts = resolver.Counts()
     await resolver.resolve_row(
-        _q() | {"judged": judged},
+        _q() | {"event_arm": event_arm},
         policy=policy,
         counts=counts,
         captured_policy=captured_policy,
@@ -1320,13 +1320,43 @@ async def test_a_busy_key_on_a_later_pair_still_audits_the_pairs_released(
     assert counts.skipped_changed == 1 and row_env.stamped == []  # read again next pass
 
 
+async def test_an_event_rewritten_between_its_pairs_still_audits_the_pairs_released(
+    row_env: NS, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The distiller rewrites the event after its first pair is cleared: the second pair is
+    # left, and the first clear's audit names the head it was written under.
+    import copy
+
+    row_env.mem.source_trace = _EVENT_TRACE
+    row_env.mem.status, row_env.mem.conflict_with = "conflicted", ["m2", "m3"]
+    row_env.heads["m3"] = _mem("m3", session_id="s3", status="conflicted", conflict_with=["m1"])
+    clear, audited = resolver._clear, []
+
+    async def clear_then_rewrite(org: str, row: Any, peer: Any) -> bool:
+        done = await clear(org, row, peer)
+        rewritten = copy.copy(row_env.heads["m1"])
+        rewritten.content_sha256 = "sha-redistilled"
+        row_env.heads["m1"] = rewritten
+        return done
+
+    async def audit(org: str, namespace: str, row: Any, acted: list[Any], model: str) -> None:
+        audited.append((row.content_sha256, acted))
+
+    monkeypatch.setattr(resolver, "_clear", clear_then_rewrite)
+    monkeypatch.setattr(resolver, "_audit", audit)
+    await _resolve()
+    assert row_env.acted == [(cr.CLEAR, "m1", "m2")]
+    entry = {"peer_id": "m2", "action": cr.CLEAR, "reason": "disputes_nothing"}
+    assert audited == [(row_env.mem.content_sha256, [entry])]
+
+
 async def test_a_row_the_event_arm_read_that_is_no_event_is_never_judged_again(
     row_env: NS,
 ) -> None:
     # Its vector row carries the distiller's tags and its memory row's trace is another:
     # stamped out of the recheck, with no model call, instead of judged on every pass.
     row_env.mem.status, row_env.mem.conflict_with = "conflicted", ["m2"]
-    await _resolve(judged=True)
+    await _resolve(event_arm=True)
     assert row_env.llm_calls == 0 and row_env.acted == []
     assert row_env.marks == [queue.RELEASED_MARK]
 
