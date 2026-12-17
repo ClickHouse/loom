@@ -229,6 +229,8 @@ _NUMBER_ONLY = [
         "Every night the integration test runs against a private ClickHouse",
         "Every night the integration tests run against a private ClickHouse",
     ),
+    ("The extractor reads the uploaded PDF", "The extractor reads the uploaded PDFs"),
+    ("The tracker syncs the issue status", "The tracker syncs the issue statuses"),
 ]
 
 
@@ -254,6 +256,10 @@ _OTHER_FORMS = [
     ("The public api returns JSON", "The public apis return JSON"),
     ("Clear the cache after each deploy", "Clear the caches after each deploy"),
     ("The session cookie expires after an hour", "The session cookies expire after an hour"),
+    ("The worker embeds each row", "The worker embedded each row"),
+    ("The runbook states the limit", "The runbook stated the limit"),
+    ("The worker ties each row to its source", "The worker tied each row to its source"),
+    ("The scheduler queues each task", "The scheduler queued each task"),
 ]
 
 
@@ -269,11 +275,16 @@ def test_forms_of_one_word_are_the_same_content_word(old: str, new: str) -> None
 @pytest.mark.parametrize(
     ("old", "new"),
     [
-        ("Serve the dashboard over http", "Serve the dashboard over https"),  # an acronym
+        ("Serve the dashboard over http", "Serve the dashboard over https"),
         ("The new feed loads first", "The news feed loads first"),
+        # a final "e" after a short syllable is part of the word
+        ("The worker flushes its state every minute", "The worker flushes its stats every minute"),
+        ("The control plane runs on one node", "The control plans run on one node"),
+        ("The dashboard keeps the theme", "The dashboard keeps them"),
+        ("The crawler keeps each scrape", "The crawler keeps each scrap"),
     ],
 )
-def test_a_final_s_that_makes_another_word_is_kept(old: str, new: str) -> None:
+def test_different_words_stay_apart(old: str, new: str) -> None:
     from server.memory.domain.conflicts import same_content_words
 
     assert not same_content_words(old, new)

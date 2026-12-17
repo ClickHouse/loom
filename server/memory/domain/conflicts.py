@@ -228,15 +228,18 @@ def same_content_words(a: str, b: str) -> bool:
 
 _VOWELS = frozenset("aeiouy")
 
+# Words the fold keeps whole: singulars that end in "s" ("news", "status"), "https" beside
+# "http", and "embed", whose "-ed" is its own.
+_WHOLE = frozenset(
+    "news https status alias bias canvas corpus focus bonus virus campus embed".split()
+)
+
 
 def _singular(word: str) -> str:
     """`word` without its plural or third-person "s": "jobs" / "job", "menus" / "menu",
-    "policies" / "policy", "batches" / "batch". A word of three letters or fewer, one
-    ending in "ss", one with no vowel before its "s" (an acronym: "https") and "news"
-    keep it."""
-    if len(word) <= 3 or not word.endswith("s") or word.endswith("ss") or word == "news":
-        return word
-    if _VOWELS.isdisjoint(word[:-1]):
+    "policies" / "policy", "batches" / "batch", "PDFs" / "PDF". A word of three letters
+    or fewer, one ending in "ss" and one in `_WHOLE` keep it."""
+    if len(word) <= 3 or not word.endswith("s") or word.endswith("ss") or word in _WHOLE:
         return word
     if word.endswith("ies") and len(word) > 4:
         return word[:-3] + "y"
@@ -250,43 +253,64 @@ def _singular(word: str) -> str:
 _DOUBLED = frozenset("bdgmnprt")
 
 
-def _short_stem(stem: str) -> bool:
-    """Whether `stem` is a short syllable that lost its final "e" to "-ed" or "-ing":
-    consonant, vowel, consonant ("sav" of "saved", "typ" of "typed") or vowel, consonant
-    ("us" of "used"), the last not "w", "x" or "y"."""
-    if stem[-1] in "aeiouwxy":
+def _r1(word: str) -> int:
+    """Where the Porter stemmer's R1 region of `word` starts: after the first consonant
+    that follows a vowel. R2 is the R1 of R1."""
+    for i in range(1, len(word)):
+        if word[i] not in _VOWELS and word[i - 1] in _VOWELS:
+            return i + 1
+    return len(word)
+
+
+def _ends_short_syllable(w: str) -> bool:
+    """Whether `w` ends in a short syllable: consonant, vowel, consonant ("sav", "stat")
+    or, as the whole word, vowel, consonant ("us"); the last not "w", "x" or "y"."""
+    if len(w) < 2 or w[-1] in "aeiouwxy" or w[-2] not in _VOWELS:
         return False
-    if len(stem) == 3:
-        return stem[0] not in "aeiou" and stem[1] in "aeiouy"
-    return len(stem) == 2 and stem[0] in "aeiou"
+    return len(w) == 2 or w[-3] not in _VOWELS
 
 
 def _without_tail(word: str) -> str:
     """`word` without an "-ing" or "-ed" tail, cut once and only where a vowel is left
     ("bring" and "shed" keep theirs), a doubled consonant undone ("stopped" to "stop") and
-    a lost "e" put back ("saved" to "save")."""
+    the "e" a short word, a "-ue" or a "-ie" lost put back ("saved" to "save", "stated" to
+    "state", "queued" to "queue", "tied" to "tie")."""
     for tail in ("ing", "ed"):
         stem = word[: -len(tail)]
         if word.endswith(tail) and len(stem) >= 2 and not _VOWELS.isdisjoint(stem):
             if len(stem) >= 4 and stem[-1] == stem[-2] and stem[-1] in _DOUBLED:
                 return stem[:-1]
-            return stem + "e" if _short_stem(stem) else stem
+            short = _ends_short_syllable(stem) and _r1(stem) == len(stem)
+            lost_e = short or stem.endswith("u") or (len(stem) == 2 and stem[1] == "i")
+            return stem + "e" if lost_e else stem
     return word
+
+
+def _drops_final_e(w: str) -> bool:
+    """The Porter stemmer's rule for a final "e": it goes in R2, or in R1 after no short
+    syllable ("create" to "creat", "cache" to "cach"); "state", "plane", "theme" and
+    "save" keep theirs."""
+    r1 = _r1(w)
+    if not w.endswith("e") or r1 >= len(w):
+        return False
+    return r1 + _r1(w[r1:]) < len(w) or not _ends_short_syllable(w[:-1])
 
 
 def _word_stem(word: str) -> str:
     """The form the inflections of `word` meet at: its singular, without an "-ing" or
-    "-ed" tail ("-eed" is read as "-ee": "agreed", "exceed"), then, past four letters,
-    without a final "e", and with a final "y" after a consonant read as "i". "create",
-    "creates", "created" and "creating" all read "creat"; "save", "saves" and "saved"
-    read "save"; "try", "tries" and "tried" read "tri"; "meeting" and "meetings" read
-    "meet"."""
+    "-ed" tail ("-eed" is read as "-ee": "agreed", "exceed"), without a final "e" where
+    the Porter stemmer drops it, and with a final "y" after a consonant read as "i".
+    "create", "creates", "created" and "creating" all read "creat"; "save", "saves" and
+    "saved" read "save"; "try", "tries" and "tried" read "tri"; "meeting" and "meetings"
+    read "meet"."""
     w = _singular(word)
+    if w in _WHOLE:
+        return w
     if not w.endswith("eed"):
         w = _without_tail(w)
     if w.endswith("eed") and len(w) >= 6:
         w = w[:-1]
-    if len(w) > 4 and w.endswith("e"):
+    if _drops_final_e(w):
         return w[:-1]
     if len(w) >= 3 and w.endswith("y") and w[-2] not in "aeiou":
         return w[:-1] + "i"
