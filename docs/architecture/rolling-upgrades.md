@@ -8301,6 +8301,7 @@ those tables in ClickHouse as before.
      namespace the sign-in read stands until a reload. Nothing is stored, so a rollback
      needs no step. `tests/unit/test_policy_gate.py` checks N's side. The mixed-version
      gate does not check this rule.
+
 426. **A moved document is restored where it went, on N only** (`knowledge.restore`
      reason `moved`, `moved_to` on the restore answer and on `knowledge.list`
      `deleted_only` rows; no migration, no stored form): N answers a restore at an
