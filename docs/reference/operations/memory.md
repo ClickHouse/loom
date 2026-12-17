@@ -716,7 +716,7 @@ Self-service copy of a memory into another namespace.
 | `from_org` | `str` | required | Org (source and target share it). |
 | `from_namespace` | `str` | required | Source namespace. |
 | `memory_key` | `str` | required | Source memory_key to copy. |
-| `from_agent` | `str` | `'*'` | Which agent's row to copy; '*' resolves to the most-recently-written row for the key (namespace-wide). |
+| `from_agent` | `str` | `'*'` | Which agent's row to copy; '*' resolves to the most recently written row for the key under any agent, of from_user_id and from_session_id when named. |
 | `from_user_id` | `str` | `'-'` | The source row's user id, part of the identity the key is looked up under. |
 | `from_session_id` | `str` | `'-'` | The source row's session id, part of the identity the key is looked up under. |
 | `to_namespace` | `str` | required | Target namespace. |

@@ -822,7 +822,8 @@ async def _content(
     head, and the namespace's directory row. The exact identity answers when it holds a
     version of the key at or below the record bound; otherwise, with `widen`, the identity
     of the same user that holds the key's newest version then, as a read with no time
-    field widens. The `*` agent takes the newest holder in the caller's scope at once.
+    field widens. The `*` agent takes the newest holder in the caller's scope at once, of
+    a named user and session.
     The bounds and the heads are read once, for the identities settled on. The statements
     run one after another: a read holds one ClickHouse connection at a time, as a read
     with no time field does."""
@@ -835,9 +836,9 @@ async def _content(
         return await store.versions_at(org, namespace, list(held), record_ns, scope=scope)
 
     if agent == "*":
-        user = None if user_id in ("-", "*") else user_id
+        user, session = (None if v in ("-", "*") else v for v in (user_id, session_id))
         ids |= await store.holders_at(
-            org, namespace, list(ids), record_ns, user_id=user, scope=scope
+            org, namespace, list(ids), record_ns, user_id=user, session_id=session, scope=scope
         )
         versions = await versions_of(ids.values())
     else:

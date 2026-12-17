@@ -179,8 +179,13 @@ class MemoryStore:
             and r["namespace"] == identity.namespace
             and r["memory_key"] == memory_key
             and (
-                identity.agent == "*"
-                or (r["agent"], r["user_id"], r["session_id"])
+                # The `*` agent keeps a named user and session; '-' and '*' open the axis.
+                all(
+                    v in ("-", "*") or r[f] == v
+                    for f, v in (("user_id", identity.user_id), ("session_id", identity.session_id))
+                )
+                if identity.agent == "*"
+                else (r["agent"], r["user_id"], r["session_id"])
                 == (identity.agent, identity.user_id, identity.session_id)
             )
             and _in_scope(r, scope)

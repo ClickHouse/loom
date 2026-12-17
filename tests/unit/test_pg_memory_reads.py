@@ -228,10 +228,19 @@ async def test_parked_heads_of_an_org_read_every_namespace(fake: _PG) -> None:
 
 
 @pytest.mark.asyncio
-async def test_head_by_key_under_the_wildcard_agent_reads_any_agent(fake: _PG) -> None:
+async def test_head_by_key_under_the_wildcard_agent_keeps_a_named_user_and_session(
+    fake: _PG,
+) -> None:
     assert await pg_memory.head_by_key(("o", "n", "*", "u", "s", "k"), scope=OWN_USER) is None
     sql, args = fake.only()
-    assert args == ("o", "n", "k", "u") and "agent =" not in sql and "user_id = $4" in sql
+    assert args == ("o", "n", "k", "u", "s", "u") and "agent =" not in sql
+    assert "AND user_id = $4 AND session_id = $5" in sql
+    # '-' and '*' open the axis: the defaults read as before.
+    for user, session in (("-", "-"), ("*", "*")):
+        fake.calls.clear()
+        await pg_memory.head_by_key(("o", "n", "*", user, session, "k"), scope=WHOLE_NAMESPACE)
+        sql, args = fake.only()
+        assert args == ("o", "n", "k") and "user_id =" not in sql and "session_id =" not in sql
 
 
 @pytest.mark.asyncio

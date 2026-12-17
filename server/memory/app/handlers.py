@@ -364,11 +364,11 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
 
 def same_user(row: Any, identity: Any) -> bool:
     """Whether a row an any-agent (`agent="*"`) lookup returned belongs to the caller's
-    user. That lookup drops the identity filters in the repository, and only the scope it
-    is given (`user_scope`) narrows it to one user: the check keeps `user_id`'s partition
-    (tests/integration/test_memory_get.py::test_per_user_isolation) under any scope. After
-    a read under `user_scope` it cannot fail; it stays as the fail-closed backstop for a
-    lookup whose scope is widened. The agent does not partition memory."""
+    user. That lookup keeps a named user but opens the axis for the unset user '-', which
+    only the scope it is given (`user_scope`) narrows: the check keeps `user_id`'s
+    partition (tests/integration/test_memory_get.py::test_per_user_isolation) under any
+    scope. After a read under `user_scope` it cannot fail; it stays as the fail-closed
+    backstop for a lookup whose scope is widened. The agent does not partition memory."""
     return str(getattr(row, "user_id", "") or "") == str(getattr(identity, "user_id", "") or "")
 
 
@@ -397,7 +397,7 @@ async def _held_by_another_user(identity: Any, memory_key: str) -> str:
 
     if identity.user_id != SENTINEL:
         return ""
-    wide = identity.model_copy(update={"agent": "*"})
+    wide = identity.model_copy(update={"agent": "*", "session_id": "*"})
     with traced("ch.query.memory", op="held_by_another_user", memory_key=memory_key):
         row = await memory_repo.get_by_key(
             wide, memory_key, fresh=True, include_expired=False, scope=request_scope()
@@ -437,7 +437,8 @@ async def _point_lookup(
     identity: Any, input: MemoryGetInput, *, usage: bool, wide: bool = True
 ) -> Any:
     """The row at `input.memory_key` for this identity, else, when `wide`, the same
-    user's row under any agent. `usage`: the caller serves the row's usage counters.
+    user's row under any agent and session. `usage`: the caller serves the row's usage
+    counters.
 
     A get names a key, not the agent that wrote it: a Claude Code session (agent
     `claude-code`) asking for a key loom_search just served must find the row even when the
@@ -468,7 +469,7 @@ async def _point_lookup(
         namespace=identity.namespace,
         agent="*",
         user_id=identity.user_id,
-        session_id=identity.session_id,
+        session_id="*",
     )
     with traced("ch.query.memory", op="point_lookup_wide", memory_key=input.memory_key):
         row = await memory_repo.get_by_key(
@@ -866,7 +867,7 @@ async def handle_memory_unpin(input: MemoryUnpinInput) -> MemoryUnpinOutput:
     )
     if existing is None and identity.agent != "*":
         existing = await memory_repo.get_by_key(
-            identity.model_copy(update={"agent": "*"}),
+            identity.model_copy(update={"agent": "*", "session_id": "*"}),
             input.memory_key,
             fresh=True,
             strong=True,
@@ -961,13 +962,13 @@ async def handle_memory_delete(
             namespace=input.namespace,
             agent="*",
             user_id=input.user_id,
-            session_id=input.session_id,
+            session_id="*",
         )
         existing = await memory_repo.get_by_key(
             wide, input.memory_key, fresh=True, strong=True, scope=delete_scope
         )
         if existing is not None and not same_user(existing, identity):
-            existing = None  # the wide form ignores user_id; another user's row is not ours
+            existing = None  # '-' opens the wide form's user axis; another user's row is not ours
     if existing is None:
         # Idempotent: deleting a non-existent row is a no-op — and says so.
         held = (

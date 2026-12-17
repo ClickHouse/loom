@@ -161,13 +161,18 @@ async def get_by_key(
         "sid": identity.session_id,
         "key": memory_key,
     }
-    # Wildcard agent ⇒ namespace-wide lookup, matching how memory.list /
-    # memory.search treat `*` ("drop the per-agent filter"). Used by the
-    # dashboard search re-fetch to hydrate a hit whose writer agent the caller
-    # doesn't know. Ambiguity across agents sharing a key is resolved to the
-    # most-recently-written row.
+    # Wildcard agent ⇒ the key under any agent, the most recently written row
+    # answering. A named user or session still filters, as `get_many_by_keys`
+    # reads them; '-' and '*' open the axis.
     if identity.agent == "*":
-        identity_clause = ""
+        identity_clause = "".join(
+            f" AND {column} = {{{param}:String}}"
+            for column, param, value in (
+                ("user_id", "uid", identity.user_id),
+                ("session_id", "sid", identity.session_id),
+            )
+            if value not in ("-", "*")
+        )
         order_clause = "ORDER BY version DESC, created_at DESC"
     else:
         identity_clause = (

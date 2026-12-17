@@ -8663,6 +8663,21 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_restore_mirrors_all_types.py` check N's side; the mixed-version
      gate does not check this rule.
 
+439. **A read of one key under the `*` agent keeps a named user and session** (no
+     migration): N's `memory_repo.get_by_key` and `pg_memory.head_by_key` filter a
+     `user_id` or `session_id` other than `-` and `*` under the `*` agent, as the bulk read
+     does, and N's read of a key at another time passes the session to `holders_at`.
+     memory.get, memory.copy_to, memory.promote and memory.outcome under `*` with a named
+     user read that user's row on N, and `loom history get KEY --session-id s1` reads that
+     session's. N-1 drops both, so such a call that N-1 answers, a copy by
+     `loom memory copy --user-id` without `--agent` included, can read, copy or promote
+     another user's newest row of the key until the rollout ends; a call that sends the
+     defaults reads the same row on both. No fleet gate: no stored data changes, and a
+     rollback brings back N-1's reads.
+     `tests/unit/test_wildcard_agent_keeps_user.py`, `tests/unit/test_pg_memory_reads.py` and
+     `tests/unit/test_past_time_read.py` check N's side, and the mixed-version gate does not
+     check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
