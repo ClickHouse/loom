@@ -2049,6 +2049,19 @@ refuses until the step has passed (`require_passed` in `server/core/mode_steps.p
 then on the table is read and written in Postgres alone; ClickHouse-only keeps its KeeperMap
 and paths.
 
+The step that copies `signing_keys` (`copy_step` in `server/auth/keyring.py`) pages by kid
+from `FINAL` and inserts each page with `ON CONFLICT DO NOTHING`, so a row Postgres holds
+first, such as a root record written before the copy, is kept as the newer one. Once the
+pages have read every row, its clear deletes from ClickHouse every kid Postgres holds, and
+only then is the pass recorded, so no key sealed under a root that a later reseal retires
+stays where the reseal no longer reaches. It leaves out no erasure's scope, since no erasure
+reaches a signing key, which holds no tenant data, and `loom signing-key` and
+`loom secrets reseal` refuse until the step has passed (`require_passed` in
+`server/core/mode_steps.py`). A Postgres restore to before the pass finds the ClickHouse
+rows already deleted, so the keyring cannot be copied again from them: it is what the
+restored Postgres holds. From then on the table is read and written in Postgres alone;
+ClickHouse-only keeps its table and paths.
+
 ### Restores
 
 The backup and restore work designs both restores, with the restore drill. This layout

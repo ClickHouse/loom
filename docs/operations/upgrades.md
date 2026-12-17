@@ -907,9 +907,10 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    The full stop publishes nothing: keep `LOOM_JWT_SECRET` as it is, run no
    `loom deployment publish`, and on Helm leave `mustMatchChange.publish` unchanged. Under
    the Postgres authority `loom secrets reseal` (with `--dry-run` and `--check`) and
-   `loom signing-key record-root` refuse until the first boot has copied the signing keys,
-   so a publish run before the start fails. Publish a root change with a later upgrade, once
-   the new build serves ([the root secret](./deployment.md#identity-and-authentication)).
+   `loom signing-key record-root` refuse until the first boot, or `loom migrate`, has copied
+   the signing keys, so a publish run before that fails. Publish a root change with a later
+   upgrade, once the new build serves
+   ([the root secret](./deployment.md#identity-and-authentication)).
    - **Helm**: `helm upgrade` with the new `image.tag`, `--wait` and a `--timeout` above the
      startup budget (15 minutes) plus `minReadySeconds` (the grace period, with
      `postgres.connectionBudget` set), and never with `--atomic` or a deploy tool's
