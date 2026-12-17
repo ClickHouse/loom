@@ -63,7 +63,7 @@ from server.knowledge.domain.discussion import (
     section_map,
 )
 from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
-from server.knowledge.domain.legal_holds import HoldsUnreadable
+from server.knowledge.domain.legal_holds import HoldsUnreadable, unreadable_message
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, json_object
 from server.knowledge.store import blobs, discussion_turns
 from server.knowledge.store import chunks as chunks_repo
@@ -224,8 +224,9 @@ def _raise_first(
     moved: set[str],
 ) -> NoReturn:
     """Raise the call's first failure; the others are logged. A hold refusal here was met
-    under one document's claims, by a hold placed, or the holds unread, since the call's
-    check: it refused that document alone, and its words say what the call moved."""
+    for one document: under its claims, by a hold placed, or the holds unread, since the
+    call's check, or by waiting erasures that could not be read (`_erasing`). It refused
+    that document alone, and its words say what the call moved."""
     for _, e in failures[1:]:
         log.warning("knowledge.move: another source failed too", exc_info=e)
     uri, first = failures[0]
@@ -423,9 +424,13 @@ async def _claimed(
         # one or an earlier move's, already: read again before the source goes.
         erased = await _erasing(doc, arrived, dst, started)
         unchanged = not erased and await _head_is(doc)
-    except BaseException:  # a cancel too: a copy whose source stays live goes
+    except BaseException as e:  # a cancel too: a copy whose source stays live goes
         if copy is not None:
             await _take_back_held(copy)
+            # Unread waiting erasures count as an erasure owed. A cancel or another
+            # failure requests no reset: nothing says an erasure is owed.
+            if isinstance(e, HoldsUnreadableError):
+                await chunk_writes.reset_after_erasure(org, dst)
         raise
     if erased or not unchanged:
         # Taken back before the delete: the document stays where it was.
@@ -837,11 +842,18 @@ async def _arrived_s(doc: DocumentRow) -> int:
 async def _erasing(doc: DocumentRow, arrived: int, dst: str, started: int) -> bool:
     """Whether an unfinished erasure may reach the document where it is (unfinished when
     its text was written there, `arrived`) or the place it goes (unfinished when the move
-    `started`), as `knowledge.restore` reads the ledger."""
+    `started`), as `knowledge.restore` reads the ledger, or an erasure waits on either
+    address (`legal_holds.erasure_owed`, one read for both). A legal hold's release leg
+    runs a waiting erasure at the address alone: a copy carried away keeps what the leg
+    rewrites, and a document brought there is deleted with what the leg deletes.
+    HoldsUnreadableError when the waiting erasures cannot be read."""
     for ns, since in ((doc.namespace, arrived), (dst, started)):
         rows = await ledger_reads.unfinished_reaching(
             doc.org, ns, doc.user_id, since, ledger_reads.LEDGER_CLOCK_MARGIN_S
         )
         if any(may_cover_documents(str(r["scope_type"]), str(r["scope_value"]), ns) for r in rows):
             return True
-    return False
+    try:
+        return bool(await legal_holds.erasure_owed(doc.org, [doc.namespace, dst], [doc.source_uri]))
+    except HoldsUnreadable as e:
+        raise HoldsUnreadableError(unreadable_message("move")) from e

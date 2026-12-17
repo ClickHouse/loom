@@ -67,7 +67,7 @@ async def unheld(org: str, namespace: str, uris: Sequence[str]) -> list[str]:
     counts as held."""
     try:
         kept = set(await legal_holds.held_documents(org, namespace, uris))
-        kept |= await legal_holds.erasure_owed(org, namespace, uris)
+        kept |= await legal_holds.erasure_owed(org, [namespace], uris)
     except HoldsUnreadable:
         log.info("documents of %s/%s held: %s", org, namespace, HoldsUnreadableError.code)
         return []

@@ -567,20 +567,20 @@ async def waiting_erasure_counts(
 
 
 async def waiting_erasure_of(
-    org: str, namespace: str, uris: Sequence[str], *, ch: _CHClient | None = None
+    org: str, namespaces: Sequence[str], uris: Sequence[str], *, ch: _CHClient | None = None
 ) -> dict[str, str]:
-    """The erasure (its reference, else its id) the earliest waiting row of each address
-    of `uris` belongs to."""
-    if not uris:
+    """The erasure (its reference, else its id) the earliest waiting row of each of
+    `uris` belongs to, over its addresses in `namespaces`: one statement for them all."""
+    if not namespaces or not uris:
         return {}
     with sequential_reads():
         rows = await query_all_sliced(
             _ch(ch),
             "SELECT source_uri, argMin(if(reference != '', reference, toString(erasure_id)), "
             "created_at) AS erasure FROM loom.erasure_hold_waits FINAL "
-            "WHERE org = {org:String} AND namespace = {ns:String} AND state = 'waiting' "
-            "AND source_uri IN {uris:Array(String)} GROUP BY source_uri",
-            {"org": org, "ns": namespace, "uris": list(uris)},
+            "WHERE org = {org:String} AND namespace IN {nss:Array(String)} "
+            "AND state = 'waiting' AND source_uri IN {uris:Array(String)} GROUP BY source_uri",
+            {"org": org, "nss": sorted(set(namespaces)), "uris": list(uris)},
             "uris",
         )
     return {str(r["source_uri"]): str(r["erasure"]) for r in rows}
