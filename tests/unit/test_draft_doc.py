@@ -559,8 +559,8 @@ def test_addresses() -> None:
     )
     assert dd.repo_ref("https://github.com/Acme/Shop.git", "0123456789") == ref
     assert dd.repo_ref("git@git.example.com:shop.git", "0123456789") == "repo:0123456789"
-    assert dd.documents_path("code-shop", "code-doc:a b") == (
-        "/documents?namespace=code-shop&doc=code-doc%3Aa+b"
+    assert dd.library_path("code-shop", "code-doc:a b") == (
+        "/library?namespace=code-shop&doc=code-doc%3Aa+b"
     )
     assert dd.from_code_command("", repo="acme/shop", namespace=None) == (
         "loom docs from-code . --repo acme/shop"
@@ -602,16 +602,16 @@ def test_change_note() -> None:
 
 def test_index_page_lists_modules_and_not_drafted() -> None:
     entries = [
-        dd.IndexEntry("services/auth", "/documents?doc=a", "Signs people in."),
-        dd.IndexEntry("services/upload", "/documents?doc=b", None),
-        dd.IndexEntry("services/x_y", "/documents?doc=c", ""),
+        dd.IndexEntry("services/auth", "/library?doc=a", "Signs people in."),
+        dd.IndexEntry("services/upload", "/library?doc=b", None),
+        dd.IndexEntry("services/x_y", "/library?doc=c", ""),
     ]
     title, content = dd.index_page(UPLOAD, entries, more="", repo_label="acme/shop", commit=COMMIT)
     assert title == "services/upload: modules"
     assert content.splitlines()[4:] == [
-        "- [services/auth](/documents?doc=a): Signs people in.",
+        "- [services/auth](/library?doc=a): Signs people in.",
         "- services/upload: not drafted yet",
-        r"- [services/x\_y](/documents?doc=c)",
+        r"- [services/x\_y](/library?doc=c)",
     ]
     more = dd.modules_count(1_500, more_exist=True)
     _, content = dd.index_page(
@@ -749,10 +749,10 @@ def test_notes_name_the_publisher_and_the_one_path_command() -> None:
         by="alice (person)", date="2026-12-10", note="n", command=again
     )
     assert "Ask the user before drafting it again for this one path: " + again in skipped
-    held = dd.NOTE_DRAFT.format(publisher="a writer of team-arch", review_url="/documents?x")
+    held = dd.NOTE_DRAFT.format(publisher="a writer of team-arch", review_url="/library?x")
     assert held == (
         "Held as a draft; nobody's search returns it until a writer of team-arch publishes it. "
-        "Ask them to review it: /documents?x"
+        "Ask them to review it: /library?x"
     )
 
 

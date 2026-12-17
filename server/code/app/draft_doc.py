@@ -821,7 +821,7 @@ async def _index(call: _Call, sf: ScopeFiles, *, head: str) -> DraftDocRow:
     lines = await code_drafts.purpose_lines(call.org, call.target, uris)
     origin = drafts_app.dashboard_origin()
     entries = [
-        IndexEntry(path=p, url=origin + dd.documents_path(call.target, u), purpose=lines.get(u))
+        IndexEntry(path=p, url=origin + dd.library_path(call.target, u), purpose=lines.get(u))
         for p, u in zip(paths, uris, strict=True)
     ]
     uri = dd.index_address(scope=scope, in_trunk=call.in_trunk, repo_ref=call.repo_ref)

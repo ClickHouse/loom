@@ -287,7 +287,8 @@ def _opens(namespace: str, kind: str | None) -> str:
     in Repositories, a tracker namespace on its bug board, any other in Memories."""
     name = quote(namespace, safe="")
     if is_collection(namespace):
-        return f"/documents?collection={name}"
+        # every build serves /library; the page moves it to /documents
+        return f"/library?collection={name}"
     if kind == CODE_KIND:
         return f"/repositories?repo={name}"
     if kind in ("tracker", "qa"):  # a tracker row can carry either, as the dashboard reads

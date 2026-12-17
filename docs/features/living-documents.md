@@ -1543,7 +1543,7 @@ serving the live revision, and no draft reaches them. The answer is `outcome: "d
 a note for the user:
 
 ```text
-Held as a draft for review; readers still get revision 4. Your next write to this document must build on this draft (expected_draft_sha256: 9f2c…). A person with writer role on docs publishes it on the Documents page: tell the user a draft waits: https://loom.example.com/documents?namespace=docs&doc=doc%3A%2F%2Fbilling.md&draft=…
+Held as a draft for review; readers still get revision 4. Your next write to this document must build on this draft (expected_draft_sha256: 9f2c…). A person with writer role on docs publishes it on the Documents page: tell the user a draft waits: https://loom.example.com/library?namespace=docs&doc=doc%3A%2F%2Fbilling.md&draft=…
 ```
 
 An agent's new document publishes as before, unless its `replaces`, or its frontmatter
@@ -1680,7 +1680,7 @@ A draft waits where a person who can publish it looks:
   document, draft waiting**), whose **Review** opens that draft. A document's preview
   lists its drafts of the last 30 days, outdated and decided ones included, and
   **Review** opens one. The link in an agent's answer
-  (`/documents?...&doc=<uri>&draft=<id>`) opens the same review, and a new document's
+  (`/library?...&doc=<uri>&draft=<id>`) opens the same review, and a new document's
   review on its own.
 - **The Review queue.** The **Document drafts** tab lists the namespace's open drafts by
   document, each with its author, change note, age and size change, and links to its

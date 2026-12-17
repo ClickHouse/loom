@@ -107,8 +107,9 @@ def _choice(
     public address set."""
     modes = _modes(profile, approval)
     account = approval.account
+    # every build serves /library; the page moves it to /documents
     connect_url = (
-        f"{settings.public_base_url.rstrip('/')}/documents"
+        f"{settings.public_base_url.rstrip('/')}/library"
         f"?namespace={quote(namespace, safe='')}&sources=open"
     )
     return WorkerAccountChoice(

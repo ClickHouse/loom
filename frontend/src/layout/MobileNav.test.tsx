@@ -191,7 +191,7 @@ describe("MobileNav", () => {
 });
 
 describe("the tabs", () => {
-  it("are Memories, Library, Runs and More: the assistant opens from the top bar", () => {
+  it("are Memories, Documents, Runs and More: the assistant opens from the top bar", () => {
     render(<MobileNav />);
     const nav = screen.getByRole("navigation", { name: "Sections" });
     expect([...nav.children].map((e) => e.textContent?.trim())).toEqual(["Memories", "Documents", "Runs", "More"]);

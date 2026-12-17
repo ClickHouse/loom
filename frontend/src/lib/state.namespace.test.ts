@@ -57,6 +57,7 @@ describe("reading a link", () => {
       ["/?view=admin:health", "admin:health"],
       ["/?view=admin/health", "admin:health"],
       ["/?view=documents", "knowledge"],
+      ["/?view=library", "knowledge"],
       ["/?view=knowledge", "knowledge"],
       ["/?memory=api%2Frate-limit", "memories"],
       ["/?view=nope", null],

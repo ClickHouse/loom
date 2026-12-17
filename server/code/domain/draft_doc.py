@@ -246,7 +246,7 @@ class DocText:
 @dataclass(frozen=True, slots=True)
 class IndexEntry:
     path: str  # the module's scope path
-    url: str  # `documents_path` of its address
+    url: str  # `library_path` of its address
     purpose: str | None  # its first purpose sentence; None when not drafted yet
 
 
@@ -747,8 +747,9 @@ def index_address(*, scope: Scope, in_trunk: bool, repo_ref: str) -> str:
     return _address(INDEX_PREFIX, scope, in_trunk, repo_ref)
 
 
-def documents_path(namespace: str, source_uri: str) -> str:
-    return "/documents?" + urlencode({"namespace": namespace, "doc": source_uri})
+def library_path(namespace: str, source_uri: str) -> str:
+    # every build serves /library; the page moves it to /documents
+    return "/library?" + urlencode({"namespace": namespace, "doc": source_uri})
 
 
 def from_code_command(path: str, *, repo: str, namespace: str | None, flag: str = "") -> str:

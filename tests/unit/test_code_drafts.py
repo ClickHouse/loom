@@ -97,7 +97,7 @@ async def test_write_code_draft_sends_the_route_and_the_drafter(
     )
     assert body.metadata == meta_json(_meta("a" * 64))
     assert (result.outcome, result.draft_id, result.base_revision) == ("draft", DRAFT_ID, 0)
-    assert result.review_url.startswith("https://loom.example.com/documents?")
+    assert result.review_url.startswith("https://loom.example.com/library?")
     assert result.review_url.endswith(f"&draft={DRAFT_ID}")
 
 

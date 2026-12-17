@@ -1,6 +1,6 @@
 /**
  * The repository card's Check documents: one knowledge.inspect of the trunk code namespace
- * on click and none on render, the count it found, and Open in Library on that namespace's
+ * on click and none on render, the count it found, and Open in Documents on that namespace's
  * Checks.
  */
 import { cleanup, fireEvent, render, screen } from "../test/rtl";

@@ -208,12 +208,14 @@ describe("view ↔ path", () => {
     }
   });
 
-  // Fails when a link already sent to /library (an email, an invite, an agent's answer)
-  // stops opening Documents, keeps the address it came with, or loses its query or hash.
-  it("a /library link opens Documents at /documents with its query and hash", () => {
+  // Fails when a /library link (every link the server builds) stops opening Documents,
+  // keeps the address it came with, adds a history entry, or loses its query or hash.
+  it("a /library link opens Documents at /documents with its query and hash, in its history entry", () => {
     for (const path of ["/library", "/library/"]) {
       setLocation(`${path}?collection=col-x&doc=a.md#s`);
+      const entries = window.history.length;
       expect(pathnameView(), path).toBe("knowledge");
+      expect(window.history.length, path).toBe(entries);
       expect(window.location.pathname + window.location.search + window.location.hash).toBe(
         "/documents?collection=col-x&doc=a.md#s",
       );

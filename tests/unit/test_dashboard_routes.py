@@ -140,7 +140,7 @@ def test_get_routes_still_answer_json(client, path: str, statuses: tuple[int, ..
         "/memories/m-1",
         "/copy-rules",
         "/documents?collection=col-q3",
-        # an address links already sent name: the page moves it to /documents
+        # every link the server builds names it: the page moves it to /documents
         "/library?collection=col-q3",
         "/admin/review_queue",
         "/settings?tab=tokens",

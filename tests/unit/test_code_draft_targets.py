@@ -145,7 +145,7 @@ async def test_maintainer_gets_waiting(world: World) -> None:
     assert (directory.state, directory.draft_id, directory.review_url) == ("none", "", "")
     assert (module.state, module.draft_id) == ("waiting", DRAFT_ID)
     assert module.review_url == (
-        "https://loom.example/documents?namespace=code-shop&doc=code-doc%3Asrc%2Fpkg"
+        "https://loom.example/library?namespace=code-shop&doc=code-doc%3Asrc%2Fpkg"
         f"&draft={DRAFT_ID}"
     )
 

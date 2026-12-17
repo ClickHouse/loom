@@ -144,7 +144,7 @@ class Drafts:
         self.writes.append({"namespace": namespace, "uri": uri, **kw})
         digest = kw["metadata"][code_doc_meta.META_KEY]["digest"]
         self.open.setdefault(uri, []).append(digest)
-        return CodeDraftResult("draft", DRAFT_ID, "c" * 64, 0, f"/documents?doc={uri}")
+        return CodeDraftResult("draft", DRAFT_ID, "c" * 64, 0, f"/library?doc={uri}")
 
     def digest(self, n: int = -1) -> str:
         return str(self.writes[n]["metadata"][code_doc_meta.META_KEY]["digest"])
@@ -423,7 +423,7 @@ async def test_a_draft_names_its_publisher_and_a_rerun_is_unchanged(world: World
     assert row.citations_checked == 2 and row.citations_dropped == 0
     assert row.note == (
         "Held as a draft; nobody's search returns it until a maintainer of acme/shop "
-        "publishes it. Ask them to review it: /documents?doc=code-doc:svc"
+        "publishes it. Ask them to review it: /library?doc=code-doc:svc"
     )
     (write,) = world.drafts.writes
     assert write["tags"] == ["source-kind:code_doc", f"repo:{RID}"]

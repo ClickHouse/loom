@@ -32,8 +32,8 @@ MAX_ASSET_PATH_CHARS = 1024  # not a setting: longer than any bundle path
 # in frontend/src/lib/state.ts (a unit test keeps the two equal), and `assistant`, `help`
 # and `library`, bookmarked addresses the dashboard answers: it opens the assistant over the
 # account's landing page, the page a `help` address names on the docs site, or Documents
-# for a `library` address, which links in sent emails, invites and agent answers name
-# (docs/architecture/rolling-upgrades.md, rules 46, 71 and 429).
+# for a `library` address, which every link the server builds names
+# (docs/architecture/rolling-upgrades.md, rules 46, 71 and 432).
 PAGE_SEGMENTS = frozenset(
     {
         "admin",

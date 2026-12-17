@@ -1833,7 +1833,7 @@ the list's error, with **Retry**. The figures line counts the places read ("4 of
 places"), or only those read ("3 places read") while the collections could not be loaded
 or their list stops early. From a server a release behind that reads one place per call,
 the page says only the first is shown, and a **Load more** that server cannot continue
-reads the list again from the top. Its **Add document** adds to the namespace at the
+reads the list again from the top. Its **Add** adds to the namespace at the
 top, else to **My files**.
 
 On any other place, while something is searched, a choice under the search bar keeps the
@@ -1876,7 +1876,7 @@ and pinned memories at session start (`namespace.list_mine`); one not taken up o
 **My files**, which is in them wherever the knowledge search spans personal collections,
 and **All documents** say nothing of it.
 
-**Share**, beside **Add document** (its icon alone on a phone), opens the collection's
+**Share**, beside **Add** (its icon alone on a phone), opens the collection's
 members in place for its admins (`grants.*`), titled with the collection's title and
 adding a member as a viewer unless another role is picked, with who else can see it through each
 parent listed beneath them, read-only and linked to the parent; anyone else gets **See
@@ -1892,7 +1892,7 @@ title already used inside the same collection (at the top level, one of the pers
 own) opens that one (with **Choose the address myself**, the title is kept as given)
 ([names and titles](../architecture/sharing.md)). The header's **New** adds to the
 header's namespace, so while the page shows a collection, or a namespace that holds
-no documents, it offers no **Document**: the page's own **Add document** adds where
+no documents, it offers no **Document**: the page's own **Add** adds where
 the page shows. The select finds a collection by its title, address or description as
 you type.
 
@@ -2106,7 +2106,7 @@ An agent's draft of a document ([reviewing drafts](living-documents.md#reviewing
 opens in a dialog over the document's preview on the Documents page: from **Review** in the
 preview, which lists its drafts of the last 30 days with their state; from the Review
 queue's **Document drafts** tab; and from the link an agent's answer gives
-(`/documents?namespace=<ns>&doc=<uri>&draft=<id>`, or `collection=` for a collection).
+(`/library?namespace=<ns>&doc=<uri>&draft=<id>`, or `collection=` for a collection).
 Closing it leaves the preview open. A new document's draft, at an address no document
 holds yet, opens on its own, and closing it leaves the address; its row in the Review
 queue says it is a new document and names the documents publishing marks replaced. The

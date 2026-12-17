@@ -261,9 +261,9 @@ def test_a_publish_writes_under_the_drafts_base() -> None:
 
 def test_the_review_path_opens_the_draft_in_the_library() -> None:
     path = drafts.review_path("ns", "a b.md", "d1", collection=False)
-    assert path == "/documents?namespace=ns&doc=a+b.md&draft=d1"
+    assert path == "/library?namespace=ns&doc=a+b.md&draft=d1"
     assert drafts.review_path("c", "a.md", "d1", collection=True).startswith(
-        "/documents?collection=c"
+        "/library?collection=c"
     )
 
 

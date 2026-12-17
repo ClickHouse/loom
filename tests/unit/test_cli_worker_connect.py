@@ -28,7 +28,7 @@ def _profile(pair: str, **over: Any) -> dict[str, Any]:
         "approved_team_access": False,
         "enrollment_configured": True,
         "authorization": "person",
-        "connect_url": "/documents?namespace=docs&sources=open",
+        "connect_url": "/library?namespace=docs&sources=open",
         "account_linked": False,
         "connection_id": None,
         "connection_generation": "0",
@@ -72,7 +72,7 @@ def test_the_command_prints_each_connect_address_and_starts_nothing(
     started in the browser that holds its cookie), prints a profile an operator
     provisions, or prints a relative address a person cannot open."""
     cursor = {"worker_id": WORKER, "profile_digest": _digest("c3")}
-    absolute = "https://loom.example/documents?namespace=docs&sources=open"
+    absolute = "https://loom.example/library?namespace=docs&sources=open"
     posted.answer = {
         "status": "ok",
         "profiles": [
@@ -93,7 +93,7 @@ def test_the_command_prints_each_connect_address_and_starts_nothing(
         }
     ]
     out = capsys.readouterr()
-    joined = "http://loom.test:7777/documents?namespace=docs&sources=open"
+    joined = "http://loom.test:7777/library?namespace=docs&sources=open"
     assert out.out.splitlines() == [
         f"{WORKER}\t{_digest('a1')}\tnot connected\t{joined}",
         f"{WORKER}\t{_digest('c3')}\tconnected\t{absolute}",
@@ -104,10 +104,10 @@ def test_the_command_prints_each_connect_address_and_starts_nothing(
 @pytest.mark.parametrize(
     ("server", "address"),
     [
-        ("https://robot:s3cret@loom.example/", "https://loom.example/documents"),
-        ("https://robot:s3cret@loom.example/base?key=word", "https://loom.example/documents"),
+        ("https://robot:s3cret@loom.example/", "https://loom.example/library"),
+        ("https://robot:s3cret@loom.example/base?key=word", "https://loom.example/library"),
         # An address that cannot be shown: the answer's relative address alone.
-        ("https://loom.example/@team", "/documents"),
+        ("https://loom.example/@team", "/library"),
     ],
 )
 def test_a_connect_address_holds_no_credential_of_the_server_address(
@@ -157,7 +157,7 @@ def test_an_address_stays_on_its_line(posted: Any, capsys: pytest.CaptureFixture
     """Fails when text of the answer can break the line or move the cursor."""
     posted.answer = {
         "status": "ok",
-        "profiles": [_profile("a1", connect_url="/documents?namespace=docs\n\x1b[2Jsources=open")],
+        "profiles": [_profile("a1", connect_url="/library?namespace=docs\n\x1b[2Jsources=open")],
     }
     assert _run([]) == 0
     out = capsys.readouterr().out

@@ -92,7 +92,7 @@ const EXCLUDED = "Excluded from its source";
 const LET_BACK_IN = "Let back in";
 
 /** A plain label for an event type: a document row's own label, else "memory.restore"
- *  reads "Memory restore", "knowledge.restore" "Library restore"; a type with no group is
+ *  reads "Memory restore", "knowledge.restore" "Document restore"; a type with no group is
  *  "Other event". */
 export function eventLabel(eventType: string): string {
   const own = DOCUMENT_LABELS[eventType];

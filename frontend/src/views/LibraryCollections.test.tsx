@@ -2240,7 +2240,9 @@ describe("the Library on a collection", () => {
     await settle();
     // No files of its own (a token that is not a person's): the top level, where both lists show.
     expect(new URLSearchParams(window.location.search).get("collection")).toBeNull();
-    expect(screen.getByText("Collections are shared document libraries. Pick a collection.")).toBeInTheDocument();
+    expect(
+      screen.getByText("A collection groups documents and is what you share. Pick a collection."),
+    ).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Find public namespaces to join" })).toBeNull();
     expect(
       within(screen.getByRole("region", { name: /^Collections/ })).getByRole("link", { name: "Zeta" }),

@@ -2505,7 +2505,7 @@ export function Documents() {
     const where = picked.namespace
       ? `${picked.namespace} holds no documents. `
       : picking
-        ? "Collections are shared document libraries. "
+        ? "A collection groups documents and is what you share. "
         : "Your token reaches no namespace yet. ";
     const page = (
       <PageContainer>
