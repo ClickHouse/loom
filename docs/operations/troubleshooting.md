@@ -27,6 +27,9 @@ each field means is in [monitoring](./monitoring.md#health-checks).
   migration.
 - **Check:** `curl -s localhost:7777/v1/health | jq .ch_error`, then
   `docker exec loom-server loom doctor` (the `clickhouse_reachable` line).
+- **Busy, not down:** a 503 whose `clickhouse_unreachable` problem names `OVERLOADED` or
+  `BACKEND_TIMEOUT` belongs to
+  [Requests fail with BACKEND_TIMEOUT or OVERLOADED](#requests-fail-with-backend_timeout-or-overloaded).
 - **Fix:** correct `LOOM_CH_HOST` / `LOOM_CH_PORT` / `LOOM_CH_USER` / `LOOM_CH_PASSWORD`.
   Port 8443 implies TLS; set `LOOM_CH_SECURE=true` for TLS on any other port. On
   ClickHouse Cloud, check that the service is running (idle services pause) and that its

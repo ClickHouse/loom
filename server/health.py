@@ -168,7 +168,7 @@ def _health_provider_fields(
         ),
     )
     return {
-        # None (not pinged) is the gauge's, which reads only `problems`.
+        # The gauge passes None (it does not ping) and reads only `problems`.
         "status": derive_status(ch_ok is not False, problems),
         "embedding_model": settings.embedding_model,
         "embedding_dim_configured": settings.embedding_dim,
