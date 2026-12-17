@@ -38,9 +38,12 @@ from server.knowledge.domain.sealed_documents import (
     CONTENT_FIELDS,
     DROP_KEYS,
     ENCODED,
+    LISTED,
+    LISTED_FIELDS,
     key_ref,
     key_sql,
     open_document,
+    open_listed,
     seal_document,
 )
 from server.knowledge.domain.serving import Serving
@@ -341,12 +344,21 @@ async def heads(
     holds no head (`encode_row` refuses one), and is not sent. With `columns` each head's
     row holds those columns alone. `source_uri` and `version` alone come from the head's
     own columns: the stored row, and with it the document's text, is not read. A read of
-    the text takes a sealed row's ciphertext and its key, and opens it."""
+    the text takes a sealed row's ciphertext and its key, and opens it; a read of the
+    description without the text opens the row's list fields (`LISTED`) instead."""
     uris = [u for u in uris if not pg.unstorable(u)]
     if not uris or pg.unstorable([org, namespace]):
         return {}
     args: list[Any] = [org, namespace, sorted(set(uris))]
-    reads_text = not columns or not set(columns).isdisjoint(CONTENT_FIELDS)
+    # The sealed field to open, if any: the list fields' own (`LISTED`) when no other sealed
+    # column is asked, so the whole text is not read.
+    text = set(columns or CONTENT_FIELDS).intersection(CONTENT_FIELDS)
+    if not text:
+        sealed: str | None = None
+    elif text <= LISTED_FIELDS:
+        sealed = LISTED
+    else:
+        sealed = SEALED
     if not columns:
         projection = "h.row"
     elif _HEAD_KEYS.issuperset(columns):
@@ -355,7 +367,7 @@ async def heads(
         projection = (
             "(SELECT jsonb_object_agg(k, h.row->k) FROM unnest($4::text[]) AS f(k) WHERE h.row ? k)"
         )
-        args.append([*columns, SEALED] if reads_text else list(columns))
+        args.append([*columns, sealed] if sealed else list(columns))
     # The delivery of a head's version is one row by its primary key, and `settled` is
     # read from it, never a condition of its scan: the owed queue's partial index cannot
     # serve it. The organization is bound through a scalar subquery (`_owed_heads`), which
@@ -363,7 +375,7 @@ async def heads(
     # length of the list never enters that price: read as one scan, a list longer than
     # the average organization costs less through `knowledge_heads_by_user`, which reads
     # every head of the caller's organization.
-    key = f"CASE WHEN h.row ? '{SEALED}' THEN {key_sql('h')} END" if reads_text else "NULL"
+    key = f"CASE WHEN h.row ? '{sealed}' THEN {key_sql('h')} END" if sealed else "NULL"
     got = await pg.fetch(
         f"SELECT h.source_uri, {projection} AS row, {key} AS content_key, "
         "COALESCE((SELECT NOT d.settled FROM loom.knowledge_deliveries d "
@@ -374,9 +386,10 @@ async def heads(
         "AND h.namespace = $2 AND h.source_uri = a.source_uri LIMIT 1) h",
         *args,
     )
+    opened = open_listed if sealed == LISTED else open_document
     out = {}
     for r in got:
-        row = open_document(r["row"], r["content_key"])
+        row = opened(r["row"], r["content_key"])
         if columns:
             row = {c: v for c, v in row.items() if c in columns}
         out[str(r["source_uri"])] = Head(decode_row(row), bool(r["owed"]))

@@ -181,6 +181,9 @@ _READERS: dict[str, Callable[[Any], Awaitable[Any]]] = {
     "heads of plain columns": lambda c: pg_documents.heads(
         "o", "n", ["kb://a", "kb://b"], columns=("title", "tags", "access_json")
     ),
+    "heads of the description": lambda c: pg_documents.heads(
+        "o", "n", ["kb://a", "kb://b"], columns=("description", "superseded_at")
+    ),
     "head_revisions": lambda c: pg_documents.head_revisions("o", "n", {"kb://a": 0, "kb://b": 0}),
     "claim_due": _claimed,
     "list_projection": lambda c: source_documents.list_projection("o", "n", "kb://b", 3, 1),
@@ -208,6 +211,14 @@ async def test_a_sealed_heads_text_is_measured_and_previewed_as_a_plain_ones(con
     assert listed is not None
     assert listed["content_preview"] == ODD.encode()[:220].decode("utf-8", "replace")
     assert listed["description"] == "said of kb://b" and "content" not in listed
+
+
+async def test_a_sealed_heads_description_is_read_without_its_text(conn: Any) -> None:
+    await _seal(conn)
+    # The list fields' own sealed copy serves it: the sealed text is not read.
+    await conn.execute(f"UPDATE loom.knowledge_heads SET row = row - '{SEALED}'")
+    heads = await pg_documents.heads("o", "n", ["kb://b"], columns=("description", "version"))
+    assert heads["kb://b"].row == {"description": "said of kb://b", "version": 3}
 
 
 async def _keys(conn: Any) -> set[tuple[str, uuid.UUID]]:

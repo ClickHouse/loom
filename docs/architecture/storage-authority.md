@@ -547,7 +547,8 @@ commit makes its sources' keys once it holds their heads' locks, under the names
 document lock, which it takes shared. Readers open a sealed row as memory readers do. A
 sealed row also seals the list's preview (the text's first 220 bytes) and the description
 under the same key apart from the text (`enc_listed`), so a listing's statement returns
-them, not the whole text; SQL cuts a plain row's preview. The head revision read, which
+them, not the whole text, and a head read that asks for the description without the text
+opens only `enc_listed`. SQL cuts a plain row's preview. The head revision read, which
 measures a head's text in SQL, reads a sealed head's `content_bytes`, the same measure kept
 plain beside its ciphertext. A delivery claimed for publication is opened in its own
 publish, so one that cannot be opened fails alone. Whatever deletes a source's last head and
