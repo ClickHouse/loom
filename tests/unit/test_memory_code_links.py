@@ -23,7 +23,10 @@ from server.code.app import anchor_follow, anchor_reads
 from server.code.domain import anchor_rows
 from server.code.domain.anchor import NO_BASELINE, Definition, Shape
 from server.code.domain.declaration import edit_pattern, fingerprint_version
+from server.core.errors import IdentityIncompleteError
 from server.erasure.store import steps_memory
+from server.identity.app.request_scope import request_scope
+from server.identity.domain.read_scope import ReadFilters, read_filters_bound, row_in_read_scope
 from server.memory.app import (
     code_link_pass,
     code_link_policy,
@@ -34,7 +37,9 @@ from server.memory.app import (
 )
 from server.memory.app.code_link_recheck import MEMORY_LINKS
 from server.memory.domain import code_change
+from server.observability import degradations
 from server.settings import settings
+from tests.unit.principals import acting_as, principal
 
 # the policy's own texts and judge, which the `world` fixture stubs
 _TEXTS, _JUDGE = code_link_policy._texts, code_link_policy._judge
@@ -1204,11 +1209,17 @@ def _search(**kw: Any) -> Any:
 
 @pytest.fixture
 def served(monkeypatch):
+    """The link store's reads behind a hit's code state, answered from `heads`, `links`
+    and `policy`. The heads read keeps to the read scope it is handed, as its statement
+    does; `scopes` holds the scope of each heads read and `link_reads` each links read."""
     heads: list[dict[str, Any]] = []
     links: dict[str, list[dict[str, Any]]] = {}
     policy: dict[str, str] = {}
+    scopes: list[ReadFilters] = []
+    link_reads: list[Any] = []
 
     async def live_links(org, idents):
+        link_reads.append(idents)
         made = {h["mid"]: _inputs(h) for h in heads}
         return [
             _full({"inputs_hash": made[h["mid"]], **a, **{c: h[c] for c in IDENT}})
@@ -1217,8 +1228,14 @@ def served(monkeypatch):
             for a in links.get(h["mid"], [])
         ]
 
-    async def served_heads(org, keys):
-        return [h for h in heads if (h["namespace"], h["memory_key"]) in set(keys)]
+    async def served_heads(org, keys, *, scope):
+        scopes.append(scope)
+        return [
+            h
+            for h in heads
+            if (h["namespace"], h["memory_key"]) in set(keys)
+            and row_in_read_scope(scope, h["user_id"], h["session_id"])
+        ]
 
     async def policies(org, nss):
         return {ns: policy[ns] for ns in nss if ns in policy}
@@ -1232,7 +1249,9 @@ def served(monkeypatch):
     monkeypatch.setattr(code_links.store, "code_change_policies", policies)
     monkeypatch.setattr(code_link_reads, "readable_namespaces", readable)
     monkeypatch.setattr(code_link_reads, "code_namespace_for", lambda org, ns, tags: "code-a")
-    return SimpleNamespace(heads=heads, links=links, policy=policy)
+    return SimpleNamespace(
+        heads=heads, links=links, policy=policy, scopes=scopes, link_reads=link_reads
+    )
 
 
 IDENT = ("namespace", "agent", "user_id", "session_id", "memory_key")
@@ -1255,6 +1274,58 @@ async def test_a_hit_is_the_stored_memory_its_leg_read(served) -> None:
     unknown = [_hit("k", who=None), _hit("k", who=("a", "cy", "s3"))]
     await code_link_reads.annotate_hits(_search(), unknown)
     assert [h.code_state for h in unknown] == ["", ""]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["pinned", "own_session", "namespace"])
+async def test_a_hits_heads_are_read_inside_the_requests_scope(served, kind: str) -> None:
+    """The heads behind a hit's code state are read under the request's read scope, by
+    the annotation and by the heads read alike: for a token pinned to a user, a request
+    bound to one session and a token that reads the whole namespace. The hit's state and
+    links are the same under each."""
+    served.heads += [
+        _row("mine", memory_key="k", user_id="u1", session_id="s1"),
+        _row("theirs", memory_key="k", user_id="u2", session_id="s1"),
+    ]
+    served.links.update(mine=[_link("mine", "changed")], theirs=[_link("theirs", "fresh")])
+    auth = {
+        "pinned": principal(read_user_id="u1"),
+        "own_session": principal(read_scope="own_session"),
+        "namespace": principal(),
+    }[kind]
+    # a token alone resolves no session: the transport binds the one the request names
+    session = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
+    bound = read_filters_bound(auth, session) if kind == "own_session" else contextlib.nullcontext()
+    who = ("a", "u1", "s1")
+    hits = [_hit("k", who=who)]
+    with acting_as(auth), bound:
+        scope = request_scope()
+        await code_link_reads.annotate_hits(_search(), hits)
+        (memory,) = await code_link_reads.hit_memories(_search(), [_hit("k", who=who)])
+
+    assert scope.narrowed is (kind != "namespace")
+    assert served.scopes == [scope, scope]
+    assert [(h.code_state, [a["memory_id"] for a in h._code_links]) for h in hits] == [
+        ("changed", ["mine"])
+    ]
+    assert memory is not None and memory["mid"] == "mine"
+    assert [(a["memory_id"], a["state"]) for a in memory["links"]] == [("mine", "changed")]
+
+
+@pytest.mark.asyncio
+async def test_an_unresolved_scope_reads_no_link(served) -> None:
+    """A token whose `own_session` scope names no session: the annotation and the heads
+    read each raise the scope's refusal before a link or a head is read, and the
+    annotation notes no unread links."""
+    served.heads.append(_row("m", memory_key="k"))
+    served.links["m"] = [_link("m", "changed")]
+    degradations.begin()
+    with acting_as(principal(read_scope="own_session")):
+        for read in (code_link_reads.annotate_hits, code_link_reads.hit_memories):
+            with pytest.raises(IdentityIncompleteError):
+                await read(_search(), [_hit("k")])
+    assert served.link_reads == [] and served.scopes == []
+    assert degradations.current() == []
 
 
 @pytest.mark.asyncio

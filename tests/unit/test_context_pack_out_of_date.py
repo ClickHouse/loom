@@ -1127,3 +1127,140 @@ def test_an_unresolved_scope_reads_no_ref(world: _World, marks: _Marks) -> None:
     with pytest.raises(IdentityIncompleteError):
         _in_checkout(lambda: asyncio.run(read()))
     assert marks.slot_reads == 0 and marks.cued_reads == []
+
+
+# --- slot 1 and another memory stored under a listed key -------------------------------------
+
+LISTED_TEXT = "User B cache change in progress in PR #3."
+KEPT_TEXT = "User B cache change is live."
+
+# Another memory stored under the key slot 1 lists, as (token claims, body, the session of
+# the listed memory, the other memory's fields): the user's row of the current session for
+# a caller pinned to the user, whose slot lists the older session's; another agent's row in
+# the caller's session; and a teammate's row for a caller that reads the whole namespace.
+SAME_KEY = [
+    pytest.param({"read_user_id": "user-b"}, {}, "s-old", {}, id="own_user"),
+    pytest.param(
+        {"read_scope": "own_session"},
+        {"user_id": "user-b", "session_id": "s-b"},
+        "s-b",
+        {"agent": "other-agent"},
+        id="own_session",
+    ),
+    pytest.param(
+        {},
+        {},
+        "s-b",
+        {"user_id": "user-a", "session_id": "s-a", "agent": "other-agent", "actor": "human:ana"},
+        id="namespace",
+    ),
+]
+
+
+@pytest.mark.parametrize(("claims", "body", "listed_session", "other"), SAME_KEY)
+def test_another_memory_under_a_listed_key_stays_in_the_listing(
+    world: _World,
+    marks: _Marks,
+    claims: dict[str, Any],
+    body: dict[str, Any],
+    listed_session: str,
+    other: dict[str, Any],
+) -> None:
+    """Slot 1 lists one memory by its id. Another memory stored under the same key prints
+    in the listing beside the other key, and the listed memory's text is in the slot
+    alone."""
+    listed = marks.mark(
+        _of("b/status", LISTED_TEXT, "user-b", listed_session, memory_id="id-listed"), 3, 7
+    )
+    kept = _of("b/status", KEPT_TEXT, "user-b", "s-b", memory_id="id-kept", day=2, **other)
+    world.rows[HOME] = [
+        listed,
+        kept,
+        _of("b/deploys", "Deploys are Tue/Thu.", "user-b", "s-b", day=3),
+    ]
+
+    out = _start_as(world, backend(**claims), **body)
+
+    (item,) = out.out_of_date.items
+    assert (item.memory_key, item.memory_id) == ("b/status", "id-listed")
+    assert LISTED_TEXT in item.line
+    listing = out.sections["memories"]
+    assert _keys(listing) == ["b/deploys", "b/status"]
+    assert KEPT_TEXT in listing and LISTED_TEXT not in listing
+
+
+def _hit_of(key: str, text: str, memory_id: str, **fields: Any) -> Any:
+    """A home hit whose guidance read found the row it was served from."""
+    hit = _hit(HOME, key, text, **fields)
+    hit._memory_id = memory_id
+    return hit
+
+
+def test_a_hit_of_another_memory_under_a_listed_key_stays(world: _World, marks: _Marks) -> None:
+    """A startup pack with a query whose search finds two memories under one key, each
+    hit holding the id of its row: the one slot 1 lists is in no section, and the other
+    prints in `memories`, or in `decisions` when it is a decision."""
+    marks.mark(_own("status", "Cache change in progress in PR #1.", memory_id="id-listed"), 1, 5)
+    marks.mark(
+        _own(
+            "choice",
+            "We keep JWTs until PR #2 lands.",
+            memory_id="id-listed-choice",
+            memory_type="decision",
+        ),
+        2,
+        6,
+    )
+    world.search_answers(
+        home=[
+            _hit_of("status", "Cache change in progress in PR #1.", "id-listed"),
+            _hit_of("status", "Cache change is live.", "id-kept"),
+            _hit_of(
+                "choice",
+                "We keep JWTs until PR #2 lands.",
+                "id-listed-choice",
+                memory_type="decision",
+            ),
+            _hit_of(
+                "choice", "We moved to opaque tokens.", "id-kept-choice", memory_type="decision"
+            ),
+        ]
+    )
+
+    out = _start(world, query="cache change")
+
+    assert [(i.memory_key, i.memory_id) for i in out.out_of_date.items] == [
+        ("choice", "id-listed-choice"),
+        ("status", "id-listed"),
+    ]
+    memories, decisions = out.sections["memories"], out.sections["decisions"]
+    assert "Cache change is live." in memories and "in progress in PR #1" not in memories
+    assert "We moved to opaque tokens." in decisions and "until PR #2 lands" not in decisions
+
+
+def test_a_pin_of_another_memory_under_a_listed_key_stays_in_the_stack(
+    world: _World, marks: _Marks, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The `memory_stack` section holds the pin of another memory stored under a key slot
+    1 lists, and not the pin of the listed memory."""
+    marks.mark(_own("status", "Cache change in progress in PR #1.", memory_id="id-listed"), 1, 5)
+
+    def pin(text: str, memory_id: str) -> _StackEntry:
+        entry = _pin("status", text, actor=ME, event=None)
+        entry._memory_id = memory_id
+        return entry
+
+    _stack(
+        monkeypatch,
+        pin("Cache change in progress in PR #1.", "id-listed"),
+        pin("Cache change is live.", "id-kept"),
+        _pin("deploys", "Deploys are Tue/Thu.", actor=ME, event=None),
+    )
+
+    out = _start(world)
+
+    assert [(i.memory_key, i.memory_id) for i in out.out_of_date.items] == [("status", "id-listed")]
+    assert out.sections["memory_stack"].splitlines() == [
+        f"- [pinned/status by={ME}] Cache change is live.",
+        f"- [pinned/deploys by={ME}] Deploys are Tue/Thu.",
+    ]
