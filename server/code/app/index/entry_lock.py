@@ -68,7 +68,7 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from urllib.parse import quote
 
 from server.code.app.index.repo_modes import prepare_lock_file
@@ -551,11 +551,13 @@ async def give_pass_apply_up(repo: CodeRepo, org: str, namespace: str) -> None:
 async def named_batch(repo: CodeRepo, org: str, namespace: str, watermark: str) -> NamedBatch:
     """The batch the `applying_key` of the tier `watermark` names, with the commit the key
     holds beside it, and whether its move is owed (`NamedBatch`): pending with every part
-    in, as the apply worker takes a batch (`pending_scip_batches`), or expired, pending
+    in, as the apply worker takes a batch (`pending_scip_batches`), its parts counted in
+    the bucket for a job placed there (`pg_scip_jobs.parts_kept`), or expired, pending
     with a part gone, recorded failed, or with no record left (`_batch_status`), the ID
     kept: no pass applies it again. A native pass's apply that its move did not follow
     (`name_pass_apply`) reads expired too."""
     from server.code.domain.index.compiler_tiers import PASS_APPLY, applying_key
+    from server.code.store.index import pg_scip_jobs
     from server.core.ch import own_write_reads
 
     with own_write_reads():
@@ -568,20 +570,26 @@ async def named_batch(repo: CodeRepo, org: str, namespace: str, watermark: str) 
             return NamedBatch("", "", "")
         if batch_id.startswith(PASS_APPLY):  # a native pass's apply, its move not followed
             return NamedBatch(batch_id, commit, "expired", since)
-        status, total = await _batch_status(repo, org, namespace, batch_id)
+        status, total, job = await _batch_status(repo, org, namespace, batch_id)
         if status in ("", "failed"):
             return NamedBatch(batch_id, commit, "expired", since)
         if status != "pending":
             return NamedBatch(batch_id, commit, "", since)
-        received = await repo.scip_parts_received(org, namespace, batch_id)
+        if job is not None and job.get("parts_in") == "bucket":
+            received = await pg_scip_jobs.parts_kept(org, namespace, batch_id, job)
+        else:
+            received = await repo.scip_parts_received(org, namespace, batch_id)
     complete = received and received >= total
     return NamedBatch(batch_id, commit, "pending" if complete else "expired", since)
 
 
-async def _batch_status(repo: CodeRepo, org: str, namespace: str, batch_id: str) -> tuple[str, int]:
-    """The batch's status as `code.scip_status` names it, and its part count: its record
-    under the ClickHouse authority, its job under Postgres's (`pg_scip_jobs`); "" for none,
-    or for a job an erasure cancelled."""
+async def _batch_status(
+    repo: CodeRepo, org: str, namespace: str, batch_id: str
+) -> tuple[str, int, dict[str, Any] | None]:
+    """The batch's status as `code.scip_status` names it, its part count, and the payload
+    of its job, which says where its parts are: read from its record under the ClickHouse
+    authority, with no payload, and from its job under Postgres's (`pg_scip_jobs`); ""
+    for none, or for a job an erasure cancelled."""
     from server.code.domain.index.scip_jobs import BATCH_STATUS
     from server.code.store.index import pg_scip_jobs
     from server.core import pg
@@ -589,12 +597,12 @@ async def _batch_status(repo: CodeRepo, org: str, namespace: str, batch_id: str)
     if pg.enabled():
         job = await pg_scip_jobs.status(org, namespace, batch_id)
         if job is None:
-            return "", 0
-        return BATCH_STATUS[job.state], int(job.payload.get("total_parts") or 0)
+            return "", 0, None
+        return BATCH_STATUS[job.state], int(job.payload.get("total_parts") or 0), job.payload
     batch = await repo.get_scip_batch(org, namespace, batch_id)
     if batch is None:
-        return "", 0
-    return str(batch.get("status")), int(batch.get("total_parts") or 0)
+        return "", 0, None
+    return str(batch.get("status")), int(batch.get("total_parts") or 0), None
 
 
 async def mark_unmoved_rows(

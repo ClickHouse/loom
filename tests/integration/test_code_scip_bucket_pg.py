@@ -19,6 +19,7 @@ from uuid import UUID
 
 import pytest
 
+from server.code.app.index import entry_lock
 from server.code.domain.index.scip_jobs import KIND, job_id
 from server.code.store.index import pg_scip_jobs
 from server.core import object_store, pg
@@ -30,6 +31,7 @@ from tests.integration.test_code_scip_jobs_pg import (  # noqa: F401 — the `ch
     DELTA,
     NS,
     ORG,
+    SHA,
     _apply_pass,
     _batch,
     _carry,
@@ -256,6 +258,28 @@ async def test_a_missing_object_fails_the_batch_naming_the_part(bucket: _Bucket)
     assert (await _apply_pass()).batches_failed == 1
     status = await _status(batch)
     assert status.status == "failed" and "part 0" in status.error
+
+
+async def test_the_batch_a_tiers_key_names_reads_its_parts_in_the_bucket(
+    bucket: _Bucket,
+) -> None:
+    """A job placed in the bucket keeps no `code_scip_parts` row: the batch its tier's
+    `applying_key` names is pending while the bucket holds every part it recorded, and
+    expired once the bucket's lifecycle rule took one, as ClickHouse's TTL drops a part."""
+    batch = _batch()
+    detail = entry_lock.named_detail(SHA, None)
+    bucket.ch.rows[(NS, "scip_commit_applying")] = {"value": batch, "detail": detail, "version": 1}
+
+    async def owed() -> str:
+        return (await entry_lock.named_batch(bucket.ch, ORG, NS, "scip_commit")).owed  # type: ignore[arg-type]
+
+    await _upload(batch, 0)
+    assert await owed() == "expired"  # a part not recorded yet
+    for payload in ("{}", _parts(2)[1]):  # the recorded object is the later put's
+        await _upload(batch, 1, payload=payload)
+    assert await owed() == "pending"
+    bucket.objects.pop((BUCKET, f"{await _prefix(batch)}1-{(await _puts(batch))[1].hex}"))
+    assert await owed() == "expired"
 
 
 async def test_a_carried_batch_keeps_its_parts_in_clickhouse(bucket: _Bucket) -> None:

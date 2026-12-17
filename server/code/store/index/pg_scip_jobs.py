@@ -296,6 +296,15 @@ async def recorded_parts(job: jobs.Job) -> dict[int, Recorded]:
     return {int(r["seq"]): Recorded(str(r["payload_hash"]), r["bytes"], r["put_id"]) for r in rows}
 
 
+async def parts_kept(org: str, namespace: str, batch_id: str, payload: dict[str, Any]) -> int:
+    """How many of the parts a job placed in the bucket recorded, of its batch's
+    `total_parts`, the bucket still holds (`scip_objects.kept`), as `scip_parts_received`
+    counts those `code_scip_parts` holds."""
+    rows = await pg.fetch(_PARTS, org, _id(batch_id, namespace), int(payload["total_parts"]))
+    puts = {int(r["seq"]): r["put_id"] for r in rows if r["put_id"] is not None}
+    return len(await scip_objects.kept(str(payload["parts_at"]), puts))
+
+
 async def carry(conn: Any, batches: list[Carried]) -> int:
     """Insert on `conn`'s transaction the jobs of `batches`, with a hash row per part and
     no sizes, keeping each batch's creation; a job already there is left as it is. How
