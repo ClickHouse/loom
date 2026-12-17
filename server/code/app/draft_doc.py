@@ -29,7 +29,7 @@ from server.code.api.models_draft_doc import (
 )
 from server.code.app import draft_doc_facts, repo_scope
 from server.code.app.citations import verify_index_citations
-from server.code.app.common import index_as_of, require_code_intel
+from server.code.app.common import AsOfAcross, as_of_watch, index_as_of, require_code_intel
 from server.code.app.draft_doc_facts import ScopeFiles
 from server.code.app.stable_head import at_stable_head
 from server.code.domain import draft_doc as dd
@@ -111,6 +111,7 @@ class _Call:
     in_trunk: bool
     repo_label: str  # owner/name
     repo_ref: str  # host/owner/name, else repo:<id>
+    across: AsOfAcross  # the answer's block, made across the call's reads of the trunk
     requester: str  # the actor the draft rows carry
     link_template: str  # the repository's citation link template; '' none
     model: LLMClient | None  # None: no configured model, or the fake one
@@ -165,6 +166,9 @@ async def handle_code_draft_doc(input: CodeDraftDocInput) -> CodeDraftDocOutput:
     repo = CodeRepo()
     rid = rr.repository.repo_id
     targets = await repo_scope.anchor_targets(org, [rid])
+    # For an entry another Loom instance indexes, the marks are taken before the first
+    # read of the trunk's rows and the block served is made again after the last one.
+    across = await as_of_watch(index_as_of, repo, org, trunk)
     call = _Call(
         org=org,
         repo=repo,
@@ -174,13 +178,14 @@ async def handle_code_draft_doc(input: CodeDraftDocInput) -> CodeDraftDocOutput:
         in_trunk=target == trunk,
         repo_label=rr.repository.name,
         repo_ref=dd.repo_ref(str(rr.cfg.git_remote or rr.cfg.repo or ""), rid),
+        across=across,
         requester=document_rules.review_actor(),
         link_template=targets[rid].options.link_template if rid in targets else "",
         model=_model(),
         input=input,
         started=time.monotonic(),
     )
-    as_of = await index_as_of(repo, org, call.trunk)
+    as_of = await across.after()
     if not as_of:
         raise PreconditionFailedError(
             f"{call.repo_label} has no indexed head yet; drafting works once indexing finishes.",
@@ -205,7 +210,7 @@ async def handle_code_draft_doc(input: CodeDraftDocInput) -> CodeDraftDocOutput:
         )
     if not input.tree:
         row = await _one(call, sf, tree_root="")  # DraftLimitError propagates: 409
-        return _answer(call, [row], as_of)
+        return _answer(call, [row], await _after(call, as_of))
     note_budget_shape("tree")
     return await _tree(call, sf, as_of)
 
@@ -284,7 +289,7 @@ async def _one(call: _Call, sf: ScopeFiles, *, tree_root: str) -> DraftDocRow:
         return facts, dd.without(cut, failing), purpose, len(lines), len(failing)
 
     (facts, cut, purpose, checked, dropped), head, _keepable = await at_stable_head(
-        call.repo, call.org, call.trunk, build, what="drafting a document"
+        call.repo, call.org, call.trunk, build, what="drafting a document", shipments=True
     )
     for section in sorted(facts.unread):
         call.degrade(f"{section}_unread")
@@ -459,10 +464,7 @@ async def _verify(call: _Call, facts: Sequence[Fact]) -> set[Fact]:
     ]
     await bounded_gather(
         VERIFY_GROUPS_AT_ONCE,
-        (
-            verify_index_citations(call.repo, call.org, [call.trunk], g, cfg=call.rr.cfg)
-            for g in groups
-        ),
+        (verify_index_citations(call.across, [call.trunk], g, cfg=call.rr.cfg) for g in groups),
     )
     return {f for f, c in judged if not (c.verdict == "resolved" and c.reason == "")}
 
@@ -692,6 +694,13 @@ def _written_row(
     )
 
 
+async def _after(call: _Call, as_of: dict[str, Any]) -> dict[str, Any]:
+    """The answer's block: for an entry another Loom instance indexes, made after the
+    call's last read of the trunk's rows, across them; `as_of`, read at the start,
+    otherwise."""
+    return as_of if call.across.watch is None else await call.across.after()
+
+
 def _answer(
     call: _Call,
     rows: list[DraftDocRow],
@@ -768,7 +777,7 @@ async def _tree(call: _Call, sf: ScopeFiles, as_of: dict[str, Any]) -> CodeDraft
         and (not done or call.elapsed() <= START_CUTOFF_S)
     ):
         try:
-            rows.append(await _index(call, sf, head=str(as_of.get("commit") or "")))
+            rows.append(await _index(call, sf))
             index_done = True
         except DraftLimitError as e:
             stopped = _stopped(e)
@@ -779,7 +788,7 @@ async def _tree(call: _Call, sf: ScopeFiles, as_of: dict[str, Any]) -> CodeDraft
     return _answer(
         call,
         rows,
-        as_of,
+        await _after(call, as_of),
         next_cursor=next_cursor,
         remaining=remaining,
         remaining_lower_bound=len(groups) >= TREE_GROUPS_READ,
@@ -795,19 +804,25 @@ def _stopped(e: DraftLimitError) -> Stopped:
     )
 
 
-async def _index(call: _Call, sf: ScopeFiles, *, head: str) -> DraftDocRow:
-    """The tree's index page at the call's indexed `head`: its first INDEX_MODULES_MAX
-    modules with their link and first purpose sentence, or `not drafted yet`, and how many
-    more, compared and written as a module's document is."""
+async def _index(call: _Call, sf: ScopeFiles) -> DraftDocRow:
+    """The tree's index page at the indexed head its modules were read at: its first
+    INDEX_MODULES_MAX modules with their link and first purpose sentence, or `not drafted
+    yet`, and how many more, compared and written as a module's document is."""
     scope = sf.scope
-    groups = await call.repo.scope_groups(
-        call.org,
-        call.trunk,
-        prefix=scope.prefix,
-        root_group=scope.path,
-        non_code=sorted(dd.NON_CODE_LANGS),
-        after="",
-        limit=TREE_GROUPS_READ,
+
+    async def modules(_head: str) -> list[dict[str, Any]]:
+        return await call.repo.scope_groups(
+            call.org,
+            call.trunk,
+            prefix=scope.prefix,
+            root_group=scope.path,
+            non_code=sorted(dd.NON_CODE_LANGS),
+            after="",
+            limit=TREE_GROUPS_READ,
+        )
+
+    groups, head, _keepable = await at_stable_head(
+        call.repo, call.org, call.trunk, modules, what="drafting the index page", shipments=True
     )
     # A read that hit its limit says more than TREE_GROUPS_READ - 1 modules: `2,000+`.
     capped = len(groups) >= TREE_GROUPS_READ

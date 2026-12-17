@@ -22,11 +22,10 @@ from server.code.app.common import (
     require_code_intel,
     resolve_code_identity,
     schedule_code_trace,
-    shipment_marks,
 )
 from server.code.app.index_status import _s, _ts_or_empty
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
-from server.code.domain.index.repos import externally_indexed, repo_for_namespace
+from server.code.app.stable_head import indexed_head
 from server.code.store.index import CodeRepo
 from server.core.ch import current_query_tag, set_query_tag
 from server.core.errors import OverloadedError
@@ -266,22 +265,6 @@ async def handle_code_map(input: CodeMapInput) -> CodeMapOutput:
     )
 
 
-async def _map_head(repo: CodeRepo, org: str, ns: str) -> tuple[tuple[str, str], bool]:
-    """((the namespace's indexed head, the shipment it applied last), whether its rows
-    are not that commit's alone). The rows are of two commits while the state of an
-    entry another Loom instance indexes names a shipment that is not applied to its end
-    (`shipment_unfinished`): that shipment's rounds are live, and the head moves only at
-    its end, or never, when a complete snapshot of the same commit repairs the index.
-    The shipment last applied is what such a snapshot leaves different. For such an
-    entry the three are one sequentially consistent read (`shipment_marks`), since
-    another process applies its shipments; any other entry's head is the point read it
-    was, and it names no shipment."""
-    if not externally_indexed(repo_for_namespace(org, ns)):
-        return (await repo.get_state(org, ns, "git_head"), ""), False
-    marks = await shipment_marks(repo, org, ns)
-    return (marks.head, marks.applied), marks.unfinished
-
-
 def _drop_maps(org: str, ns: str, head: str) -> None:
     """Drop every map kept for the namespace at `head`, whatever its prefix and budget.
     A render that finds a shipment unfinished does: the maps kept under that head are
@@ -306,7 +289,7 @@ async def _render_map(
     commit: its rows are not the head's alone, and `commit_sha` is ''."""
     set_query_tag(current_query_tag() or "code.map")
     for _ in range(settings.code_map_render_attempts):
-        at, mixed = await _map_head(repo, org, ns)
+        at, mixed = await indexed_head(repo, org, ns)
         head = at[0]
         key = (org, ns, module_prefix, token_budget, head)
         if mixed:
@@ -319,7 +302,7 @@ async def _render_map(
             text = await _build_map_text(repo, org, ns, module_prefix, token_budget)
             kept = degradations.keepable()
         # Detect a completed index advance, not a snapshot of its progressive writes.
-        after, mixed_after = await _map_head(repo, org, ns)
+        after, mixed_after = await indexed_head(repo, org, ns)
         if after != at:
             continue
         commit = "" if mixed or mixed_after else head

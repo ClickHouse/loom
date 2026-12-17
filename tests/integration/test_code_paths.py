@@ -353,3 +353,30 @@ async def test_a_function_that_moves_to_another_file_is_live_at_its_new_path_alo
     for path in files:
         indexed = await _record(env, env.indexer, path)
         assert _shipped(await _record(env, env.serving, path)) == _shipped(indexed)
+
+
+async def test_a_snapshot_of_the_heads_own_commit_leaves_the_branch_diff_fence_settled(
+    ship: Any,
+) -> None:
+    """A complete snapshot of the head's own commit that no longer lists a path retires
+    it after the `git_head` row, which the apply leaves as it is, and writes no repair
+    receipt: read by its row versions the entry stays a publish in progress, also after
+    the same records are applied again. `code.branch.diff` fences an entry indexed
+    elsewhere by its shipment marks instead, so the entry is settled at its head once
+    each snapshot is applied."""
+    from server.code.app import branch_diff
+
+    env, sources = ship, {"src/S.cpp": _CPP, "src/ship.py": _PY}
+    for path, source in sources.items():
+        await _ingest(env.repo, env.indexer, env.ns, source, A, path=path)
+    records = [await _record(env, env.indexer, path) for path in sources]
+    for retired, shipped in enumerate((records, records[:1], records[:1])):
+        batch, _ = await _upload(env, shipped, A)
+        await _apply(env, batch)
+        heads, shipments, busy = await branch_diff._published_heads(env.repo, env.serving, [env.ns])
+        assert (heads, shipments, busy) == ((A,), (batch,), False)
+        assert await branch_diff._settled(
+            env.repo, env.serving, {env.ns: A}, "", shipments=shipments
+        )
+        model = env.embedder.model_name
+        assert await env.repo.rows_after_head(env.serving, env.ns, A, "", model) == bool(retired)

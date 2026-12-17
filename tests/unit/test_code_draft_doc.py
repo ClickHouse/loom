@@ -21,9 +21,12 @@ import pytest
 from server.code.api.models_draft_doc import CodeDraftDocInput
 from server.code.api.ops_draft_doc import OPERATIONS
 from server.code.app import draft_doc as handler
-from server.code.app import draft_doc_facts, repo_scope
+from server.code.app import draft_doc_facts, repo_scope, stable_head
 from server.code.domain import draft_doc as dd
 from server.code.domain.draft_doc import Fact, Facts, Scope
+from server.code.domain.index import repos as repos_mod
+from server.code.domain.index.repos import RepoConfig
+from server.code.domain.index.state import SHIPMENT_KEY, SHIPMENT_UNFINISHED_KEY
 from server.core import cursors
 from server.core.errors import (
     AuthInsufficientError,
@@ -63,6 +66,7 @@ class Index:
     asked: list[list[tuple[str, int, int]]] = field(default_factory=list)
     groups: list[str] = field(default_factory=list)
     head: str = HEAD
+    gathered: list[str] = field(default_factory=list)  # the head of each gather
 
     async def resolve_scope(self, _repo: Any, _org: str, _ns: str, path: str) -> Any:
         if path not in self.facts:
@@ -70,6 +74,7 @@ class Index:
         return draft_doc_facts.ScopeFiles(Scope(path, is_dir=True), ({"path": path},), False)
 
     async def gather(self, _repo: Any, _org: str, _ns: str, sf: Any, *, commit: str) -> Facts:
+        self.gathered.append(commit)
         return Facts(
             scope=sf.scope,
             commit=commit[:12],
@@ -81,7 +86,7 @@ class Index:
             files_truncated=False,
         )
 
-    async def verify(self, _repo: Any, _org: str, _ns: list[str], cits: list[Any], **_: Any):
+    async def verify(self, _across: Any, _ns: list[str], cits: list[Any], **_: Any):
         self.asked.append([(c.path, c.start_line, c.end_line) for c in cits])
         for c in cits:
             failed = (c.path, c.start_line) in self.failing
@@ -90,8 +95,21 @@ class Index:
 
 
 class Repo:
+    """The trunk's rows: its modules, and for an entry another Loom instance indexes the
+    shipment marks, read with the index's head."""
+
     def __init__(self, index: Index) -> None:
         self.index = index
+        self.unfinished = ""
+        self.applied = "batch-1"
+
+    async def state_rows(self, _org: str, _ns: str, keys: list[str]) -> dict[str, Any]:
+        marks = {
+            "git_head": self.index.head,
+            SHIPMENT_UNFINISHED_KEY: self.unfinished,
+            SHIPMENT_KEY: self.applied,
+        }
+        return {k: {"value": marks[k]} for k in keys}
 
     async def scope_groups(self, _org: str, _ns: str, *, after: str, limit: int, **_: Any):
         paths = [p for p in self.index.groups if p > after][:limit]
@@ -178,13 +196,15 @@ class World:
     capped: list[str]
     decisions: list[Any]
     refused: set[str]
+    repo: Repo
+    blocks: list[Any] = field(default_factory=list)  # each block's `since`, in order
 
 
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> World:
     index = Index(facts={"svc": (PUBLIC, ENTRY)})
     drafts = Drafts()
-    w = World(index, drafts, capped=[], decisions=[], refused=set())
+    w = World(index, drafts, capped=[], decisions=[], refused=set(), repo=Repo(index))
 
     async def fleet_at(_ch: Any, _migration: int) -> bool:
         return True
@@ -209,8 +229,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         if namespace in w.refused:
             raise PermissionError("no")
 
-    async def as_of(_repo: Any, _org: str, _ns: str) -> dict[str, Any]:
-        return {"commit": index.head} if index.head else {}
+    async def as_of(_repo: Any, _org: str, _ns: str, since: Any = None) -> dict[str, Any]:
+        w.blocks.append(since)
+        return {"commit": index.head, "made": len(w.blocks)} if index.head else {}
 
     async def stable(_repo: Any, _org: str, _ns: str, build: Any, **_: Any) -> Any:
         return await build(index.head), index.head, True
@@ -238,7 +259,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(handler, "current_auth", lambda: None)
     monkeypatch.setattr(handler, "index_as_of", as_of)
     monkeypatch.setattr(handler, "at_stable_head", stable)
-    monkeypatch.setattr(handler, "CodeRepo", lambda: Repo(index))
+    monkeypatch.setattr(handler, "CodeRepo", lambda: w.repo)
     monkeypatch.setattr(draft_doc_facts, "resolve_scope", index.resolve_scope)
     monkeypatch.setattr(draft_doc_facts, "closest_paths", closest)
     monkeypatch.setattr(draft_doc_facts, "gather", index.gather)
@@ -857,6 +878,95 @@ async def test_a_single_path_drafts_cap_propagates(world: World) -> None:
     world.drafts.cap_after = 0
     with pytest.raises(DraftLimitError):
         await _call(path="svc")
+
+
+# ---- an entry another Loom instance indexes ----
+
+
+@pytest.fixture
+def shipped(world: World, monkeypatch: pytest.MonkeyPatch) -> Repo:
+    """The trunk is an entry another Loom instance indexes, and its head is read with the
+    shipment marks (`stable_head.at_stable_head`)."""
+    entry = RepoConfig(
+        org="acme",
+        namespace=TRUNK,
+        repo="acme/shop",
+        git_dir="",
+        git_remote="https://github.com/acme/shop.git",
+        git_branch="main",
+        path_prefixes=("",),
+        github_token="",
+        indexer="external",
+    )
+    monkeypatch.setattr(repos_mod, "configured_repos", lambda: [entry])
+    monkeypatch.setattr(handler, "at_stable_head", stable_head.at_stable_head)
+    return world.repo
+
+
+async def test_no_draft_is_written_while_a_shipment_is_half_applied(
+    world: World, shipped: Repo
+) -> None:
+    """A shipment's rounds are live under the head before its end, and under the same
+    head for good when a complete snapshot of that commit repairs the index: a draft
+    gathered over them would be stored pinned to a head whose rows it does not hold.
+    Nothing is gathered and the call is refused, retryable; once the shipment is applied
+    the draft is written."""
+    shipped.unfinished = "batch-2"
+    with pytest.raises(OverloadedError) as half:
+        await _call(path="svc")
+    assert half.value.message == (
+        "A shipped index is half applied to the repository; retry drafting a document once "
+        "it is applied."
+    )
+    assert half.value.extra == {"retry_after_s": 5, "reason": "shipment_unfinished"}
+    assert world.index.gathered == [] and world.drafts.writes == []
+
+    shipped.unfinished, shipped.applied = "", "batch-2"
+    (row,) = (await _call(path="svc")).documents
+    assert row.outcome == "draft" and world.index.gathered == [HEAD]
+
+
+async def test_a_snapshot_applied_while_a_draft_is_gathered_gathers_it_again(
+    world: World, shipped: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A complete snapshot of the head's own commit begins and ends while the facts are
+    gathered: the head does not move, and no read names the shipment unfinished. The
+    shipment applied last differs, so the facts are gathered again from the rows it left
+    before one draft is written. The answer's block is made after the call's last read,
+    from the marks taken before its first one."""
+    gather, applied = world.index.gather, ["batch-2"]
+
+    async def across(*args: Any, **kwargs: Any) -> Facts:
+        facts = await gather(*args, **kwargs)
+        if applied:
+            shipped.applied = applied.pop()
+        return facts
+
+    monkeypatch.setattr(draft_doc_facts, "gather", across)
+    answer = await _call(path="svc")
+    assert world.index.gathered == [HEAD, HEAD] and len(world.drafts.writes) == 1
+    watch = world.blocks[0]
+    assert watch is not None and world.blocks == [watch, watch]
+    assert answer.as_of == {"commit": HEAD, "made": 2}
+
+
+async def test_a_tree_writes_no_index_page_while_a_shipment_is_half_applied(
+    world: World, shipped: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shipment that begins after the tree's last module is drafted holds the index
+    page back: its modules would be read over the shipment's rounds."""
+    world.index.facts = {"svc": (PUBLIC,), "svc/m0": (PUBLIC,)}
+    world.index.groups = ["svc/m0"]
+    write = world.drafts.write
+
+    async def begins(*args: Any, **kwargs: Any) -> CodeDraftResult:
+        shipped.unfinished = "batch-2"
+        return await write(*args, **kwargs)
+
+    monkeypatch.setattr(code_drafts, "write_code_draft", begins)
+    with pytest.raises(OverloadedError, match="retry drafting the index page"):
+        await _call(path="svc", tree=True)
+    assert [w["uri"] for w in world.drafts.writes] == ["code-doc:svc/m0"]
 
 
 async def test_the_code_scope_fills_repo_not_the_target_namespace() -> None:

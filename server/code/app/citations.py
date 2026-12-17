@@ -263,18 +263,12 @@ async def _readable_namespaces(org: str, ns: str, base: str) -> list[str]:
     return [ns, *readable]
 
 
-async def _read_ns(
-    repo: CodeRepo,
-    org: str,
-    ns: str,
-    cits: list[cit.Citation],
-    across: AsOfAcross | None = None,
-) -> _Index:
-    """The rows of `ns` that `cits` name. With `across`, the namespace's shipment marks
-    are taken before its first read (`AsOfAcross.also`): the answer's block is the
-    addressed namespace's, made across the reads of every namespace."""
-    if across is not None:
-        await across.also(ns)
+async def _read_ns(across: AsOfAcross, ns: str, cits: list[cit.Citation]) -> _Index:
+    """The rows of `ns` that `cits` name. The namespace's shipment marks are taken
+    before its first read (`AsOfAcross.also`): the answer's block is the addressed
+    namespace's, made across the reads of every namespace."""
+    await across.also(ns)
+    repo, org = across.repo, across.org
     idx = _Index(namespace=ns)
     numbers = sorted({c.number for c in cits if c.kind == "number" and c.number})
 
@@ -433,25 +427,23 @@ def _pending(cits: list[cit.Citation]) -> list[cit.Citation]:
 
 
 async def verify_index_citations(
-    repo: CodeRepo,
-    org: str,
+    across: AsOfAcross,
     namespaces: Sequence[str],
     citations: list[cit.Citation],
     *,
     cfg: Any,
-    across: AsOfAcross | None = None,
 ) -> list[cit.Citation]:
     """The verifier's index leg, public so a drafted document's citations resolve as
     `code.verify_citations` resolves them: judges `citations` in place against the index
     of the first of `namespaces` that resolves each (a branch's namespace, then its
-    base) and returns them. No git leg and no line-reference pass. `across`: the block
-    of `code.verify_citations`, made across these reads (`_read_ns`)."""
+    base) and returns them. No git leg and no line-reference pass. `across` is the
+    caller's block, made across these reads (`_read_ns`)."""
     pending = list(citations)
     for ns in namespaces:
         if not pending:
             break
         with code_span("verify_citations.reads", namespace=ns, seeds=len(pending)) as sp:
-            idx = await _read_ns(repo, org, ns, pending, across)
+            idx = await _read_ns(across, ns, pending)
             span_attrs(sp, results=len(idx.files) + len(idx.items) + len(idx.names))
         _judge(pending, idx, cfg)
         pending = _pending(pending)
@@ -665,7 +657,7 @@ async def _judge_line_refs(
         if not pending:
             return
         with code_span("verify_citations.line_refs", namespace=ns_i, seeds=len(pending)) as sp:
-            idx = await _read_ns(across.repo, across.org, ns_i, pending, across)
+            idx = await _read_ns(across, ns_i, pending)
             span_attrs(sp, results=len(idx.files))
         _judge(pending, idx, cfg)
         pending = _pending(pending)
@@ -990,7 +982,7 @@ async def handle_code_verify_citations(input: Any) -> Any:
     cfg = repo_for_namespace(org, ns)
     ex = cit.extract(input.text, limit=input.limit)
     namespaces = await _readable_namespaces(org, ns, input.base_namespace.strip())
-    await verify_index_citations(repo, org, namespaces, ex.citations, cfg=cfg, across=across)
+    await verify_index_citations(across, namespaces, ex.citations, cfg=cfg)
     await _judge_line_refs(across, namespaces, cfg, ex)
     ex.citations = cit.fold_shorthands(ex.citations)
     as_of = await across.after()

@@ -143,3 +143,104 @@ def test_an_unkeepable_mark_without_a_note_is_not_keepable():
 
     (_, _, kept), _notes = _run(repo, build)
     assert kept is False
+
+
+class _ShippedRepo(_Repo):
+    """An entry another Loom instance indexes: the head, the row that names an unfinished
+    shipment and the shipment last applied come from one read."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.unfinished = ""
+        self.applied = "batch-1"
+
+    async def state_rows(self, org: str, ns: str, keys: list[str]) -> dict[str, Any]:
+        assert sorted(keys) == ["git_head", "index_shipment", "index_shipment_unfinished"]
+        self.reads += 1
+        marks = {
+            "git_head": self.head,
+            "index_shipment_unfinished": self.unfinished,
+            "index_shipment": self.applied,
+        }
+        return {k: {"value": v} for k, v in marks.items()}
+
+
+@pytest.fixture
+def shipped(monkeypatch: pytest.MonkeyPatch) -> _ShippedRepo:
+    from server.code.domain.index import repos as repos_mod
+    from server.code.domain.index.repos import RepoConfig
+
+    entry = RepoConfig(
+        org="acme",
+        namespace="repo",
+        repo="acme/repo",
+        git_dir="",
+        git_remote="https://github.com/acme/repo.git",
+        git_branch="main",
+        path_prefixes=("",),
+        github_token="",
+        indexer="external",
+    )
+    monkeypatch.setattr(repos_mod, "configured_repos", lambda: [entry])
+    return _ShippedRepo()
+
+
+def _written(repo: _Repo, build: Any) -> tuple[Any, str, bool]:
+    """at_stable_head's answer for a result written down under its head."""
+
+    async def main() -> tuple[Any, str, bool]:
+        degradations.begin()
+        return await at_stable_head(  # type: ignore[arg-type]
+            repo, "acme", "repo", build, what="drafting a document", shipments=True
+        )
+
+    return contextvars.copy_context().run(asyncio.run, main())
+
+
+def test_a_snapshot_of_the_heads_own_commit_during_the_build_builds_again(shipped):
+    """A complete snapshot of the head's own commit begins and ends during the build: the
+    head stays and no read names it unfinished, but the shipment applied last moves, so
+    the result is built again from the rows it left."""
+    seen: list[str] = []
+
+    async def build(head: str) -> str:
+        seen.append(head)
+        if len(seen) == 1:
+            shipped.applied = "batch-2"
+        return f"built {len(seen)}"
+
+    assert _written(shipped, build) == ("built 2", "h0", True)
+    assert seen == ["h0", "h0"] and shipped.reads == 4
+
+
+@pytest.mark.parametrize("begins", ["before", "during"])
+def test_nothing_is_returned_while_a_shipment_is_half_applied(shipped, begins: str):
+    """A shipment half applied before the build is not built over; one that begins during
+    it leaves rows of two commits, which are not returned for the head."""
+    builds: list[str] = []
+    shipped.unfinished = "batch-2" if begins == "before" else ""
+
+    async def build(head: str) -> str:
+        builds.append(head)
+        shipped.unfinished = "batch-2"
+        return head
+
+    with pytest.raises(OverloadedError) as caught:
+        _written(shipped, build)
+    assert caught.value.message == (
+        "A shipped index is half applied to the repository; retry drafting a document once "
+        "it is applied."
+    )
+    assert caught.value.extra == {"retry_after_s": 5, "reason": "shipment_unfinished"}
+    assert builds == ([] if begins == "before" else ["h0"])
+
+
+def test_an_entry_this_deployment_indexes_reads_its_head_as_before():
+    """The head of an entry this deployment indexes is the point read it was: shipments
+    add no statement for it."""
+    repo = _Repo()
+
+    async def build(head: str) -> str:
+        return head
+
+    assert _written(repo, build) == ("h0", "h0", True) and repo.reads == 2

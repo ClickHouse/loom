@@ -24,10 +24,8 @@ DIRECT = {
     ),
     ("code/app/branch_diff.py", "_as_of"): (
         "the block of the head the answer pinned, kept only when it names that head; "
-        "`heads_stable` repeats the answer's reads and says whether its rows moved"
-    ),
-    ("code/app/draft_doc.py", "handle_code_draft_doc"): (
-        "read before the draft's first index read, for the head the draft pins and names"
+        "`heads_stable` repeats the answer's reads and the shipment marks, and says "
+        "whether its rows moved"
     ),
     ("code/app/files.py", "handle_code_files"): (
         "the answer for a path outside the indexed prefixes: it reads no index row"
