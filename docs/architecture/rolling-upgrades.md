@@ -7888,9 +7888,11 @@ those tables in ClickHouse as before.
      written as an escape, and as `(name not shown)` when the pair cannot be listed or
      its quoted form is past the same bound; N-1 names it bare and always. N's role gate
      and collection gate write the token's subject by the same rule; N-1 writes it as
-     Python's `repr` does, so a subject that holds a quote mark, or one that cannot be
-     listed, reads differently on the two builds. N words the refusal of a claim capped
-     at its subject's grant `the reach of this token on …`.
+     Python's `repr` does, so a subject that holds a quote mark, a variation selector, a
+     combining grapheme joiner or a Hangul filler (they render as nothing and `repr`
+     writes them as themselves), or one that cannot be listed, reads differently on the
+     two builds. N words the refusal of a claim capped at its subject's grant
+     `the reach of this token on …`.
      `IDENTITY_INCOMPLETE`, `RATE_LIMITED`, `UNKNOWN_BRANCH`, the refusal of branches
      that could not be checked and the transports' own errors that quote a name the
      caller sent read the same on both builds for a name that can be listed, holds no
