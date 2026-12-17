@@ -67,8 +67,31 @@ def test_a_value_that_is_not_a_positive_number_is_named_as_ignored(
 ) -> None:
     (out,) = _texts(dc.hook_override_check(tmp_path, {name: raw}, None))
     assert out.startswith(f"{name}={raw} in the environment")
-    assert "not a positive number" in out and "hooks ignore it" in out
+    assert "not a finite positive number" in out and "hooks ignore it" in out
     assert "below the built-in floor" not in out
+
+
+@pytest.mark.parametrize("name", ["LOOM_HOOK_TIMEOUT_MS", "LOOM_HOOK_EXIT_MS"])
+@pytest.mark.parametrize("raw", ["\x1f500", "\x85500"])
+def test_a_control_character_prefix_is_not_stripped_before_the_hooks_rule_applies(
+    tmp_path: Path, name: str, raw: str
+) -> None:
+    (out,) = _texts(dc.hook_override_check(tmp_path, {name: raw}, None))
+    assert out.startswith(f"{name}={raw!r} in the environment"), out
+    assert "not a finite positive number" in out and "hooks ignore it" in out
+    assert "below the built-in floor" not in out
+
+
+@pytest.mark.parametrize("name", ["LOOM_HOOK_TIMEOUT_MS", "LOOM_HOOK_EXIT_MS"])
+def test_a_whitespace_only_value_is_named_as_ignored_and_shown(tmp_path: Path, name: str) -> None:
+    (out,) = _texts(dc.hook_override_check(tmp_path, {name: "   "}, None))
+    assert out.startswith(f"{name}='   ' in the environment")
+    assert "not a finite positive number" in out and "hooks ignore it" in out
+
+
+def test_an_empty_value_is_unset(tmp_path: Path) -> None:
+    env = {"LOOM_HOOK_TIMEOUT_MS": "", "LOOM_HOOK_EXIT_MS": ""}
+    assert dc.hook_override_check(tmp_path, env, None) == []
 
 
 @pytest.mark.parametrize("name", ["LOOM_HOOK_TIMEOUT_MS", "LOOM_HOOK_EXIT_MS"])
@@ -78,7 +101,7 @@ def test_a_radix_literal_the_hooks_read_is_not_named_as_ignored(
 ) -> None:
     (out,) = _texts(dc.hook_override_check(tmp_path, {name: raw}, None))
     assert "below the built-in floor" in out
-    assert "not a positive number" not in out and "hooks ignore it" not in out
+    assert "not a finite positive number" not in out and "hooks ignore it" not in out
 
 
 @pytest.mark.parametrize(
@@ -92,6 +115,10 @@ def test_a_radix_literal_the_hooks_read_is_not_named_as_ignored(
         (".5", 0.5),
         ("+5", 5),
         (" 42 ", 42),
+        ("\ufeff42", 42),
+        ("\u00a042\u00a0", 42),
+        ("\x1f500", math.nan),
+        ("\x85500", math.nan),
         ("\t7\n", 7),
         ("", 0),
         ("Infinity", math.inf),
@@ -119,7 +146,7 @@ def test_an_ignored_value_in_the_managed_settings_names_who_changes_it(tmp_path:
         json.dumps({"env": {"LOOM_HOOK_EXIT_MS": "abc"}})
     )
     ((_, _, line),) = dc.hook_override_check(tmp_path, {}, None)
-    assert "not a positive number" in line and "ask whoever sets them" in line
+    assert "not a finite positive number" in line and "ask whoever sets them" in line
 
 
 def test_an_override_in_the_project_settings_names_that_file(tmp_path: Path) -> None:

@@ -1212,7 +1212,8 @@ _JS_RADIX_NUMBER = re.compile(r"0[xX][0-9a-fA-F]+|0[oO][0-7]+|0[bB][01]+")
 _JS_DECIMAL_NUMBER = re.compile(
     r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?|[+-]?Infinity"
 )
-# JavaScript's whitespace, which is not Python's (it has U+FEFF, not U+001C..U+001F).
+# JavaScript's whitespace differs from Python's both ways: it has U+FEFF, and lacks the
+# U+001C..U+001F and U+0085 that `str.strip` removes.
 _JS_SPACE = " \t\n\v\f\r\u00a0\u1680\u2028\u2029\u202f\u205f\u3000\ufeff" + "".join(
     map(chr, range(0x2000, 0x200B))
 )
@@ -1246,12 +1247,16 @@ def hook_override_check(home: Path, env: dict[str, str], project: Path | None) -
     found: list[tuple[str, str, str]] = []
     for name in _HOOK_OVERRIDES:
         for where, source in sources:
-            raw = str((where or {}).get(name) or "").strip()
+            raw = str((where or {}).get(name) or "")
             if raw:
                 found.append((name, raw, source))
     out: list[Check] = []
     for name, raw, source in found:
         value = _js_number(raw)
+        # From here `raw` is the display form: a whitespace-only value or one with a
+        # control character is quoted, since it would print blank or look like a number.
+        trimmed = raw.strip(_JS_SPACE)
+        raw = trimmed if trimmed.isprintable() and trimmed else repr(raw)
         if name == "LOOM_SHUNT_READ_CAP":
             why = (
                 f"{name}={raw} in {source}: the ranged-read cap is a bench arm "
@@ -1260,7 +1265,7 @@ def hook_override_check(home: Path, env: dict[str, str], project: Path | None) -
             )
         elif not (math.isfinite(value) and value > 0):
             why = (
-                f"{name}={raw} in {source} is not a positive number; the hooks ignore it — "
+                f"{name}={raw} in {source} is not a finite positive number; the hooks ignore it — "
                 "remove it."
             )
         elif value == _HOOK_BOUND_DEFAULT_MS:
