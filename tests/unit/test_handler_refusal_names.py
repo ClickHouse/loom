@@ -15,11 +15,12 @@ with the transports' role gate stubbed: each handler's own check refuses. The to
 `alice` of org `o`, reading namespace `n`; nobody holds a grant and nothing is
 restricted.
 
-Three converted texts have no case here and are held by the source guard alone
+Three converted texts have no case here and are held by the source guard
 (`tests/unit/test_refusal_name_ratchet.py`): the write refusal of a `collection.create`
 that names its collection, which follows the name check, so no name outside the namespace
-alphabet reaches it; `grants.share_agent` for a restricted namespace, whose namespace is
-the agent's own; and the scope `server/memory/app/code_grounding.py` logs."""
+alphabet reaches it, and whose words for a plain name `tests/unit/test_sharing.py` pins;
+`grants.share_agent` for a restricted namespace, whose namespace is the agent's own; and
+the scope `server/memory/app/code_grounding.py` logs."""
 
 from __future__ import annotations
 
