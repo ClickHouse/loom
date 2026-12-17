@@ -232,12 +232,21 @@ _NUMBER_ONLY = [
 ]
 
 
-# Other forms of one word: a verb's tenses (one whose base ends in "ing" or "ed" too),
+# Other forms of one word: a verb's tenses (a short base that drops its "e" or turns its
+# "y", one that doubles its last consonant, one whose base ends in "ing", "ed" or "ee"),
 # and plurals of words ending in a vowel, "e" after "ch", or "ie".
 _OTHER_FORMS = [
     ("The nightly job deletes expired sessions", "The nightly job deleted expired sessions"),
     ("The importer brings the history in", "The importer is bringing the history in"),
     ("The pass exceeds its budget", "The pass exceeded its budget"),
+    ("The release manager saves the deploy notes", "The release manager saved the deploy notes"),
+    ("The client tries the primary region first", "The client tried the primary region first"),
+    ("The importer relies on the manifest", "The importer relied on the manifest"),
+    ("The deploy stops the old workers", "The deploy stopped the old workers"),
+    ("The bot commits the generated files", "The bot committed the generated files"),
+    ("The script uses the staging bucket", "The script is using the staging bucket"),
+    ("The owners agree on the schema", "The owners agreed on the schema"),
+    ("The new row supersedes the old one", "The new row superseded the old one"),
     ("The worker retries the failed job", "The worker retried the failed job"),
     ("The script creates the bucket", "The script is creating the bucket"),
     ("The rule applies to every namespace", "The rule applied to every namespace"),
