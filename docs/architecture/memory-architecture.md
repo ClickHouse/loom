@@ -2726,6 +2726,16 @@ The steps that reach the user's chunks, entity vectors, graph rows and version h
 treat those summaries as the user's rows, and the census counts them the same way:
 
 - `consolidated.tombstone` runs right after the user's rows are tombstoned.
+- `kinds.recompute` runs after `consolidated.tombstone`: it reads the keys of the user's
+  experiment rows, tombstoned by then, and sets again, as the process over each whole
+  namespace, the status of the hypotheses their evidence links assessed. It writes new
+  versions of those hypothesis rows and erases no table. The links stay: each holds the two
+  keys, the op that wrote it and, from `experiment.record`, the experiment record's opaque
+  `assessment_id`, which only that record, erased with the user, ties to a result. An
+  experiment written after the step is recomputed by its own write. A namespace whose status fails for the moment
+  (another unfinished erasure may reach its rows, or a store is down) fails the step once
+  every namespace ran, so the saga runs it again; a wait for another erasure counts no
+  attempt. Any other failure is logged and the step goes on.
 - `graph_links.delete` deletes the triples, edges and communities that only the user's
   and the summaries' links hold before it deletes those links, so a run the census
   reopens leaves none unlinked.

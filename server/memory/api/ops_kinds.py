@@ -5,6 +5,8 @@ the kinds of development knowledge other than a decision (`decision.record`), an
 from __future__ import annotations
 
 from server.memory.api.models_kinds import (
+    ExperimentRecordInput,
+    ExperimentRecordOutput,
     HypothesisRecordInput,
     HypothesisRecordOutput,
     MemorySetAsideInput,
@@ -13,6 +15,7 @@ from server.memory.api.models_kinds import (
     RequirementRecordOutput,
 )
 from server.memory.app.kind_records import (
+    handle_experiment_record,
     handle_hypothesis_record,
     handle_memory_set_aside,
     handle_requirement_record,
@@ -45,6 +48,18 @@ requirement_record = Operation(
     session_content=True,
 )
 
+experiment_record = Operation(
+    name="experiment.record",
+    maturity="experimental",
+    input_model=ExperimentRecordInput,
+    output_model=ExperimentRecordOutput,
+    handler=handle_experiment_record,
+    idempotent=True,
+    required_role=Role.WRITER,
+    audit=True,
+    session_content=True,
+)
+
 memory_set_aside = Operation(
     name="memory.set_aside",
     maturity="experimental",
@@ -57,4 +72,9 @@ memory_set_aside = Operation(
     audit=True,
 )
 
-OPERATIONS: list[Operation] = [hypothesis_record, requirement_record, memory_set_aside]
+OPERATIONS: list[Operation] = [
+    hypothesis_record,
+    requirement_record,
+    experiment_record,
+    memory_set_aside,
+]

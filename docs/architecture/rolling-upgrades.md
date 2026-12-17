@@ -6537,11 +6537,11 @@ those tables in ClickHouse as before.
      process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names twelve steps: `queue_carried:delete_version_checks`,
-     which carries the owed delete_version checks into Postgres jobs (rule 323),
-     `run_claims_copied`, which copies the run id claims (rule 343),
-     `queue_carried:knowledge_uploads`, which copies the knowledge uploads (rule 356),
-     `learnings_copied`, which copies the learnings queue (rule 370),
+     the start runs them first. N names fourteen steps:
+     `queue_carried:delete_version_checks`, which carries the owed delete_version checks
+     into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
+     (rule 343), `queue_carried:knowledge_uploads`, which copies the knowledge uploads (rule
+     356), `learnings_copied`, which copies the learnings queue (rule 370),
      `heads_copied:knowledge_schema_checks`, the schema checks' copy (rule 380),
      `state_copied:chunk_vector_state`, which copies the document vector index state (rule
      383), `table_copied:auth_attempts`, which copies the attempt counts each kind still
@@ -6551,12 +6551,14 @@ those tables in ClickHouse as before.
      (rule 402), `table_copied:signing_keys`, which copies every signing key, retirement and
      the root's record into Postgres and deletes the copied rows from ClickHouse,
      `heads_copied:working_memory`, which copies the live working-memory blocks and keeps
-     the ClickHouse table (rule 410), and `queue_carried:code_scip_batches`, which carries
-     the compiler-tier batches still to apply (rule 408). A step may be added only by a
-     release whose upgrade is a full stop: a process of the build before it would run sagas
-     while the step copies. N is the first release after 1.4, whose upgrade is a full stop,
-     so no N-1 process runs beside N's first boot. Under the ClickHouse authority N runs no
-     step and reads no record. A rollback is the full stop's restore; N-1 ignores the table.
+     the ClickHouse table (rule 410), `queue_carried:code_scip_batches`, which carries the
+     compiler-tier batches still to apply (rule 408), and `heads_copied:document_catalog`
+     and `heads_copied:document_uploaders`, the document catalog's and upload records'
+     copies (rule 417). A step may be added only by a release whose upgrade is a full stop:
+     a process of the build before it would run sagas while the step copies. N is the first
+     release after 1.4, whose upgrade is a full stop, so no N-1 process runs beside N's
+     first boot. Under the ClickHouse authority N runs no step and reads no record. A
+     rollback is the full stop's restore; N-1 ignores the table.
      `tests/unit/test_mode_steps.py` and `tests/integration/test_mode_steps_pg.py` check the
      steps and the gate; the mixed-version gate does not check this rule.
 
@@ -7241,10 +7243,8 @@ those tables in ClickHouse as before.
      typed and N-1 serves their `kind_state`, status included, from the tags; the records
      of several writers at one key stay active until an N-1 `memory.record.write` under
      that schema supersedes them all. Erasure covers the rows, versions and records (the
-     memory and records steps), and the edges hold no text. A status set from an
-     experiment row keeps that experiment's key in the hypothesis head's `kind-status-by:`
-     tag after the experiment row is deleted or its user erased, until the key's next
-     recompute. The mixed-version gate does not check this rule.
+     memory and records steps), and the edges hold no text. Which writes recompute the
+     status is rule 418. The mixed-version gate does not check this rule.
 
 373. **`namespace.list` and the restricted namespaces the caller may not read** (no
      migration): N's `namespace.list` leaves out the restricted namespaces the caller may
@@ -8109,7 +8109,64 @@ those tables in ClickHouse as before.
      `tests/unit/test_knowledge_upsert_moved_from.py` check N's side; the mixed-version
      gate does not check this rule.
 
-417. **A session erasure's audit rows around its ledger rows** (migration
+417. **The document catalog and upload records live in Postgres under the Postgres
+     authority** (`loom.document_catalog` and `loom.document_uploaders`, Postgres
+     migration `087_document_catalog.sql`): N keeps each original's catalog row (its size,
+     location and write time) and each user's upload record of an object in Postgres; a
+     write stores the bytes as N-1 does (an object, or with no bucket a
+     `loom.document_blobs` row whose `location` is ''), then the catalog row, and a move to
+     the bucket switches the catalog row by a compare-and-set on its write time, sending
+     ClickHouse nothing. N's sweep frees the bytes rows no catalog row holds the bytes by.
+     N's first boot runs the steps `heads_copied:document_catalog` and
+     `heads_copied:document_uploaders`, which copy each original's newest ClickHouse row
+     and each upload record's newest time into Postgres and leave the ClickHouse rows in
+     place, read by no request and still reached by the ClickHouse erasure steps. N-1
+     writes the catalog and the records to ClickHouse alone, where N does not read them: N
+     is the first release after 1.4, whose upgrade is a full stop, so no N-1 process runs
+     beside N. Under the ClickHouse authority N sends the statements N-1 sends. A rollback
+     is the full stop's restore: N-1 ignores the Postgres tables and reads the catalog from
+     ClickHouse, so an original written on N with no bucket keeps its bytes row and is
+     readable, while one N stored in the bucket, by an upload or a move, has no row there:
+     N-1 cannot read it, and N-1's bucket walk deletes its object once it is older than
+     `document_blob_min_age_seconds`.
+     `tests/unit/test_document_catalog_pg.py` and
+     `tests/integration/test_document_catalog_pg.py` check the paths; the mixed-version gate
+     does not check this rule.
+
+418. **A hypothesis's status follows its evidence** (`experiment.record`; no migration):
+     `experiment.record` waits for `fleet_at(ch, KINDS_MIGRATION)` as the other record ops
+     do (rule 372), and N-1 answers it as unknown. Every other N write that changes a
+     hypothesis's evidence reads the same gate before it sets a status: a `memory.link` that
+     writes or removes a `supports`, `validates`, `refutes` or `tests` edge, a version over
+     a head that makes an experiment row start or stop counting (a delete, retirement,
+     restore, retype or move) or a hypothesis row live over no live head or rolled back, a
+     `memory.set`, bulk set, `memory.clear`, copy into the namespace or `namespace.restore`
+     that writes either, and the user erasure's `kinds.recompute` step. While the gate is
+     closed the link writes its edge and answers `status_deferred: true`, and the others
+     write their rows and set no status. N-1 sets no status on any of those writes, and its
+     move of an experiment leaves the evidence edges at the old key, where they stop
+     counting: the next N write that changes the hypothesis's evidence sets it, and until
+     then the head keeps the status it holds, which an N-1 delete or erasure of an
+     experiment leaves naming that experiment's key in `kind-status-by:`. N refuses a
+     `supports`, `validates` or `refutes` link from an experiment whose readable rows are
+     all `planned` (422 `planned_has_outcome`), which N-1 writes; N reads an outcome edge
+     from a planned experiment as assessing nothing until it is recorded done, so the edge
+     N-1 wrote sets no status early. N's `memory.link` of a live evidence edge keeps its
+     `declared_at`, which N-1's sets to the time of the link, so N dates the assessment of
+     an edge N-1 linked again at that link. N adds an optional `assessment_id` field to the
+     `experiment` record schema of a namespace when it records an experiment there, and
+     names it on the outcome edges it writes; an N-1 `memory.record.write` under that
+     schema writes a record without it, and N's next `experiment.record` of that experiment
+     gives its record a new id, restating an outcome only when that record or the one the
+     edge's id names held another result or evidence. `memory.link`'s answer gains
+     `status_set` and `status_deferred`, each left out when empty or false, so a link that
+     writes no evidence edge answers N-1's JSON. **Rollback**: the status tags and the edges
+     stay, and N-1
+     serves the status the tags hold until N runs again. The erasure step erases no table;
+     the hypothesis versions it writes hold an experiment key in a tag and no text. The
+     mixed-version gate does not check this rule.
+
+419. **A session erasure's audit rows around its ledger rows** (migration
      `264_session_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
      from N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, another before the

@@ -28,8 +28,10 @@ class _AnyRow(dict[str, Any]):
 
     def __missing__(self, key: str) -> str | int:
         # h is a cityHash64; version an int the summary read parses; n a count;
-        # target_key the hash of a link target's address; revision a turn map's key
-        return 1 if key in ("h", "version", "n", "target_key", "top", "revision") else "x"
+        # target_key the hash of a link target's address; revision a turn map's key;
+        # units a refusal's literal length
+        ints = ("h", "version", "n", "target_key", "top", "revision", "units")
+        return 1 if key in ints else "x"
 
 
 def _decision_parts(needle: str) -> str:
@@ -62,6 +64,7 @@ class _TraceCH:
         self.rewritten: set[tuple[str, str, str]] = set()
         self.executed: list[str] = []  # every statement sent to execute, in order
         self.inserted: list[str] = []  # the table of each row insert, in order
+        self.versions: list[dict[str, Any]] = []  # the loom.memory rows inserted, in order
 
     async def query_one(self, sql: str, params: Any = None, **kw: Any) -> Any:
         if "system.tables" in sql:
@@ -123,8 +126,12 @@ class _TraceCH:
         return []
 
     async def insert(self, table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
-        """A row insert rewrites no row a count matches: recorded, not traced."""
+        """A row insert rewrites no row a count matches: recorded, not traced. One into
+        loom.memory writes new versions of memory rows, so it is traced as `INSERT`."""
         self.inserted.append(table)
+        if table == "loom.memory":
+            self.versions += rows
+            self.trace.setdefault(_STEP.get(), []).append(("INSERT", table))
 
     async def execute(self, sql: str, params: Any = None, **kw: Any) -> None:
         if m := _ALTER.search(sql):
@@ -181,6 +188,7 @@ def saga_runner(monkeypatch: pytest.MonkeyPatch) -> Any:
         order.clear()
         trace.clear()
         ch.executed.clear()
+        ch.versions.clear()
         inp = ErasureRequestInput(
             org="o", scope_type=scope_type, scope_value=scope_value, requester="ops"
         )

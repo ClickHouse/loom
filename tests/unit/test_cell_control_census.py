@@ -293,11 +293,16 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/core/authority_copy.py": {("_forget", "DELETE FROM", "loom.{table}"): 1},
     # Worker metadata erasure binds the scope and iterates a fixed list of worker metadata
     # tables; the suites step, the Postgres regression-suite tables (`suites.PG_TABLES`); a
-    # learnings page deletes by key from one of the two learnings tables.
+    # learnings page deletes by key from one of the two learnings tables; the document
+    # catalog step, its two tables a page at a time (`_delete_pages`); a user erasure's
+    # batch, its originals' catalog rows (`_CATALOG`, loom.document_catalog).
     "server/erasure/store/steps_pg.py": {
         ("_delete_worker_metadata", "DELETE FROM", "{table}"): 1,
         ("delete_pg_suites_by_namespace", "DELETE FROM", "{table}"): 1,
         ("_delete_by_keys", "DELETE FROM", "{table}"): 1,
+        ("_delete_pages", "DELETE FROM", "{table}"): 1,
+        ("delete_user_catalog_rows", "DELETE FROM", "{_CATALOG}"): 1,
+        ("delete_catalog_rows_naming", "DELETE FROM", "{_CATALOG}"): 1,
     },
     # An erasure page's or a decision purge's memories, in a fixed list of memory tables
     # (`FOLLOWERS`).
@@ -394,7 +399,23 @@ GENERIC_SQL_EXCLUSIONS = {
         ("unwrite", "DELETE FROM", "{TABLE}"): 1,
         ("delete", "DELETE FROM", "{TABLE}"): 1,
         ("delete", "DELETE FROM", "{UPLOADS}"): 1,
+        ("_delete_in_postgres", "DELETE FROM", "{TABLE}"): 1,
         ("forget_uploads", "DELETE FROM", "{UPLOADS}"): 1,
+        ("free_bytes", "DELETE FROM", "{TABLE}"): 1,
+    },
+    # The document catalog and its upload records under the Postgres authority, each
+    # statement on `CATALOG` (loom.document_catalog) or `UPLOADERS`
+    # (loom.document_uploaders).
+    "server/knowledge/store/pg_blobs.py": {
+        ("record_upload", "INSERT INTO", "{UPLOADERS}"): 1,
+        ("put", "INSERT INTO", "{CATALOG}"): 1,
+        ("switch_to", "UPDATE", "{CATALOG}"): 1,
+        ("unwrite", "DELETE FROM", "{CATALOG}"): 1,
+        ("delete", "DELETE FROM", "{CATALOG}"): 1,
+        ("delete_uploads", "DELETE FROM", "{UPLOADERS}"): 1,
+        ("forget_uploads", "DELETE FROM", "{UPLOADERS}"): 1,
+        ("copy_catalog", "INSERT INTO", "{CATALOG}"): 1,
+        ("copy_uploaders", "INSERT INTO", "{UPLOADERS}"): 1,
     },
     "server/knowledge/store/chunks.py": {
         ("_record_supersessions", "INSERT INTO", "{SUPERSESSIONS_TABLE}"): 1

@@ -8,22 +8,23 @@ are one keyed range read, and the same tuple is the keyset cursor. The
 
 The table is partitioned by the month of `created_at`; a `FINAL` read merges an edge's
 rows across the partitions, so a re-link or a tombstone written in a later month reads
-as the edge's last write. The watched-edge reads out of keys (`counted_edges`,
-`watched_edge_rows`) also read the tombstones and keep each edge's newest row
-themselves.
+as the edge's last write. The edge reads out of keys (`counted_edges`,
+`watched_edge_rows`, `edge_rows_out`) also read the tombstones and keep each edge's newest
+row themselves.
 
 The worklist walks a namespace's watched edges in windows of edge rows in key order
 (`window_end`, then `counted_edge_window`), and `memory.health` asks first whether the
 namespace holds one at all (`any_counted_edge`).
 
-A hypothesis's status is derived from every evidence edge into it (`evidence_into`), read
-a slice of keys at a time and each slice page by page on the sort key, so no status is
-derived from part of a key's edges.
+A hypothesis's status is derived from every evidence edge into it (`evidence_into`), and
+the hypotheses an experiment assesses are found from the edges out of it
+(`edge_rows_out`): both read a slice of keys at a time and each slice page by page on the
+sort key, so no status is derived from part of a key's edges and no hypothesis is missed.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import Any, Final
 
 from server.core.ch_params import chunks
@@ -118,25 +119,18 @@ async def counted_edges(
     return [e for e in map(as_edge, _newest(rows)) if not e.tombstoned]
 
 
-# Every stored column of the watched edges out of one key, for an edge write that copies a
-# stored edge (a re-affirm, a re-point, a move), with every column `ops.edge_row` writes.
-_WATCHED_EDGE_ROWS_SQL = """
-        SELECT from_key, to_key, relation, label, explanation, evidence, confidence, weight,
-               author, run_id, created_at, tombstoned_at, declared_at
-        FROM loom.operator_edges FINAL
-        WHERE org = {org:String} AND namespace = {ns:String} AND from_key = {key:String}
-          AND relation IN {watched:Array(String)}
-        """
-
-
 async def watched_edge_rows(
-    org: str, namespace: str, from_key: str, *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    from_key: str,
+    *,
+    relations: Collection[str] = WATCHED,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The newest row of each `depends_on` and `derived_from` edge out of `from_key`, with
-    every stored column, tombstones included."""
-    params = {"org": org, "ns": namespace, "key": from_key, "watched": sorted(WATCHED)}
-    rows = await (ch or _default_client()).query_all(_WATCHED_EDGE_ROWS_SQL, params=params)
-    return _newest(rows)
+    """The newest row of each edge of `relations` (`depends_on` and `derived_from` unless
+    named) out of `from_key`, with every stored column, tombstones included: for an edge
+    write that copies a stored edge (a re-affirm, a re-point, a move)."""
+    return await edge_rows_out(org, namespace, [from_key], relations=relations, ch=ch)
 
 
 # The live watched edges into a key list: `to_key` has a bloom index.
@@ -264,6 +258,21 @@ _EVIDENCE_INTO_SQL = f"""
         """
 
 
+# A page of every stored column of the edges of `relations` out of a key slice, tombstones
+# included, with every column `ops.edge_row` writes, so a copy of a stored edge spreads its
+# row.
+_EDGE_ROWS_OUT_SQL = f"""
+        SELECT from_key, to_key, relation, label, explanation, evidence, confidence, weight,
+               author, run_id, created_at, tombstoned_at, declared_at
+        FROM loom.operator_edges FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND from_key IN {{keys:Array(String)}}
+          AND relation IN {{relations:Array(String)}} {_AFTER}
+        ORDER BY from_key, to_key, relation
+        LIMIT {{page:UInt32}}
+        """
+
+
 async def _paged(
     ch: _CHClient, sql: str, params: dict[str, Any], keys: Sequence[str]
 ) -> list[dict[str, Any]]:
@@ -296,3 +305,20 @@ async def evidence_into(
     params = {"org": org, "ns": namespace, "relations": sorted(EVIDENCE_RELATIONS)}
     rows = await _paged(ch or _default_client(), _EVIDENCE_INTO_SQL, params, keys)
     return [as_edge(r) for r in rows]
+
+
+async def edge_rows_out(
+    org: str,
+    namespace: str,
+    from_keys: Sequence[str],
+    *,
+    relations: Collection[str],
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The newest row of each edge of `relations` out of `from_keys`, with every stored
+    column, tombstones included: every page, so no edge out of a key is missed."""
+    keys = sorted({k for k in from_keys if k})
+    if not keys:
+        return []
+    params = {"org": org, "ns": namespace, "relations": sorted(relations)}
+    return _newest(await _paged(ch or _default_client(), _EDGE_ROWS_OUT_SQL, params, keys))
