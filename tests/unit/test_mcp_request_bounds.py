@@ -103,7 +103,7 @@ def env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         seen["read"].append(ns)
         return ns == IDENT["namespace"], False
 
-    async def _closed(session_id: Any, _org: str, _subject: str) -> bool:
+    async def _closed(session_id: Any, _org: str, _subject: str, _pinned_user: str) -> bool:
         seen["closed"].append(session_id)
         return False
 

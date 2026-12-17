@@ -1869,7 +1869,8 @@ daily partitions.
 
 Under this authority an `Idempotency-Key` is a row of `loom.idempotency`, keyed by
 `(org, sha256(v3, org, subject, op, key))` as on the ClickHouse authority, and it fails
-closed (Postgres down is 503).
+closed (Postgres down is 503). For a token pinned to an end user the hash holds that user
+as a sixth part, so the row and its claim are that end user's.
 
 | The key's row                               | A request with the key gets                                                                                                                                                                                                                                  |
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
