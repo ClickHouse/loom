@@ -1587,7 +1587,7 @@ describe("a source's exclusion list", () => {
     render(<Host />);
     const user = userEvent.setup();
     const documents = await section("Documents");
-    expect(documents).toHaveTextContent("This source's documents are listed in the Library.");
+    expect(documents).toHaveTextContent("This source's documents are listed in Documents.");
     expect(documents).not.toHaveTextContent("A worker source's documents are not shown.");
     expect(documents).not.toHaveTextContent("0 documents");
     await user.click(within(documents).getByRole("button", { name: "Show its documents" }));

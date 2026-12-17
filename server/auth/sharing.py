@@ -402,8 +402,8 @@ async def check(auth: AuthorizationClaims, required_role: Role, org: str, namesp
         authz.unwielded_note(
             # The gate knows no transport: the MCP screen says how its connection reaches
             # the op.
-            f"{words()}: {', and '.join(notes)}; collection.list (or the dashboard's Library) "
-            "lists the ones you can read",
+            f"{words()}: {', and '.join(notes)}; collection.list (or the dashboard's "
+            "Documents page) lists the ones you can read",
             noted,
             auth,
         )

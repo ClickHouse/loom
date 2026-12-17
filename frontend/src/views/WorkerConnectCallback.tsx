@@ -2,7 +2,7 @@
  * Where a source worker profile's authorization server sends the browser back
  * (`/worker-connect/callback`). The state and the code left the address before the page's
  * first request (lib/workerConnect.ts); this page posts them once to the finish route with
- * the person's token, then opens the Library of the collection the attempt started in,
+ * the person's token, then opens the Documents page of the collection the attempt started in,
  * whose Sources section says how it ended. An attempt that names no collection ends here.
  */
 import { useEffect, useRef, useState, type MouseEvent } from "react";
@@ -13,7 +13,7 @@ import { PageContainer } from "../layout/PageContainer";
 import { isModifiedClick } from "../lib/graphLink";
 import { useMounted } from "../lib/hooks";
 import { replacePage } from "../lib/navigation";
-import { navigationHref, useStore, viewHref } from "../lib/state";
+import { navigationHref, useStore } from "../lib/state";
 import { consumeWorkerConnectReturn, type WorkerConnectReturn } from "../lib/workerConnect";
 
 // The finish route's own bounds: a longer value is refused there, so it is not sent.
@@ -21,7 +21,7 @@ const MAX_STATE_CHARS = 256;
 const MAX_CODE_CHARS = 2048;
 const MAX_ERROR_CHARS = 256;
 
-/** The words that reach the Library: each of them names the collection to return to. */
+/** The words that reach Documents: each of them names the collection to return to. */
 const RETURNS = new Set(["connected", "declined", "unavailable"]);
 
 const ENDED = {
@@ -59,7 +59,8 @@ export function WorkerConnectCallback() {
       (out) => {
         if (out.namespace && RETURNS.has(out.status)) {
           const query = new URLSearchParams({ namespace: out.namespace, sources: "open", worker_account: out.status });
-          replacePage(`${viewHref("knowledge")}?${query}`);
+          // A page load: every build serves /library, and the page moves it to /documents.
+          replacePage(`/library?${query}`);
         } else if (mounted.current) setShown(out.status === "expired" ? "expired" : "failed");
       },
       () => {
@@ -87,7 +88,7 @@ export function WorkerConnectCallback() {
               navigate("knowledge", { query: {} });
             }}
           >
-            Open the Library
+            Open Documents
           </Link>
         </>
       )}

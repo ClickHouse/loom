@@ -51,10 +51,10 @@ for (const width of [1400, 375]) {
           value: {
             name: "Triage a failed job",
             situation: "A scheduled job fails",
-            steps: ["Open the runbook in Library", "Check the error"],
+            steps: ["Open the runbook in Documents", "Check the error"],
             graph: {
               nodes: [
-                { id: "runbook", text: "Open the runbook in Library", tool: "knowledge.get" },
+                { id: "runbook", text: "Open the runbook in Documents", tool: "knowledge.get" },
                 { id: "escalate", text: "Escalate to the owner" },
               ],
               edges: [{ src: "runbook", dst: "escalate", condition: "The error is unfamiliar" }],
@@ -67,7 +67,7 @@ for (const width of [1400, 375]) {
     await page.locator("[data-memory-open]").first().click();
     const drawer = page.getByRole("dialog");
     await expect(drawer.getByRole("heading", { name: "Triage a failed job" })).toBeVisible();
-    await expect(drawer.getByText("Start Open the runbook in Library", { exact: true })).toBeVisible();
+    await expect(drawer.getByText("Start Open the runbook in Documents", { exact: true })).toBeVisible();
     await expect(drawer.getByText("The error is unfamiliar", { exact: true })).toBeVisible();
     await expect(drawer.getByText("3 of 5 summarized runs succeeded.")).toBeVisible();
     expect(await violations(page)).toEqual([]);
@@ -569,7 +569,7 @@ test.describe("open overlays", () => {
             },
           });
         });
-        await page.goto("/library");
+        await page.goto("/documents");
         await page.getByRole("button", { name: "Preview Runbook 0: lane 0 recovery", exact: true }).click();
         const dialog = page.getByRole("dialog");
         await expect(dialog.getByText(m.at)).toBeVisible();
@@ -628,7 +628,7 @@ test.describe("open overlays", () => {
         },
       };
       await page.route("**/v1/knowledge.search", (route) => route.fulfill({ json: { results: [hit] } }));
-      await page.goto("/library");
+      await page.goto("/documents");
       await expect(page.locator("main [data-doc-row]").first()).toBeVisible();
       await page.getByRole("button", { name: "Find a passage" }).click();
       const panel = page.getByRole("region", { name: "Find a passage" });
@@ -645,7 +645,7 @@ test.describe("open overlays", () => {
     // Under 1280 px, where the select lists the places (the tree's own scan is in
     // library-tree.spec.ts).
     await page.setViewportSize({ width: 1100, height: 900 });
-    await open(page, "/library");
+    await open(page, "/documents");
     await page.getByRole("button", { name: "Show the documents of" }).click();
     await expect(page.locator("[cui-select-item]").first()).toBeVisible();
     expect(await violations(page)).toEqual([]);

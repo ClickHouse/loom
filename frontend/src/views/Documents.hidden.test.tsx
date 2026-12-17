@@ -69,7 +69,7 @@ describe("The Library and hidden text", () => {
   });
 
   it("lists only the documents holding hidden text when the filter is ticked", async () => {
-    history.replaceState(null, "", "/library");
+    history.replaceState(null, "", "/documents");
     render(<Documents />);
     await settle();
     expect(screen.getAllByText("Hidden text").length).toBeGreaterThan(0);
@@ -90,7 +90,7 @@ describe("The Library and hidden text", () => {
       addEventListener: () => {},
       removeEventListener: () => {},
     }));
-    history.replaceState(null, "", "/library");
+    history.replaceState(null, "", "/documents");
     render(<Documents />);
     await settle();
     expect(screen.queryByRole("checkbox", { name: "Holds hidden text" })).toBeNull();
@@ -107,7 +107,7 @@ describe("The Library and hidden text", () => {
   });
 
   it("reads the passages of a document that holds them and sends the person's choice", async () => {
-    history.replaceState(null, "", "/library");
+    history.replaceState(null, "", "/documents");
     render(<Documents />);
     await settle();
     fireEvent.click(screen.getByRole("button", { name: "Preview Guide" }));
@@ -128,7 +128,7 @@ describe("The Library and hidden text", () => {
   });
 
   it("names no hidden-text field in what it lists, so a server a release behind answers", async () => {
-    history.replaceState(null, "", "/library");
+    history.replaceState(null, "", "/documents");
     render(<Documents />);
     await settle();
     fireEvent.click(screen.getByRole("button", { name: "Preview Guide" }));
@@ -143,7 +143,7 @@ describe("The Library and hidden text", () => {
 
   it("marks a row whose extraction did not check for hidden text", async () => {
     api.listKnowledge.mockResolvedValue({ rows: [{ ...ROWS[0], holds_hidden_text: false, hidden_checked: false }] });
-    history.replaceState(null, "", "/library");
+    history.replaceState(null, "", "/documents");
     render(<Documents />);
     await settle();
 
@@ -158,7 +158,7 @@ describe("The Library and hidden text", () => {
       rows: opts.holdsHiddenText ? [] : [{ ...ROWS[0], holds_hidden_text: false }],
       next_cursor: null,
     }));
-    history.replaceState(null, "", "/library");
+    history.replaceState(null, "", "/documents");
     render(<Documents />);
     await settle();
     expect(screen.getByRole("button", { name: "Preview Guide" })).toBeTruthy();
@@ -182,7 +182,7 @@ describe("The Library and hidden text", () => {
   it("tells a screen reader what each row's hidden-text badge shows", async () => {
     const fresh = { ...ROWS[0], source_uri: "docs/new.html", title: "New", hidden_new_since_review: true };
     api.listKnowledge.mockResolvedValue({ rows: [...ROWS, fresh], next_cursor: null });
-    history.replaceState(null, "", "/library");
+    history.replaceState(null, "", "/documents");
     render(<Documents />);
     await settle();
 
@@ -199,7 +199,7 @@ describe("The Library and hidden text", () => {
       next_cursor: null,
       ...(opts.holdsHiddenText ? { ignored_args: ["holds_hidden_text"] } : {}),
     }));
-    history.replaceState(null, "", "/library");
+    history.replaceState(null, "", "/documents");
     render(
       <>
         <Documents />
@@ -218,7 +218,7 @@ describe("The Library and hidden text", () => {
 
   it("says a choice a server a release behind ignored was not stored", async () => {
     api.updateKnowledgeMetadata.mockResolvedValue({ updated: false, ignored_args: ["hidden_visible"] });
-    history.replaceState(null, "", "/library");
+    history.replaceState(null, "", "/documents");
     render(
       <>
         <Documents />
@@ -244,7 +244,7 @@ describe("The Library and hidden text", () => {
       rows: [opts.uriPrefix ? reviewed : fresh],
       next_cursor: null,
     }));
-    history.replaceState(null, "", "/library");
+    history.replaceState(null, "", "/documents");
     render(<Documents />);
     await settle();
     expect(screen.getAllByText("New hidden text").length).toBeGreaterThan(0);
@@ -265,7 +265,7 @@ describe("The Library and hidden text", () => {
     api.listKnowledge.mockResolvedValue({ rows: [...ROWS, other], next_cursor: null });
     let answer: (v: unknown) => void = () => {};
     api.updateKnowledgeMetadata.mockReturnValue(new Promise((resolve) => (answer = resolve)));
-    history.replaceState(null, "", "/library");
+    history.replaceState(null, "", "/documents");
     render(<Documents />);
     await settle();
     fireEvent.click(screen.getByRole("button", { name: "Preview Guide" }));

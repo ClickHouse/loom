@@ -177,7 +177,7 @@ describe("MobileNav", () => {
   it("marks the current primary tab", () => {
     useStore.setState({ view: "knowledge" });
     render(<MobileNav />);
-    expect(screen.getByRole("link", { name: "Library" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: "Documents" })).toHaveAttribute("aria-current", "page");
     expect(screen.getByRole("link", { name: "Memories" })).not.toHaveAttribute("aria-current");
   });
 
@@ -191,10 +191,10 @@ describe("MobileNav", () => {
 });
 
 describe("the tabs", () => {
-  it("are Memories, Library, Runs and More: the assistant opens from the top bar", () => {
+  it("are Memories, Documents, Runs and More: the assistant opens from the top bar", () => {
     render(<MobileNav />);
     const nav = screen.getByRole("navigation", { name: "Sections" });
-    expect([...nav.children].map((e) => e.textContent?.trim())).toEqual(["Memories", "Library", "Runs", "More"]);
+    expect([...nav.children].map((e) => e.textContent?.trim())).toEqual(["Memories", "Documents", "Runs", "More"]);
     expect(nav.querySelector('[data-focus-key="assistant-launcher"]')).toBeNull();
   });
 

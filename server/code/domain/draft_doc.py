@@ -748,6 +748,7 @@ def index_address(*, scope: Scope, in_trunk: bool, repo_ref: str) -> str:
 
 
 def library_path(namespace: str, source_uri: str) -> str:
+    # every build serves /library; the page moves it to /documents
     return "/library?" + urlencode({"namespace": namespace, "doc": source_uri})
 
 

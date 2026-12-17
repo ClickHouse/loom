@@ -209,7 +209,7 @@ export function SchemaCheckDialog({
       {sources.kind === "ready" && registered.length === 0 && (
         <>
           <p className="m-0 text-sm text-text-muted">
-            No source is registered for this namespace. Register one under Query history in the Library.{" "}
+            No source is registered for this namespace. Register one under Query history in Documents.{" "}
             <Link
               href={navigationHref("knowledge", {}, place.namespace)}
               size="sm"
@@ -221,7 +221,7 @@ export function SchemaCheckDialog({
                 useStore.getState().navigate("knowledge", { query: {}, namespace: place.namespace });
               }}
             >
-              Open the Library
+              Open Documents
             </Link>
           </p>
           <ModalFooter>

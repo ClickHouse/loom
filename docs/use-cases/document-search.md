@@ -95,7 +95,7 @@ Retrieval quality over documents is measured only in part;
 ## Start
 
 The [quickstart](../getting-started/quickstart.md) runs the stack with the extractor
-service. Add a document from the dashboard's Library page, with `knowledge.add` for text,
+service. Add a document from the dashboard's Documents page, with `knowledge.add` for text,
 or, for a file the extractor converts, with `knowledge.upload` then `knowledge.ingest`
 ([ingesting files](../features/knowledge.md#ingesting-files)).
 [`document_search.py`](../../sdk/python/examples/document_search.py) runs the whole loop
