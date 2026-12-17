@@ -10307,6 +10307,7 @@ type KnowledgeSourceEntry struct {
 	PendingChanges       *[]PendingChange                    `json:"pending_changes,omitempty"`
 	RetentionUnreadable  *bool                               `json:"retention_unreadable,omitempty"`
 	RecordingLinks       *bool                               `json:"recording_links,omitempty"`
+	OptoutReaction       *string                             `json:"optout_reaction,omitempty"`
 	Participants         *string                             `json:"participants,omitempty"`
 	MissingScope         *string                             `json:"missing_scope,omitempty"`
 	RuleCounts           *map[string]int64                   `json:"rule_counts,omitempty"`
@@ -10397,6 +10398,7 @@ type KnowledgeSourceInspectOutput struct {
 	PendingChanges       *[]PendingChange                    `json:"pending_changes,omitempty"`
 	RetentionUnreadable  *bool                               `json:"retention_unreadable,omitempty"`
 	RecordingLinks       *bool                               `json:"recording_links,omitempty"`
+	OptoutReaction       *string                             `json:"optout_reaction,omitempty"`
 	Participants         *string                             `json:"participants,omitempty"`
 	MissingScope         *string                             `json:"missing_scope,omitempty"`
 	TimePrecisionCounts  *map[string]int64                   `json:"time_precision_counts,omitempty"`
@@ -10688,6 +10690,7 @@ type KnowledgeSourceUpdateInput struct {
 	Repo            Optional[string]                      `json:"repo,omitempty"`
 	MembersNotified Optional[bool]                        `json:"members_notified,omitempty"`
 	ReadAgain       *[]string                             `json:"read_again,omitempty"`
+	OptoutReaction  Optional[string]                      `json:"optout_reaction,omitempty"`
 	RecordingLinks  Optional[bool]                        `json:"recording_links,omitempty"`
 	Confirm         *string                               `json:"confirm,omitempty"`
 }
@@ -10712,6 +10715,7 @@ type KnowledgeSourceUpdateOutput struct {
 	CopiesDeleteAt   *string                             `json:"copies_delete_at,omitempty"`
 	Channels         *[]KnowledgeSourceChannel           `json:"channels,omitempty"`
 	Notice           *string                             `json:"notice,omitempty"`
+	OptoutReaction   Optional[string]                    `json:"optout_reaction,omitempty"`
 	RecordingLinks   *bool                               `json:"recording_links,omitempty"`
 }
 

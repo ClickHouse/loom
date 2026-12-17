@@ -18,13 +18,17 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlsplit
 
 from server.knowledge.domain.discussion import ItemMeta, Participant, Turn, TurnMap
+from server.memory.domain.lineage import item_time_of
+
+if TYPE_CHECKING:  # source_rules imports this module
+    from server.knowledge.domain.source_rules import Rule
 
 ADDRESS_PREFIX = "slack://"
 QUIET_S = 6 * 3600  # not a setting: how long a conversation stays quiet before it is mined
@@ -69,7 +73,14 @@ _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
 _MAX_LABEL = 80  # not a setting: a speaker label fits one line
 _FIRST_LINE = 200  # not a setting: ItemMeta.first_line's bound
 
+# The scopes a participant rule's identifier needs, by its key's prefix (`speaker_key`).
+RULE_SCOPES: dict[str, tuple[str, ...]] = {
+    "email": ("users:read", "users:read.email"),
+    "name": ("users:read",),
+    "slack_id": (),
+}
 _TS_RE = re.compile(r"(\d{9,11})\.(\d{6})")
+_EMOJI_RE = re.compile(r"[a-z0-9_+'-]{1,100}")
 _PERMALINK_TS_RE = re.compile(r"p(\d{10})(\d{6})")
 _TEAM_ID_RE = re.compile(r"T[A-Z0-9]{6,20}")
 # The workspace (or Enterprise org) an app.slack.com link names.
@@ -696,6 +707,272 @@ def rendered_meta(
     )
 
 
+# ---- what the source rules and the opt-out reaction read ------------------------------
+
+
+def optout_name(raw: str | None) -> str:
+    """An opt-out reaction as stored: colons and spaces stripped, lower-cased; '' for none."""
+    return (raw or "").strip(" :").lower()
+
+
+def valid_optout(name: str) -> bool:
+    """Whether `name` (as `optout_name` answers it) is an emoji name Slack can answer."""
+    return bool(_EMOJI_RE.fullmatch(name))
+
+
+def reaction_names(message: Mapping[str, Any]) -> tuple[str, ...]:
+    """The base names of a message's reactions (`thumbsup::skin-tone-2` is `thumbsup`), in
+    Slack's order; () when the token lacks reactions:read, as Slack then answers none."""
+    found: dict[str, None] = {}
+    for r in message.get("reactions") or []:
+        name = r.get("name") if isinstance(r, Mapping) else None
+        if isinstance(name, str) and name:
+            found[name.split("::", 1)[0]] = None
+    return tuple(found)
+
+
+def rule_scopes(rules: Iterable[Rule]) -> tuple[str, ...]:
+    """The token scopes the participant rules among `rules` need, in RULE_SCOPES order."""
+    kinds = {r.match_keys[0].split(":", 1)[0] for r in rules if r.kind == "participant"}
+    needed = [s for kind, scopes in RULE_SCOPES.items() if kind in kinds for s in scopes]
+    return tuple(dict.fromkeys(needed))
+
+
+def listed_ids(parent: Mapping[str, Any]) -> set[str]:
+    """The members a thread parent's listing names: its author, its repliers and the
+    members its text mentions."""
+    ids = {u for u in _repliers(parent)}
+    ids.update(_MENTION_RE.findall(str(parent.get("text") or "")))
+    return ids
+
+
+def _repliers(parent: Mapping[str, Any]) -> list[str]:
+    """The parent's author, then each member Slack lists as having replied, once each."""
+    raw = parent.get("reply_users")
+    replies = [str(u) for u in raw if isinstance(u, str)] if isinstance(raw, list) else []
+    users = [str(parent.get("user") or ""), *replies]
+    return [u for u in dict.fromkeys(users) if _MEMBER_RE.fullmatch(u)]
+
+
+def _all_repliers_listed(parent: Mapping[str, Any]) -> bool:
+    """Whether the listing names every replier: as many as `reply_users_count` says. A
+    parent with replies and no count, or an unreadable one, is never a complete list."""
+    raw = parent.get("reply_users")
+    listed = len(raw) if isinstance(raw, list) else 0
+    count = parent.get("reply_users_count")
+    if count is None:
+        return not parent.get("reply_count")
+    return isinstance(count, int) and listed >= count
+
+
+def _people_fields(ids: Sequence[str], people: Mapping[str, Person]) -> dict[str, Any]:
+    """A meta's participant fields for the members `ids`, named and mailed by `people`."""
+    return {
+        "participant_slack_ids": tuple(ids),
+        "participant_emails": tuple(
+            sorted({p.email for i in ids if (p := people.get(i)) is not None and p.email})
+        ),
+        "participant_names": tuple(people[i].name for i in ids if i in people),
+    }
+
+
+def listing_meta(
+    parent: Mapping[str, Any],
+    *,
+    item_id: str,
+    address: str,
+    title: str,
+    channel_id: str,
+    channel_name: str,
+    people: Mapping[str, Person],
+) -> ItemMeta:
+    """A thread as its listing says it, before its replies are read: its item time the
+    newest reply's, its participants the author and the listed repliers, known only when
+    Slack listed every replier, and the first line of its first message."""
+    ts = _ts(parent)
+    latest = max(ts, str(parent.get("latest_reply") or ts), key=ts_key)
+    return ItemMeta(
+        item_id=item_id,
+        address=address,
+        item_type="slack_thread",
+        item_time=parse_ts(latest),
+        title=title,
+        topic=f"#{channel_name}",
+        first_line=_body(parent, people)[0][:_FIRST_LINE],
+        **_people_fields(_repliers(parent), people),
+        participants_known=_all_repliers_listed(parent),
+        starts_at=parse_ts(ts),
+        channel_id=channel_id,
+        thread_ts=ts,
+        reactions=reaction_names(parent),
+    )
+
+
+def with_authors(
+    meta: ItemMeta, messages: Sequence[Mapping[str, Any]], people: Mapping[str, Person]
+) -> ItemMeta:
+    """A thread's listing meta once every message was read: each author a participant."""
+    authors = [str(m.get("user") or "") for m in _written(messages)]
+    ids = [u for u in dict.fromkeys(authors) if _MEMBER_RE.fullmatch(u)]
+    return replace(meta, **_people_fields(ids, people), participants_known=True)
+
+
+def message_meta(
+    message: Mapping[str, Any],
+    *,
+    channel_id: str,
+    channel_name: str,
+    team_id: str,
+    people: Mapping[str, Person],
+    item_time: datetime | None,
+) -> ItemMeta:
+    """One unthreaded message of a channel-day as a thread of its own, as the rules and
+    the reaction judge it: its author the only participant, its first line, its
+    reactions, and the day's item time (retention never splits a day)."""
+    ts = _ts(message)
+    who = people_label(message, people)
+    return ItemMeta(
+        item_id=f"{channel_id}/{ts}",
+        address=thread_address(team_id, channel_id, ts),
+        item_type="slack_thread",
+        item_time=item_time,
+        title="",
+        topic=f"#{channel_name}",
+        first_line=_body(message, people)[0][:_FIRST_LINE],
+        participant_emails=(who.email,) if who.email else (),
+        participant_slack_ids=(who.store_id,) if who.store_id else (),
+        participant_names=(who.name,),
+        participants_known=True,
+        starts_at=parse_ts(ts),
+        channel_id=channel_id,
+        thread_ts=ts,
+        reactions=reaction_names(message),
+    )
+
+
+def recheck_meta(copy: Mapping[str, str], *, channel_name: str) -> ItemMeta:
+    """A stored thread as its copy alone says it, before a re-read: item rules and
+    retention only (`item_rules_only`), so it records and counts nothing."""
+    uri = str(copy.get("source_uri") or "")
+    a = parse_address(uri)
+    ts = a.thread_ts if a is not None else ""
+    started = parse_ts(ts)
+    return ItemMeta(
+        item_id=str(copy.get("file_id") or ""),
+        address=uri,
+        item_type="slack_thread",
+        item_time=aware(copy.get("source_revision")),
+        title=thread_title(channel_name, started) if started is not None else "",
+        topic=f"#{channel_name}",
+        channel_id=a.channel_id if a is not None else "",
+        thread_ts=ts,
+        item_rules_only=True,
+    )
+
+
+def _first_line(content: str, turn: Turn) -> str:
+    """A stored turn's first line, at most 200 characters; '' when the turn lies past
+    `content` (a read of the document's head)."""
+    if turn.char_end > len(content):
+        return ""
+    return message_text(content, turn).split("\n", 1)[0][:_FIRST_LINE]
+
+
+def _participant(turn_map: TurnMap, turn: Turn) -> Participant | None:
+    ref = turn.speaker_ref
+    return turn_map.participants[ref] if 0 <= ref < len(turn_map.participants) else None
+
+
+def stored_item_meta(
+    *,
+    uri: str,
+    title: str,
+    metadata: Mapping[str, Any],
+    content: str,
+    turn_map: TurnMap | None,
+) -> ItemMeta:
+    """A stored Slack document as the source rules judge it, from its address, `source_*`
+    metadata, text and turn map at its live revision: a channel-day as `day_meta`; a
+    thread with its participants and the first line of its first turn, never a stored
+    key. A thread without a map has no participant data."""
+    channel_name = str(metadata.get("source_channel_name") or "")
+    channel_id = str(metadata.get("source_channel_id") or "")
+    item_id = str(metadata.get("ingested_from") or "")
+    if metadata.get("source_item_type") == "slack_channel_day":
+        return day_meta(
+            item_id=item_id,
+            address=uri,
+            title=title,
+            channel_id=channel_id,
+            channel_name=channel_name,
+            item_time=item_time_of(metadata),
+        )
+    turns = turn_map.turns if turn_map is not None else ()
+    people = turn_map.participants if turn_map is not None else ()
+    when = turn_map.item_time if turn_map is not None else None
+    return ItemMeta(
+        item_id=item_id,
+        address=uri,
+        item_type=str(metadata.get("source_item_type") or "slack_thread"),
+        item_time=when or aware(metadata.get("source_revision")),
+        title=title,
+        topic=f"#{channel_name}",
+        first_line=_first_line(content, turns[0]) if turns else "",
+        participant_emails=tuple(sorted({p.email for p in people if p.email})),
+        participant_slack_ids=tuple(p.store_id for p in people if p.store_id),
+        participant_names=tuple(p.name for p in people),
+        participants_known=turn_map is not None,
+        starts_at=turns[0].said_at if turns else None,
+        channel_id=channel_id,
+        thread_ts=str(metadata.get("source_thread_ts") or ""),
+    )
+
+
+def stored_part_metas(
+    *,
+    uri: str,
+    title: str,
+    metadata: Mapping[str, Any],
+    content: str,
+    turn_map: TurnMap | None,
+) -> tuple[ItemMeta, ...]:
+    """One meta per turn of a stored channel-day, as `message_meta` builds it in the
+    turn: its ts read from the turn's permalink, its participant alone, its first line
+    ('' past `content`), the day's item time. () for a thread, a day without a map, or a
+    turn whose permalink does not parse: no part decides nothing."""
+    if metadata.get("source_item_type") != "slack_channel_day" or turn_map is None:
+        return ()
+    team = str(metadata.get("source_team_id") or "")
+    channel_id = str(metadata.get("source_channel_id") or "")
+    topic = f"#{metadata.get('source_channel_name') or ''}"
+    when = item_time_of(metadata)
+    parts = []
+    for turn in turn_map.turns:
+        link = parse_link(turn.permalink)
+        if isinstance(link, str) or not link.ts:
+            return ()
+        who = _participant(turn_map, turn)
+        parts.append(
+            ItemMeta(
+                item_id=f"{channel_id}/{link.ts}",
+                address=thread_address(team, channel_id, link.ts),
+                item_type="slack_thread",
+                item_time=when,
+                title="",
+                topic=topic,
+                first_line=_first_line(content, turn),
+                participant_emails=(who.email,) if who and who.email else (),
+                participant_slack_ids=(who.store_id,) if who and who.store_id else (),
+                participant_names=(who.name if who else turn.speaker,),
+                participants_known=True,
+                starts_at=turn.said_at,
+                channel_id=channel_id,
+                thread_ts=link.ts,
+            )
+        )
+    return tuple(parts)
+
+
 __all__ = [
     "ADDRESS_PREFIX",
     "CHANNEL_STATUSES",
@@ -703,6 +980,7 @@ __all__ = [
     "QUIET_S",
     "RELIST_S",
     "REMOVAL_CAUSE",
+    "RULE_SCOPES",
     "STOPPED",
     "TITLE_SEPARATOR",
     "WRITTEN_SUBTYPES",
@@ -721,10 +999,14 @@ __all__ = [
     "day_title",
     "iso_second",
     "listing_sha256",
+    "listed_ids",
+    "listing_meta",
     "lost_content",
     "mentioned",
+    "message_meta",
     "message_text",
     "notice_text",
+    "optout_name",
     "paragraph_prefix",
     "parse_address",
     "parse_link",
@@ -732,15 +1014,22 @@ __all__ = [
     "people_label",
     "permalink",
     "quiet_enough",
+    "reaction_names",
     "read_floor",
     "readable",
+    "recheck_meta",
     "render",
     "rendered_meta",
+    "rule_scopes",
     "shape",
+    "stored_item_meta",
+    "stored_part_metas",
     "stored_ts",
     "thread_address",
     "thread_title",
     "ts_key",
     "ts_of",
     "utc_day",
+    "valid_optout",
+    "with_authors",
 ]
