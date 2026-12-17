@@ -819,8 +819,8 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    A `namespace_list` value is a JSON array of namespace names, or an object with a
    `namespaces` array. While an unfinished row holds a scope type the new build does not
    know, or a namespace list that does not read so, the new build's first boot stops before
-   it copies the working-memory blocks and the conflict allowlist, its log naming the row's
-   org, and nothing serves until the row is corrected: correct it before step 3.
+   its first copy, its log naming the row's org, and nothing serves until the row is
+   corrected: correct it before step 3.
 
 2. Pause the scheduled jobs and maintenance commands that run `loom` (cron jobs, CI,
    scripts), and keep the old image from starting again.

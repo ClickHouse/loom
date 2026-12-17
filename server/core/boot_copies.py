@@ -21,7 +21,7 @@ A table that is not partitioned takes the last two reads alone: each of its part
 whole key range, so the probe opens each one, and its block size keeps that to about a page
 of rows a part.
 
-`storable_text` mends a text Postgres cannot store, for every copy alike.
+`storable_text` mends a text Postgres cannot store.
 """
 
 from __future__ import annotations
