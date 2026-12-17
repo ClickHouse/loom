@@ -466,6 +466,9 @@ const EXPLAINED = {
   // A meeting or chat decision no person confirmed: words in the same label,
   // `(unconfirmed meeting)` or `(undecided, unconfirmed chat)`.
   unconfirmed: /\((?:[^()]*, )?unconfirmed (?:meeting|chat)\b/,
+  // An undecided row read from a PR description by an author the forge does not show as
+  // trusted: words in the same label, `(undecided, from an unverified PR author)`.
+  "unverified PR author": /\((?:[^()]*, )?from an unverified PR author\b/,
   // Who said a line cited from a meeting or chat, and when: bracket labels.
   "speaker=": / speaker=/,
   "at=": / at=/,
@@ -483,9 +486,10 @@ const WHOLE_LINE_WORDS = new Set([
   "refuted",
   "set aside",
   "unconfirmed",
+  "unverified PR author",
 ]);
 const EXPLAINED_WORDS =
-  /\b(?:unlinked|changed_in|code_state|undecided|said=assistant|out of date|contradicted|upstream changed|refuted|set aside|unconfirmed)\b|\b(?:speaker|at|offset|source_gone)=/g;
+  /\b(?:unlinked|changed_in|code_state|undecided|said=assistant|out of date|contradicted|upstream changed|refuted|set aside|unconfirmed|unverified PR author)\b|\b(?:speaker|at|offset|source_gone)=/g;
 // A line's labels: its brackets and, on a decision, the day and the code state
 // after them (`- [ns/key by=x] 2026-01-02 (code_state=changed rev=…)`). The
 // server escapes `=` and brackets in a key or a name, so the record's own text

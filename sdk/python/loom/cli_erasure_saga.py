@@ -26,7 +26,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
-from loom import cli_text
+from loom import cli_output, cli_text
 from loom.cli_curator import _line, _session, _session_options
 from loom.cli_docs import _escaped
 from loom.errors import LoomError, NotAppliedError
@@ -230,8 +230,9 @@ def list_lines(rows: Sequence[Mapping[str, Any]]) -> list[str]:
     return out or ["No erasures."]
 
 
-def warning_lines(saved: Mapping[str, Any], path: str) -> list[str]:
-    """What an erasure of this saved preview leaves, printed before it is confirmed."""
+def warning_lines(saved: Mapping[str, Any], path: str, *, session: Sequence[str]) -> list[str]:
+    """What an erasure of this saved preview leaves, printed before it is confirmed.
+    `session` is the run's session options, which a printed command carries."""
     from loom.cli_erasure import _doc_line, ordered_documents
 
     answer = saved.get("answer") or {}
@@ -261,9 +262,10 @@ def warning_lines(saved: Mapping[str, Any], path: str) -> list[str]:
         )
         out += by_name[:NAME_ONLY_LINES]
         if (more := len(by_name) - NAME_ONLY_LINES) > 0:
+            words = ["loom", "erasure", "speaker", "preview", "--from-preview", path, "--json"]
             out.append(
                 f"{_plural(more, 'more name-only document', 'more name-only documents')}; see "
-                f"loom erasure speaker preview --from-preview {_escaped(path)} --json"
+                f"{cli_output.printed_command(words, session)}"
             )
     return out
 
@@ -334,7 +336,8 @@ def run_erase(args: argparse.Namespace, base_url: str | None) -> int:
         return 2
     except LoomError as e:
         return _refused(e)
-    if warnings := warning_lines(saved, path):
+    session = cli_output.session_words(args)
+    if warnings := warning_lines(saved, path, session=session):
         print("\n".join(warnings))
     confirmed = _confirmed(args)
     if confirmed is None:
@@ -347,25 +350,26 @@ def run_erase(args: argparse.Namespace, base_url: str | None) -> int:
         answer = asyncio.run(_erase(args, base_url, saved, requester))
     except LoomError as e:
         if e.detail.get("reason") == "preview_stale":
-            print(
-                f"{_STALE} Preview again: loom erasure speaker preview --from-preview "
-                f"{_escaped(path)} --save {_escaped(path)}",
-                file=sys.stderr,
-            )
+            preview = ["loom", "erasure", "speaker", "preview", "--from-preview", path]
+            again = cli_output.printed_command([*preview, "--save", path], session)
+            print(f"{_STALE} Preview again: {again}", file=sys.stderr)
             return 1
         return _refused(e)
-    erasure_id = _line(answer.get("erasure_id"))
-    words = [f"Erasure {erasure_id}"]
+    line = f"Erasure {_line(answer.get('erasure_id'))}"
     if args.reference:
-        words.append(f"({_line(args.reference)})")
+        line += f" ({_line(args.reference)})"
     if args.report:
-        words.append(f"for removal request {_line(args.report)}")
-    line = " ".join(words) + " started."
+        line += f" for removal request {_line(args.report)}"
+    line += " started."
     if not args.keep_preview:
         with contextlib.suppress(FileNotFoundError):
             os.remove(path)
         line += f" Deleted {_escaped(path)}."
-    print(f"{line} Follow it with: loom erasure status {erasure_id}")
+    status = cli_output.printed_command(
+        ["loom", "erasure", "status", str(answer.get("erasure_id") or "")], session
+    )
+    print(f"{line} Follow it with: {status}")
+    cli_output.print_notes(answer)
     return 0
 
 
@@ -401,9 +405,11 @@ def run_status(args: argparse.Namespace, base_url: str | None) -> int:
     if answer is None:
         print(f"loom erasure: no erasure {_line(args.erasure_id)} you can read", file=sys.stderr)
         return 1
-    print(
-        json.dumps(answer, indent=2, default=str) if args.json else "\n".join(status_lines(answer))
-    )
+    if args.json:
+        print(json.dumps(answer, indent=2, default=str))
+        return 0
+    print("\n".join(status_lines(answer)))
+    cli_output.print_notes(answer)
     return 0
 
 
@@ -426,6 +432,7 @@ def run_list(args: argparse.Namespace, base_url: str | None) -> int:
         print(json.dumps(answer, indent=2, default=str))
         return 0
     print("\n".join(list_lines(answer.get("rows") or [])))
+    cli_output.print_notes(answer)
     return 0
 
 

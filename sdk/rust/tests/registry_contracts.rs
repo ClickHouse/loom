@@ -9516,6 +9516,23 @@ fn requirement_record() {
     );
 }
 #[test]
+fn memory_set_aside() {
+    let value: clickhouse_loom::MemorySetAsideInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"agent\":\"sample\",\"memory_key\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::MemorySetAsideOutput = serde_json::from_str(
+        "{\"memory_key\":\"sample\",\"rows\":[],\"kind_state\":{\"kind\":\"requirement\"}}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["notes_settled"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.set_aside:notes_settled"
+    );
+}
+#[test]
 fn memory_demonstrate() {
     let value: clickhouse_loom::MemoryDemonstrateInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"query\":\"sample\"}")

@@ -14672,6 +14672,31 @@ type MemorySearchTraceOutput struct {
 	StaleDropped          *int64             `json:"stale_dropped,omitempty"`
 }
 
+// MemorySetAsideInput is the request to memory.set_aside.
+type MemorySetAsideInput struct {
+	Org       string           `json:"org"`
+	Namespace string           `json:"namespace"`
+	Agent     string           `json:"agent"`
+	UserID    *string          `json:"user_id,omitempty"`
+	SessionID *string          `json:"session_id,omitempty"`
+	MemoryKey string           `json:"memory_key"`
+	Reason    Optional[string] `json:"reason,omitempty"`
+	Note      *string          `json:"note,omitempty"`
+	Restore   *bool            `json:"restore,omitempty"`
+}
+
+// MemorySetAsideOutput is the response from memory.set_aside.
+type MemorySetAsideOutput struct {
+	IgnoredArgs  *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean   *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored     *bool              `json:"mirrored,omitempty"`
+	Degraded     *[]string          `json:"degraded,omitempty"`
+	MemoryKey    string             `json:"memory_key"`
+	Rows         []SetAsideRow      `json:"rows"`
+	KindState    KindState          `json:"kind_state"`
+	NotesSettled *[]SettledNote     `json:"notes_settled,omitempty"`
+}
+
 // MemorySetFromMessagesInput is the request to memory.set_from_messages.
 type MemorySetFromMessagesInput struct {
 	Org                    string                               `json:"org"`
@@ -20140,6 +20165,15 @@ type SetAside struct {
 	Reason string  `json:"reason"`
 	Note   *string `json:"note,omitempty"`
 	On     string  `json:"on"`
+}
+
+// SetAsideRow is a model used by Loom operations.
+type SetAsideRow struct {
+	MemoryID  string `json:"memory_id"`
+	Agent     string `json:"agent"`
+	UserID    string `json:"user_id"`
+	SessionID string `json:"session_id"`
+	Changed   bool   `json:"changed"`
 }
 
 // SettledNote is a model used by Loom operations.

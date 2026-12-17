@@ -320,6 +320,8 @@ _ACTS_AS_A_USER = [
     "memory.outcome",
     "memory.pin",
     "memory.set",
+    # A set-aside changes the caller's own rows: unresolved, it would act as user '-'.
+    "memory.set_aside",
     "memory.set_from_messages",
     "memory.touch",
     "memory.unlock",
@@ -995,6 +997,16 @@ def test_a_bounded_token_may_lift_its_own_lock_and_pin() -> None:
     # asks for the op's own role.
     for name in ("memory.lock", "memory.unlock", "memory.unpin", "ops.health"):
         gates.read_scope(OPERATIONS_BY_NAME[name], PINNED, SimpleNamespace(user_id="-"))
+
+
+def test_a_bounded_token_lists_draft_targets_and_cannot_draft_a_document() -> None:
+    """code.draft_doc writes the trunk's decisions, which no user filter bounds, into a
+    document every reader of the namespace reads: a bounded token is refused before the
+    handler. code.draft_targets reads the code index and the trunk's waiting drafts only."""
+    body = SimpleNamespace(user_id="-")
+    with pytest.raises(AuthInsufficientError):
+        gates.read_scope(OPERATIONS_BY_NAME["code.draft_doc"], PINNED, body)
+    gates.read_scope(OPERATIONS_BY_NAME["code.draft_targets"], PINNED, body)
 
 
 def test_every_code_op_is_classified_by_name() -> None:

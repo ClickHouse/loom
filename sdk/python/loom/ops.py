@@ -399,6 +399,7 @@ OpName = Literal[
     "memory.search_trace",
     "memory.search_trace_log",
     "memory.set",
+    "memory.set_aside",
     "memory.set_from_messages",
     "memory.stack",
     "memory.statuses",
@@ -945,6 +946,7 @@ OP_NAMES: tuple[str, ...] = (
     "memory.search_trace",
     "memory.search_trace_log",
     "memory.set",
+    "memory.set_aside",
     "memory.set_from_messages",
     "memory.stack",
     "memory.statuses",
@@ -5405,6 +5407,18 @@ OPS: dict[str, OpSpec] = {
         "stable",
         250,
         False,
+        False,
+    ),
+    "memory.set_aside": OpSpec(
+        "memory.set_aside",
+        "MemorySetAsideInput",
+        "MemorySetAsideBody",
+        "MemorySetAsideOutput",
+        True,
+        "writer",
+        "experimental",
+        900,
+        True,
         False,
     ),
     "memory.set_from_messages": OpSpec(
@@ -28149,6 +28163,45 @@ class SearchTraceLogRow(TypedDict, total=False):
     latency_ms: Required[int]
     run_id: Required[str]
     operation: NotRequired[str]
+
+
+class MemorySetAsideInput(TypedDict, total=False):
+    org: Required[str]
+    namespace: Required[str]
+    agent: Required[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    memory_key: Required[str]
+    reason: NotRequired[Optional[Literal["priority", "constraint", "scope", "premise", "other"]]]
+    note: NotRequired[str]
+    restore: NotRequired[bool]
+
+
+class MemorySetAsideBody(TypedDict, total=False):
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    memory_key: Required[str]
+    reason: NotRequired[Optional[Literal["priority", "constraint", "scope", "premise", "other"]]]
+    note: NotRequired[str]
+    restore: NotRequired[bool]
+
+
+class MemorySetAsideOutput(TypedDict, total=False):
+    memory_key: Required[str]
+    rows: Required[list["SetAsideRow"]]
+    kind_state: Required["KindState"]
+    notes_settled: NotRequired[list["SettledNote"]]
+
+
+class SetAsideRow(TypedDict, total=False):
+    memory_id: Required[str]
+    agent: Required[str]
+    user_id: Required[str]
+    session_id: Required[str]
+    changed: Required[bool]
 
 
 class MemorySetFromMessagesInput(TypedDict, total=False):
