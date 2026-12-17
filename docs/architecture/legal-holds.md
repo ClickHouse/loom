@@ -84,10 +84,12 @@ tag fails with `error_code` `legal_hold`, worded for any reader of the job's sta
 ## Fail closed
 
 When the holds of a namespace can't be read, every document of it is held. The ops answer
-503 `HOLDS_UNREADABLE` with nothing changed, except a move that meets it under one
-document's claims, which keeps the other documents it moved (`detail.moved`); the funnel
-refuses the tombstone the same way; the internal callers keep the document. A namespace
-with more than 200 active holds, which the server never writes, also reads as unreadable.
+503 `HOLDS_UNREADABLE` with nothing changed, except a move that meets it for one document,
+under that document's claims or when the erasures waiting on its address or on the one it
+would take can't be read: that document stays, and the call keeps the other documents it
+moved (`detail.moved`). The funnel refuses the tombstone the same way; the internal callers
+keep the document. A namespace with more than 200 active holds, which the server never
+writes, also reads as unreadable.
 
 ## What a hold defers
 

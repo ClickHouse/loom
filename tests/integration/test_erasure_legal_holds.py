@@ -413,6 +413,9 @@ async def test_a_document_an_erasure_waits_on_moves_only_after_the_release_leg(
 
     assert await _move(api.org, ns, to, mover, held) == (False, "erased")
     assert _protector(api, held) == f"human:{user}"
+    # The refused move leaves nothing of the document where it would have gone.
+    for table in ("loom.documents", "loom.chunks"):
+        assert _rows(ch_client, table, api.org, to, held) == 0, table
 
     assert await _leg(api.org, ns) == 1
     assert _protector(api, held) == "<erased>"

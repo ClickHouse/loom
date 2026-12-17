@@ -48,23 +48,30 @@ class _World:
         self.state[doc.namespace][doc.source_uri] = doc
         await self.ch.insert("loom.documents", [documents_repo.build_document_row(doc)])
 
+    async def active_hold(self, namespace: str, *, version: int = 1, state: str = "active") -> None:
+        """A hold on the document at `URI`."""
+        await self.ch.execute(
+            "INSERT INTO loom.legal_holds (org, namespace, hold_no, state, reason, targets,"
+            " placed_by, placed_at, version) VALUES ({org:String}, {ns:String}, 1,"
+            " {state:String}, 'Matter 14', [('document', {uri:String}, '')],"
+            " 'human:dana@acme.com', '2026-01-02 09:00:00', {v:UInt64})",
+            {"org": ORG, "ns": namespace, "state": state, "uri": URI, "v": version},
+        )
+
     async def released_hold(self, namespace: str) -> None:
         """A hold on the document at `URI`, placed and released since."""
-        for version, state in ((1, "active"), (2, "released")):
-            await self.ch.execute(
-                "INSERT INTO loom.legal_holds (org, namespace, hold_no, state, reason, targets,"
-                " placed_by, placed_at, version) VALUES ({org:String}, {ns:String}, 1,"
-                " {state:String}, 'Matter 14', [('document', {uri:String}, '')],"
-                " 'human:dana@acme.com', '2026-01-02 09:00:00', {v:UInt64})",
-                {"org": ORG, "ns": namespace, "state": state, "uri": URI, "v": version},
-            )
+        await self.active_hold(namespace)
+        await self.active_hold(namespace, version=2, state="released")
 
-    async def wait(self, namespace: str, scope_type: str, state: str = "waiting") -> None:
-        """The row of an erasure that skipped the held document at `URI` in `namespace`."""
+    async def wait(
+        self, namespace: str, scope_type: str, state: str = "waiting", *, version: int = 1
+    ) -> None:
+        """The row of an erasure that skipped the held document at `URI` in `namespace`,
+        or a later `version` of it."""
         await self.ch.execute(
             "INSERT INTO loom.erasure_hold_waits (org, namespace, erasure_id, source_uri,"
             " scope_type, hold_ids, state, version) VALUES ({org:String}, {ns:String},"
-            " {id:UUID}, {uri:String}, {scope:String}, [1], {state:String}, 1)",
+            " {id:UUID}, {uri:String}, {scope:String}, [1], {state:String}, {v:UInt64})",
             {
                 "org": ORG,
                 "ns": namespace,
@@ -72,6 +79,7 @@ class _World:
                 "uri": URI,
                 "scope": scope_type,
                 "state": state,
+                "v": version,
             },
         )
 
@@ -184,12 +192,32 @@ async def test_a_document_stays_out_of_an_address_a_namespace_erasure_waits_on(
     assert [d[:3] for d in await world.documents()] == [("src", 10, False)]
 
 
+async def test_a_document_stays_out_of_a_waiting_address_whose_hold_is_still_active(
+    world: _World,
+) -> None:
+    """The hold still keeps the deleted document at the address the moved one would take,
+    and the copy would keep its source tags, so no hold refuses the call: the erasure
+    waiting on that address does."""
+    tags = ["source:weekly"]
+    await world.put(_doc("src", user_id="bo", tags=tags))
+    there = _doc("dst", user_id="cy", version=5, superseded_at=datetime(2026, 2, 1), tags=tags)
+    await world.put(there)
+    await world.active_hold("dst")
+    await world.wait("dst", "namespace")
+
+    assert _answers(await _run()) == [(URI, False, "erased")]
+    assert [d[:3] for d in await world.documents()] == [("dst", 5, True), ("src", 10, False)]
+
+
 async def test_a_finished_wait_and_another_namespaces_wait_let_the_move_through(
     world: _World,
 ) -> None:
+    """The release leg writes `done` as a newer version of the waiting row: the read takes
+    the newest version of a row, so the finished wait refuses nothing."""
     await world.put(_doc("src", user_id="bo"))
     await world.released_hold("src")
-    await world.wait("src", "user_id", state="done")
+    await world.wait("src", "user_id")
+    await world.wait("src", "user_id", state="done", version=2)
     await world.wait("other", "user_id")
 
     assert _answers(await _run()) == [(URI, True, "")]

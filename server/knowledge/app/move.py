@@ -432,9 +432,13 @@ async def _claimed(
         # one or an earlier move's, already: read again before the source goes.
         erased = await _erasing(doc, arrived, dst, started)
         unchanged = not erased and await _head_is(doc)
-    except BaseException:  # a cancel too: a copy whose source stays live goes
+    except BaseException as e:  # a cancel too: a copy whose source stays live goes
         if copy is not None:
             await _take_back_held(copy)
+            # Unread waiting erasures count as one owed; of a cancel or another failure
+            # nothing says an erasure is owed, so it requests no reset.
+            if isinstance(e, HoldsUnreadableError):
+                await chunk_writes.reset_after_erasure(org, dst)
         raise
     if erased or not unchanged:
         # Taken back before the delete: the document stays where it was.
@@ -837,19 +841,17 @@ async def _erasing(doc: DocumentRow, arrived: int, dst: str, started: int) -> bo
     """Whether an unfinished erasure may reach the document where it is (unfinished when
     its text was written there, `arrived`) or the place it goes (unfinished when the move
     `started`), as `knowledge.restore` reads the ledger, or an erasure waits on either
-    address (`legal_holds.erasure_owed`). A legal hold's release leg runs a waiting
-    erasure at the address alone: a copy carried away keeps what the leg rewrites, and a
-    document brought there is deleted with what the leg deletes. HoldsUnreadableError when
-    the waiting erasures cannot be read."""
+    address (`legal_holds.erasure_owed`, one read for both). A legal hold's release leg
+    runs a waiting erasure at the address alone: a copy carried away keeps what the leg
+    rewrites, and a document brought there is deleted with what the leg deletes.
+    HoldsUnreadableError when the waiting erasures cannot be read."""
     for ns, since in ((doc.namespace, arrived), (dst, started)):
         rows = await ledger_reads.unfinished_reaching(
             doc.org, ns, doc.user_id, since, ledger_reads.LEDGER_CLOCK_MARGIN_S
         )
         if any(may_cover_documents(str(r["scope_type"]), str(r["scope_value"]), ns) for r in rows):
             return True
-        try:
-            if await legal_holds.erasure_owed(doc.org, ns, [doc.source_uri]):
-                return True
-        except HoldsUnreadable as e:
-            raise HoldsUnreadableError(unreadable_message("move")) from e
-    return False
+    try:
+        return bool(await legal_holds.erasure_owed(doc.org, [doc.namespace, dst], [doc.source_uri]))
+    except HoldsUnreadable as e:
+        raise HoldsUnreadableError(unreadable_message("move")) from e

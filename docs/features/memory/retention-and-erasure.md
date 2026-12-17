@@ -1375,9 +1375,9 @@ the others. A hold's `waiting_erasures`, and a document's `waiting_erasure` in `
 the erasures waiting on it; a release's `would_run.erasures` names those it lets finish.
 Once no hold keeps a document, the `knowledge_source_governance` worker runs the rest of
 its erasure for it within 15 minutes, and the erasure's `waiting_on_holds` empties. Until
-it has, `knowledge.move` answers `erased` for the document, and for one that would take
-its address from another namespace. While a hold may still be skipped by an older
-server during an upgrade, an `erasure.request`
+it has, `knowledge.move` answers `erased` for the document unless a hold refuses the call
+first (423), and for one that would take its address from another namespace. While a hold
+may still be skipped by an older server during an upgrade, an `erasure.request`
 whose scope holds a held document answers 503 `OVERLOADED`; a hold Loom cannot read
 answers 503 `HOLDS_UNREADABLE`, with nothing recorded. An original no document names stays
 in a held namespace through the erasure, and leaves with the first original-blob GC after

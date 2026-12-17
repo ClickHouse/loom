@@ -5040,10 +5040,10 @@ words count what moved, and every other document it moved stays moved, named in
 An erasure that skipped a held document waits on its address
 ([erasures](./memory/retention-and-erasure.md#legal-holds)). Once no hold keeps the
 document, the erasure runs for it within 15 minutes; until it has, `knowledge.move`
-answers `erased` for that document and for one that would take its address from another
-namespace, and each stays where it was. When the waiting erasures can't be read, the
-move answers 503 `HOLDS_UNREADABLE` for that document alone, with the documents it moved
-in `detail.moved`.
+answers `erased` for that document unless a hold refuses the call first (423), and for
+one that would take its address from another namespace, and each stays where it was. When
+the waiting erasures can't be read, the move answers 503 `HOLDS_UNREADABLE` for that
+document alone, with the documents it moved in `detail.moved`.
 
 ## Collection document counts
 
