@@ -778,16 +778,19 @@ async def test_a_session_run_after_the_backup_runs_again_over_an_earlier_complet
 ) -> None:
     """A session saga completes, a turn lands, and the backup is taken. A run of the saga
     again after it, as the recovery worker's resume of a row it listed before the
-    completion, deletes the turn: its census is later than the point. The copy reads the
-    saga completed before the point and holds the turn, so the apply runs every step,
-    which deletes it. Applied again, the record issues nothing, and a turn written to the
-    copy since stays."""
+    completion, deletes the turn: its census is later than the point by more than the
+    clocks' skew. The copy reads the saga completed before the point and holds the turn,
+    so the apply runs every step, which deletes it. Applied again, the record issues
+    nothing, and a turn written to the copy since stays. Within the skew of the point, no
+    clock tells the turn from one written after that census: the apply runs no step and
+    exits 3 while the copy holds it."""
     from server.cli import restore_carry
     from server.core import instances
     from server.erasure.api.erasure import ErasureRequestInput
     from server.erasure.app import saga
     from server.knowledge.store import connected_accounts
     from server.memory.domain.provenance import cli_actor, pipeline_actor
+    from server.storage.retention_state import CLOCK_MARGIN_S
 
     async def no_worker_ran(ch: Any = None) -> int:
         return 0
@@ -837,6 +840,7 @@ async def test_a_session_run_after_the_backup_runs_again_over_an_earlier_complet
     point = datetime.now(UTC).replace(microsecond=0)
     await asyncio.sleep(1.1)  # the backup starts after the point's second
     backup = {t: _rows(ch_client, o.org, t) for t in _TABLES}
+    await asyncio.sleep(CLOCK_MARGIN_S)  # the run's census is past the skew of the point
     await run(started=False)
     assert turns() == []
     _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
@@ -844,7 +848,8 @@ async def test_a_session_run_after_the_backup_runs_again_over_an_earlier_complet
     assert await restore_carry.export(store, record, orgs={o.org}) == 0
     entries = [json.loads(line) for line in record.read_text().splitlines()[1:]]
     (carried,) = [e for e in entries if e["kind"] == "erasure" and e["id"] == erasure_id]
-    assert datetime.fromisoformat(carried["verified_at"]) > point, carried
+    census = datetime.fromisoformat(carried["verified_at"])
+    assert census > point + timedelta(seconds=CLOCK_MARGIN_S), carried
 
     for t, rows in backup.items():
         ch_client.command(f"DELETE FROM loom.{t} WHERE org = {{o:String}}", parameters={"o": o.org})
@@ -852,15 +857,20 @@ async def test_a_session_run_after_the_backup_runs_again_over_an_earlier_complet
             ch_client.insert(f"loom.{t}", rows.result_rows, column_names=rows.column_names)
     assert turns() == ["m-between"]
 
-    async def applied() -> str:
+    async def applied(at: datetime, rc: int = 0) -> str:
         with pipeline_actor(cli_actor("restore-carry")):
-            assert await restore_carry.apply_record(record, point, apply=True, ch=store) == 0
+            assert await restore_carry.apply_record(record, at, apply=True, ch=store) == rc
         out = capsys.readouterr().out
         (line,) = [x for x in out.splitlines() if f" erasure {erasure_id} " in x]
         return line
 
-    assert ": issued, residue 0" in await applied()
+    # A point within the skew of the census, still after the first run: the copy's census
+    # counts the turn, which no step deletes.
+    near = census.replace(microsecond=0) - timedelta(seconds=2)
+    assert ": not carried: its last census is within" in await applied(near, rc=3)
+    assert turns() == ["m-between"]
+    assert ": issued, residue 0" in await applied(point)
     assert turns() == []
     turn("m-copy")
-    assert (await applied()).endswith(": skipped: completed in the copy by an earlier apply")
+    assert (await applied(point)).endswith(": skipped: completed in the copy by an earlier apply")
     assert turns() == ["m-copy"]
