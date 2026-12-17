@@ -137,17 +137,23 @@ class SeedCopyMixin(CodeRepoBase):
             out.append(int(row["v"] or 0) if row else 0)
         return tuple(out)
 
-    async def seed_discard(self, org: str, ns: str) -> int:
+    async def seed_discard(self, org: str, ns: str, *, max_version: int | None = None) -> int:
         """Tombstone every live row of `ns` in the tables a build from a base copies:
         a copy that did not hold is discarded before the next one, so no row the base
-        dropped in between stays live. Returns the rows tombstoned."""
+        dropped in between stays live. With `max_version` (the version the copy landed
+        at) only rows at or below it go: a row a newer build wrote after that mark is
+        not the discard's to tombstone, whatever table the loop has reached by then.
+        Returns the rows tombstoned."""
         total = 0
         for t in seed_tables():
-            params = {"org": org, "ns": ns, "v": version_now()}
+            params: dict[str, object] = {"org": org, "ns": ns, "v": version_now()}
             inner = (
                 f"SELECT * FROM {t.table} FINAL WHERE org = {{org:String}}"
                 " AND namespace = {ns:String} AND tombstoned_at IS NULL"
             )
+            if max_version is not None:
+                inner += " AND version <= {maxv:UInt64}"
+                params["maxv"] = int(max_version)
             row = await self._ch.query_one(f"SELECT count() AS n FROM ({inner})", params)
             n = int(row["n"]) if row else 0
             if n:

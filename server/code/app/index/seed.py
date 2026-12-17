@@ -199,6 +199,27 @@ async def build_step(
         return {"done": 0, "total": 0, "stage": "indexing", "partial": True}
 
 
+async def _repair_stale_head(repo: Any, org: str, ns: str, observed_epoch: str) -> None:
+    """A rewind that died between its advance to `heal` and its clear left the branch
+    readable at the old head while the heal rewrites its rows: the next pass sees
+    `heal` at the new head, skips the rewind, and would index under a live watermark.
+    Repair what the crash left: the stale head goes before any heal write, under the
+    same ownership discipline the rewind's clear holds."""
+    if not await repo.get_state(org, ns, "git_head"):
+        return
+
+    async def _hold_heal() -> None:
+        now = await seed_state.read(org, ns)
+        if (
+            now is None
+            or str(now.body.get("phase") or "") != HEAL
+            or seed_state.generation(now)[0] != observed_epoch
+        ):
+            raise seed_state.SeedMoved(f"{ns}: the heal was ended while it was clearing")
+
+    await _clear_watermark(repo, org, ns, hold_ownership=_hold_heal)
+
+
 async def _build_step(
     cfg: Any,
     repo: Any,
@@ -269,6 +290,8 @@ async def _build_step(
 
         await _clear_watermark(repo, org, ns, hold_ownership=_hold_rewind)
         phase, detail = HEAL, {"base": base_ns, "head": head}
+    elif phase == HEAL:
+        await _repair_stale_head(repo, org, ns, observed_epoch)
     if phase == COPY:
         copied = await _copy_phase(repo, cfg, base_ns, epoch=observed_epoch)
         if copied is not None:
@@ -276,6 +299,8 @@ async def _build_step(
         phase, detail = HEAL, {"base": base_ns}
     if phase == HEAL:
         owed = await _heal_phase(repo, cfg, head, detail, result, stop_after)
+        if owed is None:
+            return None
         if owed:
             return await _progress(repo, cfg, HEAL, base_ns, partial=True, owed=owed)
         phase, detail = EDGES, {"base": base_ns}
@@ -453,7 +478,14 @@ async def _give_up(
             # published a full build between them must not have its rows discarded
             # either — the whole discard is serialized with publication.
             await _hold()
-            await repo.seed_discard(cfg.org, cfg.namespace)
+            # The discard is bounded to the copy's own rows: the version the copy
+            # landed at, recorded in the document the ownership recheck just confirmed
+            # — a constant of that generation, not a live read with a window of its
+            # own. A poller paused between two tables returns to a full build a second
+            # pass published meanwhile; those rows landed above the mark, so the
+            # delete's own filter never selects them, table by table.
+            copy_mark = int(have.get("copy_mark") or 0)
+            await repo.seed_discard(cfg.org, cfg.namespace, max_version=copy_mark or None)
     await _drop_carried(repo, cfg, hold_ownership=_hold)
     # The document ends with the seed, the copy's mark and the carried marker gone: the
     # rows they named are, and the next copy writes its own mark before the edge pass reads
@@ -838,13 +870,13 @@ async def _heal_phase(
     detail: dict[str, Any],
     result: Any,
     stop_after: float | None,
-) -> int:
+) -> int | None:
     """Heal the copied manifest at the branch head, a batch at a time until nothing is
     owed or `stop_after` passes; returns the paths still owed, counting those whose
     dependents step is still recorded (a call that died before it, or whose step
-    failed, left them). A file the heal could not index keeps its error row and loses
-    the copy's payload for it, so the branch does not serve the base's chunks under its
-    own head."""
+    failed, left them), or None when dropped dependents work took the full build. A
+    file the heal could not index keeps its error row and loses the copy's payload for
+    it, so the branch does not serve the base's chunks under its own head."""
     import server.code.app.index.reconcile as reconcile
     from server.code.app.index.reconcile import find_stale_paths
 
@@ -911,9 +943,23 @@ async def _heal_phase(
             break
         if stop_after is not None and time.monotonic() >= stop_after:
             break
-        attempted, refused = await _heal_batch(
+        attempted, refused, dropped = await _heal_batch(
             repo, cfg, head, (stale, missing, gone), record, result, stop_after
         )
+        if dropped:
+            # The dependents step overflowed the queue and DROPPED paths the EDGES
+            # pass will never revisit (their rows are not newer than the copy mark,
+            # and the settled owed record no longer names them): a dropped caller
+            # keeps a stale edge. The full build loses no path — take it, as a full
+            # queue does.
+            await _give_up(
+                repo,
+                cfg,
+                "the dependents queue is full",
+                expect=(HEAL,),
+                epoch=str((await seed_state.body(cfg.org, cfg.namespace)).get("epoch") or ""),
+            )
+            return None
         for p in attempted:
             tries[p] = tries.get(p, 0) + 1
         unindexable.update(refused)
@@ -1013,7 +1059,7 @@ async def _heal_batch(
     owed: dict[str, Any],
     result: Any,
     stop_after: float | None,
-) -> tuple[list[str], dict[str, str]]:
+) -> tuple[list[str], dict[str, str], int]:
     """One batch of `code_bootstrap_files_per_pass` paths (`paths`: the stale, the
     missing and the gone): re-index the stale ones, index the missing ones, retire the
     gone ones, then re-resolve their dependents and those `owed` already holds. Each
@@ -1104,7 +1150,7 @@ async def _heal_batch(
     retire = gone[: max(0, budget - took)]
     await reconcile.owe_dependents(repo, cfg, owed, retire)
     await _retire_payload(repo, cfg, retire)
-    await reconcile.resolve_owed_dependents(
+    deps = await reconcile.resolve_owed_dependents(
         repo,
         cfg,
         head,
@@ -1116,7 +1162,7 @@ async def _heal_batch(
     attempted = (
         stale[: healed.attempted] + list(missing)[: backfilled.attempted if backfilled else 0]
     )
-    return attempted, refused
+    return attempted, refused, (deps.dropped if deps is not None else 0)
 
 
 async def _edges_phase(
@@ -1292,13 +1338,23 @@ async def _finish(repo: Any, cfg: Any, head: str, base_ns: str) -> dict[str, Any
     released)."""
     from server.code.app.index.bootstrap import finish_first_index
 
+    # The document as this finish found it, read before any await of the publication:
+    # a pass paused inside `file_identities` returns to a document another build
+    # rewound and walked back to this phase, and that document is not its to take.
+    observed = await seed_state.read(cfg.org, cfg.namespace)
+    reserved_observed = seed_state.generation(observed) if observed is not None else ("", -1)
     files = len(await repo.file_identities(cfg.org, cfg.namespace))
     # The head is written next by `finish_first_index(..., seeded=True)`, which records
     # `git_head` with detail `seeded`; `id_seed.refresh` completes the `finish` document
     # when that head matches the one it recorded.
     epoch = str((await seed_state.body(cfg.org, cfg.namespace)).get("epoch") or "")
     rev = await seed_state.advance(
-        cfg.org, cfg.namespace, FINISH, expect=(DEPENDENTS, FINISH), head=head
+        cfg.org,
+        cfg.namespace,
+        FINISH,
+        expect=(DEPENDENTS, FINISH),
+        head=head,
+        expect_generation=reserved_observed,
     )
     # The reservation of this publication: the exact FINISH revision and head. A
     # rewind that advances the document to `heal` for a newer head moves the
@@ -1337,6 +1393,12 @@ async def _finish(repo: Any, cfg: Any, head: str, base_ns: str) -> dict[str, Any
     stage = await finish_first_index(
         repo, cfg.org, cfg.namespace, head, files, seeded=True, hold_ownership=_hold_publication
     )
+    # The version and detail this finish's watermark write landed at: the undo's clear
+    # pins both, so a rewind and a later publication of the SAME head — a row this
+    # finish never wrote, at a newer version and under the full build's own detail —
+    # survives the delayed undo. A pause inside the publication itself (after its
+    # watermark write, before this read) would otherwise pin the REPUBLISH's version.
+    _, head_version = await repo.get_state_row(cfg.org, cfg.namespace, "git_head")
     try:
         await seed_state.complete(
             cfg.org, cfg.namespace, expect_generation=reserved, built_from=base_ns
@@ -1358,8 +1420,16 @@ async def _finish(repo: Any, cfg: Any, head: str, base_ns: str) -> dict[str, Any
         # A rewind moved the document while the watermark was being written: this
         # finish wrote its head over the rewind's cleared watermark, and readers would
         # see the partial newer build at this head. Undo only what this finish wrote:
-        # the clear is a compare-and-delete on this finish's own head, so a head a
-        # newer build published after the completion failed is left standing.
-        await repo.clear_state_if(cfg.org, cfg.namespace, "git_head", head)
+        # the clear is a compare-and-delete on this finish's own head AND the version
+        # its write landed at, so a head a newer build published after the completion
+        # failed — even the same head, republished — is left standing.
+        await repo.clear_state_if(
+            cfg.org,
+            cfg.namespace,
+            "git_head",
+            head,
+            expect_version=head_version,
+            expect_detail="seeded",
+        )
         raise
     return {"done": files, "total": files, "stage": stage}

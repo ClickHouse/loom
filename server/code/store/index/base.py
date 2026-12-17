@@ -482,6 +482,7 @@ class CodeRepoBase:
         value: str,
         detail: str = "",
         expect_version: int | None = None,
+        expect_detail: str | None = None,
     ) -> bool:
         """Write the `key` row only while it still reads `expect`, at a version past its
         newest row; True when this write's row landed. The filter is the INSERT's own
@@ -493,10 +494,13 @@ class CodeRepoBase:
         string. With `expect_version` (from `get_state_row`) the filter also pins the
         row's version: a row rewritten with the same value since the read no longer
         matches, so a same-value write by a resumed pass cannot clear what another pass
-        legitimately wrote. The read-back only reports whether this write's row landed
-        (its own version, its own value, its own detail: a lagging same-value row — of
-        another detail, or of this one written by the pass this filter refused — is not
-        read as ours); the write's own filter never reads."""
+        legitimately wrote. With `expect_detail` the filter also pins the row's detail:
+        a same-value row of another detail — a full build republishing the same head
+        under its own detail — is not the caller's row either. The read-back only
+        reports whether this write's row landed (its own version, its own value, its
+        own detail: a lagging same-value row — of another detail, or of this one
+        written by the pass this filter refused — is not read as ours); the write's
+        own filter never reads."""
         version = await next_version(
             self._ch, "loom.code_index_state", {"org": org, "namespace": ns, "state_key": key}
         )
@@ -514,6 +518,12 @@ class CodeRepoBase:
                     f"WHERE {key_where} LIMIT 1), 0) = {{expect_version:UInt64}}"
                     if expect_version is not None
                     else ""
+                )
+                + (
+                    f" AND ifNull((SELECT detail FROM loom.code_index_state FINAL "
+                    f"WHERE {key_where} LIMIT 1), '') = {{expect_detail:String}}"
+                    if expect_detail is not None
+                    else ""
                 ),
                 params={
                     "org": org,
@@ -524,6 +534,7 @@ class CodeRepoBase:
                     "v": version,
                     "expect": expect,
                     **({"expect_version": expect_version} if expect_version is not None else {}),
+                    **({"expect_detail": expect_detail} if expect_detail is not None else {}),
                 },
             )
             row = await self._ch.query_one(
@@ -541,14 +552,34 @@ class CodeRepoBase:
             )
         return row is not None and int(row["v"]) >= version
 
-    async def clear_state_if(self, org: str, ns: str, key: str, expect: str) -> None:
+    async def clear_state_if(
+        self,
+        org: str,
+        ns: str,
+        key: str,
+        expect: str,
+        expect_version: int | None = None,
+        expect_detail: str | None = None,
+    ) -> None:
         """Clear the `key` row while it still reads `expect`: the conditional clear a
         delayed pass uses to return a watermark it read. The clear writes the empty
         value through `set_state_if` — the same conditional single-statement write, one
         newest row per key, no lightweight delete whose merge the reader would have to
         wait for. A value written after that read is another pass's watermark, and its
-        newest row no longer matches the write's filter, so it stands."""
-        await self.set_state_if(org, ns, key, expect, "")
+        newest row no longer matches the write's filter, so it stands. With
+        `expect_version` (the version the caller's own write landed at) even a
+        republished SAME value is refused: the later row carries a newer version; with
+        `expect_detail` (the detail the caller's own write landed at) a republished
+        same value under another detail is refused even at a matching version."""
+        await self.set_state_if(
+            org,
+            ns,
+            key,
+            expect,
+            "",
+            expect_version=expect_version,
+            expect_detail=expect_detail,
+        )
 
     async def rewrite_state(
         self, org: str, ns: str, key: str, value: str, detail: str = ""

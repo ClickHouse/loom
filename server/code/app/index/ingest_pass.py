@@ -484,7 +484,19 @@ async def _bootstrap_leg(plan: RepoPass, result: CodeIngestResult, budget: PassB
             # published a newer head while this plan waited, the old plan's slice at
             # its own head would clear the inherited seed and replace that build.
             published = await plan.repo.get_state(plan.cfg.org, plan.cfg.namespace, "git_head")
-            if published and published != plan.head:
+            # A published head at this plan's own head is no fallthrough either when
+            # the seed document says a seeded build finished here: `built_from` is
+            # that finish's completion marker, and the fallback's `index_slice` would
+            # clear the inherited seed and rewrite the copied chunks under the branch
+            # name. A give-up (`full`) or a plain bootstrap leaves the replay to the
+            # fallback, as crash recovery wants.
+            same_head_finish = False
+            if published and published == plan.head:
+                from server.code.app.index import seed_state
+
+                body = await seed_state.body(plan.cfg.org, plan.cfg.namespace)
+                same_head_finish = bool(str(body.get("built_from") or ""))
+            if published and (published != plan.head or same_head_finish):
                 logger.info(
                     "code_ingest: %s: a newer build published while this plan waited; "
                     "the slice at %s is dropped",
