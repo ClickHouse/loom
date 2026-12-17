@@ -292,6 +292,39 @@ def test_a_caller_who_gets_the_grant_back_gets_the_stored_answer(
 
 
 @_TRANSPORTS
+@pytest.mark.parametrize(
+    ("unverified", "answer", "namespace"), [(1, _FOUND, "n"), (2, _MISSING, "-")]
+)
+def test_a_repeat_whose_check_cannot_be_verified_is_not_served_and_is_the_servers(
+    served: _Served,
+    monkeypatch: pytest.MonkeyPatch,
+    unverified: int,
+    answer: dict[str, bool],
+    namespace: str,
+    transport: str,
+) -> None:
+    """Fails when a keyed call by id is served the stored answer although the check of
+    the namespace it records could not be verified (a read it needs failed), or when that
+    call, which runs as one sent with no key, is not filed as the server's: the failed
+    read decided that the stored answer was not served, whether the handler's own check
+    was then verified or could not be verified either."""
+    key = f"key-{transport}"
+    assert _answer(served, served.env.by_id, _UPDATE, transport, key) == (_FOUND, False)
+    row_reach, asked = authz.row_reach, []
+
+    async def _unreadable_at_first(org: str, namespace: str, *args: Any) -> bool | None:
+        asked.append(namespace)
+        return None if len(asked) <= unverified else await row_reach(org, namespace, *args)
+
+    monkeypatch.setattr(authz, "row_reach", _unreadable_at_first)
+    _, lookups, rows, _ = _left(served)
+    assert _answer(served, served.env.by_id, _UPDATE, transport, key) == (answer, False)
+    assert (asked, served.lookups[lookups:]) == (["n", "n"], [_MID])
+    (row,) = served.rows[rows:]
+    assert (row.success, row.status_class, row.namespace) == (True, "server", namespace)
+
+
+@_TRANSPORTS
 def test_an_answer_that_records_nothing_is_not_served_for_an_op_by_id(
     served: _Served, transport: str
 ) -> None:
