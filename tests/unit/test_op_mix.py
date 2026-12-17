@@ -25,6 +25,7 @@ def test_classify_verbs() -> None:
     assert op_mix.classify("memory.set_from_messages") == "create"
     assert op_mix.classify("memory.get") == "read"
     assert op_mix.classify("memory.ask") == "read"
+    assert op_mix.classify("memory.suggestions") == "read"
     assert op_mix.classify("memory.update_by_id") == "update"
     assert op_mix.classify("memory.update") == "update"
     assert op_mix.classify("memory.link") == "annotate"

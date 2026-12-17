@@ -140,42 +140,51 @@ async def _require_admin(org: str, namespace: str | None, field: str, refusal: s
     return namespace
 
 
-async def _document_match(input: AuditListInput) -> tuple[list[str], list[str]] | None:
-    """The (address hashes, addresses) a document check matches rows on; None when the
-    call sends none. `document` takes every address the value may name a stored document
-    by; `document_source` with `document_day` the hashes of that source's documents the
-    day's `.removed` and `.deferred` rows name, ([], []) when there are none. A blank
-    value is refused: read as no filter, it would answer every row as the check."""
+async def _document_check(input: AuditListInput) -> str | None:
+    """The namespace a document check names, once its fields are valid and the caller is
+    that namespace's admin; None when the call sends no document field. Reads no store:
+    `_document_match` does, once the namespace's history rules were asked. A blank value
+    is refused: read as no filter, it would answer every row as the check."""
     by_day = input.document_source is not None or input.document_day is not None
     if input.document is not None:
         if not input.document.strip():
             raise ValidationError("document: give the document's address or a link to it")
         if by_day:
             raise ValidationError("document: send it alone, or document_source with document_day")
-        ns = await _require_admin(
+        return await _require_admin(
             input.org,
             input.namespace,
             "document",
             "Checking a document's deletion record needs a namespace admin.",
         )
-        slack = is_slack_message_link(input.document)
-        teams = await sources.slack_team_ids(input.org, ns) if slack else ()
-        addresses = document_addresses(input.document, slack_team_ids=teams)
-        return [address_sha256(a) for a in addresses], addresses
     if not by_day:
         return None
     if input.document_source is None or input.document_day is None:
         raise ValidationError("document_source and document_day: send both")
-    # Stored lower-case, as every source op reads the name it is given.
-    source = normalize_name(input.document_source)
-    if not source:
+    if not normalize_name(input.document_source):
         raise ValidationError("document_source: give the source's name")
-    ns = await _require_admin(
+    return await _require_admin(
         input.org,
         input.namespace,
         "document_source",
         "Checking a source's deletions needs a namespace admin.",
     )
+
+
+async def _document_match(input: AuditListInput, ns: str) -> tuple[list[str], list[str]]:
+    """The (address hashes, addresses) the document check of namespace `ns` matches rows
+    on, for a call `_document_check` admitted. `document` takes every address the value
+    may name a stored document by; `document_source` with `document_day` the hashes of
+    that source's documents the day's `.removed` and `.deferred` rows name, ([], [])
+    when there are none."""
+    if input.document is not None:
+        slack = is_slack_message_link(input.document)
+        teams = await sources.slack_team_ids(input.org, ns) if slack else ()
+        addresses = document_addresses(input.document, slack_team_ids=teams)
+        return [address_sha256(a) for a in addresses], addresses
+    assert input.document_source is not None and input.document_day is not None
+    # Stored lower-case, as every source op reads the name it is given.
+    source = normalize_name(input.document_source)
     hashes = await audit_repo.removed_on_day(
         input.org, ns, source, input.document_day, limit=MAX_DAY_DOCUMENTS
     )
@@ -183,8 +192,7 @@ async def _document_match(input: AuditListInput) -> tuple[list[str], list[str]] 
 
 
 async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
-    document = await _document_match(input)
-    matched = document[0] if document is not None else None
+    checked = await _document_check(input)
     ch = get_client()
     scope_where = ""
     params: dict[str, Any] = {}
@@ -210,6 +218,9 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
             return AuditListOutput(rows=[], next_cursor=None)
         scope_where = scope.where
         params.update(scope.params)
+    # Read after the scope gate: a call a history rule refuses reads no store.
+    document = await _document_match(input, checked) if checked is not None else None
+    matched = document[0] if document is not None else None
     if document == ([], []):
         # No document the day names; after the scope gate, which notes the read.
         return AuditListOutput(rows=[], next_cursor=None, document_sha256s=[])
