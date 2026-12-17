@@ -825,10 +825,11 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   told by the hash of its value that its refusal holds; once a redaction replaced that
   value, any such tombstone in a scope with a point refusal is read as a delete, unless
   it is the tombstone `memory.move` wrote of the key it moved, whose row names the row it
-  moved to (`duplicate_of`), and that row, followed through each later move in its
-  namespace, is a live head the store still serves: a copy from before the move keeps the
-  key. A delete of a duplicate, or of the redirect a move left, keeps the row's
-  `duplicate_of` and reads as a delete. One whose row leads to no live head, deleted or
+  moved to (`duplicate_of`) where the version below it names none or another, and that
+  row, followed through each later move or deleted redirect in its namespace, leads to a
+  live head the store still serves: a copy from before the move keeps the key. A delete
+  of a duplicate, or of the redirect a move left, whatever its status since, keeps the
+  row's `duplicate_of` on both versions and reads as a delete. One whose row leads to no live head, deleted or
   gone, is read as a delete. A redaction of a version whose key's head moved compares the
   copy's head with the live head the move leads to.
   It holds each redaction, the live blacklist patterns, the completed erasures
@@ -963,9 +964,10 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   checkpoint the backup copied, whose census would count those turns and run the steps
   again. When the receipt or the completed row is not written, the apply fails the entry:
   run it again before starting the deployment. A receipt the recovery worker writes from
-  the apply's checkpoint once the deployment runs is not the apply's own, so it closes
-  none of the starts the backup copied: a later export refuses a session the backup
-  caught mid-run until a request of it completes 7 days after that start. The apply writes a checkpoint of every step
+  the apply's checkpoint once the deployment runs is not the apply's own: it closes a
+  start the backup copied only as another run's receipt would, so a later export refuses
+  a session the backup caught mid-run until a request of it completes 7 days after that
+  start. The apply writes a checkpoint of every step
   that carries the census time before the receipt, so a run of the saga from that
   checkpoint while it is the saga's latest row, as the recovery worker's once the
   deployment starts, writes the receipt and the completed row and runs no step, whatever

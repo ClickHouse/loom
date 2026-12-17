@@ -195,6 +195,7 @@ def _store(
         "ended": 1,
         "ended_at": "2000-01-01 00:00:03.000",
         "moved_to": "",
+        "moved_at": 0,
     }
     ch.on("redacted_at IS NOT NULL", [redacted])
     ch.on("GROUP BY namespace, mid, v", kept or [])
@@ -2410,7 +2411,7 @@ def test_the_export_refuses_a_session_erasure_no_receipt_follows(
     assert (
         "session erasures have a start that neither the erasure.completed audit row of its own "
         "run, its erasure.failed row followed by a receipt whose census is more than a minute "
-        "after it, nor a receipt of an apply closes" in err
+        "after it, nor a receipt the apply wrote in its own process closes" in err
     )
     started = (
         "started 2000-01-01T00:00:05+00:00, closed by a receipt from 2000-01-08T00:00:05+00:00"
@@ -3555,13 +3556,13 @@ def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows(
     earlier one, one before then, or another org's does not, and another scope's start is
     no session's. A run again writes another start, which only its own receipt after it
     closes, or another request's from 7 days after it. A start that names its run is
-    closed by that run's receipt, by its failed row once a receipt names a census more
-    than the clocks' skew after that row, or by a receipt the apply wrote in its own
-    process after it, and by no other run's receipt, whatever its census: a run paused
-    after its start may delete after that census. One that names no run, an older build's, is closed by a receipt
-    that names none no later than its census, or by one whose census is later than the
-    start by more than the clocks' skew. A start row as a request writes it is read the
-    same way."""
+    closed by that run's receipt, by its failed row once a receipt names a census more than
+    the clocks' skew after that row, or by a receipt the apply wrote in its own process
+    after it, and by no other run's receipt, whatever its census: a run paused after its
+    start may delete after that census. One that names no run, an older build's, is closed
+    by a receipt that names none no later than its census, or by one whose census is later
+    than the start by more than the clocks' skew. A start row as a request writes it is read
+    the same way."""
     from server.erasure.api.erasure import ErasureRequestInput
     from server.erasure.app import saga
     from server.erasure.app.ledger_reads import CENSUS_AFTER_START_S
@@ -4146,9 +4147,11 @@ def test_a_key_moved_to_a_live_row_is_kept_through_its_redacted_tombstone(
     the move's tombstone too: a backup from before the move holds k6 v2 as the only copy
     of the text the store serves at k6-new. The export carries no delete of k6, and the
     redaction of v2 compares a copy's head with k6-new, which serves its text: the copy
-    keeps the value. k7 moved twice, through a row that moved again, to a live head: the same.
-    k8 moved to a row deleted since, and k9 was a duplicate the writer deleted: their
-    redactions have no head that serves the text, and scrub a copy's."""
+    keeps the value. k7 moved to a row whose redirect, which a later move left, was deleted
+    since: the later move's destination is live, and the same holds. k8 moved to a row
+    deleted since, and k9 was a duplicate the writer deleted, whose version below names
+    the same canonical: their redactions have no head that serves the text, and scrub a
+    copy's."""
     from server.cli import instance_export
     from server.memory.domain.redaction_lineage import REDACTED_VALUE
     from tests.unit import clickhouse_local
@@ -4171,14 +4174,22 @@ def test_a_key_moved_to_a_live_row_is_kept_through_its_redacted_tombstone(
     scrubbed = moved_off("k6", _M, dest)
     versions = [_version_row("ns1", "k6", _M, 2, s, **mark), scrubbed]
     versions += [_version_row("ns1", k, m, 2, s, **mark) for k, m in (("k7", m7), ("k8", m8))]
-    versions.append(_version_row("ns1", "k9", m9, 2, s, **mark))
+    duplicate = {"status": "duplicate", "duplicate_of": dest}
+    versions.append(_version_row("ns1", "k9", m9, 2, s, **mark, **duplicate))
     heads = [
         scrubbed,
         moved_off("k7", m7, hop),
         moved_off("k8", m8, gone),
         moved_off("k9", m9, dest, status="duplicate"),
         _version_row(
-            "ns1", "k7-a", hop, 1, s, tombstoned_at="2026-01-01 00:00:01", duplicate_of=last
+            "ns1",
+            "k7-a",
+            hop,
+            1,
+            s,
+            tombstoned_at="2026-01-01 00:00:01",
+            duplicate_of=last,
+            status="duplicate",
         ),
         _version_row("ns1", "k7-b", last, 1, s),
         _version_row("ns1", "k8-new", gone, 1, s, tombstoned_at="2026-01-01 00:00:01"),
@@ -4312,9 +4323,10 @@ def test_an_unhashed_tombstone_is_matched_to_a_refusal_of_its_own_identity(
     a's deleted duplicate k7. Agent a's k6 was moved to a live row, and k10 to a row moved
     again to a live one: the store still serves what they moved, and neither is read.
     k9 was moved to a row deleted since, and k11 to an id live only in another namespace:
-    both are read. k12, a duplicate the writer deleted, keeps its canonical's id, which is
-    live: it is no move, and is read. Agent a's k8 was swept, which the delete read reads
-    whatever its hash."""
+    both are read. A move is told by the version below its tombstone, which names no row:
+    k12, a duplicate the writer deleted, and k13, a move's redirect a reject kept and the
+    writer deleted, keep the live canonical's id below too, are no move, and are read.
+    Agent a's k8 was swept, which the delete read reads whatever its hash."""
     from server.memory.domain.redaction_lineage import REDACTED_VALUE
     from server.memory.store.sql import SERVED_VALUE
     from tests.unit import clickhouse_local
@@ -4349,9 +4361,18 @@ def test_an_unhashed_tombstone_is_matched_to_a_refusal_of_its_own_identity(
         version("a", "k10", marker, "", **scrubbed, duplicate_of=moved_on),
         version("a", "k11", marker, "", **scrubbed, duplicate_of=elsewhere),
         version("a", "k12", marker, "", **scrubbed, duplicate_of=moved_to, status="duplicate"),
+        version("a", "k13", marker, "", **scrubbed, duplicate_of=moved_to, status="rejected"),
         version("a", "k7", marker, "", **scrubbed, duplicate_of="d", status="duplicate"),
         version("a", "k8", marker, "", **scrubbed, expire_reason="blacklist.sweep:pid-1"),
     ]
+
+    def below(key: str, **more: str) -> str:
+        row = json.loads(version("a", key, "below", "", **more))
+        return json.dumps({k: v for k, v in row.items() if k != "tombstoned_at"} | {"version": 2})
+
+    rows += [below(k) for k in ("k6", "k9", "k10", "k11")]
+    rows.append(below("k12", duplicate_of=moved_to, status="duplicate"))
+    rows.append(below("k13", duplicate_of=moved_to, status="rejected"))
     setup = [clickhouse_local.ddl(t) for t in ("memory_versions", "memory_refusals", "memory")]
     setup += [_insert("memory_versions", r) for r in rows]
     setup += [
@@ -4386,6 +4407,7 @@ def test_an_unhashed_tombstone_is_matched_to_a_refusal_of_its_own_identity(
         ("a", "k1"),
         ("a", "k11"),
         ("a", "k12"),
+        ("a", "k13"),
         ("a", "k5"),
         ("a", "k7"),
         ("a", "k9"),

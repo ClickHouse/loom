@@ -109,8 +109,7 @@ _DELETES = (
 _UNHASHED = (
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
     "'' AS swept, tombstoned_at, source_trace, {served} AS served, "
-    "isNotNull(redacted_at) AS scrubbed, "
-    "if(status != 'duplicate', duplicate_of, '') AS moved_to "
+    "isNotNull(redacted_at) AS scrubbed, duplicate_of AS moved_to "
     "FROM loom.memory_versions "
     "WHERE org = {{org:String}} AND tombstoned_at IS NOT NULL AND content_sha256 IN ('', '0') "
     "AND NOT startsWith(source_trace, {{carried:String}}) "
@@ -124,16 +123,33 @@ _UNHASHED = (
     "LIMIT 1 BY namespace, agent, user_id, session_id, memory_key, version "
     "LIMIT {{page:UInt32}}"
 )
+# The `duplicate_of` of the version below each of a list of tombstones at its key. A move
+# writes the tombstone of the key it moved with `duplicate_of` naming the row it moved to,
+# over a row that names none, or another (`memory.move` refuses a duplicate as its source).
+# A delete of any other row carries the row's own `duplicate_of` onto its tombstone, a
+# duplicate's, a redirect's or one a reject or quarantine kept, so its version below names
+# the same row.
+_BELOW = (
+    "SELECT t.namespace AS namespace, t.agent AS agent, t.user_id AS user_id, "
+    "t.session_id AS session_id, t.memory_key AS memory_key, t.version AS version, "
+    "argMax(v.duplicate_of, v.version) AS below FROM (SELECT r.1 AS namespace, "
+    "r.2 AS agent, r.3 AS user_id, r.4 AS session_id, r.5 AS memory_key, r.6 AS version "
+    "FROM (SELECT arrayJoin({rows:Array(Tuple(String, String, String, String, String, "
+    "UInt64))}) AS r)) AS t INNER JOIN loom.memory_versions AS v "
+    "ON v.namespace = t.namespace AND v.agent = t.agent AND v.user_id = t.user_id "
+    "AND v.session_id = t.session_id AND v.memory_key = t.memory_key "
+    "WHERE v.org = {org:String} AND v.version < t.version "
+    "GROUP BY t.namespace, t.agent, t.user_id, t.session_id, t.memory_key, t.version"
+)
 # The rows of each namespace with each memory id a move named (`duplicate_of`): whether
 # one is a live head, which serves its value, with its hash, the value it serves and the
-# digests of what it holds beside it, or else the row it moved to in turn, when it is a
-# move's own tombstone.
+# digests of what it holds beside it, or else the row it names in turn, which a later
+# move, or a redirect a move left that was deleted since, still serves from.
 _MOVED_TO = (
     "SELECT namespace, toString(memory_id) AS mid, "
     "isNull(tombstoned_at) AND isNull(redacted_at) AS live, "
     "toStringCutToZero(content_sha256) AS sha, {served} AS served, {quotes} AS quotes, "
-    "{terms} AS terms, if(status != 'duplicate', duplicate_of, '') AS moved_to "
-    "FROM loom.memory FINAL "
+    "{terms} AS terms, duplicate_of AS moved_to FROM loom.memory FINAL "
     "WHERE org = {{org:String}} AND (namespace, toString(memory_id)) IN "
     "{{ids:Array(Tuple(String, String))}}"
 )
@@ -192,7 +208,8 @@ _REDACTIONS = (
     "v.redaction_reason AS redaction_reason, v.redacted_at AS redacted_at, "
     "toStringCutToZero(v.content_sha256) AS sha, h.head_sha AS head_sha, "
     "h.head_served AS head_served, h.head_quotes AS head_quotes, h.head_terms AS head_terms, "
-    "e.ended AS ended, e.ended_at AS ended_at, t.moved_to AS moved_to "
+    "e.ended AS ended, e.ended_at AS ended_at, t.moved_to AS moved_to, "
+    "t.moved_at AS moved_at "
     "FROM loom.memory_versions AS v LEFT JOIN ("
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, "
     "toStringCutToZero(content_sha256) AS head_sha, {served} AS head_served, "
@@ -204,10 +221,10 @@ _REDACTIONS = (
     "AND v.session_id = h.session_id AND v.memory_key = h.memory_key "
     "AND v.memory_id = h.memory_id LEFT JOIN ("
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, "
-    "duplicate_of AS moved_to FROM loom.memory FINAL WHERE org = {{org:String}} "
-    "AND memory_id IN (SELECT memory_id FROM loom.memory_versions WHERE org = {{org:String}} "
-    "AND redacted_at IS NOT NULL) AND duplicate_of != '' AND status != 'duplicate' "
-    "AND (tombstoned_at IS NOT NULL OR redacted_at IS NOT NULL)) AS t "
+    "duplicate_of AS moved_to, version AS moved_at FROM loom.memory FINAL "
+    "WHERE org = {{org:String}} AND memory_id IN (SELECT memory_id FROM loom.memory_versions "
+    "WHERE org = {{org:String}} AND redacted_at IS NOT NULL) AND duplicate_of != '' "
+    "AND tombstoned_at IS NOT NULL) AS t "
     "ON v.namespace = t.namespace AND v.agent = t.agent AND v.user_id = t.user_id "
     "AND v.session_id = t.session_id AND v.memory_key = t.memory_key "
     "AND v.memory_id = t.memory_id LEFT JOIN ({ends}) AS e "
@@ -708,22 +725,24 @@ async def _redaction_entries(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]
     # The entries whose store's head may serve the version's value, with the key their
     # records are read under once the stream ended (`_head_records`).
     serving: list[tuple[dict[str, Any], tuple[str, str, str, str]]] = []
-    # Those whose key's head left by a move, with the row it names, read once the
-    # stream ended (`_moved_heads`).
-    moved: list[tuple[dict[str, Any], tuple[str, str]]] = []
+    # Those whose key's head is a tombstone that names a row, read once the stream ended:
+    # a move's (`_moves`) leads to the head it moved to (`_moved_heads`).
+    moved: list[tuple[dict[str, Any], tuple[_KeyVersion, str]]] = []
     async for r in stream_rows(ch, sql, params):
-        to = r.pop("moved_to")
+        to, at = r.pop("moved_to"), r.pop("moved_at")
         if not r["head_sha"] and not r["head_served"] and to:
-            moved.append((r, (str(r["namespace"]), str(to))))
+            moved.append((r, (_key_version(r, at), str(to))))
             continue
         entry, key = _redaction_entry(org, r)
         if entry["head_keeps"] or entry["head_value"]:
             serving.append((entry, key))
         else:
             yield entry
-    moved_heads = await _moved_heads(ch, org, {to for _, to in moved}) if moved else {}
-    for r, to in moved:
-        if (head := moved_heads.get(to)) is not None:
+    moves = await _moves(ch, org, [t for _, t in moved]) if moved else set()
+    starts = {(at[0], to) for _, (at, to) in moved if at in moves}
+    moved_heads = await _moved_heads(ch, org, starts) if starts else {}
+    for r, (at, to) in moved:
+        if at in moves and (head := moved_heads.get((at[0], to))) is not None:
             r |= {"head_sha": head["sha"], "head_served": head["served"]}
             r |= {"head_quotes": head["quotes"], "head_terms": head["terms"]}
         entry, key = _redaction_entry(org, r)
@@ -840,6 +859,33 @@ def _head_keeps(
     return keeps | {k: v if serves else "" for k, v in beside.items()}
 
 
+# A key's version, less its org: namespace, agent, user id, session id, key and version.
+_KeyVersion = tuple[str, str, str, str, str, int]
+
+
+def _key_version(r: dict[str, Any], version: Any) -> _KeyVersion:
+    ns, agent, user_id, session_id, key = (str(r[c]) for c in _UNHASHED_KEY)
+    return (ns, agent, user_id, session_id, key, int(version))
+
+
+async def _moves(
+    ch: Any, org: str, tombstones: Collection[tuple[_KeyVersion, str]]
+) -> set[_KeyVersion]:
+    """Which of `tombstones`, each a key, its version and its `duplicate_of`, a move wrote
+    of the key it moved: the version below it at the key names another row, or none
+    (`_BELOW`). One with no version below tells nothing, and is none."""
+    from server.core.repo_base import query_all_sliced
+
+    named = dict(tombstones)
+    params = {"org": org, "rows": sorted(named)}
+    below = await query_all_sliced(ch, _BELOW, params, "rows")
+    return {
+        at
+        for b in below
+        if named.get(at := _key_version(b, b["version"])) not in (None, str(b["below"]))
+    }
+
+
 async def _moved_heads(
     ch: Any, org: str, starts: Collection[tuple[str, str]]
 ) -> dict[tuple[str, str], dict[str, Any]]:
@@ -910,10 +956,17 @@ async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
         keys = {"org": org, "keys": [k for k, _ in page]}
         rows = await query_all_sliced(ch, _UNHASHED_HELD, keys, "keys")
         held = {(*(str(h[c]) for c in _UNHASHED_IDENTITY), str(h["digest"])) for h in rows}
+        named = [
+            (_key_version(r, r["version"]), str(r["moved_to"]))
+            for _, r in page
+            if r["scrubbed"] and r["moved_to"]
+        ]
+        moves = await _moves(ch, org, named) if named else set()
         for _, r in page:
-            r["moved_to"] = (str(r["namespace"]), str(r["moved_to"])) if r["moved_to"] else None
-        moves = {r["moved_to"] for _, r in page if r["scrubbed"] and r["moved_to"]}
-        kept = await _moved_heads(ch, org, moves) if moves else {}
+            at = _key_version(r, r["version"])
+            r["moved_to"] = (str(r["namespace"]), str(r["moved_to"])) if at in moves else None
+        starts = {r["moved_to"] for _, r in page if r["moved_to"]}
+        kept = await _moved_heads(ch, org, starts) if starts else {}
         for k, r in page:
             moved_to = r.pop("moved_to")
             # A move to a row the store still serves removed nothing: the copy keeps it.
@@ -980,16 +1033,16 @@ async def _open_sessions(
     `run_saga`), and one whose receipt failed until the recovery worker abandoned it, or
     that the ledger dropped unfinished, has no `erasure.completed` row after its last
     start. A start is closed by its own run's receipt, by its own run's failed row once a
-    later census of the saga follows it, or by a receipt the apply wrote, and another
-    request's receipt stands for it only once it deletes no more (`_SESSIONS_OPEN`): a
-    run stopped before either row, or paused, stays open, and so does one whose failed
-    row no receipt follows. An older
-    build's start names no run, and is also closed by a receipt whose census is later
-    than it by more than the erasure ledger's bound on the clocks' skew
-    (`LEDGER_CLOCK_MARGIN_S` and a second); so are a saga's when every start of it left
-    open is such, by a completed row the ledger read holds whose census is that much
-    later than the last start, stored to the second. Each names its org's `state` when
-    the org is not active."""
+    receipt's census is more than the clocks' bound after it, or by a receipt the apply
+    wrote in its own process, and another
+    request's receipt stands for it only once it deletes no more (`_SESSIONS_OPEN`): a run
+    stopped before either row, or paused, stays open, and so does one whose failed row no
+    receipt follows. An older build's start names no run, and is also closed by a receipt
+    whose census is later than it by more than the erasure ledger's bound on the clocks'
+    skew (`LEDGER_CLOCK_MARGIN_S` and a second); so are a saga's when every start of it left
+    open is such, by a completed row the ledger read holds whose census is that much later
+    than the last start, stored to the second. Each names its org's `state` when the org is
+    not active."""
     from server.cli.instance_export import stream_rows
     from server.core import org_names
     from server.erasure.app.ledger_reads import CENSUS_AFTER_START_S
@@ -1144,7 +1197,8 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
                 "loom restore-carry: refused: session erasures have a start that neither "
                 "the erasure.completed audit row of its own run, its erasure.failed row "
                 "followed by a receipt whose census is more than a minute after it, nor a "
-                "receipt of an apply closes: "
+                "receipt the apply wrote in its own process closes (an older build's start, "
+                "which names no run, also closes by a later census): "
                 f"{listed}. "
                 "Start the deployment, resume a suspended org, send `erasure.request` for "
                 "each session again until it completes from the time named on, when the "
@@ -2044,11 +2098,10 @@ async def _scrub_beside(
     part the copy's head holds other than the store's head is cleared, and the typed
     `records` of the version it deleted are deleted. The cached answers and precedents of
     the key, which `memory.redact` deleted, are deleted with none of those left: a copy
-    holds those of its backup, and an apply to a fresh restore of it deletes them again,
-    by the next export's entry. The version's `memory.redact` row is written before the
-    head's rows, which a
-    run again reads: a repeated row is harmless, a missing one is not, and a later export
-    carries the head by it (`_KEPT_HEADS`)."""
+    holds those of its backup, and an apply to a fresh restore of it deletes them again, by
+    the next export's entry. The version's `memory.redact` row is written before the head's
+    rows, which a run again reads: a repeated row is harmless, a missing one is not, and a
+    later export carries the head by it (`_KEPT_HEADS`)."""
     import server.memory.store as memory_repo
     from server.core import namespace_write_marks
     from server.memory.app.curation import record_schemas

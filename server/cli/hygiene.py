@@ -7,14 +7,18 @@ import argparse
 import json
 import sys
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
-from typing import Any
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any
 
 from server.cli._apply import add_apply_flags
 from server.cli._ch import OrgFree, check_mode_steps, dry_run_orgs, reads, run_connected, writes
+from server.core.datetimes import as_aware_utc, end_of_second
 from server.core.error_summary import error_summary
 from server.core.usage_counters import RECALL_COUNT, usage_join
 from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX, REPLAY_PENDING_REASON
+
+if TYPE_CHECKING:
+    from server.erasure.store.rows import LedgerRow
 
 
 def _bucket_client_installed() -> bool:
@@ -1063,6 +1067,22 @@ async def _late_read_receipts_left(
     return left
 
 
+def _session_resume_from(row: Mapping[str, Any]) -> datetime | None:
+    """When a resume of the failed session saga `row` may start, or None when it may now.
+    The failed run's failed row follows the row's checkpoint, and the export closes that
+    run's start only once a receipt's census is later than the failed row by more than the
+    erasure ledger's clock bound (`restore_carry._SESSIONS_OPEN`). This process takes the
+    resume's census, so its clock is read against the checkpoint, stored to the second:
+    the end of that second."""
+    from server.erasure.app.ledger_reads import CENSUS_AFTER_START_S
+
+    if row["scope_type"] != "session":
+        return None
+    checkpointed = end_of_second(as_aware_utc(row["last_checkpoint_at"]))
+    at = checkpointed + timedelta(seconds=CENSUS_AFTER_START_S)
+    return at if at > datetime.now(UTC) else None
+
+
 async def _re_verify_speaker(row: Mapping[str, Any], *, resume: bool) -> int:
     """A failed speaker saga: its residue now (its own census, never the evidence
     census), and with `resume` a run again of the steps that census or the last one
@@ -1119,6 +1139,7 @@ async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
     from server.erasure.store import stamped
 
     rc = 0
+    rows: Sequence[LedgerRow]
     # --completed-since and --purge take the completed sagas instead of the failed ones.
     completed = bool(args.completed_since) or args.purge
     if completed and args.skip_external:
@@ -1191,6 +1212,15 @@ async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
                 input_obj = _re_verify_input(row, skip_external=bool(args.skip_external))
             except ValueError as e:
                 print(f"    not resumed: {e}", file=sys.stderr)
+                rc = 1
+                continue
+            if (resume_from := _session_resume_from(row)) is not None:
+                print(
+                    "    not resumed: the export reads a failed session run as finished only "
+                    "by a census more than a minute after it (`loom restore-carry export`): "
+                    f"run it again from {resume_from.isoformat()}",
+                    file=sys.stderr,
+                )
                 rc = 1
                 continue
             # The owners of every table the fresh census, or the ledger's for a store it
