@@ -80,18 +80,16 @@ const SEARCH_NOT_SERVED = "This server does not support this search yet; try aga
 const PHRASE_MAX_CHARS = 200;
 
 /** The box's text as a phrase the server takes. A longer one, such as a pasted error line,
- *  is cut at its last word boundary within the limit: every turn that holds the whole text
- *  holds that start of it too. A start with no boundary in it is no phrase. */
+ *  is cut at its last space within the limit: every turn that holds the whole text holds
+ *  that start of it too. A start with no space in it is no phrase. */
 function phraseOf(text: string): string {
   const phrase = text.trim();
   if (phrase.length <= PHRASE_MAX_CHARS) return phrase;
-  // One character past the limit tells a cut between words from a cut through a word; the
-  // server puts a word boundary at an end that is an ASCII word character, as \w counts them.
-  const head = phrase.slice(0, PHRASE_MAX_CHARS + 1);
-  // A cut inside a surrogate pair would send half a character, which no turn holds.
-  let cut = /[\udc00-\udfff]/.test(head[PHRASE_MAX_CHARS]) ? PHRASE_MAX_CHARS - 1 : PHRASE_MAX_CHARS;
-  while (cut > 0 && /\w/.test(head[cut - 1]) && /\w/.test(head[cut])) cut--;
-  return head.slice(0, cut).trimEnd();
+  // One character past the limit tells a cut between words from a cut through a word. Only an
+  // ASCII space ends a token for both of the server's phrase checks (its word index and its
+  // pattern), so a cut anywhere else could leave a token no turn holds.
+  const cut = phrase.slice(0, PHRASE_MAX_CHARS + 1).search(/[ \t\n\v\f\r]+[^ \t\n\v\f\r]*$/);
+  return cut > 0 ? phrase.slice(0, cut) : "";
 }
 
 // Straight, curly and low quote marks; any of them opens or closes a part, as quoting

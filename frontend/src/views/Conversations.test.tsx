@@ -922,7 +922,7 @@ describe("Conversations: one search box, a phrase in quotes, and Only mine", () 
     );
   });
 
-  it("cuts a quoted phrase longer than the server takes at its last word boundary", async () => {
+  it("cuts a quoted phrase longer than the server takes at its last space", async () => {
     render(<Conversations />);
     // 271 characters; the 200th and 201st fall inside "word29", so the cut backs up to the
     // space before it.
@@ -934,26 +934,24 @@ describe("Conversations: one search box, a phrase in quotes, and Only mine", () 
     expect(phrase.endsWith(" word28")).toBe(true);
     expect(words.startsWith(`${phrase} word29`)).toBe(true);
 
-    // With no space in reach, the cut backs up to a word boundary: the 200th character falls
-    // inside "segment18", so the phrase ends after the "/" before it.
+    // With no space in reach, a cut would end inside a token no turn holds: the text is
+    // searched as words.
     const url = `https://logs.example.com/${Array.from({ length: 30 }, (_, i) => `segment${i}`).join("/")}`;
     search(`"${url}"`);
     await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(2));
-    expect(lastSearch().opts.phrase).toBe(url.slice(0, 195));
-    expect(url.slice(0, 195).endsWith("/segment17/")).toBe(true);
-
-    // A start with no boundary in it is no phrase; the text is searched as words.
-    const token = "x".repeat(250);
-    search(`"${token}"`);
-    await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(3));
-    expect(lastSearch().query).toBe(token);
+    expect(lastSearch().query).toBe(url);
     expect(lastSearch().opts.phrase).toBeUndefined();
 
-    // An emoji astride the limit is left out whole, not cut in half.
+    // A letter outside ASCII or an emoji at the limit is no place to cut: the server's word
+    // index keeps it inside its token, so the cut backs up to the space before.
+    const accented = `${"a ".repeat(99)}f\u00fcr mehr`;
+    search(`"${accented}"`);
+    await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(3));
+    expect(lastSearch().opts.phrase).toBe(accented.slice(0, 197));
     const emoji = `${"a ".repeat(99)}b\u{1f600} tail`;
     search(`"${emoji}"`);
     await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(4));
-    expect(lastSearch().opts.phrase).toBe(emoji.slice(0, 199));
+    expect(lastSearch().opts.phrase).toBe(emoji.slice(0, 197));
   });
 
   // Fails when a previous build's answer is shown: it ignores the phrase and Only mine, so its
