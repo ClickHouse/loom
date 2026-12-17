@@ -187,12 +187,12 @@ def set_next_hint(
 
 
 def proposal_next_hint(namespace: str) -> str:
-    """The `next` of a write stored as a proposal: who decides the row, and that no read
-    recalls it until then."""
+    """The `next` of a write stored as a proposal: who decides the row, and which reads
+    return it until then."""
     return (
         f"status=proposed: an admin of namespace {namespace!r} accepts or rejects this row "
-        "(memory.proposal_decide); no read recalls it until it is accepted, unless the read "
-        "asks for proposals."
+        "(memory.proposal_decide); until then a search returns it only with "
+        "include_proposed, and memory.get by key returns it."
     )
 
 

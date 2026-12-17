@@ -14195,7 +14195,7 @@ export interface MemorySetInput {
   char_limit?: number | null;
   sensitivity?: "" | "low" | "medium" | "high";
   dry_run?: boolean;
-  /** Store as a proposal, recalled only once an admin of the namespace accepts it; default false. */
+  /** Store as a proposal, searchable once an admin of the namespace accepts it; default false. */
   proposed?: boolean;
   /** With `proposed`, up to 10 quotes the proposal rests on, each a document reference and the quoted words; default none. */
   citations?: Citation[];

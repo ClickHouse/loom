@@ -577,7 +577,7 @@ class MemorySetInput(_Identity):
     # refused (409 KEY_HOLDS_FACT) — propose under a new key.
     proposed: bool = Field(
         default=False,
-        description="Store as a proposal, recalled only once an admin of the namespace "
+        description="Store as a proposal, searchable once an admin of the namespace "
         "accepts it; default false.",
     )
     # The quotes a proposal rests on, checked as `knowledge.citations.check` checks them;

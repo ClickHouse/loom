@@ -108,13 +108,13 @@ async def test_a_proposed_write_says_who_accepts_it(
     store: MemoryStore, announced: list[str], memory_type: str
 ) -> None:
     """Fails when a proposal's answer leaves `next` empty: the writer must learn that an
-    admin of the namespace decides the row and no read recalls it until then."""
+    admin of the namespace decides the row and which reads return it until then."""
     out = await _set("drinks", "likes oolong tea", memory_type=memory_type, proposed=True)
     assert out.status == "proposed"
     assert out.next == (
         "status=proposed: an admin of namespace 'n' accepts or rejects this row "
-        "(memory.proposal_decide); no read recalls it until it is accepted, unless the "
-        "read asks for proposals."
+        "(memory.proposal_decide); until then a search returns it only with "
+        "include_proposed, and memory.get by key returns it."
     )
     plain = await _set("food", "likes oolong dumplings", memory_type=memory_type)
     assert plain.next == ""

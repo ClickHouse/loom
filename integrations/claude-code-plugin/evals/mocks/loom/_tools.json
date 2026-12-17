@@ -316,7 +316,7 @@
             "type": "boolean"
           },
           "proposed": {
-            "description": "Store as a proposal, recalled only once an admin of the namespace accepts it; default false.",
+            "description": "Store as a proposal, searchable once an admin of the namespace accepts it; default false.",
             "type": "boolean"
           },
           "citations": {
