@@ -99,6 +99,8 @@ class Transports:
     app: FastAPI
     hashed: list[Any] = field(default_factory=list)
     stored: dict[str, Any] = field(default_factory=dict)
+    # The namespace each stored answer records, by its row key: "" records none.
+    recorded: dict[str, str] = field(default_factory=dict)
 
     def post(self, op: Operation, body: Any, key: str = "") -> Any:
         """`POST /v1/{op}`; `body` is the arguments, or the request's bytes as they are."""
@@ -156,6 +158,7 @@ def wire(
     replays: dict[str, tuple[str, Any]] = {}
     hashed: list[Any] = []
     stored: dict[str, Any] = {}
+    recorded: dict[str, str] = {}
     request_hash = idempotency.request_hash
 
     def _hash(payload: Any, **kw: Any) -> str:
@@ -168,13 +171,15 @@ def wire(
             return idempotency.CacheResult(hit=None, conflict=False)
         if row[0] != body_hash:
             return idempotency.CacheResult(hit=None, conflict=True)
-        return idempotency.CacheResult(
-            hit=idempotency.CacheHit(status_code=200, body=row[1], headers={}), conflict=False
+        hit = idempotency.CacheHit(
+            status_code=200, body=row[1], headers={}, row_namespace=recorded.get(key, "")
         )
+        return idempotency.CacheResult(hit=hit, conflict=False)
 
     async def _store(idempotency_key: str, body_hash: str, **kw: Any) -> None:
         replays[idempotency_key] = (body_hash, kw["response_body"])
         stored[idempotency_key] = kw["response_body"]
+        recorded[idempotency_key] = kw["row_namespace"]
 
     async def _noop(*_a: Any, **_k: Any) -> None:
         return None
@@ -211,4 +216,6 @@ def wire(
     app = FastAPI()
     app.include_router(http_mod.build_router())
     mcp.attach(app)
-    return Transports(http=TestClient(app), auth=alice, app=app, hashed=hashed, stored=stored)
+    return Transports(
+        http=TestClient(app), auth=alice, app=app, hashed=hashed, stored=stored, recorded=recorded
+    )
