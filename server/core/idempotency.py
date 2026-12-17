@@ -185,7 +185,9 @@ async def check(idempotency_key: str, body_hash: str) -> CacheResult:
     free, claim = await claiming
     if found is not None:
         if claim is not None:
-            await _release_beside_answer(claim)  # a replay runs no handler
+            # A hit holds no claim: a replay runs no handler, and a hit that is not served
+            # runs as a call with no key.
+            await _release_beside_answer(claim)
         return found
     if claim is not None:
         from server.core import request_tail
@@ -260,7 +262,7 @@ def _result(row: dict[str, Any], body_hash: str) -> CacheResult | None:
             status_code=int(row["status_code"]),
             body=json.loads(row["response_body"]) if row["response_body"] else None,
             headers=json.loads(row["response_headers"] or "{}"),
-            row_namespace=_to_str(row.get("row_namespace") or ""),
+            row_namespace=_to_str(row["row_namespace"]),
         ),
         conflict=False,
     )

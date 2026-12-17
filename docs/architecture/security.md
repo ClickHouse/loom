@@ -608,10 +608,14 @@ A stored idempotent answer skips the handler, so the transport makes the same ch
 before it serves one. The answer of a row-scoped op records the namespace its handler
 admitted the caller on as the one that holds the row, and a repeat of the key is served
 it only once `authz.row_in_scope` admits the caller on that namespace at the op's role
-(`gates.idempotency_check`). Any other repeat runs its handler as a call with no key. An
-answer whose handler admitted the caller on no namespace (an answer as for a missing
-row, the removal of an org or global blacklist pattern) records that and is served with
-no check. An answer that records nothing is not served for a row-scoped op.
+(`gates.idempotency_check`). A repeat is checked at the op's declared role, not at a
+finer role its handler asks for the action. Any other repeat runs its handler as a call
+with no key. For its own key, a caller the check does not admit is still answered 409
+`IDEMPOTENT_CONFLICT` for another body and 503 `IDEMPOTENT_IN_PROGRESS` while the first
+call runs, which says that it sent the key before and nothing of the row. An answer
+whose handler admitted the caller on no namespace (an answer as for a missing row, the
+removal of an org or global blacklist pattern) records that and is served with no
+check. An answer that records nothing is not served for a row-scoped op.
 
 `extraction_policy.get` and `memory.verify` carry a `namespace` field the transport
 cannot authorize, because a transport may fill it from the caller's session. Both declare
@@ -971,7 +975,9 @@ lists write it for the namespace that holds the row, once their handler has admi
 caller there, and so do the calls it lists whose namespace only their handler checks; a
 call answered as for an id no namespace holds writes none. A call by a row's id answered
 from a stored idempotent result writes it for the namespace that result records, once the
-caller is admitted there.
+caller is admitted there, and so does `memory.verify` by key answered from a stored
+result. A stored result of an op whose namespace only its handler checks and that is not
+addressed by a row's id runs no handler and writes none.
 Code search traces keep only the query digest. Neither the audit row nor the digest-only
 trace can be switched off.
 

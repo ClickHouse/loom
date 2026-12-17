@@ -291,6 +291,58 @@ def test_a_caller_who_gets_the_grant_back_gets_the_stored_answer(
     assert served.lookups[lookups:] == []
 
 
+def _key_refusal(
+    served: _Served, op: Operation, body: dict[str, Any], transport: str, key: str
+) -> tuple[int | None, str]:
+    """The code a call refused for its key is answered, and its HTTP status: None over
+    MCP, where the refusal is a tool result marked an error. "" for a call that is not
+    refused."""
+    nc._cache.clear()
+    if transport == "http":
+        response = served.env.wired.post(op, body, key)
+        return response.status_code, response.json().get("detail", {}).get("code", "")
+    answer = served.env.wired.call(op, body, key)
+    return None, answer["structuredContent"].get("code", "") if answer["isError"] else ""
+
+
+@_TRANSPORTS
+def test_a_key_in_use_is_answered_before_the_check_of_the_recorded_namespace(
+    served: _Served, monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    """Fails when a caller who holds no grant on the namespace the stored answer of its
+    key records, so is not served that answer, is not answered 409 IDEMPOTENT_CONFLICT
+    for another body under the key, or 503 IDEMPOTENT_IN_PROGRESS while a request with
+    the key still runs: when either call runs a handler, asks a check of a row's
+    namespace, leaves a restricted-access row or changes the stored answer."""
+    key = f"key-{transport}"
+    assert _answer(served, served.env.by_id, _UPDATE, transport, key) == (_FOUND, False)
+    served.no_grant.add("n")
+    stored = dict(served.env.wired.stored)
+    left = _left(served)
+    status = {"http": (409, 503), "mcp": (None, None)}[transport]
+    another = {**_UPDATE, "memory_id": _PLAIN}
+    assert _key_refusal(served, served.env.by_id, another, transport, key) == (
+        status[0],
+        "IDEMPOTENT_CONFLICT",
+    )
+
+    async def _still_running(_key: str, _body_hash: str) -> idempotency.CacheResult:
+        return idempotency.CacheResult(hit=None, conflict=True, in_progress=True)
+
+    monkeypatch.setattr(idempotency, "check", _still_running)
+    assert _key_refusal(served, served.env.by_id, _UPDATE, transport, key) == (
+        status[1],
+        "IDEMPOTENT_IN_PROGRESS",
+    )
+    audit, lookups, rows, reach = left
+    assert _left(served) == (audit, lookups, rows + 2, reach)
+    assert [(row.success, row.error_code) for row in served.rows[rows:]] == [
+        (False, "IDEMPOTENT_CONFLICT"),
+        (False, "IDEMPOTENT_IN_PROGRESS"),
+    ]
+    assert served.env.wired.stored == stored
+
+
 @_TRANSPORTS
 @pytest.mark.parametrize(
     ("unverified", "answer", "namespace"), [(1, _FOUND, "n"), (2, _MISSING, "-")]
@@ -359,7 +411,7 @@ def test_an_answer_as_for_a_missing_row_is_served_with_no_check(
 
 
 @_TRANSPORTS
-def test_a_repeat_naming_its_namespace_is_decided_as_before(
+def test_a_repeat_naming_its_namespace_is_decided_by_the_role_gate_alone(
     served: _Served, transport: str
 ) -> None:
     """Fails when the repeat of a keyed call to an op that names its namespace is answered

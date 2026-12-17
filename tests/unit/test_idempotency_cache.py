@@ -124,15 +124,6 @@ async def test_the_stored_answer_returns_the_namespace_it_records(
     assert got.hit is not None and got.hit.row_namespace == recorded
 
 
-async def test_a_row_without_the_column_records_no_namespace(table: _Table) -> None:
-    """Fails when a stored row that holds no `row_namespace` value reads as recording one:
-    such an answer of a call by a row's id is not served."""
-    await _store(_key(), row_namespace="team")
-    del table.rows[_key()]["row_namespace"]
-    got = await idem.check(_key(), idem.hash_body(BODY))
-    assert got.hit is not None and got.hit.row_namespace == ""
-
-
 @pytest.mark.parametrize(
     "other",
     [

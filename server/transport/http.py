@@ -931,7 +931,8 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
         # session protection, body checks, validation, authorization, namespace rate
         # tier, what an admitted call leaves, read scope and policy, idempotency replay,
         # then the handler. Nothing after a gate runs when it refuses; a replay is served
-        # only to an admitted caller who, by a row's id, holds the role on its namespace.
+        # only to an admitted caller, and that of a call by a row's id only to one who
+        # holds the op's role on the namespace it records.
         call = _HttpCall(request_id=_begin_request(op, request, response))
         request_id = call.request_id
 

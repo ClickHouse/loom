@@ -324,19 +324,24 @@ async def test_a_stored_answer_by_id_is_served_while_its_caller_holds_the_grant(
         first = await _update()
         assert first.status_code == 200, first.text
         assert first.json()["updated"] is True and "X-Idempotent-Replay" not in first.headers
-        # Under the Postgres authority the answer is kept in Postgres, where
-        # test_pg_authority.py reads the record.
-        if settings.storage_authority != "postgres":
-            stored = ch_client.query(
-                "SELECT row_namespace FROM loom.idempotency FINAL "
-                "WHERE org = {org:String} AND operation = 'memory.update_by_id'",
-                parameters={"org": org},
-            ).result_rows
-            assert stored == [(ns,)]
         replay = await eventually(
             lambda: _answered(True, True), description="the stored answer to be served"
         )
         assert replay.json() == first.json()
+        # Under the Postgres authority the answer is kept in Postgres, where
+        # test_pg_authority.py reads the record.
+        if settings.storage_authority != "postgres":
+
+            async def _recorded() -> Any:
+                return ch_client.query(
+                    "SELECT row_namespace FROM loom.idempotency FINAL "
+                    "WHERE org = {org:String} AND operation = 'memory.update_by_id'",
+                    parameters={"org": org},
+                ).result_rows
+
+            # The replay shows the server reads the row; this connection may read it later.
+            stored = await eventually(_recorded, description="the stored row to be readable")
+            assert stored == [(ns,)]
 
         assert (await adm.grants.revoke("bob@x"))["revoked"] is True
         refused = await eventually(

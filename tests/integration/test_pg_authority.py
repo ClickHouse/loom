@@ -8015,7 +8015,9 @@ async def test_a_stored_answer_by_id_records_the_namespace_that_holds_the_row(
     """Fails when the `done` row of a keyed `memory.update_by_id` does not record the
     namespace that holds the row, or a repeat of the key is not answered from it; or when
     a `done` row whose `row_namespace` is null, which records none, is served: its repeat
-    runs the handler and carries no replay marker."""
+    runs the handler and carries no replay marker. Or when the `done` row of a keyed call
+    of an id no namespace holds does not record `-`, or its repeat is not answered from
+    it."""
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     written = await call("memory.set", _set(ns, "k", "a fact to update"))
     assert written.status_code == 200, written.text
@@ -8043,6 +8045,21 @@ async def test_a_stored_answer_by_id_records_the_namespace_that_holds_the_row(
     ran = await call("memory.update_by_id", body, **keyed)
     assert ran.status_code == 200 and ran.json()["updated"], ran.text
     assert "X-Idempotent-Replay" not in ran.headers
+
+    unheld = {"memory_id": str(uuid.uuid4()), "value": "nothing holds this id"}
+    other = {"Idempotency-Key": uuid.uuid4().hex}
+    missing = await call("memory.update_by_id", unheld, **other)
+    assert missing.status_code == 200 and not missing.json()["updated"], missing.text
+    assert "X-Idempotent-Replay" not in missing.headers
+    rows = await pg_conn.fetch(
+        "SELECT state, row_namespace FROM loom.idempotency "
+        "WHERE org = $1 AND operation = 'memory.update_by_id' ORDER BY created_at",
+        org,
+    )
+    assert [(r["state"], r["row_namespace"]) for r in rows] == [("done", None), ("done", "-")]
+    again = await call("memory.update_by_id", unheld, **other)
+    assert again.headers.get("X-Idempotent-Replay") == "true", again.text
+    assert again.json() == missing.json()
 
 
 async def test_a_retry_that_took_over_a_fenced_claim_stores_no_residue(

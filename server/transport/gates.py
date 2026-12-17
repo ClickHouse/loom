@@ -608,8 +608,10 @@ async def _row_admitted(
 async def _stored_answer_admitted(
     op: Operation, auth: AuthInfo | None, target: Target, hit: CacheHit, *, transport: str
 ) -> bool:
-    """Whether the stored answer `hit` is served to this caller. An op that names its
-    namespace: yes, the role gate checked it. An op addressed by a row's id
+    """Whether the stored answer `hit` is served to this caller. The answer of an op
+    that is not addressed by a row's id (`row_scoped` false) records nothing and is
+    served as the role gate admitted the call: where the op names a namespace the gate
+    checks, that check ran before the read. An op addressed by a row's id
     (`row_scoped`): on the namespace the answer records, the one its handler's check
     admitted the first caller on as holding the row. "-" (that check admitted the caller
     on no namespace) is served; an answer that records none is not; a name is served
@@ -903,8 +905,9 @@ def tenant_slot(auth: AuthInfo | None, target: Target | None) -> Iterator[None]:
 class Replay:
     """The idempotency decision for one admitted call. `scope` and `body_hash` ride to
     the row stored after the handler (None: no key, or the op is not idempotent, is
-    read-only or keeps no replay); `conflict` means the key was used with other arguments,
-    and `hit` is the stored answer to replay."""
+    read-only or keeps no replay, or its stored answer is not served to this caller);
+    `conflict` means the key was used with other arguments, and `hit` is the stored
+    answer to replay."""
 
     scope: Scope | None = None
     body_hash: str | None = None

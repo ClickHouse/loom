@@ -70,13 +70,15 @@ def _audit_subject(op: Operation, input_obj: Any, response_body: Any) -> dict[st
 def _recorded_namespace(op: Operation, org: str) -> str | None:
     """What the stored answer of a served call to `op`, admitted in `org`, records for the
     check a repeat of its key is served on (`gates.idempotency_check`). "" for an op that
-    names its namespace, which the role gate checks before the stored answer is read,
-    whatever a handler it calls noted. For an op addressed by a row's id: the namespace
-    its handler's check admitted the caller on as the one that holds the row
-    (`request_work.row_namespace`), or "-" where it admitted the caller on none; "" outside
-    a request, where no note can be read and "-" would be served with no check, and for
-    a noted name no gate admits as it is written (blank, padded or "-"); None, which
-    stores no answer, for a note of another org."""
+    is not addressed by a row's id (`row_scoped` false), whatever a handler it calls
+    noted: its stored answer is served as the role gate admitted the call, and where the
+    op names a namespace the gate checks, that check ran before the read. For an op
+    addressed by a row's id: the namespace its handler's check admitted the caller on as
+    the one that holds the row (`request_work.row_namespace`), or "-" where it admitted
+    the caller on none; "" outside a request, where no note can be read and "-" would be
+    served with no check, and for a noted name no gate admits as it is written (blank,
+    padded or "-"); None, which stores no answer, for a note of another org: the answer
+    would be another org's row filed under this org."""
     if not op.row_scoped or not request_work.bound():
         return ""
     held = request_work.row_namespace()
