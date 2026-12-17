@@ -301,7 +301,8 @@ MCP `tools/call` runs the same sequence, but for the single-user fill, which is 
   names the repository for any `code.*` call that names none, the `code.repo.*` writes
   included.
 - An idempotent replay is looked up only after authorization and policy admit
-  the call, so a stored answer never reaches another principal.
+  the call, so a stored answer never reaches another principal. A replayed call
+  judged in its handler is served from the stored answer and asks no rule.
 - The history policy step of this sequence judges a call by the rules of the
   namespace the role gate checked the caller's role on, and of no other. The
   history policy of a call addressed by a row's id, and of a copy into a
@@ -310,9 +311,11 @@ MCP `tools/call` runs the same sequence, but for the single-user fill, which is 
   of `code.why`, `code.catch_up` and `code.draft_targets`, for the code namespace
   the handler reads: the trunk of the repository the call names, or for `code.why`
   and `code.catch_up` the branch namespace of that repository the call names.
-  `audit.list` of a namespace and `memory.verify` by key are judged in their
-  handler, for the namespace they name, and `code.draft_doc` for the namespace it
-  writes to. The refusal is the same `403 POLICY_FORBIDDEN`.
+  `audit.list` of a namespace, `memory.verify` by key, `extraction_policy.get` by
+  an admin of the namespace and `namespace.register` of a namespace that is
+  registered are judged in their handler, for the namespace they name, and
+  `code.draft_doc` for the namespace it writes to. The refusal is the same
+  `403 POLICY_FORBIDDEN`.
 - A rate limiter or traffic classifier that fails lets the request through and
   logs the failure: an outage of that machinery degrades fairness, not
   availability.
@@ -653,8 +656,8 @@ admin reads `knowledge.suites.get`, `knowledge.suites.list`,
   and the body parsed, before authorization reads anything; the namespace and actor
   buckets after authorization. A call refused before its handler starts gets its org
   token and its trust domain's back, never its subject token; a trusted caller, which
-  has no subject bucket, keeps both spent
-  ([rate limits](../architecture/failure-and-recovery.md#rate-limits)).
+  has no subject bucket, keeps both spent; a call a history rule refuses in its handler
+  keeps its charge ([rate limits](../architecture/failure-and-recovery.md#rate-limits)).
 - Traffic class `bench` draws from its own bucket sized by
   `LOOM_RATELIMIT_CLASS_FRACTIONS` (default `{"bench": 0.5}`), so a benchmark
   never spends production's budget.

@@ -143,7 +143,7 @@ class Target:
     rate limiter's namespace tier keys on it where the gate authorized it, so a
     call that names none never draws a plane's shared bucket. `register_namespace`:
     the namespace the call acts in, named or the plane's default, authorized or not
-    (the reserved-name refusal reads it; a first write registers `namespace`)."""
+    (a first write registers `namespace`, never this one)."""
 
     org: str | None
     namespace: str | None

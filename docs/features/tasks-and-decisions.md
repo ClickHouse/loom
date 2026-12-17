@@ -1746,19 +1746,24 @@ as a missing one, and no rule is read for it. A code read of a repository (`code
 `code.draft_targets`) is judged the same way by the rules of the code namespace it reads, once the handler has admitted
 the caller on it: the repository's trunk namespace, or for `code.why` and `code.catch_up` the branch namespace of that
 repository the call names. A repository the caller cannot read answers as an unknown one, and no rule is read for it.
-`audit.list` of a namespace and `memory.verify` by key are judged in their handler too, by the rules of the namespace
-they name, and `code.draft_doc` by the rules of the namespace it writes to (the one it names, else the repository's
-trunk), each once the handler has admitted the caller there; a caller the handler does not admit gets the handler's own
-answer, and no rule is read. For a call judged in its handler, the leaves read the agent, user and session the call is
-recorded under in the trace.
+`audit.list` of a namespace, `memory.verify` by key, `extraction_policy.get` of a namespace's rules by an admin of that
+namespace and `namespace.register` of a namespace that is registered are judged in their handler too, by the rules of
+the namespace they name, and `code.draft_doc` by the rules of the namespace it writes to (the one it names, else the
+repository's trunk), each once the handler has admitted the caller there; a caller the handler does not admit gets the
+handler's own answer, and no rule is read. For a call judged in its handler, the leaves read the agent, user and session
+the call is recorded under in the trace.
 
 No namespace's rules judge a call to an op whose namespace the role gate does not check and whose handler admits the
-caller on no single namespace: `admin.users`, `extraction_policy.set`, `extraction_policy.get` and
-`extraction_policy.clear`, `code.repos`, `code.agent_sessions`, `code.agent_use`, `code.session_timeline`,
-`code.repo.add`, `code.repo.remote_branches`, `code.repo_group.set`, `code.repo_group.list` and
-`code.repo_group.delete`, `collection.create`, `grants.accept_invite`, and `namespace.register`, `namespace.join`,
-`namespace.leave`, `namespace.cancel_request`, `namespace.mark_seen` and `namespace.restore`. The namespace in the body
-of `decision.review` judges nothing either: the call is judged by the namespace that holds the decision.
+caller on no single namespace: `admin.users`, `extraction_policy.set` and `extraction_policy.clear`, `code.repos`,
+`code.agent_sessions`, `code.agent_use`, `code.session_timeline`, `code.repo.add`, `code.repo.remote_branches`,
+`code.repo_group.set`, `code.repo_group.list` and `code.repo_group.delete`, `collection.create` (its handler checks the
+`parent` it adds to, whose rules do not judge the call), `grants.accept_invite`, and `namespace.join`, `namespace.leave`,
+`namespace.cancel_request` and `namespace.mark_seen`. Nor do they judge `extraction_policy.get` by the org's admin, whom
+the handler admits on the org, or the first `namespace.register` of a name, which needs no role on it.
+`namespace.restore` asks no rule: into a namespace that is registered its handler admits an admin of it, and into a new
+name it needs no role. The namespace in the body of `decision.review` judges nothing either: the call is judged by the
+namespace that holds the decision. `policy.check` evaluates a rule for any op name, these ops included, and its `deny`
+for one of them refuses no call.
 
 ### Modes
 

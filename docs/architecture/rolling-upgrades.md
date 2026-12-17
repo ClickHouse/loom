@@ -7619,15 +7619,21 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      checks** (no migration, no stored form, no statement): N asks the history rules of
      a namespace the role gate does not check in the op's handler, once the handler has
      admitted the caller on it, and not at the transports' gate: for `memory.verify` by
-     key and `audit.list` the namespace the call names, for `code.why`, `code.catch_up`
-     and `code.draft_targets` the code namespace the call reads, and for
-     `code.draft_doc` the namespace it writes to. N files the ledger row of a call to
-     such an op under no namespace until then, a call refused before the gate admitted
-     it included, and files the row of `code.draft_doc` in the namespace it writes to
-     once its handler has admitted the caller as a writer there. N's row that no check
-     placed in a namespace keeps none of its answer's names. A call is judged and filed
-     by the build of the replica it reaches, so this holds for every call once every
-     replica runs N. The ledger rows and decision rows are ordinary ones: a rollback
+     key, `audit.list`, `extraction_policy.get` by an admin of the namespace and
+     `namespace.register` of a registered namespace the namespace the call names, for
+     `code.why`, `code.catch_up` and `code.draft_targets` the code namespace the call
+     reads, and for `code.draft_doc` the namespace it writes to. N asks no rule for an
+     op of this kind whose handler admits the caller on no single namespace
+     ([history policies](../features/tasks-and-decisions.md#history-policies) lists
+     them). N files the ledger row of a call to such an op under no namespace until its
+     handler has admitted the caller on one, a call refused before the gate admitted it
+     included, and files the row of `code.draft_doc` in the namespace it writes to once
+     its handler has admitted the caller as a writer there. N's row that no check placed
+     in a namespace keeps none of its answer's names. N leaves the
+     `namespace.restricted_access` row of a restricted namespace for `code.draft_doc`
+     and for a call a rule refuses in its handler. A call is judged and filed by the
+     build of the replica it reaches, so this holds for every call once every replica
+     runs N. The ledger rows, decision rows and audit rows are ordinary ones: a rollback
      needs no step. `tests/unit/test_unchecked_namespace_admission.py` checks N's side,
      and the mixed-version gate does not check this rule.
 

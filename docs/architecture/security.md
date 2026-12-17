@@ -1103,10 +1103,12 @@ only its handler checks is judged the same way, once the handler has admitted th
 The handlers of `code.why`, `code.catch_up` and `code.draft_targets` ask for the code
 namespace they read, which for a call that names a repository and no branch namespace of
 it is its trunk, and an unreadable repository is answered as an unknown one. The handlers
-of `audit.list` and of `memory.verify` by key ask for the namespace the call names, and
-the handler of `code.draft_doc` for the namespace it writes to: the one the call names,
-else the repository's trunk. A call to such an op whose handler admits the caller on no
-single namespace is judged by no namespace's rules
+of `audit.list` and of `memory.verify` by key ask for the namespace the call names, as do
+the handler of `extraction_policy.get` for an admin of the namespace whose rules it reads
+and the handler of `namespace.register` for an update of a namespace that is registered,
+and the handler of `code.draft_doc` asks for the namespace it writes to: the one the call
+names, else the repository's trunk. A call to such an op whose handler admits the caller
+on no single namespace is judged by no namespace's rules
 ([history policies](../features/tasks-and-decisions.md#history-policies) lists them). In
 `enforce`:
 
@@ -2109,7 +2111,10 @@ is the one every namespace-scoped op makes (a live grant, a scoped token's entry
 claim that covers the namespace, with the restricted-namespace rules), and an admitted
 read of a restricted namespace's rules leaves that namespace's access audit row. The
 org's admin is admitted on the org alone, so the handler reads the namespace's
-classification itself before it writes that row. Every
+classification itself before it writes that row. An admin of the namespace is admitted
+on that namespace: its [history rules](#history-policy) judge the read in the handler
+before the rules are read, and the call is recorded there; no namespace's rules judge
+the org admin's read. Every
 other caller gets one refusal, 403 `AUTH_INSUFFICIENT` with one message for both scopes
 and every namespace named, so it never confirms that a namespace exists or holds a
 policy. A grant or a classification that could not be read refuses the same way and

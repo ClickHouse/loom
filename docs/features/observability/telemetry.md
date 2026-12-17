@@ -325,8 +325,10 @@ admitted against `-`, or against the deployment's code namespace when it is a co
 namespace the gate checks, and so is every call to an op whose input has no `namespace`
 field. A call to an op that skips the gate's namespace check is recorded under `-` unless
 its handler admitted the caller on the namespace (`memory.verify` by key, `audit.list`,
-`code.why`, `code.catch_up` and `code.draft_targets`, and `memory.copy_to`,
-`memory.cross_promote` and `code.draft_doc` on the namespace they write to); so is a code
+`extraction_policy.get` by an admin of the namespace, `namespace.register` of a namespace
+that is registered, `code.why`, `code.catch_up` and `code.draft_targets`, and
+`memory.copy_to`, `memory.cross_promote` and `code.draft_doc` on the namespace they write
+to); so is a code
 op of that kind that names none (`code.repos`, `code.repo.add`, the repository-group ops), a
 call of such an op answered from a stored result, and a call of such an op refused before
 the gate admitted it (its body fails validation, or the role gate refuses it), whatever
@@ -340,7 +342,8 @@ recorded under the namespace that holds the row once the handler has admitted th
 it, and `memory.copy_to` and `memory.cross_promote` under the namespace they write to, so
 that namespace's counts and cost cap include them, and its history rules judge them. The
 history rules of the namespace a handler admitted the caller on judge `audit.list`,
-`memory.verify` by key, `code.draft_doc`, `code.why`, `code.catch_up` and
+`memory.verify` by key, `extraction_policy.get`, `namespace.register`, `code.draft_doc`,
+`code.why`, `code.catch_up` and
 `code.draft_targets` too: for a code read that names a
 repository, its trunk, or for `code.why` and `code.catch_up` the branch namespace of that
 repository the call names. A call the handler admitted on no

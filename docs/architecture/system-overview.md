@@ -193,7 +193,9 @@ by key is filed in the namespace it names, which the gate checks, and keeps its 
 its handler's check has admitted the caller on that namespace. An op that names a
 namespace the gate does not check is admitted under `-`, and its row is filed in that
 namespace once its handler has admitted the caller on it: `memory.verify` by key,
-`audit.list`, `code.why`, `code.catch_up` and `code.draft_targets` in the code
+`audit.list`, `extraction_policy.get` by an admin of the namespace and
+`namespace.register` of a namespace that is registered in the namespace they name,
+`code.why`, `code.catch_up` and `code.draft_targets` in the code
 namespace they read, and `code.draft_doc` in the namespace it writes to. That namespace's
 history rules judge the call there, in the handler, and not at the gate, which asks the
 rules of the namespace the role gate checked alone. A code op

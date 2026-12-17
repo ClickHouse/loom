@@ -206,6 +206,7 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
     row = await _resolve_row(input)
     if row is None:
         return _not_found(bool(input.memory_id))
+    # By id the lookup noted the row's namespace; by key this pair was asked above.
     await gate_row("memory.verify")
 
     sha = _matched_sha(row, input.if_match_sha256)

@@ -9,8 +9,9 @@ Probe ops with the real ops' input models run behind the real router and MCP dis
 (`tests.unit.nesting_transports`) with the real role gate and `gates.admitted`, and their
 handlers call the real `namespace_for_id`, `authz.row_in_scope` and
 `repo_scope.readable_repository`; `memory.get_by_id`, `memory.verify`,
-`memory.apply_everywhere` and `audit.list` run there with their own handlers over stand-in
-stores, and the three code reads with their own handlers as far as the read check. The
+`memory.apply_everywhere`, `audit.list` and `extraction_policy.get` run there with their
+own handlers over stand-in stores, `namespace.register` with its own as far as its admin
+check, and the three code reads with their own handlers as far as the read check. The
 token names `n`, `sealed` and `home` of org `o`; `n`, `sealed` and `vault` are restricted.
 The classification snapshot is empty before every call and filled by the call's own check
 from a stand-in client."""
@@ -18,8 +19,10 @@ from a stand-in client."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import json
+from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -37,7 +40,8 @@ from server.auth import authz
 from server.auth.jwt import AuthInfo
 from server.code.app import draft_doc, repo_scope
 from server.core import request_work
-from server.core.errors import register_exception_handler
+from server.core.errors import ValidationError, register_exception_handler
+from server.identity.app import namespace as namespace_app
 from server.identity.app import policy_gate
 from server.identity.app.restricted_access import EVENT_TYPE
 from server.identity.domain import policy_rules
@@ -45,7 +49,7 @@ from server.identity.domain.read_scope import row_in_read_scope
 from server.insights.app import mentor
 from server.insights.store import audit as audit_repo
 from server.memory.api.models_crud import MemoryApplyEverywhereInput, MemoryVerifyInput
-from server.memory.app import apply_everywhere
+from server.memory.app import apply_everywhere, extraction_policy
 from server.memory.app.id_namespace import namespace_for_id
 from server.memory.domain.trust import actor_for
 from server.memory.store import past_time as past_time_store
@@ -80,6 +84,8 @@ _VERIFY = dataclasses.replace(OPERATIONS_BY_NAME["memory.verify"], audit=False)
 _APPLY = OPERATIONS_BY_NAME["memory.apply_everywhere"]
 _AUDIT_LIST = OPERATIONS_BY_NAME["audit.list"]
 _DRAFT_DOC = dataclasses.replace(OPERATIONS_BY_NAME["code.draft_doc"], audit=False)
+_GET_RULES = OPERATIONS_BY_NAME["extraction_policy.get"]
+_REGISTER = dataclasses.replace(OPERATIONS_BY_NAME["namespace.register"], audit=False)
 
 # `_MID` is held by `n`, which is restricted; no namespace holds `_UNHELD`.
 _PLAIN = "44444444-4444-4444-4444-444444444444"  # held by `home`, which is not restricted
@@ -159,7 +165,9 @@ def _sign_in(env: _Env, monkeypatch: pytest.MonkeyPatch, token: AuthInfo) -> Non
 def _stores(monkeypatch: pytest.MonkeyPatch, head: Any) -> None:
     """The stand-in stores: which namespace holds an id, the head `memory.get_by_id`
     reads inside the caller's read scope, a key no row is under, an empty audit page,
-    and a repository whose trunk is `n`."""
+    no extraction rules, a directory that holds the restricted `n`, and a repository
+    whose trunk is `n`. The step of a register that follows its admin check ends the
+    call 422."""
 
     async def _holders(_org: str, memory_id: str, **_: Any) -> list[str]:
         return _HOLDERS.get(memory_id, [])
@@ -170,6 +178,22 @@ def _stores(monkeypatch: pytest.MonkeyPatch, head: Any) -> None:
     async def _no_rows(*_a: Any, **_k: Any) -> list[Any]:
         return []
 
+    async def _directory_row(_org: str, namespace: str, **_: Any) -> dict[str, Any] | None:
+        held = {"namespace": "n", "classification": "restricted", "tags": [], "owner_email": ""}
+        return held if namespace == "n" else None
+
+    @contextlib.asynccontextmanager
+    async def _claimed(*_a: Any, **_k: Any) -> AsyncIterator[None]:
+        yield
+
+    async def _ends_the_call(*_a: Any, **_k: Any) -> None:
+        raise ValidationError("the stand-in ends the call here")
+
+    monkeypatch.setattr(extraction_policy.repo, "get", _nothing)
+    monkeypatch.setattr(namespace_app, "get_client", lambda: SimpleNamespace())
+    monkeypatch.setattr(namespace_app, "account_change", _claimed)
+    monkeypatch.setattr(namespace_app.namespaces_repo, "fetch_row", _directory_row)
+    monkeypatch.setattr(namespace_app, "_refuse_foreign_inboxes", _ends_the_call)
     monkeypatch.setattr(memory_repo, "namespaces_of_id", _holders)
     monkeypatch.setattr(memory_repo, "get_by_id", head)
     monkeypatch.setattr(memory_repo, "get_by_key", _nothing)
@@ -289,6 +313,8 @@ def _serve(monkeypatch: pytest.MonkeyPatch, *, own_code_reads: bool = False) -> 
         _APPLY,
         _AUDIT_LIST,
         _DRAFT_DOC,
+        _GET_RULES,
+        _REGISTER,
     ]
     wired = wire(monkeypatch, served_ops)
     _access_checks(monkeypatch, audit)
@@ -730,3 +756,50 @@ def test_a_code_reads_own_handler_leaves_the_row_of_the_restricted_trunk(
         env.wired.frames(op, _CODE_READS[name], batch=False)
     rows, env.audit[:] = list(env.audit), []
     _is_the_row_of(env, rows, op, transport)
+
+
+_RULES_OF_N = {"org": "o", "scope": "namespace", "namespace": "n"}
+
+
+@pytest.mark.parametrize("transport", ["http", "mcp"])
+def test_a_namespace_admins_read_of_its_extraction_rules_leaves_one_row(
+    env: _Env, monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    """Fails when `extraction_policy.get` of the restricted namespace's rules, by an admin
+    of that namespace, leaves another number of rows for it than one, or another row than
+    a call by key naming it leaves under the op's own name: the handler's check files the
+    call in that namespace, so the transport writes the row and the handler writes none
+    beside it. Fails also when the same read by the org's admin, whom no check admits on
+    the namespace, leaves another number of rows than the one its handler writes."""
+    _sign_in(env, monkeypatch, _token(role=Role.ADMIN))
+    rows = _left(env, _GET_RULES, _RULES_OF_N, transport)
+    _is_the_row_of(env, rows, _GET_RULES, transport)
+    _sign_in(env, monkeypatch, _token(role=Role.ORG_ADMIN))
+    rows = _left(env, _GET_RULES, _RULES_OF_N, transport)
+    assert [(row["namespace"], row["op"], row["transport"]) for row in rows] == [
+        ("n", _GET_RULES.name, "op")
+    ]
+
+
+@pytest.mark.parametrize("transport", ["http", "mcp"])
+def test_an_admins_update_of_a_restricted_namespace_leaves_the_row(
+    env: _Env, monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    """Fails when `namespace.register` of the restricted namespace, which is registered,
+    by its admin, leaves another number of rows for it than one once the handler's admin
+    check has admitted the caller there, or another row than a call by key naming it
+    leaves under the op's own name. The call ends 422 after the check here, and a call
+    that fails after its check leaves the row."""
+    _sign_in(env, monkeypatch, _token(role=Role.ADMIN))
+    expected = {**_by_key_row(env, transport), "op": _REGISTER.name}
+    body = {"org": "o", "namespace": "n", "owner_email": ""}
+    nc._cache.clear()
+    before = len(env.audit)
+    if transport == "http":
+        answer = env.wired.post(_REGISTER, body)
+        ended = (answer.status_code, answer.json()["detail"]["code"])
+    else:
+        answer = env.wired.call(_REGISTER, body)
+        ended = (422 if answer["isError"] else 200, answer["structuredContent"]["code"])
+    assert ended == (422, "VALIDATION_FAILED")
+    assert env.audit[before:] == [expected]
