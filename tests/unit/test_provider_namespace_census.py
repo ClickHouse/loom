@@ -18,9 +18,14 @@ from server.insights.store import provider_participants as store
 
 
 class FakeProc:
-    """A procfs in `tmp_path`: each namespace is a file, each `<pid>/ns/pid` a hard
-    link to its namespace's file (so `fstat` names the namespace), and NS_GET_PARENT
-    opens the parent's file."""
+    """A procfs in `tmp_path`: each namespace is a file, each `<pid>/ns/pid` and
+    `<pid>/ns/time` a hard link to its namespace's file (so `fstat` names the
+    namespace), and NS_GET_PARENT opens the parent's file. A process's `stat` carries
+    its start, its `status` its `NSpid` and its `timens_offsets` its time namespace's."""
+
+    # Time namespaces and their boottime offsets: a container runtime may give each
+    # container its own, at the host's clock.
+    OFFSETS = {"host-time": "0 0", "zero-time": "0 0", "shifted-time": "-500 0"}
 
     def __init__(self, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         self.proc = root / "proc"
@@ -29,6 +34,8 @@ class FakeProc:
         self.nsfs.mkdir()
         self.parents: dict[int, int | None] = {}
         self.host = self.namespace("host", None)
+        for time in self.OFFSETS:
+            (self.nsfs / time).touch()
         monkeypatch.setattr(pp, "_INITIAL_PIDNS", self.host)
         me = self.process(os.getpid(), "host")
         (self.proc / "self").symlink_to(me.name)
@@ -58,10 +65,29 @@ class FakeProc:
             self.names[name] = ino
         return ino
 
-    def process(self, pid: int, namespace: str) -> Path:
+    def process(
+        self,
+        pid: int,
+        namespace: str,
+        *,
+        inner: int | None = None,
+        start: int = 100,
+        time: str | None = "host-time",
+    ) -> Path:
+        """`inner`: its pid in its own namespace; `time`: its time namespace, None on a
+        kernel without time namespaces."""
         d = self.proc / str(pid)
         (d / "ns").mkdir(parents=True)
         os.link(self.nsfs / namespace, d / "ns" / "pid")
+        if time is not None:
+            os.link(self.nsfs / time, d / "ns" / "time")
+            os.link(self.nsfs / time, d / "ns" / "time_for_children")
+            offset = self.OFFSETS[time]
+            (d / "timens_offsets").write_text(f"monotonic 0 0\nboottime {offset}\n")
+        # Fields 3 to 21 after the command, then the start (field 22).
+        (d / "stat").write_text(f"{pid} (py thon) S {'0 ' * 18}{start} 0 0\n")
+        nspid = str(pid) if inner is None else f"{pid}\t{inner}"
+        (d / "status").write_text(f"Name:\tpython\nNSpid:\t{nspid}\n")
         return d
 
     def vanished(self, pid: int) -> None:
@@ -76,8 +102,12 @@ def fake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeProc:
     return FakeProc(tmp_path, monkeypatch)
 
 
+# The recorded participant's start, in clock ticks after boot.
+RUN_START = 900
+
+
 def _census(fake: FakeProc, namespace: str) -> int | None:
-    return pp.namespace_census(str(fake.names[namespace]), str(fake.proc))
+    return pp.namespace_census(str(fake.names[namespace]), str(RUN_START), str(fake.proc))
 
 
 def test_no_process_left_in_the_namespace_proves_the_run_exited(fake: FakeProc) -> None:
@@ -167,7 +197,110 @@ def test_a_procfs_that_hides_processes_refuses(fake: FakeProc) -> None:
 
 def test_the_hosts_own_namespace_is_never_empty(fake: FakeProc) -> None:
     assert _census(fake, "host") is None
-    assert pp.namespace_census("not-a-number", str(fake.proc)) is None
+    assert pp.namespace_census("not-a-number", "900", str(fake.proc)) is None
+    fake.namespace("removed", "host")
+    assert pp.namespace_census(str(fake.names["removed"]), "", str(fake.proc)) is None
+
+
+def _replacement(fake: FakeProc, init_start: int, time: str | None = "zero-time") -> None:
+    """A container that took the removed run's namespace number: its init, a worker,
+    and a process in a namespace nested under it."""
+    fake.namespace("reused", "host")
+    fake.namespace("nested", "reused")
+    fake.process(2, "host", time=time)
+    fake.process(3, "reused", inner=1, start=init_start, time=time)
+    fake.process(4, "reused", inner=7, start=init_start + 5, time=time)
+    fake.process(5, "nested", inner=1, start=init_start + 9, time=time)
+
+
+# zero-time: the container's own time namespace, on the host's clock; None: a kernel
+# without time namespaces.
+@pytest.mark.parametrize("time", ["host-time", "zero-time", None])
+def test_a_reused_namespace_number_whose_init_started_after_the_run_retires(
+    fake: FakeProc, time: str | None
+) -> None:
+    """The kernel hands a new namespace the lowest free number, so a recreated
+    container gets its predecessor's: an init born after the recorded participant
+    is another namespace's, and the recorded one is gone."""
+    if time is None:
+        me = fake.proc / str(os.getpid())
+        for name in ("ns/time", "ns/time_for_children", "timens_offsets"):
+            (me / name).unlink()
+    _replacement(fake, RUN_START + 1, time)
+    assert _census(fake, "reused") == 5  # this process and the four above, all read
+
+
+@pytest.mark.parametrize("init_start", [RUN_START - 100, RUN_START])
+def test_a_namespace_whose_init_started_no_later_than_the_run_refuses(
+    fake: FakeProc, init_start: int
+) -> None:
+    """The run's own namespace, paused or running: its init started before the
+    participant, or in the same clock tick (the participant may be the init)."""
+    fake.namespace("paused", "host")
+    fake.process(3, "paused", inner=1, start=init_start)
+    fake.process(4, "paused", inner=7, start=RUN_START)  # the frozen participant
+    assert _census(fake, "paused") is None
+
+
+def _no_init(fake: FakeProc, monkeypatch: pytest.MonkeyPatch) -> None:
+    (fake.proc / "3" / "status").write_text("Name:\tpython\nNSpid:\t3\t2\n")
+
+
+def _unreadable_init(fake: FakeProc, monkeypatch: pytest.MonkeyPatch) -> None:
+    (fake.proc / "3" / "stat").unlink()
+
+
+def _no_nspid(fake: FakeProc, monkeypatch: pytest.MonkeyPatch) -> None:
+    (fake.proc / "3" / "status").write_text("Name:\tpython\n")
+
+
+def _shifted_clock(fake: FakeProc, monkeypatch: pytest.MonkeyPatch) -> None:
+    (fake.proc / "3" / "timens_offsets").write_text("monotonic 0 0\nboottime -500 0\n")
+
+
+def _children_on_another_clock(fake: FakeProc, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`timens_offsets` shows the children's time namespace, not the init's own."""
+    (fake.proc / "3" / "ns" / "time_for_children").unlink()
+    os.link(fake.nsfs / "shifted-time", fake.proc / "3" / "ns" / "time_for_children")
+
+
+def _init_pid_reused(fake: FakeProc, monkeypatch: pytest.MonkeyPatch) -> None:
+    births = iter([str(RUN_START + 1), str(RUN_START + 2)])
+    real = pp._start_ticks
+    monkeypatch.setattr(
+        pp,
+        "_start_ticks",
+        lambda pid, proc="/proc": next(births) if pid == "3" else real(pid, proc),
+    )
+
+
+@pytest.mark.parametrize(
+    "spoil",
+    [
+        _no_init,
+        _unreadable_init,
+        _no_nspid,
+        _shifted_clock,
+        _children_on_another_clock,
+        _init_pid_reused,
+    ],
+)
+def test_an_init_that_does_not_prove_a_later_namespace_refuses(
+    fake: FakeProc, monkeypatch: pytest.MonkeyPatch, spoil: Any
+) -> None:
+    """No init found, an init whose start or pid cannot be read, an init on another
+    clock (a time namespace with another boottime offset, which the recorded start
+    may have been read on), and a pid reused while being read all keep the refusal."""
+    _replacement(fake, RUN_START + 1)
+    spoil(fake, monkeypatch)
+    assert _census(fake, "reused") is None
+
+
+def test_processes_only_nested_under_the_namespace_refuse(fake: FakeProc) -> None:
+    fake.namespace("run", "host")
+    fake.namespace("nested", "run")
+    fake.process(5, "nested", inner=1, start=RUN_START + 9)
+    assert _census(fake, "run") is None
 
 
 _KEYS = ("host", "boot", "container", "pidns", "pid", "start", "namespace", "pod")
@@ -186,26 +319,29 @@ def _proof(**part: str) -> str:
 
 
 @pytest.fixture
-def on_host(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+def on_host(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
     """The checker: the host's initial namespace on boot `boot-1`, host name `host`."""
-    asked: list[str] = []
+    asked: list[tuple[str, str]] = []
     monkeypatch.setattr(pp, "_boot_and_pidns", lambda: ("boot-1", str(pp._INITIAL_PIDNS)))
     monkeypatch.setattr(pp.socket, "gethostname", lambda: "host")
 
-    def census(pidns: str, proc: str = "/proc") -> int:
-        asked.append(pidns)
+    def census(pidns: str, start: str, proc: str = "/proc") -> int:
+        asked.append((pidns, start))
         return 41
 
     monkeypatch.setattr(pp, "namespace_census", census)
     return asked
 
 
-def test_a_removed_containers_run_is_proven_stopped_from_the_host(on_host: list[str]) -> None:
+def test_a_removed_containers_run_is_proven_stopped_from_the_host(
+    on_host: list[tuple[str, str]],
+) -> None:
     proof = _proof()
     assert pp.stopped_evidence(proof) == "pidns-census-v1|boot-1|4026532266|41"
     # The container's host name never matches the host's; the boot binds the proof.
     assert pp.proves_stopped(pp.certified(proof))
-    assert on_host == ["4026532266", "4026532266"]
+    # The census gets the participant's start, which dates its namespace's init.
+    assert on_host == [("4026532266", "900"), ("4026532266", "900")]
 
 
 @pytest.mark.parametrize(
@@ -216,18 +352,22 @@ def test_a_removed_containers_run_is_proven_stopped_from_the_host(on_host: list[
         _proof(container="", host="host"),
     ],
 )
-def test_only_a_container_run_of_this_boot_takes_the_census(on_host: list[str], proof: str) -> None:
+def test_only_a_container_run_of_this_boot_takes_the_census(
+    on_host: list[tuple[str, str]], proof: str
+) -> None:
     assert pp.stopped_evidence(proof) is None
     assert on_host == []
 
 
-def test_the_census_refusal_refuses(monkeypatch: pytest.MonkeyPatch, on_host: list[str]) -> None:
-    monkeypatch.setattr(pp, "namespace_census", lambda pidns, proc="/proc": None)
+def test_the_census_refusal_refuses(
+    monkeypatch: pytest.MonkeyPatch, on_host: list[tuple[str, str]]
+) -> None:
+    monkeypatch.setattr(pp, "namespace_census", lambda pidns, start, proc="/proc": None)
     assert pp.stopped_evidence(_proof()) is None
 
 
 def test_the_retirement_keeps_the_census_beside_the_unchanged_certificate(
-    on_host: list[str],
+    on_host: list[tuple[str, str]],
 ) -> None:
     participant = uuid4()
     proof = retirement.death_proof(participant, _proof(), after=5)
@@ -237,7 +377,7 @@ def test_the_retirement_keeps_the_census_beside_the_unchanged_certificate(
 
 
 @pytest.mark.asyncio
-async def test_the_retired_row_carries_the_census(on_host: list[str]) -> None:
+async def test_the_retired_row_carries_the_census(on_host: list[tuple[str, str]]) -> None:
     from unittest.mock import AsyncMock
 
     ch = AsyncMock()

@@ -574,7 +574,8 @@ async def census_retired(client: "_CHClient", captured: list[str]) -> None:
 
 
 def _census_blockers(pidns: str) -> list[str]:
-    """The processes that keep the host's census of `pidns` from counting, by name."""
+    """The processes the host's census of `pidns` finds in or under it, by name. They
+    refuse unless the number names a later namespace (`provider_process._born_after`)."""
     root = provider_process._host_pidns()
     if root is None or not pidns.isdecimal():
         return ["this process does not see the host's processes"]
@@ -614,10 +615,10 @@ async def retirement_gates(client: "_CHClient", participant: str) -> dict[str, A
     if not rows:
         return {"row": False}
     proof = str(rows[0]["host_proof"])
-    pidns = proof.split("|")[3] if proof.count("|") >= 3 else ""
+    _, _, _, pidns, _, start = (proof.split("|") + [""] * 6)[:6]
     return {
         "row": True,
-        "census": provider_process.namespace_census(pidns),
+        "census": provider_process.namespace_census(pidns, start),
         "blockers": _census_blockers(pidns),
         "stopped": provider_process.stopped_evidence(proof) is not None,
         "settled": await _authority_settled(client, UUID(participant), proof, end=monotonic() + 30),

@@ -120,9 +120,18 @@ on the recorded kernel boot, no process may be left in the container's recorded 
 namespace or in one nested under it. A process never leaves its PID namespace and its
 children are born in it or below it, so the census proves that the whole run and its
 descendants exited, whether or not the container still exists. A paused container keeps
-its frozen processes in that namespace, so it still blocks. The retired row keeps the
-census result (`pidns-census-v1`, the boot, the namespace and the number of processes read)
-in `exit_evidence`, next to its unchanged certificate.
+its frozen processes in that namespace, so it still blocks. The kernel gives a new
+namespace the lowest free inode number, so a container that replaces a removed one
+usually gets the removed one's PID namespace number. A number names one live namespace
+at a time, and a namespace's init starts no later than any process in it: when the init
+of the live namespace with the recorded number started after the recorded participant,
+the recorded namespace is gone and the census does not count the live one's processes.
+Both start times must be on one clock, so the init's time namespace must have the
+command's boottime offset (a container runtime may give each container its own time
+namespace on the host's clock). An init the census cannot find or read, one that started
+in the participant's clock tick or earlier, and one on another clock keep the refusal.
+The retired row keeps the census result (`pidns-census-v1`, the boot, the namespace and
+the number of processes read) in `exit_evidence`, next to its unchanged certificate.
 
 | The recorded context                                                                                                                      | Where the command can verify the process                                                                                             |
 | ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
@@ -406,7 +415,8 @@ Docker provider-change flow.
 `scripts/gates/docker_census_drill.py` covers a killed or replaced container:
 a paused container's participants, their heartbeats expired, still
 refuse `loom participant retire` from the host; after `docker kill` and a forced
-recreation the same command retires them, each row keeps its certificate with the
+recreation, whose container usually gets the old PID namespace number, the same command
+retires them, each row keeps its certificate with the
 census beside it in `exit_evidence`, and a provider change then completes. The
 retirement runs as root in the host's PID namespace without AppArmor, which on a CI
 runner could read the job's credentials, so CI's census-drill job
