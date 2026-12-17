@@ -1,6 +1,7 @@
 """The registry statements on ClickHouse: the snapshot read keeps a removed branch a
 member added from the page, so an operator entry is never listed for its namespace,
-and an operator entry's access row is not counted against the org's quota."""
+an operator entry's access row is not counted against the org's quota, and a removed
+row keeps no fetch token."""
 
 from __future__ import annotations
 
@@ -14,7 +15,9 @@ import pytest
 from server.code.app.index import repo_registry as reg
 from server.code.domain.index import repos
 from server.code.store.index import CodeRepo
+from server.core.paths import MIGRATIONS_DIR
 from server.core.repo_base import _default_client
+from server.core.schema.journal import split_statements
 from server.settings import settings
 from tests.integration._resources import unique_org
 
@@ -276,3 +279,117 @@ async def test_a_branch_keeps_the_namespace_it_was_added_from_until_it_is_remove
     assert await CodeRepo().deactivate_code_repo(org, "code-release")
     rows = {r["namespace"]: r for r in await CodeRepo().registry_rows() if r["org"] == org}
     assert (rows["code-release"]["active"], rows["code-release"]["base_namespace"]) == (False, "")
+
+
+async def test_a_removed_branch_keeps_every_column_but_its_fetch_token(org: str) -> None:
+    """The stored head of a removed branch holds no sealed token, not only the snapshot
+    read of it; every other column is mirrored."""
+    await reg.insert_entry(
+        org=org,
+        namespace="code-private",
+        repo="it/row-kind",
+        branch="main",
+        classification="standard",
+        join_policy="open",
+        github_token="ghp-example-token",
+        path_prefixes=["src/"],
+        exclude=["vendor/"],
+        created_by="member",
+    )
+    before = await CodeRepo().code_repo_row(org, "code-private")
+    assert before is not None and before["github_token_enc"]
+    assert reg.decrypt_token(before["github_token_enc"]) == "ghp-example-token"
+    assert await CodeRepo().deactivate_code_repo(org, "code-private")
+    after = await CodeRepo().code_repo_row(org, "code-private")
+    assert after is not None
+    changed = {"active", "github_token_enc", "updated_at", "version"}
+    assert {k: v for k, v in after.items() if k not in changed} == {
+        k: v for k, v in before.items() if k not in changed
+    }
+    assert (after["active"], after["github_token_enc"]) == (False, "")
+    assert after["version"] > before["version"]
+
+
+_REMOVED_TOKENS = MIGRATIONS_DIR / "264_code_repo_removed_tokens.sql"
+
+
+async def test_the_migration_clears_the_token_a_removed_row_still_holds(org: str) -> None:
+    """A row removed before the retirement cleared the token gets a version just above
+    its own without it; an active row keeps its token, and a rerun writes nothing."""
+    now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
+    shared = {
+        "org": org,
+        "repo": "it/row-kind",
+        "git_remote": "https://github.com/it/row-kind.git",
+        "git_branch": "main",
+        "row_kind": "page",
+        "created_by": "member",
+        "created_at": now,
+        "updated_at": now,
+        "version": 10,
+    }
+    for namespace, active in (("code-removed", False), ("code-live", True)):
+        await CodeRepo().insert_code_repo_row(
+            {**shared, "namespace": namespace, "active": active, "github_token_enc": "sealed"}
+        )
+    removed = await CodeRepo().code_repo_row(org, "code-removed")
+    assert removed is not None and removed["github_token_enc"] == "sealed"
+    client = _default_client()
+    for _ in range(2):  # the runner runs a file again when it did not finish
+        for statement in split_statements(_REMOVED_TOKENS.read_text()):
+            await client.execute(statement)
+        cleared = await CodeRepo().code_repo_row(org, "code-removed")
+        assert cleared is not None
+        assert {**removed, "github_token_enc": "", "version": 11} == cleared
+        live = await CodeRepo().code_repo_row(org, "code-live")
+        assert live is not None
+        assert (live["active"], live["github_token_enc"], live["version"]) == (True, "sealed", 10)
+
+
+async def test_a_reseal_seals_again_only_an_active_rows_token(
+    org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No build reads a removed row's token, so `loom secrets reseal` leaves one a build
+    that copies every column on removal still wrote: once the previous root is dropped,
+    no root the deployment holds opens it. An active row's token is sealed again."""
+    from server.cli import secrets
+
+    monkeypatch.setattr(settings, "jwt_secret", "old-root-secret")
+    stale = reg.encrypt_token("ghp-example-token")
+    monkeypatch.setattr(settings, "jwt_secret", "new-root-secret")
+    monkeypatch.setattr(settings, "jwt_secret_previous", "old-root-secret")
+    now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
+    for namespace, active in (("code-removed", False), ("code-live", True)):
+        await CodeRepo().insert_code_repo_row(
+            {
+                "org": org,
+                "namespace": namespace,
+                "repo": "it/row-kind",
+                "git_remote": "https://github.com/it/row-kind.git",
+                "git_branch": "main",
+                "github_token_enc": stale,
+                "row_kind": "page",
+                "created_by": "member",
+                "active": active,
+                "created_at": now,
+                "updated_at": now,
+                "version": 10,
+            }
+        )
+
+    async def _nothing(ch: Any) -> None:
+        return None
+
+    # The registry's entry alone; the root record and model changes are another test's.
+    monkeypatch.setattr(secrets, "SEALED", [s for s in secrets.SEALED if s[0] == "loom.code_repos"])
+    monkeypatch.setattr(secrets, "_check_previous", _nothing)
+    monkeypatch.setattr(secrets, "_refuse_pending_model_change", _nothing)
+    await secrets.reseal_all(_default_client(), dry_run=False)
+    live = await CodeRepo().code_repo_row(org, "code-live")
+    removed = await CodeRepo().code_repo_row(org, "code-removed")
+    assert live is not None and removed is not None
+    assert live["version"] == 11 and live["github_token_enc"] != stale
+    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    assert reg.decrypt_token(live["github_token_enc"]) == "ghp-example-token"
+    assert (removed["version"], removed["github_token_enc"]) == (10, stale)
+    assert reg.decrypt_token(stale) == ""

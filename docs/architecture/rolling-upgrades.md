@@ -8166,6 +8166,21 @@ those tables in ClickHouse as before.
      the hypothesis versions it writes hold an experiment key in a tag and no text. The
      mixed-version gate does not check this rule.
 
+419. **A removed repository's row keeps no fetch token** (migration
+     `264_code_repo_removed_tokens.sql`): N's `code.repo.remove` writes the retired
+     `loom.code_repos` version with `github_token_enc` empty, and the migration writes each
+     row removed before it that still holds a token again without it, one version above
+     its own. Both builds read a removed row's token as empty (`registry_rows`), and
+     neither reads one back: an add writes a new row with the token it was given. A
+     removal an N-1 replica serves after the migration ran still copies the token into the
+     retired row. N's `loom secrets reseal` seals again only an active row's token, so once
+     a root rotation drops `LOOM_JWT_SECRET_PREVIOUS` such a token opens with no root the
+     deployment holds; an add of the same branch replaces the row. N-1's reseal seals it
+     again, as it seals every stored token. A rollback needs no step: N-1 reads an empty
+     token on a removed row as it reads any removed row's.
+     `tests/integration/test_code_repo_row_kind.py` checks the removal, the migration and
+     the reseal; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -25,7 +25,8 @@ from server.cli.signing_keys import PUBLISH_LATER
 # instead.
 SEALED: tuple[tuple[str, str, tuple[str, ...], str, str], ...] = (
     ("loom.signing_keys", "sealed_key", (), "signing_key", "kid != 'default'"),
-    ("loom.code_repos", "github_token_enc", (), "code_repos.token", ""),
+    # A removed repository's token is read by no build: left under the root that sealed it.
+    ("loom.code_repos", "github_token_enc", (), "code_repos.token", "active"),
     ("loom.qa_sources", "password_enc", (), "qa_sources.password", ""),
     ("loom.knowledge_sources", "credential_enc", (), "knowledge_sources.credential", ""),
     ("loom.knowledge_sources", "secret_enc", (), "knowledge_sources.secret", ""),
