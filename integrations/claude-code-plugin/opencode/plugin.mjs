@@ -50,13 +50,15 @@ export default {
   async setup(ctx) {
     let policy;
     let offView;
+    let hostText;
     try {
-      [policy, { offView }] = await Promise.all([
+      [policy, { offView }, { hostText }] = await Promise.all([
         import("../lib/code-policy.mjs"),
         import("../lib/session-switches.mjs"),
+        import("../lib/host-text.mjs"),
       ]);
     } catch {
-      return; // no policy, no hook: every call runs
+      return; // no policy or no writer of its refusal, no hook: every call runs
     }
     policy.markHostProcess();
     const dispose = policy.startInlineFlush();
@@ -80,12 +82,7 @@ export default {
       const judged = previous.then(() => (Date.now() < judgeCtx.deadline ? policy.judge(call, judgeCtx) : null));
       previous = judged.catch(() => {});
       const out = reply((await byDeadline(judged, deadline)) ?? policy.ALLOW);
-      if (!out.throw) return;
-      // Loaded where a refusal is thrown, inside the call's deadline: a module
-      // that fails or is late lets the call run, as a policy that does.
-      const shown = import("../lib/host-text.mjs").then(({ hostText }) => hostText(out.throw));
-      const text = await byDeadline(shown, deadline);
-      if (text) throw new Error(text);
+      if (out.throw) throw new Error(hostText(out.throw));
     });
     return dispose;
   },

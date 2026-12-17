@@ -236,11 +236,11 @@ Users whose grants allow them to read a stored row, such as teammates, and the
 server's operator can read it
 ([namespaces and sharing](https://loom.clickhouse.com/docs/features/namespaces-and-sharing/)).
 
-Every text a hook hands the session, at its start, at a prompt or around a
-tool call, shows each character that is not drawn (one that renders as nothing,
-a control character other than a tab or a line end, a line or paragraph
-separator) as its escape, `\uXXXX` (`hooks/HOOKS.md`, "What every hook
-guarantees").
+Every text a hook hands the session, at its start, at a prompt, around a tool
+call or at a Stop, shows each character that is not drawn (one that renders as
+nothing, a control character other than a tab, a line feed or a carriage
+return before one, a line or paragraph separator) as its escape, `\uXXXX`
+(`hooks/HOOKS.md`, "What every hook guarantees").
 
 The plugin's hooks and its MCP header helper (the script that adds the token to
 Loom's MCP requests) run `node`, `git` and `grep` on your machine: `git` reads

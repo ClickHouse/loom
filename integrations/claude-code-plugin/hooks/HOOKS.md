@@ -35,23 +35,32 @@ is JSON on stdin.
 - **Its text shows every character.** In every text a hook hands its host
   (the session start's primer and notice, the context a prompt or a tool
   call gets, a Stop's reason, the code hook's refusal under every client), a
-  character that is not drawn is written as its escape, `\uXXXX`, or `\u{…}`
-  past U+FFFF (`lib/host-text.mjs`): one that renders as nothing (a
-  zero-width or formatting character, a bidirectional control, a tag, a
-  variation selector), U+007F, a C1 control, U+2028, U+2029, and a C0
-  control other than a tab or a line end. Those are the characters the
-  server's MCP transport writes as escapes in a tool result. Tabs, line ends
+  character that is not drawn is written as the escape JSON writes for it,
+  `\uXXXX` for each of its UTF-16 units, two of them for a code point past
+  U+FFFF (`lib/host-text.mjs`): one that renders as nothing (a zero-width or
+  formatting character, a bidirectional control, a tag, a variation
+  selector), U+007F, a C1 control, U+2028, U+2029, a C0 control other than a
+  tab, a line feed or a carriage return, and a carriage return that no line
+  feed follows. Those are the characters the server's MCP transport writes
+  as escapes in a tool result, and a value a hook quotes as JSON still
+  parses to itself. Tabs, line feeds, a carriage return before a line feed
   and every other character stay as they are. The joiner and the variation
   selector inside an emoji and the non-joiner between letters, which the
-  collections line keeps in a description, are escaped like any other. A
-  tool input a hook replaces (`updatedInput`) is written as given, and
-  nothing a hook sends, stores or writes to stderr changes. Nothing is cut.
-  The two lengths that keep a text within what the host shows whole count
-  the text as printed: the primer's bundle gives way, and a prompt's answer
-  drops scripts' contexts beside a workstream brief, by the escaped text.
-  Every other length a hook holds a text to is counted before the escapes:
-  the 9,000 characters of the code hook's refusal, a prompt's recall
-  (`LOOM_PROMPT_RECALL_MAX_CHARS`) and the primer's token budget.
+  collections line keeps in a description, are escaped like any other; a
+  document line the server already wrote with `⟨U+XXXX⟩` in place of such a
+  character stays in that form. A tool input a hook replaces
+  (`updatedInput`) is written as given, and nothing a hook sends, stores or
+  writes to stderr changes. Two lengths count the text as printed, each
+  against the 10,000 characters a host shows whole. The session start's
+  primer: its bundle gives way for escapes anywhere in the primer, and with
+  no bundle left to give way a primer that is within the limit as built
+  loses whole trailing lines of its pack text until the printed primer
+  fits. A prompt's answer beside a workstream brief: it drops scripts'
+  contexts by the escaped text. Every other length a hook holds a text to
+  is counted before the escapes: the 9,000 characters of the code hook's
+  refusal, a prompt's recall (`LOOM_PROMPT_RECALL_MAX_CHARS`) and the
+  primer's token budget. The refusal that answers a `gh` issue search from
+  the tracker has no bound of its own.
 - **A recording script does not hold the session.** The scripts that only
   send data print nothing the host reads. Claude Code's wiring starts them
   through `loom-record`. At a prompt, after a tool call, at Stop and at

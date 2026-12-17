@@ -101,7 +101,8 @@ FIXTURES = ROOT / "tests" / "fixtures"
 TOKEN_ROWS = FIXTURES / "header_token_rows.json"
 REFERENCE_ROWS = FIXTURES / "repo_reference_rows.json"
 HOOK_TEXT_ROWS = FIXTURES / "hook_text_rows.json"
-# The controls a hook's text keeps: the tab and the two line ends.
+# The controls a hook's text keeps: the tab, the line feed, and the carriage return
+# where a line feed follows it.
 _KEPT_CONTROLS = "\t\n\r"
 # Where the paragraph on why a memory no longer appears at session start opens and
 # closes: the same text on the extraction page and in the plugin README.
@@ -611,24 +612,32 @@ def _escaped_in_a_tool_result(char: str) -> bool:
 
 
 def _hook_escape(char: str) -> str:
-    """`char` as the plugins' hooks write an escape: `\\uXXXX`, or `\\u{...}` past U+FFFF."""
-    return f"\\u{{{ord(char):x}}}" if ord(char) > 0xFFFF else f"\\u{ord(char):04x}"
+    """`char` as the plugins' hooks write an escape, the form JSON writes: each of its
+    UTF-16 units as `\\uXXXX`, two of them for a code point past U+FFFF."""
+    units = char.encode("utf-16-be")
+    return "".join(f"\\u{units[i] << 8 | units[i + 1]:04x}" for i in range(0, len(units), 2))
 
 
 def test_a_hook_text_row_escapes_what_the_mcp_transport_escapes() -> None:
     """Fails when a row of the hook text table writes a character as an escape that the
     MCP transport writes raw in a tool result, or writes raw one the transport escapes,
-    the tab and the two line ends apart: a memory would then read one way through a tool
-    and another through a hook."""
+    the tab, the line feed and a carriage return before a line feed apart, or writes an
+    escape in another form than the transport's: a memory would then read one way
+    through a tool and another through a hook."""
     rows = json.loads(HOOK_TEXT_ROWS.read_text(encoding="utf-8"))["rows"]
 
-    def escapes(char: str) -> bool:
-        return char not in _KEPT_CONTROLS and _escaped_in_a_tool_result(char)
+    def escapes(text: str, at: int) -> bool:
+        kept = text[at] in "\t\n" or text[at : at + 2] == "\r\n"
+        return not kept and _escaped_in_a_tool_result(text[at])
 
     for text, shown in rows:
-        expected = "".join(_hook_escape(c) if escapes(c) else c for c in text)
+        expected = "".join(_hook_escape(c) if escapes(text, i) else c for i, c in enumerate(text))
         assert shown == expected, ascii(text)
-    escaped = {c for text, _ in rows for c in text if escapes(c)}
+    escaped = {c for text, _ in rows for i, c in enumerate(text) if escapes(text, i)}
+    # The escape is the transport's own, but for a control JSON has a two-character form for.
+    for char in escaped:
+        literal = json_literal(char)[1:-1]
+        assert _hook_escape(char) == literal or len(literal) == 2, ascii(char)
     # One row at least for each kind the transport escapes, and rows that stay as written.
     for kind in (
         "\u202e",
@@ -640,6 +649,7 @@ def test_a_hook_text_row_escapes_what_the_mcp_transport_escapes() -> None:
         "\x7f",
         "\x1b",
         "\u2028",
+        "\r",
     ):
         assert kind in escaped, ascii(kind)
     kept = {c for text, shown in rows if text == shown for c in text}

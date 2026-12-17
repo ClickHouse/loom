@@ -186,7 +186,7 @@ run shares none.
 SessionStart fires on `startup`, `resume`, `clear`, `compact` and `fork`; the primer is printed
 to stdout, which Codex adds as developer context. Every command in `hooks/hooks.json`
 names the client as the script's third argument (`… PostToolUse codex`). As under Claude
-Code, every text a hook prints shows each character that is not drawn as its escape
+Code, every text a hook hands its host shows each character that is not drawn as its escape
 ([recalled content](claude-code.md#recalled-content-and-local-data)).
 
 ## Documents that cover a file

@@ -1996,13 +1996,14 @@ rewrites the tag name inside the text, including common lookalike spellings, to
 answers an explicit `procedure.match`). Loom cannot control what an agent then does:
 keeping tool authority independent of retrieved text is the client's job.
 
-Every text a hook prints, inside such a block or outside one, shows each character that
-is not drawn as its escape, `\uXXXX` or `\u{…}` past U+FFFF: a character that renders as
-nothing (a zero-width or formatting character, a bidirectional control, a tag, a
-variation selector), a control character other than a tab or a line end, and a line or
-paragraph separator, which are the characters the MCP transport writes as escapes in a
-tool result. Tabs, line ends and every other character stay, and the tool input a hook
-replaces is written as given.
+Every text a hook hands its host, inside such a block or outside one, shows each
+character that is not drawn as the escape JSON writes for it, `\uXXXX` for each of its
+UTF-16 units: a character that renders as nothing (a zero-width or formatting character,
+a bidirectional control, a tag, a variation selector), a control character other than a
+tab, a line feed or a carriage return before a line feed, and a line or paragraph
+separator, which are the characters the MCP transport writes as escapes in a tool
+result. Tabs, line feeds, a carriage return before a line feed and every other character
+stay, and the tool input a hook replaces is written as given.
 
 The hooks' temp files (turn journal, cursors, stashes, flush jobs, and the code hook's
 event spool, call claims and denial counts) are created `0600`, never written through

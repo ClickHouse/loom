@@ -787,7 +787,7 @@ test("a prompt's hook prints a recalled memory with what is not drawn escaped", 
     assert.equal(r.code, 0);
     assert.equal(r.stderr, "");
     const { additionalContext } = JSON.parse(r.stdout).hookSpecificOutput;
-    assert.ok(additionalContext.includes("- use the unit suite \\u202e\\u{e0049} kept"), additionalContext);
+    assert.ok(additionalContext.includes("- use the unit suite \\u202e\\udb40\\udc49 kept"), additionalContext);
     assert.doesNotMatch(additionalContext, /[\u202e\u{e0049}]/u);
     loom.release();
     assert.ok(await recorded(box), `left behind: ${handedOff(box)}`);

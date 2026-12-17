@@ -311,6 +311,21 @@ test("a refusal is printed with what is not drawn in a path or a declaration esc
     assert.deepEqual(Object.keys(answer), ["decision", "reason"]);
     assert.equal(answer.decision, "deny");
     shown(answer.reason.replace("running read_file on", "running Read on"));
+    // A client that reads the refusal in two fields.
+    const cursor = await runHook(
+      {
+        tool_name: "Shell",
+        tool_input: { command: `cat ${rel}`, cwd: dir },
+        workspace_roots: [dir],
+        conversation_id: "e2e-cursor",
+      },
+      { tmp: seed(dir), url, client: ["cursor"] },
+    );
+    const messages = JSON.parse(cursor.out);
+    assert.deepEqual(Object.keys(messages), ["permission", "user_message", "agent_message"]);
+    assert.equal(messages.permission, "deny");
+    shown(messages.user_message.replace("running cat on", "running Read on"));
+    assert.equal(messages.agent_message, messages.user_message);
   });
 });
 

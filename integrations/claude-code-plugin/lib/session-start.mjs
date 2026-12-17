@@ -226,28 +226,39 @@ export function repoTagLine(repo, { ownEntry = false } = {}) {
  *
  * The answer is the text as the host gets it, what is not drawn written as
  * its escape (lib/host-text.mjs), and PRIMER_TEXT_MAX counts that text: the
- * host counts what it is handed.
+ * host counts what it is handed. So the bundle gives way for escapes anywhere
+ * in the primer, and a primer with no bundle left to give way that is within
+ * PRIMER_TEXT_MAX as built and past it as printed loses whole trailing lines
+ * of the pack text, as it does for the token budget, until what is printed
+ * fits.
  */
 export function renderPrimer(parts) {
   const text = hostText(primerText(parts));
-  return text.length > PRIMER_TEXT_MAX && parts.bundle?.length > BUNDLE_PAST_TEXT_LINE.length
-    ? hostText(primerText({ ...parts, bundle: BUNDLE_PAST_TEXT_LINE }))
-    : text;
+  if (text.length <= PRIMER_TEXT_MAX) return text;
+  const left =
+    parts.bundle?.length > BUNDLE_PAST_TEXT_LINE.length ? { ...parts, bundle: BUNDLE_PAST_TEXT_LINE } : parts;
+  return hostText(primerText(left, PRIMER_TEXT_MAX));
 }
 
-function primerText({
-  notices = [],
-  project,
-  repo,
-  rendered = "",
-  codeBlock = "",
-  bundle = "",
-  lines = [],
-  recordingLine = "",
-  ownEntry = false,
-  attention = "",
-  tokenBudget = Infinity,
-}) {
+/** The primer as it is built, before its escapes. With `printedMax`, a text
+ *  within that many characters whose printed form (hostText) is past it loses
+ *  whole trailing lines of the pack text until the printed form fits. */
+function primerText(
+  {
+    notices = [],
+    project,
+    repo,
+    rendered = "",
+    codeBlock = "",
+    bundle = "",
+    lines = [],
+    recordingLine = "",
+    ownEntry = false,
+    attention = "",
+    tokenBudget = Infinity,
+  },
+  printedMax = Infinity,
+) {
   const code = codeBlock.trim();
   const tag = repoTagLine(repo, { ownEntry });
   // One line for the checkout when its code text is one line under a prefix
@@ -268,6 +279,21 @@ function primerText({
   const limit = Math.max(tokenBudget, tokensOf(render(packLines.join("\n"), "")));
   while (attention && packLines.length && tokensOf(text) > limit) {
     dropLastLine(packLines);
+    text = render(packLines.join("\n"));
+  }
+  // Whole lines go, never part of a line or of an escape, and the block that
+  // wraps them keeps its closing tag. A primer past `printedMax` as built is
+  // left as it is, and so is what remains once the pack text is gone: the
+  // other parts are not cut.
+  const over = () => (text.length <= printedMax ? hostText(text).length - printedMax : 0);
+  for (let excess = over(); excess > 0 && packLines.length; excess = over()) {
+    // The lines whose printed text covers the excess go before the next
+    // render: a render for each line would take a pack of short lines seconds.
+    let cut = 0;
+    while (cut < excess && packLines.length) {
+      cut += hostText(packLines.at(-1)).length + 1;
+      dropLastLine(packLines);
+    }
     text = render(packLines.join("\n"));
   }
   return text;

@@ -102,7 +102,7 @@ test("a recalled memory is printed with what is not drawn escaped", async (t) =>
   const { code, out, err } = await run("why did this test fail?");
   assert.equal(code, 0, err);
   const text = JSON.parse(out).hookSpecificOutput.additionalContext;
-  assert.ok(text.includes("- use the unit suite \\u202e\\u{e0049} kept\n"), text);
+  assert.ok(text.includes("- use the unit suite \\u202e\\udb40\\udc49 kept\n"), text);
   assert.doesNotMatch(text, /[\u202e\u{e0049}]/u);
 });
 

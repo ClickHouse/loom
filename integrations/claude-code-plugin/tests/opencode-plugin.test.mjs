@@ -40,10 +40,11 @@ const SPY_POLICY =
   "export async function judge(call, ctx) { return spy().judge(call, ctx); }\n";
 
 /** Load a copy of the plugin whose policy is `policy` (the spy's unless
- *  given) as OpenCode does, in `directory`. Resolves to {hooks, disposed,
- *  run(event), cleanup}: `run` resolves to {ran} or {threw: message}. */
-async function load({ policy = SPY_POLICY, directory = CWD } = {}) {
-  const copy = pluginCopy({ "lib/code-policy.mjs": policy });
+ *  given) and whose other files in `replaced` hold the text given, as
+ *  OpenCode does, in `directory`. Resolves to {hooks, disposed, run(event),
+ *  cleanup}: `run` resolves to {ran} or {threw: message}. */
+async function load({ policy = SPY_POLICY, directory = CWD, replaced = {} } = {}) {
+  const copy = pluginCopy({ "lib/code-policy.mjs": policy, ...replaced });
   const hooks = [];
   const ctx = { location: { directory }, tool: { hook: async (name, fn) => void hooks.push([name, fn]) } };
   const { default: plugin } = await import(pathToFileURL(copy.opencode).href);
@@ -129,7 +130,7 @@ test("the plugin registers execute.before; a deny throws the refusal, anything e
   }
 });
 
-test("a refusal is thrown with what is not drawn escaped; when that text cannot be written the call runs", async () => {
+test("a refusal is thrown with what is not drawn escaped; with no module to write that text no hook is registered", async () => {
   const deny = (call) => ({ action: "deny", text: `no ${call.read.path}\u200b at f\u202e0\tkept`, events: [] });
   spyOn(deny);
   const plugin = await load();
@@ -138,20 +139,15 @@ test("a refusal is thrown with what is not drawn escaped; when that text cannot 
   } finally {
     plugin.cleanup();
   }
-  // The module that writes the text fails to load: no refusal is thrown, raw or otherwise.
-  spyOn(deny);
-  const copy = pluginCopy({
-    "lib/code-policy.mjs": SPY_POLICY,
-    "lib/host-text.mjs": "throw new Error('host text failed to load');\n",
-  });
+  // The module that writes the text fails to load: as for a policy that does, every call runs.
+  const spy = spyOn(deny);
+  const broken = await load({ replaced: { "lib/host-text.mjs": "throw new Error('host text failed to load');\n" } });
   try {
-    const hooks = [];
-    const ctx = { location: { directory: CWD }, tool: { hook: async (name, fn) => void hooks.push([name, fn]) } };
-    const { default: broken } = await import(pathToFileURL(copy.opencode).href);
-    await broken.setup(ctx);
-    assert.equal(await hooks[0][1](ev("read")), undefined);
+    assert.equal(broken.disposed, undefined);
+    assert.deepEqual(broken.hooks, []);
+    assert.deepEqual([spy.marks, spy.flushes, spy.calls], [0, 0, []]);
   } finally {
-    copy.cleanup();
+    broken.cleanup();
   }
 });
 

@@ -102,7 +102,7 @@ test("the hook prints a tool result's hint with what is not drawn escaped", asyn
       hookSpecificOutput: {
         hookEventName: "PostToolUse",
         additionalContext:
-          "Loom mentor (get_miss, after loom_memory_get): no row at deploy\\u202e\\u{e0049}_window: " +
+          "Loom mentor (get_miss, after loom_memory_get): no row at deploy\\u202e\\udb40\\udc49_window: " +
           "memory.search recalls by meaning — /loom-mentor has the table; mentor.brief the evidence.",
       },
     });

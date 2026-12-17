@@ -179,7 +179,7 @@ test("a Stop prints the audit's line with what is not drawn in a finding's code 
     assert.deepEqual(JSON.parse(out), {
       decision: "block",
       reason:
-        "loom: namespace personal-dev has 1 critical usage finding (exact\\u202e\\u{e0049}_key) — run /loom-optimize",
+        "loom: namespace personal-dev has 1 critical usage finding (exact\\u202e\\udb40\\udc49_key) — run /loom-optimize",
     });
   } finally {
     server.closeAllConnections();
