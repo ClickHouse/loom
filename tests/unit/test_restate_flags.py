@@ -241,28 +241,6 @@ def _lock(row: memory_repo.MemoryRow) -> Any:
     return key_write_lock.key_write_locks.hold("acme", "ops", *key_identity(row))
 
 
-@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
-async def test_the_probe_reads_its_peers_as_the_authority_holds_them(
-    table: _Table, monkeypatch: pytest.MonkeyPatch, authority: str
-) -> None:
-    """Under the Postgres authority the probe's peers are their heads, as a write's are:
-    ClickHouse's copy of a peer can still hold the stage and scope key a revision changed,
-    which the mark does not read again."""
-
-    asked: list[list[str]] = []
-
-    async def none_erased(org: str, namespace: str, ids: list[str]) -> set[str]:
-        asked.append(ids)
-        return set()
-
-    monkeypatch.setattr(settings, "storage_authority", authority)
-    monkeypatch.setattr(pg_memory, "erased_ids", none_erased)
-    await _flag(_probe(table))
-    assert {kw["from_heads"] for kw in table.peer_reads} == {authority == "postgres"}
-    # The probe read its peers and judged R a restater (the erasure check comes after).
-    assert asked == ([[R]] if authority == "postgres" else [])
-
-
 # ---- what counts as replaced, and as a restatement
 
 

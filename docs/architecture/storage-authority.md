@@ -669,9 +669,9 @@ sequenceDiagram
    joins their `loom.memory` rows to their vectors, and a read that passes 2,048 vectors
    without enough live peers takes the one-statement join, as under ClickHouse. A head
    that moved after the capture is a revision of the gap the commit examines (below).
-   What runs after a commit, a batch's value-update linking (`value_updates`) and the
-   probe of a replaced value's restatements (`restates`), reads its peers from the heads
-   too, and writes only over a row that still holds the value it judged.
+   After a batch commits, its value-update linking (`value_updates`) reads its peers from
+   the heads too, and retires only a row that still holds the value it judged and still
+   applies everywhere.
 4. **Commit.** A commit by a writer who is not a person whose rows the whole namespace
    would be served first takes the organisation's policy generations
    (`pg_memory.policy_generations`, unless the write's admission already holds them),
