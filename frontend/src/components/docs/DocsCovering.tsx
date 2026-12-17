@@ -51,7 +51,7 @@ function anchorPhrase(row: CoveringRow): string {
   return docsText("ui.covering.anchor.glob", { declared: a.declared });
 }
 
-/** Where a row's document opens in the Library: its collection, the page's namespace, or
+/** Where a row's document opens in Documents: its collection, the page's namespace, or
  *  another namespace, which the link switches to. */
 function libraryQuery(row: CoveringRow, here: string): { query: Record<string, string>; namespace?: string } {
   if (isCollectionName(row.namespace)) return { query: { collection: row.namespace, doc: row.source_uri } };

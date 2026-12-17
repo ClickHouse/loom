@@ -246,7 +246,7 @@ async def test_the_profile_leg_finds_a_profile_copy(
     await copy()
     ch = KeptCH(tmp_path, ddl("memory"))
     await ch.insert("loom.memory", writes.plain)
-    # The word rule alone: the copy has no vector.
+    # A floor of 0 turns scoring by meaning off: the word rule alone, with no embedder.
     monkeypatch.setattr(settings, "mcp_loom_search_profile_min_similarity", 0.0)
     hits = await search_profile(
         "o", ["B"], "freeze", top_k=5, lexical=profile_hit_matches, scope=WHOLE_NAMESPACE, ch=ch

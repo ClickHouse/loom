@@ -82,8 +82,8 @@ describe("CopyToNamespaceDialog", () => {
     );
   });
 
-  // Fails when the dialog promises search for a copy no search returns: a 'high' memory and
-  // an episodic or profile one have no search document, and neither has their copy.
+  // Fails when the dialog promises search for a copy no search returns: a 'high' one or an
+  // episodic one has no search document, and neither has its copy.
   it("promises no search for a memory no search returns", () => {
     render(
       <CopyToNamespaceDialog

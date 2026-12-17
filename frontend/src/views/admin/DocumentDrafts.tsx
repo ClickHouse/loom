@@ -70,8 +70,8 @@ function DraftLine({ doc, draft }: { doc: DocumentWithDrafts; draft: OpenDraft }
 }
 
 /** The collections and namespaces the person publishes in, other than the one open, where
- *  document drafts wait: each opens the Library there on its Has draft filter. A
- *  collection opens in the Library; another namespace becomes the one in use. */
+ *  document drafts wait: each opens Documents there on its Has draft filter. A
+ *  collection opens in Documents; another namespace becomes the one in use. */
 function Elsewhere({ places }: { places: DraftsWaiting[] }) {
   const navigate = useStore((s) => s.navigate);
   if (places.length === 0) return null;
@@ -106,7 +106,7 @@ function Elsewhere({ places }: { places: DraftsWaiting[] }) {
   );
 }
 
-/** The Library's address for a place's waiting drafts. */
+/** The Documents address of a place's waiting drafts. */
 const placeQuery = (p: DraftsWaiting): Record<string, string> => ({
   ...(isCollectionName(p.namespace) ? { collection: p.namespace } : {}),
   has_draft: "1",
@@ -115,7 +115,7 @@ const placeQuery = (p: DraftsWaiting): Record<string, string> => ({
 /**
  * Document drafts: agents' edits of the namespace's documents held for a person under
  * Agent drafts, grouped by document, each with its author, change note, age and size
- * change, and opened in the Library, where it is published or rejected. A new document
+ * change, and opened in Documents, where it is published or rejected. A new document
  * held as drafts says what publishing it marks replaced. Below them, the
  * collections where drafts wait, whatever namespace is open.
  *

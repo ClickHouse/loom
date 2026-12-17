@@ -188,7 +188,7 @@ interface ActionButton {
  *  items. Every number is one the brief holds. `namespace` is the one the page is on: a
  *  reminder about it links in the app, one about another links to the address the server
  *  wrote when that is absolute. Sources with withheld copies are one sentence under the
- *  counts, with the way to the Library's Sources section of the reminder's namespace. */
+ *  counts, with the way to the Sources section of Documents on the reminder's namespace. */
 function Reminder({ task, namespace }: { task: TaskRow; namespace: string }) {
   const navigate = useStore((s) => s.navigate);
   const said = reminderBrief(task.brief);
@@ -219,7 +219,7 @@ function Reminder({ task, namespace }: { task: TaskRow; namespace: string }) {
         )}
         {said.sources && (
           <p className={`m-0 text-text-muted ${said.counts.length > 0 ? "mt-1.5" : ""}`}>
-            {/* The words of the Library's Sources toggle (`withheldSourcesWords`). */}
+            {/* The words of the Sources toggle in Documents (`withheldSourcesWords`). */}
             {said.sources.withheld === 1
               ? "1 source has withheld copies"
               : `${fmtInt(said.sources.withheld)} sources have withheld copies`}

@@ -8571,8 +8571,11 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      place to `/documents`. N-1 serves `/library` alone. While both builds serve, these
      reach N-1 with a `/documents` address it does not open, and the same address opens
      on N:
-     - a reload of an N tab on Documents, or an address copied from it, which N-1
-       answers with the router's 404;
+     - any reload of an N tab on Documents, or an address copied from it, which N-1
+       answers with the router's 404: a reload the person makes, the ReloadBar's, and
+       those the dashboard makes itself, as after a sign-out, a sign-in at the token
+       gate, a deleted namespace or a token changed in another tab, and for the retry
+       of the error boundary or of the no-access page;
      - the stale-chunk reload: Documents is its own chunk, and when an N-1 replica
        answers that chunk's request, `frontend/src/lib/staleChunk.ts` reloads the
        current address, `/documents`, which can reach N-1 and answer the 404;
@@ -8582,12 +8585,18 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
        does not resolve, as rule 71 says for `/help`.
 
      An N-1 tab's `/library` entries open Documents on N after the ReloadBar's reload.
-     After a rollback every open N tab shows the ReloadBar, and its reload on Documents,
-     or a stale-chunk reload there, always reaches N-1 and answers the 404, as do the
-     `/documents` addresses people kept; every link a server built and every page load
-     the dashboard makes itself still opens. `tests/unit/test_dashboard_routes.py`,
-     `frontend/src/lib/state.test.ts`, `frontend/src/components/PageLink.test.tsx`,
+     After a rollback every open N tab shows the ReloadBar, and any reload of a tab on
+     Documents, the stale-chunk reload among them, always reaches N-1 and answers the
+     404, as do the `/documents` addresses people kept; every link a server built and
+     every address the dashboard builds still opens.
+     `tests/unit/test_dashboard_routes.py`, `frontend/src/lib/state.test.ts`,
+     `frontend/src/components/PageLink.test.tsx`,
+     `frontend/src/components/MemoryInspector.decision.test.tsx`,
      `frontend/src/components/docs/DocsCovering.test.tsx`,
+     `frontend/src/views/LibraryTree.test.tsx` (`PlaceLink`),
+     `frontend/src/layout/Sidebar.test.tsx`, `frontend/src/layout/MobileNav.test.tsx`,
+     `frontend/src/views/admin/DocumentDrafts.test.tsx`,
+     `frontend/src/flows/SchemaCheckDialog.test.tsx`,
      `frontend/src/views/tasks/TaskPanel.test.tsx`,
      `frontend/src/views/WorkerConnectCallback.test.tsx` and
      `frontend/e2e/library-all.spec.ts` check N's side; the mixed-version gate does not

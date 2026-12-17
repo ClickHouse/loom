@@ -55,7 +55,7 @@ is JSON on stdin.
   printed text, so its bundle gives way, and its pack text loses whole
   trailing lines, for escapes anywhere in the primer. A prompt's answer
   beside a workstream brief: it drops scripts' contexts by the escaped
-  text, against its 10,000 characters. Every other length a hook holds a
+  text, against its 10,000 bytes of UTF-8. Every other length a hook holds a
   text to is counted before the escapes: the 9,000 characters of the code hook's
   refusal, a prompt's recall (`LOOM_PROMPT_RECALL_MAX_CHARS`) and the
   primer's token budget. The refusal that answers a `gh` issue search from

@@ -17,8 +17,8 @@ interface Props {
   // The memory's current location (org + source namespace).
   source: Identity;
   memoryKey: string;
-  /** False for a memory no search returns (a 'high' one, an episodic or profile one): its
-   *  copy has no search document either. */
+  /** False for a memory no search returns (a 'high' one or an episodic one): its copy has
+   *  no search document either. */
   searchable: boolean;
 }
 

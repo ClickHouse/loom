@@ -58,9 +58,8 @@ export function WorkerConnectCallback() {
     finishWorkerConnect(body).then(
       (out) => {
         if (out.namespace && RETURNS.has(out.status)) {
-          const query = new URLSearchParams({ namespace: out.namespace, sources: "open", worker_account: out.status });
           // A page load: every build serves /library, and the page moves it to /documents.
-          replacePage(`/library?${query}`);
+          replacePage(loadHref("knowledge", { sources: "open", worker_account: out.status }, out.namespace));
         } else if (mounted.current) setShown(out.status === "expired" ? "expired" : "failed");
       },
       () => {
