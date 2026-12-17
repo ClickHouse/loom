@@ -358,6 +358,7 @@ server/memory/app/code_links.py::sweep_unlinkable::1                            
 server/memory/app/code_renames.py::revise::1                                           logged_only_nonanswer
 server/memory/app/conflict_resolver.py::_act_on_verdicts::2                            logged_only_nonanswer
 server/memory/app/conflict_resolver.py::_after_retire::1                               logged_only_nonanswer
+server/memory/app/conflict_resolver.py::_release_event_pairs::2                        logged_only_nonanswer
 server/memory/app/conflict_resolver.py::judge::timeout::1                              logged_only_nonanswer  # the conflict resolver worker: the first answer stands, the rest stays owed
 server/memory/app/conflicts.py::_policy_before_gate::1                                 settings
 server/memory/app/conflicts.py::_substitution_verdict::1                               settings

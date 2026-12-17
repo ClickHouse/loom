@@ -43,7 +43,10 @@ credential in `credential` (`LOOM_API_KEY`, `LOOM_CLIENT_ID` or `~/.loom/token`)
 no `profile`. A refused session names the `loom login` to run. A refused key or bot
 says to replace or unset it, since a call sends it before any sign-in; a refused
 `~/.loom/token` says to replace or delete it, or names the `loom login` that a call
-then sends instead. A session stored for another server is named, not replaced.
+then sends instead. While the default profile holds a session for another server, no
+message names a `loom login` of that profile, which would end the session: it names the
+`loom whoami --profile` that asks that session and the `loom login` that signs in beside
+it under another profile.
 `loom.login(org=…)` signs in at that org's [cell](../architecture/cells.md), as the router's lookup names it,
 waiting out its 429s for at most `wait_s` seconds; the session is then the cell
 host's, so point `base_url` (or `LOOM_BASE_URL`) at the host it prints.

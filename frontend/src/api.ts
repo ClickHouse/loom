@@ -1297,6 +1297,8 @@ export interface ClaimReleaseResponse {
 export interface MyNamespaceEntry {
   namespace: string;
   role: "viewer" | "writer" | "admin" | "jwt";
+  /** On a `jwt` row, the role the token holds there; null when it holds none or it was not read. */
+  token_role?: "viewer" | "writer" | "admin" | null;
   status?: "active" | "pending";
   pending_role?: "viewer" | "writer" | "admin" | null;
   pending_since?: string | null;

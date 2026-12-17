@@ -1,7 +1,8 @@
 """The audit rows that say how a document left a namespace: the move or, without one, the
 newest delete or bulk delete of each address, and a source's retirement rows, which name
-no address. Read by the decision cascade's cause inference, by `knowledge.list
-deleted_only` and by `knowledge.restore` (docs/architecture/decision-lineage.md).
+no address. Read by the decision cascade's cause inference and by `knowledge.list
+deleted_only` (docs/architecture/decision-lineage.md); `knowledge.restore` reads only the
+move's own row of one address (`moved_to`).
 
 Each read is on `loom.audit_log`'s `(org, namespace, event_type, ts)` prefix from a
 lower time bound; a move's own row, written where the documents went, is found by the
@@ -101,6 +102,42 @@ async def removal_events(
             },
         )
     return out
+
+
+_MOVED_TO: Final = """SELECT namespace
+FROM loom.audit_log
+WHERE org = {org:String} AND event_type = 'knowledge.move'
+  AND ts BETWEEN {since:DateTime64(3)} AND {until:DateTime64(3)}
+  AND JSONExtractString(subject, 'from_namespace') = {ns:String}
+  AND has(JSONExtract(subject, 'source_uris', 'Array(String)'), {uri:String})
+ORDER BY ts DESC
+LIMIT 1"""
+
+
+async def moved_to(
+    org: str,
+    namespace: str,
+    source_uri: str,
+    deleted_at: datetime,
+    *,
+    ch: _CHClient | None = None,
+) -> str | None:
+    """Where a move took the address whose tombstone is at `deleted_at`: the namespace its
+    own row was written in, None when no move row counts for that tombstone. The answer
+    `removal_events` gives, since a move row that counts outranks every delete row, read
+    from only the minute such a row counts in, so the org's other months are not read."""
+    at = as_aware_utc(deleted_at)
+    rows = await (ch or _default_client()).query_all(
+        _MOVED_TO,
+        {
+            "org": org,
+            "ns": namespace,
+            "uri": source_uri,
+            "since": at - MOVE_ROW_SLACK,
+            "until": at + MOVE_ROW_MAX,
+        },
+    )
+    return str(rows[0]["namespace"]) if rows else None
 
 
 async def retirements(

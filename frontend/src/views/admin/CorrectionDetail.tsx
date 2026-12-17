@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useContext, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
@@ -31,6 +31,7 @@ import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { CorrectionPlan } from "./CorrectionPlan";
 import { CorrectionReasonDialog } from "./CorrectionReasonDialog";
+import { ReportNames } from "./reportNames";
 
 const OUTCOME: Record<string, string> = { completed: "Completed", skipped: "Skipped", failed: "Failed" };
 /** A reference the host did not read: the gap, in place of a revision. */
@@ -274,16 +275,19 @@ function Facts({
 }
 
 /** A reference as it was given, or its kind alone for a record the caller cannot read
- *  now, with the revision that was read. A report or a run is the link to its page. */
+ *  now, with the revision that was read. A report or a run is the link to its page; a
+ *  report's link names what it is about (`ReportNames`). */
 function Reference({ reference, namespace }: { reference: CorrectionReference; namespace: string }) {
+  const reportName = useContext(ReportNames);
   const revision = reference.revision_text ?? "0";
   const page = reference.ref ? referencePage(reference.ref) : null;
+  const report = page?.query.report;
   return (
     <>
       {page ? (
-        <span className="min-w-0 break-all">
-          <PageLink view={page.view} query={page.query} namespace={namespace}>
-            {reference.ref}
+        <span className={report ? "min-w-0 [overflow-wrap:anywhere]" : "min-w-0 break-all"}>
+          <PageLink view={page.view} query={page.query} namespace={namespace} mono={!report}>
+            {report ? reportName(report) : reference.ref}
           </PageLink>
         </span>
       ) : reference.ref ? (

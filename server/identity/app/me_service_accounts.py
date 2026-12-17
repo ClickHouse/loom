@@ -34,6 +34,7 @@ from server.core import pg
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import BACKEND_NOT_NOW, BackendUnavailableError
 from server.core.grant_sql import LIVE_GRANT
+from server.core.principals import subject_refusal
 from server.identity.app import me_callers, namespace_classification, token_grants
 from server.identity.app.caller_home import default_namespace, star_home
 from server.identity.app.restricted_access import note_restricted_grants
@@ -284,8 +285,13 @@ async def dev_caller(request: Request, params: Mapping[str, object]) -> tuple[st
 async def dev_parent(request: Request, payload: dict[str, object]) -> AuthInfo:
     """The parent a token is delegated from in dev mode (auth off): a flat
     writer for `dev_caller`, issued now. A bearer only names the owner; its
-    scope and lifetime do not cap the token, as with token.mint."""
+    scope and lifetime do not cap the token, as with token.mint. An owner no token
+    carries (`subject_refusal`) mints nothing: 422. The list and revoke routes read
+    `dev_caller` itself, so a row saved under any owner stays in reach."""
     subject, org = await dev_caller(request, payload)
+    refused = subject_refusal(subject)
+    if refused:
+        raise _invalid(refused)
     return AuthInfo(
         subject=subject,
         org=org,

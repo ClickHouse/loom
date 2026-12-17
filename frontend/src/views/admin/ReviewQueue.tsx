@@ -20,11 +20,9 @@ import {
   listUnsuperseded,
   auditInstant,
   restoreMemory,
-  getMemoryById,
   isSingleUser,
   openConflicts,
   autoResolveReasonText,
-  type MemoryById,
   type AutoResolvedRow,
   type ConflictRow,
   type ReviewCounts,
@@ -86,6 +84,7 @@ import {
   TAB as UPSTREAM_TAB,
 } from "../../lib/upstream";
 import { useRestingOn } from "../../lib/useRestingOn";
+import { useMemoryById } from "../../lib/useMemoryById";
 import { PageContainer } from "../../layout/PageContainer";
 import { docsText } from "../../lib/docsText";
 
@@ -2657,22 +2656,7 @@ function PeerSide({
 }) {
   const identity = useIdentity();
   const listed = peerId ? rows.find((r) => r.memory_id === peerId) : undefined;
-  const [fetched, setFetched] = useState<{ id: string; row: MemoryById | null } | null>(null);
-  useAbortableEffect(
-    (signal, live) => {
-      if (!peerId || listed) return;
-      // The card never shows a high peer's value, so the answer never carries one.
-      getMemoryById(identity.org, peerId, { signal, omit_high_value: true })
-        .then((r) => {
-          if (live()) setFetched({ id: peerId, row: r.found ? r : null });
-        })
-        .catch(() => {
-          if (live()) setFetched({ id: peerId, row: null });
-        });
-    },
-    [identity.org, peerId, !!listed],
-  );
-  const read = fetched && fetched.id === peerId ? fetched.row : null;
+  const read = useMemoryById(identity.org, listed ? undefined : peerId).row;
   const peer = listed ?? read;
   if (!peer) {
     return <Side label={label} memKey="—" value={null} peerId={peerId} />;

@@ -199,6 +199,21 @@ public class LoomClientTests
     }
 
     [Fact]
+    public async Task EveryAgentReadsSendEveryAgentUnlessTheCallNamesOne()
+    {
+        _stub.Answer(200, """{"results":[]}""");
+        await Client().SearchAsync("which seat?", 5);
+        Assert.Equal("*", _stub.Seen[^1].Body.GetProperty("agent").GetString());
+        await Client().SearchAsync("which seat?", 5, new Dictionary<string, object?> { ["agent"] = "planner" });
+        Assert.Equal("planner", _stub.Seen[^1].Body.GetProperty("agent").GetString());
+        await Client().CallAsync("procedure.list");
+        Assert.Equal("*", _stub.Seen[^1].Body.GetProperty("agent").GetString());
+        // A read of the caller's own rows keeps the bound agent.
+        await Client().CallAsync("memory.list");
+        Assert.Equal("dotnet-test", _stub.Seen[^1].Body.GetProperty("agent").GetString());
+    }
+
+    [Fact]
     public async Task DeleteSendsTheKeyAndReadsTheTombstone()
     {
         _stub.Answer(200, """{"tombstoned":true,"found":true,"version":9}""");
