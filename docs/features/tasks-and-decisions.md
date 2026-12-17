@@ -1875,7 +1875,11 @@ process recounts a namespace's live rows), in [configuration: auth](../reference
   reads only the sweeps that named that namespace.
 - A `breadth_within` leaf keyed by agent, user or session reads the marked calls recorded under the two labels of the
   judged call, so a marked call recorded under a third does not make it unknown: one that sent no agent is recorded
-  under `-`, and a call that sends the agent `*` reads `*` for both labels.
+  under `-`, and a call that sends the agent `*` reads `*` for both labels. Over MCP the caller's default `agent` fills
+  only an operation whose input declares `agent`, so a marked call of an operation that declares none is recorded
+  under `-` unless the call sends one, and a leaf keyed by agent reads it only for a judged call that is recorded under
+  `-` or whose exposure rows carry `-`. A leaf keyed by `actor` reads the marked calls of the token's subject, whatever
+  labels they carry.
 - `$args.<field>` reads the call's own arguments. A call addressed by a row's id carries `memory_id` and no
   `memory_key`, so a rule for such an op references `$args.memory_id`. A leaf that references a field the call does
   not carry is unresolved and does not hold: a `require` rule over it denies the call and a `forbid` rule does not.

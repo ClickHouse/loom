@@ -158,9 +158,16 @@ def test_a_pin_by_agent_user_or_session_reads_the_marked_calls_under_both_labels
     files no exposure row, and its ledger row carries the label the call sent. Fails also
     when the exposure read is pinned to another label than the exposed one, when a
     context with no `exposed_as` reads the marked calls under more than its own label, or
-    when a leaf keyed by actor reads them by another pin than the token's subject."""
+    when a leaf keyed by actor reads them by another pin than the token's subject. Fails
+    also when either read of a leaf that names an operation lacks the org pin, the
+    namespace pin or the operation filter."""
     exposed, filed = ("*", "u-read", "s-read"), ("-", "u1", "s1")
     own = dict(zip(("agent", "user_id", "session_id"), filed, strict=True))
+    scope = (
+        "org = {p_org:String}",
+        "namespace = {p_ns:String}",
+        "operation IN {p_ops:Array(String)}",
+    )
     for at, (key, column, parameter) in enumerate(_KEYED):
         leaf = rules.BreadthWithin(op="breadth_within", within="1h", cmp="gt", value=1, key=key)
         c = rules.compile_breadth(leaf, _ctx(**own, exposed_as=exposed))
@@ -171,6 +178,16 @@ def test_a_pin_by_agent_user_or_session_reads_the_marked_calls_under_both_labels
         assert parameter not in marker and "p_recorded" not in exposures, key
         assert c.params[parameter] == exposed[at], key
         assert c.params["p_recorded"] == sorted({exposed[at], filed[at]}), key
+        # Each read is held to the org, the namespace and the operation the leaf names.
+        named = leaf.model_copy(update={"operation": ["memory.search"]})
+        c = rules.compile_breadth(named, _ctx(**own, exposed_as=exposed))
+        assert c is not None
+        marker, _, exposures = c.sql.partition(") AS protected_history")
+        for read, part in (("marker", marker), ("exposures", exposures)):
+            for pin in scope:
+                assert part.count(pin) == 1, (key, read, pin)
+        assert (c.params["p_org"], c.params["p_ns"]) == ("acme", "shop"), key
+        assert c.params["p_ops"] == ["memory.search"], key
         # A call judged in its handler has one label for both reads.
         c = rules.compile_breadth(leaf, _ctx(**own))
         assert c is not None and c.params["p_recorded"] == [filed[at]] == [c.params[parameter]], key
