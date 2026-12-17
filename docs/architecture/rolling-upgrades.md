@@ -7485,10 +7485,14 @@ full stop covers it.
 388. **The rationale of `code.review_brief` reads no row for a narrowed request** (no
      migration, no stored form): on N `code.review_brief` reads no decision or constraint
      row for a request narrowed to one user or session and answers
-     `rationale.verdict: unknown` with the cause `read_scope_narrowed`. A process answers
-     by its own build, so this holds for every such brief once every process runs N.
-     `tests/unit/test_review_brief_rationale.py` checks N's side, and the mixed-version
-     gate does not check this rule.
+     `rationale.verdict: unknown` with the cause `read_scope_narrowed` where the read is
+     reached (a repository and a stored changed path); the brief's `verdict` is then never
+     `covered_no_gaps` or `nothing_to_check`, and is `unsettled` with `rationale:unknown`
+     where it would be one of the two. A process answers by its own build, so this holds
+     for every such brief once every process runs N.
+     `tests/unit/test_review_brief_rationale.py` and
+     `tests/unit/test_review_brief_runs.py` check N's side, and the mixed-version gate
+     does not check this rule.
 
 ## What checks them
 

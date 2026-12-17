@@ -7,13 +7,19 @@ request that reads the whole namespace."""
 from __future__ import annotations
 
 import json
-from contextlib import nullcontext
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import pytest
 
 from server.code.app.index import review_brief as rb
-from server.identity.domain.read_scope import ReadFilters, read_filters_bound
+from server.core.errors import IdentityIncompleteError
+from server.identity.domain.read_scope import (
+    ReadFilters,
+    bind_request_read_filters,
+    clear_request_read_filters,
+)
 from server.memory.api.models_for_file import MemoryForFileOutput, _MemoryForFileHit
 from server.memory.app import code_plane_reads
 from server.observability import degradations
@@ -917,32 +923,51 @@ def _trunk_with_a_decision(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, list[s
     return ch, reads
 
 
+@contextmanager
+def _bound(auth: Any, result: ReadFilters | Exception | None) -> Iterator[None]:
+    """`result` bound for `auth` as the read-scope gate binds it, a scope or the refusal
+    of one that does not resolve, and dropped after the block. None binds nothing: the
+    token alone decides."""
+    if result is not None:
+        bind_request_read_filters(auth, result)
+    try:
+        yield
+    finally:
+        clear_request_read_filters()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("claims", "bound"),
     [
         ({"read_user_id": "u1"}, None),
+        ({"read_scope": "own_user"}, ReadFilters("own_user", "u1", None)),
         ({"read_scope": "own_session"}, ReadFilters("own_session", "u1", "s1")),
         # an `own_session` token and a request that names no session: no scope resolves
         ({"read_scope": "own_session"}, None),
+        # the same, with the refusal bound for the request
+        ({"read_scope": "own_session"}, IdentityIncompleteError("no session_id")),
     ],
-    ids=["pinned_user", "own_session", "unresolved_scope"],
+    ids=["pinned_user", "own_user", "own_session", "unresolved_scope", "bound_refusal"],
 )
 async def test_a_narrowed_request_reads_no_decision_row(
-    monkeypatch: pytest.MonkeyPatch, claims: dict[str, str], bound: ReadFilters | None
+    monkeypatch: pytest.MonkeyPatch,
+    claims: dict[str, str],
+    bound: ReadFilters | Exception | None,
 ) -> None:
     """The rows statement binds no user or session, so a request narrowed to one user or
     session, or whose scope does not resolve, reads nothing: no grant, no memory
-    statement, no link."""
+    statement, no link. With no path to read it is answered as every request is."""
     ch, reads = _trunk_with_a_decision(monkeypatch)
     auth = principal("viewer", org="acme", namespaces=("code-widgets",), **claims)
-    scope = read_filters_bound(auth, bound) if bound is not None else nullcontext()
-    with acting_as(auth), scope:
+    with acting_as(auth), _bound(auth, bound):
         read = await code_plane_reads.decisions_for_paths(
             "acme", "code-widgets", ["src/a.cpp"], limit=8, first=rb.has_check
         )
+        no_paths = await code_plane_reads.decisions_for_paths("acme", "code-widgets", [], limit=8)
     assert ch.calls == [] and reads == []
     assert read == code_plane_reads.DecisionRows([], [], narrowed=True)
+    assert no_paths == code_plane_reads.DecisionRows([], [])
 
 
 @pytest.mark.asyncio

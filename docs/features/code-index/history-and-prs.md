@@ -1090,12 +1090,14 @@ other run is left out of the list and of every count.
 A token narrowed below the namespace (`own_user`, `own_session`) gets `runs: []` on every
 history row and brief, and no `run_rows`, with no read of the links: a run's goal and
 decisions are not filtered by user. Its brief's `rationale` reads no memory row either,
-since decision and constraint rows are not filtered by user: `rows` is empty and the
-section's verdict is `unknown`, with the cause `read_scope_narrowed` where the namespace
-has a repository and the brief stores a changed path (`no_repo` or `no_paths` otherwise).
-So such a brief's `verdict` is never `covered_no_gaps` or `nothing_to_check`: where every
-other check is settled it is `unsettled`, with `rationale:unknown` in `verdict_causes`. A
-namespace with no repository configured lists no run either. A failed read, and a read
+since the statements that read decision and constraint rows for it bind no user or
+session: `rows` is empty and the section's verdict is `unknown`, with the cause
+`read_scope_narrowed` where the namespace has a repository and the brief stores a changed
+path (`no_repo` or `no_paths` otherwise). So such a brief's `verdict` is never
+`covered_no_gaps` or `nothing_to_check`: where it would otherwise be one of the two it is
+`unsettled`, with `rationale:unknown` in `verdict_causes`; `gaps` for another reason and
+`no_source_change` are unchanged. A namespace with no repository configured lists no run
+either. A failed read, and a read
 before the server has loaded the repository registry, serves the rows and the brief
 without runs and names `runs_unread` in `degraded`; a failed read of the checks or the
 decisions leaves that part out of each run and names `code_runs: checks_unread` or
