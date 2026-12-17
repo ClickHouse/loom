@@ -101,7 +101,8 @@ class CodeCompilerTier(BaseModel):
     """One compiler tier of a repository: the producer, the watermark it advances and
     where that watermark stands against the tip. `primary` marks the tier the entry is
     configured for; the others are the tiers it runs over its tree, one before its first
-    run with no `commit`."""
+    run with no `commit`. Cards come in tier order, so a caller reads `primary` to find the
+    entry's tier."""
 
     producer: str  # clang | typescript | go | python | jvm
     tool: str  # scip-clang | scip-typescript | scip-go | scip-python | scip-java
@@ -172,16 +173,16 @@ class CodeIndexStatusOutput(BaseModel):
     git_head: str = ""
     # `scip_commit` / `scip_lag` are the ENTRY'S compiler tier — the one `scip_producer`
     # names — not the C++ key by name; a TypeScript repository reports its
-    # scip-typescript watermark here. `compiler_tiers` carries every tier, the primary
-    # first.
+    # scip-typescript watermark here. `compiler_tiers` carries every tier; its `primary`
+    # flag marks this one.
     scip_commit: str = ""
     # The scip-python watermark by name, whatever the entry's primary tier; '' when unset.
     scip_commit_py: str = ""
     # The primary compiler tier's producer (clang | typescript | go | python | jvm); '' when
     # no tier has a watermark.
     scip_producer: str = ""
-    # The entry's configured tier and every other tier it runs over its current tree, the
-    # primary first; a tier before its first run has no commit.
+    # Every tier the entry runs over its current tree, in tier order (C++, TypeScript, Go, Python,
+    # JVM); `primary` marks the entry's own, and a tier before its first run has no commit.
     compiler_tiers: list[CodeCompilerTier] = Field(default_factory=list)
     # The last recorded outcome of each tier that has one (fetch, ingest, the compiler
     # tiers and the weekly C++ full run): a failing tier names its error kind, since

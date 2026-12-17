@@ -138,8 +138,8 @@ def compiler_tiers(
     lags: dict[str, int],
     runs: Collection[str],
 ) -> list[dict[str, Any]]:
-    """The cards: the primary tier, then every other tier the entry `runs`. A
-    tier's watermark is unset until its first run, and the card is still there,
+    """The cards, in TIERS order: the primary tier (`primary` true) and every other tier the
+    entry `runs`. A tier's watermark is unset until its first run, and the card is still there,
     so a readiness check waits on that run. `runs` is
     `producer_inference.runnable_producers` over the entry's tree: a tier it
     stopped running keeps a watermark nothing moves, so it gets no card and no

@@ -1264,7 +1264,7 @@ Health of the code index: indexed head commit, compiler-tier commit, row counts,
 | `scip_commit` | `str` | `scip_commit` / `scip_lag` are the ENTRY'S compiler tier — the one `scip_producer` names — not the C++ key by name; a TypeScript repository reports its scip-typescript watermark here. |
 | `scip_commit_py` | `str` | The scip-python watermark by name, whatever the entry's primary tier; '' when unset. |
 | `scip_producer` | `str` | The primary compiler tier's producer (clang \| typescript \| go \| python \| jvm); '' when no tier has a watermark. |
-| `compiler_tiers` | `list[CodeCompilerTier]` | The entry's configured tier and every other tier it runs over its current tree, the primary first; a tier before its first run has no commit. |
+| `compiler_tiers` | `list[CodeCompilerTier]` | Every tier the entry runs over its current tree, in tier order (C++, TypeScript, Go, Python, JVM); `primary` marks the entry's own, and a tier before its first run has no commit. |
 | `tier_health` | `list[CodeTierHealth]` | The last recorded outcome of each tier that has one (fetch, ingest, the compiler tiers and the weekly C++ full run): a failing tier names its error kind, since when, and the fix. |
 | `pr_cursor` | `str` | The PR-history poller's cursor, the newest `updated_at` (ISO-8601) of the merged PRs it fetched from GitHub or a Forgejo host ('' before its first pass), which an entry read from its git history (`forge: git`) never moves. |
 | `commit_coverage` | `CodeCommitCoverage \| None` | Set when the request named a `commit`. |
