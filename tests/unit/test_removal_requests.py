@@ -20,7 +20,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.core import ch
 from server.core.errors import NotFoundError, OverloadedError, ValidationError
+from server.erasure.app import handlers as erasure_handlers
+from server.erasure.app import hold_waits, speaker_saga
+from server.erasure.store import hold_waits as hold_waits_store
+from server.erasure.store import ledger as erasure_ledger
 from server.knowledge.api.models_reports import (
     KnowledgeReportsRequestRemovalInput,
     KnowledgeReportsUpdateInput,
@@ -39,6 +44,10 @@ THREAD = "slack://T1/C0123ABCD/1700000000.123456"
 ERASURE = "3f1c2f0e-7b0a-4c59-9d0e-2a4c8f1e5b77"
 OTHER_ERASURE = "9a9a2f0e-7b0a-4c59-9d0e-2a4c8f1e5b77"
 ANA, OLGA, BOB = "ana@acme.com", "olga@acme.com", "bob@acme.com"
+# The reads the `world` fixture answers, as the server makes them.
+STATUS_AS_CALLER = erasure_handlers.speaker_status_as_caller
+ERASURES_WAITING = hold_waits.erasures_waiting
+COMPLETED_AMONG = erasure_ledger.completed_among
 
 
 class _World:
@@ -64,6 +73,7 @@ class _World:
         self.records: dict[str, Removal] = {}
         self.heads: dict[str, bool] = {}
         self.cited: dict[str, str] = {}
+        self.copies_asked: list[Any] = []
 
     # reports_store
     async def latest(self, org: str, namespace: str, report_id: str, **_: Any) -> Any:
@@ -170,6 +180,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(sources, "document_address", address_of)
 
     async def copy(org: str, namespace: str, address: str, owner: Any, **_: Any) -> Any:
+        w.copies_asked.append(owner)
         meta = w.documents.get(address)
         if meta is None:
             return None
@@ -185,8 +196,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     monkeypatch.setattr(memory_handlers, "handle_memory_get_by_id", by_id)
 
-    from server.erasure.app import handlers as erasure_handlers
-
     async def status(erasure_id: str) -> Any:
         return w.erasures.get(erasure_id)
 
@@ -196,6 +205,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return w.waiting & set(ids)
 
     monkeypatch.setattr(app.hold_waits, "erasures_waiting", waiting)
+
+    async def completed(org: str, ids: list[str]) -> set[str]:
+        return {i for i in ids if i in w.erasures and w.erasures[i].status == "completed"}
+
+    monkeypatch.setattr(erasure_ledger, "completed_among", completed)
 
     async def removal_of(org: str, namespace: str, address: str) -> Removal | None:
         return w.records.get(address)
@@ -273,6 +287,13 @@ async def test_an_unreadable_or_unknown_item_is_one_not_found(world: _World) -> 
     with pytest.raises(NotFoundError, match="was not found"):
         await _ask(target={"source_uri": "zoom://acme/hidden"})
     assert world.inserts == []
+
+
+async def test_a_document_is_read_in_the_namespaces_own_copy(world: _World) -> None:
+    """Fails when a request reads a mirrored copy: no admin of the namespace removes one,
+    and every document action on the request reads the namespace's own copy."""
+    await _ask()
+    assert world.copies_asked == [""]
 
 
 async def test_a_document_that_is_no_discussion_is_refused(world: _World) -> None:
@@ -390,6 +411,16 @@ async def test_resolve_without_an_action_or_with_a_revision_is_refused(world: _W
     assert world.inserts == []
 
 
+async def test_an_action_without_an_action_is_refused_before_the_report_is_read(
+    world: _World,
+) -> None:
+    world.report()
+    with pytest.raises(ValidationError) as refused:
+        await _update(resolution_action={"kind": "excluded"}, related=["rep-2"])
+    assert _refused(refused) == "resolution_action_needs_action"
+    assert (world.reads, world.inserts) == (0, [])
+
+
 async def test_an_action_on_another_kind_of_report_is_refused(world: _World) -> None:
     world.report(kind="incorrect")
     with pytest.raises(ValidationError) as refused:
@@ -485,10 +516,83 @@ async def test_a_completed_erasure_with_waits_stays_taken_until_they_are_done(
     )
     assert out.state == "taken"
     world.waiting = set()
-    from server.erasure.app import speaker_saga
-
     await speaker_saga.after_waits_done(ORG, [ERASURE])
     assert world.rows["rep-1"]["state"] == "resolved"
+
+
+async def test_a_release_during_a_running_saga_leaves_the_request_to_the_saga(
+    world: _World,
+) -> None:
+    """Fails when a release that frees the last wait of a saga still running its later
+    steps finishes the request: the requester would read that their words were removed
+    before the saga finished, and keep reading it if the saga then failed."""
+    action = rules.resolution_action_text("speaker_erasure", ERASURE, "")
+    world.report(remove_what="my_words", state="taken", assignee=OLGA, resolution_action=action)
+    world.erasure(ERASURE, "in_progress", [NS])
+    await speaker_saga.after_waits_done(ORG, [ERASURE])
+    assert world.rows["rep-1"]["state"] == "taken" and world.inserts == []
+    world.erasures[ERASURE].status = "completed"
+    await speaker_saga.after_saga(ORG, ERASURE)
+    assert world.rows["rep-1"]["state"] == "resolved"
+
+
+async def test_the_reads_that_finish_a_speaker_request_are_sequential(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a finisher decides on the erasure's status, its waits or its completion
+    read without sequential consistency: a replica that has not seen the saga complete,
+    or its last wait done, leaves the request taken for good."""
+    monkeypatch.setattr(erasure_handlers, "speaker_status_as_caller", STATUS_AS_CALLER)
+    monkeypatch.setattr(hold_waits, "erasures_waiting", ERASURES_WAITING)
+    monkeypatch.setattr(erasure_ledger, "completed_among", COMPLETED_AMONG)
+    reads: list[tuple[str, bool]] = []
+
+    async def status(input: Any) -> Any:
+        reads.append(("status", ch.sequential_reads_active()))
+        scope = json.dumps({"namespaces": [NS]})
+        return SimpleNamespace(
+            found=True, scope_type="speaker", org=ORG, scope_value=scope, status="completed"
+        )
+
+    async def hold_counts(org: str, ids: Any, **_: Any) -> list[dict[str, Any]]:
+        reads.append(("waits", ch.sequential_reads_active()))
+        return []
+
+    class _Ledger:
+        async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> Any:
+            reads.append(("completed", ch.sequential_reads_active()))
+            return [{"erasure_id": i} for i in params["ids"]]
+
+    monkeypatch.setattr(erasure_handlers, "handle_erasure_status", status)
+    monkeypatch.setattr(hold_waits_store, "hold_counts", hold_counts)
+    monkeypatch.setattr(erasure_ledger, "_default_client", _Ledger)
+    action = rules.resolution_action_text("speaker_erasure", ERASURE, "")
+    world.report(state="taken", assignee=OLGA, resolution_action=action)
+    assert await app.settle_taken(ORG, NS, "rep-1", "speaker_erasure", ERASURE) is not None
+    for finisher in (
+        speaker_saga.after_saga(ORG, ERASURE),
+        speaker_saga.after_waits_done(ORG, [ERASURE]),
+    ):
+        world.report(state="taken", assignee=OLGA, resolution_action=action)
+        await finisher
+        assert world.rows["rep-1"]["state"] == "resolved"
+    assert [name for name, _ in reads] == ["status", "waits", "waits", "waits", "completed"]
+    assert all(sequential for _, sequential in reads), reads
+
+
+async def test_a_settle_that_fails_answers_the_taken_version(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an error of the read after the write fails an update whose taken version
+    is stored: a client that retries would meet a conflict for a write that landed."""
+    world.report(remove_what="my_words")
+    world.erasure(ERASURE, "in_progress", [NS])
+    monkeypatch.setattr(app, "settle_taken", AsyncMock(side_effect=RuntimeError("replica down")))
+    out = await _update(
+        action="resolve", resolution_action={"kind": "speaker_erasure", "ref": ERASURE}
+    )
+    assert (out.state, out.version) == ("taken", 4)
+    assert world.rows["rep-1"]["state"] == "taken"
 
 
 async def test_an_erasure_that_completes_between_the_read_and_the_write_is_settled(
@@ -597,8 +701,6 @@ async def test_a_take_after_another_change_is_refused_busy(world: _World) -> Non
 async def test_after_saga_of_an_erasure_with_no_request_writes_nothing(
     world: _World,
 ) -> None:
-    from server.erasure.app import speaker_saga
-
     await speaker_saga.after_saga(ORG, ERASURE)
     assert world.reads == 1 and world.inserts == []
 

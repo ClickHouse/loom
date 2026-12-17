@@ -945,10 +945,13 @@ async def handle_knowledge_reports_update(
                 reason=input.reason or (ra.reason if ra is not None else ""),
                 resolution_revision=input.resolution_revision,
             )
-        elif input.reason or input.resolution_revision or ra is not None:
+        elif ra is not None:
             raise rules.ReportRefused(
-                "reason, resolution_revision and resolution_action go with an action"
+                "send action resolve or dismiss with resolution_action",
+                reason="resolution_action_needs_action",
             )
+        elif input.reason or input.resolution_revision:
+            raise rules.ReportRefused("reason and resolution_revision go with an action")
     except rules.ReportRefused as e:
         raise _refusal(e) from e
     if ra is not None:
@@ -967,7 +970,7 @@ async def handle_knowledge_reports_update(
                 f" not {input.expected_version}"
             )
         try:
-            next_row = await _next_version(row, input, maintainer)
+            next_row = await _built_version(row, input, maintainer)
         except rules.ReportRefused as e:
             raise _refusal(e) from e
         if input.related:
@@ -983,18 +986,31 @@ async def handle_knowledge_reports_update(
         next_row["updated_at"] = naive_utc_now()
         await write_version(next_row, maintainer, started_s, {*people_named(row), maintainer})
     if ra is not None and next_row["state"] == "taken":
-        from server.knowledge.app import removal_requests  # in-body: it imports this module
-
-        settled = await removal_requests.settle_taken(
-            input.org, input.namespace, row["report_id"], ra.kind, ra.ref.strip()
-        )
-        next_row = settled or next_row
+        next_row = await _settled(input.org, input.namespace, row["report_id"], ra) or next_row
     return KnowledgeReportsUpdateOutput(
         report_id=row["report_id"], state=next_row["state"], version=next_row["version"]
     )
 
 
-async def _next_version(
+async def _settled(
+    org: str, namespace: str, report_id: str, ra: ResolutionActionWire
+) -> dict[str, Any] | None:
+    """The version `removal_requests.settle_taken` wrote for a request just stored
+    `taken`, None for none. The taken version is written, so a failure here is logged and
+    the update answers that version: a finishing hook, or the admin's next resolve with
+    the same action, settles the request."""
+    from server.knowledge.app import removal_requests  # in-body: it imports this module
+
+    try:
+        return await removal_requests.settle_taken(
+            org, namespace, report_id, ra.kind, ra.ref.strip()
+        )
+    except Exception as e:  # noqa: BLE001 — the taken version is written and answered
+        log.warning("removal request %s not settled: %s", report_id, type(e).__name__)
+        return None
+
+
+async def _built_version(
     row: dict[str, Any], input: KnowledgeReportsUpdateInput, maintainer: str
 ) -> dict[str, Any]:
     """The report's next version after a maintainer's action, before its links, version

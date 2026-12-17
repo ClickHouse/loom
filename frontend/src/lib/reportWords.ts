@@ -99,11 +99,12 @@ export function noItemWords(report: Pick<ReportRow, "target_kind" | "target_key"
 // thread, or their words in it.
 
 /** Whether a removal request's item is a Slack thread or a meeting: by its address, or by
- *  the document a decision cites, which only its admins are served; a decision whose
- *  document the caller is not served reads as a meeting. */
+ *  the document a decision cites, which only its admins are served. A decision whose
+ *  document the caller is not served names neither. */
 export function removalNoun(report: Pick<ReportDetail, "target_kind" | "target_key" | "cited_document">): string {
   const address = report.target_kind === "document" ? report.target_key : report.cited_document;
-  return address?.startsWith("slack://") ? "thread" : "meeting";
+  if (!address) return "meeting or thread";
+  return address.startsWith("slack://") ? "thread" : "meeting";
 }
 
 /** What a removal request asks, as its row says it: "remove my words", "remove this meeting". */

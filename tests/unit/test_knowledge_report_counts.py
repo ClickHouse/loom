@@ -103,7 +103,7 @@ def test_the_answer_maps_the_row_and_sums_the_total(monkeypatch: pytest.MonkeyPa
     read = AsyncMock(return_value=row)
     monkeypatch.setattr(reports_store, "open_counts", read)
     got = asyncio.run(report_counts.open_report_counts("o", "ns"))
-    assert got == OpenReportCounts(missing=2, incorrect=0, outdated=1, oldest_at=FILED, remove=4)
+    assert got == OpenReportCounts(missing=2, incorrect=0, outdated=1, remove=4, oldest_at=FILED)
     # A removal request waits on an admin as the other kinds do.
     assert got.total == 7
     read.assert_awaited_once_with("o", "ns")

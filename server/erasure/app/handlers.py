@@ -261,8 +261,11 @@ async def _run_for_report(input: ErasureRequestInput, report: dict[str, Any] | N
 async def speaker_status_as_caller(erasure_id: str) -> ErasureStatusOutput | None:
     """`erasure.status` of a speaker saga as the current caller reads it
     (`_authorize_status_read` decides); None when it is not found, not readable to the
-    caller, or no speaker saga."""
-    out = await handle_erasure_status(ErasureStatusInput(erasure_id=erasure_id))
+    caller, or no speaker saga. Read with sequential consistency: a removal request
+    decides on it right after its own write, while the saga may complete on another
+    replica."""
+    with ch.sequential_reads():
+        out = await handle_erasure_status(ErasureStatusInput(erasure_id=erasure_id))
     return out if out.found and out.scope_type == "speaker" else None
 
 

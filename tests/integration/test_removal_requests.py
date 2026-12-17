@@ -1,39 +1,55 @@
 """Removal requests on the real schema: a viewer asks to remove a meeting, their words in
 it or a decision mined from it, and reads what was done; an admin reads who asked and the
 meeting a decision cites, declines, and resolves with a document action that reads
-`taken` until the item's privacy removal record is `removed`; a speaker erasure that took
-a request resolves it when it finishes.
+`taken` until the item's privacy removal record is `removed`: a series rule's pending
+hour until the governance pass removes the meeting, a held meeting until its release,
+and a meeting deleted for good at once. A speaker erasure started with the request's
+`report_id` resolves it when its saga completes, or, when a hold kept a document, once
+the hold's release finishes it.
 
-A defect these fail on: a request about an item the caller cannot read told apart from an
-absent one, a second request filed for one asked again, a requester's email or a cited
-meeting served to someone who is not an admin, a declined request that does not open
-again when asked again, a document action resolved before Loom removed the item, a
-request the removal record's change does not settle, the item's address served on a
-read, and an erasure's finish that misses the request it took or resolves it twice.
+A defect these fail on: a second request filed for one asked again, a requester's email
+or a cited meeting served to someone who is not an admin, a declined request that does
+not open again when asked again, a document action resolved before Loom removed the
+item, a request the removal record's change does not settle, the item's address served
+on a read, an erasure's finish that misses the request it took or resolves it twice, and
+a request resolved while the erasure's held document still holds the person's words.
+The cross-namespace answers of the request are in test_cross_principal_leakage.py.
 
-The meetings, decisions and removal records are written in-process; the requests and the
-admins' actions go to the server. Skips without LOOM_BASE_URL and LOOM_CH_HOST.
+The meetings, decisions and removal records are written in-process, as are the
+governance pass and the hold's release leg; the requests, the admins' actions and the
+saga go to the server. Skips without LOOM_BASE_URL and LOOM_CH_HOST.
 """
 
 from __future__ import annotations
 
 import json
+import time
 import uuid
 from collections.abc import Callable, Collection
+from datetime import UTC, datetime, timedelta
 from typing import Any
-from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from loom.erasure import speaker_request_from_preview
 
 from server.knowledge.domain import reports as rules
+from server.knowledge.domain.discussion import Participant
 from tests.integration import _lineage as lineage
+from tests.integration import _speakers
+from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
 
 ANA = "ana@acme.com"
 OLGA = "olga@acme.com"
+# A recording source and the series a rule keeps out (test_source_rules.py's).
+SOURCE = "board-calls"
+SERIES = "84512345678"
+# A meeting's speakers, Ana by the email a speaker erasure matches.
+SPEAKER = Participant("Ana Ruiz", "ana.ruiz@acme.test", "zoom-ana")
+BEN = Participant("Ben Ortiz", "ben@acme.test", "zoom-ben")
 
 
 @pytest.fixture
@@ -79,9 +95,11 @@ class _People:
         out: dict[str, Any] = r.json()
         return out
 
-    async def ask(self, target: dict[str, str], remove_what: str, note: str = "") -> str:
+    async def ask(
+        self, target: dict[str, str], remove_what: str, note: str = "", who: str = ANA
+    ) -> str:
         out = await self.call(
-            ANA,
+            who,
             "knowledge.reports.request_removal",
             target=target,
             remove_what=remove_what,
@@ -100,19 +118,42 @@ class _People:
             OLGA, "knowledge.reports.update", role="admin", report_id=report_id, **body
         )
 
+    async def admin(self, op: str, **body: Any) -> dict[str, Any]:
+        r = await self.post(OLGA, op, role="admin", **body)
+        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:500]}"
+        out: dict[str, Any] = r.json()
+        return out
+
+    async def rules_added(self, add: list[dict[str, Any]]) -> dict[str, Any]:
+        """The source's rules changed as an admin confirms them: a dry run, then the
+        confirm with the source's name and the hash."""
+        at = {"name": SOURCE, "add": add}
+        preview = await self.admin("knowledge.source.set_rules", **at, dry_run=True)
+        sha = preview["would_delete"]["preview_sha256"]
+        return await self.admin(
+            "knowledge.source.set_rules", **at, confirm=SOURCE, preview_sha256=sha
+        )
+
+    async def settled(self, report_id: str, who: str = ANA) -> dict[str, Any]:
+        """The request once a finisher resolved it."""
+
+        async def resolved() -> dict[str, Any] | None:
+            report = await self.read(who, report_id)
+            return report if report["state"] == "resolved" else None
+
+        return await eventually(
+            resolved, max_wait=60, interval=0.5, description="the request resolved"
+        )
+
 
 def _reason(r: httpx.Response) -> str:
     return str((r.json().get("detail") or {}).get("reason"))
 
 
-def _message(r: httpx.Response) -> str:
-    return str((r.json().get("detail") or {}).get("message"))
-
-
 async def test_a_viewer_asks_and_reads_the_decline_and_asks_again(
     org: str, control_plane_url: str, mint_test_token: Callable[..., str]
 ) -> None:
-    ns, other = f"rr-{uuid.uuid4().hex[:6]}", f"rr-{uuid.uuid4().hex[:6]}"
+    ns = f"rr-{uuid.uuid4().hex[:6]}"
     uri = await lineage.add_meeting(org, ns)
     await lineage.add(org, ns, "docs/plain.md")
     people = _People(control_plane_url, org, ns, mint_test_token)
@@ -123,25 +164,7 @@ async def test_a_viewer_asks_and_reads_the_decline_and_asks_again(
 
     assert (await open_report_counts(org, ns)).remove == 1
 
-    # An unknown address, and one the caller reads in no namespace it holds a role on,
-    # answer alike; a document that is no meeting or chat is refused.
-    unknown = await people.post(
-        ANA,
-        "knowledge.reports.request_removal",
-        target={"source_uri": "zoom://acme/nobody"},
-        remove_what="item",
-    )
-    elsewhere = await people.post(
-        ANA,
-        "knowledge.reports.request_removal",
-        ns=other,
-        target={"source_uri": uri},
-        remove_what="item",
-    )
-    assert (unknown.status_code, elsewhere.status_code) == (404, 404)
-    assert _message(elsewhere).replace(uri, "<address>") == _message(unknown).replace(
-        "zoom://acme/nobody", "<address>"
-    )
+    # A document that is no meeting or chat is refused.
     plain = await people.post(
         ANA,
         "knowledge.reports.request_removal",
@@ -244,7 +267,7 @@ async def test_a_rule_removal_reads_taken_until_the_held_meeting_is_removed(
 async def test_a_decision_s_meeting_is_shown_to_its_admins_alone(
     org: str, control_plane_url: str, mint_test_token: Callable[..., str]
 ) -> None:
-    ns, other = f"rr-{uuid.uuid4().hex[:6]}", f"rr-{uuid.uuid4().hex[:6]}"
+    ns = f"rr-{uuid.uuid4().hex[:6]}"
     uri = await lineage.add_meeting(org, ns)
     (key,) = await lineage.mine(org, ns, uri)
     memory_id = str((await lineage.rows(org, ns))[key]["memory_id"])
@@ -260,58 +283,207 @@ async def test_a_decision_s_meeting_is_shown_to_its_admins_alone(
     admin = await people.read(OLGA, report_id, role="admin")
     assert (admin["cited_document"], admin["requester_email"]) == (uri, ANA)
 
-    # The decision named from another namespace is answered as an id nobody holds.
-    nobody = str(uuid.uuid4())
-    answers = []
-    for mid in (memory_id, nobody):
-        r = await people.post(
-            ANA,
-            "knowledge.reports.request_removal",
-            ns=other,
-            target={"memory_id": mid},
-            remove_what="item",
-        )
-        answers.append((r.status_code, _message(r).replace(mid, "<id>")))
-    assert answers[0] == answers[1] and answers[0][0] == 404
 
-
-async def test_a_speaker_erasure_finishes_the_request_it_took_once(
-    org: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from server.core.errors import ValidationError
-    from server.knowledge.app import removal_requests
-    from server.knowledge.app import reports as reports_app
-    from server.knowledge.store import reports as reports_store
-
-    monkeypatch.setattr(reports_app, "require_fleet", AsyncMock())
-    ns, erasure = f"rr-{uuid.uuid4().hex[:6]}", str(uuid.uuid4())
-    row = {
-        **reports_app.blank_version(org, ns, ANA),
-        "report_id": uuid.uuid4().hex,
-        "kind": "remove",
-        "remove_what": "my_words",
-        "target_kind": "document",
-        "target_key": "zoom://acme/weekly",
-        "problem": "Ana Ruiz said this.",
-        "actor": f"human:{ANA}",
-        "written_by": ANA,
-        "source_class": "asserted",
-    }
-    await reports_store.insert_version(row)
-    found = await removal_requests.report_for_erasure(org, ["elsewhere", ns], row["report_id"])
-    await removal_requests.take_for_erasure(found, erasure)
-    taken = await reports_store.latest(org, ns, row["report_id"])
-    assert taken is not None and taken["state"] == "taken"
-
-    assert await removal_requests.finish_by_erasure(org, erasure) == 1
-    assert await removal_requests.finish_by_erasure(org, erasure) == 0
-    done = await reports_store.latest(org, ns, row["report_id"])
-    assert done is not None
-    assert (done["state"], done["problem"], done["reporter"]) == (
-        "resolved",
-        rules.NOTE_REMOVED,
-        ANA,
+def _seed_source(ch_client: Any, org: str, ns: str) -> None:
+    """A recording source of the series, as an add stores it (an add needs a reachable
+    store)."""
+    config = {"provider": "zoom", "ids": [SERIES]}
+    row = [org, ns, SOURCE, str(uuid.uuid4()), "recording", json.dumps(config), "x", "ana", True]
+    ch_client.insert(
+        "loom.knowledge_sources",
+        [row],
+        column_names=[
+            "org",
+            "namespace",
+            "name",
+            "source_id",
+            "kind",
+            "config_json",
+            "credential_enc",
+            "created_by",
+            "active",
+        ],
     )
-    with pytest.raises(ValidationError) as refused:
-        await removal_requests.report_for_erasure(org, [ns], row["report_id"])
-    assert refused.value.extra.get("reason") == "report_not_open"
+
+
+async def _series_transcript(org: str, ns: str, name: str) -> str:
+    """A transcript of the series as a recording turn writes it; its address."""
+    from server.knowledge.app import source_sync
+    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+    from server.knowledge.store import sources as store
+    from server.memory.domain.provenance import pipeline_actor
+
+    src = await store.get_source(org, ns, SOURCE)
+    assert src is not None
+    uri = f"https://acme.zoom.us/rec/{ns}/{name}"
+    at = datetime.now(UTC) - timedelta(days=3)
+    item = {"id": name, "name": uri, "modifiedTime": at.isoformat()}
+    with pipeline_actor(SYNC_WORKER_ACTOR):
+        assert await source_sync.write_document(
+            src,
+            item,
+            uri,
+            f"Speaker 1: the board reviewed item {name}.",
+            ingested_format="transcript",
+            extra_metadata={"source_item_type": "meeting_transcript", "source_meeting_id": SERIES},
+            source_date=at.isoformat(),
+        )
+    return uri
+
+
+def _due_now(ch_client: Any, org: str, ns: str, change_id: str) -> None:
+    """The change's hour has passed: a newer version of its row, due a minute ago."""
+    rows = ch_client.query(
+        "SELECT * FROM loom.knowledge_source_changes FINAL WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND source_name = {name:String} "
+        "AND change_id = {id:String}",
+        parameters={"org": org, "ns": ns, "name": SOURCE, "id": change_id},
+    )
+    row = dict(zip(rows.column_names, rows.result_rows[0], strict=True))
+    row["deletes_at"] = datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=1)
+    row["version"] = int(row["version"]) + 1
+    ch_client.insert("loom.knowledge_source_changes", [list(row.values())], column_names=list(row))
+
+
+async def test_a_series_rule_reads_taken_until_the_governance_pass_removes_the_meeting(
+    org: str, control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
+) -> None:
+    from server.knowledge.workers import source_governance as worker
+
+    ns = f"rr-{uuid.uuid4().hex[:6]}"
+    _seed_source(ch_client, org, ns)
+    uri = await _series_transcript(org, ns, "board-1")
+    people = _People(control_plane_url, org, ns, mint_test_token)
+    report_id = await people.ask({"source_uri": uri}, "item")
+
+    # The series rule waits its hour: the meeting is a candidate, and the request waits.
+    changed = await people.rules_added([{"kind": "meeting", "value": {"meeting_id": SERIES}}])
+    [rule] = changed["rules"]
+    [change] = changed["pending_changes"]
+    action = {"kind": "rule_added", "ref": rule["rule_id"]}
+    taken = await people.act(report_id, action="resolve", resolution_action=action)
+    assert taken.status_code == 200 and taken.json()["state"] == "taken", taken.text[:300]
+    assert (await people.read(ANA, report_id))["state"] == "taken"
+
+    # Its hour has passed: the pass removes the meeting, and its record settles the request.
+    _due_now(ch_client, org, ns, change["id"])
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline and (await people.read(ANA, report_id))["state"] == "taken":
+        await worker.run_pass()
+    done = await people.read(ANA, report_id)
+    assert (done["state"], done["resolution_action"]) == ("resolved", {**action, "reason": ""})
+    assert done["resolution_revision"] == ""
+
+
+async def test_a_meeting_deleted_for_good_with_no_hold_resolves_at_once(
+    org: str, control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
+) -> None:
+    ns = f"rr-{uuid.uuid4().hex[:6]}"
+    _seed_source(ch_client, org, ns)
+    uri = await _series_transcript(org, ns, "prep")
+    people = _People(control_plane_url, org, ns, mint_test_token)
+    report_id = await people.ask({"source_uri": uri}, "item")
+
+    changed = await people.rules_added([{"kind": "document", "value": {"address": uri}}])
+    assert changed["pending_changes"] == []
+    [rule] = changed["rules"]
+    action = {"kind": "deleted_for_good", "ref": rule["rule_id"]}
+    resolved = await people.act(report_id, action="resolve", resolution_action=action)
+    assert resolved.status_code == 200 and resolved.json()["state"] == "resolved"
+    done = await people.read(ANA, report_id)
+    assert (done["state"], done["resolution_action"]) == ("resolved", {**action, "reason": ""})
+
+
+async def _speaker_meeting(org: str, ns: str) -> str:
+    """A transcript in which Ana and Ben speak; its address."""
+    from server.knowledge.store import sources as sources_store
+
+    src = _speakers.source(org, ns, "Weekly planning", "recording")
+    await sources_store.insert_source(src)
+    return await _speakers.meeting(
+        src,
+        "Weekly planning 2026-11-03",
+        [("Ana Ruiz", "We ship the export on Friday."), ("Ben Ortiz", "The demo moves.")],
+        [SPEAKER, BEN],
+    )
+
+
+async def _erase_for(people: _People, report_id: str) -> tuple[str, dict[str, Any]]:
+    """Ana's speaker erasure, started from its preview with the request's `report_id`:
+    its id and its status once the saga ended."""
+    request = {"namespaces": [people.ns], "identifiers": {"emails": [SPEAKER.email]}}
+    answer = await people.admin("erasure.speaker_preview", **request)
+    body = speaker_request_from_preview(
+        {"request": request, "answer": answer}, requester=OLGA, report_id=report_id
+    )
+    erasure_id = str((await people.admin("erasure.request", **body))["erasure_id"])
+
+    async def ended() -> dict[str, Any] | None:
+        status = await people.admin("erasure.status", erasure_id=erasure_id)
+        return status if status["status"] in ("completed", "failed", "abandoned") else None
+
+    status = await eventually(ended, max_wait=420, interval=2, description="the saga's end")
+    assert status["status"] == "completed", status
+    return erasure_id, status
+
+
+async def test_a_speaker_erasure_started_from_a_request_resolves_it_when_its_saga_completes(
+    org: str, control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    ns = f"rr-{uuid.uuid4().hex[:6]}"
+    uri = await _speaker_meeting(org, ns)
+    people = _People(control_plane_url, org, ns, mint_test_token)
+    report_id = await people.ask(
+        {"source_uri": uri}, "my_words", note="I said our ship date.", who=SPEAKER.email
+    )
+
+    erasure_id, _status = await _erase_for(people, report_id)
+    done = await people.settled(report_id, who=SPEAKER.email)
+    assert done["resolution_action"] == {"kind": "speaker_erasure", "ref": erasure_id, "reason": ""}
+    assert (done["problem"], done["assignee"]) == (rules.NOTE_REMOVED, OLGA)
+    # The saga resolved it once, and a closed request starts no other erasure.
+    assert done["version"] == 3
+    request = {"namespaces": [ns], "identifiers": {"emails": [SPEAKER.email]}}
+    answer = await people.admin("erasure.speaker_preview", **request)
+    body = speaker_request_from_preview(
+        {"request": request, "answer": answer}, requester=OLGA, report_id=report_id
+    )
+    again = await people.post(OLGA, "erasure.request", role="admin", **body)
+    assert (again.status_code, _reason(again)) == (422, "report_not_open")
+
+
+async def test_a_held_meeting_keeps_the_request_taken_until_the_release_finishes_it(
+    org: str, control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    from server.erasure.app import hold_waits
+
+    ns = f"rr-{uuid.uuid4().hex[:6]}"
+    uri = await _speaker_meeting(org, ns)
+    people = _People(control_plane_url, org, ns, mint_test_token)
+    note = "I said our ship date."
+    report_id = await people.ask({"source_uri": uri}, "my_words", note=note, who=SPEAKER.email)
+    placed = await people.admin(
+        "knowledge.legal_hold.place",
+        reason="Matter 2026-14",
+        targets=[{"kind": "document", "value": uri}],
+    )
+    hold_id = placed["hold"]["hold_id"]
+
+    erasure_id, status = await _erase_for(people, report_id)
+    assert [w["hold_id"] for w in status["waiting_on_holds"]] == [hold_id]
+    waiting = await people.read(SPEAKER.email, report_id)
+    assert (waiting["state"], waiting["problem"]) == ("taken", note)
+    assert "hold" not in json.dumps(waiting).lower()
+
+    preview = await people.admin("knowledge.legal_hold.release", hold_id=hold_id, dry_run=True)
+    await people.admin(
+        "knowledge.legal_hold.release",
+        hold_id=hold_id,
+        confirm=hold_id,
+        preview_sha256=preview["would_run"]["preview_sha256"],
+    )
+    released = await hold_waits.run_released(org, ns)
+    assert (released.finished, released.left) == (1, False), released
+    done = await people.settled(report_id, who=SPEAKER.email)
+    assert done["resolution_action"] == {"kind": "speaker_erasure", "ref": erasure_id, "reason": ""}
+    assert done["problem"] == rules.NOTE_REMOVED

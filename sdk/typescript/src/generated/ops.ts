@@ -4609,6 +4609,7 @@ export interface CuratorReports {
   missing?: number;
   incorrect?: number;
   outdated?: number;
+  remove?: number;
   oldest_at?: string | null;
   documents?: CuratorReportedDocument[];
   not_listed?: number;

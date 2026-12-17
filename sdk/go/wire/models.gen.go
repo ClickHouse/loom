@@ -5878,6 +5878,7 @@ type CuratorReports struct {
 	Missing     *int64                     `json:"missing,omitempty"`
 	Incorrect   *int64                     `json:"incorrect,omitempty"`
 	Outdated    *int64                     `json:"outdated,omitempty"`
+	Remove      *int64                     `json:"remove,omitempty"`
 	OldestAt    Optional[string]           `json:"oldest_at,omitempty"`
 	Documents   *[]CuratorReportedDocument `json:"documents,omitempty"`
 	NotListed   *int64                     `json:"not_listed,omitempty"`

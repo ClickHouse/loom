@@ -465,7 +465,7 @@ export function ReportsPanel() {
                             onClick={() => openReport(r.report_id)}
                           >
                             {r.kind === "remove"
-                              ? `${removalAsk(r)} · ${r.target_key ?? ""}`
+                              ? [removalAsk(r), r.target_key].filter(Boolean).join(" · ")
                               : (noItemWords(r) ?? r.target_key)}
                           </Link>
                           {/* What was done about the caller's own removal request. */}

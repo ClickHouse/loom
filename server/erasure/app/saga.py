@@ -736,7 +736,8 @@ async def _record_failed(run: _Run, error: Exception) -> ErasureRequestOutput:
 
 async def _record_completed(run: _Run) -> ErasureRequestOutput:
     """The terminal rows of a run whose steps all ran: the webhook event, the completed
-    row, the Postgres ledger row and the audit receipt."""
+    row, the Postgres ledger row and the audit receipt; then a speaker saga's removal
+    requests."""
     input, row, erasure_id = run.input, run.row, run.erasure_id
     # After the census and before the checkpoint: a crash in between reopens the saga,
     # which announces again under the same event id. The event names the erasure only,
@@ -756,10 +757,11 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
     )
     if pg.enabled():
         await _complete_ledger_row(input.org, erasure_id, completed_at)
-    if input.scope_type == "speaker":
-        await speaker_saga.after_saga(input.org, erasure_id)
 
     await _audit_completed(input, row, erasure_id, run.steps, census)
+    # After the receipt: the requests the saga answers wait on it, never the other way.
+    if input.scope_type == "speaker":
+        await speaker_saga.after_saga(input.org, erasure_id)
 
     return ErasureRequestOutput(
         erasure_id=erasure_id,

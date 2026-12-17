@@ -276,7 +276,8 @@ describe("a removal request opened by an administrator", () => {
     });
   });
 
-  // Fails when the erasure picked is not the one sent, or a `taken` answer says nothing.
+  // Fails when the erasure picked is not the one sent, a `taken` answer says nothing, or a
+  // page of other namespaces' erasures hides this namespace's.
   it("records a speaker erasure picked from the namespace's erasures", async () => {
     const row = (id: string, at: string, namespaces: string[]) => ({
       erasure_id: id,
@@ -290,18 +291,26 @@ describe("a removal request opened by an administrator", () => {
       steps_completed_count: 0,
       reversals_count: 0,
     });
-    vi.mocked(listErasures).mockResolvedValue({
-      rows: [
-        row("3f1c0000-older", "2026-12-01T10:00:00Z", ["team"]),
-        row("9a9a0000-elsewhere", "2026-12-04T10:00:00Z", ["other"]),
-        row("7b7b0000-newest", "2026-12-03T10:00:00Z", ["team"]),
-      ],
-    });
+    // Newest first, as the server lists them: a first page of another namespace's erasures
+    // alone, then this namespace's.
+    vi.mocked(listErasures)
+      .mockResolvedValueOnce({
+        rows: [row("9a9a0000-elsewhere", "2026-12-04T10:00:00Z", ["other"])],
+        next_cursor: "c1",
+      })
+      .mockResolvedValueOnce({
+        rows: [
+          row("7b7b0000-newest", "2026-12-03T10:00:00Z", ["team"]),
+          row("3f1c0000-older", "2026-12-01T10:00:00Z", ["team"]),
+        ],
+        next_cursor: null,
+      });
     vi.mocked(updateReport).mockResolvedValue({ report_id: "rep-1", state: "taken", version: 5 });
     const dialog = await open({ remove_what: "my_words" });
     await userEvent.click(within(dialog).getByRole("button", { name: "Done by a speaker erasure…" }));
     const picker = await within(dialog).findByRole("radiogroup", { name: "Speaker erasure" });
-    // This namespace's speaker erasures, newest first.
+    // This namespace's speaker erasures, newest first, read past the page that held none.
+    expect(vi.mocked(listErasures).mock.calls.map(([, opts]) => opts?.cursor)).toEqual([undefined, "c1"]);
     expect(
       within(picker)
         .getAllByRole("radio")

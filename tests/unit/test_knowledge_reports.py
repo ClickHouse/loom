@@ -3226,9 +3226,7 @@ def test_the_removal_request_migration_constant_names_its_file() -> None:
 def test_each_resolution_action_moves_a_removal_request(
     action: str, kind: str, ref: str, reason: str, state: str
 ) -> None:
-    got = rules.check_resolution_action(
-        action, report_kind="remove", resolution_kind=kind, ref=ref, reason=reason
-    )
+    got = rules.check_resolution_action(action, resolution_kind=kind, ref=ref, reason=reason)
     assert got == state
 
 
@@ -3261,23 +3259,8 @@ def test_a_resolution_action_that_does_not_fit_is_refused(
     action: str, kind: str, ref: str, reason: str
 ) -> None:
     with pytest.raises(rules.ReportRefused) as refused:
-        rules.check_resolution_action(
-            action, report_kind="remove", resolution_kind=kind, ref=ref, reason=reason
-        )
+        rules.check_resolution_action(action, resolution_kind=kind, ref=ref, reason=reason)
     assert refused.value.reason == "resolution_action_mismatch"
-
-
-def test_a_resolution_action_needs_a_removal_request_and_an_action() -> None:
-    with pytest.raises(rules.ReportRefused) as refused:
-        rules.check_resolution_action(
-            "resolve", report_kind="incorrect", resolution_kind="excluded", ref="", reason=""
-        )
-    assert refused.value.reason == "not_a_removal_request"
-    with pytest.raises(rules.ReportRefused) as refused:
-        rules.check_resolution_action(
-            None, report_kind="remove", resolution_kind="excluded", ref="", reason=""
-        )
-    assert refused.value.reason == "resolution_action_needs_action"
 
 
 def test_a_stored_action_keeps_its_address_and_reads_without_it() -> None:

@@ -409,8 +409,11 @@ async def waiting_on_holds(
 
 async def erasures_waiting(org: str, erasure_ids: Sequence[str]) -> set[str]:
     """The ids among `erasure_ids` with a document still waiting on a hold, in any
-    namespace and whoever asks: what decides whether an erasure has finished its work."""
-    rows = await store.hold_counts(org, erasure_ids)
+    namespace and whoever asks: what decides whether an erasure has finished its work.
+    Read with sequential consistency: the decision follows a write of the saga's
+    completed row or of its last waits done, on any replica."""
+    with ch.sequential_reads():
+        rows = await store.hold_counts(org, erasure_ids)
     return {str(r["erasure_id"]) for r in rows if r["state"] == WAITING}
 
 

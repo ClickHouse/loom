@@ -58,6 +58,7 @@ from server.erasure.domain.speaker_match import (
     match_turn_map,
 )
 from server.erasure.domain.step_claims import StepClaimBusy, step_holder
+from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import pg_ledger
 from server.erasure.store import speaker_suppressions as entries_store
 from server.erasure.store import steps_graph as graph_steps
@@ -1673,10 +1674,15 @@ async def document_residue(
 # ============================================================
 
 
+# The saga's completed row and a release pass's done rows are each written before the
+# other's finisher reads them, and both read with sequential consistency, so the one that
+# runs second sees the other's write and finishes the requests.
+
+
 async def after_saga(org: str, erasure_id: str) -> None:
-    """A completed speaker saga resolves the removal requests taken for it, once no
-    document of it waits on a legal hold (`after_waits_done` finishes them then). The saga
-    stays completed whatever this does."""
+    """A completed speaker saga, its completed row written, resolves the removal requests
+    taken for it once no document of it waits on a legal hold (`after_waits_done`
+    finishes them then). The saga stays completed whatever this does."""
     try:
         if not await hold_waits.erasures_waiting(org, [erasure_id]):
             await removal_requests.finish_by_erasure(org, erasure_id)
@@ -1686,13 +1692,14 @@ async def after_saga(org: str, erasure_id: str) -> None:
 
 
 async def after_waits_done(org: str, erasure_ids: Sequence[str]) -> None:
-    """The release hook: each erasure of `erasure_ids` with no document left waiting
-    resolves the removal requests taken for it. Safe to call again: a resolved request is
-    no longer taken."""
+    """The release hook: each erasure of `erasure_ids` whose saga completed with no
+    document left waiting resolves the removal requests taken for it. A release can free
+    the last wait of a saga still running its later steps: `after_saga` finishes that
+    one. Safe to call again: a resolved request is no longer taken."""
     waiting = await hold_waits.erasures_waiting(org, erasure_ids)
-    for erasure_id in erasure_ids:
-        if erasure_id not in waiting:
-            await removal_requests.finish_by_erasure(org, erasure_id)
+    free = [e for e in erasure_ids if e not in waiting]
+    for erasure_id in sorted(await erasure_ledger.completed_among(org, free)):
+        await removal_requests.finish_by_erasure(org, erasure_id)
 
 
 hold_waits.RELEASE_RUNNERS["speaker"] = hold_waits.ReleaseRunner(

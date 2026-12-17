@@ -31,8 +31,8 @@ class OpenReportCounts:
     missing: int
     incorrect: int
     outdated: int
+    remove: int
     oldest_at: datetime | None
-    remove: int = 0
 
     @property
     def total(self) -> int:
@@ -77,8 +77,8 @@ async def open_report_counts(org: str, namespace: str) -> OpenReportCounts:
         missing=int(row["missing"]),
         incorrect=int(row["incorrect"]),
         outdated=int(row["outdated"]),
-        oldest_at=row["oldest_at"],
         remove=int(row["remove"]),
+        oldest_at=row["oldest_at"],
     )
 
 

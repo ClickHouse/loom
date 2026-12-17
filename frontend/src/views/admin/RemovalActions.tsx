@@ -46,6 +46,26 @@ const ExcludeDialog = lazy(() => import("../../flows/ExcludeDialog").then((m) =>
 
 /** The newest speaker erasures Done by a speaker erasure… offers. */
 const ERASURES_OFFERED = 10;
+/** Erasures read per page while looking for them. */
+const ERASURE_PAGE = 100;
+
+/** The namespace's newest speaker erasures, at most ERASURES_OFFERED: the org's list is read
+ *  a page at a time, newest first, until that many are found or it ends, so the erasures of
+ *  other namespaces never hide one of this namespace's. */
+async function speakerErasuresOf(org: string, namespace: string): Promise<ErasureListRow[]> {
+  const found: ErasureListRow[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await listErasures({ org }, { limit: ERASURE_PAGE, cursor });
+    found.push(
+      ...page.rows.filter(
+        (r) => r.scope_type === "speaker" && speakerScopeNamespaces(r.scope_value).includes(namespace),
+      ),
+    );
+    cursor = page.next_cursor ?? undefined;
+  } while (cursor && found.length < ERASURES_OFFERED);
+  return found.slice(0, ERASURES_OFFERED);
+}
 
 /** The document the request's action works on: its title and the source it is a copy of
  *  ("" for an upload, which no source excludes). */
@@ -177,12 +197,8 @@ export function RemovalActions({
     setLine(null);
     if (erasures !== null) return;
     try {
-      const { rows } = await listErasures({ org }, { limit: 50 });
+      const here = await speakerErasuresOf(org, namespace);
       if (!mounted.current) return;
-      const here = rows
-        .filter((r) => r.scope_type === "speaker" && speakerScopeNamespaces(r.scope_value).includes(namespace))
-        .sort((a, b) => b.requested_at.localeCompare(a.requested_at))
-        .slice(0, ERASURES_OFFERED);
       setErasures(here);
       setPicked(here[0]?.erasure_id ?? "");
     } catch (e) {

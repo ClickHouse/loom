@@ -545,11 +545,13 @@ the namespace's admins to take it out of Loom with `knowledge.reports.request_re
 
 An item the caller cannot read, or that is gone, answers 404 with one message, whatever
 the reason, so a request never says whether a link names something the caller cannot
-read. A document that is no meeting or chat, and a memory that is not a decision from
-one, are refused 422 with `reason` `not_discussion`. `remove_what` is `item` (keep the
-meeting or thread out of Loom) or `my_words` (remove the requester's words from it), and
-`note` holds up to 2,000 characters for the admins. A token that names no person cannot
-file one while auth is required.
+read. A mirrored copy answers so too: it is removed where its source is held, and no
+admin of the namespace removes it, so the dashboard offers no request on one. A document
+that is no meeting or chat, and a memory that is not a decision from one, are refused
+422 with `reason` `not_discussion`. `remove_what` is `item` (keep the meeting or thread
+out of Loom) or `my_words` (remove the requester's words from it), and `note` holds up
+to 2,000 characters for the admins. A token that names no person cannot file one while
+auth is required.
 
 The report's id hashes the org, the namespace, the requester, the target and
 `remove_what`, and not the note: the same person asking the same thing about the same
@@ -595,6 +597,11 @@ address, which the server sets and never serves.
 | `speaker_erasure_unknown`        | no speaker erasure the caller reads with this id covers the namespace                                       |
 | `speaker_erasure_failed`         | the erasure failed: resume it, or start one with `report_id`                                                |
 
+A declined request's `resolution_action.reason` is served on every read of the request,
+list rows included, whatever the target's state, while `reason` is withheld from a
+reader who cannot read the target now: the decline is the answer the requester filed
+for, written to them, about an item Loom kept.
+
 `removal_not_recorded` has one message for a live item, a restorable removal only and a
 decision that cites no document, and `speaker_erasure_unknown` one message for an id that
 is unknown, another org's, not a speaker erasure, not readable to the caller, or does not
@@ -614,13 +621,20 @@ claim:
   the requester reads no outcome. A failure of the hook is logged and the removal
   stands. Records of no privacy removal cost no read.
 - A speaker saga that completes with no document waiting on a hold, and the release of
-  its last wait, resolve the requests taken by the erasure (`after_saga`,
-  `after_waits_done`) and replace the note with `[removed with the erasure]`, since the
-  note may quote the person. A saga stays completed whatever this does.
+  the last wait of a saga that completed, resolve the requests taken by the erasure
+  (`after_saga`, after the `erasure.completed` receipt, and `after_waits_done`) and
+  replace the note with `[removed with the erasure]`, since the note may quote the
+  person. A release can free the last wait of a saga still running its later steps; the
+  saga's own completion resolves those requests then. The saga writes its completed row
+  and the release its done rows before each reads the other's, both with sequential
+  consistency, so the second of the two finds the saga finished. A saga stays completed
+  whatever this does.
 - An update that stored `taken` reads again what it waits on once its version is written,
   since the finisher may have run between the update's read and its write and found
-  nothing taken then. Both reads use sequential consistency, so one of the two sees the
-  other.
+  nothing taken then. Both reads use sequential consistency (the erasure's status and
+  its waits, or the item's removal record), so one of the two sees the other. A failure
+  of this read is logged and the update answers its `taken` version, which a finisher
+  or the admin's next resolve settles.
 
 `erasure.request` with `scope_type` `speaker` takes a `report_id`: the removal request,
 open, taken or waiting for evidence in a namespace of the erasure, that the erasure

@@ -231,8 +231,7 @@ async def admin_fields(row: dict[str, Any]) -> tuple[str, str]:
             return ""
         return next((s for s in spellings if "@" in s), "")
 
-    found, cited = await asyncio.gather(email(), _cited_document(row))
-    return found, cited
+    return await asyncio.gather(email(), _cited_document(row))
 
 
 async def _cited_document(row: dict[str, Any]) -> str:
@@ -272,11 +271,7 @@ def check_update(input: KnowledgeReportsUpdateInput) -> None:
             )
         return
     rules.check_resolution_action(
-        input.action,
-        report_kind="remove",
-        resolution_kind=ra.kind,
-        ref=ra.ref,
-        reason=ra.reason,
+        input.action, resolution_kind=ra.kind, ref=ra.ref, reason=ra.reason
     )
 
 
@@ -385,7 +380,7 @@ async def settle_taken(
 # ---- Finishing ----
 
 
-async def _next_version(
+async def _write_next_version(
     row: dict[str, Any], changes: dict[str, Any], started_s: int
 ) -> dict[str, Any]:
     """Write the report's next version with `changes`, as its assignee, the admin whose
@@ -426,7 +421,7 @@ async def finish(
         action = _taken_for(row, ("speaker_erasure",))
         if row is None or action is None or action["ref"] != erasure_id:
             return None
-        return await _next_version(
+        return await _write_next_version(
             row, {"state": "resolved", "problem": rules.NOTE_REMOVED}, started_s
         )
 
@@ -471,11 +466,11 @@ async def settle_removal(org: str, namespace: str, report_id: str) -> dict[str, 
         if row is None or action is None:
             return None
         record = await document_removals.removal_of(org, namespace, action["address"])
-        privacy = record is not None and record.kind == "privacy"
-        if privacy and record is not None and record.state not in _GONE:
+        if record is None or record.kind != "privacy":
+            return await _write_next_version(row, {"resolution_action": ""}, started_s)
+        if record.state not in _GONE:
             return None
-        changes = {"state": "resolved"} if privacy else {"resolution_action": ""}
-        return await _next_version(row, changes, started_s)
+        return await _write_next_version(row, {"state": "resolved"}, started_s)
 
 
 # ---- A speaker erasure started from a request (`erasure.request` with `report_id`) ----
@@ -536,7 +531,7 @@ async def release_for_erasure(report: dict[str, Any], erasure_id: str) -> None:
             action = _taken_for(row, ("speaker_erasure",))
             if row is None or action is None or action["ref"] != erasure_id:
                 return
-            await _next_version(
+            await _write_next_version(
                 row,
                 {k: report[k] for k in ("state", "assignee", "resolution_action")},
                 int(time.time()),

@@ -357,22 +357,13 @@ def _rule_id(ref: str) -> bool:
 
 
 def check_resolution_action(
-    action: str | None, *, report_kind: str, resolution_kind: str, ref: str, reason: str
+    action: str | None, *, resolution_kind: str, ref: str, reason: str
 ) -> ReportState:
     """The state a removal request's resolution action moves it to before the app reads
     what was done: `resolved`, or `dismissed` for `declined`. `excluded` names nothing;
     `deleted_for_good` may name the `document` rule's id; `rule_added` names the `meeting`
     or `thread` rule's id; `speaker_erasure` names the erasure's id; `declined` says why
     in 1 to 500 characters. Any other pairing is refused `resolution_action_mismatch`."""
-    if report_kind != "remove":
-        raise ReportRefused(
-            "resolution_action is for a removal request", reason="not_a_removal_request"
-        )
-    if action is None:
-        raise ReportRefused(
-            "send action resolve or dismiss with resolution_action",
-            reason="resolution_action_needs_action",
-        )
     ref, words = ref.strip(), reason.strip()
     fits = {
         "excluded": ref == "",

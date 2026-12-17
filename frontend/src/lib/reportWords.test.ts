@@ -91,9 +91,17 @@ describe("what a removal request's requester reads", () => {
     expect(requesterOutcome(request({ state: "open", resolution_action: { kind: "excluded" } }))).toBeNull();
   });
 
+  // Fails when a decision whose meeting or thread the caller is not served is named a
+  // meeting: a requester asking about a decision from a chat would read "meeting".
   it("names what a request asks", () => {
     expect(removalAsk(request({ remove_what: "my_words" }))).toBe("remove my words");
     expect(removalAsk(request({}))).toBe("remove this meeting");
     expect(removalAsk(request(thread))).toBe("remove this thread");
+    const decision = { target_kind: "memory" as const, target_key: "export-date" };
+    expect(removalAsk(request(decision))).toBe("remove this meeting or thread");
+    expect(removalAsk(request({ ...decision, cited_document: thread.target_key }))).toBe("remove this thread");
+    expect(requesterOutcome(request({ ...decision, state: "resolved", resolution_action: { kind: "excluded" } }))).toBe(
+      "Done: this meeting or thread is out of Loom's search and agents (Dec 3, 2026).",
+    );
   });
 });

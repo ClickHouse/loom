@@ -30287,6 +30287,8 @@ pub struct CuratorReports {
     pub incorrect: Integer,
     #[serde(default = "default_curator_reports_outdated")]
     pub outdated: Integer,
+    #[serde(default = "default_curator_reports_remove")]
+    pub remove: Integer,
     #[serde(default = "default_curator_reports_oldest_at")]
     pub oldest_at: Option<String>,
     #[serde(default = "default_curator_reports_documents")]
@@ -105139,6 +105141,9 @@ fn default_curator_reports_incorrect() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_curator_reports_outdated() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_curator_reports_remove() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_curator_reports_oldest_at() -> Option<String> {
