@@ -15001,7 +15001,7 @@
        "choices_help": [
         {
          "dest": "release",
-         "help": "Make parked deliveries due again with their attempts at 0, once what refused them is fixed. Leaves out those whose payload was cleared. Dry run by default.",
+         "help": "Make parked deliveries due again with their attempts at 0, once what refused them is fixed. Leaves out those whose payload was cleared. Without --namespace, parked security mirror deliveries too. Dry run by default.",
          "metavar": "release"
         }
        ]
@@ -27710,13 +27710,13 @@
        ],
        "dest": "agent",
        "action": "_StoreAction",
-       "default": "cli",
+       "default": "*",
        "const": null,
        "choices": null,
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Agent identifier sent with the search (default cli).",
+       "help": "only this agent's memories (default: every agent's)",
        "metavar": null
       },
       {
@@ -66487,7 +66487,7 @@
     },
     {
      "dest": "deliveries",
-     "help": "Memory deliveries in Postgres mode.",
+     "help": "Memory and mirror deliveries in Postgres mode.",
      "metavar": "deliveries"
     },
     {
