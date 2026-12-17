@@ -9,12 +9,13 @@ refuses while a worker reported a pass within two workers-lease terms
 (`LOOM_SUPERVISOR_LEASE_TTL_S`, a minute by default), unless `--allow-live`, which it
 refuses after a ClickHouse restore: the bulk republication holds no lease an erasure
 waits on. After a Postgres restore it also refuses when Postgres holds a write committed
-after an erasure it would run again completed, in that erasure's scope (`_later_writes`):
-the promoted node of a failover holds what the deployment wrote on it before it stopped.
-After a Postgres restore it empties `loom.leases`, the workers election's row included:
-under `--allow-live` another process can then take the election while its holder still
-runs the workers, until that holder's next renewal finds no row (a sixth of the TTL, then
-the drain).
+after an erasure it would run again completed, in that erasure's scope, or its journal
+dropped a memory write of that scope committed then (`_later_writes`): the promoted node
+of a failover holds what the deployment wrote on it before it stopped. After a Postgres
+restore it empties `loom.leases`, the workers election's row included: under
+`--allow-live` another process can then take the election while its holder still runs
+the workers, until that holder's next renewal finds no row (a sixth of the TTL, then the
+drain).
 
 `loom restore-cleanup`: after a restore of a ClickHouse-only deployment or of a Loom Lite
 directory, end the connected-account and crawl-source authority the restored copy
@@ -40,6 +41,12 @@ from server.cli._ch import OrgFree, reads, run_connected, writes
 
 if TYPE_CHECKING:
     from server.erasure.app.replay import Restored
+
+# Under the Postgres authority, the one step `--allow-live` leaves out, and so fails.
+THREADS_NOT_REBUILT_LIVE = (
+    "loom reconcile: the conversation thread projection was not rebuilt under "
+    "--allow-live; run again with every server and worker stopped"
+)
 
 
 def _add_reconcile_parser(sub: Any) -> None:
@@ -253,17 +260,22 @@ async def _later_writes(point: datetime) -> str:
     holds what the deployment committed on it before it stopped."""
     from server.erasure.app import replay as erasure_replay
 
-    found = [
-        f"{entry['id']} ({entry['scope_type']}, {count} rows)"
-        for entry, count in await erasure_replay.later_writes(point)
-    ]
+    found = []
+    for entry, count in await erasure_replay.later_writes(point):
+        what = "writes the journal dropped" if count is None else f"{count} rows"
+        found.append(f"{entry['id']} ({entry['scope_type']}, {what})")
     if not found:
         return ""
     return (
         "Postgres holds writes committed after an erasure it would run again completed, in "
         f"that erasure's scope: {', '.join(found)}. Running it again would delete them, "
         "which no writer asked for. A failover's promoted node took them before the "
-        "deployment stopped: restore Postgres to the point from a backup instead "
+        "deployment stopped: restore Postgres to the point from a backup instead. Where the "
+        "journal dropped a memory row of the scope (for a user, of any namespace of the org) "
+        "dated after the erasure, past its horizon, the writes cannot be counted. A memory "
+        "revision committed before the erasure that the journal copied after it (a drop's "
+        "carry-forward, a late delivery's among them) counts too once the partition of its "
+        "commit hour has dropped; its audit ts shows when it was written "
         "(docs/operations/backup-and-recovery.md, after a Postgres failover)"
     )
 
@@ -321,7 +333,7 @@ async def reconcile(
             await _copy_source_states(ch, steps)
             await _reassert_latch(ch, steps)
             await _rewind_link_cursors(steps)
-        return await _reconcile(restored, point, apply=apply, ch=ch, steps=steps)
+        return await _reconcile(restored, point, apply=apply, live=live, ch=ch, steps=steps)
     finally:
         _print_times(steps)
 
@@ -379,7 +391,7 @@ async def _rewind_link_cursors(steps: list[StepTime]) -> None:
 
 
 async def _reconcile(
-    restored: str, point: datetime, *, apply: bool, ch: Any, steps: list[StepTime]
+    restored: str, point: datetime, *, apply: bool, live: bool, ch: Any, steps: list[StepTime]
 ) -> int:
     from server.knowledge.app import restore_reconcile as knowledge_reconcile
     from server.memory.app import restore_reconcile
@@ -471,7 +483,8 @@ async def _reconcile(
             file=sys.stderr,
         )
         return 1
-    return 0
+    # Once every erasure ran again: the rebuild would copy a head a failed one left.
+    return await _thread_projection(ch, live=live, steps=steps)
 
 
 async def _erasures(
@@ -485,9 +498,11 @@ async def _erasures(
     how many did not complete. An entry whose run raises is counted and the rest run:
     the republication runs whatever an erasure did."""
     from server.erasure.app import replay as erasure_replay
+    from server.erasure.store.steps_pg import threads_copy_unchecked
 
     failed = 0
-    with _timed(steps, "erasures") as step:
+    # Every process is stopped, so no copy of the thread rows runs beside a replay.
+    with _timed(steps, "erasures") as step, threads_copy_unchecked():
         step.rows = len(erasures)
         for entry in erasures:
             status = await _run_entry(erasure_replay.replay(entry, store, point))
@@ -510,6 +525,30 @@ async def _index_reset(steps: list[StepTime]) -> int:
             print("  document vector indexes: failed")
             return 1
         print("  document vector indexes: reset")
+    return 0
+
+
+async def _thread_projection(ch: Any, *, live: bool, steps: list[StepTime]) -> int:
+    """Under the Postgres authority, ClickHouse's conversation thread projection rebuilt
+    from the heads once the erasures ran again (`thread_rebuild`): 0, or 1 with its failure
+    on one line."""
+    from server.core import pg
+    from server.knowledge.app import thread_rebuild
+
+    if not pg.enabled():
+        return 0
+    if live:
+        # An erasure while the twin fills could bring an erased thread back into it.
+        print(THREADS_NOT_REBUILT_LIVE, file=sys.stderr)
+        return 1
+    with _timed(steps, "thread_projection") as step:
+        try:
+            rebuilt = await thread_rebuild.rebuild(ch)
+        except Exception as e:  # noqa: BLE001 — a failure is reported on one line, not a traceback
+            print(f"loom reconcile: thread projection rebuild failed: {e}", file=sys.stderr)
+            return 1
+        step.rows = rebuilt.rows or 0
+        print(f"  {rebuilt.line}")
     return 0
 
 

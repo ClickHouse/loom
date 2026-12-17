@@ -59,7 +59,7 @@ NOTE_REMOVED = "[removed with the erasure]"
 DECLINE_REASON_CHARS = 500  # not a setting: the bound the wire field states
 # A source's exclusion rule id: r_<n>, n a UInt32 with no leading zero.
 _RULE_ID = re.compile(r"^r_[1-9][0-9]{0,9}$")
-_RULE_ID_MAX = 2**32 - 1
+_RULE_ID_MAX = 2**32 - 1  # not a setting: the largest UInt32
 _ACTION_KINDS: frozenset[str] = frozenset(get_args(ResolutionKind))
 # The `saga` value of a speaker erasure's stored action once its saga completed.
 SAGA_COMPLETED = "completed"

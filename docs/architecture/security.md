@@ -112,6 +112,22 @@ the workers leader or a keyring command (never a replica's first boot, which wou
 mistyped secret); a process whose root does not match it reports
 `keyring_root_mismatch`, and the keyring commands and `loom mint-token` refuse there.
 
+**Outbound requests.** A server-side sender that Loom's own code builds sends its credential
+and its body only to the address it was given. Of the senders that hold either, only the shared
+provider and source clients (`server/clients/_http.py`) follow a redirect, and only one
+whose target has the scheme, host and port of the request it answers. Such a redirect is
+followed with the request's headers: a 307 or a 308 keeps the method and the body, and a
+POST answered a 301, a 302 or a 303 is sent again as a GET without the body. One read asks
+the address a redirect names: a transcript's download link that
+answers a redirect to another of the store's hosts is read there once, without the token.
+Any other address that answers a redirect to another scheme, host or port fails as any
+status that is no success does; where it is a setting or a repository entry's remote,
+configure the address it redirects to. The rule does not
+cover the download of pinned model files, which holds no credential and checks each file by
+hash, or the senders inside libraries, such as the database driver, the cloud credential
+refresh and the object store. `tests/unit/test_server_senders_follow_no_redirect.py` reads
+the server, the extractor and the source worker for a sender that asks otherwise.
+
 **Model calls behind the gateway.** While the gateway is required
 (`LOOM_INFERENCE_GATEWAY_REQUIRED`, a token exchange, or the workload token sent as the
 bearer), model calls and the memory
@@ -123,9 +139,10 @@ token endpoint or a rerank endpoint elsewhere, or the Gemini embedder (`gateway_
 and with a `builtin:cohere` code-search or knowledge-search default
 (`_check_rerank_defaults_behind_the_gateway`).
 Model calls go through their own client, `server/clients/_http.py::get_model_client`,
-whose request hook (`_on_request`) refuses every other host on every hop, redirects
-included; GitHub and an issuer's discovery document use the other client, which has no
-such hook. The rerank and classify senders, on their own clients, check each URL. Every
+whose request hook (`_on_request`) checks every request the client sends and refuses
+every other host, and a redirect to another host is never followed; GitHub and an issuer's
+discovery document use the other client, which has no such hook. The rerank and classify
+senders, on their own clients, check each URL. Every
 check reads the host as httpx sends it (`url_host`: httpx's parser, an IDN as punycode),
 so a URL with several `@` or a backslash cannot pass the check for one host and be sent to
 another. `namespace.register` refuses a `classify_endpoint` that is not https at the
@@ -144,18 +161,19 @@ server until then. A refusal (`GATEWAY_REQUIRED`) is a setting to fix, and neith
 retries it.
 
 **Rotation.** `loom signing-key rotate [--algorithm HS256|RS256] [--activate-in 300]`
-writes a key whose `activate_at` lies `--activate-in` seconds ahead on the ClickHouse
-server's clock; it must exceed two of the slowest process's refresh intervals (each
-process records its own in `loom.keyring_readers` hourly), so every process verifies the
-key before any token carries it. Until a process has read the keyring once,
-it refuses tokens with a retryable 503 and signs none. Tokens signed under an older `kid` verify until
+writes a key whose `activate_at` lies `--activate-in` seconds ahead on the clock of the
+store that holds the keyring (Postgres under the Postgres authority, else the ClickHouse
+server); it must exceed two of the slowest process's refresh intervals (each process records
+its own in `loom.keyring_readers` hourly), so every process verifies the key before any
+token carries it. Until a process has read the keyring once, it refuses tokens with a
+retryable 503 and signs none. Tokens signed under an older `kid` verify until
 `loom signing-key retire <kid>`, which invalidates them all within a refresh interval.
 `default` can be retired too, for an RS256-only deployment; a retire that would leave no
 key to sign with is refused. One retire runs at a time across the deployment (a cluster
-claim, `server.core.leases.holding`), and it reads the keyring with sequential
-consistency, so two retires at once cannot each leave the other's key as the last signer. Changing `LOOM_JWT_SECRET`
-re-keys everything: keyring keys and stored credentials sealed with the old value no
-longer open.
+claim, `server.core.leases.holding`), and it reads the keyring with sequential consistency
+(from Postgres under the Postgres authority), so two retires at once cannot each leave the
+other's key as the last signer. Changing `LOOM_JWT_SECRET` re-keys everything: keyring keys
+and stored credentials sealed with the old value no longer open.
 
 **Expiry.** Tokens have no `exp` unless minted with a TTL (`--ttl-days`). Every token
 Loom mints carries a `jti`; an outside token without one is identified by its digest.
@@ -586,6 +604,19 @@ The handler authorizes the caller on the scope that holds the row, on one of two
 Every refusal on these two paths answers as a missing row does, except those two
 blacklist cases, which refuse with 403 since neither pattern belongs to another tenant.
 
+A stored idempotent answer skips the handler, so the transport makes the same check
+before it serves one. The answer of a row-scoped op records the namespace its handler
+admitted the caller on as the one that holds the row, and a repeat of the key is served
+it only once `authz.row_in_scope` admits the caller on that namespace at the op's role
+(`gates.idempotency_check`). A repeat is checked at the op's declared role, not at a
+finer role its handler asks for the action. Any other repeat runs its handler as a call
+with no key. For its own key, a caller the check does not admit is still answered 409
+`IDEMPOTENT_CONFLICT` for another body and 503 `IDEMPOTENT_IN_PROGRESS` while the first
+call runs, which says that it sent the key before and nothing of the row. An answer
+whose handler admitted the caller on no namespace (an answer as for a missing row, the
+removal of an org or global blacklist pattern) records that and is served with no
+check. An answer that records nothing is not served for a row-scoped op.
+
 `extraction_policy.get` and `memory.verify` carry a `namespace` field the transport
 cannot authorize, because a transport may fill it from the caller's session. Both declare
 `skip_namespace_authz=True` and `row_scoped=True`, and the handler authorizes the
@@ -942,7 +973,11 @@ the new token (naming it as `granted_to`). The calls addressed by a row's id tha
 [tokens and grants](../guides/tokens-and-grants.md#restricted-namespaces-classificationrestricted)
 lists write it for the namespace that holds the row, once their handler has admitted the
 caller there, and so do the calls it lists whose namespace only their handler checks; a
-call answered as for an id no namespace holds writes none.
+call answered as for an id no namespace holds writes none. A call by a row's id answered
+from a stored idempotent result writes it for the namespace that result records, once the
+caller is admitted there, and so does `memory.verify` by key answered from a stored
+result. A stored result of any other op runs no handler and writes none from a handler's
+check.
 Code search traces keep only the query digest. Neither the audit row nor the digest-only
 trace can be switched off.
 
@@ -1092,23 +1127,47 @@ tokens.
 `LOOM_POLICY_MODE` (`off` by default, `shadow`, `enforce`) turns on rules written with
 `policy.set` over the event ledger (`server/identity/app/history_policy.py`, `policy_gate.py`). A
 rule can `forbid` or `require` an op given what the same agent, session or user did
-before. The gate runs after authorization and before the handler. For a call addressed
+before. The gate runs after authorization and before the handler, for the namespace the
+role gate checked the caller's role on, and for no other. Every ask the transports' gate
+and a handler's `gate_row` make for one call binds the `formerly`, `count_within` and
+`not_since` leaves, and files the decision row, under the agent, user and session the
+call's ledger row is filed under (`ledger_identity` in `server/transport/_common.py`):
+the ones the call sent, an empty one as it is, whether or not the op's input declares the
+field, `-` for one it did not send, and the user a token is pinned to. For a call addressed
 by a row's id, and for a copy into another namespace, the handler admits the caller on
 the namespace that holds the row, or on the one the copy writes to, and then asks the
 gate for that namespace (`policy_gate.gate_row`), before it writes or serves. The handler
 asks for no namespace it does not admit the caller on: a call by id is then answered as
-for a missing row, and a copy is refused 403 `AUTH_INSUFFICIENT`. The handlers of
-`code.why`, `code.catch_up` and `code.draft_targets` ask the same way for the code
+for a missing row, and a copy is refused 403 `AUTH_INSUFFICIENT`. The handler of
+`blacklist.sweep` asks for the namespace of a namespace pattern once it has admitted the
+caller as a writer there, beside the gate's ask for the namespace the call names; for an
+org or a global pattern it admits the caller on no namespace and asks for none. The
+handler of `erasure.status` checks the caller on the namespace of the erasure of a
+namespace or of a session, with a token and on a server that verifies none, and asks for
+that namespace; an org admin's read of the status of a collection's erasure is admitted on
+the org and asks for none. An op whose namespace
+only its handler checks is judged the same way, once the handler has admitted the caller.
+The handlers of `code.why`, `code.catch_up` and `code.draft_targets` ask for the code
 namespace they read, which for a call that names a repository and no branch namespace of
-it is its trunk, and an unreadable repository is answered as an unknown one. The handler
-of `audit.list` asks for the namespace the call names, which the gate asked before it, so
-that call is judged once. In `enforce`:
+it is its trunk, and an unreadable repository is answered as an unknown one. The handlers
+of `audit.list` and of `memory.verify` by key ask for the namespace the call names, as do
+the handler of `extraction_policy.get` for an admin of the namespace whose rules it reads
+and the handler of `namespace.register` for an update of a namespace that is registered,
+and the handler of `code.draft_doc` asks for the namespace it writes to: the one the call
+names, else the repository's trunk. A call to such an op whose handler admits the caller
+on no single namespace is judged by no namespace's rules
+([history policies](../features/tasks-and-decisions.md#history-policies) lists them). In
+`enforce`:
 
 - a denial is 403 `POLICY_FORBIDDEN`;
 - an evaluation error denies a write-shaped op (`writer` or above) and allows a read.
 
 A `breadth_within` rule, over `loom.memory_exposures`, caps how much of a namespace one
-credential is shown per window. See [tokens and grants](../guides/tokens-and-grants.md).
+credential is shown per window. A read files its exposure row under the agent, user and
+session of its validated input (`*` for a search that names no agent), so a leaf keyed by
+one of them is bound, before the handler, to the three of the judged call's validated
+input, and in a handler's ask to the ones the call's ledger row is filed under. See
+[tokens and grants](../guides/tokens-and-grants.md).
 
 ## Identity modes
 
@@ -1402,29 +1461,33 @@ replay detection only covers a stolen refresh token; the owner sees and revokes 
 their list.
 
 **Each credential is spent exactly once.** What a sign-in spends or moves lives in
-`loom.oauth_signin_state`, a KeeperMap table (`server/auth/claims.py`), one key each: a
-code, a device grant, the id of each session's current refresh token, an MCP approval
-awaiting its click, and a single-use mark for each finished IdP round trip. Every change
-is a compare-and-set, a strict-mode Keeper write applied only while the key still holds
-the value the request read: spending a refresh
-token swaps its session's key from that token's generation and id. Of two requests
-presenting it one wins; the other is told to retry, and its retry finds a later generation,
-which proves the token spent: a Keeper read may lag behind but never runs ahead, so nothing
-short of a later generation is taken for a replay. A spend left unfinished for two minutes
-(its process died before saving the next token, so none was handed out) is taken over by
-the next presenter of that token, one of them by compare-and-set. The guarantee is Keeper's,
-not a lease's: no timing or replica lag can let two requests through. Codes and device
-grants are the Keeper value itself; a refresh token's grant is a `loom.oauth_state` row
-written before the token is handed out and read with sequential consistency. Each key
-carries its credential's expiry and is swept once it passes. Starting a sign-in writes
-nothing on the server, so every key is created by a credential (an authenticated callback, a
-device sign-in start, a code) or by a sign-out, and expires with it. Sign-in starts are
-limited per address (an IPv6 /64 counts as one), and the table's key limit is the backstop:
-past it new sign-ins answer 503 and `/v1/health` reports `oauth_signin_state_full` ([the
-limit per cell](../operations/sso.md#sign-in-state-in-clickhouse-keeper)). When
-Keeper fails mid-change, the change is undone before the client is told to retry, so its
-retry is not taken for a replay; a session's end is kept, since another request may already
-have acted on it. A refresh token without a family is refused, so its owner signs in again.
+`loom.oauth_signin_state`, a KeeperMap table, or a Postgres table under the Postgres
+authority (`server/auth/claims.py`), one key each: a code, a device grant, the id of each
+session's current refresh token, an MCP approval awaiting its click, and a single-use mark
+for each finished IdP round trip. Every change is a compare-and-set, a strict-mode Keeper
+write (under Postgres, one `UPDATE` conditioned on the value) applied only while the key
+still holds the value the request read: spending a refresh token swaps its session's key
+from that token's generation and id. Of two requests presenting it one wins; the other is
+told to retry, and its retry finds a later generation, which proves the token spent: a
+Keeper read may lag behind but never runs ahead, so nothing short of a later generation is
+taken for a replay. A spend left unfinished for two minutes (its process died before saving
+the next token, so none was handed out) is taken over by the next presenter of that token,
+one of them by compare-and-set. The guarantee is the store's, Keeper's or Postgres's, not a
+lease's: no timing or replica lag can let two requests through. Codes and device grants are
+the key's value itself; a refresh token's grant is a `loom.oauth_state` row written before
+the token is handed out and read with sequential consistency. Each key carries its
+credential's expiry and is swept once it passes. Starting a sign-in writes nothing on the
+server, so every key is created by a credential (an authenticated callback, a device sign-in
+start, a code) or by a sign-out, and expires with it. Sign-in starts are limited per address
+(an IPv6 /64 counts as one), and the table's key limit is the backstop: past it new sign-ins
+answer 503 and `/v1/health` reports `oauth_signin_state_full` ([the
+limit](../operations/sso.md#in-clickhouse-keeper)). Under the Postgres authority the table
+has no key limit: the device sign-in start, the one key written before anyone has vouched
+for the person, is bounded across the deployment instead, and past the bound answers 429
+([the bound](../operations/sso.md#under-the-postgres-authority)). When Keeper fails
+mid-change, the change is undone before the client is told to retry, so its retry is not
+taken for a replay; a session's end is kept, since another request may already have acted on
+it. A refresh token without a family is refused, so its owner signs in again.
 
 The OIDC-verified email is carried explicitly through resolved sign-in, consent, codes,
 device approval and refresh grants. `verified_email` is optional session metadata in the
@@ -2095,7 +2158,8 @@ optionally added to for a namespace (`extraction_policy.set`, audited, `org_admi
 that org only; an end-user token holds `viewer` and cannot set, clear or read one).
 
 Reading follows who answers for the scope. `extraction_policy.get` is decided by its
-handler (`extraction_policy.reads_rules`): the org's admin reads the org's rules, the
+handler (`extraction_policy.handle_extraction_policy_get`): the org's admin reads the
+org's rules, the
 list of namespaces that hold a policy, and any namespace's; an admin of a namespace reads
 the rules that namespace runs under (the org's text, what was added for the namespace
 and both in force) and nothing of another namespace. The admin check on the namespace
@@ -2103,7 +2167,10 @@ is the one every namespace-scoped op makes (a live grant, a scoped token's entry
 claim that covers the namespace, with the restricted-namespace rules), and an admitted
 read of a restricted namespace's rules leaves that namespace's access audit row. The
 org's admin is admitted on the org alone, so the handler reads the namespace's
-classification itself before it writes that row. Every
+classification itself before it writes that row. An admin of the namespace is admitted
+on that namespace: its [history rules](#history-policy) judge the read in the handler
+before the rules are read, and the call is recorded there; no namespace's rules judge
+the org admin's read. Every
 other caller gets one refusal, 403 `AUTH_INSUFFICIENT` with one message for both scopes
 and every namespace named, so it never confirms that a namespace exists or holds a
 policy. A grant or a classification that could not be read refuses the same way and
@@ -2600,8 +2667,8 @@ Settings, the verifier's reports and offline verification are in
 
 `erasure.request` runs a checkpointed saga over every table that can hold a user's or a
 namespace's content, including federated backends (Langfuse and ClickStack;
-`server/erasure/app/backends.py`) that fail closed. It ends in a residue census; any live row
-in scope fails the saga. The saga, the census registry and the rule for new tables are in
+`server/erasure/app/backends.py`) that fail closed. It ends in a residue census; any row in
+scope, a tombstoned one too, fails the saga. The saga, the census registry and the rule for new tables are in
 [memory architecture](memory-architecture.md#erasure-saga); the caller's view is in
 [retention and erasure](../features/memory/retention-and-erasure.md). Erasure and audit
 hashing are engineering primitives, not a compliance guarantee.

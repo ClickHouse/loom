@@ -20,6 +20,7 @@ from server.auth import context as auth_context
 from server.auth.jwt import AuthInfo
 from server.code.app.groups import listed_members
 from server.core import ch, pg
+from server.core.ch_params import has_one_of, one_of
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.errors import AuthInsufficientError, OverloadedError, ValidationError
 from server.core.hashing import valid_unicode
@@ -529,7 +530,13 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
     # The read is already capped at `section_limit` and says whether it cut rows.
     conv_rows = [_serialize_row(r) for r in turns]
     conv_count = len(conv_rows)
-    threads = await erasure_exports.export_conversation_threads(
+    # Under Postgres the thread heads: ClickHouse holds their projection.
+    read_threads = (
+        erasure_exports.export_conversation_thread_heads
+        if pg.enabled()
+        else erasure_exports.export_conversation_threads
+    )
+    threads = await read_threads(
         input.org,
         input.scope_type,
         input.scope_value,
@@ -613,15 +620,35 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
     namespace, and so does an admin of the namespace. Other scopes need flat
     membership of the saga's org. False on refusal, so the caller answers found=False
     exactly as for an unknown id — a 403 would confirm the id exists and name
-    its org. True when auth is disabled (LOOM_AUTH_REQUIRED=false), but for a saga
-    whose scope names mirrors and code stores only, which only a platform admin's token reads.
+    its org. With auth disabled (LOOM_AUTH_REQUIRED=false) a namespace or a session
+    saga goes through the same row check, which admits a call with no principal and
+    notes the saga's namespace, so that namespace's history rules judge the read; any
+    other saga is True, but one whose scope names mirrors and code stores only, which
+    only a platform admin's token reads.
     """
     auth = auth_context.current_auth()
     if only_reserved(str(row["scope_type"]), str(row["scope_value"])):
         return authz.is_platform_admin(auth)
+    row_org = str(row["org"])
+    if str(row["scope_type"]) == "namespace":
+        namespace = str(row["scope_value"])
+        # An org admin may erase a collection its grants do not open (a deleted
+        # one's documents go no other way), so it sees that erasure's status.
+        if (
+            auth is not None
+            and sharing.is_collection(namespace)
+            and authz.org_wide_admin(auth, row_org)
+        ):
+            return True
+        return await authz.row_in_scope(row_org, namespace, Role.VIEWER, files_row=True)
+    if str(row["scope_type"]) == "session":
+        namespace = parse_session_scope(str(row["scope_value"])).namespace
+        # With no principal the row check admits at either role: the viewer's is asked.
+        if auth is None or str(row["requester"]) == session_owner():
+            return await authz.row_in_scope(row_org, namespace, Role.VIEWER, files_row=True)
+        return await authz.row_in_scope(row_org, namespace, Role.ADMIN, files_row=True)
     if auth is None:
         return True
-    row_org = str(row["org"])
     if str(row["scope_type"]) == "speaker":
         try:
             namespaces: list[str] | None = sorted(
@@ -630,21 +657,8 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
         except ValueError:
             namespaces = None
         return await saga_visible(auth, row_org, namespaces)
-    if str(row["scope_type"]) == "namespace":
-        namespace = str(row["scope_value"])
-        # An org admin may erase a collection its grants do not open (a deleted
-        # one's documents go no other way), so it sees that erasure's status.
-        if sharing.is_collection(namespace) and authz.org_wide_admin(auth, row_org):
-            return True
-        return await authz.row_in_scope(row_org, namespace, Role.VIEWER, files_row=True)
     if str(row["scope_type"]) == "user_id":
         return auth.org in ("*", row_org) and authz.org_wide_admin(auth, row_org)
-    if str(row["scope_type"]) == "session":
-        namespace = parse_session_scope(str(row["scope_value"])).namespace
-        # Never '' here: with auth off the function answered above.
-        if str(row["requester"]) == session_owner():
-            return await authz.row_in_scope(row_org, namespace, Role.VIEWER, files_row=True)
-        return await authz.row_in_scope(row_org, namespace, Role.ADMIN, files_row=True)
     # A namespace list spans namespaces, and a scoped token's authority is its
     # namespaces — org membership is a flat token's gate, never a scoped one's.
     return auth.org in ("*", row_org) and not auth.has_ns_roles()
@@ -783,7 +797,7 @@ def _parse_counts(raw: str | None) -> dict[str, int] | None:
 
 _SPEAKER_NS = "JSONExtract(scope_value, 'namespaces', 'Array(String)')"
 # The most namespaces a caller's speaker-saga admin test reads, 16 grants at a time.
-_ADMIN_NAMESPACES_MAX = 2000
+_ADMIN_NAMESPACES_MAX = 2000  # not a setting: bounds the grant checks of one read
 
 
 async def _admin_namespaces(org: str) -> list[str]:
@@ -802,10 +816,9 @@ async def _speaker_view(
 ) -> str:
     """The set form of `speaker_authz.saga_visible`'s view test: no speaker saga naming a
     restricted namespace hidden from the caller, or a collection it may not read."""
-    where = (
-        f" AND NOT (scope_type = 'speaker' AND hasAny({_SPEAKER_NS}, {{sp_hidden:Array(String)}}))"
-    )
-    params["sp_hidden"] = hidden
+    named, bound = has_one_of(_SPEAKER_NS, hidden, "sp_hidden")
+    where = f" AND NOT (scope_type = 'speaker' AND {named})"
+    params.update(bound)
     if not authz.is_platform_admin(auth):
         where += (
             f" AND NOT (scope_type = 'speaker' AND arrayExists(n -> startsWith(n, "
@@ -863,12 +876,14 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
             params["col_prefix"] = COLLECTION_PREFIX
             params["col_readable"] = await sharing.readable(auth, org)
         if hidden:
+            # Both terms read the one set of parameters.
+            named, bound = one_of("scope_value", hidden, "hidden")
+            in_session, _ = one_of("JSONExtractString(scope_value, 'namespace')", hidden, "hidden")
             where += (
-                " AND NOT ((scope_type = 'namespace' AND scope_value IN {hidden:Array(String)})"
-                " OR (scope_type = 'session'"
-                " AND JSONExtractString(scope_value, 'namespace') IN {hidden:Array(String)}))"
+                f" AND NOT ((scope_type = 'namespace' AND {named})"
+                f" OR (scope_type = 'session' AND {in_session}))"
             )
-            params["hidden"] = hidden
+            params.update(bound)
         where += await _speaker_view(auth, org, hidden, params)
         return where, params
     ns_list = await auth_context.rollup_member_namespaces(org)

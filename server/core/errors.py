@@ -56,7 +56,11 @@ class ValidationError(LoomServerError):
     answers it with `reason` `supersedes_proposed` for `supersedes` sent with stage
     `proposed`. `erasure.request` answers it with `reason` `preview_mismatch` for a
     speaker scope whose `preview_sha256` is not the hash of its selection and preview
-    turns: build the request from the preview answer and send it unchanged."""
+    turns: build the request from the preview answer and send it unchanged.
+    `memory.set_aside` answers it with `reason` `field_missing` and `field` for a call with
+    no `reason` and no `restore`, or with reason `other` and no note, `note_sensitive` for a
+    note that reads as a secret or other high-sensitivity text, and `not_a_kind` for a key
+    whose readable rows are no requirement, hypothesis, experiment or decision."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -250,7 +254,10 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     only writers confirm), `admin_required` (marking wrong a decision another person
     confirmed or edited, or one that is pinned) or `person_required` (a call with no
     person or service account behind it, or a service account's correction, mark or
-    withdraw); the message names no email.
+    withdraw); the message names no email. `memory.set_aside` answers it with `reason:
+    not_permitted` when every kind row at the key the caller can read is another
+    person's: only a team row or the caller's own is set aside, whatever the caller's
+    role.
     """
 
     code = "AUTH_INSUFFICIENT"
@@ -1161,8 +1168,10 @@ class OverloadedError(LoomServerError):
     gate of a workstream brief's close (`session.brief_close`) while a live replica lacks
     the workstream marks table (`retry_after_s` 30); a `memory.move` of a requirement,
     hypothesis, experiment or decision row that holds kind status or set-aside tags while a
-    live replica runs a build that drops them, and a `hypothesis.record` or
-    `requirement.record` while one does (`retry_after_s` 30; nothing was written).
+    live replica runs a build that drops them, and a `hypothesis.record`,
+    `requirement.record` or `memory.set_aside` while one does (`retry_after_s` 30; nothing
+    was written); a `code.scip_ingest` part whose upload lease ended before it was stored
+    (`retry_after_s` 1; nothing was stored).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 
@@ -1503,9 +1512,10 @@ class AssistantUnavailableError(LoomServerError):
     gateway is required. Those routes are Bedrock, Vertex, and a local model at a host
     LOOM_INFERENCE_GATEWAY_HOSTS does not list. With auth off the assistant also refuses while
     the revocation list or signing keyring its answer tokens are checked against is not fresh,
-    retryable since each clears once the process next reads its own table (loom.revoked_tokens
-    or loom.signing_keys) from ClickHouse. `detail.reason` names the refusal; `/v1/health`
-    reports a configured assistant that cannot answer."""
+    retryable since each clears once the process next reads its own table: loom.revoked_tokens
+    from ClickHouse, loom.signing_keys from ClickHouse or, under the Postgres authority, from
+    Postgres. `detail.reason` names the refusal; `/v1/health` reports a configured assistant
+    that cannot answer."""
 
     code = "ASSISTANT_UNAVAILABLE"
     status_code = 503
@@ -1554,6 +1564,7 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "IDEMPOTENT_TAKEN_OVER": ("capacity", True),
     "ADMISSION_CONTENDED": ("capacity", True),
     "PROJECTION_BEHIND": ("capacity", True),
+    "MIRROR_BEHIND": ("capacity", True),
     "DIRECTORY_RECONCILING": ("capacity", True),
     # Passing results for the held text end it; resending the same write alone does not.
     "CHECKS_REQUIRED": ("input", False),

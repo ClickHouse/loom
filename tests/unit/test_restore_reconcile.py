@@ -27,7 +27,7 @@ from server.erasure.app.saga_steps import (
     USER_STEPS,
 )
 from server.erasure.store.ledger import trusted_row as _trusted_row
-from server.knowledge.app import latch_boot, source_states_boot
+from server.knowledge.app import latch_boot, source_states_boot, thread_rebuild
 from server.knowledge.app import restore_reconcile as knowledge_reconcile
 from server.knowledge.domain.restore import RestoreRefused
 from server.knowledge.domain.sources import KnowledgeSource
@@ -152,9 +152,10 @@ def test_a_postgres_restore_runs_only_the_postgres_steps(scope_type: str, steps:
     ran = _names(replay._replayed(scope_type, "postgres"))
     # The replay answers' cache has a Postgres copy the restore brought back.
     assert ran == _names(steps) & replay.PG_STEPS
-    # Every Postgres-only step but the namespace's own (the suites' and the vector index
-    # state's), which have no user axis.
-    namespace_only = {"pg_suites.delete", "pg_vector_state.delete"}
+    # Every Postgres-only step but the namespace's own, which have no user axis: the
+    # suites', the vector index state's, and the unsent task events', each of which names
+    # user '-' (`steps_pg.PG_NAMESPACE_ONLY`).
+    namespace_only = {"pg_suites.delete", "pg_vector_state.delete", "pg_task_outbox.delete"}
     assert PG_ONLY_STEPS - namespace_only <= ran and "idempotency.delete" in ran
     assert ("pg_vector_state.delete" in ran) == (scope_type == "namespace")
     # Not the capture of what the removed deliveries landed: ClickHouse holds what the
@@ -186,6 +187,97 @@ def test_each_restore_replays_its_own_half_of_the_suites_erasure() -> None:
     on_clickhouse = _names(replay._replayed("namespace", "clickhouse"))
     assert "pg_suites.delete" in on_postgres and "knowledge_suites.delete" not in on_postgres
     assert "knowledge_suites.delete" in on_clickhouse and "pg_suites.delete" not in on_clickhouse
+
+
+@pytest.mark.parametrize(
+    "scope_type, steps", [("user_id", USER_STEPS), ("namespace", NAMESPACE_STEPS)]
+)
+def test_each_restore_replays_its_own_half_of_the_working_memory_erasure(
+    scope_type: str, steps: Any
+) -> None:
+    """The blocks' Postgres rows go by a Postgres step before the ClickHouse working-memory
+    step: a Postgres restore runs it alone, and a ClickHouse restore runs the ClickHouse
+    step alone, never deleting a block written after the erasure."""
+    from server.erasure.store import steps_pg
+
+    names = [n for n, _ in steps]
+    at = names.index("pg_working_memory.delete")
+    assert "pg_working_memory.delete" in PG_ONLY_STEPS
+    assert names.index("working_memory.tombstone") > at
+    assert steps_pg.PG_CENSUS["pg:loom.working_memory"] == "pg_working_memory.delete"
+    assert "pg:loom.working_memory" in steps_pg.pg_census(scope_type)
+    on_postgres = _names(replay._replayed(scope_type, "postgres"))
+    on_clickhouse = _names(replay._replayed(scope_type, "clickhouse"))
+    assert "pg_working_memory.delete" in on_postgres
+    assert "working_memory.tombstone" not in on_postgres
+    assert "working_memory.tombstone" in on_clickhouse
+    assert "pg_working_memory.delete" not in on_clickhouse
+
+
+def test_the_working_memory_step_deletes_in_pages_and_marks_its_last(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each page is its own transaction under the erasure's refusal locks, and only the
+    page that found the scope's last blocks marks the step; a user's page holds the user's
+    locks, a namespace's page each namespace's own."""
+    from server.core import pg
+    from server.erasure.store import consent, steps_pg
+
+    events: list[tuple[Any, ...]] = []
+    left = {"ns-a": 3, "ns-b": 1, "u1": 3}
+
+    class _Conn:
+        @contextlib.asynccontextmanager
+        async def transaction(self) -> Any:
+            events.append(("begin",))
+            yield
+            events.append(("commit",))
+
+        async def fetchval(self, sql: str, org: str, arg: str, limit: int) -> int:
+            assert "DELETE FROM loom.working_memory" in sql and org == "o"
+            deleted = min(left[arg], limit)
+            left[arg] -= deleted
+            events.append(("delete", arg, deleted))
+            return deleted
+
+    @contextlib.asynccontextmanager
+    async def dedicated(**k: Any) -> Any:
+        assert k == {"session_class": "long"}
+        yield _Conn()
+
+    async def lock_erasure(conn: Any, org: str, user_id: str | None = None) -> None:
+        events.append(("lock_erasure", user_id))
+
+    async def lock_namespaces(conn: Any, org: str, names: Any) -> None:
+        events.append(("lock_namespaces", list(names)))
+
+    async def mark(conn: Any, org: str) -> None:
+        events.append(("mark",))
+
+    policy = type("Policy", (), {"lock_erasure": lock_erasure, "lock_namespaces": lock_namespaces})
+    monkeypatch.setattr(consent, "current_policy", lambda: policy)
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    monkeypatch.setattr(steps_pg, "_mark_step", mark)
+    monkeypatch.setattr(steps_pg.settings, "pg_erasure_page_rows", 2)
+
+    removed = asyncio.run(steps_pg.delete_pg_working_memory_by_namespace("o", ["ns-b", "ns-a"]))
+    assert removed == 4
+    page_a = [("lock_erasure", None), ("lock_namespaces", ["ns-a"])]
+    assert events == [
+        ("begin",), *page_a, ("delete", "ns-a", 2), ("commit",),
+        ("begin",), *page_a, ("delete", "ns-a", 1), ("commit",),
+        ("begin",), ("lock_erasure", None), ("lock_namespaces", ["ns-b"]),
+        ("delete", "ns-b", 1), ("mark",), ("commit",),
+    ]  # fmt: skip
+    events.clear()
+    assert asyncio.run(steps_pg.delete_pg_working_memory_by_user("o", "u1")) == 3
+    assert events == [
+        ("begin",), ("lock_erasure", "u1"), ("delete", "u1", 2), ("commit",),
+        ("begin",), ("lock_erasure", "u1"), ("delete", "u1", 1), ("mark",), ("commit",),
+    ]  # fmt: skip
+    events.clear()
+    assert asyncio.run(steps_pg.delete_pg_working_memory_by_user("o", "u\x00")) == 0
+    assert events == []
 
 
 class _CH:
@@ -267,7 +359,10 @@ def test_a_write_after_a_lost_erasure_refuses_a_postgres_restore(
     reconcile refuses before it writes anything, and names the erasure."""
 
     async def later(point: datetime) -> list[Any]:
-        return [({"id": "e1", "scope_type": "user_id"}, 3)]
+        return [
+            ({"id": "e1", "scope_type": "user_id"}, 3),
+            ({"id": "e2", "scope_type": "namespace"}, None),
+        ]
 
     async def forbidden(*a: Any, **k: Any) -> Any:
         raise AssertionError("the reconcile went on past its refusal")
@@ -280,7 +375,8 @@ def test_a_write_after_a_lost_erasure_refuses_a_postgres_restore(
     )
     assert rc == 2
     err = capsys.readouterr().err
-    assert "e1 (user_id, 3 rows)" in err and "from a backup instead" in err
+    assert "e1 (user_id, 3 rows), e2 (namespace, writes the journal dropped)" in err
+    assert "from a backup instead" in err
     # A ClickHouse restore loses no Postgres write (and refuses --allow-live on its own).
     assert asyncio.run(cli_restore._refusal("clickhouse", _now(), live=False, ch=_CH())) == ""
 
@@ -344,6 +440,49 @@ def test_later_writes_counts_from_the_second_after_an_erasure_completed(
     by_actor = {"spellings": ["u1", "u1@example.com"]} if scope_type == "user_id" else {}
     assert asked == [(("o", kind, scope, after, left), by_actor)]
 
+    # Writes the journal dropped, which cannot be counted, are found too.
+    async def dropped(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(steps_pg, "pg_written_after", dropped)
+    assert asyncio.run(_LATER_WRITES(_now())) == [(entries[0], None)]
+
+
+def test_later_writes_counts_a_session_s_extraction_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A session's erasure counts the extraction jobs the session enqueued from the second
+    after it completed, and nothing once its jobs step is recorded."""
+    from server.erasure.store import pg_ledger, steps_pg
+
+    done = _now().replace(microsecond=0, tzinfo=None)  # as the ClickHouse ledger reads it
+    entry = {
+        "id": "e1",
+        "org": "o",
+        "scope_type": "session",
+        "scope_value": '{"namespace": "n", "session_id": "s"}',
+        "completed_at": done,
+    }
+    marked: set[str] = set()
+    asked: list[Any] = []
+
+    async def completed_since(restored: str, point: datetime) -> list[dict[str, Any]]:
+        return [entry]
+
+    async def pg_steps(org: str, erasure_id: str) -> set[str]:
+        return marked
+
+    async def session_written_after(*args: Any) -> int:
+        asked.append(args)
+        return 4
+
+    monkeypatch.setattr(replay, "completed_since", completed_since)
+    monkeypatch.setattr(pg_ledger, "pg_steps", pg_steps)
+    monkeypatch.setattr(steps_pg, "pg_session_written_after", session_written_after)
+    assert asyncio.run(_LATER_WRITES(_now())) == [(entry, 4)]
+    assert asked == [("o", "n", "s", done.replace(tzinfo=UTC) + timedelta(seconds=1))]
+    marked.add("pg_cell_jobs.delete")
+    asked.clear()
+    assert asyncio.run(_LATER_WRITES(_now())) == [] and asked == []
+
 
 def test_pg_written_after_counts_only_the_tables_the_steps_delete(
     monkeypatch: pytest.MonkeyPatch,
@@ -352,8 +491,9 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
     rows only in a namespace's scope, and the jobs by their enqueue. The learnings step
     counts a namespace's candidates by their proposal or decision and its supporters by
     their creation; in a user scope, the user's supporters and the org's curator drafts
-    whose report is gone, whatever the user id. A scope Postgres cannot store holds
-    nothing, and no step left to run counts nothing, both without a connection."""
+    whose report is gone, whatever the user id. The memory steps' count is None when the
+    journal dropped a row dated after the cut. A scope Postgres cannot store holds nothing,
+    and no step left to run counts nothing, both without a connection."""
     import contextlib
 
     from server.core import pg
@@ -366,9 +506,11 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
     ]
 
     class _Conn:
-        async def fetchval(self, sql: str, *args: Any) -> int:
+        value: int | None = 2
+
+        async def fetchval(self, sql: str, *args: Any) -> int | None:
             asked.append((sql, args))
-            return 2
+            return self.value
 
         async def fetch(self, sql: str, *args: Any) -> list[dict[str, str]]:
             asked.append((sql, args))
@@ -390,17 +532,43 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
     assert asyncio.run(count("o", "user_id", "u1", after, {"pg_knowledge.delete"})) == 2
     sql, args = asked.pop()
     assert args == ("o", "u1", after)
-    assert "user_id = $2" in sql and "loom.memory_revisions" not in sql
-    assert "loom.knowledge_heads WHERE org = $1 AND user_id = $2 AND committed_at > $3" in sql
-    assert "loom.knowledge_jobs WHERE org = $1 AND user_id = $2 AND created_at > $3" in sql
-    assert "loom.knowledge_uploads WHERE org = $1 AND user_id = $2 AND created_at > $3" in sql
-    assert "loom.knowledge_datasets WHERE org = $1 AND user_id = $2" in sql
+    assert "user_id = $2" in sql and "loom.memory_journal" not in sql
+    assert "loom.knowledge_heads t WHERE org = $1 AND user_id = $2 AND committed_at > $3" in sql
+    assert "loom.knowledge_jobs t WHERE org = $1 AND user_id = $2 AND created_at > $3" in sql
+    assert "loom.knowledge_uploads t WHERE org = $1 AND user_id = $2 AND created_at > $3" in sql
+    assert "loom.knowledge_datasets t WHERE org = $1 AND user_id = $2" in sql
     assert "mcp_worker" not in sql and "loom.jobs" not in sql and "suite" not in sql
+    assert "loom.working_memory" not in sql
+    # A commit writes the journal alone; a copy of a revision with an older row is no write.
+    assert asyncio.run(count("o", "user_id", "u1", after, {"pg_memory.delete"})) == 2
+    sql, _ = asked.pop()
+    journal = "loom.memory_journal t WHERE org = $1 AND user_id = $2 AND committed_at > $3"
+    assert journal + steps_pg._NOT_A_COPY + ")" in sql
+    assert sql.count(steps_pg._NOT_A_COPY) == 1
+    # A memory row the journal dropped dated after the cut, in any namespace of the org for a
+    # user, leaves the writes uncounted.
+    dropped = (
+        "SELECT CASE WHEN EXISTS (SELECT 1 FROM loom.memory_journal_floor "
+        "WHERE org = $1 AND through_committed_at > $3{}) THEN NULL ELSE "
+    )
+    assert sql.startswith(dropped.format("")) and sql.endswith(" END")
+    _Conn.value = None
+    assert asyncio.run(count("o", "user_id", "u1", after, {"pg_memory.delete"})) is None
+    asked.pop()
+    _Conn.value = 2
+    assert asyncio.run(count("o", "user_id", "u1", after, {"pg_working_memory.delete"})) == 2
+    sql, _ = asked.pop()
+    assert sql == (
+        "SELECT (SELECT count(*) FROM loom.working_memory t "
+        "WHERE org = $1 AND user_id = $2 AND updated_at > $3)"
+    )
     assert asyncio.run(count("o", "namespace", ["a", "b\x00"], after, set(PG_ONLY_STEPS))) == 2
     sql, args = asked.pop()
     assert args == ("o", ["a"], after) and "namespace = ANY($2::text[])" in sql
-    assert "loom.memory_revisions WHERE org = $1 AND namespace" in sql
+    assert sql.startswith(dropped.format(" AND namespace = ANY($2::text[])"))
     namespace_rows = {
+        "loom.memory_journal": "committed_at",
+        "loom.memory_revisions": "committed_at",
         "loom.mcp_worker_enrollment_challenges": "to_timestamp(issued_at)",
         "loom.mcp_worker_accounts": "updated_at",
         "loom.mcp_worker_source_readers": "updated_at",
@@ -409,9 +577,10 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
         "loom.suite_drafts": "drafted_at",
         "loom.learning_candidates": "greatest(proposed_at, decided_at)",
         "loom.learning_supporters": "created_at",
+        "loom.working_memory": "updated_at",
     }
     for table, at in namespace_rows.items():
-        assert f"{table} WHERE org = $1 AND namespace = ANY($2::text[]) AND {at} > $3" in sql
+        assert f"{table} t WHERE org = $1 AND namespace = ANY($2::text[]) AND {at} > $3" in sql
     assert jobs.NAMESPACE_ENQUEUED_AFTER in sql
     assert asyncio.run(count("o", "user_id", "u1", after, {"pg_cell_jobs.delete"})) == 2
     sql, args = asked.pop()
@@ -421,7 +590,7 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
     (sql, args), (drafts_sql, drafts_args) = asked
     asked.clear()
     assert sql == (
-        "SELECT (SELECT count(*) FROM loom.learning_supporters "
+        "SELECT (SELECT count(*) FROM loom.learning_supporters t "
         "WHERE org = $1 AND user_id = $2 AND created_at > $3)"
     )
     assert args == ("o", "u1", after) and drafts_args == ("o", after)
@@ -434,6 +603,7 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
     assert asyncio.run(count("o", "namespace", ["b\x00"], after, set(PG_ONLY_STEPS))) == 0
     assert asyncio.run(count("o\x00", "user_id", "u1", after, set(PG_ONLY_STEPS))) == 0
     assert asyncio.run(count("o", "user_id", "u1", after, {"idempotency.delete"})) == 0
+    assert asyncio.run(steps_pg.pg_session_written_after("o", "n", "s\x00", after)) == 0
     assert not asked
 
 
@@ -651,7 +821,12 @@ def test_a_restore_asks_every_document_index_to_be_built_again_after_the_erasure
         order.append("reset")
         await _RESTORE_RESET(*a, **k)
 
+    async def no_projection(*a: Any, **k: Any) -> int:
+        return 0
+
     monkeypatch.setattr(index_state, "request_restore_reset", reset)
+    # The thread projection step rebuilds from Postgres heads; it has tests of its own.
+    monkeypatch.setattr(cli_restore, "_thread_projection", no_projection)
     rc = asyncio.run(cli_restore.reconcile(restored, _now(), apply=True, ch=_CH(), steps=[]))
     assert rc == 0
     assert [n for n in order if n in ("erase", "requeue", "reset")] == ["erase", "requeue", "reset"]
@@ -659,7 +834,7 @@ def test_a_restore_asks_every_document_index_to_be_built_again_after_the_erasure
     resets = {ns: row["detail"] for (_, ns, slot), row in db.rows.items() if slot == vi.RESET}
     assert resets == dict.fromkeys(("a", "b", "pending"), {"reason": vi.RESET_RESTORE})
     actors = {db.rows[("o", ns, vi.RESET)]["actor"] for ns in resets}
-    assert actors == {"process:reconcile"}
+    assert actors == {"process:cli:reconcile"}
     out = capsys.readouterr().out
     assert "document vector indexes to build again: 3, searches scanning" in out
     assert "document vector indexes: reset" in out
@@ -697,7 +872,7 @@ def test_clickhouse_only_asks_no_index_to_be_built_again(monkeypatch: pytest.Mon
 
     monkeypatch.setattr(settings, "storage_authority", "clickhouse")
     with pytest.raises(ValueError, match="only a state Postgres holds"):
-        asyncio.run(_RESTORE_RESET(DOCUMENT_INDEX, actor="process:reconcile"))
+        asyncio.run(_RESTORE_RESET(DOCUMENT_INDEX, actor="process:cli:reconcile"))
     monkeypatch.setattr(index_state, "request_restore_reset", refused)
     monkeypatch.setattr(cli_restore, "run_connected", lambda go, org_free: asyncio.run(go(_CH())))
     args = argparse.Namespace(
@@ -847,6 +1022,8 @@ def _timed_steps(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> None:
     monkeypatch.setattr(leases, "forget_rows_after_restore", taking(0, None))
     monkeypatch.setattr(latch_boot, "reassert_after_restore", taking(0, False))
     monkeypatch.setattr(code_link_cursors, "rewind_after_restore", taking(0, 0))
+    rebuilt = thread_rebuild.Rebuilt(4, "loom.conversation_threads: rebuilt from 4 heads")
+    monkeypatch.setattr(thread_rebuild, "rebuild", taking(2, rebuilt))
 
 
 def test_a_reconcile_ends_with_each_steps_seconds_and_rows(
@@ -1126,6 +1303,23 @@ def test_json_prints_the_step_times_before_a_step_that_raises(
         "open_erasures",
         "index_reset",
     ]
+
+
+def test_the_thread_projection_is_rebuilt_last_once_everything_else_completed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A rebuild after a failed erasure would copy a head it left back into the projection,
+    so a run with any failure leaves the rebuild to the run again."""
+    _timed_steps(monkeypatch, ManualClock(t=100.0))
+    assert _reconcile_json(monkeypatch, apply=True) == 0
+    steps = json.loads(capsys.readouterr().out)["steps"]
+    assert [s["step"] for s in steps][-2:] == ["redactions", "thread_projection"]
+    assert steps[-1]["rows"] == 4
+
+    monkeypatch.setattr(replay, "replay", AsyncMock(return_value="failed"))
+    assert _reconcile_json(monkeypatch, apply=True) == 1
+    steps = json.loads(capsys.readouterr().out)["steps"]
+    assert "thread_projection" not in [s["step"] for s in steps]
 
 
 def test_a_failed_entry_prints_its_type_and_code_never_its_message(
@@ -2438,7 +2632,8 @@ def test_session_saga_replayed_after_clickhouse_restore(monkeypatch: pytest.Monk
     from server.erasure.app.saga_steps import SESSION_STEPS
     from server.erasure.store import ledger
 
-    replayed = [s for s in SESSION_STEPS if s[0] != "pg_threads.delete"]
+    pg_steps = ("pg_cell_jobs.delete", "pg_threads.delete")
+    replayed = [s for s in SESSION_STEPS if s[0] not in pg_steps]
     assert replay._replayed("session", "clickhouse") == replayed
     seen: list[tuple[str, tuple[str, ...]]] = []
     checkpoints: list[dict[str, Any]] = []
@@ -2467,7 +2662,9 @@ def test_session_saga_replayed_after_clickhouse_restore(monkeypatch: pytest.Monk
     assert checkpoints[-1]["steps_completed"] == sorted(names)
 
 
-def test_a_postgres_restore_replays_the_session_thread_step_alone() -> None:
-    """A session's raw turns are only in ClickHouse, which a Postgres restore leaves; its
-    thread head is in Postgres, and the restore can bring it back."""
-    assert [n for n, _ in replay._replayed("session", "postgres")] == ["pg_threads.delete"]
+def test_a_postgres_restore_replays_the_session_postgres_steps_alone() -> None:
+    """A session's raw turns are ClickHouse's, which a Postgres restore leaves, but for its
+    extraction jobs; those and its thread head are in Postgres, and the restore can bring
+    them back."""
+    replayed = [n for n, _ in replay._replayed("session", "postgres")]
+    assert replayed == ["pg_cell_jobs.delete", "pg_threads.delete"]

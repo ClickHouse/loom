@@ -198,8 +198,8 @@ a claim holds only what a pod derives again from the remotes and ClickHouse
 
 Migration 173 adds a minmax index on `memory_embeddings.embedding_dim` and builds it for
 the parts the table already has, so the `embedding_worker`'s stub read skips every granule
-whose rows all carry a vector. Below ClickHouse 26.8, where Loom turns the query condition
-cache off, the read otherwise takes the column of the whole table on every pass. From 26.8
+whose rows all carry a vector. Below ClickHouse 26.12, where Loom turns the query condition
+cache off, the read otherwise takes the column of the whole table on every pass. From 26.12
 the cache skips those granules on a repeated pass over unchanged parts, and the index
 covers what the cache does not: the first pass after a restart, every part written or
 merged since the last pass, and entries the cache has evicted.
@@ -468,13 +468,11 @@ Upgrading to the first release after 1.4 does not roll: it is
    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 23);
    `LOOM_DOCUMENT_OBJECT_STORE=s3`, since the previous build reads a bucket row's empty
    `data` and answers its download `410 BLOB_GONE` (rule 9); and
-   `LOOM_PG_PAYLOAD_CLEAR_ENABLED`, no sooner than one clearing horizon after the new
-   build serves alone, since the previous build does not stamp a late delivery (rule 43);
-   and `LOOM_CODE_COMPILER_SHARE_MIRROR_PACKS`, since the previous build's git jobs
-   could write the mirror's packs through a tier checkout (rule 64). Save a local
-   embedder in Admin › Models only then as well, when the previous build cannot read
-   one: a process of that build refuses to start on one, and one already running stops
-   applying model changes (rule 177).
+   `LOOM_CODE_COMPILER_SHARE_MIRROR_PACKS`, since the previous build's git jobs could write
+   the mirror's packs through a tier checkout (rule 64). Save a local embedder in Admin ›
+   Models only then as well, when the previous build cannot read one: a process of that
+   build refuses to start on one, and one already running stops applying model changes
+   (rule 177).
 9. A deployment with `LOOM_CODE_ASK_MEMORY_NAMESPACE` set, now or at any time before,
    that moves from a build whose cached `code.ask` answers do not name the memory they
    quoted (one before `086_code_answer_memory_scope.sql`) to one that does, a roll
@@ -807,7 +805,23 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
 [memory writer fence cutover](#memory-writer-fence-cutover) these steps leave out.
 
 1. While the old build serves, run steps 1 and 2 of the
-   [upgrade procedure](#upgrade-procedure).
+   [upgrade procedure](#upgrade-procedure). Under the Postgres authority, also list the
+   unfinished erasures whose scope is a namespace list or of a type the new build does not
+   know:
+
+   ```sql
+   SELECT org, id, scope_type, scope_value
+   FROM loom.erasure_ledger
+   WHERE completed_at IS NULL
+     AND scope_type NOT IN ('user_id', 'namespace', 'session', 'speaker')
+   ```
+
+   A `namespace_list` value is a JSON array of namespace names, or an object with a
+   `namespaces` array. While an unfinished row holds a scope type the new build does not
+   know, or a namespace list that does not read so, the new build's first boot stops before
+   it copies the working-memory blocks, its log naming the row's org, and nothing serves
+   until the row is corrected: correct it before step 3.
+
 2. Pause the scheduled jobs and maintenance commands that run `loom` (cron jobs, CI,
    scripts), and keep the old image from starting again.
 3. Stop every process of the old build, each with its grace period so it drains:
@@ -880,12 +894,18 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    the upgrade procedure until it lists no holder, then the new build's `loom migrate`: it
    also copies the document sources' sync states into Postgres and runs the first boot's
    one-time steps, which carry every ClickHouse table this release moves to Postgres, the
-   learnings queue among them; a boot would do both under the startup probe's budget. No
-   sync state is read before that copy ends (rules 322 and 370 of [rolling
-   upgrades](../architecture/rolling-upgrades.md#the-rules) give the queries that size the
-   sync states and the learnings queue). A boot runs a step still open, as after a
-   `--target` migrate, before it is ready, and resumes one stopped by its startup probe or a
-   timeout from the last page it recorded ([how a table
+   learnings queue and the conversation threads among them; a boot would do both under the
+   startup probe's budget, and refuses to copy more than 1,000,000 conversation thread rows,
+   naming `loom migrate`. No sync state is read before their copy ends (rules 322 and 370 of
+   [rolling upgrades](../architecture/rolling-upgrades.md#the-rules) give the queries that
+   size the sync states and the learnings queue). The working-memory blocks' copy takes
+   about five minutes for a million live blocks; count them on ClickHouse with
+   `SELECT count() FROM loom.working_memory FINAL WHERE tombstoned_at IS NULL`. The thread
+   copy prints a line per million rows, `SELECT count() FROM loom.conversation_threads`
+   gives their number, and with both stores on one host it copied 1,000,000 rows in 34
+   seconds; a network between them slows it, and its first lines give the rate. A boot runs
+   a step still open, as after a `--target` migrate, before it is ready, and resumes one
+   stopped by its startup probe or a timeout from the last page it recorded ([how a table
    moves](../architecture/storage-layout.md#how-a-table-moves) says which steps record one).
    If a step fails, `loom migrate`'s error names it. A router runs `loom router migrate` and
    starts on the new build before the cells ([the org registry](#the-org-registry)). Then,
@@ -903,6 +923,14 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    upgrade procedure does on a rolling upgrade: the old build would serve on a partly
    migrated schema. Stop the new build as rollback step 2 does, then start it again once the
    cause is fixed, or roll back (below).
+
+   The full stop publishes nothing: keep `LOOM_JWT_SECRET` as it is, run no
+   `loom deployment publish`, and on Helm leave `mustMatchChange.publish` unchanged. Under
+   the Postgres authority `loom secrets reseal` (with `--dry-run` and `--check`) and
+   `loom signing-key record-root` refuse until the first boot, or `loom migrate`, has copied
+   the signing keys, so a publish run before that fails. Publish a root change with a later
+   upgrade, once the new build serves
+   ([the root secret](./deployment.md#identity-and-authentication)).
    - **Helm**: `helm upgrade` with the new `image.tag`, `--wait` and a `--timeout` above the
      startup budget (15 minutes) plus `minReadySeconds` (the grace period, with
      `postgres.connectionBudget` set), and never with `--atomic` or a deploy tool's
@@ -922,6 +950,7 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
      free it starts only the new colour, then the proxy pointed at it. Run
      `./redeploy.sh --rollback` only after the restore of a rollback (below): it starts the
      old colour.
+
 7. Wait for `/v1/health` to report `status: ok` and an empty `schema.pending`, resume what
    step 2 paused, and run the steps after step 4 of the upgrade procedure that apply. A step
    that waits for the newer build to serve alone runs now. On each cell step 6 staged, run
@@ -933,10 +962,14 @@ lost, and every removal it made comes back: a `memory.delete` or `memory.clear`,
 `blacklist.add`, an erasure, a `grants.revoke`, a token revocation, a subject cutoff (a bot
 disable or replace, an SSO adopt, an admin revoke, an org admin removal), a SCIM
 deactivation, a signing key's retirement, and the connections and crawl sources owners
-removed. 1.4 has no org suspension, so an org the new build suspended serves again. Starting
-the old build on the new build's schema is not a rollback for this upgrade: the release's
-migrations change tables 1.4 reads, and the rules that let an older build serve on a newer
-schema do not hold across it. To roll back:
+removed. 1.4 has no org suspension, so an org the new build suspended serves again. Under
+the Postgres authority the new build's first boot moved sign-in state out of the KeeperMap
+and emptied it: a ClickHouse backup brings it back only if it carries Keeper's data, which a
+`dev/backup_loom.py` dump does not (it holds MergeTree tables alone), so after a rollback
+restored from one every session signs in again. Starting the old build on the new build's
+schema is not a rollback for this upgrade: the release's migrations change tables 1.4 reads,
+and the rules that let an older build serve on a newer schema do not hold across it. To roll
+back:
 
 1. While the new build still serves, record the removals made since step 5 of the full stop,
    to issue them again, as
@@ -1452,24 +1485,6 @@ A build that does not read an entry's `indexer` treats an entry of
 remote, and indexes the entry from its indexed commit once it has one, or reports its
 fetch tier failing where it cannot reach the remote. Remove such an entry before the
 rollback to avoid the clone (rule 152).
-Turn `LOOM_PG_PAYLOAD_CLEAR_ENABLED` off before rolling back, and on again no sooner
-than one clearing horizon after the newer build serves alone again; once a clearing pass
-has run, run `loom reconcile` only with a build that carries
-`010_revision_delivered_at.sql`, start the deployment on that build after it, and roll
-back only once the newer build owes no claimable delivery for a cleared revision, which
-this returns as 0 (rule 43):
-
-```sql
-SELECT count(*) FROM loom.memory_deliveries d
-JOIN loom.memory_revisions r USING (org, namespace, seq)
-WHERE r.row IS NULL AND NOT d.settled AND d.lease_until <> 'infinity';
-```
-
-Until it does, let the newer build deliver them. The previous build never claims a
-parked delivery, so a parked one may stay. While the previous build serves, a retry
-leaves out the cleared revisions
-([Postgres operations](postgres.md#what-the-boot-checks)), and no `loom reconcile` runs:
-it would release reconcile's holds to the previous build.
 Before rolling a prepared cell (one with a `loom.cell_first` row) back to a build
 without the [cell](../architecture/cells.md) org triggers, stop every pod of the newer
 build, then run only the trigger drop of

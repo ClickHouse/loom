@@ -194,7 +194,7 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     An undecided row ([stage and speaker](../features/memory/extraction.md#stage-and-speaker),
     `memory/domain/memory_stage.py`) disputes nothing, and a decision disputes no idea.
     Each peer statement selects the stage with its SQL twin
-    (`UNDECIDED_SQL AS undecided`; under Postgres a set reads it from each peer's head, and
+    (`UNDECIDED_SQL AS undecided`; under Postgres a write reads it from each peer's head, and
     from each gap row its commit absorbs),
     and the conflict and the resolver's mark read only the decided peers
     (`_disputed_verdict`). An idea is
@@ -225,13 +225,24 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     `set_retired_text`, `bulk_retired_texts`, `update` with `is_distilled_event`); in a
     bulk it retires no templated sibling and no value-update neighbour
     (`_bulk_intra_batch_pairs`, `_value_update_rows`), is owed no judgement and makes no
-    later close sibling owed one (`same_key_mark`, `_bulk_mark_same_key`). The resolver
-    judges an event already flagged as before. The test reads the source
-    trace, not the tags: only the distiller writes that trace, while an extracted fact
-    may carry an `observation` tag; a writer that sets the trace opts only its own row
-    out, as `decision:proposed` does. A decided write still disputes an event peer:
-    unlike an idea, an event is not left out of the peer statements, since a claim
-    close to a step record is rare.
+    later close sibling owed one (`same_key_mark`, `_bulk_mark_same_key`). The test
+    reads the source trace, not the tags: only the distiller writes that trace, while an
+    extracted fact may carry an `observation` tag; a writer that sets the trace opts only
+    its own row out, as `decision:proposed` does. A decided write still disputes an event
+    peer at write time: unlike an idea, an event is not left out of the write's peer
+    statements, since a claim close to a step record is rare. The resolver settles such
+    a pair with no judgement, on whichever row's turn comes first: an event's turn clears
+    every pair it is in, both sides, whatever the namespace's policy, and a claim's turn
+    clears its pairs with live events (`event_flags`), each audited as `disputes_nothing`
+    (`_release_event_pairs`). The event is then stamped released (`RELEASED_MARK`), so a
+    pair a pinned row keeps stays for a person and the row is not read again; a
+    conflicted event an older build judged is read once more for its release (`_UNJUDGED`
+    matches its vector row by the distiller's tags and the `observed` class). An event
+    joins no cluster (`_LIVE_VECTORS`, `_PEER_ROWS_SQL`), so the resolver never judges,
+    flags or retires one. A release makes no model call but runs on the resolver's passes,
+    so it waits where a judgement waits: with the resolver off or its model's key missing,
+    and for a namespace the queue reads leave out
+    ([the conflict resolver](#the-conflict-resolver)).
 
     A capture's adoption of an idea its writer floated
     ([adoption](../features/memory/extraction.md#a-users-decision-adopts-a-stored-idea))
@@ -440,15 +451,17 @@ emits (`memory/store/conflict_resolver.py`):
 | NULL                  | Nothing owed: no peer at the resolver floor when written.                                                                                                                      |
 | `1970-01-01 00:00:01` | Owed: a peer at the floor, a `conflict` verdict, or (outside `newest_wins`) a key another session of the same subject holds, or an earlier row of its bulk batch at the floor. |
 | `1970-01-01 00:00:02` | Judged.                                                                                                                                                                        |
+| `1970-01-01 00:00:03` | Released: an event distilled from a run, whose pairs the resolver released instead of judging, or a row read as one whose memory row is not one or is gone, never judged.      |
 | `1970-01-01 00:00:00` | A judgement an older build deferred and lost: owed after 60 s.                                                                                                                 |
-| any real time         | Stamped by an older build: owed again only while the row is `conflicted`.                                                                                                      |
+| any later time        | Stamped by an older build: owed again only while the row is `conflicted`.                                                                                                      |
 
 A mark belongs to the write that set it: a revision emits a new vector row with its own.
 A namespace rollback runs no conflict check: a reinstated text keeps the mark of the live
 vector row it replaces when that row holds the same text, and has none otherwise.
 Each pass reads `LOOM_MEMORY_CONFLICT_RESOLVER_BATCH` (40) owed rows and, when it is due,
 `LOOM_MEMORY_CONFLICT_RESOLVER_RECHECK_BATCH` (8) rows already `conflicted` that no
-resolver judged, so a flag the cosine check raised is judged once too. That second
+resolver judged, so a flag the cosine check raised is judged once too, and conflicted
+distilled events an older build judged, whose pairs it releases. That second
 read scans every `conflicted` row (no index prunes its predicate), so once it comes back
 short of a full batch it is not due again for five minutes. Both reads find their namespaces
 first without `FINAL`, where the mark's minmax index prunes, and run `FINAL` over those
@@ -1575,6 +1588,13 @@ current and a delayed command cannot restore a transcript that erasure deleted.
 Both operations read with sequential consistency. The canonical-hash dedup makes a
 double claim harmless. With `extraction_queue` off, deferred saves stay `pending`.
 
+Under the Postgres authority a deferred request is a job of kind `extraction` in
+`loom.jobs` ([jobs](storage-layout.md#jobs)), its id the `queue_id`: the enqueue inserts
+it in the transaction that checks the refusal policy, the worker renews it at its turn
+and ends it in one transaction, which clears the request of a done one and keeps the
+status, a retry makes it ready in one statement, and the status reads, the pending count
+and a session's erasure read its columns and summary, never the transcript.
+
 ## `memory.search`
 
 Search hits expose the stored writer as `agent` when the retrieval leg read the
@@ -2295,7 +2315,7 @@ to memory, so the history gets no TTL there.
 | Operation              | Reads                                                                                                                                                                                 | Writes                                                                                                                                                                                                                                                                                                                                      |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `memory.history`       | `memory_versions` for one key                                                                                                                                                         | Nothing.                                                                                                                                                                                                                                                                                                                                    |
-| `memory.redact`        | The row of org-wide `(memory_id, version)` (`loom.memory_revisions` under the Postgres authority), then the later versions of its key and the `loom.shared` versions promoted from it | Scrubs one historical version in place, the later versions of its key that copy its text (the live head left alone), every profile version whose trace names the memory, live heads included, and the shared copies promoted from the key that hold the text, with their search rows. Refuses the memory's own live head (delete it first). |
+| `memory.redact`        | The rows for org-wide `(memory_id, version)` (`loom.memory_journal` under the Postgres authority), then the later versions of its key and the `loom.shared` versions promoted from it | Scrubs one historical version in place, the later versions of its key that copy its text (the live head left alone), every profile version whose trace names the memory, live heads included, and the shared copies promoted from the key that hold the text, with their search rows. Refuses the memory's own live head (delete it first). |
 | `namespace.snapshot`   | Live `memory` rows, type configs, curated rows                                                                                                                                        | A portable payload with `version`, `content_sha256` and the attestation columns, plus a `loom.namespace_snapshots` audit row.                                                                                                                                                                                                               |
 | `namespace.restore`    | A snapshot payload                                                                                                                                                                    | Rows into a target namespace (created if missing; the caller, or a delegated token's creator, becomes admin). Idempotent per `snapshot_id`. Never strips `verified_by`.                                                                                                                                                                     |
 | `namespace.rollback`   | `memory` heads and `memory_versions` at `as_of`                                                                                                                                       | Each changed key's older version as a new head; keys absent at `as_of` tombstoned; embedding stubs for the worker. Dry run by default.                                                                                                                                                                                                      |
@@ -2598,7 +2618,7 @@ namespace); a non-zero count re-opens `documents.tombstone`. The registry is in
 
 | List                     | Holds                                                                                                                                                                                    |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `_CENSUS`                | One `Substrate(table, live, user_pred, ns_step, user_step, final)` per table that can hold content in scope. Any row in scope fails the saga.                                            |
+| `_CENSUS`                | One `Substrate(table, user_pred, ns_step, user_step, ...)` per table that can hold content in scope. Any row in scope fails the saga.                                                    |
 | `STEP_ONLY_TABLES`       | Tables a step clears that the census does not count (the shared embeddings a user erasure deletes, consolidated tombstones, term aggregates, session outcomes, the code index purge, …). |
 | `CANONICAL_OWNER_TABLES` | Authentication registries keyed by canonical sign-in subject, erased by their owning lifecycle rather than a memory `user_id` or namespace saga.                                         |
 | `NO_MEMORY_CONTENT`      | Every other table, each with the reason it holds no content in scope.                                                                                                                    |

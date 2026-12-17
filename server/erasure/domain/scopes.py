@@ -47,19 +47,17 @@ HOLD_WAITS_MIGRATION = 253
 # tests/unit/test_erasure_census_speaker.py ties it to the file. Not a setting.
 SPEAKER_ERASURE_MIGRATION = 261
 
-# The most namespaces one speaker preview searches, and one speaker erasure names: the
-# wire contract, as a `namespace_list` erasure's (`NAMESPACE_LIST_MAX`). Not a setting.
-MAX_SPEAKER_NAMESPACES = 500
-# Per identifier kind, in one speaker request. Not a setting: the wire contract.
-MAX_IDENTIFIERS = 20
-# Addresses one speaker request selects, which bounds the ledger row; also the most
-# documents a saga erases beyond them. Not a setting.
-MAX_SELECTED_DOCUMENTS = 5_000
-# Turn hashes one speaker request sends (about 3.4 MB). Not a setting.
-MAX_PREVIEW_TURNS = 50_000
-# The most documents a speaker preview lists per namespace, live and deleted each. Not a
-# setting.
-MAX_PREVIEW_DOCUMENTS = 1000
+# The most namespaces one speaker preview searches, and one speaker erasure names, as a
+# `namespace_list` erasure's (`NAMESPACE_LIST_MAX`).
+MAX_SPEAKER_NAMESPACES = 500  # not a setting: the wire contract
+# Per identifier kind, in one speaker request.
+MAX_IDENTIFIERS = 20  # not a setting: the wire contract
+# Addresses one speaker request selects; also the most documents a saga erases beyond them.
+MAX_SELECTED_DOCUMENTS = 5_000  # not a setting: it bounds the ledger row
+# Turn hashes one speaker request sends.
+MAX_PREVIEW_TURNS = 50_000  # not a setting: the wire contract, about 3.4 MB
+# The most documents a speaker preview lists per namespace, live and deleted each.
+MAX_PREVIEW_DOCUMENTS = 1000  # not a setting: the wire contract's address bound follows
 
 # The tables a session saga empties, and the column each keys the session by. The census
 # and the rebuild-copy count both read it, so they cannot disagree on what a session holds.
@@ -265,14 +263,22 @@ def names_purge(scope_value: str) -> bool:
 @dataclass(frozen=True, slots=True)
 class Unfinished:
     """The scopes of the sagas the erasure ledger has not completed, abandoned ones
-    included: the rows a one-time copy of the first Postgres-mode boot leaves out, so a
-    saga resumed after it meets none it brought back. An org whose scope cannot be read
-    is left out whole."""
+    included: the rows a one-time copy of the first Postgres-mode boot leaves out, so a saga
+    resumed after it meets none it brought back. `orgs` holds the orgs of a namespace list
+    that cannot be read or a scope type no build knows, which may reach any row of the org;
+    `session_orgs` those of a session scope that cannot be read, which may reach the rows of
+    any session of the org, never a row outside one. The session scopes reach only a step
+    that passes a row's session to `covers`, as `run_claims_copied`,
+    `queue_carried:knowledge_uploads` and `queue_carried:memory_extraction_queue` do. A
+    speaker saga adds no scope, read or not: its steps (`speaker_saga.SPEAKER_STEPS`) change
+    its suppression entries, documents, their versions and the decisions that quote the
+    person, none of which a step copies."""
 
     orgs: frozenset[str] = frozenset()
     namespaces: frozenset[tuple[str, str]] = frozenset()
     users: frozenset[tuple[str, str]] = frozenset()
     sessions: frozenset[tuple[str, str, str]] = frozenset()
+    session_orgs: frozenset[str] = frozenset()
 
     def covers(self, org: str, namespace: str, user_id: str, session_id: str = "-") -> bool:
         """Whether a row of this identity is in one of the scopes."""
@@ -281,6 +287,7 @@ class Unfinished:
             or (org, namespace) in self.namespaces
             or (org, user_id) in self.users
             or (org, namespace, session_id) in self.sessions
+            or (org in self.session_orgs and named(session_id) is not None)
         )
 
 
@@ -290,25 +297,36 @@ def unfinished(rows: Iterable[Mapping[str, Any]]) -> Unfinished:
     namespaces: set[tuple[str, str]] = set()
     users: set[tuple[str, str]] = set()
     sessions: set[tuple[str, str, str]] = set()
+    session_orgs: set[str] = set()
     for row in rows:
         org, scope_type, value = str(row["org"]), row["scope_type"], str(row["scope_value"])
-        try:
-            if scope_type == "user_id":
-                users.add((org, value))
-            elif scope_type == "namespace":
-                namespaces.add((org, value))
-            elif scope_type == "namespace_list":
+        if scope_type == "user_id":
+            users.add((org, value))
+        elif scope_type == "namespace":
+            namespaces.add((org, value))
+        elif scope_type == "namespace_list":
+            try:
                 namespaces.update((org, ns) for ns in parse_namespace_list(value))
-            elif scope_type == "session":
-                session = parse_session_scope(value)
-                sessions.add((org, session.namespace, session.session_id))
-            elif scope_type == "speaker":
-                namespaces.update((org, ns) for ns in speaker_fence_of(value).namespaces)
-            else:
+            except ValueError:
                 orgs.add(org)
-        except ValueError:
+        elif scope_type == "session":
+            try:
+                session = parse_session_scope(value)
+            except ValueError:
+                session_orgs.add(org)
+            else:
+                sessions.add((org, session.namespace, session.session_id))
+        elif scope_type == "speaker":
+            pass  # it reaches no table a step copies
+        else:
             orgs.add(org)
-    return Unfinished(frozenset(orgs), frozenset(namespaces), frozenset(users), frozenset(sessions))
+    return Unfinished(
+        orgs=frozenset(orgs),
+        namespaces=frozenset(namespaces),
+        users=frozenset(users),
+        sessions=frozenset(sessions),
+        session_orgs=frozenset(session_orgs),
+    )
 
 
 # ---- The speaker scope (docs/architecture/speaker-erasure.md) ----

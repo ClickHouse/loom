@@ -175,15 +175,17 @@ def post_turn(
     thread_id: str,
     index: int,
     written: int,
-) -> tuple[int, dict[str, Any]]:
+) -> tuple[int, dict[str, Any], bool]:
     """POST one `conversation.import` (with the turn's source time) or
-    `conversation.append` payload; (exit code, the answer). Nothing is sent to a `base`
-    that `address_refusal` refuses."""
+    `conversation.append` payload; (exit code, the answer, whether a request was
+    built). Nothing is sent to a `base` that `address_refusal` refuses, and no request
+    is built from it or from an address the standard library refuses: the server
+    cannot have stored the turn."""
     where = f"thread {thread_id} turn {index}"
     refusal = address_refusal(base)
     if refusal:
         print(f"ERROR: {where}: {refusal}", file=sys.stderr)
-        return 7, {}
+        return 7, {}, False
     data = json.dumps(body).encode("utf-8")
     req = (
         urllib.request.Request(
@@ -199,26 +201,26 @@ def post_turn(
             raw_resp = resp.read()
     except urllib.error.HTTPError as e:
         print(f"ERROR: {where} failed: {http_error_line(e)}", file=sys.stderr)
-        return 6, {}
+        return 6, {}, True
     except http.client.InvalidURL:
         print(f"ERROR: {where}: {_NO_REQUEST}", file=sys.stderr)
-        return 7, {}
+        return 7, {}, False
     except urllib.error.URLError as e:
         print(f"ERROR: {where} network error: {e}", file=sys.stderr)
-        return 7, {}
+        return 7, {}, True
     except OSError as e:  # a read timeout or a dropped connection after connect
         print(
             f"ERROR: {where}: no answer from {server_shown(base)} ({type(e).__name__}: {e}); "
             f"{written} turn(s) were written before it",
             file=sys.stderr,
         )
-        return 1, {}
+        return 1, {}, True
     try:
         parsed = json.loads(raw_resp or b"{}")
     except ValueError:
-        return 0, {}
+        return 0, {}, True
     count_notes(parsed)
-    return 0, parsed if isinstance(parsed, dict) else {}
+    return 0, parsed if isinstance(parsed, dict) else {}, True
 
 
 def post_json_op(

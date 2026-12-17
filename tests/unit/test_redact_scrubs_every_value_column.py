@@ -552,11 +552,46 @@ def test_the_authoritys_scrub_clears_the_columns_clickhouse_clears() -> None:
     cleared = {
         col: "'[]'::jsonb" if v == "[]" else v
         for col, v in _assignments(redaction._MEMORY_SCRUB).items()
+        if col != "tags"
     }
     assert pg_memory._SCRUB_VALUES == cleared
     assert cleared["rejection_reason"] == "''"
+    # The tags keep all but the set-aside note, in both stores.
+    assert "'tags', coalesce(" in pg_memory._SCRUBBED
+    assert "WHERE NOT starts_with(t.tag, 'set-aside-note:')" in pg_memory._SCRUBBED
     # Last, so no cleared value overwrites them.
     assert pg_memory._SCRUBBED.endswith("'redacted_at', $10::text, 'redaction_reason', $11::text)")
+
+
+_TAGS = ["perf", "set-aside:other", "set-aside-on:2026-12-15", "set-aside-note:ssn 078-05-1120"]
+_KEPT = ["perf", "set-aside:other", "set-aside-on:2026-12-15"]
+
+
+def test_both_version_scrubs_drop_the_set_aside_note() -> None:
+    """A set-aside note is free text a person gave: each version a redaction rewrites drops
+    its `set-aside-note:` tag and keeps every other tag, in order."""
+    for sql in (redaction._MEMORY_SCRUB, redaction._VERSIONS_SCRUB):
+        assert _assignments(sql)["tags"] == (
+            "arrayFilter(t -> NOT startsWith(t, 'set-aside-note:'), tags)"
+        )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_scrubs_tag_filter_keeps_every_other_tag() -> None:
+    kept = _assignments(redaction._MEMORY_SCRUB)["tags"]
+    rows = run([], f"SELECT {kept} AS kept FROM (SELECT {_TAGS!r} AS tags)")
+    assert rows == [{"kept": _KEPT}]
+
+
+def test_a_version_served_from_clickhouse_drops_the_set_aside_note() -> None:
+    from server.memory.store import pg_memory
+    from tests.unit.memory_rows import memory_head
+
+    out = pg_memory._scrubbed(
+        memory_head(org="o", namespace="n", tags=_TAGS),
+        {"redacted_at": datetime(2026, 2, 1, tzinfo=UTC), "redaction_reason": "leak"},
+    )
+    assert out.tags == _KEPT
 
 
 def test_the_authority_chooses_the_redacted_rows_clickhouse_chooses() -> None:

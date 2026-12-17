@@ -14,7 +14,7 @@ def _capture_reads(monkeypatch) -> tuple[list[tuple[str, str, str]], list[list[s
     its text and its query tag, and the names of each fence they take."""
     from contextlib import asynccontextmanager
 
-    from server.core import lease_writes
+    from server.core import lease_writes, pg
     from server.core.ch import current_query_tag
     from server.erasure.store import refusals
 
@@ -32,8 +32,12 @@ def _capture_reads(monkeypatch) -> tuple[list[tuple[str, str, str]], list[list[s
         fences.append(names)
         yield lambda uncertain: None
 
+    async def no_jobs(sql, *args):
+        return []  # the scope holds no extraction job (`refusals._record_jobs`)
+
     monkeypatch.setattr(refusals, "_default_client", CH)
     monkeypatch.setattr(lease_writes, "fenced_many", fenced)
+    monkeypatch.setattr(pg, "fetch", no_jobs)
     return read, fences
 
 
@@ -630,6 +634,8 @@ async def test_a_delete_page_writes_its_twin_rows_before_it_commits(monkeypatch,
         async def cursor(self, sql, *args):
             if "loom.memory_revisions" in sql:
                 yield {**head, "row": {"value": '"the old fact"'}}
+            elif "loom.memory_journal" in sql:
+                yield {**head, "row": {"value": '"the journal fact"'}}
             else:
                 yield {**head, "row": {"value": '"the current fact"'}}
 
@@ -664,10 +670,10 @@ async def test_a_delete_page_writes_its_twin_rows_before_it_commits(monkeypatch,
     if twin_fails:
         with pytest.raises(ConnectionError):
             await page()
-        assert events == ["begin", "postgres 2", "twin 2", "rollback"]
+        assert events == ["begin", "postgres 3", "twin 3", "rollback"]
     else:
         await page()
-        assert events == ["begin", "postgres 2", "twin 2", "commit"]
+        assert events == ["begin", "postgres 3", "twin 3", "commit"]
 
 
 @pytest.mark.parametrize("user_id", [None, "alice"])
@@ -679,9 +685,12 @@ async def test_native_erasure_keeps_cleared_revision_identity_without_fingerprin
     from server.erasure.store import refusals, steps_pg
 
     identity = {"org": "o", "namespace": "n", "agent": "a", "user_id": "alice", "memory_key": "k"}
-    # A head's identity is in its typed columns, whether or not its row repeats it.
+    # A head's and a journal row's identity is in their typed columns, whether or not
+    # their row repeats it.
     head = {**identity, "session_id": "s", "memory_id": "m", "version": 3, "content_sha256": "c"}
+    journal = {**head, "version": 2, "content_sha256": "b"}
     payload = {"value": '"current fact"', "value_json": "{}"}
+    older = {"value": '"older fact"', "value_json": "{}"}
     recorded, dependents = [], []
 
     class Connection:
@@ -689,6 +698,8 @@ async def test_native_erasure_keeps_cleared_revision_identity_without_fingerprin
             if "loom.memory_revisions" in sql:
                 assert "coalesce(r.memory_key, r.row->>'memory_key'" in sql
                 yield {**identity, "row": None, "content_key": None}
+            elif "loom.memory_journal" in sql:
+                yield {**journal, "row": older, "content_key": None}
             else:
                 yield {**head, "row": payload, "content_key": None}
 
@@ -709,8 +720,8 @@ async def test_native_erasure_keeps_cleared_revision_identity_without_fingerprin
     monkeypatch.setattr(refusals, "_default_client", lambda: None)
     monkeypatch.setattr(refusals, "capture_native_chunks", capture)
     await steps_pg._capture_history(Connection(), "r.org=$1", "org=$1", ["o"], user_id)
-    assert recorded == [{**payload, **head}]
-    assert dependents == ([identity, head] if user_id else [])
+    assert recorded == [{**older, **journal}, {**payload, **head}]
+    assert dependents == ([identity, journal, head] if user_id else [])
 
 
 @pytest.mark.parametrize("value", [None, "", 0, False, {"b": 2, "a": 1}, [1, 2]])

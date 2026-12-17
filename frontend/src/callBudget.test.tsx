@@ -239,6 +239,7 @@ const BUDGET: Record<
       "/v1/audit.list": 1,
       "/v1/learnings.list": 1,
       "/v1/conflicts.allowlist_list": 1,
+      // Whether the Auto-resolved tab has a row: the page asks, the sidebar does not.
       "/v1/memory.auto_retirements": 1,
       "/v1/skill.list": 1,
       "/v1/cost.budget_status": 1,
@@ -249,6 +250,8 @@ const BUDGET: Record<
       "/v1/run.active": 1,
       // The Meetings and chat tab's count: one probe of the queue (`limit: 1`).
       "/v1/decision.review_queue": 1,
+      // The Review queue badge's count of the document drafts that wait: a number, no rows.
+      "/v1/namespace.worklist": 1,
     },
   },
   "Sidebar + Header (every page)": {
@@ -262,10 +265,10 @@ const BUDGET: Record<
     // The task inbox bell asks for counts once per two minutes.
     allow: {
       "/v1/conflicts.list": 1,
-      // Fifty retirement records: whether the Review queue's Auto-resolved tab has anything.
-      "/v1/memory.auto_retirements": 1,
       // The Review queue badge's count of the skill drafts that wait: a number, no rows.
       "/v1/skill.list": 1,
+      // The same badge's count of the document drafts that wait.
+      "/v1/namespace.worklist": 1,
       "/v1/cost.budget_status": 1,
       "/v1/agents.connected": 1,
       // The Review queue's upstream dot, on the agents badge's ticks.
@@ -323,7 +326,6 @@ describe("call budget: each page asks each question once on load", () => {
       const pinnedUser = read_scope === "own_user" && read_user_pinned;
       expect(calls().has("/v1/memory.list")).toBe(pinnedUser);
       expect(calls().has("/v1/conflicts.list")).toBe(pinnedUser);
-      expect(calls().has("/v1/memory.auto_retirements")).toBe(pinnedUser);
       expect(calls().has("/v1/cost.budget_status")).toBe(true);
       for (const op of ["memory.health", "skill.list", "namespace.worklist", "agents.connected"]) {
         expect(calls().has(`/v1/${op}`), op).toBe(false);

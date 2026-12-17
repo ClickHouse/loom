@@ -301,15 +301,27 @@ MCP `tools/call` runs the same sequence, but for the single-user fill, which is 
   names the repository for any `code.*` call that names none, the `code.repo.*` writes
   included.
 - An idempotent replay is looked up only after authorization and policy admit
-  the call, so a stored answer never reaches another principal.
-- The history policy of a call addressed by a row's id, and of a copy into a
+  the call, so a stored answer never reaches another principal; its key also holds the
+  end user the token is pinned to, so it never reaches another end user of the same
+  subject. The stored answer of a call addressed by a row's id is served once the
+  caller holds the op's role on the namespace that held the row; otherwise the call
+  runs as one sent with no key ([Idempotency](#idempotency)). A replayed call judged in
+  its handler is served from the stored answer and asks no rule.
+- The history policy step of this sequence judges a call by the rules of the
+  namespace the role gate checked the caller's role on, and of no other. The
+  history policy of a call addressed by a row's id, and of a copy into a
   namespace, runs in its handler for the namespace that holds the row (the one the
   copy writes to), after the handler's own check of the caller on it. So does that
   of `code.why`, `code.catch_up` and `code.draft_targets`, for the code namespace
   the handler reads: the trunk of the repository the call names, or for `code.why`
   and `code.catch_up` the branch namespace of that repository the call names.
-  `audit.list` of a namespace is judged once, for the namespace it names. The
-  refusal is the same `403 POLICY_FORBIDDEN`.
+  `audit.list` of a namespace, `memory.verify` by key, `extraction_policy.get` by
+  an admin of the namespace and `namespace.register` of a namespace that is
+  registered are judged in their handler, for the namespace they name, and
+  `code.draft_doc` for the namespace it writes to. A `blacklist.sweep` with a
+  namespace's pattern is judged at this step for the namespace it names and in
+  its handler for the pattern's namespace. The refusal is the same
+  `403 POLICY_FORBIDDEN`.
 - A rate limiter or traffic classifier that fails lets the request through and
   logs the failure: an outage of that machinery degrades fairness, not
   availability.
@@ -577,12 +589,24 @@ Ops the registry marks idempotent (`GET /v1/operations` says which) accept an
 `Idempotency-Key` header (`server/core/idempotency.py`):
 
 - The first successful response is stored in `loom.idempotency` for 24 hours,
-  keyed by the caller's org and subject, the op and the key.
+  keyed by the caller's org, its subject and the end user its token is pinned to
+  (`read_user_id`), the op and the key.
 - A retry with the same key and the same body gets the stored body with
   `X-Idempotent-Replay: true`. The same key with a different body is
   `409 IDEMPOTENT_CONFLICT`.
+- A retry is the same caller's when it is sent under a token of the same org and
+  subject pinned to the same end user, or with no pin when the first call had none.
+  Under any other token of the subject the call runs and stores its own answer.
 - "The same body" is the op's validated input, so a key sent over HTTP replays
   over MCP (as the `_idempotency_key` argument) and back.
+- The stored answer of a call addressed by a row's id (`memory.update_by_id`,
+  `memory.apply_everywhere`, `memory.verify`, `memory.redact`, `blacklist.remove`,
+  `decision.review`) records the namespace that held the row. A retry gets it once
+  its caller holds the op's role on that namespace, wherever the row is by then.
+  Otherwise the call runs as one sent with no key: the handler answers, as for an
+  id no namespace holds where the caller does not reach the row, with no
+  `X-Idempotent-Replay`, and the stored answer stays for a caller the namespace
+  admits.
 - The header is ignored on ops that are not idempotent.
 - A `read` op and an op of kind `idempotent, no replay` in the
   [operations reference](./operations.md#reading-the-table) store no answer: a call
@@ -650,8 +674,8 @@ admin reads `knowledge.suites.get`, `knowledge.suites.list`,
   and the body parsed, before authorization reads anything; the namespace and actor
   buckets after authorization. A call refused before its handler starts gets its org
   token and its trust domain's back, never its subject token; a trusted caller, which
-  has no subject bucket, keeps both spent
-  ([rate limits](../architecture/failure-and-recovery.md#rate-limits)).
+  has no subject bucket, keeps both spent; a call a history rule refuses in its handler
+  keeps its charge ([rate limits](../architecture/failure-and-recovery.md#rate-limits)).
 - Traffic class `bench` draws from its own bucket sized by
   `LOOM_RATELIMIT_CLASS_FRACTIONS` (default `{"bench": 0.5}`), so a benchmark
   never spends production's budget.

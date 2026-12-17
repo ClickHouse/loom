@@ -22,15 +22,45 @@ or retired. The head row is written once the tree is brought over, so a pass its
 cut repeats the comparison and writes nothing twice; the mirror is a cache, and a
 replica that cloned it again compares with the same stored documents.
 
-The documents follow the entry's id, which its remote names. After the writes, the
-comparison retires every document of this actor at a `repo-doc:` address of the
-namespace whose id is not the entry's: the ones written before the remote changed. A
-file the leg writes so has its document under the new id, a new document, before the
-one under the former id goes; a file whose address under the new id another writer
-holds keeps no document of the leg. A comparison under another id than the head row
-names first writes the row with no id, which is never a short cut: a pass that is cut
-while a file has documents under two ids, or under the former one alone, is repeated
-whatever id the entry holds next.
+The documents follow the entry's id, which its remote names. A comparison under
+another id than the head row names, or under a row that names none, reads the
+addresses of this actor's documents under every other id before its writes. A file it
+writes that has such a document, under no legal hold and with no erasure waiting on
+it, replaces it: the write counts as one that retires a live document
+(`org_quota.retiring`), so an org at its documents limit admits it, and the former
+document is retired right after that write, before the next file. Each file so has its
+document under the new id before the former one goes, and while each of these
+retirements deletes the org holds at most one document more than the pass found. One
+that keeps its document (a legal hold placed since the holds were read, holds that
+cannot be read, another revision) leaves the org one document higher until the
+retirement after the writes, of this comparison or of a later one, can delete it, and
+the holds are read again before each later file of the pass. A file whose former
+document is under legal hold or has an erasure waiting on it, or whose namespace's
+holds or waiting erasures cannot be read, is written as a new document; the
+retirement after the writes deletes the former one unless a hold keeps it.
+
+The document under the new id keeps what was set on the one it replaces. The read
+before a file's write names the file's former addresses beside its own, and at an
+address that holds no live document the write reads the former document again under
+its claim, stores the sticky columns it then holds (`documents.STICKY_COLUMNS`: its
+protection, its hidden-text choice, its check and anchor switches) as they are stored,
+and names it as the document the row is built from; one that is no longer the leg's
+live document by then gives none. Of several former documents the protected one gives
+them, else the one written last. A live document at the address keeps its own, so no
+later pass copies onto it. A former document that was under legal hold when the pass
+read the namespace's holds, or whose erasure a released hold still owes, gives none:
+an erasure leaves a person's name on a held document and replaces it, once the hold is
+released, at the held address alone.
+
+After the writes the comparison retires every other document of this actor at a
+`repo-doc:` address of the namespace whose id is not the entry's; a file whose address
+under the new id another writer holds keeps no document of the leg. A comparison under
+another id than the head row names first writes the row with no id, which is never a
+short cut: a pass that is cut while a file has documents under two ids, or under the
+former one alone, is repeated whatever id the entry holds next.
+
+A retirement names the revision it read: a document at another revision is kept, as
+one under legal hold is, and a later comparison retires it if it is still the leg's.
 
 Off, on an entry that is no longer the repository's trunk, or on one whose remote names
 no id, the same comparison runs with nothing selected: it retires the documents the leg
@@ -43,7 +73,7 @@ import contextlib
 import dataclasses
 import json
 import logging
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -53,6 +83,7 @@ from server.code.app.index.denylist import denylist_for, load_denylist
 from server.code.app.index.pass_budget import CodeIngestResult, PassBudget
 from server.code.domain.index import repo_documents as docs
 from server.code.domain.index.repos import repo_members
+from server.core import org_quota
 from server.core.errors import HoldsUnreadableError, LegalHoldError, ValidationError
 from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeDeleteInput, KnowledgeUpsertInput
@@ -188,12 +219,16 @@ async def run(cfg: Any, repo: Any, head: str, budget: PassBudget, result: CodeIn
             result.cut(f"{cfg.namespace}:documents@retire {done}/{len(gone)}", cfg=cfg)
             return
         retired += await _retire(cfg, uri)
-    written = 0
-    for i, path in enumerate(changed):
-        if budget.exhausted():
-            result.cut(f"{cfg.namespace}:documents@{i}/{len(changed)}", cfg=cfg)
-            return
-        written += await _write(cfg, rid, options, head, path, changed[path])
+    # The row names the entry's id only once a pass ended: from then on a file has its
+    # document under that id or is a new one, so nothing it writes replaces another.
+    moved = await _moved(cfg, rid, changed, budget) if changed and was.repo_id != rid else {}
+    if moved is None:
+        result.cut(f"{cfg.namespace}:documents", cfg=cfg)
+        return
+    brought = await _bring(cfg, rid, options, head, changed, moved, budget, result)
+    if brought is None:
+        return
+    written, replaced = brought
     former = await _retire_former(cfg, rid, budget, result)
     if former is None:
         return
@@ -210,10 +245,73 @@ async def run(cfg: Any, repo: Any, head: str, budget: PassBudget, result: CodeIn
         cfg.label,
         target[:12] or "off",
         written,
-        retired + former,
+        retired + replaced + former,
         kept,
         left_out,
     )
+
+
+async def _moved(
+    cfg: Any, rid: str, changed: Mapping[str, str], budget: PassBudget
+) -> dict[str, list[str]] | None:
+    """The documents a file of `changed` replaces when it is written under `rid`: path
+    -> the addresses of the leg's live documents of that path under another id that no
+    legal hold covers and no erasure waits on. The addresses are read in keyset pages,
+    and the namespace's holds and waiting erasures once for each page that holds an
+    address of such a file; with either unread no file replaces a document. None when
+    the budget ended before the last page."""
+    keep = docs.address_prefix(rid)
+    moved: dict[str, list[str]] = {}
+    after = ""
+    while True:
+        if budget.exhausted():
+            return None
+        uris = await address_copies.outside(
+            cfg.org, cfg.namespace, docs.ADDRESS_ROOT, keep, ACTOR, after, COPIES_PAGE
+        )
+        if ours := [uri for uri in uris if docs.path_of(uri) in changed]:
+            for uri in await address_copies.unheld(cfg.org, cfg.namespace, ours):
+                moved.setdefault(docs.path_of(uri), []).append(uri)
+        if len(uris) < COPIES_PAGE:
+            return moved
+        after = uris[-1]
+
+
+async def _bring(
+    cfg: Any,
+    rid: str,
+    options: docs.Options,
+    head: str,
+    changed: Mapping[str, str],
+    moved: Mapping[str, Sequence[str]],
+    budget: PassBudget,
+    result: CodeIngestResult,
+) -> tuple[int, int] | None:
+    """Write each file of `changed` (path -> blob id), and right after a file's write
+    retire the documents `moved` names for its path, the ones it replaces: (how many
+    files have their document, how many documents were retired); None when the budget
+    ended first, with the cut recorded. A file whose write stored nothing retires
+    nothing here. Once one of these retirements kept its document, the holds and the
+    waiting erasures are read again for each later file before its write."""
+    written = retired = 0
+    kept = False
+    for i, path in enumerate(changed):
+        if budget.exhausted():
+            result.cut(f"{cfg.namespace}:documents@{i}/{len(changed)}", cfg=cfg)
+            return None
+        former = moved.get(path, ())
+        if kept and former:
+            # A file whose former document is held by now is a new document: the pass
+            # ends above what the org held by at most one document for each hold placed
+            # between a file's hold read and its retirement.
+            former = await address_copies.unheld(cfg.org, cfg.namespace, former)
+        if await _write(cfg, rid, options, head, path, changed[path], former=former):
+            written += 1
+            for uri in former:
+                gone = await _retire(cfg, uri)
+                retired += gone
+                kept = kept or not gone
+    return written, retired
 
 
 async def _retire_former(
@@ -288,19 +386,38 @@ async def _compare(
     return kept, {path: changed[path] for path in sorted(changed)}, gone
 
 
+def _replaced(found: Mapping[str, Any], former: Sequence[str]) -> Any | None:
+    """The document whose settings a file written under a new id keeps, of the rows
+    `found` at `former`: the leg's own that holds a protection, else the one written
+    last; of several protected ones, the one written last. None when the leg holds
+    none of them by now."""
+    ours = [found[uri] for uri in former if uri in found and found[uri].actor == ACTOR]
+    return max(ours, key=lambda doc: (bool(doc.protected_by), doc.version), default=None)
+
+
 async def _retire(cfg: Any, uri: str) -> bool:
-    """Retire the document at `uri` when it is still the leg's, with the audit row the
-    transport would have written for `knowledge.delete`."""
+    """Retire the document at `uri` when it is still the leg's, at the revision read
+    here, with the audit row the transport would have written for `knowledge.delete`.
+    A document at another revision is kept."""
     doc = await address_copies.held(cfg.org, cfg.namespace, uri)
     if doc is None or doc.actor != ACTOR:
         return False
     pass_context.check_stop()  # a stopped pass or a lost lease writes nothing
+    request = KnowledgeDeleteInput(
+        org=cfg.org,
+        namespace=cfg.namespace,
+        source_uri=uri,
+        # No value names a live document at revision 0, which no write numbered.
+        expected_revision=doc.revision or None,
+    )
     try:
         with _as_pipeline():
             out = await writes.handle_knowledge_delete(
-                KnowledgeDeleteInput(org=cfg.org, namespace=cfg.namespace, source_uri=uri),
-                review_route="internal:repo-documents",
+                request, review_route="internal:repo-documents"
             )
+        if out.conflict:  # kept; a later pass retires it if it is still the leg's
+            logger.info("repo document %s kept: at another revision than the one read", uri)
+            return False
         deleted = out.deleted
     except PublicationPending:  # the delete is committed; the delivery worker publishes it
         deleted = True
@@ -318,13 +435,26 @@ async def _retire(cfg: Any, uri: str) -> bool:
     return deleted
 
 
-async def _write(cfg: Any, rid: str, options: docs.Options, head: str, path: str, blob: str) -> int:
+async def _write(
+    cfg: Any,
+    rid: str,
+    options: docs.Options,
+    head: str,
+    path: str,
+    blob: str,
+    *,
+    former: Sequence[str],
+) -> int:
     """Write the file at `path` as its document; 1 when the leg's document of it is
     current afterwards, 0 when the address is another writer's or the file is not a
     document (larger than a source's file bound, empty, or refused by the document
-    store)."""
+    store). `former`: the addresses of the documents the file replaces, which the
+    caller retires right after: the write is admitted whatever the org holds, and at an
+    address that holds no live document it stores the settings of one of them
+    (`_replaced`). They are read with the file's own address, in one statement."""
     uri = docs.address(rid, path)
-    doc = await address_copies.held(cfg.org, cfg.namespace, uri)
+    found = await address_copies.held_at(cfg.org, cfg.namespace, [uri, *former])
+    doc = found.get(uri)
     if doc is not None:
         if doc.actor != ACTOR:
             return 0  # another writer took the address since the page was read
@@ -369,10 +499,18 @@ async def _write(cfg: Any, rid: str, options: docs.Options, head: str, path: str
     )
     pass_context.check_stop()  # a stopped pass or a lost lease writes nothing
     try:
-        with _as_pipeline(), contextlib.suppress(PublicationPending):
+        with (
+            _as_pipeline(),
+            org_quota.retiring(1 if former else 0),
+            contextlib.suppress(PublicationPending),
+        ):
             # No caller reads the answer, so the write runs no duplicate read.
             await writes.handle_knowledge_upsert(
-                request, duplicate_hints=False, review_route="internal:repo-documents"
+                request,
+                duplicate_hints=False,
+                review_route="internal:repo-documents",
+                # A live document at the address keeps its own settings.
+                moved_from=_replaced(found, former) if doc is None else None,
             )
     except ValidationError as e:
         logger.warning("code_ingest: %s of %s is not stored as a document: %s", path, cfg.label, e)

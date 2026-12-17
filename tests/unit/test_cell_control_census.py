@@ -234,12 +234,12 @@ GENERIC_SQL_EXCLUSIONS = {
         ("sql", "INSERT INTO", "{t}"): 6,
         ("write_layered_sql", "INSERT INTO", "{t}"): 1,
     },
-    # The unconfirmed markers of a clear or a direct write, and the sweep's delete.
-    "server/core/unconfirmed.py": {
-        ("", "INSERT INTO", "{TABLE}"): 1,
-        ("delete", "DELETE FROM", "{TABLE}"): 1,
+    # The unconfirmed markers of a clear or a direct write, and the confirm's delete.
+    "server/core/unconfirmed.py": {("", "INSERT INTO", "{TABLE}"): 1},
+    "server/memory/store/pg_memory.py": {
+        ("_mark_sql", "INSERT INTO", "{unconfirmed.TABLE}"): 1,
+        ("delete_markers", "DELETE FROM", "{unconfirmed.TABLE}"): 1,
     },
-    "server/memory/store/pg_memory.py": {("_mark_sql", "INSERT INTO", "{unconfirmed.TABLE}"): 1},
     # The secret reseal over its fixed list of sealed Postgres columns.
     "server/cli/secrets.py": {("reseal_postgres", "UPDATE", "{table}"): 1},
     # Each index table, emptied when a re-embedding publishes.
@@ -248,6 +248,13 @@ GENERIC_SQL_EXCLUSIONS = {
         ("copy_sql", "INSERT INTO", "loom.{dst}"): 1,
         ("apply", "DROP TABLE", "loom.{twin}"): 1,
         ("exchange_twin", "DROP TABLE", "loom.{twin}"): 2,
+    },
+    # The conversation thread projection's twin, filled from the Postgres heads by
+    # `loom reconcile` and exchanged in.
+    "server/knowledge/store/thread_turns.py": {
+        ("replace_table", "DROP TABLE IF EXISTS", "{twin}"): 2,
+        ("replace_table", "CREATE TABLE", "{twin}"): 1,
+        ("replace_table", "DROP TABLE", "{twin}"): 1,
     },
     # On chDB, the old table a boot stopped after its exchange left.
     "server/core/schema/block_columns.py": {("apply", "DROP TABLE", "loom.{twin}"): 1},
@@ -317,6 +324,14 @@ GENERIC_SQL_EXCLUSIONS = {
     # those three tables.
     "server/knowledge/store/source_controls.py": {
         ("delete_namespaces", "DELETE FROM", "{table}"): 1
+    },
+    # A namespace erasure's exclusion rules, on `TABLE`, loom.knowledge_source_rules.
+    "server/knowledge/store/source_rules.py": {("delete_namespaces", "DELETE FROM", "{TABLE}"): 1},
+    # A decision's review records on `TABLE`, loom.decision_reviews: an upgrade record an
+    # erasure reached after it was stored, and every record of a purged decision.
+    "server/memory/store/decision_reviews.py": {
+        ("delete_by_review_ids", "DELETE FROM", "{TABLE}"): 1,
+        ("delete_by_memory_ids", "DELETE FROM", "{TABLE}"): 1,
     },
     # A user erasure's alias map rows: a mention whose canonical name the erasure removes
     # is mapped as itself first (`_KEEP_MEMBERS`, a module constant).

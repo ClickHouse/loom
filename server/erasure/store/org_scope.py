@@ -23,7 +23,7 @@ from collections.abc import Sequence
 from typing import Any, Literal
 from urllib.parse import quote
 
-from server.core import ch_names, object_store, pg
+from server.core import ch_names, object_store, pg, pg_mirrors
 from server.core.cell_ch import databases
 from server.core.ch import sequential_reads
 from server.core.repo_base import _CHClient, _default_client
@@ -135,11 +135,12 @@ class Batch:
     leased: bool = False
 
 
-# In the order the job walks them: the revisions first, whose deliveries go with them by
-# ON DELETE CASCADE, leaving their leases and audit rows behind (`delete_pg_batch`).
+# In the order the job walks them: the deliveries first, each one's lease and audit row left
+# behind (`delete_pg_batch`), then the revisions an older build wrote, which hold the audit
+# row of a delivery that points at no journal row.
 PG_ORG_BATCHES: tuple[Batch, ...] = (
-    Batch("loom.memory_revisions", (("namespace", "text"), ("seq", "bigint")), leased=True),
     Batch("loom.memory_deliveries", (("namespace", "text"), ("seq", "bigint")), leased=True),
+    Batch("loom.memory_revisions", (("namespace", "text"), ("seq", "bigint"))),
     Batch("loom.memory_unconfirmed", (("namespace", "text"), ("id", "bigint"))),
     Batch(
         "loom.memory_current",
@@ -177,6 +178,9 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
             ("dataset_id", "text"),
         ),
     ),
+    # Before the mirrored heads: a mirror send claimed before this batch raises the org's
+    # quiet time by its lease left, so the ClickHouse delete comes after it can land.
+    Batch("loom.mirror_deliveries", (("seq", "bigint"),), leased=True),
     Batch("loom.mcp_worker_enrollment_challenges", (("nonce", "uuid"),)),
     # Only the accounts no worker can be asked about are left: the job deleted each other
     # one once its worker confirmed the token gone (`org_delete._revoked`).
@@ -203,6 +207,10 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     ),
     Batch("loom.idempotency", (("key_hash", "text"),)),
     Batch("loom.idempotency_fences", ()),
+    # A job's part hash rows first, in batches of their own: an upload job may hold
+    # hundreds, which the jobs batch would otherwise cascade in one transaction. No upload
+    # records a part meanwhile: the gate refuses the org's writes.
+    Batch("loom.job_part_hashes", (("job_id", "uuid"), ("seq", "integer"))),
     # A job's index rows go with it (ON DELETE CASCADE). A run in flight ends within the
     # stop wait: no claim takes a refused org's jobs.
     Batch("loom.jobs", (("id", "uuid"),)),
@@ -284,6 +292,13 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.chunk_vector_state", (("namespace", "text"), ("slot", "text"))),
     Batch("loom.conversation_threads", (("namespace", "text"), ("thread_id", "text"))),
     Batch("loom.content_deliveries", (("namespace", "text"), ("token", "uuid"))),
+    Batch(
+        "loom.working_memory",
+        tuple(
+            (c, "text")
+            for c in ("namespace", "agent", "user_id", "session_id", "run_id", "block_key")
+        ),
+    ),
     # Left behind, the recount would count the deleted org again each interval.
     Batch("loom.org_usage_counts", (("unit", "text"), ("shard", "smallint"))),
 )
@@ -345,9 +360,10 @@ async def count_orgs(
     table: str, orgs: Sequence[str], *, ch: _CHClient | None = None
 ) -> dict[str, int]:
     """The rows each of `orgs` holds in `table`, live or not; orgs with none left out.
-    Sequential: a row another replica acknowledged counts."""
+    Sequential: a row another replica acknowledged counts. A security mirror is read for
+    these orgs alone, whose deliveries step 3 deleted, so its barrier passes at once."""
     ch = ch or _default_client()
-    with sequential_reads():
+    with sequential_reads(), pg_mirrors.reading(pg_mirrors.orgs(orgs)):
         rows = await ch.query_all(
             f"SELECT org, count() AS n FROM {table} WHERE org IN {{orgs:Array(String)}} "
             "GROUP BY org",
@@ -377,18 +393,21 @@ async def delete_orgs(
 ) -> None:
     """One delete of every row of `orgs` in `table`: a lightweight delete for a wide table
     (`LIGHTWEIGHT_PURGE_TABLES`), a key drop for a KeeperMap table, else a mutation, waited
-    for up to `wait_s` (`MutationStillRunning` past it, while it keeps running)."""
+    for up to `wait_s` (`MutationStillRunning` past it, while it keeps running). A security
+    mirror's rows go too: org deletion is one of the writers `pg_mirrors.publishing` lets
+    reach it."""
     ch = ch or _default_client()
     where = f"org IN {{orgs:Array(String)}} AND {_MARK}"
     params = {"orgs": list(orgs)}
-    if engine == "KeeperMap":
-        await run_keeper_delete(table, where=where, params=params, ch=ch)
-    elif table in LIGHTWEIGHT_PURGE_TABLES:
-        await run_lightweight_delete(table, where=where, params=params, ch=ch, wait_s=wait_s)
-    else:
-        await run_mutation(
-            table, mutation="DELETE", where=where, params=params, ch=ch, wait_s=wait_s
-        )
+    with pg_mirrors.publishing():
+        if engine == "KeeperMap":
+            await run_keeper_delete(table, where=where, params=params, ch=ch)
+        elif table in LIGHTWEIGHT_PURGE_TABLES:
+            await run_lightweight_delete(table, where=where, params=params, ch=ch, wait_s=wait_s)
+        else:
+            await run_mutation(
+                table, mutation="DELETE", where=where, params=params, ch=ch, wait_s=wait_s
+            )
 
 
 def bucket_prefix(org: str) -> str:
@@ -424,8 +443,9 @@ async def object_residue(org: str) -> int:
 def _batch_sql(batch: Batch, after: Sequence[str] | None) -> str:
     """The statement that deletes the next rows of one org ($1, at most $2) in `batch`'s
     table, past the key `after` ($3...), and answers how many, the largest lease left of a
-    delivery among them, and the last key, as text. A memory revision's delivery owing its
-    audit row moves the row to the outbox ($B, the insert bound), as an erasure does."""
+    delivery among them, and the last key, as text. A memory delivery owing its audit row
+    moves the row, read from the journal row it points at or else the revision an older
+    build wrote, to the outbox ($B, the insert bound), as an erasure does."""
     keys = [k for k, _ in batch.keys]
     if not keys:
         return (
@@ -446,20 +466,23 @@ def _batch_sql(batch: Batch, after: Sequence[str] | None) -> str:
         f"ORDER BY org, {cols} LIMIT $2)"
     )
     joined = " AND ".join(f"d.{k} = b.{k}" for k in keys)
-    if batch.table == "loom.memory_revisions":
+    if batch.table == "loom.memory_deliveries":
         bound = f"${len(keys) + 3 if after is not None else 3}"
         return (
             f"WITH {pick}, "
-            f"gone AS (DELETE FROM loom.memory_revisions d USING batch b WHERE d.org = $1 "
-            f"AND {joined} RETURNING d.org, d.namespace, d.seq, d.audit), "
-            f"held AS (SELECT {pg.LEASE_LEFT_S} AS left_s, d.targets, gone.org, "
-            "gone.namespace, gone.audit FROM loom.memory_deliveries d "
-            "JOIN gone USING (org, namespace, seq) FOR UPDATE OF d), "
+            f"gone AS (DELETE FROM loom.memory_deliveries d USING batch b WHERE d.org = $1 "
+            f"AND {joined} RETURNING d.org, d.namespace, d.seq, d.committed_at, d.targets, "
+            f"{pg.LEASE_LEFT_S} AS left_s), "
+            "held AS (SELECT gone.*, coalesce(j.payload->'audit', r.audit) AS audit FROM gone "
+            "LEFT JOIN loom.memory_journal j ON (j.org, j.namespace, j.seq, j.committed_at) "
+            "= (gone.org, gone.namespace, gone.seq, gone.committed_at) "
+            "LEFT JOIN loom.memory_revisions r "
+            "ON (r.org, r.namespace, r.seq) = (gone.org, gone.namespace, gone.seq)), "
             "outbox AS (INSERT INTO loom.audit_outbox (org, namespace, row_hash, audit, due_at) "
             "SELECT org, namespace, audit->>'row_hash', audit, "
-            f"now() + make_interval(secs => greatest(left_s, 0) + {bound}) "
-            f"FROM held WHERE targets & {AUDIT_ROW} <> 0 ON CONFLICT DO NOTHING) "
-            "SELECT (SELECT count(*) FROM gone) AS n, (SELECT max(left_s) FROM held) AS left_s, "
+            f"now() + make_interval(secs => greatest(left_s, 0) + {bound}) FROM held "
+            f"WHERE targets & {AUDIT_ROW} <> 0 AND audit IS NOT NULL ON CONFLICT DO NOTHING) "
+            "SELECT (SELECT count(*) FROM gone) AS n, (SELECT max(left_s) FROM gone) AS left_s, "
             f"{last} AS last"
         )
     lease = pg.LEASE_LEFT_S if batch.leased else "NULL::float8"
@@ -484,7 +507,7 @@ async def delete_pg_batch(
     lease a removed delivery had left (None for none), and the last key deleted, the next
     batch's `after` (None once none was)."""
     args: list[Any] = [org, limit, *(after or [])]
-    if batch.table == "loom.memory_revisions":
+    if batch.table == "loom.memory_deliveries":
         args.append(pg.insert_bound_s())
     row = await conn.fetchrow(_batch_sql(batch, after), *args)
     left = None if row["left_s"] is None else float(row["left_s"])

@@ -35,7 +35,7 @@ import {
   resolveToken,
   shuntCachePath,
 } from "./loom-client.mjs";
-import { repoSlug, withoutUserInfo } from "./code-shunt.mjs";
+import { repoSlug, withoutTrailingSlashes, withoutUserInfo } from "./code-shunt.mjs";
 import { resolveTimeoutMs } from "./hook-bounds.mjs";
 import { checkoutDir, readCache } from "./repo-due.mjs";
 import { readJsonFile, removeFile, writeJsonFile } from "./tmp-state.mjs";
@@ -76,11 +76,12 @@ const HOST_ALIASES = {
 
 /** `host/path` of a git remote's URL, lower-cased, without scheme, user, port
  *  or `.git`: `git@host:owner/name.git`, `ssh://git@host:7999/owner/name` and
- *  `https://host/owner/name` give one answer. The host is the one the URL
- *  spells: an alias of the SSH configuration is not resolved. "" for a local
- *  path and for anything that names no host. */
+ *  `https://host/owner/name` give one answer. The remote is read by
+ *  `withoutUserInfo`, as every other field of a candidate is. The host is the
+ *  one the URL spells: an alias of the SSH configuration is not resolved. ""
+ *  for a local path and for anything that names no host. */
 export function remoteAt(remoteUrl) {
-  const url = String(remoteUrl || "").trim();
+  const url = withoutUserInfo(remoteUrl);
   // `[user@]host:path`; a host of one letter is a Windows drive.
   const scp = url.includes("://") ? null : url.match(/^(?:[^@/\s]+@)?([^:/@\s]{2,}):([^\s]+)$/);
   let host = scp ? scp[1] : "";
@@ -95,8 +96,7 @@ export function remoteAt(remoteUrl) {
     }
   }
   host = host.toLowerCase().replace(/\.$/, "");
-  at = at
-    .replace(/^\/+|\/+$/g, "")
+  at = withoutTrailingSlashes(at.replace(/^\/+/, ""))
     .replace(/\.git$/i, "")
     .toLowerCase();
   return host && at ? `${HOST_ALIASES[host] || host}/${at}` : "";
@@ -377,8 +377,7 @@ function remoteLines(root) {
 /** owner/name as the remote spells it (the primer prints it), read without
  *  its user info from the shapes `repoSlug` reads; "" if none. */
 function displaySlug(remoteUrl) {
-  const m = withoutUserInfo(remoteUrl)
-    .replace(/\/+$/, "")
+  const m = withoutTrailingSlashes(withoutUserInfo(remoteUrl))
     .replace(/\.git$/, "")
     .match(/[:/]([^/:]+)\/([^/]+)$/);
   return m ? `${m[1]}/${m[2]}` : "";

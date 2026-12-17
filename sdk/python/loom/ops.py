@@ -41,6 +41,9 @@ class OpSpec:
     # How long, in seconds, a client waits for the op's answer while the caller
     # set no timeout (`Operation.client_timeout_s`); 0 keeps the transport's default.
     client_timeout_s: int = 0
+    # The op's `agent` defaults to every agent's rows ("*"): `Agent.call` sends
+    # "*" there, not its own name, unless the caller names an agent.
+    every_agent: bool = False
 
 
 OpName = Literal[
@@ -399,6 +402,7 @@ OpName = Literal[
     "memory.search_trace",
     "memory.search_trace_log",
     "memory.set",
+    "memory.set_aside",
     "memory.set_from_messages",
     "memory.stack",
     "memory.statuses",
@@ -945,6 +949,7 @@ OP_NAMES: tuple[str, ...] = (
     "memory.search_trace",
     "memory.search_trace_log",
     "memory.set",
+    "memory.set_aside",
     "memory.set_from_messages",
     "memory.stack",
     "memory.statuses",
@@ -2494,6 +2499,7 @@ OPS: dict[str, OpSpec] = {
         120,
         False,
         True,
+        every_agent=True,
     ),
     "conversation.undo_import": OpSpec(
         "conversation.undo_import",
@@ -2650,6 +2656,7 @@ OPS: dict[str, OpSpec] = {
         800,
         False,
         True,
+        every_agent=True,
     ),
     "decision.record": OpSpec(
         "decision.record",
@@ -4529,6 +4536,7 @@ OPS: dict[str, OpSpec] = {
         8000,
         False,
         True,
+        every_agent=True,
     ),
     "memory.assign_category": OpSpec(
         "memory.assign_category",
@@ -4817,6 +4825,7 @@ OPS: dict[str, OpSpec] = {
         400,
         False,
         True,
+        every_agent=True,
     ),
     "memory.demote": OpSpec(
         "memory.demote",
@@ -4901,6 +4910,7 @@ OPS: dict[str, OpSpec] = {
         80,
         False,
         True,
+        every_agent=True,
     ),
     "memory.extraction_status_mine": OpSpec(
         "memory.extraction_status_mine",
@@ -5370,6 +5380,7 @@ OPS: dict[str, OpSpec] = {
         200,
         False,
         True,
+        every_agent=True,
     ),
     "memory.search_trace": OpSpec(
         "memory.search_trace",
@@ -5382,6 +5393,7 @@ OPS: dict[str, OpSpec] = {
         200,
         False,
         True,
+        every_agent=True,
     ),
     "memory.search_trace_log": OpSpec(
         "memory.search_trace_log",
@@ -5405,6 +5417,18 @@ OPS: dict[str, OpSpec] = {
         "stable",
         250,
         False,
+        False,
+    ),
+    "memory.set_aside": OpSpec(
+        "memory.set_aside",
+        "MemorySetAsideInput",
+        "MemorySetAsideBody",
+        "MemorySetAsideOutput",
+        True,
+        "writer",
+        "experimental",
+        900,
+        True,
         False,
     ),
     "memory.set_from_messages": OpSpec(
@@ -6486,6 +6510,7 @@ OPS: dict[str, OpSpec] = {
         100,
         False,
         True,
+        every_agent=True,
     ),
     "procedure.locate": OpSpec(
         "procedure.locate",
@@ -6510,6 +6535,7 @@ OPS: dict[str, OpSpec] = {
         150,
         False,
         True,
+        every_agent=True,
     ),
     "procedure.record_run": OpSpec(
         "procedure.record_run",
@@ -20629,6 +20655,7 @@ class SourceRetentionInput(TypedDict, total=False):
 
     retention_days: NotRequired[Optional[int]]
     retention_scope: NotRequired[Optional[Literal["discussions", "all"]]]
+    follow_store: NotRequired[Optional[bool]]
 
 
 class RuleInput(TypedDict, total=False):
@@ -20839,6 +20866,8 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     retention_pending: NotRequired[int]
     pending_changes: NotRequired[list["PendingChange"]]
     retention_unreadable: NotRequired[bool]
+    follow_store: NotRequired[bool]
+    store_check: NotRequired[Optional["StoreCheck"]]
     recording_links: NotRequired[bool]
     optout_reaction: NotRequired[str]
     participants: NotRequired[Literal["", "available", "unavailable"]]
@@ -20971,6 +21000,20 @@ class RetentionByType(TypedDict, total=False):
     other_document: NotRequired[int]
 
 
+class StoreCheck(TypedDict, total=False):
+    "A recording source's Zoom check: Loom asked Zoom about each transcript it holds, the"
+
+    state: Required[Literal["none", "running", "done", "failed", "stale"]]
+    check_id: NotRequired[str]
+    checked: NotRequired[int]
+    total: NotRequired[int]
+    missing_at_store: NotRequired[int]
+    started_at: NotRequired[Optional[str]]
+    finished_at: NotRequired[Optional[str]]
+    usable_until: NotRequired[Optional[str]]
+    error: NotRequired[str]
+
+
 class RuleOut(TypedDict, total=False):
     "One active exclusion rule; served to namespace admins only."
 
@@ -21054,6 +21097,8 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     retention_pending: NotRequired[int]
     pending_changes: NotRequired[list["PendingChange"]]
     retention_unreadable: NotRequired[bool]
+    follow_store: NotRequired[bool]
+    store_check: NotRequired[Optional["StoreCheck"]]
     recording_links: NotRequired[bool]
     optout_reaction: NotRequired[str]
     participants: NotRequired[Literal["", "available", "unavailable"]]
@@ -21279,6 +21324,8 @@ class KnowledgeSourceSetRetentionInput(TypedDict, total=False):
     dry_run: NotRequired[bool]
     confirm: NotRequired[str]
     preview_sha256: NotRequired[str]
+    follow_store: NotRequired[Optional[bool]]
+    start_store_check: NotRequired[bool]
 
 
 class KnowledgeSourceSetRetentionBody(TypedDict, total=False):
@@ -21293,6 +21340,8 @@ class KnowledgeSourceSetRetentionBody(TypedDict, total=False):
     dry_run: NotRequired[bool]
     confirm: NotRequired[str]
     preview_sha256: NotRequired[str]
+    follow_store: NotRequired[Optional[bool]]
+    start_store_check: NotRequired[bool]
 
 
 class KnowledgeSourceSetRetentionOutput(TypedDict, total=False):
@@ -21306,6 +21355,8 @@ class KnowledgeSourceSetRetentionOutput(TypedDict, total=False):
     previous: NotRequired[Optional["RetentionValues"]]
     restored: NotRequired[str]
     retention_unreadable: NotRequired[bool]
+    follow_store: NotRequired[bool]
+    store_check: NotRequired[Optional["StoreCheck"]]
 
 
 class WouldDelete(TypedDict, total=False):
@@ -21322,11 +21373,13 @@ class WouldDelete(TypedDict, total=False):
     as_of: Required[str]  # date-time as ISO-8601 text
     expires_at: Required[str]  # date-time as ISO-8601 text
     preview_sha256: NotRequired[str]
+    store_check: NotRequired[Optional["StoreCheck"]]
 
 
 class RetentionValues(TypedDict, total=False):
     retention_days: Required[int]
     retention_scope: Required[str]
+    follow_store: NotRequired[bool]
 
 
 class KnowledgeSourceSetRulesInput(TypedDict, total=False):
@@ -28149,6 +28202,45 @@ class SearchTraceLogRow(TypedDict, total=False):
     latency_ms: Required[int]
     run_id: Required[str]
     operation: NotRequired[str]
+
+
+class MemorySetAsideInput(TypedDict, total=False):
+    org: Required[str]
+    namespace: Required[str]
+    agent: Required[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    memory_key: Required[str]
+    reason: NotRequired[Optional[Literal["priority", "constraint", "scope", "premise", "other"]]]
+    note: NotRequired[str]
+    restore: NotRequired[bool]
+
+
+class MemorySetAsideBody(TypedDict, total=False):
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    memory_key: Required[str]
+    reason: NotRequired[Optional[Literal["priority", "constraint", "scope", "premise", "other"]]]
+    note: NotRequired[str]
+    restore: NotRequired[bool]
+
+
+class MemorySetAsideOutput(TypedDict, total=False):
+    memory_key: Required[str]
+    rows: Required[list["SetAsideRow"]]
+    kind_state: Required["KindState"]
+    notes_settled: NotRequired[list["SettledNote"]]
+
+
+class SetAsideRow(TypedDict, total=False):
+    memory_id: Required[str]
+    agent: Required[str]
+    user_id: Required[str]
+    session_id: Required[str]
+    changed: Required[bool]
 
 
 class MemorySetFromMessagesInput(TypedDict, total=False):

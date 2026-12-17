@@ -226,7 +226,7 @@ async def test_a_search_after_a_write_a_replica_lacks_launches_its_term_leg_sequ
     from server.memory.api.models_search import MemorySearchInput
     from server.memory.app.search import handler, term_leg
 
-    _gap(monkeypatch, pg_memory.Gap({}, {}, [], 7))
+    _gap(monkeypatch, pg_memory.Gap({}, {}, [], {"n": 7}, frozenset({"n"})))
     seen: list[Any] = []
 
     async def _leg() -> None:
@@ -306,7 +306,7 @@ async def test_a_write_that_parks_during_the_wait_is_named(
     from server.memory.app.search import term_leg
 
     monkeypatch.setattr(term_leg, "launch", lambda *_: None)
-    _gap(monkeypatch, pg_memory.Gap({}, {"m": 4}, [], 0))
+    _gap(monkeypatch, pg_memory.Gap({}, {"m": 4}, []))
     fake.value = parked
     degradations.begin()
     await _search_admit()

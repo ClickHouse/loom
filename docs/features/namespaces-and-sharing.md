@@ -1931,8 +1931,14 @@ the ladder below counts them, as rows the ledger records under the agent.
 MCP, `X-Loom-Hint` on HTTP), capped by `LOOM_MENTOR_MAX_HINTS_PER_SESSION`.
 A call carries a hint only for a namespace the role gate checked or the namespace its handler admitted the caller
 on: an op that skips the gate's namespace check carries one only once its handler has admitted the caller on a
-namespace (`memory.verify`, `decision.review`, `audit.list`, `code.why`, `code.catch_up`, `code.draft_targets`, and
-`memory.copy_to` and `memory.cross_promote` for the namespace they write to), and `code.repos` carries none.
+namespace (`memory.verify`, `decision.review`, `audit.list`, `extraction_policy.get`, `namespace.register`, `code.why`,
+`code.catch_up`, `code.draft_targets`, and
+`memory.copy_to`, `memory.cross_promote` and `code.draft_doc` for the namespace they write to), and `code.repos`
+carries none.
+A hint from the agent's profile that reached the agent in at least 5 sessions of the window, with no later call of any of its ops
+in those sessions, is muted: `context.pack`, the response hint and the MCP handshake line skip it, and `mentor.brief`
+still lists it with its adoption counts. The window is the memory, so a muted hint returns once the agent has been
+told it in fewer than 5 sessions of the window. Hints fired by one call's own arguments and result are not muted.
 A session's hints are counted per namespace and user, so a session that works in two namespaces, or for two users of
 one, can be told a code once in each and the cap applies in each.
 A hint from the agent's profile quotes counts from the calls every user made under the agent,
@@ -1945,7 +1951,8 @@ Of the hints its own arguments and result fire, a narrowed call is not told one 
 scope list refuses to a token narrowed to one user or session (`AUTH_INSUFFICIENT`): `set_stack_trace`,
 `set_issue_reference` and `set_duplicate`, which point at `context.offload`, at `memory_schema.register` and
 `memory.record.write`, and at `memory.link`. The next hint that applies takes its place.
-`loom mentor --org … --namespace … --agent …` prints the whole brief. See the
+`loom mentor --org … --namespace … --agent …` prints the whole brief; run on the server with the
+store's credentials, it counts every repository of the org. See the
 [mentor ops](../reference/operations/mentor.md).
 
 `planes` lists every plane the mentor knows: its name, the agent's calls to it in the window,
@@ -1956,9 +1963,20 @@ use it. The mentor has a rule for a plane with `mentored: true`. The others (`sk
 `conversations`, `profile`, `namespace` and `erasure`) are listed and counted, never reported as
 unused. `skills` counts the `skill.*` calls; `tasks` counts the `task.*` and `inbox.*` calls, among
 them the `task.counts` a coding-agent plugin sends at session start under the session's agent.
-`code index` is available when the org has an indexed repository that is the namespace's own,
-readable to the whole org, or granted to a subject the agent called under; its hint gives their
-number and names none, since `code.repos` lists to each caller the repositories it can read.
+`code index` is available when `code.repos` lists at least one of the org's repositories as
+readable to the calling token; its hint gives their number and names none.
+The number, the plane's `available` and `calls`, and the `code.*` counts of `usage` are the
+caller's: they count the repositories `code.repos` lists as readable to the token that asks, and
+the `code.*` calls the subjects the agent called under (at most eight of them, the first by
+name) made over MCP in those code namespaces. With authentication off no subject is recorded,
+and the `code.*` calls made over MCP in those code namespaces count as the caller's own.
+`adoption` lists the hints told only to a caller that reads a repository (`code_index_unused`,
+`search_abstain_code`, `search_identifier_query`) only for such a caller.
+A server process keeps them for each token, and for each host its requests come in on, for at
+most `LOOM_MENTOR_TTL_SECONDS`, so a grant given or ended, or a repository added, restricted or
+removed, shows within that time of `code.repos` showing it; when the mentor cannot tell what the
+token reads, or a read its answer rests on failed, `available` is `null` and no code hint is
+told, and when it could not count the `code.*` calls, `code_index_unused` is not told.
 `tracker` is available only in the org the tracker sources belong to (`LOOM_TRACKER_ORG`), and
 only there does a hint name a tracker source.
 

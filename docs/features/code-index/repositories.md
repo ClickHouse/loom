@@ -297,26 +297,52 @@ What the pass does with the option:
   an address is never overwritten or retired.
 - The documents follow the repository's id. When an entry's remote changes so that the
   id changes (the repository was renamed, or moved to another owner or host), the next
-  pass writes each selected file at its address under the new id, then retires the
-  documents it wrote under any other id, each with a `knowledge.delete` audit row.
+  pass moves one file at a time: it writes the file at its address under the new id,
+  then retires the document it wrote for that file under any other id, before it
+  writes the next file. Once every file is written it retires the documents it still
+  holds under any other id. Each retirement leaves a `knowledge.delete` audit row.
   Turning the option off retires them under every id. A document another writer holds
   at a `repo-doc:` address is kept whatever its id, and a document under legal hold is
   kept until the first pass that compares again after the hold is released. An entry
   whose remote names no host, owner and name has no id: the pass writes no document and
   retires every one it wrote, until the remote names an id again.
-- The document under the new id is a new document. At an address that held none it
-  starts at revision 1, and nothing kept by address carries from the former one: what a
-  person set on it with `knowledge.update_metadata` (`check`, `auto_anchors`), its marks,
-  and the links that name its address. A
+- The document under the new id is a new document: at an address that held none it
+  starts at revision 1. It keeps what was set on the former one, in the same write: its
+  protection, the hidden-text choice and the `check` and `auto_anchors` switches of
+  `knowledge.update_metadata`, with the names and times they were set with. Its marks,
+  the links that name its address, readers' reports, read receipts and a legal hold
+  stay with the former address. A former document that was under legal hold when the
+  pass read the namespace's holds keeps its settings and gives none to the document
+  under the new id; one whose erasure a released hold still owes gives none either;
+  and while the namespace's holds or its waiting erasures cannot be read no former
+  document gives any. A document that is already live under the new id keeps its own
+  settings, so a setting changed there after the move stays.
+  Not kept either: a setting changed on the former document after its file's write read
+  it under the write's claim; the settings of documents the pass retired before the id
+  changed; and those of
+  a former document that is live when a pass first writes its file once the move has
+  ended (a path the globs select only since, or a file that was empty, whose former
+  document a hold kept through the move or `knowledge.restore` brought back), since
+  such a pass reads no former address. A
   [protected prefix](../living-documents.md#protected-prefixes) that names the id is set
   again. A get of the former address answers `found: false`, as for any deleted
   document, and a former document that `knowledge.restore` brings back is retired again
   at the next comparison. A file whose address under the new id another writer holds
   keeps no document of the pass. Under an org's
-  [documents limit](../../architecture/org-quotas.md), the move needs room for the files
-  under both ids until the pass ends; where there is none, turning the option off and
-  on again retires the documents under every id, then writes the files under the new
-  one.
+  [documents limit](../../architecture/org-quotas.md), a moved file adds no document:
+  its write under the new id is admitted whatever the org holds, and while each former
+  document is retired right after its file's write, the org holds at most one document
+  more than the pass found. A former document that retirement kept (a legal hold placed
+  since the pass read the holds, holds that could not be read, a document at another
+  revision) leaves the org one document higher until a pass can retire it: the same
+  pass tries once more after its writes, and after it the first pass that compares
+  again, which for a held document is the first after its hold is released. Once a
+  retirement kept its document, the pass reads the holds again before each later file.
+  A pass that resumes after one that stopped between a file's write and that retirement
+  holds that file's former document, one more, until it has written every file. A file
+  whose former document is under legal hold counts as a new document, since the held
+  one is kept; so does a file whose former document an erasure still waits on, which
+  is retired once every file is written, and a file with no former document.
 - At most `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` files are documents. The selected paths
   past it, in path order, are left out and counted in `documents.left_out`. A file
   larger than `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES`, or an empty one, is not a
@@ -644,7 +670,8 @@ the same edits from a terminal, are in [repository groups](repository-groups.md)
 Every operation that takes a repository reference (`repo`, `repos`, `repo_name`,
 `document_repo`, a skill's `source.repo`), `loom decisions extract --repo` and the
 `--repo` and `--source-repo` options of the `loom` commands the Python SDK serves read
-the value by one rule. Characters that render as nothing are removed wherever they stand
+the value by one rule, and so do the coding-agent plugins for a checkout's remotes and
+the repository their settings name (`LOOM_REPO_REMOTE`, `LOOM_CODE_REPO`, `code_repo`). Characters that render as nothing are removed wherever they stand
 and the white space around the value is stripped. Then the user info of a URL with a
 scheme is cut, after any remote-helper prefix: the authority up to its last `@` and,
 where a `:` in the authority is followed by anything but a port, the text through the
@@ -666,8 +693,8 @@ A reference of more than 1,024 characters is refused. Three kinds of value are n
 by this rule. Registering a remote is stricter: `code.repo.add` and
 `code.repo.remote_branches` refuse an HTTPS URL with a user name, and any URL with a
 password, a query or a fragment, and take the access token in its own field. A tracker
-source's `repos` and `loom tracker-feed --repo` take an allowlisted `owner/name`, and
-`repo` of `conversation.search` takes a repository id.
+source's `repos` and `loom tracker-feed configure|sync|documents --repo` take an
+allowlisted `owner/name`, and `repo` of `conversation.search` takes a repository id.
 
 ## Failure modes
 

@@ -461,23 +461,22 @@ running it.
 
 `GET /v1/health` reports `storage_authority` and, under Postgres, `pg_ok`; with
 `?include=postgres` also a `postgres` block of `standby`, `parked_deliveries`,
-`parked_audits`, `parked_knowledge_deliveries` and `backlog` (each source's pending
-and parked deliveries, `task_outbox`'s task events among them, counted up to
-`LOOM_PG_BACKLOG_COUNT_CAP`, `capped` past it, the oldest one's age and the reading's,
-[pipeline SLOs](monitoring.md#pipeline-slos)), statements the default answer leaves
-out of a liveness probe. `pg_ok` is false when a query on the request pool got no answer
-within two seconds, every pooled connection busy included. `/v1/health/ready` does not
-wait for Postgres: a replica that cannot reach it still serves the planes that do not
-use it. It answers 503 `POSTGRES_UNAVAILABLE` for memory ops, for every knowledge op
-that reads a document's current row from its head or commits one, for search and the
-reads that check heads (`knowledge.search`, `knowledge.outline`,
-`knowledge.synthesize`), and for the dataset ops, which read or commit the dataset
-catalog there (`knowledge.dataset_get`, `knowledge.dataset_approve`, `knowledge.query`).
-The knowledge ops that read or write ClickHouse alone, such as `knowledge.list` and
-`knowledge.dedup_resolve`, keep serving. `knowledge.ingest`, `knowledge.ingest_status`
-and `knowledge.ingest_cancel` answer 503 too, as each reads or commits its job there
-(`loom.knowledge_jobs`); a run stopped by an outage counts that attempt and runs again
-once Postgres answers.
+`parked_audits`, `parked_knowledge_deliveries`, `parked_mirror_deliveries` and `backlog`
+(each source's pending and parked deliveries, `task_outbox`'s task events among them,
+counted up to `LOOM_PG_BACKLOG_COUNT_CAP`, `capped` past it, the oldest one's age and the
+reading's, [pipeline SLOs](monitoring.md#pipeline-slos)), statements the default answer
+leaves out of a liveness probe. `pg_ok` is false when a query on the request pool got no
+answer within two seconds, every pooled connection busy included. `/v1/health/ready` does
+not wait for Postgres: a replica that cannot reach it still serves the planes that do not
+use it. It answers 503 `POSTGRES_UNAVAILABLE` for memory ops, for every knowledge op that
+reads a document's current row from its head or commits one, for search and the reads that
+check heads (`knowledge.search`, `knowledge.outline`, `knowledge.synthesize`), and for the
+dataset ops, which read or commit the dataset catalog there (`knowledge.dataset_get`,
+`knowledge.dataset_approve`, `knowledge.query`). The knowledge ops that read or write
+ClickHouse alone, such as `knowledge.list` and `knowledge.dedup_resolve`, keep serving.
+`knowledge.ingest`, `knowledge.ingest_status` and `knowledge.ingest_cancel` answer 503 too,
+as each reads or commits its job there (`loom.knowledge_jobs`); a run stopped by an outage
+counts that attempt and runs again once Postgres answers.
 
 `parked_deliveries` counts every memory delivery with an endless lease: revisions committed
 in Postgres that ClickHouse refused `LOOM_PG_DELIVERY_MAX_ATTEMPTS` times, and the
@@ -516,13 +515,13 @@ landed`). So a ClickHouse that is down, hangs every insert or is out of the proc
 parks no revision, even while other processes land rows
 ([delivery](../architecture/storage-authority.md#delivery)).
 
-One parked with `last_error` `payload cleared, nothing to send` is a version whose
-payload the [payload clearing](../architecture/storage-authority.md#payload-clearing)
-pass cleared and that a later version of its key has replaced: ClickHouse serves the
-key's head, and that version's content is gone (a restore that skipped the
-[runbook](backup-and-recovery.md#the-postgres-journal-and-a-clickhouse-restore)). Its
-audit row is not sent again either: it stays in the revision's `audit` in
-`loom.memory_revisions`. Retrying the delivery cannot succeed; once noted, delete its row:
+One parked with `last_error` `payload cleared, nothing to send` is a version whose payload
+an older build's payload clearing pass cleared and that a later version of its key had
+replaced by the upgrade: ClickHouse serves the key's head, and that version's content is
+gone (a restore that skipped the
+[runbook](backup-and-recovery.md#the-postgres-journal-and-a-clickhouse-restore)). Its audit
+row is not sent again either: it stays in the revision's `audit` in `loom.memory_revisions`.
+Retrying the delivery cannot succeed; once noted, delete its row:
 
 ```sql
 DELETE FROM loom.memory_deliveries
@@ -567,6 +566,15 @@ keeps the time of its first commit, in a window the audit verifier may have pass
 publisher queues that window to be verified again
 ([verifier](../features/observability/audit.md#the-verifier-worker)).
 
+`parked_mirror_deliveries` counts the security mirror rows (`loom.mirror_deliveries`)
+ClickHouse refused alone `LOOM_PG_DELIVERY_MAX_ATTEMPTS` times. A parked row stays owed:
+every ClickHouse read of that mirror for its org answers 503 `MIRROR_BEHIND`, and so does
+one that waits past `LOOM_PG_MIRROR_WAIT_S` for its table's sender while rows are owed
+([mirrors](../architecture/storage-layout.md#deliveries); the `LoomMirrorBehind` alert, and
+the `loom.pg.mirror_owed`, `loom.pg.mirror_parked` and `loom.pg.mirror_oldest_owed_age_s`
+gauges by table). Once its `last_error` is fixed, `loom deliveries release --apply` makes
+it due again with its attempts at 0.
+
 ### Parked task events
 
 A task event reaches `loom.task_events` through `loom.task_outbox`, sent by the
@@ -593,15 +601,18 @@ On a replicated ClickHouse a write is published once every replica of the cluste
 `LOOM_CH_CLUSTER` names shows it
 ([confirmed publication](../architecture/storage-authority.md#confirmed-publication)). A
 listed replica that is down or unreachable fails every confirm: the publication lanes clear
-their sends with unconfirmed markers, their sweeps delete none, and
-`loom.pg.unconfirmed_oldest_age_s` grows. On self-managed replicas a search of a namespace
-that holds markers waits `LOOM_PG_PROJECTION_WAIT_MS`, then answers 503 `PROJECTION_BEHIND`
-with `a replica the cluster lists did not answer in time`, or with
-`not on every replica yet` when a replica hangs and the wait ends before the confirm fails.
-A search that answers 503 after a failed confirm logs one warning with its ClickHouse error
-code; the lanes log `unconfirmed markers not swept`. A rolling restart of the ClickHouse
-servers does the same while each one is down. On SharedMergeTree a search with markers reads
-sequentially instead, and waits on no replica.
+their sends with unconfirmed markers, their sweeps delete none, each marked search document
+keeps its staged vectors in `loom.memory_vector_stage` until its marker goes, and
+`loom.pg.unconfirmed_oldest_age_s` grows. On self-managed replicas a search scores the
+marked writes of a namespace from Postgres until they outnumber
+`LOOM_PG_SEARCH_OVERLAY_ROWS`, or the namespace holds a direct write's marker; it then waits
+`LOOM_PG_PROJECTION_WAIT_MS` and answers 503 `PROJECTION_BEHIND` with
+`a replica the cluster lists did not answer in time`, or with `not on every replica yet`
+when a replica hangs and the wait ends before the confirm fails. A search that answers 503
+after a failed confirm logs one warning with its ClickHouse error code; the lanes log
+`unconfirmed markers not swept`. A rolling restart of the ClickHouse servers does the same
+while each one is down. On SharedMergeTree a search with markers reads sequentially instead,
+and waits on no replica.
 
 To serve searches while a replica is out:
 

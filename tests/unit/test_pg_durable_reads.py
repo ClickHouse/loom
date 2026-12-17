@@ -35,8 +35,8 @@ _NOT_READS = {
         "claim_due", "defer_audits", "release", "renew", "sweep_settled", "claim_outbox",
         "drop_outbox", "fail_outbox", "sweep_erasure_evidence", "record_failure", "redact",
         "fold_usage",
-        "clear_payloads", "release_unanswered", "hold_back", "release_parked", "sweep_staged",
-        "bfloat16_floats", "point_old_deliveries",
+        "release_unanswered", "hold_back", "release_parked", "sweep_staged",
+        "bfloat16_floats", "point_old_deliveries", "delete_pg_memory_keys", "delete_markers",
     },
     "pg_documents": {
         "refuse_unstorable_keys", "encode_row", "decode_row", "commit", "complete",
@@ -147,6 +147,8 @@ _CALLERS = {
     "server/memory/app/sensitivity_sweep.py": "closes facts only of a version ClickHouse holds",
     "server/memory/app/served_duplicates.py": "hides the duplicates a search pooled; sends nothing",
     "server/memory/app/snapshot_rows.py": "a snapshot to the caller; a restore commits",
+    "server/memory/app/speaker_decisions.py": "a speaker erasure's residue check counts "
+    "what the decision keys still hold; sends nothing",
     "server/memory/app/stewardship.py": "tells a head ClickHouse trails from an absent one, "
     "which only asks the caller to retry; sends nothing",
     "server/memory/app/update.py": "a write's guard; the write commits",
@@ -191,8 +193,6 @@ _CALLERS = {
     "server/memory/store/usage.py": "names the row a usage event or served row lands on "
     "(an id, never content); the id may name a first version a failover loses, or a row "
     "whose newest revision a failover loses",
-    "server/memory/workers/pg_payload_clear.py": "clears through its own commit, and only "
-    "revisions delivered a horizon ago that ClickHouse holds",
 }
 
 

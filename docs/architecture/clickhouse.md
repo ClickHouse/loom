@@ -67,20 +67,19 @@ originals are rows of `document_blobs`, addressed per namespace by SHA-256
 (`server/knowledge/store/blobs.py`); with `LOOM_DOCUMENT_OBJECT_STORE=s3` each row is
 the catalog entry of an object in an S3-compatible bucket, which holds the bytes
 ([knowledge](../features/knowledge.md#where-originals-are-stored)). The token signing
-keys (`signing_keys`), admin runtime overrides of rate limits, latency budgets and live
-settings (`runtime_overrides`), sign-in attempt counts (`auth_attempts`, kept in
-Postgres instead under the Postgres authority), graph-walk marks (`graph_projections`:
-the projections in flight and each namespace's last graph write, kept in Postgres
-instead under the Postgres authority), the write keys (`namespace_write_keys`: when a
-namespace's identity decisions last changed, and on ClickHouse alone its last write) and,
-on ClickHouse alone, the supervisor lease are in ClickHouse too, so a new Loom pointed at
-this ClickHouse (and its Postgres, under the Postgres memory authority), and the document
-bucket while rows name objects in it, gets every feature back. On the filesystem: the
-code plane's git mirrors under `var/code_repos`, a cache of the remotes ClickHouse
-records that a host without them re-clones. The root secret `LOOM_JWT_SECRET`, which
-seals the signing keys and stored credentials, is in the env. Process caches and file
-locks are listed in
-[system overview](system-overview.md#deployment-topology).
+keys (`signing_keys`) and sign-in attempt counts (`auth_attempts`), both kept in Postgres
+instead under the Postgres authority, admin runtime overrides of rate limits, latency
+budgets and live settings (`runtime_overrides`), graph-walk marks (`graph_projections`: the
+projections in flight and each namespace's last graph write, kept in Postgres instead under
+the Postgres authority), the write keys (`namespace_write_keys`: when a namespace's identity
+decisions last changed, and on ClickHouse alone its last write) and, on ClickHouse alone,
+the supervisor lease are in ClickHouse too, so a new Loom pointed at this ClickHouse (and
+its Postgres, under the Postgres memory authority), and the document bucket while rows name
+objects in it, gets every feature back. On the filesystem: the code plane's git mirrors
+under `var/code_repos`, a cache of the remotes ClickHouse records that a host without them
+re-clones. The root secret `LOOM_JWT_SECRET`, which seals the signing keys and stored
+credentials, is in the env. Process caches and file locks are listed in [system
+overview](system-overview.md#deployment-topology).
 
 ## Conventions every table follows
 
@@ -290,7 +289,7 @@ These tables stay committed:
 | `MergeTree`                                        | Append-only logs: `events`, `agent_events`, `audit_log`, `conversations`, `task_events`, `entity_edges`, traces                                                                                                                                                                   | Rows are facts about a moment.                                                        |
 | `SummingMergeTree`                                 | Counters: `entity_degree`, `memory_usage_totals`, `memory_served_daily`, `code_unit_signal`                                                                                                                                                                                       | A counter is an INSERT of a delta, never a read-modify-write.                         |
 | `AggregatingMergeTree`                             | Non-additive rollups: `memory_term_freq`, `memory_spelling_freq`, `chunk_term_freq`, `code_term_freq`, `session_term_freq`, `agent_cost_rollup_daily`, `memory_exposure_breadth_hourly`, `query_nodes`, `namespace_write_marks`, `subject_last_seen`, `loom_telemetry.sli_minute` | Partial aggregate states (a distinct count cannot be summed), finished with `-Merge`. |
-| `KeeperMap`                                        | `task_leases`, `oauth_signin_state` and the migration lock `loom._migration_lock` (and, outside the Postgres authority, `agent_run_claims`, the `workers_supervisor` lease, the claims and the compiler-tier `scip_entry:*` keys)                                                 | Linearizable compare-and-swap across processes.                                       |
+| `KeeperMap`                                        | `task_leases` and the migration lock `loom._migration_lock` (and, outside the Postgres authority, `agent_run_claims`, `oauth_signin_state`, the `workers_supervisor` lease, the claims and the compiler-tier `scip_entry:*` keys)                                                 | Linearizable compare-and-swap across processes.                                       |
 
 **One `keeper_map_path_prefix` per deployment.** The KeeperMap paths are fixed in the
 migrations (`/loom/migration_lock`, `/loom/instances`, `/loom/task_leases`,
@@ -2586,7 +2585,8 @@ versions.
   authority (`server/core/mode_steps.py`): once the step's copy of the rows still owed
   has committed, its clear submits `ALTER TABLE … DELETE WHERE 1` with
   `mutations_sync = 0` and does not wait for it, since no path of that authority reads
-  the table again (`loom.knowledge_uploads`, step `queue_carried:knowledge_uploads`).
+  the table again (`loom.knowledge_uploads`, step `queue_carried:knowledge_uploads`;
+  `loom.memory_extraction_queue`, step `queue_carried:memory_extraction_queue`).
 - **Provider lock recovery** takes over one `loom._migration_lock` Keeper key with a
   conditional `UPDATE` under strict mode, once the key expired and the previous
   owner's participant counts as stopped (retired, or no heartbeat for its
@@ -2611,7 +2611,9 @@ versions.
   `ALTER … UPDATE` conditioned on the value the writer read. Keys carry their
   credential's expiry, and a sweep every five minutes deletes the expired ones 500 keys
   to a strict `ALTER … DELETE`, so a key changed meanwhile delays only its own batch; all
-  are Keeper key operations, not MergeTree mutations.
+  are Keeper key operations, not MergeTree mutations. Under the Postgres authority the keys
+  are Postgres rows: the upgrade's boot copies them and drops each copied page's keys from
+  Keeper, 500 to an `ALTER … DELETE`, and no sweep runs on the KeeperMap.
 - **Grant change and account claims** are leases (`server.core.leases`): keys of
   `loom._migration_lock`, or `loom.leases` rows under the Postgres authority. A grant
   change holds the grant's claim from its read to its write, so a concurrent change of
@@ -2653,12 +2655,12 @@ versions.
 `schemas/schema.sql` in the lists below, and `tests/unit/test_every_table_is_classified.py`
 fails on a table in none:
 
-| List                     | Holds                                                                                                      |
-| ------------------------ | ---------------------------------------------------------------------------------------------------------- |
-| `_CENSUS`                | One `Substrate(...)` per table that can hold content in scope: live predicate, user predicate, owner step. |
-| `STEP_ONLY_TABLES`       | Tables a saga step clears but the census does not count, with the reason.                                  |
-| `CANONICAL_OWNER_TABLES` | Authentication registries with an explicit canonical sign-in owner erasure lifecycle.                      |
-| `NO_MEMORY_CONTENT`      | Tables with no memory content, each with its documented reason.                                            |
+| List                     | Holds                                                                                                |
+| ------------------------ | ---------------------------------------------------------------------------------------------------- |
+| `_CENSUS`                | One `Substrate(...)` per table that can hold content in scope: user predicate, owner step per scope. |
+| `STEP_ONLY_TABLES`       | Tables a saga step clears but the census does not count, with the reason.                            |
+| `CANONICAL_OWNER_TABLES` | Authentication registries with an explicit canonical sign-in owner erasure lifecycle.                |
+| `NO_MEMORY_CONTENT`      | Tables with no memory content, each with its documented reason.                                      |
 
 The owner lifecycle for `loom.connected_accounts` physically erases provider identity
 and credential history, including sealed personal data. Its canonical sign-in subject
@@ -2849,12 +2851,12 @@ self-hosted ReplicatedMergeTree it waits only for inserts written with `insert_q
 and `insert_quorum_parallel = 0`, which ClickHouse refuses for async inserts (and which
 serializes every insert into a table), so a read on one replica can still miss a row
 another replica acknowledged a moment ago. Guarantees built on it include the sign-in
-attempt recounts, the single signing-key retire, `task.create`'s idempotency key (a
-retry finds the task the first call stored), the single `code.coverage.ready` event, the
-document bucket's walk and user erasure, a skill save's compare-and-set and
-per-namespace bounds ([skill packages](skills.md#a-save)), the archive gate of a skill
-fetch (an archive or a newer publish another replica acknowledged decides what
-`skill.get` serves; [skill packages](skills.md#reading-team-skills)), the order of a
+attempt recounts and the single signing-key retire (both ClickHouse-only), `task.create`'s
+idempotency key (a retry finds the task the first call stored), the single
+`code.coverage.ready` event, the document bucket's walk and user erasure, a skill save's
+compare-and-set and per-namespace bounds ([skill packages](skills.md#a-save)), the archive
+gate of a skill fetch (an archive or a newer publish another replica acknowledged decides
+what `skill.get` serves; [skill packages](skills.md#reading-team-skills)), the order of a
 namespace's vector index resets and the state read of a write an erasure overtook
 ([the state table](#the-index-row-is-written-first); under the Postgres authority that
 state is Postgres's, and the boot's copy is the one sequential read of the ClickHouse
@@ -2868,9 +2870,9 @@ the originals sweep's ClickHouse read after its read of the unpublished commits
 ([knowledge](../features/knowledge.md#replacing-editing-and-deleting)). They hold
 exactly on Cloud and a single server. A self-hosted replicated cluster must send every
 Loom process to one replica; `loom doctor`'s `replica_consistency` line warns while
-`loom.signing_keys`, `loom.tasks`, `loom.task_events`, `loom.document_blobs`,
-`loom.blob_uploads`, `loom.documents`, `loom.skills` or `loom.audit_log`, and under the
-ClickHouse authority `loom.auth_attempts` or `loom.chunk_vector_state`, has more than one.
+`loom.tasks`, `loom.task_events`, `loom.document_blobs`, `loom.blob_uploads`,
+`loom.documents`, `loom.skills` or `loom.audit_log`, and under the ClickHouse authority
+`loom.auth_attempts`, `loom.signing_keys` or `loom.chunk_vector_state`, has more than one.
 
 **Keeper reads.** The Keeper keys that carry state between replicas (the namespace write
 keys, graph projections and writes, claims and leases) are read through each replica's own
@@ -2988,10 +2990,12 @@ Supported server versions are in
 | Keeper                             | Required: the bundled stack runs an embedded one (`deploy/clickhouse-config/keeper.xml`). | Keeper is available.                                                                                                                                                                                                                   |
 | Durability                         | A single node has no replication or backups unless you add them.                          | Replication and backups are managed by the service.                                                                                                                                                                                    |
 
-Before 26.8, a vector-search read with a `WHERE` clause can record wrong entries in the
-query condition cache, and a later plain `SELECT` with the same condition can return fewer
-rows. When any replica is older, every Loom session turns the cache off when it connects
-(`server/core/ch.py`, `condition_cache_unsafe`).
+A statement can record wrong entries in the query condition cache, and a later plain
+`SELECT` with the same condition can then return fewer rows: before 26.8 a vector-search
+read with a `WHERE` clause, and before 26.12 a statement with a `JOIN`, or with a filter
+above `LIMIT` or `LIMIT BY` on a join side. When any replica is older than 26.12, every
+Loom connection turns the cache off when it connects (`server/core/ch.py`,
+`condition_cache_unsafe`).
 
 ## Invariants
 

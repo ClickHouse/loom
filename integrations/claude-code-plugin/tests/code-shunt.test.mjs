@@ -1,8 +1,14 @@
 import "./temp-home.mjs";
 import { noIds } from "./recalled-block.mjs";
 import { test } from "node:test";
-import { pathUnder } from "../lib/loom-client.mjs";
+import { pathUnder, repoIdentity } from "../lib/loom-client.mjs";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { INVISIBLE_RANGES } from "../lib/invisible-ranges.mjs";
+import { checkoutRemotes, remoteAt } from "../lib/repo-scope.mjs";
 import {
   classifyGrep,
   classifyRead,
@@ -70,35 +76,88 @@ test("repoSlug reads a remote that ends in a slash as the repository it names wi
   for (const url of ["/", "///", "name/", "/name/", "name.git/"]) assert.equal(repoSlug(url), "", url);
 });
 
-// Rows of the table that holds the Python SDK's rule and the server's (`TYPED` in
-// tests/unit/test_checkout.py), which read each form as the plugins do: the plugins cut
-// the user info of the authority of the remote git prints.
-const READ_WITHOUT_USER_INFO = [
-  ["https://ci:made-up@git.example/acme/api.git", "https://git.example/acme/api.git"],
-  ["https://made-up@git.example/api.git", "https://git.example/api.git"],
-  ["https://ci@corp.example:made-up@git.example/acme/api.git", "https://git.example/acme/api.git"],
-  ["HTTPS://ci:made-up@Git.Example:8443/Acme/Api.git/", "HTTPS://Git.Example:8443/Acme/Api.git/"],
-  ["ssh://git@git.example:2222/acme/api.git", "ssh://git.example:2222/acme/api.git"],
-  ["helper::https://ci:made-up@git.example/acme/api", "helper::https://git.example/acme/api"],
-  ["a::b::https://ci:made-up@git.example/acme/api", "a::b::https://git.example/acme/api"],
-  ["https://@git.example/acme/api.git", "https://git.example/acme/api.git"],
-];
-const READ_AS_GIVEN = [
-  "https://git.example/acme/api.git",
-  "git@git.example:acme/api.git",
-  "file:///srv/git/team@corp/api.git",
-  "https://git.example/acme/api@v2.git?x=a@b",
-  "/srv/git/team@corp/api.git",
-  "ext::ssh git@git.example %S /acme/api.git",
-  "helper::address@thing",
-];
+// The table that holds the server's rule and the Python SDK's
+// (tests/unit/test_checkout.py reads the same file): [typed, read] rows.
+const REFERENCE_ROWS = JSON.parse(
+  fs.readFileSync(new URL("../../../tests/fixtures/repo_reference_rows.json", import.meta.url), "utf8"),
+).rows;
 
-test("a remote is read without the user info of a URL with a scheme, and any other value as given", () => {
-  for (const [url, read] of READ_WITHOUT_USER_INFO) assert.equal(withoutUserInfo(url), read, url);
-  // No scheme, no user info, or an `@` after the authority: nothing is cut.
-  for (const url of READ_AS_GIVEN) assert.equal(withoutUserInfo(url), url, url);
-  assert.equal(withoutUserInfo("  https://ci:made-up@git.example/acme/api.git \n"), "https://git.example/acme/api.git");
+test("a repository address is read as the server reads it, for every row of the shared table", () => {
+  assert.ok(REFERENCE_ROWS.length > 50);
+  for (const [typed, read] of REFERENCE_ROWS) assert.equal(withoutUserInfo(typed), read, JSON.stringify(typed));
+  // A value read is read as itself.
+  for (const [, read] of REFERENCE_ROWS) assert.equal(withoutUserInfo(read), read, JSON.stringify(read));
   for (const none of ["", null, undefined]) assert.equal(withoutUserInfo(none), "", String(none));
+});
+
+test("the generated ranges are the characters that render as nothing", () => {
+  const fixture = JSON.parse(
+    fs.readFileSync(new URL("../../../tests/fixtures/invisible_chars.json", import.meta.url), "utf8"),
+  );
+  assert.deepEqual(
+    INVISIBLE_RANGES,
+    fixture.ranges.map((r) => [r.first, r.last]),
+  );
+  // One of each range, at each end and inside, is removed.
+  for (const [first, last] of INVISIBLE_RANGES) {
+    for (const cp of [first, last]) {
+      const c = String.fromCodePoint(cp);
+      assert.equal(withoutUserInfo(`${c}acme/${c}api${c}`), "acme/api", cp.toString(16));
+    }
+  }
+});
+
+/** The best time of up to three runs of `read`, in milliseconds, so one pause
+ *  of the host fails nothing. */
+function bestOfThree(read) {
+  let best = Infinity;
+  for (let run = 0; run < 3 && best >= 500; run++) {
+    const start = performance.now();
+    read();
+    best = Math.min(best, performance.now() - start);
+  }
+  return best;
+}
+
+test("a repository address is read in one pass", () => {
+  // The units of the Python case (tests/unit/test_checkout.py): a reader that
+  // reads the value again after each cut costs its length once for each cut.
+  // The last unit is a run of white space inside the value: a strip of the
+  // ends that tries the run again from each of its characters costs its square.
+  for (const unit of ["a:x/@", "[a]:x/@", "a[b]:x/@", "a:x@", "a::", " "]) {
+    const value = "https://" + unit.repeat(200_000 / unit.length) + "h/o/n";
+    const best = bestOfThree(() =>
+      assert.equal(withoutUserInfo(value), unit.includes("@") ? "https://h/o/n" : value, JSON.stringify(unit)),
+    );
+    assert.ok(best < 500, `${JSON.stringify(unit)}: the value is read more than once`);
+  }
+});
+
+test("a reduction of a repository address reads a run of slashes inside it once", (t) => {
+  const run = "/".repeat(200_000);
+  const value = `https://h/o/n${run}x`;
+  // A run with an owner and a name after it: the remote is a candidate, and
+  // each of its fields is a reduction of the same value.
+  const named = `https://h/a${run}o/n`;
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "loom-slash-run-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q", root]);
+  // Written to the file: the value is longer than one argument of a command may be.
+  fs.appendFileSync(path.join(root, ".git", "config"), `[remote "origin"]\n\turl = ${named}\n`);
+  const candidate = { slug: "o/n", stated: "o/n", via: "origin", name: "o/n", at: `h/a${run}o/n` };
+  const reductions = [
+    ["repoSlug", () => assert.equal(repoSlug(value), "")],
+    ["repoIdentity", () => assert.equal(repoIdentity(value).canonical, "h/o/n")],
+    ["remoteAt", () => assert.equal(remoteAt(named), candidate.at)],
+    ["checkoutRemotes", () => assert.deepEqual(checkoutRemotes(root, {}), [candidate])],
+  ];
+  for (const [name, reduce] of reductions) {
+    assert.ok(bestOfThree(reduce) < 500, `${name}: the run is read again from each of its slashes`);
+  }
+  // The slashes at the end of a value are still no part of what it names.
+  const ended = "https://git.example/acme/api.git" + "/".repeat(200_000);
+  assert.equal(repoSlug(ended), "acme/api");
+  assert.equal(repoIdentity(ended).canonical, "git.example/acme/api");
 });
 
 test("repoSlug names a remote by its host and name when its path has one part, with or without user info", () => {
@@ -115,9 +174,9 @@ test("repoSlug names a remote by its host and name when its path has one part, w
     assert.equal(repoSlug(url), "git.example/api", url);
   }
   // A path of two parts is its owner and name, whatever the URL holds before the host.
-  for (const [url] of READ_WITHOUT_USER_INFO.filter(([url]) => /acme\/api/i.test(url))) {
-    assert.equal(repoSlug(url), "acme/api", url);
-  }
+  const named = REFERENCE_ROWS.filter(([, read]) => /git\.example(:\d+)?\/acme\/api(\.git\/?)?$/i.test(read));
+  assert.ok(named.length > 20);
+  for (const [url] of named) assert.equal(repoSlug(url), "acme/api", JSON.stringify(url));
   for (const url of ["https://git.example/acme/api.git", "git@git.example:acme/api.git"]) {
     assert.equal(repoSlug(url), "acme/api", url);
   }

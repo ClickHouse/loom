@@ -671,7 +671,7 @@ async def _deployment_id(ch: Any) -> str:
 async def _entries(
     ch: Any, erasures: list[dict[str, Any]], kept: Callable[[str], bool]
 ) -> AsyncIterator[dict[str, Any]]:
-    from server.cli.instance_export import stream_rows
+    from server.core.ch_stream import stream_rows
     from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE
     from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
 
@@ -707,7 +707,7 @@ async def _entries(
 async def _redaction_entries(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
     """The redaction entries of `org`, an earlier apply's kept heads among them, those whose
     store's head may serve the version's value with the ids of that head's typed records."""
-    from server.cli.instance_export import stream_rows
+    from server.core.ch_stream import stream_rows
     from server.memory.domain.expire_reasons import (
         ANONYMIZED_REASON,
         ANONYMIZED_SHA,
@@ -994,7 +994,7 @@ async def _session_erasures(
     row of a saga, which a run the recovery worker took over may have written last. Their
     time is the last receipt's when that is later than the ledger's completion: it
     follows its run's census, and stands for it when a receipt names none."""
-    from server.cli.instance_export import stream_rows
+    from server.core.ch_stream import stream_rows
 
     read = {str(r["id"]) for r in held}
     sessions = {str(r["id"]): r for r in held if r["scope_type"] == "session"}
@@ -1046,8 +1046,8 @@ async def _open_sessions(
     open is such, by a completed row the ledger read holds whose census is that much later
     than the last start, stored to the second. Each names its org's `state` when the org is
     not active."""
-    from server.cli.instance_export import stream_rows
     from server.core import org_names
+    from server.core.ch_stream import stream_rows
     from server.erasure.app.ledger_reads import CENSUS_AFTER_START_S
     from server.erasure.domain.ledger_sql import SESSION_RUN_DAYS
 
@@ -1152,8 +1152,8 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
     """The export's body: the record written to `out`; returns the exit code. `orgs`
     keeps the entries of those orgs alone, for a test that shares its store; a restore
     needs every org's, global patterns included."""
-    from server.cli.instance_export import stream_rows
     from server.core.ch import sequential_reads
+    from server.core.ch_stream import stream_rows
     from server.core.shielded import in_thread
     from server.erasure.domain.ledger_sql import LIVE_LEDGER_DAYS, SESSION_RUN_DAYS
     from server.erasure.store.ledger import LIVE_LEDGER

@@ -404,25 +404,23 @@ async def refresh_instance_state(ch: Any) -> None:
 async def start_postgres(ch: Any) -> None:
     """Under the Postgres authority, refuse a Postgres that is not the deployment
     ClickHouse records (`pg_profile.check_recorded_deployment`), then open it, apply its
-    migrations, check its commit durability (`pg_profile.start`) and add the memory
-    journal's partitions ahead (`pg_journal.prepare`). Before the ClickHouse migrations:
-    their fence, the provider configuration lock, is a `loom.leases` row, and Postgres's
-    own migrations take no lease. Then each delivery an older build wrote is pointed at a
-    journal copy of its revision (`pg_memory.point_old_deliveries`), before this process's
-    workers start, and the scratch table of a reconcile cut off is dropped
-    (`restore_backlog.drop_leftover`) before an erasure can run."""
+    migrations and check its commit durability (`pg_profile.start`), then ready the memory
+    journal (`pg_journal.start`) before this process's first commit and before its workers
+    start, and drop the scratch table of a reconcile cut off
+    (`restore_backlog.drop_leftover`) before an erasure can run. Before the ClickHouse
+    migrations: their fence, the provider configuration lock, is a `loom.leases` row, and
+    Postgres's own migrations take no lease."""
     from server.core import pg, pg_profile
 
     global SKIPPED_PG_MIGRATIONS
     if pg.enabled():
-        from server.memory.store import pg_journal, pg_memory, restore_backlog
+        from server.memory.store import pg_journal, restore_backlog
 
         await pg_profile.check_recorded_deployment(ch)
         SKIPPED_PG_MIGRATIONS = tuple(f"pg:{name}" for name in await pg_profile.start())
         # Each commit writes its journal row into its hour's partition: the hours ahead
         # exist before this process's first commit, whether a worker keeps them or not.
-        await pg_journal.prepare()
-        await pg_memory.point_old_deliveries()
+        await pg_journal.start(migrating=settings.boot_migrate)
         await restore_backlog.drop_leftover(ch)
 
 
@@ -449,16 +447,18 @@ async def require_storage_authority(ch: Any) -> None:
 async def carry_clickhouse_only_rows(ch: Any) -> None:
     """The rows an earlier build kept in ClickHouse, moved into Postgres before this
     process or a worker it leads serves them from Postgres alone: the regression suites
-    and instance transfers a ClickHouse-only deployment left, the document sources' sync
-    rows, which 1.4 kept in ClickHouse under the Postgres authority too, the KeeperMap
-    mirror latch an earlier build left, then each one-time step's copy. Under
-    ClickHouse-only each returns before any statement. Runs before
-    `require_session_protection`, whose `ensure` reads the Postgres latch alone."""
+    and instance transfers a ClickHouse-only deployment left, the conversation threads
+    every earlier build kept in ClickHouse alone, the document sources' sync rows, which
+    1.4 kept in ClickHouse under the Postgres authority too, the KeeperMap mirror latch an
+    earlier build left, then each one-time step's copy. Under ClickHouse-only each returns
+    before any statement. Runs before `require_session_protection`, whose `ensure` reads
+    the Postgres latch alone."""
     from server.identity.app import transfers_boot
-    from server.knowledge.app import latch_boot, source_states_boot, suites_boot
+    from server.knowledge.app import latch_boot, source_states_boot, suites_boot, threads_boot
 
     await suites_boot.copy_at_boot(ch)
     await transfers_boot.carry_at_boot(ch)
+    await threads_boot.copy_at_boot(ch)
     await source_states_boot.copy_at_boot(ch)
     await latch_boot.copy_at_boot(ch)
     await carry_moved_queues(ch)
@@ -507,6 +507,36 @@ def _copy_auth_attempts(ch: Any, unfinished: Unfinished) -> Step:
     return attempts.copy_step(ch)
 
 
+def _copy_signin_state(ch: Any, unfinished: Unfinished) -> Step:
+    from server.auth import claims
+
+    return claims.copy_step(ch)
+
+
+def _memory_extraction_queue(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import extraction_boot
+
+    return extraction_boot.mode_step(ch, unfinished)
+
+
+def _copy_signing_keys(ch: Any, unfinished: Unfinished) -> Step:
+    from server.auth import keyring
+
+    return keyring.copy_step(ch)
+
+
+def _working_memory(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import working_memory_boot
+
+    return working_memory_boot.mode_step(ch, unfinished)
+
+
+def _code_scip_batches(ch: Any, unfinished: Unfinished) -> Step:
+    from server.code.app import scip_boot
+
+    return scip_boot.mode_step(ch, unfinished)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order a boot runs
 # them: each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, importing its plane's module itself. The CLI refuses
@@ -525,6 +555,16 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
     # The document vector index state, before a worker's orphan sweep reads its method rows.
     "state_copied:chunk_vector_state": _copy_vector_state,
     "table_copied:auth_attempts": _copy_auth_attempts,
+    # The sign-in state keys Keeper holds, then the KeeperMap emptied.
+    "table_copied:oauth_signin_state": _copy_signin_state,
+    # The deferred extraction requests, then the ClickHouse queue emptied.
+    "queue_carried:memory_extraction_queue": _memory_extraction_queue,
+    # The signing keys and the root's record, then the ClickHouse rows deleted.
+    "table_copied:signing_keys": _copy_signing_keys,
+    # The live working-memory blocks; the ClickHouse table is kept.
+    "heads_copied:working_memory": _working_memory,
+    # The compiler-tier batches still to apply or to retry become `code_scip` jobs.
+    "queue_carried:code_scip_batches": _code_scip_batches,
 }
 
 
@@ -535,7 +575,9 @@ async def carry_moved_queues(ch: Any) -> list[str]:
     Postgres, and may then empty that table or leave its rows frozen. The erasure ledger's
     sagas not completed are read once and handed to each step, which leaves their scopes'
     rows out unless it orders itself against erasure another way or says why it copies
-    them. The names of the steps it ran: none under the ClickHouse authority."""
+    them. Every open step is made before the first runs, so a step that refuses those
+    scopes stops the boot before any step has copied or cleared a row. The names of the
+    steps it ran: none under the ClickHouse authority."""
     from server.core import mode_steps, pg
     from server.core.ch import query_tag
 
@@ -549,15 +591,18 @@ async def carry_moved_queues(ch: Any) -> list[str]:
         from server.erasure.store import pg_ledger
 
         left_out = unfinished(await pg_ledger.uncompleted_scopes())
-    for name in pending:
-        with query_tag(f"boot.{name}"):
-            try:
-                await mode_steps.run_once(name, MODE_STEPS[name](ch, left_out))
-            except Exception as e:
-                # A driver's error rarely names the table: the note names the step in a
-                # boot's traceback and in `loom migrate`'s error.
-                e.add_note(f"the one-time step {name}")
-                raise
+    steps: dict[str, Step] = {}
+    try:
+        for name in pending:
+            steps[name] = MODE_STEPS[name](ch, left_out)
+        for name, step in steps.items():
+            with query_tag(f"boot.{name}"):
+                await mode_steps.run_once(name, step)
+    except Exception as e:
+        # Neither a driver's error nor a step's refusal names the step: the note does, in a
+        # boot's traceback and in `loom migrate`'s error.
+        e.add_note(f"the one-time step {name}")
+        raise
     return pending
 
 

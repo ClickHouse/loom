@@ -5,11 +5,12 @@ under the Postgres authority, while they may still land.
 A send commits one row per (org, namespace) of its rows before its checked transaction
 (`open_rows`, one autocommitted statement), and that transaction, which holds the refusal
 locks and checks the refusals and the open erasures, runs the insert under the row's
-lease and deletes the row as its last statement (`close`). A send refused before it sent
-anything deletes its row at once (`discard`); one whose insert may still be running
-leaves it until its lease and the insert bound have passed, and the retention sweep then
-deletes it (`sweep_expired`). Every statement names its rows by the primary key or a
-prefix of it, and the sweep walks `content_deliveries_expiry`.
+lease and deletes the row as its last statement (`close`). A send that fails with nothing
+left to land (nothing was sent, or everything sent has answered) deletes its row at once
+(`discard`); one whose insert may still be running leaves it until its lease and the
+insert bound have passed, and the retention sweep then deletes it (`sweep_expired`).
+Every statement names its rows by the primary key or a prefix of it, and the sweep walks
+`content_deliveries_expiry`.
 
 An erasure reads the rows of its scope after its ledger row committed (`in_scope`) and
 waits until each is gone or past its lease and the insert bound (`wait_gone`): a row it

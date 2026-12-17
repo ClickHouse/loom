@@ -466,7 +466,7 @@
           "default": 1440,
           "minimum": 1,
           "type": "integer",
-          "description": "Minutes between the starts of scheduled ClickHouse backups. The clearing horizon is never under it plus 60."
+          "description": "Minutes between the starts of scheduled ClickHouse backups. The journal's horizon is never under it plus 60."
         },
         "ch_batched_insert_background_wait_max_ms": {
           "default": 200,
@@ -1215,6 +1215,12 @@
           "minimum": 600,
           "type": "integer",
           "description": "Seconds an org's reconcile rests after a full cycle that re-parsed nothing; a crash-repair probe still runs every 10 minutes while it rests."
+        },
+        "code_doc_decision_links_interval_seconds": {
+          "default": 20,
+          "minimum": 5,
+          "type": "integer",
+          "description": "Seconds between decision-link passes, which mark documents resting on a decision that changed (enabled with code_doc_anchors_enabled)."
         },
         "code_draft_doc_model": {
           "default": "",
@@ -2186,6 +2192,12 @@
           "default": "var/cron/locks",
           "type": "string",
           "description": "Directory of the per-entry lock files the C/C++ code_scip_full and code_scip_delta passes on this host take (`scip.<org>.<namespace>.lock`): a full re-index and a delta never work on one entry at once; different entries run side by side. `loom code entry-lock` takes the same lock."
+        },
+        "code_scip_max_batch_bytes": {
+          "default": 268435456,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Under the Postgres authority, max bytes of the parts one code.scip_ingest batch has recorded; a part that would take the batch past it is refused. The apply worker holds a batch whole while it parses it, about 20 times this in memory. The ClickHouse authority bounds a batch by `code_scip_max_part_bytes` times `code_scip_max_parts`."
         },
         "code_scip_max_part_bytes": {
           "default": 8388608,
@@ -4347,6 +4359,12 @@
           "type": "integer",
           "description": "Active shared and crawl document sources (knowledge.source.add) one namespace may register; an add past it is refused with SOURCE_QUOTA."
         },
+        "knowledge_store_check_behind_interval_seconds": {
+          "default": 15,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds the store check waits after a pass that left checking to do (a check or a follow-mode sweep not finished); a pass with nothing left waits the worker's 300 s interval."
+        },
         "knowledge_transcript_low_confidence": {
           "default": 0.6,
           "maximum": 1.0,
@@ -4676,7 +4694,7 @@
           "default": 1800,
           "minimum": 60,
           "type": "integer",
-          "description": "Seconds without a tool call after which the mcp_session_run_sweep worker closes an MCP session's implicit run (one per token and `Mcp-Session-Id`, begun on the first run-scoped tool call); with no background workers anywhere, idle runs stay open. At least 60: each web process re-checks its cached run once a minute (mcp_runs.CHECK_INTERVAL_S), so a shorter window would close runs a process still treats as open."
+          "description": "Seconds without a tool call after which the mcp_session_run_sweep worker closes an MCP session's implicit run (one per token subject, pinned end user and `Mcp-Session-Id`, begun on the first run-scoped tool call); with no background workers anywhere, idle runs stay open. At least 60: each web process re-checks its cached run once a minute (mcp_runs.CHECK_INTERVAL_S), so a shorter window would close runs a process still treats as open."
         },
         "mcp_session_run_sweep_interval_seconds": {
           "default": 60,
@@ -6471,7 +6489,7 @@
         "mentor_ttl_seconds": {
           "default": 3600,
           "type": "integer",
-          "description": "Seconds a per-process (org, namespace, agent) mentor profile is cached (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack section, no call hints, empty mentor.brief)."
+          "description": "Seconds a per-process (org, namespace, agent) mentor profile is cached; the profile as each token is told it is kept at most as long (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack section, no call hints, empty mentor.brief)."
         },
         "migrate_mutation_wait_s": {
           "default": 600,
@@ -6643,6 +6661,12 @@
           "minimum": 60,
           "type": "integer",
           "description": "Lifetime of an OAuth access token, in seconds; at most a day, which bounds access after the IdP deactivates someone (only a refresh asks it)."
+        },
+        "oauth_device_starts_per_window": {
+          "default": 500000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Under the Postgres authority, the device sign-ins (`loom login`) the deployment starts per 15 minutes: the only sign-in state written before anyone has authenticated. Past it a new device sign-in answers 429 (slow_down) and /v1/health reports `oauth_signin_state_full`; codes, sessions and browser sign-ins are never refused by it. ClickHouse-only bounds its sign-in state by the KeeperMap's key limit instead."
         },
         "oauth_enabled": {
           "default": false,
@@ -7112,12 +7136,12 @@
           "default": 500,
           "minimum": 1,
           "type": "integer",
-          "description": "Deliveries one publication lane pass claims (a tenth in outage mode), the audit rows one delivery pass publishes, the jobs of each publish kind one round of its publish loop claims, the rows one retention sweep batch deletes, and the revisions one payload clearing batch checks."
+          "description": "Deliveries one publication lane pass or security mirror sender pass claims (a tenth in outage mode), the audit rows one delivery pass publishes, the jobs of each publish kind one round of its publish loop claims, and the rows one retention sweep batch deletes."
         },
         "pg_delivery_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "Publication of committed memory revisions (the publication lanes, which every serving process runs) and knowledge documents a request did not publish (the pg_delivery and knowledge_pg_delivery workers). Off, a memory write's publication stays pending: memory.set and the other writes answer PUBLICATION_PENDING at their commit, a copy of a head (a pin, a restore) answers done, and the rows reach ClickHouse only when an admission or a search waiting on their namespace sends them. The retention sweep workers run whatever it says."
+          "description": "Publication of committed memory revisions (the publication lanes, which every serving process runs), of the security mirrors' rows (their senders) and of knowledge documents a request did not publish (the pg_delivery and knowledge_pg_delivery workers). Off, a memory write's publication stays pending: memory.set and the other writes answer PUBLICATION_PENDING at their commit, a copy of a head (a pin, a restore) answers done, and the rows reach ClickHouse only when an admission or a search waiting on their namespace sends them; a mirror's rows stay owed and its reads answer MIRROR_BEHIND. The retention sweep workers run whatever it says."
         },
         "pg_delivery_idle_interval_seconds": {
           "default": 10,
@@ -7133,13 +7157,13 @@
           "default": 30,
           "minimum": 5,
           "type": "integer",
-          "description": "Seconds the knowledge delivery worker holds a knowledge document's delivery before another may take it; also the lease of each publish job the delivery worker's publish loop claims, and half of it bounds that loop's pass; also the lease of a content send's delivery row (evidence, chunks, user corrections, search documents no delivery owes), which an erasure waits out when its sender stopped; also how long the conflict resolver sets aside a row whose flagged peer is not yet in ClickHouse."
+          "description": "Seconds the knowledge delivery worker holds a knowledge document's delivery, and a security mirror's sender its claimed rows, before another may take them; also the lease of each publish job the delivery worker's publish loop claims, and half of it bounds that loop's pass; also the lease of a content send's delivery row (evidence, chunks, user corrections, search documents no delivery owes), which an erasure waits out when its sender stopped; also how long the conflict resolver sets aside a row whose flagged peer is not yet in ClickHouse."
         },
         "pg_delivery_max_attempts": {
           "default": 10,
           "minimum": 1,
           "type": "integer",
-          "description": "Times a delivery is tried before it is parked: a search document it cannot build is published as a stub for the embedding worker; a memory row ClickHouse keeps refusing is left out of claims and of its namespace's watermark, and counted in /v1/health?include=postgres (`postgres.parked_deliveries`). An audit row waiting in the outbox (a row an erasure moved there, or one a claim deferred because the holder it replaced may still insert it) is parked the same way (`postgres.parked_audits`), and so is a knowledge document's row (`postgres.parked_knowledge_deliveries`) and a task event in loom.task_outbox (`postgres.backlog.task_outbox`). An unavailable ClickHouse counts no attempt. Publish jobs have no attempts cap and are never parked."
+          "description": "Times a delivery is tried before it is parked: a search document it cannot build is published as a stub for the embedding worker; a memory row ClickHouse keeps refusing is left out of claims and of its namespace's watermark, and counted in /v1/health?include=postgres (`postgres.parked_deliveries`). An audit row waiting in the outbox (a row an erasure moved there, or one a claim deferred because the holder it replaced may still insert it) is parked the same way (`postgres.parked_audits`), and so is a knowledge document's row (`postgres.parked_knowledge_deliveries`) and a task event in loom.task_outbox (`postgres.backlog.task_outbox`). A security mirror's row ClickHouse refused alone is parked still owed, so its org's reads of the mirror answer MIRROR_BEHIND (`postgres.parked_mirror_deliveries`). An unavailable ClickHouse counts no attempt. Publish jobs have no attempts cap and are never parked."
         },
         "pg_durability": {
           "default": "synchronous",
@@ -7174,22 +7198,17 @@
           "type": "number",
           "description": "Seconds before its lease ends that a publisher stops sending, for clock drift and the time a send takes to leave the process; under Postgres, shorter than both leases (`LOOM_PG_PUBLISH_LEASE_SECONDS`, `LOOM_PG_DELIVERY_LEASE_SECONDS`)."
         },
-        "pg_payload_clear_enabled": {
-          "default": false,
-          "type": "boolean",
-          "description": "The pg_payload_clear worker: clears a revision's payload once every usable ClickHouse backup holds it. Turn it off before a ClickHouse restore (backup-and-recovery.md)."
-        },
-        "pg_payload_clear_interval_seconds": {
-          "default": 60,
-          "minimum": 1,
-          "type": "integer",
-          "description": "Seconds between payload clearing passes."
+        "pg_mirror_wait_s": {
+          "default": 2.0,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "Seconds a ClickHouse read of a security mirror waits for the orgs it reads to owe nothing more to it before answering 503 MIRROR_BEHIND, and an explicit write of a mirrored head waits for its row to land before answering 503 PUBLICATION_PENDING."
         },
         "pg_payload_restore_horizon_minutes": {
           "default": 0,
           "minimum": 0,
           "type": "integer",
-          "description": "Minutes a delivered revision keeps its payload: 0 is twice the backup interval plus 60; under the interval plus 60 or the insert bound plus 60, it is raised to the larger."
+          "description": "Minutes the memory journal keeps a revision: 0 is twice the backup interval plus 60; under the interval plus 60 or the insert bound plus 60, it is raised to the larger."
         },
         "pg_pool_max_size": {
           "default": 20,
@@ -7226,7 +7245,7 @@
           "maximum": 2000,
           "minimum": 0,
           "type": "integer",
-          "description": "Ms between the starts of a publication lane's passes, at least 50: how long a commit can wait for its first send."
+          "description": "Ms between the starts of a publication lane's passes, and of a security mirror sender's passes while none is due, at least 50: how long a commit can wait for its first send."
         },
         "pg_publish_lanes": {
           "default": 2,
@@ -7250,7 +7269,7 @@
           "default": 64,
           "minimum": 1,
           "type": "integer",
-          "description": "Revisions per namespace ClickHouse may not hold yet that a memory.search scores from Postgres beside its legs; a search of a namespace with more waits for them."
+          "description": "Revisions per namespace ClickHouse may not hold yet that a memory.search scores from Postgres beside its legs; a search of a namespace with more waits for the publication of those not parked."
         },
         "pg_statement_timeout_ms": {
           "default": 5000,
@@ -7561,7 +7580,7 @@
         "retention_conversations_days": {
           "default": 0,
           "type": "integer",
-          "description": "Days `loom.conversations` rows are kept; 0 = forever."
+          "description": "Days `loom.conversations` rows are kept; 0 = forever. Under the Postgres authority a thread's title, metadata and run_id are deleted too, once unchanged for this long with no turn of the thread left; ClickHouse-only keeps them."
         },
         "retention_documents_days": {
           "default": 0,
@@ -8826,7 +8845,7 @@
           "default": 1.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds a working_memory.set, append, replace or delete waits for another write to the same block to finish; past it the write answers 503 and writes nothing."
+          "description": "Seconds a working_memory.set, append, replace or delete waits for another write to the same block to finish; past it the write answers 503 and writes nothing. Under the Postgres authority a write waits on the block's row instead, as long as any commit waits for a lock (`pg_commit_lock_timeout_ms`)."
         },
         "workload_exchanges_per_agent": {
           "default": 300,

@@ -62,7 +62,7 @@ from loom.session_protection import SessionProtection
 from loom.tasks import TasksClient
 from loom.tools import AgentTools
 from loom.tracker import TrackerClient
-from loom.transport import CallResult, Transport, first_key, token_from_file
+from loom.transport import CallResult, Transport, checked_base_url, first_key, token_from_file
 from loom.working_memory import WorkingMemoryClient
 
 ANONYMOUS_AGENTS = frozenset({"", "-", "*"})
@@ -84,9 +84,11 @@ def _credentials(
     base_url: str | None, api_key: str | None, profile: str | None
 ) -> tuple[str, str | None, StoredLogin | MachineLogin | None]:
     """The server and credential to use. A `profile` named here is the
-    `loom login` session to use, on the server it signed in to. Otherwise
-    the server is `base_url=`, else LOOM_BASE_URL, else localhost, and the
-    credential, first found wins: `api_key=`, LOOM_API_KEY, a bot's
+    `loom login` session to use, on the server it signed in to; a `base_url`
+    given with a profile that holds a session is judged as the transport
+    judges it (`checked_base_url`) before it is compared with that server.
+    Otherwise the server is `base_url=`, else LOOM_BASE_URL, else localhost,
+    and the credential, first found wins: `api_key=`, LOOM_API_KEY, a bot's
     LOOM_CLIENT_ID (loom.machine), the session of
     LOOM_PROFILE (else `default`) for that server, `~/.loom/token` (what
     `loom mint-token --save` writes); an `api_key=` or a LOOM_API_KEY that
@@ -97,6 +99,10 @@ def _credentials(
             raise AuthInvalid(
                 f"not signed in (profile {profile!r}); run `{login_command(profile, base_url)}`"
             )
+        if base_url:
+            # The comparison below reads no `user:password@`: the address is judged as
+            # given, not as the session's server.
+            checked_base_url(base_url)
         if first_key(api_key) or (base_url and not same_server(base_url, server)):
             raise ValueError(
                 f"profile {profile!r} is a session for {server_shown(server)}; "
@@ -312,6 +318,12 @@ class Agent:
         path = op_path(op)
         from loom.ops import spec as _spec
 
+        s = _spec(op)
+        # An op whose `agent` defaults to every agent's rows (memory.search, memory.ask)
+        # reads them all, as the server's default does: this Agent's own name there would
+        # narrow it to the rows this Agent wrote.
+        if not agent_id and s is not None and s.every_agent:
+            agent_id = "*"
         payload: dict[str, Any] = {
             **self.identity(
                 user_id=user_id, session_id=session_id, run_id=run_id, agent_id=agent_id
@@ -320,7 +332,6 @@ class Agent:
             **fields,
         }
         stamp_write(path, payload, current_run_id())
-        s = _spec(op)
         key = idempotency_key
         if key is None and s is not None and s.idempotent and not s.read_only:
             import uuid
@@ -348,9 +359,12 @@ class Agent:
         method for yet (the wire adds fields and never renames them).
 
         `body` and `**fields` are merged over the identity, so what you pass
-        wins. Ops the registry marks idempotent, read-only ones aside, get an
-        `Idempotency-Key` unless you supply one. `loom.ops.OPS` names every served op and
-        `loom.ops.<Op>Input` its fields, for completion and type checking.
+        wins. An op whose `agent` defaults to every agent's rows (`memory.search`,
+        `memory.ask`, `loom.ops.OpSpec.every_agent`) is sent `"*"` there, not this Agent's
+        name, unless `agent_id` or the body names one. Ops the registry marks idempotent,
+        read-only ones aside, get an `Idempotency-Key` unless you supply one.
+        `loom.ops.OPS` names every served op and `loom.ops.<Op>Input` its fields, for
+        completion and type checking.
         `call_with_meta` is the same call returning the response metadata.
 
         An op name is two or more parts joined by a dot, each an ASCII letter

@@ -87,6 +87,7 @@ from server.transport._common import (
     ledger_arguments,
     ledger_identity,
     ledger_keeps_error_message,
+    ledger_keeps_result_names,
     op_audit_actor,
     request_id_from,
     sli_columns,
@@ -365,7 +366,12 @@ async def _idempotency_gate(
     with its headers."""
     request_id, raw_body = call.request_id, call.raw_body
     replay = await gates.idempotency_check(
-        op, call.auth, target, request.headers.get("Idempotency-Key") or "", payload
+        op,
+        call.auth,
+        target,
+        request.headers.get("Idempotency-Key") or "",
+        payload,
+        transport="http",
     )
     if replay.conflict:
         # Each code a literal: the errors reference finds the codes the server answers by them.
@@ -924,8 +930,9 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
         # error: token, body parse, early rate charge and the org's in-flight slot,
         # session protection, body checks, validation, authorization, namespace rate
         # tier, what an admitted call leaves, read scope and policy, idempotency replay,
-        # then the handler. Nothing after a gate runs when it refuses; a replay is
-        # served only to an admitted caller.
+        # then the handler. Nothing after a gate runs when it refuses; a replay is served
+        # only to an admitted caller, and that of a call by a row's id only to one who
+        # holds the op's role on the namespace it records.
         call = _HttpCall(request_id=_begin_request(op, request, response))
         request_id = call.request_id
 
@@ -1113,6 +1120,7 @@ def _emit_event(
         result=result,
         error=error,
         keep_error_message=ledger_keeps_error_message(op.name),
+        keep_result_names=ledger_keeps_result_names(op.name),
         answered=answered,
         server_fault=answered_unverified(),
         **sli_columns(op.name, "http"),

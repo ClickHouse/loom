@@ -18,7 +18,8 @@ from server.code.domain.index.remote import repo_tag
 from server.code.domain.index.repos import RegistryUnread, configured_repos, derived_once
 from server.core.ch import sequential_reads
 from server.core.hashing import hash_text
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.identity.app.request_scope import request_scope
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_crud import CodeLink
 from server.memory.domain import code_change
 from server.memory.domain.files import names_file
@@ -484,24 +485,28 @@ def _linked_keys(links: dict[Ident, list[LinkRow]]) -> list[tuple[str, str]]:
 async def hit_memories(input: Any, hits: list[Any]) -> list[dict[str, Any] | None]:
     """Each search hit's stored memory head, with its live links as `links`: the memory
     the hit was read from; None when that is not known, or when it holds no links (no
-    memory head is read for those)."""
+    memory head is read for those). The heads are read inside the request's read scope,
+    and a scope that does not resolve raises before a link is read."""
+    scope = request_scope()
     # whether a repository is indexed, then each hit's memory is asked for its trunk
     with derived_once():
         idents, links = await _hit_links(input, hits)
-        heads = await store.served_heads(input.org, _linked_keys(links)) if links else []
+        keys = _linked_keys(links)
+        heads = await store.served_heads(input.org, keys, scope=scope) if links else []
         return _heads_of(input.org, idents, links, heads)
 
 
 async def _annotation_reads(
-    input: Any, hits: list[Any]
+    input: Any, hits: list[Any], scope: ReadFilters
 ) -> tuple[list[dict[str, Any] | None], set[str], dict[str, str]]:
-    """`hit_memories`, the code namespaces the caller may read and the code-change
-    policies: the last two read beside the memory heads, and only once a hit holds a link."""
+    """`hit_memories` with its heads read inside `scope`, the code namespaces the caller
+    may read and the code-change policies: the last two read beside the memory heads, and
+    only once a hit holds a link."""
     idents, links = await _hit_links(input, hits)
     if not links:
         return [None] * len(hits), set(), {}
     heads, seen, policies = await asyncio.gather(
-        store.served_heads(input.org, _linked_keys(links)),
+        store.served_heads(input.org, _linked_keys(links), scope=scope),
         readable_namespaces(input.org, {a["code_namespace"] for v in links.values() for a in v}),
         store.code_change_policies(input.org, sorted({i[0] for i in links})),
     )
@@ -528,11 +533,15 @@ async def annotate_hits(input: Any, hits: list[Any]) -> None:
     memory was written against (`relocated`; the links themselves on `_code_links`),
     mark for a lower rank (`_code_ranked_down`) the hits whose code changed or went,
     and drop, in place, the hits about code that is gone (`code_change.hidden`). When
-    the links cannot be read a hit gets the `unlinked` label alone, which needs no link."""
+    the links cannot be read a hit gets the `unlinked` label alone, which needs no link.
+    The heads are read inside the request's read scope."""
+    # asked before the `try`: a scope that does not resolve refuses the request before any
+    # read, and is not noted as unread links
+    scope = request_scope()
     try:
         # each hit's memory is asked for its trunk, and the gate for each link's repository
         with derived_once():
-            memories, seen, policies = await _annotation_reads(input, hits)
+            memories, seen, policies = await _annotation_reads(input, hits, scope)
     except Exception as e:  # noqa: BLE001 — the links are additive to the read
         degradations.partial("memory.search", "code_links_unread", e)
         log.debug("code links unavailable: %s", e)

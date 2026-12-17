@@ -39,14 +39,33 @@ Commands fall into three kinds:
   proxy that redirects `http` to `https`, ends the call with that status and a line that
   says the address answers a redirect, and the address to give is the one it redirects
   to. `loom doctor --client` reports such an address as a failed `client:server` check.
-  The address a command takes is an `http` or `https` address with a host, and the
-  command sends nothing to any other value: `ingest-transcript`, `workers status` and
-  the `knowledge source`, `knowledge vector-search`, `knowledge schema-checks` and
-  `knowledge query-history` commands say so in a line. For a value that holds no `@`,
-  `?` or `#` the line shows it as given, with a character that is not printable escaped
-  and, for all but `ingest-transcript`, the path of the request after it; for any other
-  value it shows `<server-url>`. `init` and `demo` say so for a value that holds none of
-  the three. A token from `--token`,
+  `reextract` follows none either: a call answered with any status outside 2xx is a
+  failed call, which the report counts and names by that status. The line of a redirect
+  holds nothing of its body and says to give `--base-url` the address it redirects to.
+  The address a command takes is an `http` or `https` address with a host that holds no
+  `@`, and no `%40` in its host part, where it would read as an `@`. The command sends
+  nothing to any other value: `ingest-transcript`, `workers status` and the
+  `knowledge source`, `knowledge vector-search`, `knowledge schema-checks` and
+  `knowledge query-history` commands say so in a line.
+  For a value that is no `http` or `https` address with a host, the line shows it as
+  given when it holds no `@`, `?` or `#` and no `%40` in its host part, with a character
+  that is not printable escaped and, for all but `ingest-transcript`, the path of the
+  request after it, and `<server-url>` otherwise; `init` and `demo` say so for a value
+  the line shows as given. For an `http` or `https` address with a host that holds an
+  `@`, the line shows the address without its `user:password@`, query or fragment,
+  followed for all but `ingest-transcript` by the path of the request when the address
+  holds no query or fragment, and says
+  `give the server's address alone, without user:password@`; where what stands before
+  the `@` cannot be told from a path, and for a `%40` in the host part, it shows
+  `<server-url>` and adds `an @ in its path is written %40`. The commands send no
+  credential to a proxy in front of the server, so such a proxy has to let the Loom
+  token through; a forward proxy is named by the `HTTPS_PROXY`, `HTTP_PROXY` and
+  `NO_PROXY` variables, which the commands read. `memory-search`, `export-okf`,
+  `import-okf` and `reextract`, and `import-recall` and `import-brain` with
+  `--base-url`, print the line of an address they do not take alone on standard error
+  and exit 1 before they send anything; a `--dry-run` of `reextract`, `import-recall` or
+  `import-brain`, which sends nothing, does not, and neither does an `import-recall`
+  that finds nothing to import. A token from `--token`,
   `LOOM_API_KEY`, a token file or the config file is sent without the white space at its
   ends. One that holds a character outside printable ASCII, such as a line break inside it,
   ends the command (exit 1) before a request is built or an entry is written, with a line
@@ -614,7 +633,7 @@ python scripts/codegen/docs_reference.py
 | `loom knowledge source list` | List the namespace's sources, items and sync state. | `--namespace`, `--org`, `--server`, `--token`, `--profile` |
 | `loom knowledge source inspect` | Print one source: its settings, who reads its copies, its sync state, its assignment, its items and documents, its exclusion list, its transcripts' turn times and its mined decisions… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--json` |
 | `loom knowledge source check` | Probe a stored source now with its own credential or its owner's connection and print what the probe found; nothing is written (knowledge.source.check). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--json` |
-| `loom knowledge source add` | Register a source from links or items (a recording source: Zoom meeting ids), probed with the credential before anything is stored; a source added with a credential file is read by every reader of… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--kind`, `--link`, `--item-json`, `--include`, `--meeting-id`, `--recording-links`, `--no-recording-links`, `--credential-file`, `--retention-days`, `--retention-scope`, `--rule-json`, `--dry-run`, `--no-mining`, `--backfill-days`, `--members-notified` |
+| `loom knowledge source add` | Register a source from links or items (a recording source: Zoom meeting ids), probed with the credential before anything is stored; a source added with a credential file is read by every reader of… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--kind`, `--link`, `--item-json`, `--include`, `--meeting-id`, `--recording-links`, `--no-recording-links`, `--credential-file`, `--retention-days`, `--retention-scope`, `--rule-json`, `--follow-store`, `--dry-run`, `--no-mining`, `--backfill-days`, `--members-notified` |
 | `loom knowledge source update` | Add and remove a source's items, read a Slack channel again, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; or pause or resume a… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--link`, `--item-json`, `--include`, `--remove-link`, `--remove-item-json`, `--read-again`, `--mining`, `--no-mining`, `--pause`, `--resume`, `--members-notified` |
 | `loom knowledge source rotate` | Replace a source's credential, probed before it is stored; a probe that fails stores nothing (knowledge.source.rotate). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--credential-file` |
 | `loom knowledge source sync-now` | Record a request to sync a source and print when its sync pass starts; nothing is fetched on the request (knowledge.source.sync_now). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--full`, `--accept-absent` |
@@ -669,16 +688,16 @@ python scripts/codegen/docs_reference.py
 | `loom settings set` | Override a live setting for the whole deployment; outlives a restart. | `<name>`, `<value>`, `--expect` |
 | `loom settings reset` | Remove the override: back to the env or the default. | `<name>`, `--expect` |
 | `loom settings history` | Recorded changes, newest first: who, the value before and after. | `<name>`, `--limit`, `--json` |
-| `loom secrets` | Credentials and signing keys stored sealed in ClickHouse. |  |
+| `loom secrets` | Credentials and signing keys stored sealed in the deployment's stores. |  |
 | `loom secrets reseal` | Seal again under LOOM_JWT_SECRET what only LOOM_JWT_SECRET_PREVIOUS opens. | `--dry-run`, `--check` |
-| `loom signing-key` | The token signing keys beside LOOM_JWT_SECRET, kept in ClickHouse. |  |
+| `loom signing-key` | The token signing keys beside LOOM_JWT_SECRET, kept in ClickHouse (in Postgres under the Postgres authority). |  |
 | `loom signing-key rotate` | Add a key; it signs once every process has loaded it. | `--algorithm`, `--activate-in` |
 | `loom signing-key retire` | Stop a key (or 'default') verifying tokens. | `<kid>` |
 | `loom signing-key record-root` | Record this LOOM_JWT_SECRET as the deployment's root secret, after replacing it on purpose (keys sealed under the old one stay unusable). |  |
 | `loom signing-key list` | List the keys. |  |
 | `loom provider-lock` | The provider configuration lock. |  |
 | `loom provider-lock clear` | Free the provider configuration lock of a holder whose process stopped (refused while it renews, heartbeats or has a query running). | `--holder` |
-| `loom deliveries` | Memory deliveries in Postgres mode. |  |
+| `loom deliveries` | Memory and mirror deliveries in Postgres mode. |  |
 | `loom deliveries release` | Make parked deliveries due again with their attempts at 0, once what refused them is fixed. | `--org`, `--namespace`, `--apply`, `--dry-run` |
 | `loom export-analytics` | Write one UTC day of usage and a namespace snapshot to S3 as Parquet, names hashed under LOOM_ANALYTICS_EXPORT_NAME_KEY. | `--bucket`, `--prefix`, `--day`, `--role-arn`, `--region`, `--expected-bucket-owner` |
 | `loom sql-access` | Make, rescope or drop a ClickHouse user that reads a tenant's memory, conversations, request ledger and runs through the sql_v1_* views. |  |
@@ -882,7 +901,7 @@ python scripts/codegen/docs_reference.py
 | `loom erasure suppressions list` | the namespace's entries, newest first | `--namespace`, `--email`, `--limit`, `--cursor`, `--json`, `--org`, `--server`, `--profile` |
 | `loom erasure suppressions remove` | let later syncs write this person's turns again | `<ID>`, `--namespace`, `--confirm`, `--org`, `--server`, `--profile` |
 | `loom sources` | Read and change one source's retention and exclusion rules, previewed and confirmed, and turn a Zoom source's recording links on or off (`loom sources --help`); adding a source or its channels is the… |  |
-| `loom sources retention` | change one source's retention | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--retention-days`, `--no-retention`, `--retention-scope`, `--dry-run`, `--confirm`, `--preview-sha256`, `--cancel-pending` |
+| `loom sources retention` | change one source's retention | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--retention-days`, `--no-retention`, `--retention-scope`, `--dry-run`, `--confirm`, `--preview-sha256`, `--cancel-pending`, `--follow-store`, `--no-follow-store`, `--check-store` |
 | `loom sources show` | print one source's retention | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
 | `loom sources links` | turn a Zoom source's recording links on or off | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--on`, `--off`, `--confirm` |
 | `loom sources optout-reaction` | set or clear a Slack source's opt-out reaction | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--reaction`, `--clear`, `--confirm` |

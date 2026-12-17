@@ -607,9 +607,10 @@ def test_correct_and_reject_send_their_flags_only_with_apply(
         "Not decided here",
         SHA,
     )
+    # The command to withdraw carries the --org the run was given.
     assert capsys.readouterr().out == (
         f"Marked as wrong. Withdraw the mark with: loom review withdraw {MID} --namespace eng"
-        " --apply\n"
+        " --apply --org acme\n"
     )
     assert _act("correct", "--sha256", SHA, "--apply") == 2  # nothing to correct
 

@@ -204,10 +204,10 @@ __all__ = ["OUTCOME_CHARS", "FoundDecision", "cited_documents", "citing_counts",
 # ---- What a speaker erasure does to the decisions it found ----
 
 PURGE_BATCH = 500  # not a setting: keys one purge_decisions call takes
-# not a setting: how long one purge waits on its own mutations before it answers the keys
-# left. A key with history or entity rows takes two or three purge calls: the history and
-# entity mutations are sent unwaited, and the history only once the entity rows are gone.
-PURGE_SETTLE_S: Final = 30.0
+# How long one purge waits on its own mutations before it answers the keys left. A key
+# with history or entity rows takes two or three purge calls: the history and entity
+# mutations are sent unwaited, and the history only once the entity rows are gone.
+PURGE_SETTLE_S: Final = 30.0  # not a setting: the caller's next call purges the rest
 PURGE_POLL_S: Final = 0.5  # not a setting: the wait between two reads of the mutations
 
 
@@ -260,8 +260,8 @@ async def residue(org: str, keys: Sequence[MemoryKey]) -> dict[str, int]:
     (every version), `loom.memory_versions` and `loom.decision_reviews`
     (`decisions:<table>`), edges not yet written deleted (`decisions:loom.decision_sources`)
     and, under the Postgres authority, its heads and revisions
-    (`decisions:pg:memory_current`, `decisions:pg:memory_revisions`). A key with nothing
-    left counts nothing."""
+    (`decisions:pg:memory_current`, `decisions:pg:memory_journal`,
+    `decisions:pg:memory_revisions`). A key with nothing left counts nothing."""
     wanted = sorted(set(keys))
     by_ns: dict[str, list[str]] = defaultdict(list)
     for k in wanted:

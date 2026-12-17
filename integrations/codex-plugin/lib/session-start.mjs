@@ -14,7 +14,7 @@
 // LOOM_CONTEXT_RUNS=false leaves it out; LOOM_CONTEXT_RUNS_LIMIT bounds the rows.
 
 import { createHash } from "node:crypto";
-import { WEEK_MS, durableStateDir, markWeekly, tokensOf, weeklyShownAt } from "./attention.mjs";
+import { WEEK_MS, durableStateDir, markWeekly, noticeLineOf, tokensOf, weeklyShownAt } from "./attention.mjs";
 import { CHANGED_PATHS_CAP, LOCAL_DIFF_CAP } from "./code-contract.mjs";
 import { hookClient } from "./hook-client.mjs";
 import { envNumber, envSwitch, planeEnabled, pluginDefaults, promptRecallMode } from "./loom-client.mjs";
@@ -241,6 +241,16 @@ export function sessionStartOutput(primer, notice = "") {
   const output = { systemMessage: notice };
   if (primer) output.hookSpecificOutput = { hookEventName: "SessionStart", additionalContext: primer };
   return `${JSON.stringify(output)}\n`;
+}
+
+/** What the SessionStart hook prints for a session whose token no header
+ *  carries: the refusal line for the person, as Claude Code's systemMessage
+ *  where the host shows one (`systemMessage`) and else as the line that makes
+ *  the agent say it, then the install-token notice (`notice`) when there is
+ *  one. The session's context holds both. */
+export function refusedStartOutput(refusal, { notice = "", systemMessage = false } = {}) {
+  const said = systemMessage ? refusal : noticeLineOf({ text: refusal });
+  return sessionStartOutput(`${[said, notice].filter(Boolean).join("\n\n")}\n`, systemMessage ? refusal : "");
 }
 
 // Code-plane orientation. The checkout's repository is resolved by the

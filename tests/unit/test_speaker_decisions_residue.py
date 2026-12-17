@@ -35,7 +35,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
 
     async def key_rows_left(identities: list[Any]) -> dict[str, int]:
         seen["pg"].append(list(identities))
-        return {"memory_current": 1, "memory_revisions": 3}
+        return {"memory_current": 1, "memory_journal": 2, "memory_revisions": 3}
 
     monkeypatch.setattr(purge_store, "rows_left", rows_left)
     monkeypatch.setattr(decision_sources, "edges_of_decisions", edges)
@@ -68,6 +68,7 @@ async def test_the_postgres_authority_counts_heads_and_revisions(
     monkeypatch.setattr(pg, "enabled", lambda: True)
     out = await speaker_decisions.residue("o", [_A])
     assert out["decisions:pg:memory_current"] == 1
+    assert out["decisions:pg:memory_journal"] == 2
     assert out["decisions:pg:memory_revisions"] == 3
     assert calls["pg"] == [[("o", *_A)]]
 

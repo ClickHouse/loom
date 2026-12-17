@@ -58,6 +58,11 @@ EXEMPT: dict[str, str] = {
         "the erasure's remaining steps, and a waiting row's document is a live row of the "
         "name, which the check reads"
     ),
+    "loom.speaker_erasure_items": (
+        "a speaker erasure's write-ahead lists: addresses, revisions and decision keys, no "
+        "content; read only by the saga of the erasure id they were written for, which a "
+        "later owner of the name does not carry, and aged out by their TTL"
+    ),
     # derived
     "loom.chunk_supersessions": _DERIVED,
     "loom.chunk_vector_state": (
@@ -169,9 +174,8 @@ PG_EXEMPT: dict[str, str] = {
         "by the namespace erasure"
     ),
     "loom.memory_refusals": "hash-only refusal policy intentionally survives namespace reuse; no content or outside target",
-    "loom.memory_deliveries": "which targets a revision still owes; beside its revision",
+    "loom.memory_deliveries": "which targets a revision still owes; beside its journal row",
     "loom.memory_unconfirmed": "rows not yet seen on every replica; keys and versions",
-    "loom.memory_journal": "each row beside its revision, which the in-use check reads",
     "loom.memory_journal_floor": "the highest seq of a namespace's dropped journal partitions",
     "loom.memory_redactions": "a redaction's record; kept past its namespace's last memory",
     "loom.memory_usage_counters": "the usage fold's counts of a memory; beside its head",
@@ -195,6 +199,11 @@ PG_EXEMPT: dict[str, str] = {
     ),
     "loom.threads_backfill": "the thread copy's one row: the last thread its walk copied",
     "loom.erasure_ledger": "the erasures requested of an org; holds no content",
+    "loom.speaker_erasure_items": (
+        "a speaker erasure's write-ahead lists: addresses, revisions and decision keys, no "
+        "content; read only by the saga of the erasure id they were written for, and "
+        "deleted with its loom.erasure_ledger row"
+    ),
     "loom.authority_mover_scopes": "a pre-copy's progress per scope; holds no content",
     "loom.job_memories": "which memories a job names; its job's own namespace is read",
     "loom.run_claims": "a run id claimed until its run row is written; ids, no content",

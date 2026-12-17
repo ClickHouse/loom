@@ -22,6 +22,7 @@ import pytest
 import server.cli
 from server.cli import _client, _ingest_http, app
 from tests.unit.login_session import empty_home, refreshes, sign_in
+from tests.unit.opener_names import opener_names
 
 _TOKEN = "made-up-token"
 _REDIRECTS = (301, 302, 303, 307, 308)
@@ -173,7 +174,7 @@ _SENDERS: dict[str, tuple[str, Callable[[str], Any], Callable[[int], Any]]] = {
         lambda base: _ingest_http.post_turn(
             base, _headers(), {}, use_import=False, thread_id="t", index=0, written=0
         ),
-        lambda status: (6, {}),
+        lambda status: (6, {}, True),
     ),
 }
 
@@ -311,42 +312,6 @@ def test_the_one_opener_opens_no_request_that_is_not_http(kind: str, tmp_path: P
     assert refused.value.reason == f"{url} is not an http or https address with a host"
 
 
-# The names of the standard library that open a request beside `open_request`.
-_OPENERS = frozenset(
-    {
-        "urlopen",
-        "urlretrieve",
-        "build_opener",
-        "OpenerDirector",
-        "install_opener",
-        "HTTPConnection",
-        "HTTPSConnection",
-    }
-)
-
-
-def _opener_names(tree: ast.Module) -> list[str]:
-    """Each use in `tree` of a name in `_OPENERS`, sorted: as a name, an attribute, an
-    imported name or a text that holds the name alone. One that is called ends in
-    `()`."""
-    called = {id(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
-    found = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Name):
-            name = node.id
-        elif isinstance(node, ast.Attribute):
-            name = node.attr
-        elif isinstance(node, ast.alias):
-            name = node.name.rpartition(".")[2]
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-            name = node.value
-        else:
-            continue
-        if name in _OPENERS:
-            found.append(f"{name}()" if id(node) in called else name)
-    return sorted(found)
-
-
 def test_the_sources_of_the_package_name_a_standard_library_opener_in_two_modules_only() -> None:
     """Fails when a module of `server/cli` names a function or class of the standard
     library that opens a request, called or not, under its own name or as an import:
@@ -356,7 +321,7 @@ def test_the_sources_of_the_package_name_a_standard_library_opener_in_two_module
     root = Path(server.cli.__file__).parent
     found = {}
     for path in sorted(root.rglob("*.py")):
-        names = _opener_names(ast.parse(path.read_text(encoding="utf-8")))
+        names = opener_names(ast.parse(path.read_text(encoding="utf-8")))
         if names:
             found[path.relative_to(root).as_posix()] = names
     assert found == {

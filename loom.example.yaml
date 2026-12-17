@@ -1011,6 +1011,14 @@ settings:
   # write; ClickHouse-only has no such bound. [live]
   # auth_attempts_new_keys_per_window: 500000
 
+  # Under the Postgres authority, the device sign-ins (`loom login`) the deployment
+  # starts per 15 minutes: the only sign-in state written before anyone has
+  # authenticated. Past it a new device sign-in answers 429 (slow_down) and /v1/health
+  # reports `oauth_signin_state_full`; codes, sessions and browser sign-ins are never
+  # refused by it. ClickHouse-only bounds its sign-in state by the KeeperMap's key limit
+  # instead. [live]
+  # oauth_device_starts_per_window: 500000
+
   # Workload-token exchanges (RFC 8693) one trust may make in 10 minutes,
   # deployment-wide; past it /oauth/token answers 429 until older ones age out.
   # [restart]
@@ -1771,6 +1779,13 @@ settings:
   # Max `total_parts` of one code.scip_ingest upload; more is refused. [restart]
   # code_scip_max_parts: 512
 
+  # Under the Postgres authority, max bytes of the parts one code.scip_ingest batch has
+  # recorded; a part that would take the batch past it is refused. The apply worker
+  # holds a batch whole while it parses it, about 20 times this in memory. The
+  # ClickHouse authority bounds a batch by `code_scip_max_part_bytes` times
+  # `code_scip_max_parts`. [live]
+  # code_scip_max_batch_bytes: 268435456
+
   # C++ compiler-tier per-merge deltas: scip-clang over changed TUs when git_head
   # outruns scip_commit. Needs the configured checkout and a scip-clang binary;
   # CPU-heavy in bursts. [restart]
@@ -2256,6 +2271,10 @@ settings:
   # Seconds an org's reconcile rests after a full cycle that re-parsed nothing; a
   # crash-repair probe still runs every 10 minutes while it rests. [restart]
   # code_doc_anchors_reconcile_cycle_seconds: 21600
+
+  # Seconds between decision-link passes, which mark documents resting on a decision
+  # that changed (enabled with code_doc_anchors_enabled). [restart]
+  # code_doc_decision_links_interval_seconds: 20
 
   # --- dependents, closure repair and call guards ---
 
@@ -3005,9 +3024,9 @@ settings:
   # rest. [live]
   # session_brief_max_windows: 4
 
-  # Seconds a per-process (org, namespace, agent) mentor profile is cached (a failed
-  # read ≤ 300 s). 0 disables the mentor everywhere (no pack section, no call hints,
-  # empty mentor.brief). [live]
+  # Seconds a per-process (org, namespace, agent) mentor profile is cached; the profile
+  # as each token is told it is kept at most as long (a failed read ≤ 300 s). 0 disables
+  # the mentor everywhere (no pack section, no call hints, empty mentor.brief). [live]
   # mentor_ttl_seconds: 3600
 
   # At most this many hints per session, each code once, counted in each namespace the
@@ -3802,6 +3821,11 @@ settings:
   # nothing left waits the worker's 900 s interval. [restart]
   # knowledge_source_governance_behind_interval_seconds: 30
 
+  # Seconds the store check waits after a pass that left checking to do (a check or a
+  # follow-mode sweep not finished); a pass with nothing left waits the worker's 300 s
+  # interval. [restart]
+  # knowledge_store_check_behind_interval_seconds: 15
+
   # Documents one pass fetches, writes, retires or mines for decisions across the
   # namespace sources; the rest wait for the next pass. Also the documents the turns a
   # sync request starts may fetch, write or retire in one sync interval, all of them
@@ -3934,11 +3958,11 @@ settings:
   # mcp_always_load_tools: "auto"
 
   # Seconds without a tool call after which the mcp_session_run_sweep worker closes an
-  # MCP session's implicit run (one per token and `Mcp-Session-Id`, begun on the first
-  # run-scoped tool call); with no background workers anywhere, idle runs stay open. At
-  # least 60: each web process re-checks its cached run once a minute
-  # (mcp_runs.CHECK_INTERVAL_S), so a shorter window would close runs a process still
-  # treats as open. [restart]
+  # MCP session's implicit run (one per token subject, pinned end user and
+  # `Mcp-Session-Id`, begun on the first run-scoped tool call); with no background
+  # workers anywhere, idle runs stay open. At least 60: each web process re-checks its
+  # cached run once a minute (mcp_runs.CHECK_INTERVAL_S), so a shorter window would
+  # close runs a process still treats as open. [restart]
   # mcp_session_run_idle_seconds: 1800
 
   # Seconds without a request naming it after which the mcp_session_run_sweep worker
@@ -3997,7 +4021,9 @@ settings:
   # memory_scratchpad_max_chars: 2000
 
   # Seconds a working_memory.set, append, replace or delete waits for another write to
-  # the same block to finish; past it the write answers 503 and writes nothing. [live]
+  # the same block to finish; past it the write answers 503 and writes nothing. Under
+  # the Postgres authority a write waits on the block's row instead, as long as any
+  # commit waits for a lock (`pg_commit_lock_timeout_ms`). [live]
   # working_memory_lease_wait_s: 1.0
 
   # --- pre-edit block ---
@@ -6500,7 +6526,9 @@ settings:
   # kept; 0 = forever. The Postgres authority refuses it. [restart]
   # retention_memory_embeddings_days: 0
 
-  # Days `loom.conversations` rows are kept; 0 = forever. [restart]
+  # Days `loom.conversations` rows are kept; 0 = forever. Under the Postgres authority a
+  # thread's title, metadata and run_id are deleted too, once unchanged for this long
+  # with no turn of the thread left; ClickHouse-only keeps them. [restart]
   # retention_conversations_days: 0
 
   # Days `loom.chunks` rows are kept; 0 = forever. Leave it unset while legal holds are
@@ -6684,8 +6712,8 @@ settings:
   # pg_admission_gap_rows: 200
 
   # Revisions per namespace ClickHouse may not hold yet that a memory.search scores from
-  # Postgres beside its legs; a search of a namespace with more waits for them.
-  # [restart]
+  # Postgres beside its legs; a search of a namespace with more waits for the
+  # publication of those not parked. [restart]
   # pg_search_overlay_rows: 64
 
   # Vectors of this process's recent writes kept to rule out a commit landing in another
@@ -6707,6 +6735,12 @@ settings:
   # on ClickHouse's copy ends at LOOM_PG_ADMISSION_DEADLINE_MS instead. [restart]
   # pg_projection_wait_ms: 2000
 
+  # Seconds a ClickHouse read of a security mirror waits for the orgs it reads to owe
+  # nothing more to it before answering 503 MIRROR_BEHIND, and an explicit write of a
+  # mirrored head waits for its row to land before answering 503 PUBLICATION_PENDING.
+  # [live]
+  # pg_mirror_wait_s: 2.0
+
   # The most deliveries one backlog reading counts per source (`loom.pg.backlog`,
   # health's `postgres.backlog`); past it the reading stops counting and says so
   # (`capped`). [restart]
@@ -6716,8 +6750,9 @@ settings:
   # /v1/health?include=postgres`. [restart]
   # pg_backlog_health_cache_seconds: 10.0
 
-  # Ms between the starts of a publication lane's passes, at least 50: how long a commit
-  # can wait for its first send. [live]
+  # Ms between the starts of a publication lane's passes, and of a security mirror
+  # sender's passes while none is due, at least 50: how long a commit can wait for its
+  # first send. [live]
   # pg_publish_interval_ms: 100
 
   # Publication lanes a cell runs, which publish every committed memory revision; a
@@ -6739,22 +6774,24 @@ settings:
   # at least 5 seconds before it answers PUBLICATION_PENDING. [restart]
   # pg_publish_lease_seconds: 5
 
-  # Seconds the knowledge delivery worker holds a knowledge document's delivery before
-  # another may take it; also the lease of each publish job the delivery worker's
-  # publish loop claims, and half of it bounds that loop's pass; also the lease of a
-  # content send's delivery row (evidence, chunks, user corrections, search documents no
-  # delivery owes), which an erasure waits out when its sender stopped; also how long
-  # the conflict resolver sets aside a row whose flagged peer is not yet in ClickHouse.
-  # [restart]
+  # Seconds the knowledge delivery worker holds a knowledge document's delivery, and a
+  # security mirror's sender its claimed rows, before another may take them; also the
+  # lease of each publish job the delivery worker's publish loop claims, and half of it
+  # bounds that loop's pass; also the lease of a content send's delivery row (evidence,
+  # chunks, user corrections, search documents no delivery owes), which an erasure waits
+  # out when its sender stopped; also how long the conflict resolver sets aside a row
+  # whose flagged peer is not yet in ClickHouse. [restart]
   # pg_delivery_lease_seconds: 30
 
   # Publication of committed memory revisions (the publication lanes, which every
-  # serving process runs) and knowledge documents a request did not publish (the
-  # pg_delivery and knowledge_pg_delivery workers). Off, a memory write's publication
-  # stays pending: memory.set and the other writes answer PUBLICATION_PENDING at their
-  # commit, a copy of a head (a pin, a restore) answers done, and the rows reach
-  # ClickHouse only when an admission or a search waiting on their namespace sends them.
-  # The retention sweep workers run whatever it says. [restart]
+  # serving process runs), of the security mirrors' rows (their senders) and of
+  # knowledge documents a request did not publish (the pg_delivery and
+  # knowledge_pg_delivery workers). Off, a memory write's publication stays pending:
+  # memory.set and the other writes answer PUBLICATION_PENDING at their commit, a copy
+  # of a head (a pin, a restore) answers done, and the rows reach ClickHouse only when
+  # an admission or a search waiting on their namespace sends them; a mirror's rows stay
+  # owed and its reads answer MIRROR_BEHIND. The retention sweep workers run whatever it
+  # says. [restart]
   # pg_delivery_enabled: true
 
   # Seconds between delivery and retention sweep passes while there is work. [restart]
@@ -6763,10 +6800,10 @@ settings:
   # Seconds between delivery and retention sweep passes that found nothing. [restart]
   # pg_delivery_idle_interval_seconds: 10
 
-  # Deliveries one publication lane pass claims (a tenth in outage mode), the audit rows
-  # one delivery pass publishes, the jobs of each publish kind one round of its publish
-  # loop claims, the rows one retention sweep batch deletes, and the revisions one
-  # payload clearing batch checks. [restart]
+  # Deliveries one publication lane pass or security mirror sender pass claims (a tenth
+  # in outage mode), the audit rows one delivery pass publishes, the jobs of each
+  # publish kind one round of its publish loop claims, and the rows one retention sweep
+  # batch deletes. [restart]
   # pg_delivery_batch_rows: 500
 
   # Rows of a projection that one insert of the delivery worker's publish loop sends at
@@ -6778,21 +6815,13 @@ settings:
   # older time, a delivery settled after its lease). [live]
   # pg_sweep_rescan_seconds: 600
 
-  # The pg_payload_clear worker: clears a revision's payload once every usable
-  # ClickHouse backup holds it. Turn it off before a ClickHouse restore
-  # (backup-and-recovery.md). [restart]
-  # pg_payload_clear_enabled: false
-
-  # Seconds between payload clearing passes. [restart]
-  # pg_payload_clear_interval_seconds: 60
-
-  # Minutes between the starts of scheduled ClickHouse backups. The clearing horizon is
+  # Minutes between the starts of scheduled ClickHouse backups. The journal's horizon is
   # never under it plus 60. [live]
   # ch_backup_interval_minutes: 1440
 
-  # Minutes a delivered revision keeps its payload: 0 is twice the backup interval plus
-  # 60; under the interval plus 60 or the insert bound plus 60, it is raised to the
-  # larger. [live]
+  # Minutes the memory journal keeps a revision: 0 is twice the backup interval plus 60;
+  # under the interval plus 60 or the insert bound plus 60, it is raised to the larger.
+  # [live]
   # pg_payload_restore_horizon_minutes: 0
 
   # Memories one Postgres commit of a `namespace.restore` writes; each batch commits
@@ -6806,7 +6835,9 @@ settings:
   # the outbox (a row an erasure moved there, or one a claim deferred because the holder
   # it replaced may still insert it) is parked the same way (`postgres.parked_audits`),
   # and so is a knowledge document's row (`postgres.parked_knowledge_deliveries`) and a
-  # task event in loom.task_outbox (`postgres.backlog.task_outbox`). An unavailable
+  # task event in loom.task_outbox (`postgres.backlog.task_outbox`). A security mirror's
+  # row ClickHouse refused alone is parked still owed, so its org's reads of the mirror
+  # answer MIRROR_BEHIND (`postgres.parked_mirror_deliveries`). An unavailable
   # ClickHouse counts no attempt. Publish jobs have no attempts cap and are never
   # parked. [restart]
   # pg_delivery_max_attempts: 10

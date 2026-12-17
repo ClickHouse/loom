@@ -261,7 +261,9 @@ with the source's name and waits one hour, during which a namespace admin cancel
 document under a legal hold is deferred until the hold is released. Under the Postgres
 authority, where document TTLs are refused, it is how a source's documents are bounded
 ([source governance](../../architecture/source-governance.md),
-[document sources](../knowledge.md#retention-of-a-source)).
+[document sources](../knowledge.md#retention-of-a-source)). A recording source that
+follows the store also loses, the same way, the transcripts Zoom deleted
+([following Zoom's deletions](../knowledge.md#following-zooms-deletions)).
 
 Namespace `retention_days` never expires `audit_log` rows. Only
 `LOOM_RETENTION_AUDIT_LOG_DAYS` sets their deletion window; its default of 0 keeps them
@@ -529,7 +531,7 @@ checkpoint naming every step that `loom restore-carry apply` writes in a restore
 with the census time it carries: a run from it, while it is the saga's latest ledger row,
 writes the receipt and the completed row only and keeps the turns, and one that reads a
 completed row of the apply writes nothing. A build from migration
-`205_session_erasure.sql` to 262 wrote both after the ledger's rows and passed a failed
+`205_session_erasure.sql` to 263 wrote both after the ledger's rows and passed a failed
 write: [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
 holds session erasures from the last time such a build ran, or an older build ran after
 migration 205: a later build writes the start row of a session saga such a build
@@ -661,13 +663,17 @@ flowchart TD
   is kept first as a row with no identity (`agent`, `user_id` and `session_id` `'-'`,
   `actor` empty), so that job stays cancelled.
 - **Org-wide caches.** `loom.idempotency` (replayed responses) and `loom.embedding_cache`
-  (query vectors, never their text) carry the org but no namespace or end user, so an
-  erasure at either scope deletes all of the org's rows in both tables. The cost is cache
-  misses. The census counts `loom.idempotency` org-wide but not `loom.embedding_cache`,
+  (query vectors, never their text) carry the org but no end user, and a namespace only
+  on the stored answer of a call addressed by a row's id, which records the namespace
+  that held the row. An erasure at either scope deletes all of the org's rows in both
+  tables. The cost is cache misses. The census counts `loom.idempotency` org-wide but not `loom.embedding_cache`,
   which any search in the org refills; each replica's process cache of vectors expires
   within `LOOM_EMBEDDING_CACHE_TTL_S`.
 - **Mentor profiles.** Each server process keeps an agent's
   [mentor](../namespaces-and-sharing.md#the-mentor) profile for `LOOM_MENTOR_TTL_SECONDS`.
+  Beside it the process keeps, under the claims of each token that asked and the host its
+  request came in on, the profile as that token is told it (its repository count and its
+  `code.*` call counts), for the same time at most.
   A profile holds counts, hint codes and names from the server's configuration, never a
   memory key or a value, so no step clears it, and its counts stay until it is read again.
   `mentor.brief` names a key or a key prefix only from the request ledger, read at each
@@ -929,7 +935,8 @@ self-hosted replicated cluster, every replica its Replicated database lists, wha
 `LOOM_CH_CLUSTER` names; elsewhere, every server `LOOM_CH_CLUSTER` lists, such as ClickHouse
 Cloud's `default`. A server that does not answer, such as one restarting, is asked again
 every five seconds; one that still does not answer 90 minutes into the pass leaves its table
-masked, as a failed mask does.
+masked, as a failed mask does, or fails the whole pass when the read is one the pass opens
+with: the cluster, the masked tables and those with a mutation running.
 
 Once it has gone through its tables, the pass stamps `storage_clear_at` on the receipt of
 each erasure completed before it started whose rows have left every table the erasure's saga
@@ -953,6 +960,8 @@ pass also removes the rows the retired-version purge masked.
 `loom.erasure.compaction_overdue_seconds` reports the seconds past the interval since the
 start of the last pass in which no table's mask failed, and `LoomErasureCompactionBehind`
 fires past two hours ([alerts](../../operations/alerts.md#loomerasurecompactionbehind)).
+Until a pass has gone through its tables, the gauge counts from the worker's first look, so
+a pass that never gets through, such as one whose listing a replica refuses, fires it too.
 
 ### Abandoned sagas
 

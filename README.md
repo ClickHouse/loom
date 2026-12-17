@@ -27,8 +27,11 @@
   <a href="#what-loom-is-for">What Loom is for</a> ·
   <a href="#measured-results">Benchmarks</a> ·
   <a href="#get-started">Get started</a> ·
+  <a href="https://loom.clickhouse.com/docs/guides/compare-coding-agent-memory">Compare memory tools</a> ·
   <a href="https://loom.clickhouse.com/docs">Documentation</a>
 </p>
+
+> **This is not an officially supported ClickHouse product.** [Details](#support)
 
 <p align="center">
   <img src="./docs/assets/screenshots/memory-linked-code.webp" width="88%" alt="A memory's detail in the dashboard: its linked code, one definition current and one changed since a commit">
@@ -254,6 +257,17 @@ upgrades in place and keeps your `.env` settings.
 Keep single-user mode localhost-only. For shared access, follow the
 [team deployment guide](./docs/operations/deployment.md#identity-modes), including TLS.
 
+**Adoption telemetry is on by default.** A self-hosted server sends ClickHouse an
+adoption report for each completed 12-hour UTC window, plus activity snapshots every 30
+minutes: an installation UUID, the Loom, ClickHouse and Postgres versions and hosting
+labels, request and active-user counts, and the email domains of namespace contact
+addresses with their activity. That domain activity feeds the public
+[adoption page](https://loom.clickhouse.com/adoption). Full email addresses, names,
+customer content and credentials are not sent. To turn it off, add
+`LOOM_ADOPTION_TELEMETRY_ENABLED=false` to `~/.loom/.env` and recreate the server
+(`docker compose --project-directory "$HOME/.loom" up -d --force-recreate loom`).
+[What is sent and how to disable it](./docs/features/observability/telemetry.md#self-hosted-adoption).
+
 ### 2. Configure models and API keys
 
 **The stock installation boots without keys or network.** Storage, the dashboard,
@@ -405,5 +419,9 @@ For shared agent context, code intelligence and permissioned retrieval, start wi
 [Contributing](./CONTRIBUTING.md) · [Security reporting](./SECURITY.md) ·
 [`llms.txt`](https://loom.clickhouse.com/docs/llms.txt) ·
 [`llms-full.txt`](https://loom.clickhouse.com/docs/llms-full.txt)
+
+## Support
+
+This is not an officially supported ClickHouse product, and ClickHouse support does not cover it. It is provided on an "AS IS" basis, without warranty, under the [Apache License 2.0](./LICENSE); see Sections 7 (Disclaimer of Warranty) and 8 (Limitation of Liability). Bug reports and questions can be filed in [GitHub issues](https://github.com/ClickHouse/loom/issues); responses are not guaranteed. Report security issues as described in [SECURITY.md](./SECURITY.md).
 
 Apache-2.0 · [License](./LICENSE) · [Notice](./NOTICE)

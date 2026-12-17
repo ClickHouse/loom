@@ -6,9 +6,10 @@ Unfinished transcripts are retried until SETTLE_S, then on completed full listin
 or a full sync request. Off-host transcript links are refused.
 
 A full listing covers ZOOM_LISTING_DAYS; incremental listings reach SETTLE_S before
-the stamp. A recording no longer listed is never retired: absence is not a request
-to delete. An inaccessible meeting fails the turn while other ids can be written.
-Rate limits and refused credentials stop the turn.
+the stamp. A recording no longer listed is never retired, unless follow-the-store is
+on: then Loom asks Zoom about each stored transcript and removes those Zoom deleted
+(`store_check`, governance). An inaccessible meeting fails the turn while other ids can
+be written. Rate limits and refused credentials stop the turn.
 
 An instance is described before its transcript is read (`ZoomDiscussionSource`): its
 topic, its share link and its past participants when the token holds a participants

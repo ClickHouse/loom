@@ -935,7 +935,18 @@ memory the workers process has. The full index of such a tree takes about an hou
   entry's own `exclude` globs are never cut, so a path that must stay out belongs
   there.
 - **A failed apply** leaves its batch `failed` with the error;
-  `loom code scip-retry <batch_id>` resets it to pending.
+  `loom code scip-retry <batch_id>` resets it to pending, under either authority. Under the
+  Postgres authority an apply that Postgres or ClickHouse did not answer runs again after 2
+  minutes times its run's number, ahead of the namespace's later batches, and a third apply
+  a store does not answer fails with the store's answer. A batch whose apply stopped three
+  times before it ended (a lost lease, a store that did not answer, a pass too short for it,
+  a stopped process) fails with that reason. The retry starts the count again. A batch past
+  `LOOM_CODE_SCIP_MAX_BATCH_BYTES` is refused at its upload: to take a larger delta, raise
+  the setting and give the workers process about 20 times it in memory. A deployment's
+  first boot under the Postgres authority keeps the batches still pending and those that
+  failed; `code.scip_status` answers 404 for a batch applied before it. A kept batch past
+  the cap fails at its apply, naming it: raise the setting the same way, then run
+  `loom code scip-retry` on it.
 - **Manual and CI producers** live in `scripts/scip_harness/` (`run_delta.sh`,
   `run_typescript_delta.sh`, `run_python_delta.sh`, `run_go_monorepo_delta.sh`,
   `run_jvm_delta.sh`, `scip_to_delta.py`; see its README).
@@ -2200,6 +2211,9 @@ loom code coverage-import --namespace <namespace> --dry-run   # counts only, wri
 loom code coverage-import --namespace <namespace>
 LOOM_CODE_COVERAGE_IMPORT_ENABLED=true                         # then daily, in the workers
 ```
+
+The read follows a redirect only within the scheme, host and port of
+`LOOM_CODE_COVERAGE_SOURCE_URL`, so set the address that answers.
 
 ### Coverage freshness
 

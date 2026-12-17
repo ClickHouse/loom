@@ -32,11 +32,10 @@ class ProfileSetInput(_Identity):
     value: str
     # The section's size cap, measured on the JSON-encoded value; a longer value is a 422.
     char_limit: int = DEFAULT_CHAR_LIMIT
-    # Where the section came from; a trace starting with `memory.delete_version:`,
-    # `copy_rule:`, `correction:`, `amend:` or `restore-carry:` is refused (markers only
-    # the server writes). A worker that folds facts with an LLM
-    # writes "profile.fold:<label>:<memory ids>" so provenance classes the row `derived`;
-    # a client writing a persona leaves it empty (`asserted`).
+    # Where the section came from; the prefixes memory.set refuses, which only the server
+    # writes, are refused. A worker that folds facts with an LLM writes
+    # "profile.fold:<label>:<memory ids>" so provenance classes the row `derived`; a
+    # client writing a persona leaves it empty (`asserted`).
     source_trace: str = ""
     # Require this content hash, or 'absent' for no unexpired section under the exact
     # identity (concrete agent required); mismatch is 409, empty skips checking.

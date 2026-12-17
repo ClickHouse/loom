@@ -205,6 +205,12 @@ P_ALLOWED: tuple[Allowed, ...] = (
         ],
         _HEADS,
     ),
+    # A thread read's conversation retention window.
+    *_allowed(
+        ("conversation.get",),
+        _seq("knowledge.app.conversations.handle_conversation_get", "namespaces", "org_retention"),
+        _SETTINGS,
+    ),
     # Reads a process caches: namespace kinds, retention stamps, capture consent and a
     # caller's aliases.
     *_allowed(
@@ -405,15 +411,26 @@ P_KEPT: tuple[Kept, ...] = (
         _seq("knowledge.app.link_effects.plan_links", "document_links"),
         _CH_ROWS,
     ),
-    # A restored page's parse record, and the episodes its delete closed.
+    # A restored page's parse record, the episodes its delete closed and the rests_on
+    # edges it ended.
     *_kept(
         ("knowledge.restore",),
         [
             *_seq("knowledge.app.anchoring._held_record", "document_parses"),
-            *_seq("knowledge.app.anchoring.revive", "document_marks"),
+            *_seq("knowledge.app.anchoring.revive", "document_links", "document_marks"),
         ],
         _CH_ROWS,
     ),
+    # The address's privacy-removal records: a restore answers `purged` for a document a
+    # removal took.
+    *_kept(
+        ("knowledge.restore",),
+        _seq("knowledge.store.document_removals._by_hashes", "document_removals"),
+        _CH_ROWS,
+    ),
+    # The edges of the decisions the cascade retired with the document, which a restore
+    # brings back.
+    *_kept(("knowledge.restore",), ["final:decision_sources"], _CH_FINAL),
     # The namespace's anchor rules, read by a parse, and the review rules a read words
     # protection from: a reader's read of the rules is not sequential.
     *_kept(("knowledge.add", "knowledge.get"), ["final:document_rules"], _CH_FINAL),
@@ -425,15 +442,23 @@ P_KEPT: tuple[Kept, ...] = (
     ),
     # The operator edges of the rows a read serves, read for their upstream notes.
     *_kept(("memory.get", "memory.search"), ["final:operator_edges"], _CH_FINAL),
+    # A thread's turns, their embeddings and the evidence its window reads; its head comes
+    # from Postgres.
+    *_kept(
+        ("conversation.get",),
+        _seq(
+            "knowledge.app.conversations.handle_conversation_get",
+            "conversation_embeddings",
+            "conversations",
+            "memory_evidence",
+        ),
+        _CH_ROWS,
+    ),
     # A search's nearest memory and session-summary vectors, the code links of its hits, and
-    # the shared definitions, entity names and queued extractions it scans.
+    # the shared definitions and entity names it scans.
     *_kept(("memory.search",), ["final:memory_embeddings", "final:session_summaries"], _VECTORS),
     *_kept(("memory.search",), ["final:memory_code_links"], _CH_FINAL),
-    *_kept(
-        ("memory.search",),
-        ["final:shared", "final:entity_summaries", "final:memory_extraction_queue"],
-        _SCAN,
-    ),
+    *_kept(("memory.search",), ["final:shared", "final:entity_summaries"], _SCAN),
     # The memories a user's correction contradicts, an events table of ClickHouse; a process
     # caches the read for a namespace, so the search that finds it cold sends it.
     *_kept(
@@ -478,7 +503,6 @@ P_KEPT: tuple[Kept, ...] = (
             "memory_chunks",
             "memory_code_links",
             "memory_embeddings",
-            "memory_extraction_queue",
             "memory_reinforcement",
             "memory_user_corrections",
             "session_summaries",
@@ -562,6 +586,8 @@ P_KEPT: tuple[Kept, ...] = (
                 "document_rules",
             ),
             *_seq("erasure.store.steps_lineage._scrub", "decision_sources", "documents"),
+            # the legal holds the steps work beside
+            *_seq("erasure.store.steps_held._read", "legal_holds"),
             *_seq("erasure.store.steps_discussion_turns._user_keys", "discussion_turns"),
             *_seq(
                 "erasure.store.steps_living_documents._user_keys",
@@ -579,6 +605,7 @@ P_KEPT: tuple[Kept, ...] = (
             *_seq(
                 "erasure.store.steps_living_documents._delete_user_links", "document_link_targets"
             ),
+            *_seq("erasure.store.steps_living_documents.resting_pages_by_user", "document_links"),
             *_seq("erasure.store.steps_memory._delete_user_spend", "agent_spend_hourly"),
             *_seq("erasure.store.steps_memory._delete_suggestion_versions", "memory_suggestions"),
             *_seq("erasure.store.steps_memory._scrub_link_cursors", "code_index_state"),
@@ -592,6 +619,22 @@ P_KEPT: tuple[Kept, ...] = (
             *_seq("erasure.store.steps_memory.erase_blobs_by_user", "blob_uploads"),
         ],
         _ERASE,
+    ),
+    # Whether every replica reads the decision links (`decision_gate.links_open`), which a
+    # parse, a read of a document's anchors and the anchor reconcile ask, cached 30 s a
+    # process: the replicas' heartbeats, and the schema version each runs, are KeeperMap
+    # rows in both modes.
+    *_kept(
+        (
+            "knowledge.add",
+            "knowledge.get",
+            "knowledge.delete",
+            "knowledge.restore",
+            "erasure.request.user_id",
+        ),
+        ["keeper:instances"],
+        "a rolling-upgrade gate's read of the replicas' heartbeats",
+        sent_by="some_request",
     ),
 )
 

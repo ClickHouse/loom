@@ -1,10 +1,13 @@
 """The one-time steps of a deployment's first boot under the Postgres authority. A step
 carries the rows still owed of a table a full-stop release moved from ClickHouse to
 Postgres: it copies them a page at a time and then empties the ClickHouse table or leaves
-its rows frozen, or carries them its own way in one page call. `loom.mode_step_passes`
-records each step (`boot.carry_moved_queues` runs them). Why a step is sound and what
-holds the erasure sagas back while one runs: docs/architecture/storage-layout.md, "How a
-table moves".
+its rows frozen, or carries them its own way in one page call. A step that copies by pages
+leaves out the rows of each erasure saga not completed, unless it orders itself against
+erasure another way or says why it copies them, and its clear spares them while that
+saga's ClickHouse step for the table still runs under the Postgres authority, unless the
+rows expire on their own. `loom.mode_step_passes` records each step
+(`boot.carry_moved_queues` runs them). Why a step is sound and what holds the erasure sagas
+back while one runs: docs/architecture/storage-layout.md, "How a table moves".
 """
 
 from __future__ import annotations
@@ -20,11 +23,11 @@ log = logging.getLogger("loom.mode_steps")
 
 
 class Page(NamedTuple):
-    """One page of a step: `insert(conn)` runs in the transaction that advances the
-    cursor and returns the rows it inserted; `last` is the last key the page read, which
-    must be JSON (a tuple comes back as a list), or None once nothing is left. A page
-    with no key ends the step, and its insert, if any, may run again after a stop, so it
-    inserts nothing twice (`ON CONFLICT DO NOTHING`)."""
+    """One page of a step: `insert(conn)` runs in the transaction that advances the cursor
+    and returns the rows it inserted; `last` is the last key the page read, which must be
+    JSON that jsonb stores (a tuple comes back as a list, and no text may hold a NUL), or
+    None once nothing is left. A page with no key ends the step, and its insert, if any, may
+    run again after a stop, so it inserts nothing twice (`ON CONFLICT DO NOTHING`)."""
 
     insert: Callable[[Any], Awaitable[int]] | None
     last: Any
@@ -32,7 +35,8 @@ class Page(NamedTuple):
 
 class Step(NamedTuple):
     """What a step does: `page(after)` reads the page past the key `after` (None at the
-    start), and `clear()` submits the deletes of the ClickHouse tables the pages read."""
+    start), and `clear()`, if the step has one, submits the deletes of the ClickHouse tables
+    the pages read."""
 
     page: Callable[[Any], Awaitable[Page]]
     clear: Callable[[], Awaitable[None]] | None = None
@@ -85,6 +89,23 @@ async def run_once(name: str, step: Step) -> int:
     else:
         log.info("one-time step %s passed", name)
     return copied
+
+
+class StepOpen(RuntimeError):
+    """A table a one-time step moves to Postgres was reached before the step passed."""
+
+    def __init__(self, step: str) -> None:
+        super().__init__(
+            f"the first Postgres-mode boot has not passed its one-time step {step}: start a "
+            "server of this build or run `loom migrate`, then try again"
+        )
+
+
+async def require_passed(step: str) -> None:
+    """Raise StepOpen until `step` has passed, for code a command runs on the table the step
+    copies: one record read."""
+    if await open_steps([step]):
+        raise StepOpen(step)
 
 
 async def open_steps(steps: Sequence[str]) -> list[str]:

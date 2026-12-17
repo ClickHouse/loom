@@ -686,6 +686,43 @@ async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
     await B.left_titled_threads(ORG, NS, writers, "imp_0123456789abcdef", threads=10, ch=ch)
 
 
+async def _thread_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The ClickHouse statements of the Postgres authority's thread heads: the titler's
+    opening turns and live-turn read, the untitle's and the retention walk's live-turn
+    read, the undo's left-titled scan, the boot copy's count and page, the export's read of
+    stamped rows and the rebuild's DDL. Postgres answers no row."""
+    from unittest import mock
+
+    from server.core import pg
+    from server.erasure.store import exports as erasure_exports
+    from server.knowledge.app import thread_rebuild
+    from server.knowledge.store import conversation_batches as B
+    from server.knowledge.store import pg_threads
+    from server.knowledge.store import thread_turns as T
+
+    by_user = c["by_user"]
+    await T.opening_turns(ORG, NS, "t1", limit=6, ch=ch)
+    await T.has_live_turn(ORG, NS, "t1", user_id="u1" if by_user else "-", ch=ch)
+    await T.live_threads(ORG, NS, ["t1", "t2"], ch=ch)
+    writers = ["human:a@x.io", "process:tok"]
+    await B.left_titled_or_pending(
+        ORG, NS, writers, "imp_0123456789abcdef", pending=["t1"], after="t0", threads=10, ch=ch
+    )
+    await T.thread_row_count(ch=ch)
+    await T.copy_page((ORG, NS, "t1"), 5000, ch=ch)
+    no_rows = mock.AsyncMock(return_value=[])
+    with (
+        mock.patch.object(pg, "fetch", no_rows),
+        mock.patch.object(pg_threads, "copy_ended", mock.AsyncMock(return_value=True)),
+        mock.patch.object(pg_threads, "projected_page", no_rows),
+    ):
+        scope, value = ("user_id", "u1") if by_user else ("namespace", NS)
+        await erasure_exports.export_conversation_thread_heads(
+            ORG, scope, value, include_tombstoned=True, limit=100, ch=ch
+        )
+        await thread_rebuild.rebuild(ch)
+
+
 # A tombstoned message, so the writer's re-check tombstones its embedding.
 _CONVERSATION_ROWS = rows_by_substring({"max(tombstoned_at) AS gone": [{"n": 1, "gone": _DT}]})
 
@@ -1094,6 +1131,7 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await B.tombstone_pattern(_UUID, _DT, ch=ch)
     await W.blacklist_updated_at(ch=ch)
     await W.last_writes(ORG, [NS, "n2"], ch=ch)
+    await W.last_writes(ORG, [NS, "n2"], planes=("memory", "record"), ch=ch)
     await L.delete_procedure_runs_by_key(ORG, NS, "k1", ch=ch)
     await R.delete_llm_response_cache_by_key(ORG, "k1", ch=ch)
     await R.delete_ask_precedents_by_key(ORG, "k1", ch=ch)
@@ -2643,6 +2681,24 @@ async def _source_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
     await gov.deferred_rule_removals(ORG, [NS, "n2"], ch=ch)
 
 
+async def _store_check(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Every statement of a recording source's store check: its state rows read and
+    written, the worker's deployment-wide discovery of following sources and of every
+    state row, and the stored transcripts a slice asks Zoom about (a page after a cursor,
+    within the recent window and over every transcript, then the retry list's addresses)."""
+    from server.knowledge.store import source_controls as controls
+    from server.knowledge.store import store_check as store
+
+    tag = "source:calls"
+    await store.read_checks(ORG, NS, ["calls", "decks"], ch=ch)
+    await store.write_checks(ORG, NS, {"calls": store.StoredCheck(_UUID, "{}")}, ch=ch)
+    await controls.following_sources(ch=ch)
+    await store.check_rows(ch=ch)
+    await store.stored_transcripts(ORG, NS, tag, after="zoom://rec/1", recent_after=_DT, ch=ch)
+    await store.stored_transcripts(ORG, NS, tag, after="", recent_after=None, ch=ch)
+    await store.transcripts_at(ORG, NS, tag, ["zoom://rec/1", "zoom://rec/2"], ch=ch)
+
+
 async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every statement of `server.knowledge.store.legal_holds`: a namespace's active holds
     (and those of several namespaces), their count and the namespaces holding one, a page
@@ -3615,6 +3671,7 @@ def cases() -> list[Case]:
             rows=versioned,
         )
     )
+    out.append(Case("store_check", "server.knowledge.store.store_check", _store_check, {}))
     out.append(
         Case(
             "source_rules",
@@ -3722,6 +3779,12 @@ def cases() -> list[Case]:
             _conversations,
             {"filters": (False, True)},
             rows=_CONVERSATION_ROWS,
+        ),
+        Case(
+            "conversation_thread_heads",
+            "server.knowledge.store.thread_turns",
+            _thread_heads,
+            {"by_user": (False, True)},
         ),
         Case(
             "conversation_save_logged_turn",

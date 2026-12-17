@@ -4682,6 +4682,7 @@
                 "retention_days",
                 "retention_scope",
                 "rule_json",
+                "follow_store",
                 "dry_run",
                 "no_mining",
                 "backfill_days",
@@ -4973,6 +4974,21 @@
                "required": false,
                "help": "An exclusion rule in force before the first sync pass, as JSON: {\"kind\": \"title_contains\", \"value\": {\"text\": \"[privileged]\"}}; repeat for more; default none",
                "metavar": "R"
+              },
+              {
+               "option_strings": [
+                "--follow-store"
+               ],
+               "dest": "follow_store",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "recording: delete Loom's copies of transcripts Zoom deletes, from the first sync pass; default off",
+               "metavar": null
               },
               {
                "option_strings": [
@@ -14985,7 +15001,7 @@
        "choices_help": [
         {
          "dest": "release",
-         "help": "Make parked deliveries due again with their attempts at 0, once what refused them is fixed. Leaves out those whose payload was cleared. Dry run by default.",
+         "help": "Make parked deliveries due again with their attempts at 0, once what refused them is fixed. Leaves out those whose payload was cleared. Without --namespace, parked security mirror deliveries too. Dry run by default.",
          "metavar": "release"
         }
        ]
@@ -27998,13 +28014,13 @@
        ],
        "dest": "agent",
        "action": "_StoreAction",
-       "default": "cli",
+       "default": "*",
        "const": null,
        "choices": null,
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Agent identifier sent with the search (default cli).",
+       "help": "only this agent's memories (default: every agent's)",
        "metavar": null
       },
       {
@@ -46395,7 +46411,7 @@
     "sources": {
      "prog": "loom sources",
      "usage": null,
-     "description": "`loom sources`: one source's retention and exclusion rules, read, previewed, confirmed\nand cancelled, a Zoom source's recording links turned on or off, and a Slack source's\nopt-out reaction set or cleared.\n\n  loom sources show --namespace legal --name board-calls\n  loom sources retention --namespace legal --name board-calls --retention-days 30 --dry-run\n  loom sources retention --namespace legal --name board-calls --cancel-pending pc_31\n  loom sources rules add --namespace legal --name board-calls --title-contains '[privileged]' \\\n      --dry-run\n  loom sources rules cancel --namespace legal --name board-calls --cancel-pending pc_32\n  loom sources links --namespace legal --name board-calls --on\n  loom sources optout-reaction --namespace eng --name eng-chat --reaction no_entry_sign \\\n      --confirm eng-chat\n\nSigns in with the `loom login` session (pip install clickhouse-loom). `show` prints what the\ncaller may read of the source; every other command needs a namespace admin. A change that\ndeletes stored documents is previewed first and confirmed with the source's name and the\npreview's hash; turning recording links on and setting an opt-out reaction are confirmed\nwith the source's name. Adding a\nsource, its items or channels, and letting an excluded document back in are the server\nCLI's `loom knowledge source` (in the server package and image; it reaches a remote server\nwith --server-url and a minted token).\n",
+     "description": "`loom sources`: one source's retention and exclusion rules, read, previewed, confirmed\nand cancelled, a Zoom source's recording links turned on or off, and a Slack source's\nopt-out reaction set or cleared.\n\n  loom sources show --namespace legal --name board-calls\n  loom sources retention --namespace legal --name board-calls --retention-days 30 --dry-run\n  loom sources retention --namespace legal --name board-calls --cancel-pending pc_31\n  loom sources retention --namespace legal --name board-calls --check-store\n  loom sources rules add --namespace legal --name board-calls --title-contains '[privileged]' \\\n      --dry-run\n  loom sources rules cancel --namespace legal --name board-calls --cancel-pending pc_32\n  loom sources links --namespace legal --name board-calls --on\n  loom sources optout-reaction --namespace eng --name eng-chat --reaction no_entry_sign \\\n      --confirm eng-chat\n\nSigns in with the `loom login` session (pip install clickhouse-loom). `show` prints what the\ncaller may read of the source; every other command needs a namespace admin. A change that\ndeletes stored documents is previewed first and confirmed with the source's name and the\npreview's hash; turning recording links on and setting an opt-out reaction are confirmed\nwith the source's name. Adding a\nsource, its items or channels, and letting an excluded document back in are the server\nCLI's `loom knowledge source` (in the server package and image; it reaches a remote server\nwith --server-url and a minted token).\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -46451,7 +46467,7 @@
         "retention": {
          "prog": "loom sources retention",
          "usage": null,
-         "description": "Change one source's retention: how many days after its own time (a meeting's start, a\ndocument's last change) each document is deleted for good, and what that reaches\n(knowledge.source.set_retention). Only what is given changes. A change that deletes stored\ndocuments is previewed first: at a terminal without --preview-sha256 the command previews,\nprints the counts and asks for the source's name; elsewhere --dry-run prints the counts and\nthe exact command that applies them, with the full hash. A confirmed deletion waits one hour;\nstop it with --cancel-pending and the id it printed. Needs a namespace admin. Exit 0 when\nthe change was applied, made pending, cancelled or previewed; 1 when the server refused it\n(the counts changed since the preview, a change already waits, a missing confirm), does not\nsupport it yet, or did not answer; 2 for flags that do not go together.\n\n  loom sources retention --namespace legal --name board-calls --retention-days 30 --dry-run\n  loom sources retention --namespace legal --name board-calls --retention-days 30 \\\n      --confirm board-calls --preview-sha256 <hash>\n  loom sources retention --namespace legal --name board-calls --cancel-pending pc_31\n  loom sources retention --namespace legal --name board-calls --no-retention\n",
+         "description": "Change one source's retention: how many days after its own time (a meeting's start, a\ndocument's last change) each document is deleted for good, and what that reaches\n(knowledge.source.set_retention). Only what is given changes. A change that deletes stored\ndocuments is previewed first: at a terminal without --preview-sha256 the command previews,\nprints the counts and asks for the source's name; elsewhere --dry-run prints the counts and\nthe exact command that applies them, with the full hash. A confirmed deletion waits one hour;\nstop it with --cancel-pending and the id it printed. --follow-store deletes the transcripts\nZoom has deleted, once a Zoom check (--check-store) has finished. Needs a namespace admin.\nExit 0 when the change was applied, made pending, cancelled or previewed, or the check\nstarted; 1 when the server refused it (the counts changed since the preview, a change\nalready waits, a missing confirm, no finished check), does not support it yet, or did not\nanswer; 2 for flags that do not go together.\n\n  loom sources retention --namespace legal --name board-calls --retention-days 30 --dry-run\n  loom sources retention --namespace legal --name board-calls --retention-days 30 \\\n      --confirm board-calls --preview-sha256 <hash>\n  loom sources retention --namespace legal --name board-calls --cancel-pending pc_31\n  loom sources retention --namespace legal --name board-calls --no-retention\n  loom sources retention --namespace legal --name board-calls --check-store\n  loom sources retention --namespace legal --name board-calls --follow-store --dry-run\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -46480,7 +46496,10 @@
             "dry_run",
             "confirm",
             "preview_sha256",
-            "cancel_pending"
+            "cancel_pending",
+            "follow_store",
+            "follow_store",
+            "check_store"
            ]
           }
          ],
@@ -46490,6 +46509,13 @@
            "dests": [
             "retention_days",
             "no_retention"
+           ]
+          },
+          {
+           "required": false,
+           "dests": [
+            "follow_store",
+            "follow_store"
            ]
           }
          ],
@@ -46707,6 +46733,51 @@
            "required": false,
            "help": "stop the pending deletion with this id; send it alone",
            "metavar": "ID"
+          },
+          {
+           "option_strings": [
+            "--follow-store"
+           ],
+           "dest": "follow_store",
+           "action": "_StoreConstAction",
+           "default": null,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Zoom sources: delete the transcripts Zoom has deleted, once a Zoom check has finished",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--no-follow-store"
+           ],
+           "dest": "follow_store",
+           "action": "_StoreConstAction",
+           "default": null,
+           "const": false,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Zoom sources: keep transcripts Zoom deleted",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--check-store"
+           ],
+           "dest": "check_store",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Zoom sources: start a Zoom check of every stored transcript; send it alone",
+           "metavar": null
           }
          ]
         },
@@ -66706,12 +66777,12 @@
     },
     {
      "dest": "secrets",
-     "help": "Credentials and signing keys stored sealed in ClickHouse.",
+     "help": "Credentials and signing keys stored sealed in the deployment's stores.",
      "metavar": "secrets"
     },
     {
      "dest": "signing-key",
-     "help": "The token signing keys beside LOOM_JWT_SECRET, kept in ClickHouse.",
+     "help": "The token signing keys beside LOOM_JWT_SECRET, kept in ClickHouse (in Postgres under the Postgres authority).",
      "metavar": "signing-key"
     },
     {
@@ -66721,7 +66792,7 @@
     },
     {
      "dest": "deliveries",
-     "help": "Memory deliveries in Postgres mode.",
+     "help": "Memory and mirror deliveries in Postgres mode.",
      "metavar": "deliveries"
     },
     {

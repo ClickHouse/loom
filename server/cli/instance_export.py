@@ -13,7 +13,6 @@ the accounts table: it is written with owner-only permissions.
 
 from __future__ import annotations
 
-import json
 from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,6 +21,7 @@ from typing import Any
 from server.auth.revocation import SCIM_PREFIX
 from server.cli.instance_bundle import BundleWriter, TransferRefused
 from server.core.ch import sequential_reads
+from server.core.ch_stream import stream_rows
 from server.core.grant_sql import LIVE_GRANT
 from server.core.shielded import in_thread
 from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
@@ -64,35 +64,6 @@ _RESYNCED = (
     "FROM loom.knowledge_sources FINAL WHERE org IN {orgs:Array(String)} "
     "AND (active OR pending_delete)))"
 )
-_STREAM_SETTINGS = {
-    "max_execution_time": 0,
-    # UTC with its zone: a plain DateTime would read in the source server's time zone.
-    "date_time_output_format": "iso",
-    "output_format_json_quote_64bit_integers": 0,
-    "output_format_json_named_tuples_as_objects": 0,
-}
-
-
-async def stream_rows(
-    ch: Any, sql: str, params: dict[str, Any], *, settings: dict[str, Any] | None = None
-) -> AsyncIterator[dict[str, Any]]:
-    """A SELECT's rows one at a time off one streamed JSONEachRow response: a table of
-    millions of rows is read once, never paged and never held, with no time limit. A
-    short keyed lookup takes `ch.query_all` and its limits instead."""
-    buf = bytearray()
-    async with ch.raw_stream(
-        f"{sql}\nFORMAT JSONEachRow", params, settings={**_STREAM_SETTINGS, **(settings or {})}
-    ) as stream:
-        async for chunk in stream:
-            buf += chunk
-            start = 0
-            while (end := buf.find(b"\n", start)) >= 0:
-                if end > start:
-                    yield json.loads(buf[start:end])
-                start = end + 1
-            del buf[:start]
-    if buf.strip():
-        yield json.loads(buf)
 
 
 async def _deployment_id(ch: Any) -> str:
@@ -646,12 +617,22 @@ async def _left_behind(
         f"WHERE {scope} AND active AND NOT pending_delete",
         params=p,
     )
+    from server.core import pg
+    from server.memory.store import pg_working_memory
+
+    # Under the Postgres authority the working-memory blocks are Postgres's.
+    moved = {"working_memory"} if pg.enabled() else set()
     legs = " UNION ALL ".join(
         f"SELECT '{kind}' AS kind, org, namespace, count() AS n FROM {table} "
         f"WHERE {scope} AND {live.replace(_SCOPE, scope)} GROUP BY org, namespace"
         for kind, table, live in _LEFT_BEHIND
+        if kind not in moved
     )
     rows = await ch.query_all(f"SELECT * FROM ({legs}) ORDER BY kind, org, namespace", params=p)
+    if moved:
+        blocks = await pg_working_memory.counts(orgs, None if only is None else keys)
+        rows += [{"kind": "working_memory", **r} for r in blocks]
+        rows.sort(key=lambda r: (r["kind"], r["org"], r["namespace"]))
     return {"code_repos": repos, "knowledge_sources": to_register, "rows": rows}
 
 

@@ -219,7 +219,7 @@ SESSION_CARRIED_STEPS = frozenset(
 # The first schema whose builds write a session saga's audit rows before its ledger rows,
 # failing the request, or the saga, when one is not written (`begin_erasure`,
 # `audit.receipt`).
-SESSION_RECEIPTS_MIGRATION = 263  # tests/unit/test_erasure_session_scope.py ties it to the file
+SESSION_RECEIPTS_MIGRATION = 264  # tests/unit/test_erasure_session_scope.py ties it to the file
 
 
 def audit_actor(row: Mapping[str, Any]) -> str:
@@ -1416,9 +1416,9 @@ async def _saga_session(
     row: RequestRow,
     verify: dict[str, Any],
 ) -> list[_ErasureStepResult]:
-    """One session's raw turns and thread: its steps, the Postgres authority's own only
-    under that authority, then the census. No external backend holds a session's turns
-    (`SESSION_STEPS`)."""
+    """One session's raw turns, thread and extraction jobs: its steps, the Postgres
+    authority's own only under that authority, then the census. No external backend holds
+    a session's turns (`SESSION_STEPS`)."""
     session = parse_session_scope(scope_value)
     results: list[_ErasureStepResult] = []
 

@@ -4163,7 +4163,7 @@ def test_a_key_moved_to_a_live_row_is_kept_through_its_redacted_tombstone(
     deleted since, and k9 was a duplicate the writer deleted, whose version below names
     the same canonical: their redactions have no head that serves the text, and scrub a
     copy's."""
-    from server.cli import instance_export
+    from server.core import ch_stream
     from server.memory.domain.redaction_lineage import REDACTED_VALUE
     from tests.unit import clickhouse_local
 
@@ -4171,7 +4171,7 @@ def test_a_key_moved_to_a_live_row_is_kept_through_its_redacted_tombstone(
         for row in await ch.query_all(sql, params=params):
             yield row
 
-    monkeypatch.setattr(instance_export, "stream_rows", stream)
+    monkeypatch.setattr(ch_stream, "stream_rows", stream)
     s, dest = "a" * 64, str(uuid.UUID(int=66))
     hop, last, gone = str(uuid.UUID(int=67)), str(uuid.UUID(int=68)), str(uuid.UUID(int=69))
     m7, m8, m9 = (str(uuid.UUID(int=i)) for i in (77, 78, 79))

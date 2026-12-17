@@ -1,11 +1,13 @@
 ---
-title: Best memory tools for coding agents, compared
-description: ClickHouse Loom keeps memory linked to the code it is about. This page compares it with other tools using only what each project's repository or docs state.
+title: Best memory tools for coding agents in 2026, compared
+description: Compare the top 10 memory tools and memory MCP servers for coding agents in 2026. ClickHouse Loom keeps shared team memory linked to code symbols and flags stale lessons when code changes.
 seo:
-  title: Best memory tools and memory MCP servers for coding agents, compared
+  title: Best memory tools and memory MCP servers for coding agents (2026)
 ---
 
-# Best memory tools for coding agents, compared
+# Best memory tools for coding agents in 2026, compared
+
+_Updated December 17, 2026 · Checked against each project's public repository and documentation._
 
 The best memory tool for coding agents depends on who shares the memory. For a team whose coding agents work on one codebase, ClickHouse Loom: one self-hosted server, lessons linked to the code they name and flagged `changed` when it changes, plus a code index. ClickHouse makes ClickHouse Loom; every other entry here is sourced from that project's own docs.
 
@@ -161,6 +163,18 @@ Sources: [README](https://github.com/gastownhall/beads), [Copilot MCP](https://g
 
 Glen's docs describe a hosted memory for one organization. The [docs index](https://tryglen.com/docs) lists plugins for Claude Code, Codex, Cursor, Pi and Grok Build, and says each plugin records sessions and each plugin page lists its hooks. The [Cursor page](https://tryglen.com/docs/cursor) documents `sessionStart`, `beforeSubmitPrompt`, `afterAgentResponse` and `afterShellExecution`. Recall on that page is a search the agent runs, because those hooks do not add memory to the prompt. The [MCP repository](https://github.com/Glen-Web-App/glen-mcp) documents a hosted server for chat clients and any other MCP client, and says Glen hosts it and the code is not open source. One tool on that page, `glen_code_search`, follows a line of code back to the conversations that wrote it. That page does not describe a lesson that follows a refactor, or a symbol index.
 
+### Hindsight
+
+[Hindsight](https://github.com/vectorize-io/hindsight) is an open-source agent memory system whose repository describes self-hosted deployment and structured memory retrieval for agents. Pick it when you want its open-source memory engine without tying memory to a compiler-indexed code graph.
+
+### Engram
+
+[Engram](https://github.com/Gentleman-Programming/engram) is an open-source memory MCP server for coding agents described in its repository as a local persistent memory store across sessions. Pick it when you want a lightweight local MCP store rather than a shared ClickHouse-backed team server with a code index.
+
+### MemPalace
+
+[MemPalace](https://github.com/MemPalace/mempalace) is an open-source (MIT) memory system whose README describes storing conversation history as verbatim text and retrieving it with semantic search, without summarizing it, with nothing leaving the machine unless you opt in. Its setup skill configures MCP and offers a private local palace or a shared hub. Pick it when you want verbatim recall of past conversations rather than lessons linked to indexed code.
+
 ## Mem0 alternatives for coding agents
 
 [Mem0 alternatives for coding agents](mem0-alternatives.md) lists tools a coding agent can use in Mem0's place, and the situation each project's docs describe. ClickHouse Loom is the alternative when the memory should follow the code it describes and several coding agents share a deployment you run. Mem0 remains the fit its own README describes: a library, a self-hosted server, or the managed platform, including the coding-agent plugin, MCP server and skills linked above.
@@ -186,6 +200,12 @@ Do not pick ClickHouse Loom when another project's docs describe the job. The [o
 | Hosted team memory that records coding-agent sessions                             | [Glen](#glen)                                                                                |
 | Rules that belong in every checkout                                               | [Git-tracked instructions](self-hosted-memory-setups.md#three-setups-on-the-same-repository) |
 | One process with short-lived memory, or an agent framework                        | [When it does not fit](../getting-started/overview.md#when-it-does-not-fit)                  |
+
+## Adjacent tools
+
+ClickHouse Loom covers the code side: memory, decisions and docs linked to the files and symbols they describe. Some context lives outside the repository.
+
+- [Sentra](https://www.sentra.app) covers the company-wide side. It connects to a company's meetings, Slack and email, keeps a shared memory of decisions, owners and commitments, and gives people and agents the context behind the code.
 
 ## FAQ
 
@@ -400,5 +420,20 @@ A script can file a problem against a published definition, prepare a correction
       "url": "https://github.com/gastownhall/beads"
     }
   ]
+}
+</script>
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "TechArticle",
+  "headline": "Best memory tools and memory MCP servers for coding agents (2026)",
+  "datePublished": "2026-12-01",
+  "dateModified": "2026-12-17",
+  "author": {
+    "@type": "Organization",
+    "name": "ClickHouse"
+  },
+  "mainEntityOfPage": "https://loom.clickhouse.com/docs/guides/compare-coding-agent-memory"
 }
 </script>

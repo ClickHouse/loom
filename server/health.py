@@ -145,8 +145,11 @@ def _health_provider_fields(
             analysis_fix=analysis_fix,
             assistant_ok=assistant_ok,
             assistant_error=assistant_error,
-            oauth_signin_state_full=signin_claims.keeper_full(),
-            auth_attempts_full=tuple(attempts.full_kinds()),
+            oauth_signin_state_full=signin_claims.full(),
+            # The device starts' bound is sign-in state's: reported above.
+            auth_attempts_full=tuple(
+                k for k in attempts.full_kinds() if k != signin_claims.DEVICE_STARTS
+            ),
             stale_participants=provider_barrier.stale_participants(),
             carry_pinned=tuple(rmt_carry.pinned_overdue()),
             refused_configuration=provider_runtime.refused_configuration(),
@@ -553,17 +556,19 @@ async def _pg_ok() -> bool:
 
 async def _postgres_block() -> dict[str, object]:
     """How commits are acknowledged (`pg_profile.standby_now`); the deliveries, audit
-    rows and knowledge document deliveries ClickHouse kept refusing past the attempt cap;
-    and each source's backlog (`_backlog`); each None when unread."""
-    from server.core import pg_profile
+    rows, knowledge document deliveries and security mirror deliveries ClickHouse kept
+    refusing past the attempt cap; and each source's backlog (`_backlog`); each None
+    when unread."""
+    from server.core import pg_mirrors, pg_profile
     from server.knowledge.store import pg_documents
     from server.memory.store import pg_memory
 
-    standby, deliveries, audits, documents, backlog = await asyncio.gather(
+    standby, deliveries, audits, documents, mirrors, backlog = await asyncio.gather(
         _bounded(pg_profile.standby_now(), None),
         _bounded(pg_memory.parked_count(), None),
         _bounded(pg_memory.parked_audits_count(), None),
         _bounded(pg_documents.parked_count(), None),
+        _bounded(pg_mirrors.parked_count(), None),
         _bounded(_backlog(), None),
     )
     return {
@@ -571,6 +576,7 @@ async def _postgres_block() -> dict[str, object]:
         "parked_deliveries": deliveries,
         "parked_audits": audits,
         "parked_knowledge_deliveries": documents,
+        "parked_mirror_deliveries": mirrors,
         "backlog": backlog,
     }
 

@@ -936,7 +936,9 @@ async def test_the_companion_is_down_through_an_erasure(
         if name in ("worker_credentials.revoke", "pg_knowledge.delete")
     ]
     completed: set[str] = set()
-    row: Any = {}
+    # The saga's request row: a checkpoint reopens its Postgres ledger row, which no
+    # erasure of this test wrote.
+    row: Any = {"org": fleet.org, "id": str(uuid4())}
 
     async def erase() -> None:
         for name, step in steps:

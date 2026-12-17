@@ -10,6 +10,7 @@ import dataclasses
 import io
 import json
 import shlex
+import time
 from typing import Any
 
 import httpx
@@ -743,7 +744,16 @@ def test_forms_names_each_field_with_how_to_write_it() -> None:
     assert search["alpha"] == FieldForm("alpha", "float", False, "float", False, ())
     assert search["explain"] == FieldForm("explain", "bool", False, "bool", False, ())
     assert search["tags"] == FieldForm("tags", "text", True, "list[str]", False, ())
-    kinds = ("semantic", "procedural", "preference", "reflection", "decision")
+    kinds = (
+        "semantic",
+        "procedural",
+        "preference",
+        "reflection",
+        "decision",
+        "requirement",
+        "hypothesis",
+        "experiment",
+    )
     assert search["memory_type"] == FieldForm("memory_type", "text", False, "str", False, kinds)
     assert search["legs"] == FieldForm(
         "legs", "text", True, "list[str]", False, ("memory", "sessions")
@@ -1549,6 +1559,47 @@ def test_the_placeholder_address_sends_no_request(wire, capsys, monkeypatch) -> 
         assert cli.main(["login", *given, *more]) == 1
         out, err = capsys.readouterr()
         assert out == "" and err.startswith("loom login: cannot reach <server-url>: ")
+    assert wire.seen == []
+
+
+def test_an_address_with_a_credential_sends_no_request(wire, capsys, monkeypatch) -> None:
+    """Fails when `loom call`, given a server address that holds a `user:password@`, sends
+    a request, or ends other than with exit code 1 and the client's refusal."""
+
+    def no_network(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("a request was sent")
+
+    monkeypatch.setattr("socket.getaddrinfo", no_network)
+    monkeypatch.setattr("socket.socket.connect", no_network)
+    given = ["--server", "https://ci:made-up@loom.example"]
+    refusal = "loom call: Transport: base_url must be an http(s) URL without user:password@\n"
+    assert cli.main(["call", "memory.search", "query=x", *given]) == 1
+    assert capsys.readouterr() == ("", refusal)
+    assert wire.seen == []
+
+
+def test_an_address_with_a_credential_and_a_profile_sends_no_request(
+    wire, capsys, monkeypatch, tmp_path
+) -> None:
+    """Fails when `loom call`, given `--profile` and a `--server` that holds a
+    `user:password@`, sends its request to the server the profile signed in to, or ends
+    other than with exit code 1 and the client's refusal of the address it was given."""
+
+    def no_network(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("a request was sent")
+
+    monkeypatch.setattr("socket.getaddrinfo", no_network)
+    monkeypatch.setattr("socket.socket.connect", no_network)
+    login = {
+        "server": "https://loom.example",
+        "access_token": "made-up-token-0001",
+        "expires_at": int(time.time()) + 3600,
+    }
+    (tmp_path / "credentials").write_text(json.dumps({"profiles": {"work": login}}))
+    given = ["--server", "https://ci:made-up@loom.example", "--profile", "work"]
+    refusal = "loom call: Transport: base_url must be an http(s) URL without user:password@\n"
+    assert cli.main(["call", "memory.search", "query=x", "--org", "acme", *given]) == 1
+    assert capsys.readouterr() == ("", refusal)
     assert wire.seen == []
 
 

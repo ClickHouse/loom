@@ -4,6 +4,8 @@ Use [ClickHouse Loom](https://loom.clickhouse.com/docs/) from Rust. Loom is a
 self-hosted server for shared long-term AI agent memory, document search and
 code indexing.
 
+> **This is not an officially supported ClickHouse product.** [Details](https://github.com/ClickHouse/loom/blob/main/README.md#support)
+
 This crate connects to a separately deployed Loom server backed by ClickHouse.
 The server image is `ghcr.io/clickhouse/loom`. Use a local single-user installation
 or connect to a team deployment managed by your operator.
@@ -163,7 +165,12 @@ Concurrent refreshes share a credentials-file lock and save rotated tokens befor
 returning them. If renewal is temporarily unavailable, an unexpired token that
 has not been rejected can still be used. Otherwise, the call returns a
 retryable `Error::Credentials`. A revoked refresh token requires `loom login`
-again.
+again. A credential error that tells you to sign in names the whole command in
+its text, such as `loom login --server https://loom.example.com --profile team`:
+the login's server and profile. A profile that cannot be read when the client is
+built names the address given to `.base_url(...)`, else the profile alone, and
+`<server-url>` stands for an address the client does not accept or that holds
+an `@`. Match on the error variant, not on the text.
 
 On HTTP 401, the SDK asks the provider to replace the rejected token and resends
 only if it changed. An unchanged token or a second rejection ends authentication
@@ -841,7 +848,9 @@ Generated contract tests decode every operation's request and response and compa
 response defaults with the server schema. HTTP tests check run targets, recall
 filters and write authorship in both client configurations.
 The session protection vector test reads `sdk/testdata/session_protection_vectors.json`,
-which every Loom client shares, so the tests run from a repository checkout.
+which every Loom client shares, and the sign-in command test reads
+`sdk/testdata/sign_in_commands.json`, which the Python, TypeScript, Go and Rust clients
+share, so the tests run from a repository checkout.
 
 The authenticated integration job runs `tests/live.rs` against a disposable
 Loom tenant. It checks memory persistence through the legacy and full wire APIs,

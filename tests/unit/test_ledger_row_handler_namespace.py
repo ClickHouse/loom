@@ -264,17 +264,21 @@ def test_a_call_by_id_whose_namespace_no_check_named_is_filed_as_admitted_withou
     """Fails when the row of a call to an op addressed by a row's id, filed before a
     handler's check named the row's namespace, names another namespace than the gate
     admitted the call in or holds a text-class entry or the id: a call the handler
-    admitted on no namespace, a call answered from a stored result and a call refused at
-    validation. Whether the row's namespace is restricted is not known there."""
+    admitted on no namespace and a call refused at validation. Whether the row's
+    namespace is restricted is not known there. Or when a call answered from a stored
+    result, which is served once its caller is admitted on the namespace that result
+    records, is filed outside that namespace or without the text entry the first call's
+    row holds."""
     # No directory restricts anything: the text is left out because no check placed it.
     monkeypatch.setattr(event_args, "directory", lambda: _Directory())
     wired, rows = env.wired, env.rows
     _is_unplaced(_serve(env, env.unreached, _REDACT, transport))
     # A keyed call is filed where its handler's check placed it, and its replay, which
-    # runs no handler, as the gate admitted it.
+    # runs no handler, where the check of the namespace the stored answer records did.
     first = _serve(env, env.by_id, _UPDATE, transport, key=f"key-{transport}")
     assert _tenant(first) == ("o", "n") and first.args["value"].endswith(_DIGEST)
-    _is_unplaced(_serve(env, env.by_id, _UPDATE, transport, key=f"key-{transport}"))
+    replay = _serve(env, env.by_id, _UPDATE, transport, key=f"key-{transport}")
+    assert _tenant(replay) == ("o", "n") and replay.args["value"] == first.args["value"]
     rows.clear()
     refused = {**_UPDATE, "char_limit": "not-a-number"}
     if transport == "http":
@@ -430,7 +434,9 @@ def test_the_noted_namespace_names_the_row_of_a_call_by_id_in_the_admitted_org()
     `namespace` is the one the caller works in, or of `memory.apply_everywhere`, which the
     gate admits in the namespace it names; or when the row of `namespace.register` names
     the namespace the call sent or holds its `description` or its owner, no check having
-    noted one; or when the row of a `decision.review` mark holds its `reason` or its id
+    noted one, as for a first registration, or names none or leaves an argument out once
+    the admin check of an update has; or when the row of a `decision.review` mark holds
+    its `reason` or its id
     before a note names the decision's namespace, or loses its `action` there, or leaves
     one of them out once a note does; or when a note changes the org of a row."""
     body = {"org": "o", "namespace": "default-ns", "memory_id": _MID}
@@ -478,6 +484,9 @@ def test_the_noted_namespace_names_the_row_of_a_call_by_id_in_the_admitted_org()
             assert _namespace(name) == "n", name
         for name in ("memory.verify", "decision.review"):
             assert _namespace(name, body) == "n", name
+        # An update of a registered namespace, once its admin check has noted it.
+        assert _namespace("namespace.register", register) == "n"
+        assert ledger_arguments("namespace.register", register, failed=False) == register
         assert ledger_arguments("decision.review", mark, failed=False) == mark
         assert ledger_arguments("memory.update_by_id", _UPDATE, failed=False) == _UPDATE
         # A noted name that is blank or padded names nothing: no gate admits such a name.
@@ -1294,7 +1303,7 @@ def _filed_as(row: Any) -> tuple[Any, ...]:
 
 _NOTE_CALLS = ("note_row_namespace", "drop_row_namespace")
 # The calls that find the namespace of the row a call acts on, beside a check that
-# passes `files_row`.
+# passes `files_row` and a function that notes the namespace itself.
 _FINDS_THE_NAMESPACE = ("namespace_for_id", "_history_namespace_of_id")
 
 
@@ -1305,7 +1314,9 @@ class _Sites(ast.NodeVisitor):
     `gate_row`, which asks the history rules of that namespace, under the op its literal
     argument names; `finders` are the functions that find the namespace, and `calls` each
     call of the file: the function called, the one that calls it, and whether the call
-    passes `files_row`."""
+    passes `files_row`. A function that calls `note_row_namespace` itself is a finder
+    too, outside `server/auth` (the check every `files_row` goes through) and the
+    `_FINDS_THE_NAMESPACE` lookups, whose callers are the finders."""
 
     finders: set[tuple[str, str]]
     calls: set[tuple[str, tuple[str, str], bool]]
@@ -1336,7 +1347,12 @@ class _Sites(ast.NodeVisitor):
             (op,) = node.args
             assert isinstance(op, ast.Constant), where  # the op's name, written out
             self.found[(f"gate_row {op.value}", *where)] += 1
-        if files_row or called in _FINDS_THE_NAMESPACE:
+        notes = (
+            called == "note_row_namespace"
+            and not self.file.startswith("server/auth/")
+            and "".join(self.enclosing[-1:]) not in _FINDS_THE_NAMESPACE
+        )
+        if files_row or called in _FINDS_THE_NAMESPACE or notes:
             self.finders.add(where)
         self.calls.add((called, where, files_row))
         self.generic_visit(node)
@@ -1384,18 +1400,22 @@ def _callers_of(finder: tuple[str, str]) -> set[tuple[str, str]]:
 def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
     """Fails when a call site in `server/` that decides the namespace of a ledger row is
     added, moved or removed without this list. `request_work.note_row_namespace` is called
-    by the three checks that note the namespace they admitted the caller on, once each.
-    `files_row` is passed by the checks of the eleven functions listed, which decide the
+    by the five checks that note the namespace they admitted the caller on, once each.
+    `files_row` is passed by the checks of the thirteen functions listed, which decide the
     namespace of the row their call acts on (`readable_repository` passes on what its
-    caller chose), and by no other check of those files. And
+    caller chose), and by no other check of those files. The transport passes it once,
+    for the namespace a stored answer of a call by a row's id records. And
     `request_work.drop_row_namespace` is called where a call by id answers that the row
     is not there. A site outside the list would file a ledger row in a namespace no check
     admitted its caller on, or in the namespace that holds an id the call answered as
     missing. `policy_gate.gate_row` is called once by each handler of `_ASKS_THE_RULES`,
-    with its op's name."""
+    with its op's name; `handle_memory_verify` calls it twice, for a call by key before
+    the lookup and for a call by id once it has the row."""
     found, _ = _sites()
     assert dict(found) == {
         ("note_row_namespace", "server/auth/authz.py", "row_in_scope"): 1,
+        ("note_row_namespace", "server/code/app/draft_doc.py", "_require_target"): 1,
+        ("note_row_namespace", "server/identity/app/namespace.py", "handle_namespace_register"): 1,
         ("note_row_namespace", "server/memory/app/handlers.py", "_history_namespace_of_id"): 1,
         ("note_row_namespace", "server/memory/app/id_namespace.py", "namespace_for_id"): 1,
         ("files_row", "server/code/app/draft_targets.py", "handle_code_draft_targets"): 1,
@@ -1405,10 +1425,17 @@ def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
         ("files_row", "server/insights/app/audit.py", "handle_audit_list"): 1,
         ("files_row", "server/memory/app/apply_everywhere.py", "_resolve"): 1,
         ("files_row", "server/memory/app/blacklist.py", "handle_blacklist_remove"): 1,
+        ("files_row", "server/memory/app/blacklist.py", "handle_blacklist_sweep"): 1,
         ("files_row", "server/memory/app/copy_ops.py", "handle_memory_copy_to"): 1,
         ("files_row", "server/memory/app/copy_ops.py", "handle_memory_cross_promote"): 1,
         ("files_row", "server/memory/app/curation.py", "handle_memory_redact"): 1,
+        (
+            "files_row",
+            "server/memory/app/extraction_policy.py",
+            "handle_extraction_policy_get",
+        ): 1,
         ("files_row", "server/memory/app/verify.py", "handle_memory_verify"): 1,
+        ("files_row", "server/transport/gates.py", "_stored_answer_admitted"): 1,
         ("drop_row_namespace", "server/memory/app/apply_everywhere.py", "_not_found"): 1,
         ("drop_row_namespace", "server/memory/app/decision_review.py", "_not_found"): 1,
         ("drop_row_namespace", "server/memory/app/handlers.py", "_memory_get_by_id_at.missing"): 1,
@@ -1416,6 +1443,7 @@ def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
         ("drop_row_namespace", "server/memory/app/update.py", "_no_live_row"): 1,
         ("drop_row_namespace", "server/memory/app/verify.py", "_not_found"): 1,
         **{(f"gate_row {op}", *where): 1 for where, op in _ASKS_THE_RULES.items()},
+        ("gate_row memory.verify", "server/memory/app/verify.py", "handle_memory_verify"): 2,
     }
 
 
@@ -1433,6 +1461,7 @@ _ASKS_THE_RULES = {
     ("server/memory/app/decision_review.py", "handle_decision_review"): "decision.review",
     ("server/memory/app/curation.py", "handle_memory_redact"): "memory.redact",
     ("server/memory/app/blacklist.py", "handle_blacklist_remove"): "blacklist.remove",
+    ("server/memory/app/blacklist.py", "handle_blacklist_sweep"): "blacklist.sweep",
     ("server/erasure/app/handlers.py", "handle_erasure_status"): "erasure.status",
     ("server/memory/app/copy_ops.py", "handle_memory_copy_to"): "memory.copy_to",
     ("server/memory/app/copy_ops.py", "handle_memory_cross_promote"): "memory.cross_promote",
@@ -1440,6 +1469,12 @@ _ASKS_THE_RULES = {
     ("server/code/app/why.py", "handle_code_why"): "code.why",
     ("server/code/app/catch_up.py", "handle_code_catch_up"): "code.catch_up",
     ("server/code/app/draft_targets.py", "handle_code_draft_targets"): "code.draft_targets",
+    ("server/code/app/draft_doc.py", "handle_code_draft_doc"): "code.draft_doc",
+    (
+        "server/memory/app/extraction_policy.py",
+        "handle_extraction_policy_get",
+    ): "extraction_policy.get",
+    ("server/identity/app/namespace.py", "handle_namespace_register"): "namespace.register",
 }
 _REPO_SCOPE = "server/code/app/repo_scope.py"
 # A function that finds the row's namespace for other functions, of its file or of
@@ -1467,44 +1502,60 @@ _FINDS_IT_FOR = {
         ("server/code/app/why.py", "handle_code_why"),
         ("server/code/app/catch_up.py", "handle_code_catch_up"),
     },
+    # Notes the namespace itself, once its writer check passed.
+    ("server/code/app/draft_doc.py", "_require_target"): {
+        ("server/code/app/draft_doc.py", "handle_code_draft_doc")
+    },
 }
 # The other ops marked `row_scoped`: the handler authorizes the namespaces the call names
 # or lists, and notes the namespace of no row.
 _NOTES_NO_ROW = {
-    "code.draft_doc",
     "erasure.list",
-    "extraction_policy.get",
     "knowledge.source.worker.claim",
     "memory.instructions_plan",
     "memory.instructions_sync",
 }
+# The one function that checks the namespace a stored answer of a call by a row's id
+# records. It finds no row and asks no rule: the history rules of that namespace judged
+# the answer it serves when its call ran.
+_CHECKS_A_STORED_ANSWER = {("server/transport/gates.py", "_stored_answer_admitted")}
 
 
 def test_every_op_that_finds_a_rows_namespace_asks_that_namespaces_history_rules() -> None:
     """Fails when a function of `server/` finds the namespace of the row a call acts on
-    (`namespace_for_id`, the past-time lookup, or a check that passes `files_row`) and is
-    neither one of the functions of `_ASKS_THE_RULES` nor a finder of `_FINDS_IT_FOR`; or
+    (`namespace_for_id`, the past-time lookup, a check that passes `files_row`, or its
+    own `note_row_namespace` call outside `server/auth`) and is
+    neither one of the functions of `_ASKS_THE_RULES` nor a finder of `_FINDS_IT_FOR`,
+    nor the transport's check of the namespace a stored answer records; or
     when a function that calls such a finder, in the finder's file or in another, is not
     one the finder names, or is one that neither asks after the call nor is a finder
     itself: the history rules of that namespace would not judge its call. Or when the ops
-    those functions ask for are not the fourteen whose handler notes a row's namespace, or
+    those functions ask for are not the eighteen whose handler notes a row's namespace, or
     an op marked `row_scoped` is neither one of them nor listed in `_NOTES_NO_ROW`:
     whoever adds an op addressed by a row's id, or a handler that calls a finder, places
     it."""
     _, finders = _sites()
-    assert finders - set(_ASKS_THE_RULES) == set(_FINDS_IT_FOR)
+    assert finders - set(_ASKS_THE_RULES) - _CHECKS_A_STORED_ANSWER == set(_FINDS_IT_FOR)
     for finder, found_for in _FINDS_IT_FOR.items():
         assert _callers_of(finder) == found_for, finder
         for caller in sorted(found_for - set(_FINDS_IT_FOR)):
             assert caller in _ASKS_THE_RULES, (finder, caller)
             source = inspect.getsource(_function_of(caller))
-            assert -1 < source.find(f"{finder[1]}(") < source.find("await gate_row("), caller
+            # The last ask: `handle_memory_verify` also asks before its lookup, by key.
+            assert -1 < source.find(f"{finder[1]}(") < source.rfind("await gate_row("), caller
     judged = set(_ASKS_THE_RULES.values())
     assert judged <= set(OPERATIONS_BY_NAME)
-    assert len(judged) == 14
+    assert len(judged) == 18
     row_scoped = {op.name for op in ALL_OPERATIONS if op.row_scoped}
-    # A copy names the namespace it writes to, which its handler's check notes.
-    assert judged - row_scoped == {"memory.copy_to", "memory.cross_promote"}
+    # A copy names the namespace it writes to, and an update of a registered namespace
+    # the one it updates, which the handler's check notes. A sweep names a namespace the
+    # role gate checks and acts in the one that holds its pattern.
+    assert judged - row_scoped == {
+        "blacklist.sweep",
+        "memory.copy_to",
+        "memory.cross_promote",
+        "namespace.register",
+    }
     assert row_scoped - judged == _NOTES_NO_ROW
 
 
@@ -1522,6 +1573,32 @@ def test_a_file_whose_one_such_call_finds_a_rows_namespace_is_read_for_its_sites
     )
     monkeypatch.setattr(sys.modules[__name__], "_SERVER", server)
     assert _sites() == (Counter(), {("server/lone.py", "handle")})
+
+
+def test_a_function_that_notes_a_rows_namespace_itself_is_a_finder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `_sites` does not take a function that calls `note_row_namespace`
+    itself for a finder: the case above would pass a handler that files its call in a
+    namespace and asks no history rule of it. The check of `server/auth` that notes for
+    every `files_row` is none, nor is a `_FINDS_THE_NAMESPACE` lookup: the functions that
+    call them are."""
+    server = tmp_path / "server"
+    (server / "auth").mkdir(parents=True)
+    notes = "    request_work.note_row_namespace(org, namespace)\n"
+    (server / "lone.py").write_text(
+        f"async def handle(org, namespace):\n{notes}\n\n"
+        f"async def namespace_for_id(org, namespace):\n{notes}"
+    )
+    (server / "auth" / "authz.py").write_text(f"async def row_in_scope(org, namespace):\n{notes}")
+    monkeypatch.setattr(sys.modules[__name__], "_SERVER", server)
+    found, finders = _sites()
+    assert finders == {("server/lone.py", "handle")}
+    assert sorted(where for _called, *where in found) == [
+        ["server/auth/authz.py", "row_in_scope"],
+        ["server/lone.py", "handle"],
+        ["server/lone.py", "namespace_for_id"],
+    ]
 
 
 def test_a_function_of_another_file_that_calls_a_finder_is_one_of_its_callers(
@@ -1557,6 +1634,7 @@ def _function_of(where: tuple[str, str]) -> Any:
 # acts on, where that is not the handler itself.
 _FINDS_THE_ROW_IN = {
     "code.catch_up": "requested_repository",
+    "code.draft_doc": "_require_target",
     "code.why": "requested_repository",
     "decision.review": "_reviewed_row",
 }
@@ -1603,25 +1681,34 @@ def test_every_op_by_id_that_takes_text_files_its_row_through_its_handlers_check
 
 
 # The ops that name a namespace the gate does not check whose handler's check files the
-# row in that namespace once it has admitted the caller on it: for the two copies, the
-# namespace they write to.
+# row in that namespace once it has admitted the caller on it: for the two copies and
+# `code.draft_doc`, the namespace they write to. `extraction_policy.get` is filed there
+# for an admin of the namespace, and under no namespace for the org's admin, whom the
+# handler admits on the org; `namespace.register` for an update of a registered
+# namespace, and under no namespace for a first registration, which needs no role.
 _FILED_BY_THE_HANDLERS_CHECK = (
     "audit.list",
     "code.catch_up",
+    "code.draft_doc",
     "code.draft_targets",
     "code.why",
     "decision.review",
+    "extraction_policy.get",
     "memory.copy_to",
     "memory.cross_promote",
     "memory.verify",
+    "namespace.register",
 )
 
 # How the source of such an op's handler, or of its lookup, says that its check names the
-# namespace of the row. `memory.cross_promote` checks both namespaces in one loop.
+# namespace of the row. `memory.cross_promote` checks both namespaces in one loop, and
+# the writer check of `code.draft_doc` and the handler of `namespace.register`, once its
+# admin check passed, note the namespace themselves.
 _NAMES_THE_ROWS_NAMESPACE = (
     "namespace_for_id(",
     "files_row=True",
     "files_row=ns == input.to_namespace",
+    "note_row_namespace(",
 )
 
 _ORG_ADMIN_ONLY = "the gate requires the org's admin, and no handler checks a role on the namespace"
@@ -1637,10 +1724,8 @@ _FILED_UNDER_NO_NAMESPACE = {
     "ops.health": _ORG_ADMIN_ONLY,
     "ops.projection_failures.list": _ORG_ADMIN_ONLY,
     "ops.projection_failures.retry": _ORG_ADMIN_ONLY,
-    "extraction_policy.get": "the org's admin reads either scope with no check on the namespace",
     "code.agent_sessions": _SEVERAL_CODE_NAMESPACES,
     "code.agent_use": _SEVERAL_CODE_NAMESPACES,
-    "code.draft_doc": "the handler reads the repository's trunk and writes a target it resolves",
     "code.repos": _SEVERAL_CODE_NAMESPACES,
     "code.session_timeline": _SEVERAL_CODE_NAMESPACES,
     "collection.create": _NO_ROLE_NEEDED,
@@ -1649,7 +1734,6 @@ _FILED_UNDER_NO_NAMESPACE = {
     "namespace.join": _NO_ROLE_NEEDED,
     "namespace.leave": _NO_ROLE_NEEDED,
     "namespace.mark_seen": _NO_ROLE_NEEDED,
-    "namespace.register": _NO_ROLE_NEEDED,
     "namespace.restore": _NO_ROLE_NEEDED,
     "code.repo.add": "the call is the org's: it makes a namespace",
     "code.repo.remote_branches": "a read of a remote, before a repository is added",
@@ -1667,12 +1751,16 @@ def test_every_op_that_names_a_namespace_the_gate_does_not_check_decides_where_i
     the gate's namespace check and names a namespace in one of its input fields, or a
     code op that skips it, which takes the deployment's code namespace when it names
     none. Such a call is admitted under no namespace, so its row is filed in one only
-    where the handler's check notes it (through `namespace_for_id`, or `files_row` on its
-    check, in the handler or in the lookup `_FINDS_THE_ROW_IN` names), and holds no text
-    and no name until then. Whoever adds such an op decides which, and gives the reason
-    for a row under no namespace."""
+    where the handler's check notes it (through `namespace_for_id`, `files_row` on its
+    check, or a note once its role check passed, in the handler or in the lookup
+    `_FINDS_THE_ROW_IN` names), and holds no text and no name until then. Whoever adds
+    such an op decides which, and gives the reason for a row under no namespace. Fails
+    also when an op whose handler's check files the row in a namespace is not one whose
+    handler asks that namespace's history rules (`_ASKS_THE_RULES`): the transports' gate
+    asks none for it."""
     unchecked = {op.name: op for op in ALL_OPERATIONS if names_unchecked_namespace(op)}
     assert set(_FILED_BY_THE_HANDLERS_CHECK).isdisjoint(_FILED_UNDER_NO_NAMESPACE)
+    assert set(_FILED_BY_THE_HANDLERS_CHECK) <= set(_ASKS_THE_RULES.values())
     assert sorted(unchecked) == sorted([*_FILED_BY_THE_HANDLERS_CHECK, *_FILED_UNDER_NO_NAMESPACE])
     for name in _FILED_BY_THE_HANDLERS_CHECK:
         source = _source_that_finds_the_row(unchecked[name])

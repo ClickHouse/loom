@@ -72,7 +72,7 @@ vi.mock("../../api/decisionReview", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/decisionReview")>()),
   reviewDecision: vi.fn(),
 }));
-// The page's yes/no probe is shared with the sidebar and lives in api/audit.
+// The page's yes/no probe of the Auto-resolved tab lives in api/audit.
 vi.mock("../../api/audit", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/audit")>()),
   hasAutoResolved: vi.fn(),
@@ -804,6 +804,29 @@ describe("ReviewQueue", () => {
     expect(
       await screen.findByText("About 14 decisions wait for review, 3 from conversations you were in.", {}, WAIT),
     ).toBeInTheDocument();
+  });
+
+  // Fails when a tab where items wait does not say how many, a count of 0 or one not known
+  // shows a number, or Proposals shows the badge's count of every proposal: for a writer, and
+  // in the caller's own namespace, its tab opens on fewer.
+  it("shows the counts the sidebar's badge read on their tabs", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    seed("ns-a", "admin");
+    act(() => {
+      useStore.setState({
+        adminBadges: { conflicts: 1234, proposals: 3, skillDrafts: 0, documentDrafts: 2, overCap: false, newAgents: 0 },
+      });
+    });
+    onTestFinished(() => useStore.setState({ adminBadges: null }));
+    render(<ReviewQueue />);
+    const text = (name: RegExp) => screen.getByRole("tab", { name }).textContent;
+    await waitFor(() => expect(text(/Conflicts/)).toBe("Conflicts1,234"), WAIT);
+    expect(text(/Proposals/)).toBe("Proposals");
+    expect(text(/Skills/)).toBe("Skills");
+    expect(text(/Document drafts/)).toBe("Document drafts2");
+    act(() => useStore.setState({ adminBadges: null }));
+    await waitFor(() => expect(text(/Conflicts/)).toBe("Conflicts"), WAIT);
+    expect(text(/Document drafts/)).toBe("Document drafts");
   });
 
   // Fails when the count stays as it was before a review on the tab, or its new count moves

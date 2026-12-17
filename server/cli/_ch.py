@@ -35,6 +35,7 @@ from server.cli._proc import run_interruptible
 if TYPE_CHECKING:
     from server.boot import Fenced
     from server.core.ch import CHClient, ExternalCHClient
+    from server.knowledge.app.threads_boot import Copied
 
 
 class OrgNotHeld(SystemExit):
@@ -367,18 +368,15 @@ class ModeStepsOpen(SystemExit):
 
 async def check_mode_steps() -> None:
     """Under the Postgres authority, refuse an erasure saga while a one-time step of the
-    first boot (`boot.MODE_STEPS`) has not passed or its record cannot be read; a command
-    calls this before its first saga (docs/architecture/storage-layout.md, "How a table
-    moves")."""
-    from server import boot
-    from server.core import mode_steps, pg
+    first boot (`boot.MODE_STEPS`) or its copy of the conversation threads
+    (`threads_boot`) has not passed, or its record cannot be read; a command calls this
+    before its first saga (docs/architecture/storage-layout.md, "How a table moves")."""
+    from server.core import pg
 
-    if not pg.enabled() or not boot.MODE_STEPS:
+    if not pg.enabled():
         return
     try:
-        pending = await asyncio.wait_for(
-            mode_steps.open_steps(list(boot.MODE_STEPS)), timeout=_STATE_READ_S
-        )
+        pending = await asyncio.wait_for(_open_mode_steps(), timeout=_STATE_READ_S)
     except Exception as e:  # noqa: BLE001 — an unread record refuses the saga
         raise ModeStepsOpen(
             f"refusing: the first Postgres-mode boot's step records could not be read "
@@ -386,9 +384,23 @@ async def check_mode_steps() -> None:
         ) from None
     if pending:
         raise ModeStepsOpen(
-            f"refusing: the first Postgres-mode boot has not finished its one-time step "
-            f"{pending[0]}; start a server and run this again once it serves"
+            f"refusing: the Postgres-mode step {pending[0]} has not passed; run this build's "
+            "`loom migrate`, or start a server and wait until it serves, then run this again"
         )
+
+
+async def _open_mode_steps() -> list[str]:
+    """The first boot's one-time steps that have not passed, then the thread copy's name
+    while it has not ended."""
+    from server import boot
+    from server.core import mode_steps
+    from server.knowledge.app import threads_boot
+    from server.knowledge.store import pg_threads
+
+    pending = await mode_steps.open_steps(list(boot.MODE_STEPS))
+    if not await pg_threads.copy_ended():
+        pending.append(threads_boot.STEP)
+    return pending
 
 
 async def connect_verified(ch: CHClient) -> None:
@@ -489,14 +501,16 @@ def run_connected[T](
 
 
 def run_postgres_migrations() -> int:
-    """Under Postgres, `loom migrate`'s step after the ClickHouse preflight, as at boot:
-    Postgres's pending files, once `LOOM_PG_DSN` is checked against the deployment
-    ClickHouse records (`pg_profile.check_recorded_deployment`). They take no lease; the
-    provider configuration lock that fences ClickHouse's files is a row of a table they
-    create, in the database this step checked."""
+    """Under Postgres, `loom migrate`'s step after the ClickHouse preflight, as at a boot
+    that migrates: Postgres's pending files, once `LOOM_PG_DSN` is checked against the
+    deployment ClickHouse records (`pg_profile.check_recorded_deployment`), then the
+    journal readied (`pg_journal.start`), so a server that boots without migrating finds
+    it done. They take no lease; the provider configuration lock that fences ClickHouse's
+    files is a row of a table they create, in the database this step checked."""
     from server.core import pg, pg_profile
     from server.core.ch import get_client
     from server.core.schema import pg_migrate
+    from server.memory.store import pg_journal
 
     async def _go() -> int:
         ch = get_client()
@@ -508,6 +522,7 @@ def run_postgres_migrations() -> int:
         try:
             await pg_profile.check_recorded_deployment(ch)
             applied = await pg_migrate.migrate()
+            await pg_journal.start(migrating=True)
         except pg.AuthorityMismatch as e:
             print(f"  ✗ {e}", file=sys.stderr)
             return 1
@@ -525,14 +540,15 @@ def run_postgres_migrations() -> int:
 def run_postgres_copies(*, one_time_steps: bool) -> int:
     """Under Postgres, `loom migrate`'s last step once its files applied, on one client: the
     copy of the document sources' sync rows (`source_states_boot`), then, with
-    `one_time_steps`, the one-time steps of the first Postgres boot that have not passed
+    `one_time_steps`, the copy of the conversation threads (`threads_boot.walk`, with no
+    row bound) and the one-time steps of the first Postgres boot that have not passed
     (`boot.carry_moved_queues`), which carry the tables this release moves to Postgres. Here
     with no startup probe to outlast and before any server starts, so the next boot has
     none of them to run."""
     from server import boot
     from server.core import pg, pg_profile
     from server.core.ch import get_client
-    from server.knowledge.app import source_states_boot
+    from server.knowledge.app import source_states_boot, threads_boot
 
     async def _go() -> int:
         ch = get_client()
@@ -547,6 +563,12 @@ def run_postgres_copies(*, one_time_steps: bool) -> int:
             states = await source_states_boot.copy_at_boot(ch)
             print(f"  ✓ Postgres: {states} document source sync state(s) copied")
             if one_time_steps:
+                doing = "the copy of the conversation threads"
+                threads = await threads_boot.walk(ch, say=_threads_progress)
+                print(
+                    f"  ✓ Postgres: {threads.rows} conversation thread row(s) copied, "
+                    f"{threads.skipped} left in ClickHouse that Postgres cannot store"
+                )
                 doing = "the first Postgres boot's one-time steps"
                 ran = await boot.carry_moved_queues(ch)
                 print(f"  ✓ Postgres: one-time steps run: {', '.join(ran) or 'none pending'}")
@@ -563,6 +585,14 @@ def run_postgres_copies(*, one_time_steps: bool) -> int:
         return 0
 
     return run_interruptible(_go())
+
+
+def _threads_progress(copied: Copied) -> None:
+    from server.knowledge.app.threads_boot import PAGE_ROWS
+
+    # A long history copies for minutes: a line per million rows shows it moving.
+    if copied.pages % (1_000_000 // PAGE_ROWS) == 0:
+        print(f"  · Postgres: {copied.rows} conversation thread row(s) copied so far", flush=True)
 
 
 def run_fenced_migrations(

@@ -322,7 +322,9 @@ than `namespace`:
   another `user_id` is refused with `AUTH_INSUFFICIENT` on every op whose input has a
   `user_id`, and a body that names none (or `-`) runs as the pinned user. An op whose
   input has no `user_id` ignores the name: the call runs and is recorded as the pinned
-  user.
+  user. The pin is part of the caller: the token's MCP session state, its session's run
+  and its stored idempotent answers are kept apart from those of the subject's tokens
+  pinned to another end user or to none.
 - A write's answer names no row outside the scope: a merge into, a duplicate of or a
   pinned conflict with another user's row reports the verdict without that row's id,
   hash or key, and `conflicts.list` drops such peers from `conflict_with`. A pinned row
@@ -368,6 +370,12 @@ than `namespace`:
   narrowed scope. It reports a coverage gap only when a memory inside the scope names
   the repository's PRs or issues, or when no memory can be checked yet (the org indexes
   no repository, or the link worker is off).
+- The memory rows a `context.pack` section holds are read inside the scope, and so are
+  the memory heads behind a hit's code-link state (`code_state`) in the pack,
+  `memory.search` and `memory.ask`. A memory `out_of_date` lists is left out of the
+  pack's other sections by its id, so another memory stored under the same key stays in
+  its section; a search hit that holds no id of a stored memory row (its head was not
+  read or holds another revision, or it is a shared copy) is left out by its key.
 - Whether a session memory has ended (`fact_scope_ended` on `memory.search`,
   `memory.list` and `loom_search` with `include_scoped`, the `(session ended)` label of
   a search hit, `memory.list`'s `applies: "ended"`, and the `scoped_ended` count of a
@@ -408,7 +416,10 @@ than `namespace`:
   The agent-use ops (`code.agent_use`, `code.agent_sessions`,
   `code.session_timeline` and the hook's `code.hook_events`) are refused: their rows
   belong to a principal, not to one user. So are `code.repo.remove` and
-  `code.repo.remove_all`: retiring an index erases every user's rows in its namespace.
+  `code.repo.remove_all`: retiring an index erases every user's rows in its namespace,
+  and `code.draft_doc`, whose draft lists the trunk's team decisions to every reader of
+  the namespace. So are `code.why` and `code.catch_up`, whose answers carry the linked
+  runs of every user.
   Namespace-wide rules (`policy.set`, `policy.delete`,
   `memory_schema.register` / `propose` / `approve`, `blacklist.*`) need a
   namespace-scoped token, and so does `policy.check`, which evaluates the caller's
