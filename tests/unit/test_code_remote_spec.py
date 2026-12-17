@@ -130,6 +130,8 @@ def test_keys_tell_repositories_and_hosts_apart() -> None:
     assert repo_key("GitLab.example.com./g/t", "/srv/m.git") == "gitlab.example.com/g/t"
     assert repo_key("github.com:443/acme/widget", "/srv/m.git") == "github.com/acme/widget"
     assert repo_key("git.example.com:8443/t", "/srv/m.git") == "git.example.com:8443/t"
+    # a port is ASCII decimal digits, as a URL's is: superscript two is a digit and none
+    assert repo_key("git.example.com:²/t", "/srv/m.git") == "git.example.com/t"
     # the other hosts' ssh-over-443 names and any port
     assert repo_key("", "ssh://git@altssh.gitlab.com:443/g/t.git") == "gitlab.com/g/t"
     assert repo_key("", "ssh://git@altssh.bitbucket.org:443/a/w") == "bitbucket.org/a/w"

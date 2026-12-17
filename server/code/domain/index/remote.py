@@ -168,7 +168,8 @@ def repo_key(repo: str, git_remote: str) -> str:
         first, _, rest = raw.partition("/")
         if "." in first and rest:
             name, _, digits = first.partition(":")
-            parts = (name, int(digits) if digits.isdigit() else None, rest)
+            # ASCII digits only, as a URL's port: `int` refuses a digit that is no decimal
+            parts = (name, int(digits) if digits.isascii() and digits.isdigit() else None, rest)
         else:
             parts = ("github.com" if _SLUG_RE.fullmatch(raw) else "", None, raw)
     host, port, path = parts

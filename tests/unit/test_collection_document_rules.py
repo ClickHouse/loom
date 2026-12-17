@@ -436,6 +436,8 @@ async def test_document_repo_is_stored_under_a_name_the_registry_holds(
         ("made-up@git.example/acme/api", "acme/api"),
         ("ci:tok/en/more@git.example/acme/api", "acme/api"),
         ("https://git.example:8443/acme/api.git", "acme/api"),  # another port than the entry's
+        # superscript two is a digit and no decimal: the host is read without a port
+        ("git.example:²/acme/api", "git.example/acme/api"),
         # it resolves by its first three parts and is no name of the registry
         ("git.example/acme/api/extra", ""),
     ],
@@ -481,6 +483,7 @@ _STORED = [
     ("made-up@git.example/acme/api", "acme/api"),
     ("acme/API", "acme/api"),
     ("git.example/acme/api", "git.example/acme/api"),
+    ("git.example:²/acme/api", "git.example/acme/api"),  # a digit that is no decimal
     ("code-api", "code-api"),
     (f"repo:{API_ID}", f"repo:{API_ID}"),
 ]
