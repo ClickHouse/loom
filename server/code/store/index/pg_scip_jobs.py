@@ -219,9 +219,10 @@ async def hand_back(job: jobs.Job, reason: str, *, spared: bool) -> None:
 
 async def sweep(limit: int, after: datetime | None) -> tuple[int, datetime | None]:
     """Delete the jobs enqueued more than the retention ago, oldest first from `after`,
-    with their hash rows by the cascade, in one statement that stops taking jobs once their
-    rows reach `limit`: a job counts itself and its hash rows. Returns the rows deleted,
-    which reach `limit` while candidates are left, and the latest enqueue deleted."""
+    with their hash rows by the cascade. Reads the candidates first, takes jobs until their
+    rows reach `limit` (a job counts itself and its hash rows), then deletes those still
+    quiet. Returns the rows deleted, which reach `limit` while candidates are left, and the
+    latest enqueue deleted."""
     found = await jobs.enqueued_candidates(KIND, _KEEP_S, after=after, limit=limit)
     chosen: list[jobs.Candidate] = []
     rows = 0

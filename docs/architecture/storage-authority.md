@@ -1817,16 +1817,18 @@ retention, on the delivery passes' busy and idle intervals, and run only under t
 authority. One worker per plane, because each plane's sweeps live in its own store.
 
 Each sweep is one statement in the module that owns its table (`DELETE ... WHERE ctid IN
-(SELECT ... ORDER BY <time> LIMIT n FOR UPDATE SKIP LOCKED)`), batches of
-`LOOM_PG_DELIVERY_BATCH_ROWS`, round-robin across a worker's sweeps until each comes
-back short or half the pass deadline has gone (`server/workers/pg_sweep.py`). A batch
-starts at the largest time the sweep has deleted, not at the head of its index: the
-entries of deleted rows stay in the index until vacuum removes them, and while the
-transaction horizon is held (a long transaction, a replication slot) vacuum cannot, so a
-walk from the head reads every one of them again and soon outlasts the statement
-timeout. That position is the pass's cursor in `loom.worker_status`, so a restart, a
-deploy or a lease handover resumes it. Two copies of a pass during a handover are
-harmless: each skips the rows the other holds.
+(SELECT ... ORDER BY <time> LIMIT n FOR UPDATE SKIP LOCKED)`), except
+`code_pg_retention_sweep`'s: it reads its candidates first, with no lock, takes jobs until
+they and their hash rows fill the batch, and deletes those still quiet
+(`server/core/jobs.py`). A worker runs its sweeps round-robin, in batches of
+`LOOM_PG_DELIVERY_BATCH_ROWS`, until each comes back short or half the pass deadline has
+gone (`server/workers/pg_sweep.py`). A batch starts at the largest time the sweep has
+deleted, not at the head of its index: the entries of deleted rows stay in the index until
+vacuum removes them, and while the transaction horizon is held (a long transaction, a
+replication slot) vacuum cannot, so a walk from the head reads every one of them again and
+soon outlasts the statement timeout. That position is the pass's cursor in
+`loom.worker_status`, so a restart, a deploy or a lease handover resumes it. Two copies of a
+pass during a handover are harmless: each skips the rows the other holds.
 
 `loom.jobs` has several sweeps, each with its own cursor: two of the check jobs, the
 finished ones by when they finished and all of them by when they were enqueued, and one per
