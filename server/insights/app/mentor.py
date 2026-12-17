@@ -86,6 +86,7 @@ from server.insights.app.mentor_rules import (
 )
 from server.insights.store import mentor as mentor_store
 from server.insights.store.mentor import ProfileReads
+from server.memory.app.provenance import writer_actor
 from server.memory.domain.excerpt import EXCERPT_LIMIT
 from server.memory.domain.namespace_shapes import EPISODIC_BLOB_CHARS
 from server.observability import degradations
@@ -153,11 +154,13 @@ _reading: SingleFlight[tuple[str, str, str, int], _AgentRead] = SingleFlight()
 _cache: TtlCache[tuple[str, str, str, int, AuthInfo | None, str], _Kept] = TtlCache(
     lambda: settings.mentor_ttl_seconds, name="insights.mentor_profiles", maxsize=8192
 )
-# (org, namespace, user, session key) -> the per-call channel's state: the codes shown,
-# the hints sent and how often each key was set, for at most `SET_KEYS_MAX` keys. The
-# first three are the tenant part of the identity the call is filed under, so one session
-# id sent by two of them is two states.
-_sessions: TtlCache[tuple[str, str, str, str], dict[str, Any]] = TtlCache(
+# (org, namespace, caller, user, session key) -> the per-call channel's state: the codes
+# shown, the hints sent and, for at most `SET_KEYS_MAX` keys, how often each was set,
+# counted under a digest of the key (`mentor_rules._set_key_digest`). It holds no memory
+# key. The org, namespace and user are the tenant part of the identity the call is filed
+# under and the caller is the calling token's actor (`writer_actor`, "" with no token), so
+# one session id sent by two of any of them is two states.
+_sessions: TtlCache[tuple[str, str, str, str, str], dict[str, Any]] = TtlCache(
     6 * 3600.0, name="insights.mentor_sessions", maxsize=8192, fresh_s=RECENT_USE_S
 )
 _inflight: dict[tuple[str, str, str], asyncio.Task[Any]] = {}
@@ -263,11 +266,13 @@ def profile_read_applies(org: str, namespace: str) -> bool:
     return _ttl() > 0 and bool(org) and bool(namespace)
 
 
-def _session(org: str, namespace: str, user_id: str, session_key: str) -> dict[str, Any]:
-    key = (org, namespace, user_id, session_key)
+def _session(
+    org: str, namespace: str, caller: str, user_id: str, session_key: str
+) -> dict[str, Any]:
+    key = (org, namespace, caller, user_id, session_key)
     st = _sessions.get(key)
     if st is None:
-        st = {"shown": set(), "count": 0, "set_keys": {}}
+        st = {"shown": set(), "count": 0, "set_counts": {}}
         _sessions.put(key, st)
     return st
 
@@ -801,16 +806,17 @@ def call_hint(
 ) -> tuple[str, str] | None:
     """(code, text) for this successful call, or None. One hint per call,
     each code at most once per session, at most `mentor_max_hints_per_session`
-    per session, a session's state held in the org and namespace of the call
-    and for the user it is filed under (`user_id`, "-" for a call that names
-    none); a profile hint at most once per agent per profile TTL, and only on
-    a call about the agent's work. A call narrowed to one user or session
-    (`request_narrowed`) is handed no profile: no profile hint, no profile fact
-    for a per-call rule, and no profile read is started for it. Such a call is
-    told no per-call hint that points at an op refused to a token narrowed to
-    one user or session (`_narrowed_may_follow`); the next rule that fires
-    takes its turn. Cheap: the call's own arguments and result, plus the
-    calling token's cached profile — never a read. Never raises."""
+    per session, a session's state held in the org and namespace of the call,
+    for the calling token's actor and for the user it is filed under (`user_id`,
+    "-" for a call that names none); a profile hint at most once per agent per
+    profile TTL, and only on a call about the agent's work. A call narrowed to
+    one user or session (`request_narrowed`) is handed no profile: no profile
+    hint, no profile fact for a per-call rule, and no profile read is started
+    for it. Such a call is told no per-call hint that points at an op refused
+    to a token narrowed to one user or session (`_narrowed_may_follow`); the
+    next rule that fires takes its turn. Cheap: the call's own arguments and
+    result, plus the calling token's cached profile — never a read. Never
+    raises."""
     try:
         if not public_diagnostics():
             return None
@@ -822,7 +828,9 @@ def call_hint(
         # shown and never reach the agent.
         if startup_recall():
             return None
-        st = _session(org, namespace, user_id, session_key or f"{org}/{namespace}/{agent}")
+        st = _session(
+            org, namespace, writer_actor(), user_id, session_key or f"{org}/{namespace}/{agent}"
+        )
         res = (
             result.model_dump()
             if hasattr(result, "model_dump")

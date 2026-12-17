@@ -662,6 +662,12 @@ flowchart TD
   `mentor.brief` names a key or a key prefix only from the request ledger, read at each
   brief; a user erasure scrubs the user's rows there to `<erased>`, and the mentor names no
   scrubbed key and does not count scrubbed keys as one key.
+  Each process also keeps a session's hint state, filed under the org, namespace, caller
+  (the calling token's actor), user id and session id of its calls and used for six hours
+  from the first of them: the hint codes told, how many, and how often each of at most 256
+  keys was set, counted under a digest of the key that only that process can compute. It
+  holds no memory key and no value, so no step clears it, and it leaves with its process
+  at the latest.
 - **Usage labels.** `loom.memory_usage_events` holds counts by memory id and, on an
   agent's label, the run id and the principal that posted it, as long as its
   [retention](#the-usage-ledger) keeps them. A namespace erasure deletes the namespace's

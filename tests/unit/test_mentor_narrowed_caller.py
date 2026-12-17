@@ -482,8 +482,9 @@ def test_a_narrowed_callers_fifth_set_of_its_own_key_is_told_set_churn(transport
     assert sets[:4] == [None] * 4
     assert sets[4] is not None and sets[4][0] == "set_churn", sets
     assert "'mine' was set 5 times" in sets[4][1]
-    state = m._sessions.get(("o", "ns", "user-a", "s1"))
-    assert state is not None and state["set_keys"] == {"mine": 5} and len(m._sessions) == 1
+    state = m._sessions.get(("o", "ns", "process:sa:caller", "user-a", "s1"))
+    assert state is not None and len(m._sessions) == 1
+    assert state["set_counts"] == {mentor_rules._set_key_digest("mine"): 5}
 
 
 # --- a narrowed call is told no hint that points at an operation refused to it -------
@@ -635,7 +636,7 @@ def test_a_hint_not_told_is_not_marked_shown_and_spends_none_of_the_sessions_cap
     op, args, result, _ = _FIRES["set_stack_trace"]
     with _caller("pinned_token"):
         assert _told("http", op, {**_HERE, **args}, result) is None
-        state = m._sessions.get(("o", "ns", "user-a", "s1"))
+        state = m._sessions.get(("o", "ns", "process:sa:caller", "user-a", "s1"))
         assert state is not None and (state["count"], state["shown"]) == (0, set())
         miss = _told("http", "memory.get", {**_HERE, "memory_key": "mine"}, {"found": False})
     assert miss is not None and miss[0] == "get_miss", miss

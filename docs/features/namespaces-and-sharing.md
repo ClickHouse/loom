@@ -1939,8 +1939,8 @@ A hint from the agent's profile that reached the agent in at least 5 sessions of
 in those sessions, is muted: `context.pack`, the response hint and the MCP handshake line skip it, and `mentor.brief`
 still lists it with its adoption counts. The window is the memory, so a muted hint returns once the agent has been
 told it in fewer than 5 sessions of the window. Hints fired by one call's own arguments and result are not muted.
-A session's hints are counted per namespace and user, so a session that works in two namespaces, or for two users of
-one, can be told a code once in each and the cap applies in each.
+A session's hints are counted per namespace, calling subject and user, so a session that works in two namespaces, or
+in one under two subjects' tokens or for two users, can be told a code once in each and the cap applies in each.
 A hint from the agent's profile quotes counts from the calls every user made under the agent,
 so it reaches only a call that reads the whole namespace. A call narrowed to one user or
 session ([read scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace)) is told only the hints
@@ -2001,7 +2001,10 @@ and the read key is not named. `evidence.key` is absent when the side the hint f
 under its count in that read, or when a read key's live value is not short (160 characters
 or more); `evidence.top_prefix` is absent when the shared prefix is empty or under its
 count; both are absent when a read fails (`mentor.brief: keys_unread` in `degraded`). A
-profile kept by a server process holds counts, never a key.
+profile kept by a server process holds counts, never a key. A process keeps a session's
+hint state for use during the six hours after the session's first call there: the hint
+codes told, how many, and how often each key was set, counted under a digest of the key
+and never under the key.
 
 A brief's `usage_evidence` lists what the agent's use of Loom shows, one rung each, with
 who recorded it (`server`: Loom saw it; `client`: a caller reported it, unverified). The
