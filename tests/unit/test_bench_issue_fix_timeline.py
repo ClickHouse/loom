@@ -17,7 +17,7 @@ BY_REPO = {r: [t for t in TASKS if t["repository"] == r] for r in {t["repository
 SEALED = {
     "preregistration.txt": "489014dd21dc3fa83d24547b924c9b8029d729b700ec2eea4109699b8a74de4a",
     "tasks.json": "ee3e5c5f0b9795cc5eb4b5b1ef7baa0e52a37f2d7a0d26c386e0b1433879e6d5",
-    "preregistration-errata.txt": "51c6a81a4faa5a3676f7e580e10a046f32579e91f5a81367b85dbdb597503038",
+    "preregistration-errata.txt": "9ebc80cb9a7589bd7c35954a5e90308bdac63ecb097c2e652833b6ab4433e076",
 }
 
 
@@ -58,6 +58,7 @@ def test_the_errata_cites_lines_that_hold_what_it_quotes() -> None:
         (191, "A run is stopped when"),
         (192, "with the spend of each arm"),
         (193, "no verdict word is given"),
+        (208, "the summary"),
         (209, "Of the rows a hook hands on"),
         (210, "gathers along a timeline here is the fix records"),
     ):
