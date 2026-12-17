@@ -86,8 +86,11 @@ main() {
     *) [ "$LOOM_PORT" -ge 1 ] && [ "$LOOM_PORT" -le 65535 ] \
       || fail "LOOM_PORT must be between 1 and 65535: $LOOM_PORT" ;;
   esac
-  case ${LOOM_ADOPTION_TELEMETRY_ENABLED-} in
-    '' | true | false) ;;
+  # The values the server reads as a boolean, kept in .env as true or false.
+  case $(printf '%s' "${LOOM_ADOPTION_TELEMETRY_ENABLED-}" | tr '[:upper:]' '[:lower:]') in
+    '') ;;
+    1 | t | true | y | yes | on) LOOM_ADOPTION_TELEMETRY_ENABLED=true ;;
+    0 | f | false | n | no | off) LOOM_ADOPTION_TELEMETRY_ENABLED=false ;;
     *) fail "LOOM_ADOPTION_TELEMETRY_ENABLED takes true or false: $LOOM_ADOPTION_TELEMETRY_ENABLED" ;;
   esac
 

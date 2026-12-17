@@ -450,10 +450,32 @@ def test_the_install_says_adoption_telemetry_is_on_and_keeps_the_opt_out(install
         text = re.sub(r"(?m)^LOOM_ADOPTION_TELEMETRY_ENABLED=.*$", "", env_file.read_text())
         env_file.write_text(f"{text}LOOM_ADOPTION_TELEMETRY_ENABLED={value}\n")
         assert TELEMETRY_NOTICE not in run().stdout, value
-    # Turned back on, the notice returns.
-    on = run(LOOM_ADOPTION_TELEMETRY_ENABLED="true")
+    # Turned back on, the notice returns. A value the server reads as a boolean is kept as
+    # true or false.
+    on = run(LOOM_ADOPTION_TELEMETRY_ENABLED="Yes")
     assert _env(target)["LOOM_ADOPTION_TELEMETRY_ENABLED"] == "true"
     assert TELEMETRY_NOTICE in on.stdout
+    assert run(LOOM_ADOPTION_TELEMETRY_ENABLED="0").returncode == 0
+    assert _env(target)["LOOM_ADOPTION_TELEMETRY_ENABLED"] == "false"
+
+
+def test_the_telemetry_notice_comes_before_the_server_starts(
+    install, installer_env: dict[str, str]
+) -> None:
+    run, _ = install
+    curl = Path(installer_env["PATH"].split(":")[0]) / "curl"
+    # The port probe is refused; the health poll answers ok.
+    curl.write_text(
+        '#!/bin/sh\ncase "$*" in *health*) ;; *) exit 7 ;; esac\necho \'{"status":"ok"}\'\n'
+    )
+    # `compose up` says so on standard output, where the notice goes.
+    curl.with_name("docker").write_text(
+        '#!/bin/sh\n[ "$1 $2 $3" = "compose version --short" ] && echo 2.29.1\n'
+        'case "$*" in *" up -d"*) echo "compose up" ;; esac\nexit 0\n'
+    )
+    result = run(LOOM_SKIP_START="0", LOOM_PORT="28977")
+    assert result.returncode == 0, result.stderr
+    assert 0 <= result.stdout.index(TELEMETRY_NOTICE) < result.stdout.index("compose up\n")
 
 
 @pytest.mark.parametrize(
@@ -465,6 +487,7 @@ def test_the_install_says_adoption_telemetry_is_on_and_keeps_the_opt_out(install
         ("LOOM_IMAGE_REPOSITORY", "repo name"),
         ("LOOM_BIND_HOST", "$(id)"),
         ("LOOM_ADOPTION_TELEMETRY_ENABLED", "nope"),
+        ("LOOM_ADOPTION_TELEMETRY_ENABLED", "2"),
     ],
 )
 def test_a_setting_env_cannot_keep_is_refused(install, key: str, value: str) -> None:
