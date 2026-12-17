@@ -124,8 +124,8 @@ class MentorBriefOutput(BaseModel):
     conflict_backlog: dict[str, dict[str, int]] = Field(default_factory=dict)
     # The rules that fired for this agent, each with the counts that fired it; empty when none.
     hints: list[MentorHint] = Field(default_factory=list)
-    # Per hint code, sessions it was shown in and followed in, most shown first, a code
-    # told only to a caller that reads a repository listed only for such a caller; empty
+    # Per hint code, sessions it was shown in and followed in, most shown first; a code
+    # told only to a caller that reads a repository is listed only for such a caller; empty
     # when no hint reached the agent or the read failed. Those codes are
     # `code_index_unused`, `search_abstain_code` and `search_identifier_query`.
     adoption: list[MentorAdoption] = Field(default_factory=list)
