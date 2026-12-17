@@ -122,3 +122,30 @@ def test_the_audit_log_is_checked_and_the_verifier_named(monkeypatch: pytest.Mon
     _, grade, detail = doctor._doctor_replica_consistency_check(SimpleNamespace())
     assert "audit_log" in asked[0]["tables"]
     assert grade == doctor.WARN and "an audit verifier pass" in detail
+
+
+def test_under_postgres_the_tables_postgres_holds_are_not_checked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The sign-in limits and the vector index state live in Postgres there: a replicated
+    ClickHouse table cannot loosen them, and the warning does not name them."""
+    from server.core import pg
+
+    asked: list[dict[str, list[str]]] = []
+
+    def query(_s: object, _sql: str, params: dict[str, list[str]]) -> list[dict[str, object]]:
+        asked.append(params)
+        return [{"table": "signing_keys", "total_replicas": 2}]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(doctor, "_doctor_ch_query", query)
+    _, grade, detail = doctor._doctor_replica_consistency_check(SimpleNamespace())
+    assert "auth_attempts" not in asked[0]["tables"] and "signing_keys" in asked[0]["tables"]
+    assert "chunk_vector_state" not in asked[0]["tables"]
+    assert grade == doctor.WARN and "sign-in limit" not in detail
+    assert "vector index reset" not in detail and "archive gate or an audit" in detail
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    _, _, detail = doctor._doctor_replica_consistency_check(SimpleNamespace())
+    assert "auth_attempts" in asked[1]["tables"] and "a sign-in limit, " in detail
+    assert "chunk_vector_state" in asked[1]["tables"]
+    assert "archive gate, a vector index reset, the state read" in detail
