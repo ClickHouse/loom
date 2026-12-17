@@ -2111,8 +2111,10 @@ An answer's actions are small named icon buttons under it (44 px under a coarse 
 **Copy** copies a finished answer as stored, Markdown and citation markers included. The
 last answer offers **Ask again**, which answers its question again in its place with the
 page line it was asked with, after it ended or was stopped. An answer that failed says so in
-one sentence, "The answer stopped before it finished. Your question is kept." for a stream
-cut short, with **Retry** inside the alert where sending it again may pass (the server marks
+one sentence: "The answer stopped before it finished. Your question is kept." for a stream
+cut short, and the server's reason for a failure it sent inside the stream ("The assistant
+could not finish this answer: the model provider answered HTTP 400. Your question is
+kept."), with **Retry** inside the alert where sending it again may pass (the server marks
 the error retryable, or the connection was lost); its partial text keeps its numbers,
 unlinked. **Edit question**, an icon button on the last question, puts it in the field while
 the field is empty; Ask then replaces its answer (with sources when it was asked with them),

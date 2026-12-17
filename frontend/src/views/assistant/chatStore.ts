@@ -627,10 +627,11 @@ async function answer(
   }
 }
 
-/** How the panel and the search's card word an answer that failed: one sentence that says
- *  what happened and that the question is kept (the turn keeps it, Retry asks it again),
- *  for the ends the dashboard can name surely (the stream cut short, the connection lost,
- *  the model stopping inside the stream); any other failure in the server's words. */
+/** How the panel and the search's card word an answer that failed: what happened and that
+ *  the question is kept (the turn keeps it, Retry asks it again). The dashboard names the
+ *  ends it sees itself (the stream cut short, the connection lost); a failure the server
+ *  sent inside the stream is in its words, which name the cause (a provider's refusal, a
+ *  budget, an unverified citation). Any other failure is in the server's words alone. */
 export function turnFailure(e: unknown, refusedBefore: boolean): string {
   const inStream = !refusedBefore;
   const code = e instanceof ApiError ? e.code : "";
@@ -639,7 +640,7 @@ export function turnFailure(e: unknown, refusedBefore: boolean): string {
     code === "STREAM_ENDED"
       ? "The answer stopped before it finished."
       : inStream && code === "ASSISTANT_UPSTREAM_FAILED"
-        ? "The model stopped before the answer finished."
+        ? humanizeError(e, { read: true })
         : !(e instanceof ApiError) && isLostConnection(raw)
           ? "The connection to Loom was lost before the answer finished."
           : null;
