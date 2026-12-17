@@ -388,6 +388,8 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "code.coverage.watch": _CODE_INDEX,
     "code.coverage_claim": _CODE_INDEX,
     "code.diagram": _CODE_INDEX,
+    # A draft waiting for review is a namespace document, read as `knowledge.*` reads it.
+    "code.draft_targets": "the code index and the trunk's document drafts, no user's memory",
     "code.edit_context": _CODE_LESSONS,
     "code.enclosing": _CODE_LESSONS,
     "code.examples": _CODE_INDEX,
@@ -525,6 +527,8 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "memory.lock": "a write",
     "memory.unlock": "a write",
     "memory.unpin": "a write",
+    "memory.set_aside": "a write: the pinned user's rows and the team's rows at the key "
+    "change; another user's reads as missing",
     "memory.outcome": "a write",
     "working_memory.set": "a write",
     "working_memory.append": "a write",
@@ -588,6 +592,9 @@ NARROW_REFUSED_OPS = frozenset(
         # the runs of every user of the namespaces its principal reads.
         "code.why",
         "code.catch_up",
+        # A drafted document lists the trunk's team decisions, read by statements that bind
+        # no user or session, and is written for every reader of the namespace.
+        "code.draft_doc",
         # A retirement erases the namespace, every user's rows in it: as `erasure.request`,
         # only a namespace-scoped caller may start it.
         "code.repo.remove",

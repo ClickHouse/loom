@@ -46,6 +46,7 @@ from server.knowledge.app.source_sync import SourceTally
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, TurnMap, section_map
 from server.knowledge.domain.legal_holds import EMPTY as NO_HOLDS
 from server.knowledge.domain.sources import (
+    TURN_LEASE_TTL_S,
     KnowledgeSource,
     backfill_state_at,
     home,
@@ -75,7 +76,6 @@ FAILURES_KEPT = 1_000  # not a setting: failure counts one source's state keeps 
 # The share of the pass deadline in which sources start; the rest is the margin for the
 # source under way.
 _BUDGET_SHARE = 0.8  # not a setting: the shape of every cursor-resumed worker
-_LEASE_TTL_S = 120.0  # not a setting: the sync turn lease's shape
 
 
 @dataclass
@@ -261,7 +261,7 @@ async def _source_lease(src: KnowledgeSource) -> AsyncIterator[None]:
     pass_context.set_namespace(src.namespace)
     set_worker_identity(WORKER, org=src.org, namespace=src.namespace)
     async with leases.cluster_lease(
-        turn_lease_name(src.org, src.namespace, src.name), ttl_s=_LEASE_TTL_S
+        turn_lease_name(src.org, src.namespace, src.name), ttl_s=TURN_LEASE_TTL_S
     ):
         yield
 

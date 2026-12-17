@@ -9,6 +9,7 @@ from functools import partial
 from typing import Any
 
 from server.auth import authz
+from server.auth.fail_closed import note_answered_unverified
 from server.code.app.groups import listed_members
 from server.core.ch import get_client
 from server.core.cursors import decode_cursor as _decode_cursor
@@ -131,7 +132,10 @@ async def _require_admin(org: str, namespace: str | None, field: str, refusal: s
     call, never per row."""
     if not namespace:
         raise ValidationError(f"{field}: name the namespace the document lives in")
-    if await authz.row_reach(org, namespace, Role.ADMIN) is not True:
+    reach = await authz.row_reach(org, namespace, Role.ADMIN)
+    if reach is None:  # an admin check that could not be read: the server's refusal
+        note_answered_unverified()
+    if not reach:
         raise AuthInsufficientError(refusal)
     return namespace
 

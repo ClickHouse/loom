@@ -12,9 +12,9 @@ from typing import Final
 
 from server.core.repo_base import _CHClient, _default_client
 
-# not a setting: (channel, day) pairs one read answers; a source of 50 channels at the
-# 120 days a record is kept holds 6,000
-DAYS_MAX: Final = 100_000
+# (channel, day) pairs one read answers; a source of 50 channels at the 120 days a record
+# is kept holds 6,000.
+DAYS_MAX: Final = 100_000  # not a setting: far past what one source holds
 
 # A thread's day is its parent's (`slack://<team>/<channel>/<ts>`), a channel-day's its
 # own (`slack://<team>/<channel>/day/<YYYY-MM-DD>`).

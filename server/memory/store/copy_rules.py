@@ -27,7 +27,7 @@ from server.memory.domain.copy_rules import (
     served_since,
     updated_since,
 )
-from server.memory.domain.delete_marks import copy_rule_trace
+from server.memory.domain.delete_marks import TRACE_BODY_SQL, copy_rule_trace
 from server.memory.domain.trust import HUMAN_PREFIX
 from server.memory.store.receipt_reads import READER, SERVED_TO_NARROW
 from server.memory.store.rows import MemoryRow, _hydrate
@@ -314,12 +314,12 @@ async def copies(
 ) -> dict[str, Any]:
     """What `namespace` holds of the copies the runs of `rule_id` proposed from
     `from_namespace`, in one aggregate over the identity a copy is filed under: the live
-    rows whose `source_trace` names the rule and whose lineage names the source
-    namespace. `pending` counts the undecided ones. `stopped` counts the accepted ones
-    whose source memory is not in `candidate_ids`, the ids one evaluation selected, and
-    `stopped_rows` lists the first `listed` of them by key as `(memory_key, memory_id,
-    source memory id)`. Sequentially consistent: a run's bound is judged from `pending`.
-    ClickHouse's rows under either authority."""
+    rows whose trace, as its writer stored it (`TRACE_BODY_SQL`), names the rule and whose
+    lineage names the source namespace. `pending` counts the undecided ones. `stopped`
+    counts the accepted ones whose source memory is not in `candidate_ids`, the ids one
+    evaluation selected, and `stopped_rows` lists the first `listed` of them by key as
+    `(memory_key, memory_id, source memory id)`. Sequentially consistent: a run's bound
+    is judged from `pending`. ClickHouse's rows under either authority."""
     with sequential_reads():
         row = await (ch or _default_client()).query_one(
             f"""
@@ -338,7 +338,7 @@ async def copies(
                 WHERE {_AT}
                   AND agent = '-' AND user_id = '-' AND session_id = '-'
                   AND tombstoned_at IS NULL
-                  AND startsWith(source_trace, {{trace:String}})
+                  AND startsWith({TRACE_BODY_SQL}, {{trace:String}})
                   AND cross_promoted_from_namespace = {{source:String}}
             )
             """,

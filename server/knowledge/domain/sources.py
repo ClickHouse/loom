@@ -264,6 +264,11 @@ def turn_lease_name(org: str, namespace: str, name: str) -> str:
     return f"knowledge-source-sync:{source_key(org, namespace, name)}"
 
 
+# The TTL of that lease, which outlives a stalled renewal by this much; it is renewed while
+# held. A speaker erasure waits out a lapsed turn by it (`speaker_saga.turn_wait_max_s`).
+TURN_LEASE_TTL_S = 120.0  # not a setting: the erasure's wait for sync turns is derived from it
+
+
 def source_tag(name: str) -> str:
     """The tag every document a source wrote carries."""
     return f"source:{name}"

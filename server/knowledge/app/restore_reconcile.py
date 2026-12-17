@@ -18,6 +18,7 @@ from server.knowledge.domain.sources import is_assigned, is_worker_source
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import pg_datasets, pg_documents
 from server.knowledge.store import sources as source_store
+from server.memory.domain.provenance import cli_actor
 
 log = logging.getLogger(__name__)
 
@@ -66,7 +67,7 @@ async def reset_document_indexes() -> None:
     longer describe. The reset is written over an erasure's pending drop too
     (`pg_state.WRITE_RESTORE_RESET` says why); an open erasure's resumed drop still finds
     the user's namespaces by the user's rows in `loom.chunk_vectors`."""
-    await index_state.request_restore_reset(DOCUMENT_INDEX, actor="process:reconcile")
+    await index_state.request_restore_reset(DOCUMENT_INDEX, actor=cli_actor("reconcile"))
 
 
 async def held_sources() -> list[dict[str, Any]]:

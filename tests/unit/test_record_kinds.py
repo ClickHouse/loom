@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 
 import pytest
 
@@ -329,6 +329,60 @@ def test_with_status_replaces_only_the_status_family() -> None:
         "kind-status-by:writer",
         "kind-status-on:2026-12-14",
     ]
+
+
+def test_with_set_aside_replaces_the_family() -> None:
+    head = ["fast", "kind-status:refuted", "set-aside:priority", "set-aside-on:2026-12-01"]
+    on = date(2026, 12, 15)
+    assert rk.with_set_aside(head, "premise", "hyp:ledger-latency", on) == [
+        "fast",
+        "kind-status:refuted",
+        "set-aside:premise",
+        "set-aside-on:2026-12-15",
+        "set-aside-note:hyp:ledger-latency",
+    ]
+    # No note, no note tag; an old note goes with its family.
+    noted = [*head, "set-aside-note:infra budget cut"]
+    assert rk.with_set_aside(noted, "scope", "", on) == [
+        "fast",
+        "kind-status:refuted",
+        "set-aside:scope",
+        "set-aside-on:2026-12-15",
+    ]
+    # Set aside again for the same reason with the same note: unchanged, its day kept.
+    assert rk.with_set_aside(head, "priority", "", on) == head
+    assert rk.with_set_aside(noted, "priority", "infra budget cut", on) == noted
+    assert rk.with_set_aside(noted, "priority", "", on)[-1] == "set-aside-on:2026-12-15"
+
+
+def test_without_set_aside_keeps_the_status() -> None:
+    head = [
+        "fast",
+        "kind-status:supported",
+        "kind-status-by:exp:cache-run",
+        "set-aside:other",
+        "set-aside-on:2026-12-15",
+        "set-aside-note:waiting on the vendor",
+    ]
+    assert rk.without_set_aside(head) == [
+        "fast",
+        "kind-status:supported",
+        "kind-status-by:exp:cache-run",
+    ]
+    assert rk.without_set_aside(["fast"]) == ["fast"]
+    state = rk.state_of("hypothesis", rk.without_set_aside(head))
+    assert state is not None and (state.status, state.set_aside) == ("supported", None)
+
+
+def test_clean_note_folds_whitespace_and_cuts_to_300() -> None:
+    assert rk.clean_note("  infra\tbudget\n\n cut \u2028now ") == "infra budget cut now"
+    # Control characters go; the words either side stay apart only where a space was.
+    assert rk.clean_note("budget\x00cut \x07 now") == "budgetcut now"
+    assert rk.clean_note(" \n\t ") == ""
+    long = "word " * 100
+    cut = rk.clean_note(long)
+    assert len(cut) <= rk.NOTE_CHARS == 300 and not cut.endswith(" ")
+    assert cut == long[:300].rstrip()
 
 
 @pytest.mark.parametrize(
