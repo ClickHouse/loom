@@ -89,6 +89,18 @@ def test_a_whitespace_only_value_is_named_as_ignored_and_shown(tmp_path: Path, n
     assert "not a finite positive number" in out and "hooks ignore it" in out
 
 
+def test_a_padded_value_is_read_and_shown_trimmed(tmp_path: Path) -> None:
+    (out,) = _texts(dc.hook_override_check(tmp_path, {"LOOM_HOOK_TIMEOUT_MS": " 8000 "}, None))
+    assert out.startswith("LOOM_HOOK_TIMEOUT_MS=8000 in the environment:")
+    assert "hold a tool call for 8 s" in out
+
+
+def test_a_blank_read_cap_is_named_as_a_bench_arm(tmp_path: Path) -> None:
+    (out,) = _texts(dc.hook_override_check(tmp_path, {"LOOM_SHUNT_READ_CAP": "   "}, None))
+    assert out.startswith("LOOM_SHUNT_READ_CAP='   ' in the environment:")
+    assert "bench arm" in out
+
+
 def test_an_empty_value_is_unset(tmp_path: Path) -> None:
     env = {"LOOM_HOOK_TIMEOUT_MS": "", "LOOM_HOOK_EXIT_MS": ""}
     assert dc.hook_override_check(tmp_path, env, None) == []

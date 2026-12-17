@@ -1253,35 +1253,30 @@ def hook_override_check(home: Path, env: dict[str, str], project: Path | None) -
     out: list[Check] = []
     for name, raw, source in found:
         value = _js_number(raw)
-        # From here `raw` is the display form: a whitespace-only value or one with a
-        # control character is quoted, since it would print blank or look like a number.
         trimmed = raw.strip(_JS_SPACE)
-        raw = trimmed if trimmed.isprintable() and trimmed else repr(raw)
+        # Quoted when it would print blank, or with a character that hides or rewrites text.
+        shown = trimmed if trimmed.isprintable() and trimmed else repr(raw)
+        setting = f"{name}={shown} in {source}"
         if name == "LOOM_SHUNT_READ_CAP":
             why = (
-                f"{name}={raw} in {source}: the ranged-read cap is a bench arm "
+                f"{setting}: the ranged-read cap is a bench arm "
                 "(it measured no effect), not a product default — remove it unless you are "
                 "measuring it."
             )
         elif not (math.isfinite(value) and value > 0):
-            why = (
-                f"{name}={raw} in {source} is not a finite positive number; the hooks ignore it — "
-                "remove it."
-            )
+            why = f"{setting} is not a finite positive number; the hooks ignore it — remove it."
         elif value == _HOOK_BOUND_DEFAULT_MS:
-            why = (
-                f"{name}={raw} in {source} equals the built-in floor; it is redundant — remove it."
-            )
+            why = f"{setting} equals the built-in floor; it is redundant — remove it."
         elif value > _HOOK_BOUND_DEFAULT_MS:
             why = (
-                f"{name}={raw} in {source}: every blocking hook (session primer, code shunt, file "
+                f"{setting}: every blocking hook (session primer, code shunt, file "
                 f"context, blast radius) may hold a tool call for {value / 1000:.0f} s. The "
                 "bound derives from the round trip measured at session start "
                 "(5× rtt, 3–8 s) — remove the override."
             )
         else:
             why = (
-                f"{name}={raw} in {source} is below the built-in floor; captures over a slow link "
+                f"{setting} is below the built-in floor; captures over a slow link "
                 "will be dropped — remove it and let the measured round trip set the bound."
             )
         if source in managed:
