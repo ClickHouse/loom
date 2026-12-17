@@ -141,3 +141,39 @@ def test_a_kept_key_holds_a_digest_of_the_scope_and_two_hidden_lists_keep_separa
     keys = list(agents_mod._connected_cache._items)
     assert len(keys) == 2
     assert all(len(repr(key)) < 128 for key in keys)
+
+
+def test_the_count_and_the_rows_of_one_scope_keep_separate_entries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the count-only answer and the row answer of one scope share an entry:
+    the form asked second would be served the answer of the form asked first."""
+    reads: list[str] = []
+
+    class _FakeCH:
+        async def query_all(
+            self, sql: str, params: dict[str, Any] | None = None
+        ) -> list[dict[str, Any]]:
+            reads.append("rows")
+            return []
+
+        async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+            reads.append("count")
+            return {"n": 3}
+
+    monkeypatch.setattr(agents_mod, "get_client", lambda: _FakeCH())
+
+    async def ask(count_only: bool) -> Any:
+        _as(Role.ORG_ADMIN)
+        return await agents_mod.handle_agents_connected(
+            AgentsConnectedInput(org=ORG, count_only=count_only)
+        )
+
+    async def run() -> list[Any]:
+        return [await ask(False), await ask(True), await ask(False), await ask(True)]
+
+    rows, count, rows_again, count_again = asyncio.run(run())
+    assert reads == ["rows", "count"], "each form reads once, then serves its own entry"
+    assert count.new_count == 3 and rows.new_count != 3
+    assert rows_again is rows and count_again is count
+    assert len(agents_mod._connected_cache) == 2

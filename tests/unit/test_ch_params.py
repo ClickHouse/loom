@@ -208,8 +208,9 @@ _FORMS: list[_Form] = [
 ]
 _FORM_IDS = ["none_of", "one_of", "has_one_of"]
 
-# A name renders as its characters, two quotes and the `, ` or the bracket that follows
-# it: 963 names of 64 characters and one of 48 are a whole field, to the byte.
+# A list renders as an opening bracket and, for each name, its characters, two quotes
+# and the `, ` or the closing bracket that follows it: 963 names of 64 characters and
+# one of 48 are a whole field, to the byte.
 _WHOLE_FIELD = [f"{i:04d}".ljust(64, "n") for i in range(963)] + ["z" * 48]
 
 

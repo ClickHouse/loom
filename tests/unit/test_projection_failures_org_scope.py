@@ -161,12 +161,17 @@ async def test_resolve_under_a_scope_of_two_parameters_changes_only_the_readable
     )
     (params,) = sent
     assert params["ns_hidden"] + params["ns_hidden_1"] == names
-    rows = await ch.query_all("SELECT namespace, status FROM loom.memory_projection_failures")
+    rows = await ch.query_all(
+        "SELECT namespace, status, resolved_at FROM loom.memory_projection_failures"
+    )
     assert {r["namespace"]: r["status"] for r in rows} == {
         "team": "resolved",
         names[0]: "active",
         names[-1]: "active",
     }
+    resolved_at = {r["namespace"]: r["resolved_at"] for r in rows}
+    assert resolved_at["team"] is not None, "the resolved row says when it was resolved"
+    assert resolved_at[names[0]] is None and resolved_at[names[-1]] is None
 
 
 @pytest.mark.asyncio

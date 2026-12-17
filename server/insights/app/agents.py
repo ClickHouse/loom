@@ -65,14 +65,14 @@ async def handle_agents_connected(input: AgentsConnectedInput) -> AgentsConnecte
     # The key carries a digest of the whole predicate, not just its params: two callers
     # whose params are equal can still hold opposite filters (IN vs NOT IN). A digest,
     # so a key's size does not follow the names its scope binds.
-    scope_digest = hashlib.blake2b(
+    predicate_digest = hashlib.blake2b(
         (where + "|" + repr(sorted(params.items()))).encode(), digest_size=16
     ).hexdigest()
     cache_key = (
         input.org,
         input.namespace or "",
         int(input.window_hours),
-        scope_digest + ("|count" if count_only else ""),
+        predicate_digest + ("|count" if count_only else ""),
     )
     hit = _connected_cache.get(cache_key)
     if hit is not None and time.monotonic() - hit[0] < settings.insights_agents_connected_ttl_s:
