@@ -84,7 +84,7 @@ from server.knowledge.app.sources import (
 )
 from server.knowledge.domain.legal_holds import HoldsUnreadable, unreadable_message
 from server.memory.app import namespace_retrieval_defaults as _rd
-from server.memory.app.namespace_types import type_row
+from server.memory.app.namespace_types import declared_row
 from server.memory.app.provenance import writer_actor
 from server.memory.domain import code_change, curator, review_policy
 from server.observability import audit, budget, degradations
@@ -894,7 +894,7 @@ async def handle_namespace_register(
         await _refuse_table_ttl_under_holds(input, existing)
         now = naive_utc_now_seconds()
         # The call's per-tag config registry; the underlying column is `memory_type`.
-        types = [type_row(input.org, input.namespace, cfg, now) for cfg in input.tag_registry]
+        types = [declared_row(input.org, input.namespace, cfg, now) for cfg in input.tag_registry]
         lowers, lengthens = await _judge_retention(input, existing, ch)
         row = registry_row(
             input, existing, now, retention_lowered=lowers, retention_lengthened=lengthens

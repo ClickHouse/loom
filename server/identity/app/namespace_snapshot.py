@@ -32,7 +32,7 @@ from server.identity.store import namespaces as namespaces_repo
 from server.memory.app import blacklist_guard
 from server.memory.app import snapshot_rows as memory_snapshot
 from server.memory.app.copy_rule_audit import audit_source
-from server.memory.app.namespace_types import type_row
+from server.memory.app.namespace_types import declared_row
 from server.memory.app.provenance import writer_actor
 from server.memory.app.review_routes import refuse_non_person
 from server.observability import audit
@@ -278,7 +278,7 @@ async def _write_target_row(
 
 async def _restore_types(ch: Any, input: NamespaceRestoreInput, now: datetime) -> None:
     """Write the payload's per-type configs on the target, each replacing the type's row."""
-    types = [type_row(input.org, input.target_namespace, t, now) for t in input.payload.types]
+    types = [declared_row(input.org, input.target_namespace, t, now) for t in input.payload.types]
     if not types:
         return
     if pg.enabled():
