@@ -307,11 +307,14 @@ end
 `critical`, ...); a value it can't read is logged as a warning and `:warn` applies. The
 API key never reaches the logger: a credential header is one whose name ends in
 `Authorization`, `Cookie`, `Key`, `Secret` or `Token` in any letter case (`X-Api-Key`,
-`Proxy-Authorization`, `X-Auth-Token`), `Idempotency-Key` excepted; it is logged as `…`
+`Proxy-Authorization`, `X-Auth-Token`), `Idempotency-Key` excepted; a header whose name is
+not an HTTP token (ASCII letters, digits and ``!#$%&'*+-.^_`|~``), such as a name that
+holds a space, a colon or a character outside ASCII, is a credential header too; a name
+is read as given, its ends not trimmed. A credential header is logged as `…`
 followed by the last four characters of the last word of its value, and by none when
 that word is eight characters or fewer or those characters are not ASCII; a name that
 ends in `Authorization` keeps its scheme word when it is `Bearer`, `Basic` or `Token`
-in any letter case (`Bearer …1234`), and a `Basic` credential shows no character; a
+in any letter case (`Bearer …1234`), and a `Basic` credential shows no character under any credential header; a
 header whose name is neither a String nor a Symbol, and a credential header's value
 that is not a String, are logged as `…` alone; any other header is logged as given.
 Any bearer

@@ -723,17 +723,38 @@ def test_unreadable_keys_refuse_without_naming_their_address(bots, monkeypatch, 
 
 def test_a_release_rewrites_each_bot_under_its_claim(monkeypatch) -> None:
     # A disable or replace landing between the read and the save must not be
-    # written back over (a disabled bot saved active again).
+    # written back over (a disabled bot saved active again): the row is read under
+    # the bot's claim, and the write carries the state and the writer it holds.
     from contextlib import asynccontextmanager
 
     from server.auth import grant_claims
 
     steps: list[str] = []
-    bot = {"name": "triage", "ns_roles": [("team-a", "writer"), ("team-b", "viewer")]}
+    bot = {  # the saved row of a disabled bot
+        "name": "triage",
+        "org": "acme",
+        "ns_roles": [("team-a", "writer"), ("team-b", "viewer")],
+        "public_keys": "",
+        "issuer": "",
+        "audience": "",
+        "claims": {},
+        "agent_claim": "",
+        "jwks_uri": "",
+        "max_token_s": 3600,
+        "max_agents": 1000,
+        "max_access_token_s": 3600,
+        "active": 0,
+        "updated_by": "admin:ops",
+    }
 
     class _CH:
         async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
             return [{"name": "triage"}]
+
+        async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+            assert "active = 1" not in sql  # the disabled bot's row is read too
+            steps.append("read")
+            return dict(bot)
 
     @asynccontextmanager
     async def held(name: str) -> Any:
@@ -741,19 +762,19 @@ def test_a_release_rewrites_each_bot_under_its_claim(monkeypatch) -> None:
         yield
         steps.append(f"release {name}")
 
-    async def get(name: str, **kw: Any) -> Any:
-        steps.append("read")
-        return dict(bot)
-
-    async def save(m: Any, **kw: Any) -> None:
-        steps.append(f"write {m['ns_roles']}")
+    async def save(m: Any, *, by: str, active: bool, ch: Any) -> None:
+        steps.append(f"write {m['ns_roles']} by {by} active {active}")
 
     monkeypatch.setattr(grant_claims, "bot_change", held)
-    monkeypatch.setattr(machines, "get", get)
     monkeypatch.setattr(machines, "save", save)
-    names = asyncio.run(machines.forget_namespace("acme", "team-a", "root", ch=_CH()))
+    names = asyncio.run(machines.forget_namespace("acme", "team-a", ch=_CH()))
     assert names == ["triage"]
-    assert steps == ["hold triage", "read", "write [('team-b', 'viewer')]", "release triage"]
+    assert steps == [
+        "hold triage",
+        "read",
+        "write [('team-b', 'viewer')] by admin:ops active False",
+        "release triage",
+    ]
 
 
 def test_a_control_planes_per_agent_token_is_taken_as_issued(bots, monkeypatch) -> None:

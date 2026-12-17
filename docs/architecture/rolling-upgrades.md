@@ -38,6 +38,12 @@ longer writes or has dropped. One short stop takes the place of those release bo
 rule below that names a step for a later release stays as written: for this one upgrade the
 full stop covers it.
 
+That release also moves tables from ClickHouse to Postgres under the Postgres authority
+without dual writes or a flip: its Postgres migrations create them, and a one-time step of
+the new build's first boot copies each one's live ClickHouse rows before the process serves
+or leads workers (rule 335, [how a table moves](storage-layout.md#how-a-table-moves)).
+ClickHouse-only reads and writes those tables in ClickHouse as before.
+
 ## The rules
 
 1. **Migrations are additive** and run at boot under the migration lock. N-1 keeps
@@ -6523,16 +6529,19 @@ full stop covers it.
      Postgres migration `055_mode_step_passes.sql`): under the Postgres authority, before
      a process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
-     ([how a table moves](storage-layout.md#how-a-table-moves)). N names six steps:
-     `queue_carried:delete_version_checks`, which carries the owed delete_version checks
-     into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
-     (rule 343), `queue_carried:knowledge_uploads`, which copies the knowledge uploads
-     (rule 356), `learnings_copied`, which copies the learnings queue (rule 370),
-     `heads_copied:knowledge_schema_checks`, the schema checks' copy (rule 380), and
+     ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
+     the start runs them first. N names seven steps: `queue_carried:delete_version_checks`,
+     which carries the owed delete_version checks into Postgres jobs (rule 323),
+     `run_claims_copied`, which copies the run id claims (rule 343),
+     `queue_carried:knowledge_uploads`, which copies the knowledge uploads (rule 356),
+     `learnings_copied`, which copies the learnings queue (rule 370),
+     `heads_copied:knowledge_schema_checks`, the schema checks' copy (rule 380),
      `state_copied:chunk_vector_state`, which copies the document vector index state (rule
-     383). A step may be added only by a release whose upgrade is a full stop: a process of
-     the build before it would run sagas while the step copies. N is the first release after
-     1.4, whose upgrade is a full stop, so no N-1 process runs beside N's first boot.
+     383), and `table_copied:auth_attempts`, which copies the attempt counts each kind still
+     counts into Postgres `auth_attempts`. A step may be added only by a release whose
+     upgrade is a full stop: a process of the build before it would run sagas while the step
+     copies. N is the first release after 1.4, whose upgrade is a full stop, so no N-1
+     process runs beside N's first boot.
      Under the ClickHouse authority N runs no step and reads no record. A rollback is the
      full stop's restore; N-1 ignores the table. `tests/unit/test_mode_steps.py` and
      `tests/integration/test_mode_steps_pg.py` check the steps and the gate; the
@@ -7547,7 +7556,66 @@ full stop covers it.
      `tests/unit/test_decision_extract.py` check N's side; the mixed-version gate does
      not check this rule.
 
-389. **History rules and the ledger row of an op whose namespace only its handler
+389. **A namespace's release and the bots registered on it** (no migration): N's
+     release of a namespace removes it from every bot registered on it, a disabled one
+     included, and leaves each bot's state and `updated_by` as they were. A release is
+     run by the build that runs it, the replica `POST /v1/admin/claim_release` reaches
+     or the install that runs `loom claim-release`, so this holds for every release
+     once each of them runs N. N rewrites no bot row at the upgrade: a bot that names
+     a namespace released before it keeps the namespace until that namespace's release
+     is run again on N, or until the bot is replaced. Run again on a namespace still
+     released, the release removes it from each bot that still names it and ends no
+     token; it also rewrites the directory row's description and revokes every grant
+     made on the name since, so on a name adopted since, replace the bot
+     (`loom bot create --replace`). The rows N writes are ordinary bot rows, which N-1
+     reads as it reads any other, and a rollback needs no step.
+     `tests/unit/test_namespace_release_bot_registry.py` checks N's side; the
+     mixed-version gate does not check this rule.
+
+390. **Words kept out after speaker erasures** (no migration): N serves
+     `erasure.suppressions_list` and `erasure.suppressions_remove`; N-1 answers both as an
+     unknown operation, which the SDKs, the CLI and the dashboard show in the server's
+     words. A removal writes the entry's next version with `state` `removed`, a value the
+     column already holds; N-1's suppressor and gate read only `state = 'active'` entries
+     under `FINAL`, so an entry N removed lets the person's turns back in on both builds,
+     and N-1's release of a hold still reads the entry in any state. Nothing new is
+     stored, so a rollback needs no step: entries N removed stay removed.
+     `tests/unit/test_erasure_suppressions.py` checks N's side; the mixed-version gate
+     does not check this rule.
+
+391. **A session's kept agent, reading-rule mark and claimed-run check are kept per
+     caller on N** (`POST /mcp`, `DELETE /mcp`; no migration, no stored form): N keeps
+     the agent a session's client name gave it, whether the reading rule of
+     `loom_search` was sent and the positive check of a run `X-Loom-Run-Id` claims for
+     the caller and the session id together. The caller is the token's org claim and
+     subject, and one caller for every request with no verified token. A client that
+     sends one token on every request of a session writes as the same agent on both
+     builds. One that sends `initialize` with no token, or under a token of another org
+     or subject than its calls, under a session id it chose itself writes on N as the
+     default agent unless a call names `agent`, and on N-1 as the agent its `initialize`
+     named, on the process that served it; under an id the server assigned it writes on
+     N as the agent the id names. On N a client that searches under the tokens of two
+     callers with one session id is sent the reading rule once for each, and a
+     `DELETE /mcp` drops the caller's reading-rule mark with its kept agent, so the
+     caller's next search under that id is sent the rule again. A process answers by
+     its own build and from what it kept itself. A rollback leaves nothing behind.
+     `tests/unit/test_mcp_session_state_by_caller.py` and
+     `tests/unit/test_mcp_claimed_run.py` check N's answers. The mixed-version gate
+     does not check this rule.
+
+392. **The rationale of `code.review_brief` reads no row for a narrowed request** (no
+     migration, no stored form): on N `code.review_brief` reads no decision or constraint
+     row for a request narrowed to one user or session and answers
+     `rationale.verdict: unknown` with the cause `read_scope_narrowed` where the read is
+     reached (a repository and a stored changed path); the brief's `verdict` is then never
+     `covered_no_gaps` or `nothing_to_check`, and is `unsettled` with `rationale:unknown`
+     where it would be one of the two. A process answers by its own build, so this holds
+     for every such brief once every process runs N.
+     `tests/unit/test_review_brief_rationale.py` and
+     `tests/unit/test_review_brief_runs.py` check N's side, and the mixed-version gate
+     does not check this rule.
+
+393. **History rules and the ledger row of an op whose namespace only its handler
      checks** (no migration, no stored form, no statement): N asks the history rules of
      a namespace the role gate does not check in the op's handler, once the handler has
      admitted the caller on it, and not at the transports' gate: for `memory.verify` by

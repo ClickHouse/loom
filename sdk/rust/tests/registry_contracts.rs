@@ -8745,6 +8745,35 @@ fn erasure_speaker_preview() {
     );
 }
 #[test]
+fn erasure_suppressions_list() {
+    let value: clickhouse_loom::ErasureSuppressionsListInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::ErasureSuppressionsListOutput =
+        serde_json::from_str("{\"entries\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.suppressions_list:next_cursor"
+    );
+}
+#[test]
+fn erasure_suppressions_remove() {
+    let value: clickhouse_loom::ErasureSuppressionsRemoveInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"entry_id\":\"sample\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::ErasureSuppressionsRemoveOutput =
+        serde_json::from_str("{\"removed\":false,\"returns\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
 fn cost_summary() {
     let value: clickhouse_loom::CostSummaryInput = serde_json::from_str(
         "{\"org\":\"sample\",\"from_date\":\"sample\",\"to_date\":\"sample\"}",

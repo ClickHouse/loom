@@ -866,7 +866,10 @@ each namespace and role it is registered with, a restricted namespace's included
 `admin.users` leaves a restricted namespace's memberships out, a listed registration is
 shown whole, because a registration is the operator's configuration and not membership:
 only those two callers register one, and they replace or disable a bot from what the
-listing shows. A registration on a restricted
+listing shows. A namespace's release removes the namespace from every bot registered on
+it, a disabled one included, and changes neither a bot's state nor the `updated_by` that
+`/v1/admin/bots.list` answers for it, which a registration, a replace or a disable sets to
+the operator who made it. A registration on a restricted
 namespace admits no bot. A bot's token names the namespace with the registered role; an
 agent's token names it with the higher of that role and the agent's own grant, which
 counts as writer at most. The gate still asks for a live direct grant on the token's own
@@ -1634,6 +1637,26 @@ is refused for 10 s without a query, at most `LOOM_AUTH_ATTEMPTS_CONCURRENCY` (8
 run at once (past it a caller waits a second, then gets 429 with `Retry-After: 1`), and
 attempts are waiting async inserts, so a burst shares parts and cannot take the
 ClickHouse pool every route uses.
+
+Under the Postgres authority the attempts are counts in Postgres instead, one row per kind,
+hashed key and 10 seconds, read and raised on the Postgres clock and deleted once past the
+longest window their kind counts over (`server/auth/pg_attempts.py`), and the rows keys with
+no attempt in the window may write are bounded per kind: such a key spends one of
+`LOOM_AUTH_ATTEMPTS_NEW_KEYS_PER_WINDOW` admissions per window, counted across processes in
+`loom.auth_attempt_slots`, and past the bound it is refused with 429 while a key that made
+an attempt within the window is counted as before ([storage layout](storage-layout.md)).
+
+That bound trades availability for a strict limit on the rows unauthenticated traffic
+writes. A key holds a row only while its last attempt is inside its kind's window (15
+minutes for a password or OIDC sign-in), so a person who has not tried within it is a new
+key too: while a kind's bound is spent, every such attempt is refused, theirs included, for
+every org of the deployment. About 550 attempts a second from keys not seen in the window
+(distinct addresses or IPv6 /64s for an address-keyed kind; distinct identifiers from about
+10,000 /64s for `login.identifier`, as each /64 may make 50 sign-in attempts a window) keep
+that kind refused for as long as they last. `/v1/health` reports `auth_attempts_full`; a
+per-network rate limit at the proxy in front of Loom, or a higher
+`LOOM_AUTH_ATTEMPTS_NEW_KEYS_PER_WINDOW` (read live), is the remedy. ClickHouse-only has no
+such bound, and so neither this refusal nor a limit on the rows such traffic writes.
 
 ### An org's own sign-in connection
 

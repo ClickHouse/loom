@@ -48,6 +48,9 @@ class _Src:
     def __init__(self, *, restricted: bool) -> None:
         self.cfg = type("C", (), {"restricted": restricted})()
 
+    async def lacking(self, needs):
+        return []
+
     async def component_risk_latest(self, org, ns, comps):
         return {
             "MergeTree": {
@@ -124,3 +127,28 @@ async def test_a_failing_recorder_never_touches_the_answer(monkeypatch) -> None:
 
 def test_recorder_is_a_no_op_before_the_meter_exists() -> None:
     metrics.record_tracker_section(template="item", status="served", ms=12.0, restricted=False)
+
+
+def test_a_section_without_a_read_is_counted_but_never_timed(monkeypatch) -> None:
+    """`restricted_required`, `not_provided` and `planned` read nothing: each is counted
+    by status, and the read-time histogram holds only sections that read."""
+    counted: list[str] = []
+    timed: list[str] = []
+
+    class _Meter:
+        def __init__(self, into: list[str]) -> None:
+            self.into = into
+
+        def add(self, n, attributes):
+            self.into.append(attributes["loom.tracker.status"])
+
+        def record(self, ms, attributes):
+            self.into.append(attributes["loom.tracker.template"])
+
+    monkeypatch.setattr(metrics, "_tracker_sections", _Meter(counted))
+    monkeypatch.setattr(metrics, "_tracker_section_ms", _Meter(timed))
+    monkeypatch.setattr("server.core.diagnostics.public_diagnostics", lambda: True)
+    for status in ("restricted_required", "not_provided", "planned", "served"):
+        metrics.record_tracker_section(template=status, status=status, ms=0.0, restricted=False)
+    assert counted == ["restricted_required", "not_provided", "planned", "served"]
+    assert timed == ["served"]

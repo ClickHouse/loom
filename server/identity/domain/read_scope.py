@@ -355,6 +355,12 @@ _CODE_LESSONS = "the code index; its memory lessons are left out for a narrowed 
 # A code answer that lists the runs linked to a PR lists none for a narrowed token: a run's
 # goal and decisions are not filtered by user.
 _CODE_RUNS = "the code index; linked runs and their decisions are left out for a narrowed token"
+# A brief also reads no decision or constraint row for its rationale for a narrowed token:
+# the statements that read those rows bind no user or session.
+_CODE_BRIEF = (
+    "the code index; linked runs, their decisions and the rationale's decision and "
+    "constraint rows are left out for a narrowed token"
+)
 
 # Ops a narrowed token may call as they are, with the reason: they return no
 # other user's memory, either none at all or only what they read under the
@@ -413,7 +419,7 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "code.repo_group.list": _CODE_INDEX,
     "code.repo_group.set": _CODE_INDEX,
     "code.repos": _CODE_INDEX,
-    "code.review_brief": _CODE_RUNS,
+    "code.review_brief": _CODE_BRIEF,
     "code.scip_ingest": _CODE_INDEX,
     "code.scip_status": _CODE_INDEX,
     # The tie-break reads the files named by memories inside the caller's read scope.

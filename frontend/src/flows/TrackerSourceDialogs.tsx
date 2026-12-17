@@ -98,6 +98,8 @@ const STATE_ICON: Record<ContractTableRow["state"], { icon: IconName; color: str
   incomplete: { icon: "warning", color: WARN, word: "incomplete" },
   missing: { icon: "cross", color: DANGER, word: "missing" },
   absent: { icon: "info-in-circle", color: MUTED, word: "absent" },
+  refused: { icon: "warning", color: WARN, word: "refused" },
+  unknown: { icon: "info-in-circle", color: MUTED, word: "unknown" },
 };
 
 /** The schema check, one row per table, and a copyable fix per failing table. */

@@ -1331,6 +1331,24 @@ class ErasureOps:
             "_ops.ErasureStatusOutput", await self._agent.call("erasure.status", body, **options)
         )
 
+    async def suppressions_list(
+        self, body: _ops.ErasureSuppressionsListBody | None = None, /, **options: Any
+    ) -> _ops.ErasureSuppressionsListOutput:
+        """`erasure.suppressions_list`."""
+        return cast(
+            "_ops.ErasureSuppressionsListOutput",
+            await self._agent.call("erasure.suppressions_list", body, **options),
+        )
+
+    async def suppressions_remove(
+        self, body: _ops.ErasureSuppressionsRemoveBody | None = None, /, **options: Any
+    ) -> _ops.ErasureSuppressionsRemoveOutput:
+        """`erasure.suppressions_remove`."""
+        return cast(
+            "_ops.ErasureSuppressionsRemoveOutput",
+            await self._agent.call("erasure.suppressions_remove", body, **options),
+        )
+
 
 class ExtractionPolicyOps:
     """The `extraction_policy.*` operations."""

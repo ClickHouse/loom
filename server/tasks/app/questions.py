@@ -73,7 +73,6 @@ from server.tasks.api.models_question import (
 )
 from server.tasks.app import wakeups as task_wakeups
 from server.tasks.app.common import (
-    TERMINAL,
     _actor,
     _caller_subject,
     _drop_lease,
@@ -118,10 +117,11 @@ from server.tasks.domain.questions import (
     settles,
 )
 from server.tasks.domain.run_text import clean
+from server.tasks.domain.states import TERMINAL
 from server.tasks.store import questions as store
 from server.tasks.store import repo as repo
 from server.tasks.store import runs as runs_store
-from server.tasks.store.rows import InboxRow, TaskRow
+from server.tasks.store.rows import InboxRow, TaskRow, is_uuid
 
 # The answer for a question the caller cannot read, whatever the reason.
 NO_QUESTION: Final = "No question you can read has this id"
@@ -642,7 +642,7 @@ async def _poll(input: QuestionAskInput) -> QuestionAskOutput:
     the body namespace's default question inbox; org-wide only when that misses. The inbox
     is where to look, never a grant: the row found answers only to its poster or a reader
     of its owner namespace."""
-    if not repo.is_uuid(input.question_id):
+    if not is_uuid(input.question_id):
         raise NotFoundError(NO_QUESTION)
     hinted = input.to.startswith(QUESTION_INBOX_PREFIX)
     hint = input.to if hinted else default_inbox(input.namespace)

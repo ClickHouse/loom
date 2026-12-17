@@ -1,8 +1,9 @@
 """MCP transport — caller identity / provenance resolution.
 
-Leaf module: client-name slugification, the session→agent cache, the org the defaults
-fill into a call (`filled_org`, which the fill writes) and the org a call acts in
-(`acting_org`, read by the pre-dispatch screen and the cell pre-check), and the caller's
+Leaf module: client-name slugification, the agent kept for a caller's session (the
+token's org and subject and the session id together, `mcp_runs.CallerSession`), the org
+the defaults fill into a call (`filled_org`, which the fill writes) and the org a call acts
+in (`acting_org`, read by the pre-dispatch screen and the cell pre-check), and the caller's
 default workspace (its namespace from `server.identity.app.caller_home`, which the token
 mint also asks for its `saves_to`).
 No imports back into ``server.transport.mcp``; constants come from ``mcp_config``.
@@ -29,10 +30,11 @@ from server.transport._common import row_takes
 from server.transport.arg_check import shown_name
 from server.transport.assistant_call import assistant_call
 from server.transport.mcp_config import _DEFAULT_MCP_AGENT
+from server.transport.mcp_runs import CallerSession
 
-# Session -> agent, kept while the session is in use. A session the cap drops writes as
-# the agent its id names, or the default agent, until it initializes again.
-_MCP_AGENT_BY_SESSION: TtlCache[str, str] = TtlCache(
+# A caller's session -> agent, kept while the session is in use. A session the cap drops
+# writes as the agent its id names, or the default agent, until it initializes again.
+_MCP_AGENT_BY_SESSION: TtlCache[CallerSession, str] = TtlCache(
     math.inf, name="transport.mcp_agents", maxsize=4096
 )
 
@@ -53,15 +55,15 @@ def _client_name_to_agent(client_name: str | None) -> str:
     return _CLIENT_AGENT_ALIASES.get(slug, slug)
 
 
-def _remember_client_for_session(session_id: str | None, client_name: str | None) -> None:
-    """Cache the slugified agent for a session, keyed on the MCP
-    `Mcp-Session-Id` header captured at the `initialize` handshake."""
-    if not session_id or not client_name:
+def _remember_client_for_session(session: CallerSession, client_name: str | None) -> None:
+    """Keep the slugified agent for the caller's session an `initialize` handshake
+    names: the caller and its `Mcp-Session-Id` header together."""
+    if not session.session_id or not client_name:
         return
     agent = _client_name_to_agent(client_name)
     if agent == _DEFAULT_MCP_AGENT:
         return
-    _MCP_AGENT_BY_SESSION.put(session_id, agent)
+    _MCP_AGENT_BY_SESSION.put(session, agent)
 
 
 def new_session_id(client_name: str | None) -> str:
@@ -110,16 +112,16 @@ def client_name_of(payload: Any) -> str | None:
     return name if name is not None and name.strip() else None
 
 
-def _resolve_client_name(payload: Any, session_id: str | None) -> str | None:
+def _resolve_client_name(payload: Any, session: CallerSession) -> str | None:
     """Resolve the MCP client name for a request. Priority: inline
-    `params.clientInfo.name` (`client_name_of`), else the value cached against
-    `Mcp-Session-Id` at handshake time, else the slug the server-assigned id carries (any
+    `params.clientInfo.name` (`client_name_of`), else the value kept for the caller's
+    session at handshake time, else the slug the server-assigned id carries (any
     worker can read it). None when none is available."""
     name = client_name_of(payload)
     if name is not None:
         return name
-    if session_id:
-        return _MCP_AGENT_BY_SESSION.get(session_id) or _agent_from_session_id(session_id)
+    if session.session_id:
+        return _MCP_AGENT_BY_SESSION.get(session) or _agent_from_session_id(session.session_id)
     return None
 
 
